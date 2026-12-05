@@ -1,6 +1,7 @@
 import {
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import {
   checkAgentRemoteToken,
@@ -24,6 +25,7 @@ export const remoteTokenChecker =
   async (presented: string | undefined): Promise<BearerCheck> => {
     if (presented === undefined) return 'denied';
     const layout = resolveInstallationLayout({
+      build: runningBuild(),
       platform: config.platform,
       env: config.env,
       systemInstallation: config.systemInstallation ?? systemInstallationPresent,

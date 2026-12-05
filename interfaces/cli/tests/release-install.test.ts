@@ -25,6 +25,7 @@ import {
   setupReleaseRecordPath,
   setupReleaseRecordText,
 } from '@stendar/control/lifecycle';
+import { runningBuild } from '@stendar/client-protocol/installation';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -652,7 +653,7 @@ describe('stendar install', () => {
       const paths = layout(home);
       expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
       const retained = hardLinkedCurrent(root, paths, release.version);
-      const config = path.join(home, '.config', 'stendar');
+      const config = path.join(home, '.config', 'stendar-dev');
       mkdirSync(config, { recursive: true, mode: 0o700 });
       writeFileSync(
         setupReleaseRecordPath(config),
@@ -779,8 +780,8 @@ const installedHome = async () => {
   const { root, home } = workspace();
   const release = unpackedRelease(root, 3);
   expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
-  const config = path.join(home, '.config', 'stendar');
-  const state = path.join(home, '.local', 'state', 'stendar');
+  const config = path.join(home, '.config', 'stendar-dev');
+  const state = path.join(home, '.local', 'state', 'stendar-dev');
   mkdirSync(config, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(config, 'custody.json'), '{}\n');
   mkdirSync(state, { recursive: true, mode: 0o700 });
@@ -1349,6 +1350,7 @@ describe('stendar install --set-aside-old-data', () => {
     const missingState = path.join(home, 's'.repeat(120));
     const env = baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: missingState });
     const located = resolveInstallationLayout({
+      build: runningBuild(),
       platform: 'linux',
       env,
       systemInstallation: () => false,
@@ -1672,7 +1674,7 @@ describe('a change to the installed release', () => {
   it('holds the daemon start lock through its work when the state directory is absent, then leaves neither the lock nor that directory', async () => {
     const { root, home } = workspace();
     const paths = { ...layout(home), lock: path.join(home, '.stendar-install.lock') };
-    const state = path.join(home, '.local', 'state', 'stendar');
+    const state = path.join(home, '.local', 'state', 'stendar-dev');
     const source = unpackedRelease(root, 3);
     const target = path.join(paths.releases, '0.1.0-beta.3');
     const lock = await heldLock(paths.lock);
@@ -1712,7 +1714,7 @@ describe('a change to the installed release', () => {
   it('takes the daemon start lock again at the state path once it moves the state aside, holds it for the rest of the work, then leaves neither that lock nor the state directory it made', async () => {
     const { root, home } = workspace();
     const paths = { ...layout(home), lock: path.join(home, '.stendar-install.lock') };
-    const state = path.join(home, '.local', 'state', 'stendar');
+    const state = path.join(home, '.local', 'state', 'stendar-dev');
     mkdirSync(state, { recursive: true });
     writeFileSync(path.join(state, 'product.sqlite'), 'state\n');
     const source = unpackedRelease(root, 3);
@@ -2090,7 +2092,7 @@ describe('stendar uninstall', () => {
     expect(refused.code).toBe(2);
     expect(refused.result).toMatchObject({
       reason: 'data-inside-program',
-      path: path.join(stateHome, 'stendar'),
+      path: path.join(stateHome, 'stendar-dev'),
     });
     expect(treeEntries(home)).toEqual(before);
   });
@@ -2631,7 +2633,7 @@ const keptLayoutHome = async (kept: KeptLayout) => {
         return undefined;
       case 'xdg': {
         env[variables.xdg] = spotPath(choice.spot);
-        const location = path.join(spotPath(choice.spot), 'stendar');
+        const location = path.join(spotPath(choice.spot), 'stendar-dev');
         keep(location, choice.spot.present, variables.override);
         return location;
       }

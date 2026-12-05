@@ -34,6 +34,7 @@ import {
   type StartFailureReason,
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { resolveInstallationLayout } from '@stendar/control/lifecycle';
 import {
@@ -827,6 +828,7 @@ export const reportRecordedDaemonRun = (input: {
   readonly live: boolean;
 }): DaemonRunReport => {
   const layout = resolveInstallationLayout({
+    build: runningBuild(),
     platform: input.platform,
     env: input.env,
     systemInstallation: systemInstallationPresent,
@@ -903,6 +905,7 @@ const startHoldingStartLock = (
         return { kind: 'unavailable' as const, detail: unsupportedProcessOwnership };
       }
       const layout = resolveInstallationLayout({
+        build: runningBuild(),
         platform: input.platform,
         env: input.env,
         systemInstallation: systemInstallationPresent,
@@ -1203,6 +1206,7 @@ const prepareHoldingStartLock = (
         return unavailable(unsupportedProcessOwnership);
       }
       const layout = resolveInstallationLayout({
+        build: runningBuild(),
         platform: input.platform,
         env: input.env,
         systemInstallation: systemInstallationPresent,
@@ -1291,6 +1295,7 @@ export const daemonReachability = (input: {
 }): Effect.Effect<{ readonly ready: boolean; readonly detail: string }> =>
   Effect.gen(function* () {
     const layout = resolveInstallationLayout({
+      build: runningBuild(),
       platform: input.platform,
       env: input.env,
       systemInstallation: systemInstallationPresent,

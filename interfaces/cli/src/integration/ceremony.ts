@@ -52,6 +52,7 @@ import {
   type EnrollmentClientRecord,
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import {
   beginHumanAuthentication,
@@ -181,6 +182,7 @@ const layoutOf = (
   ) => InstallationProfileRecord = readInstallationProfileRecord,
 ) =>
   resolveInstallationLayout({
+    build: runningBuild(),
     platform: runtime.platform,
     env: runtime.env,
     systemInstallation: systemInstallationPresent,

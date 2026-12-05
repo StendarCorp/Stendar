@@ -1,7 +1,9 @@
 import { defineConfig } from 'vitest/config';
+import { isolatedHomeSetup } from '../isolated-home.ts';
 
 export default defineConfig({
   test: {
+    globalSetup: [isolatedHomeSetup],
     environment: 'node',
     include: [
       'tests/integration/**/*.test.ts',

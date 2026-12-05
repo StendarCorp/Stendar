@@ -12,12 +12,14 @@ import {
   clearDaemonLog,
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { reportInvalidInstallationPaths, reportResult } from './curated-support.js';
 import { integrationExitCodes, reportCommandFailure, type IntegrationRuntime } from './execute.js';
 
 const locatedStateDirectoryOrReport = (runtime: IntegrationRuntime): string | undefined => {
   const layout = resolveInstallationLayout({
+    build: runningBuild(),
     platform: runtime.platform,
     env: runtime.env,
     systemInstallation: systemInstallationPresent,

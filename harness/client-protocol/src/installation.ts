@@ -3,6 +3,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -15,6 +16,7 @@ import {
 import { readFile } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   parseSetupReleaseRecord,
   setupReleaseRecordMaximumBytes,
@@ -27,6 +29,7 @@ import {
   installationProfileRecordText,
   parseInstallationProfileRecord,
   resolveInstallationLayout,
+  type InstallationBuild,
   type InstallationLayoutRefusal,
   type InstallationProfileRecord,
   type RecordedInstallationProfile,
@@ -702,6 +705,29 @@ export const installationHoldsState = (stateDirectory: string): boolean => {
   }
 };
 
+export interface BuildRoot {
+  readonly build: InstallationBuild;
+  readonly root: string;
+}
+
+const releaseStampPath = join('lib', 'cli', 'release.json');
+
+export const buildRootOf = (moduleDirectory: string): BuildRoot | undefined => {
+  let directory = moduleDirectory;
+  for (;;) {
+    if (existsSync(join(directory, releaseStampPath))) return { build: 'release', root: directory };
+    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) {
+      return { build: 'source', root: directory };
+    }
+    const parent = dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
+  }
+};
+
+export const runningBuild = (): InstallationBuild =>
+  buildRootOf(dirname(fileURLToPath(import.meta.url)))?.build ?? 'source';
+
 export const systemInstallationPresent = (): boolean => {
   try {
     lstatSync(SYSTEM_INSTALLATION.unitPath);
@@ -748,6 +774,7 @@ export const connectInstallation = ({
   readonly env: NodeJS.ProcessEnv;
 }): InstallationConnection => {
   const layout = resolveInstallationLayout({
+    build: runningBuild(),
     platform,
     env,
     systemInstallation: systemInstallationPresent,

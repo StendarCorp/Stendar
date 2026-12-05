@@ -41,6 +41,7 @@ import {
   readAgentRemoteToken,
   type RemoteTokenRead,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { Effect } from 'effect';
 import {
@@ -198,6 +199,7 @@ const holderOf = (
       );
     }
     const layout = resolveInstallationLayout({
+      build: runningBuild(),
       platform: facts.platform,
       env: facts.env,
       systemInstallation: facts.systemInstallation,

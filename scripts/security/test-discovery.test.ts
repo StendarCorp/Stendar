@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { checkTestDiscovery, checkTestTypecheck } from './check-test-discovery.ts';
+import {
+  checkIsolatedHome,
+  checkTestDiscovery,
+  checkTestTypecheck,
+} from './check-test-discovery.ts';
 import { matching } from '../../tests/matchers.js';
 
 const roots: string[] = [];
@@ -180,6 +184,33 @@ describe('tracked tests have an executed project', () => {
         ),
       ]),
     );
+  });
+});
+
+describe('every executed test project runs in the shared temporary home', () => {
+  it('names each project whose resolved Vitest config leaves out the shared home setup, and only those', async () => {
+    const result = await checkTestDiscovery(
+      fixture({
+        'tests/isolated-home.ts': '',
+        'root.config.mjs':
+          "export default { test: { include: ['scripts/**/*.test.ts'], globalSetup: ['tests/isolated-home.ts'] } };",
+        'scripts/security/check.test.ts': '',
+        'sdk/isolated/package.json': JSON.stringify({ scripts: { test: 'vitest run' } }),
+        'sdk/isolated/vitest.config.mjs':
+          "export default { test: { globalSetup: [new URL('../../tests/isolated-home.ts', import.meta.url).pathname] } };",
+        'sdk/isolated/caller.test.ts': '',
+        'sdk/forgotten/package.json': JSON.stringify({ scripts: { test: 'vitest run' } }),
+        'sdk/forgotten/vitest.config.mjs': "export default { test: { environment: 'node' } };",
+        'sdk/forgotten/caller.test.ts': '',
+        'sdk/unconfigured/package.json': JSON.stringify({ scripts: { test: 'vitest run' } }),
+        'sdk/unconfigured/caller.test.ts': '',
+      }),
+    );
+    expect(result.issues).toEqual([]);
+    expect(checkIsolatedHome(result)).toEqual([
+      "sdk/forgotten/vitest.config.mjs: set test.globalSetup to [isolatedHomeSetup] from tests/isolated-home.ts, so its tests run in a temporary home and never reach the developer's real Stendar install.",
+      "sdk/unconfigured/ (no Vitest config file): set test.globalSetup to [isolatedHomeSetup] from tests/isolated-home.ts, so its tests run in a temporary home and never reach the developer's real Stendar install.",
+    ]);
   });
 });
 

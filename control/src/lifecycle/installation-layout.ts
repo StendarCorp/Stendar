@@ -243,8 +243,16 @@ const systemLayout = (home: string | undefined): InstallationLayout => ({
       : SYSTEM_INSTALLATION.stateDirectory,
 });
 
+export type InstallationBuild = 'release' | 'source';
+
+const productDirectoryNames = {
+  release: { lower: 'stendar', titled: 'Stendar' },
+  source: { lower: 'stendar-dev', titled: 'Stendar Dev' },
+} as const satisfies Record<InstallationBuild, { readonly lower: string; readonly titled: string }>;
+
 export const resolveInstallationLayout = (input: {
   readonly platform: NodeJS.Platform;
+  readonly build: InstallationBuild;
   readonly systemInstallation: () => boolean;
   readonly profileRecord: (configDirectory: string) => InstallationProfileRecord;
   readonly env: InstallationLayoutEnvironment;
@@ -255,30 +263,31 @@ export const resolveInstallationLayout = (input: {
     return systemLayout(home);
   }
   if (home === undefined || !pathApi.isAbsolute(home)) return { kind: 'invalid-override' };
+  const product = productDirectoryNames[input.build];
   const defaultConfig = (): string => {
     if (input.platform === 'darwin') {
-      return pathApi.join(home, 'Library', 'Application Support', 'Stendar');
+      return pathApi.join(home, 'Library', 'Application Support', product.titled);
     }
     if (input.platform === 'win32') {
       const configRoot =
         optionalPath(input.env.APPDATA) ?? pathApi.join(home, 'AppData', 'Roaming');
-      return pathApi.join(configRoot, 'Stendar');
+      return pathApi.join(configRoot, product.titled);
     }
     const configRoot = optionalPath(input.env.XDG_CONFIG_HOME) ?? pathApi.join(home, '.config');
-    return pathApi.join(configRoot, 'stendar');
+    return pathApi.join(configRoot, product.lower);
   };
   const defaultState = (): string => {
     if (input.platform === 'darwin') {
-      return pathApi.join(home, 'Library', 'Application Support', 'Stendar');
+      return pathApi.join(home, 'Library', 'Application Support', product.titled);
     }
     if (input.platform === 'win32') {
       const stateRoot =
         optionalPath(input.env.LOCALAPPDATA) ?? pathApi.join(home, 'AppData', 'Local');
-      return pathApi.join(stateRoot, 'Stendar');
+      return pathApi.join(stateRoot, product.titled);
     }
     const stateRoot =
       optionalPath(input.env.XDG_STATE_HOME) ?? pathApi.join(home, '.local', 'state');
-    return pathApi.join(stateRoot, 'stendar');
+    return pathApi.join(stateRoot, product.lower);
   };
   const configOverride = input.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR;
   const stateOverride = input.env.STENDAR_LOCAL_RUNTIME_STATE_DIR;

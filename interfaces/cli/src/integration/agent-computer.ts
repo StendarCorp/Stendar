@@ -1,6 +1,7 @@
 import {
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { resolveInstallationLayout } from '@stendar/control/lifecycle';
 import { literal, type TermsText } from './terminal-terms.js';
@@ -10,6 +11,7 @@ export const onAgentComputer = (runtime: {
   readonly platform?: NodeJS.Platform | undefined;
 }): boolean => {
   const layout = resolveInstallationLayout({
+    build: runningBuild(),
     platform: runtime.platform ?? process.platform,
     env: runtime.env ?? process.env,
     systemInstallation: systemInstallationPresent,

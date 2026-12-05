@@ -25,6 +25,7 @@ import {
   recordedDaemonIsRunning,
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
@@ -729,6 +730,7 @@ const install = async (
     return;
   }
   const installation = resolveInstallationLayout({
+    build: runningBuild(),
     platform: runtime.platform,
     env: runtime.env,
     systemInstallation: runtime.systemHost?.installed ?? systemInstallationPresent,
@@ -1281,6 +1283,7 @@ export const removeInstalled = (change: ReleaseChange, entry: string): void => {
 
 const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
   const installation = resolveInstallationLayout({
+    build: runningBuild(),
     platform: runtime.platform,
     env: runtime.env,
     systemInstallation: systemInstallationPresent,

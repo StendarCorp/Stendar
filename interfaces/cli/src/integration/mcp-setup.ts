@@ -1,6 +1,7 @@
 import {
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import path from 'node:path';
 import type { Command } from 'commander';
@@ -290,6 +291,7 @@ export const registerMcpCommands = (
         throw new Error('stendar mcp setup needs HOME set to an absolute path.');
       }
       const layout = resolveInstallationLayout({
+        build: runningBuild(),
         platform: facts.platform,
         env: facts.env,
         systemInstallation,

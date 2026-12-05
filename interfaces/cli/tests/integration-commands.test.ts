@@ -2383,7 +2383,7 @@ describe('client protocol integration commands', () => {
     }
   }, 30_000);
 
-  it('locates installation trust and socket paths from the platform contract', async () => {
+  it('locates installation trust and socket paths in the dev folders of the platform contract when run from the source tree', async () => {
     expect(
       locateInstallationEndpoint({
         platform: 'linux',
@@ -2391,14 +2391,15 @@ describe('client protocol integration commands', () => {
       }),
     ).toEqual({
       kind: 'located',
-      trustRecordPath: '/cfg/stendar/installation-trust.json',
-      socketPath: '/var/state/stendar/ipc/runtime.sock',
+      trustRecordPath: '/cfg/stendar-dev/installation-trust.json',
+      socketPath: '/var/state/stendar-dev/ipc/runtime.sock',
     });
     expect(locateInstallationEndpoint({ platform: 'darwin', env: { HOME: '/Users/ada' } })).toEqual(
       {
         kind: 'located',
-        trustRecordPath: '/Users/ada/Library/Application Support/Stendar/installation-trust.json',
-        socketPath: '/Users/ada/Library/Application Support/Stendar/ipc/runtime.sock',
+        trustRecordPath:
+          '/Users/ada/Library/Application Support/Stendar Dev/installation-trust.json',
+        socketPath: '/Users/ada/Library/Application Support/Stendar Dev/ipc/runtime.sock',
       },
     );
     expect(

@@ -291,6 +291,8 @@ Give each worker the needed scope, contract, files, evidence, constraints, and r
 
 A code question is read-only. Do not start editing unless the user requests implementation. Before a state-changing command, check that the evidence supports that specific action. Never stop a process, development server, or terminal that you did not start. Record the PID of a server you launch and stop only that process. Respect others' uncommitted work and the authorized workspace; do not inspect or edit non-primary worktrees unless asked.
 
+Never start a daemon or run a `stendar` command against the developer's real install. A build from this checkout uses the dev folders that [installation](./docs/src/content/docs/getting-started/installation.md) names, unless the `STENDAR_LOCAL_RUNTIME_STATE_DIR` and `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` variables set others, and every Vitest project runs in the temporary home that `tests/isolated-home.ts` makes.
+
 ### Writing
 
 When writing or editing prose, read the committed [unslop catalog](./.agents/skills/unslop/SKILL.md) and apply its concrete checks. For documentation structure, also read [technical-writing](./.agents/skills/technical-writing/SKILL.md). These procedures do not depend on personal settings or automatic skill discovery.

@@ -5,6 +5,7 @@ import {
   parseInstallationProfileRecord,
   resolveInstallationLayout,
   SYSTEM_INSTALLATION,
+  type InstallationBuild,
 } from '../src/lifecycle/index.js';
 
 const overrides = {
@@ -19,6 +20,7 @@ describe('the installation layout', () => {
   it('uses the system service paths and ignores every directory variable when a system install exists on Linux', () => {
     expect(
       resolveInstallationLayout({
+        build: 'release',
         platform: 'linux',
         env: overrides,
         systemInstallation: () => true,
@@ -38,6 +40,7 @@ describe('the installation layout', () => {
 
   it('keeps the system service paths when the service account has no usable home', () => {
     const layout = resolveInstallationLayout({
+      build: 'release',
       platform: 'linux',
       env: { HOME: 'relative' },
       systemInstallation: () => true,
@@ -53,6 +56,7 @@ describe('the installation layout', () => {
   it('honours the directory variables on the same-user profile when no system install exists', () => {
     expect(
       resolveInstallationLayout({
+        build: 'release',
         platform: 'linux',
         env: overrides,
         systemInstallation: () => false,
@@ -71,6 +75,7 @@ describe('the installation layout', () => {
   it('never looks for a system install outside Linux', () => {
     expect(
       resolveInstallationLayout({
+        build: 'release',
         platform: 'darwin',
         env: { HOME: '/Users/ada' },
         systemInstallation: () => {
@@ -86,6 +91,7 @@ describe('the installation layout', () => {
   it('keeps the state in the directory that the agent computer profile records, outside ~/.local/state', () => {
     const asked: string[] = [];
     const layout = resolveInstallationLayout({
+      build: 'release',
       platform: 'linux',
       env: { HOME: '/home/box' },
       systemInstallation: () => false,
@@ -111,6 +117,7 @@ describe('the installation layout', () => {
   it('lets the state directory variable win over the recorded state directory', () => {
     expect(
       resolveInstallationLayout({
+        build: 'release',
         platform: 'linux',
         env: { HOME: '/home/box', STENDAR_LOCAL_RUNTIME_STATE_DIR: '/srv/state' },
         systemInstallation: () => false,
@@ -126,6 +133,7 @@ describe('the installation layout', () => {
   it('locates no installation when the profile record cannot be read, and names the record', () => {
     expect(
       resolveInstallationLayout({
+        build: 'release',
         platform: 'linux',
         env: { HOME: '/home/box' },
         systemInstallation: () => false,
@@ -158,5 +166,82 @@ describe('the installation layout', () => {
     'not json',
   ])('refuses the record text %s', (text) => {
     expect(parseInstallationProfileRecord(text)).toEqual({ kind: 'malformed' });
+  });
+});
+
+const defaultDirectories = (input: {
+  readonly platform: NodeJS.Platform;
+  readonly build: InstallationBuild;
+  readonly env: Readonly<Record<string, string>>;
+}) => {
+  const layout = resolveInstallationLayout({
+    ...input,
+    systemInstallation: () => false,
+    profileRecord: () => ({ kind: 'absent' }),
+  });
+  return layout.kind === 'located'
+    ? { configDirectory: layout.configDirectory, stateDirectory: layout.stateDirectory }
+    : layout;
+};
+
+const platformHomes = {
+  linux: { HOME: '/home/ada' },
+  darwin: { HOME: '/Users/ada' },
+  win32: {
+    USERPROFILE: 'C:\\Users\\ada',
+    APPDATA: 'C:\\Users\\ada\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\ada\\AppData\\Local',
+  },
+} as const;
+
+describe('the default folders of a release and of a build run from the source tree', () => {
+  it.each([
+    {
+      platform: 'linux',
+      release: {
+        configDirectory: '/home/ada/.config/stendar',
+        stateDirectory: '/home/ada/.local/state/stendar',
+      },
+      source: {
+        configDirectory: '/home/ada/.config/stendar-dev',
+        stateDirectory: '/home/ada/.local/state/stendar-dev',
+      },
+    },
+    {
+      platform: 'darwin',
+      release: {
+        configDirectory: '/Users/ada/Library/Application Support/Stendar',
+        stateDirectory: '/Users/ada/Library/Application Support/Stendar',
+      },
+      source: {
+        configDirectory: '/Users/ada/Library/Application Support/Stendar Dev',
+        stateDirectory: '/Users/ada/Library/Application Support/Stendar Dev',
+      },
+    },
+    {
+      platform: 'win32',
+      release: {
+        configDirectory: 'C:\\Users\\ada\\AppData\\Roaming\\Stendar',
+        stateDirectory: 'C:\\Users\\ada\\AppData\\Local\\Stendar',
+      },
+      source: {
+        configDirectory: 'C:\\Users\\ada\\AppData\\Roaming\\Stendar Dev',
+        stateDirectory: 'C:\\Users\\ada\\AppData\\Local\\Stendar Dev',
+      },
+    },
+  ] as const)(
+    'on $platform a source build keeps its state in a dev folder apart from the installed release',
+    ({ platform, release, source }) => {
+      const env = platformHomes[platform];
+      expect(defaultDirectories({ platform, build: 'release', env })).toEqual(release);
+      expect(defaultDirectories({ platform, build: 'source', env })).toEqual(source);
+    },
+  );
+
+  it('lets the directory variables win over the dev folder of a source build', () => {
+    expect(defaultDirectories({ platform: 'linux', build: 'source', env: overrides })).toEqual({
+      configDirectory: '/tmp/agent-config',
+      stateDirectory: '/tmp/agent-state',
+    });
   });
 });

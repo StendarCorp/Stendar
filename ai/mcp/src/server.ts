@@ -29,6 +29,7 @@ import {
   systemInstallationPresent,
   systemRuntimeLocked,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
 import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
@@ -1462,6 +1463,7 @@ const withRuntime = async <T>(
     return blocked({ code: 'credential_not_configured', retryable: false }, SETUP_STEP);
   }
   const layout = resolveInstallationLayout({
+    build: runningBuild(),
     platform: config.platform,
     env: config.env,
     systemInstallation: config.systemInstallation ?? systemInstallationPresent,

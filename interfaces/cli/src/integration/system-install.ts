@@ -23,6 +23,7 @@ import {
   openDaemonLog,
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { NO_OFF_HOST_APPROVAL_ROUTE_NOTICE } from '@stendar/control/authority/proposals';
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
@@ -176,6 +177,7 @@ export const systemHostOf = (runtime: IntegrationRuntime): SystemHost =>
 
 export const installationLayoutOf = (runtime: IntegrationRuntime): InstallationLayout =>
   resolveInstallationLayout({
+    build: runningBuild(),
     platform: runtime.platform,
     env: runtime.env,
     systemInstallation: systemHostOf(runtime).installed,

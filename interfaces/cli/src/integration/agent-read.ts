@@ -5,6 +5,7 @@ import {
   readAgentCredential,
   readInstallationProfileRecord,
   systemInstallationPresent,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import { MESSAGING_READ_SCOPE } from '@stendar/control/authority/messaging';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
@@ -66,6 +67,7 @@ export const connectAgentReader = async (input: {
   readonly accountHome?: () => string;
 }): Promise<ReadConnection> => {
   const layout = resolveInstallationLayout({
+    build: runningBuild(),
     platform: input.platform,
     env: input.env,
     systemInstallation: systemInstallationPresent,

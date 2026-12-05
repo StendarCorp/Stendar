@@ -224,6 +224,8 @@ import {
   type DaemonStartupFailureReason,
   systemInstallationPresent,
   readInstallationProfileRecord,
+  buildRootOf,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import type { SqliteProductDatabaseResource } from '../adapters/sqlite-product-database.js';
 import { systemClockReadings, type ClockReadings } from '../adapters/trusted-clock.js';
@@ -384,6 +386,7 @@ export const resolveDaemonLayout = (input: {
 }): DaemonLayout | InstallationLayoutRefusal => {
   const located = resolveInstallationLayout({
     ...input,
+    build: runningBuild(),
     systemInstallation: systemInstallationPresent,
     profileRecord: readInstallationProfileRecord,
   });
@@ -1129,21 +1132,6 @@ export const createRuntimeLogger = (
   write: (level: 'debug' | 'info' | 'warn' | 'error', payload: string) => void,
 ): RuntimeLogger => new ConsoleLogger({}, { write });
 
-const releaseDirectoryOf = (moduleDirectory: string): string | undefined => {
-  let directory = moduleDirectory;
-  for (;;) {
-    if (
-      existsSync(path.join(directory, 'pnpm-workspace.yaml')) ||
-      existsSync(path.join(directory, 'lib', 'cli', 'release.json'))
-    ) {
-      return directory;
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return undefined;
-    directory = parent;
-  }
-};
-
 const realDirectory = (directory: string): string => {
   try {
     return realpathSync(directory);
@@ -1188,7 +1176,7 @@ export const createDaemonLogger = (input: {
       pathPlaceholders: directoryPlaceholders([
         [located?.stateDirectory, '<state>'],
         [located?.configDirectory, '<config>'],
-        [releaseDirectoryOf(path.dirname(fileURLToPath(import.meta.url))), '<release>'],
+        [buildRootOf(path.dirname(fileURLToPath(import.meta.url)))?.root, '<release>'],
         [located?.homeDirectory, '<home>'],
       ]),
       write: (_level, payload) => {

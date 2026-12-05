@@ -1,6 +1,7 @@
 import {
   systemInstallationPresent,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import {
   resolveInstallationLayout,
@@ -26,6 +27,7 @@ export const locateInstallationEndpoint = (input: {
   readonly env: NodeJS.ProcessEnv;
 }): InstallationEndpoint => {
   const located = resolveInstallationLayout({
+    build: runningBuild(),
     ...input,
     systemInstallation: systemInstallationPresent,
     profileRecord: readInstallationProfileRecord,

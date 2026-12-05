@@ -4156,7 +4156,7 @@ describe("the agent's own computer profile", () => {
   it('switches an enrolled install between profiles in one step and keeps its state directory', async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, '.local', 'state', 'stendar');
+      const state = join(paths.home, '.local', 'state', 'stendar-dev');
       await mkdir(state, { recursive: true, mode: 0o700 });
       await writeFile(join(state, 'product.sqlite'), '');
       await writeFile(join(paths.config, 'installation-trust.json'), '{}\n');

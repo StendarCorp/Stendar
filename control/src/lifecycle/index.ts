@@ -19,6 +19,7 @@ export {
   setupReleaseRecordText,
   SYSTEM_INSTALLATION,
   unreadableProfileRecordText,
+  type InstallationBuild,
   type InstallationLayout,
   type InstallationLayoutRefusal,
   type InstallationProfile,
