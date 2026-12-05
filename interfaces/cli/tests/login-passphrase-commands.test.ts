@@ -85,8 +85,10 @@ const scratch = (prefix: string) => {
 
 class CountedInput extends Readable implements SecretInputStream {
   reads = 0;
-  constructor(private readonly content: string) {
+  private readonly content: string;
+  constructor(content: string) {
     super();
+    this.content = content;
   }
   override _read(): void {
     this.reads += 1;

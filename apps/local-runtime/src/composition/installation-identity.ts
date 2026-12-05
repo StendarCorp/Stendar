@@ -1,9 +1,9 @@
 import { createPublicKey, X509Certificate } from 'node:crypto';
-import {
-  type InstallationTrustPublisherResource,
-  type InstallationTrustRecord,
-  type InstallationIdentityPublicMaterial,
-  type ProtectedSecretCustodyResource,
+import type {
+  InstallationTrustPublisherResource,
+  InstallationTrustRecord,
+  InstallationIdentityPublicMaterial,
+  ProtectedSecretCustodyResource,
 } from '@stendar/control/resources';
 import {
   installationId,

@@ -50,7 +50,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
-import { type InstallationIdentityGenerationStore } from './installation-identity.js';
+import type { InstallationIdentityGenerationStore } from './installation-identity.js';
 
 const legacyAuditFileName = 'audit.v1.jsonl';
 const legacyRuntimeStateFileName = 'runtime-state.v1.sqlite';

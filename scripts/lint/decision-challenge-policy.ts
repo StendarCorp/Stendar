@@ -1,4 +1,4 @@
-import { type Node, type Plugin } from './plugin-api.ts';
+import type { Node, Plugin } from './plugin-api.ts';
 
 const settleNames: ReadonlySet<string> = new Set([
   'spendDecisionChallenge',

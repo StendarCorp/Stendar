@@ -151,8 +151,11 @@ export const createInstallationTrustRecordReader = (
 });
 
 export class SystemEndpointUntrusted extends Error {
-  constructor(readonly path: string) {
+  readonly path: string;
+
+  constructor(path: string) {
     super(`${path} is not owned by the ${SYSTEM_INSTALLATION.serviceAccount} account`);
+    this.path = path;
     this.name = 'SystemEndpointUntrusted';
   }
 }

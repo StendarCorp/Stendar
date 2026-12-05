@@ -28,8 +28,11 @@ class StubAssertionResponse {
 
 class StubCredential {
   readonly rawId = Uint8Array.of(10, 11, 12);
+  readonly response: StubAttestationResponse | StubAssertionResponse;
 
-  constructor(readonly response: StubAttestationResponse | StubAssertionResponse) {}
+  constructor(response: StubAttestationResponse | StubAssertionResponse) {
+    this.response = response;
+  }
 }
 
 const withStubbedAuthenticator = async <A>(
