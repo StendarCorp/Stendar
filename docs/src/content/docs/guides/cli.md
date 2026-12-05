@@ -16,7 +16,7 @@ stendar --version
 
 ## How results print
 
-A command prints its result on stdout and its messages to you on stderr. When stdout is a terminal, the result shows one field per line, as `name: value`. A field that holds a list or an object shows its entries under its name, one level deeper, and each list entry starts with `-`. Field names, codes, and values keep the spelling of the JSON form. A text value shows without quotes. Line breaks, quotes, backslashes, and every character outside printable ASCII in it show as JSON escapes, so a value cannot add a line, move the cursor, or change the terminal.
+A command prints its result on stdout and its messages to you on stderr. When stdout is a terminal, the result shows one field per line, as `name: value`. A field that holds a list or an object shows its entries under its name, one level deeper, and each list entry starts with `-`. An empty list shows as `[]` and an empty object as `{}`. Field names, codes, and values keep the spelling of the JSON form. A name or a text value made of printable ASCII with no space, quote, or backslash shows as it is, unless it reads like a number, `true`, `false`, `null`, a list, or an object. Any other name or text value shows in double quotes, with JSON escapes for line breaks, quotes, backslashes, and every character outside printable ASCII. So a value cannot add a line, pass for another row when it wraps, move the cursor, or change the terminal. Past 32 levels of nesting, the entry says to run the command with `--json`.
 
 ```text
 kind:         daemon-status
@@ -24,7 +24,7 @@ runState:     running
 bootIdentity: known
 ```
 
-When stdout is a pipe or a file, or when you pass `--json`, each result is one JSON line, as an agent or a script reads it. The guides write results in that JSON form. At a terminal, `{"kind":"paired","channelId":"mch_..."}` shows as a `kind: paired` line and a `channelId:` line. `stendar evidence verify` prints its report as indented JSON in every case.
+When stdout is a pipe or a file, or when you pass `--json`, each result is one JSON line, as an agent or a script reads it. The guides write results in that JSON form. At a terminal, `{"kind":"paired","channelId":"mch_..."}` shows as a `kind` line that says `paired` and a `channelId` line. `stendar evidence verify` prints its report as indented JSON in every case.
 
 ```bash
 stendar daemon status --json
@@ -102,7 +102,7 @@ The issued secret appears once, on stderr when stderr is a terminal or on the de
 - `requests decide --accept` also needs stderr on a terminal to show the terms, so `--output-fd` does not let it accept with stderr redirected.
 - If the secret cannot be shown after acceptance, the command exits `3` and prints the credential ID and `stendar credential revoke <credential-id>`. Revoke it and issue a new credential.
 
-JSON output and audit records contain the credential ID, not the secret.
+Command results and audit records contain the credential ID, not the secret.
 
 ### Accept a request at the terminal
 

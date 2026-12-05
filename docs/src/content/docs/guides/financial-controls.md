@@ -87,7 +87,7 @@ It also stops in these cases:
 - The terminal input cannot be read.
 - The terms no longer fit the terminal.
 
-When it finishes, or stops for one of the reasons above, it prints a JSON summary of what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
+When it finishes, or stops for one of the reasons above, it prints a `reviewed` result with what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
 
 `proposals review` runs only at a terminal. Unless standard input and standard error are both a terminal, it prints `proposals-review-declined`, exits `2`, and decides nothing. It refuses `--automation` and `--secret-fd`. One run reads up to ten pages of waiting proposals, newest first, and walks those oldest first. When more wait, it says so, and you run it again for the rest. The oldest of them wait until a later run reaches them.
 

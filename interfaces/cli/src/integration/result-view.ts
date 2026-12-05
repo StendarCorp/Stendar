@@ -1,4 +1,4 @@
-import { escapedTermsText } from '@stendar/control/contracts/decision-material';
+import { quotedTermsText } from '@stendar/control/contracts/decision-material';
 import { isTerminalOutput } from './terminal-terms.js';
 
 export interface ResultOutput {
@@ -7,54 +7,79 @@ export interface ResultOutput {
 
 const indentStep = '  ';
 const nestingLimit = 32;
+const tooDeep = '[nested too deep to show here, run the command with --json]';
+const bareText = /^[!#-[\]-~]+$/u;
+const spelledLikeOtherJson = /^(?:null|true|false)$|^-?[0-9]|^[[{]/u;
+
+type Shape =
+  | { readonly kind: 'record'; readonly fields: readonly (readonly [string, unknown])[] }
+  | { readonly kind: 'list'; readonly items: readonly unknown[] }
+  | { readonly kind: 'scalar'; readonly text: string };
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const scalarText = (value: unknown): string => {
-  if (typeof value === 'string') return value.length === 0 ? '""' : escapedTermsText(value);
-  return escapedTermsText(JSON.stringify(value) ?? 'null');
+const text = (value: string): string =>
+  bareText.test(value) && !spelledLikeOtherJson.test(value) ? value : quotedTermsText(value);
+
+const shapeOf = (value: unknown, depth: number): Shape => {
+  if (typeof value === 'string') return { kind: 'scalar', text: text(value) };
+  if (Array.isArray(value)) {
+    if (value.length === 0) return { kind: 'scalar', text: '[]' };
+    return depth < nestingLimit
+      ? { kind: 'list', items: value }
+      : { kind: 'scalar', text: tooDeep };
+  }
+  if (isRecord(value)) {
+    const fields = Object.entries(value);
+    if (fields.length === 0) return { kind: 'scalar', text: '{}' };
+    return depth < nestingLimit ? { kind: 'record', fields } : { kind: 'scalar', text: tooDeep };
+  }
+  return {
+    kind: 'scalar',
+    text: typeof value === 'number' || typeof value === 'boolean' ? String(value) : 'null',
+  };
 };
 
-const isNested = (value: unknown, depth: number): value is object =>
-  depth < nestingLimit &&
-  ((isRecord(value) && Object.keys(value).length > 0) ||
-    (Array.isArray(value) && value.length > 0));
-
-const nestedRows = (value: object, indent: string, depth: number): readonly string[] =>
-  Array.isArray(value)
-    ? value.flatMap((item: unknown) => itemRows(item, indent, depth))
-    : objectRows(isRecord(value) ? value : {}, indent, depth);
+const shapeRows = (shape: Shape, indent: string, depth: number): readonly string[] => {
+  switch (shape.kind) {
+    case 'scalar':
+      return [`${indent}${shape.text}`];
+    case 'list':
+      return shape.items.flatMap((item) => itemRows(item, indent, depth));
+    case 'record':
+      return fieldRows(shape.fields, indent, depth);
+  }
+};
 
 const itemRows = (item: unknown, indent: string, depth: number): readonly string[] => {
-  if (!isNested(item, depth + 1)) return [`${indent}- ${scalarText(item)}`];
   const nested = `${indent}${indentStep}`;
-  const [first = '', ...rest] = nestedRows(item, nested, depth + 1);
+  const [first = '', ...rest] = shapeRows(shapeOf(item, depth + 1), nested, depth + 1);
   return [`${indent}- ${first.slice(nested.length)}`, ...rest];
 };
 
-const objectRows = (
-  value: Readonly<Record<string, unknown>>,
+const fieldRows = (
+  fields: readonly (readonly [string, unknown])[],
   indent: string,
   depth: number,
 ): readonly string[] => {
-  const fields = Object.entries(value).map(([key, field]) => ({
-    label: `${escapedTermsText(key)}:`,
-    field,
+  const rows = fields.map(([key, field]) => ({
+    label: `${text(key)}:`,
+    shape: shapeOf(field, depth + 1),
   }));
   const width = Math.max(
     0,
-    ...fields.filter(({ field }) => !isNested(field, depth + 1)).map(({ label }) => label.length),
+    ...rows.filter(({ shape }) => shape.kind === 'scalar').map(({ label }) => label.length),
   );
-  return fields.flatMap(({ label, field }) =>
-    isNested(field, depth + 1)
-      ? [`${indent}${label}`, ...nestedRows(field, `${indent}${indentStep}`, depth + 1)]
-      : [`${indent}${label.padEnd(width)} ${scalarText(field)}`],
+  return rows.flatMap(({ label, shape }) =>
+    shape.kind === 'scalar'
+      ? [`${indent}${label.padEnd(width)} ${shape.text}`]
+      : [`${indent}${label}`, ...shapeRows(shape, `${indent}${indentStep}`, depth + 1)],
   );
 };
 
 export const renderResult = (value: Readonly<Record<string, unknown>>): string =>
-  `${(Object.keys(value).length === 0 ? ['{}'] : objectRows(value, '', 0)).join('\n')}\n`;
+  `${shapeRows(shapeOf(value, 0), '', 0).join('\n')}\n`;
 
 type PrintedLine =
   | { readonly kind: 'result'; readonly result: Readonly<Record<string, unknown>> }

@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
@@ -110,11 +112,17 @@ describe('stendar command results on stdout', () => {
 });
 
 describe('the terminal form of a command result', () => {
-  it('keeps every field name and code as the JSON spells it and aligns the values', () => {
+  it('keeps every field name, code and value as the JSON spells it', () => {
     expect(
       renderResult({ kind: 'paired', channelId: 'mch_1', confirmed: true, capUsd: 50, note: null }),
     ).toBe(
       'kind:      paired\nchannelId: mch_1\nconfirmed: true\ncapUsd:    50\nnote:      null\n',
+    );
+  });
+
+  it('aligns the values of the plain fields of one object', () => {
+    expect(renderResult({ id: 'a', longerName: 'b', nested: { x: 'c' } })).toBe(
+      'id:         a\nlongerName: b\nnested:\n  x: c\n',
     );
   });
 
@@ -153,13 +161,33 @@ describe('the terminal form of a command result', () => {
     ).toBe('requestId: req_1\nresult:\n  kind: command-failed\n  code: RELAY_DISABLED\n');
   });
 
+  it('quotes text that holds a space, so a long value that wraps cannot pass for a row', () => {
+    const value = `ok${' '.repeat(100)}kind: approved`;
+
+    expect(renderResult({ note: value })).toBe(`note: "${value}"\n`);
+  });
+
+  it('quotes text spelled like a JSON null, boolean, number, list or object', () => {
+    expect(renderResult({ a: 'null', b: 'true', c: '42', d: '-1', e: '[]', f: '{}' })).toBe(
+      'a: "null"\nb: "true"\nc: "42"\nd: "-1"\ne: "[]"\nf: "{}"\n',
+    );
+  });
+
+  it('quotes a field name that holds a space, so it cannot pass for a nested row or a list entry', () => {
+    expect(renderResult({ '  outcome': 'accepted', '- injected': 'y' })).toBe(
+      '"  outcome":  accepted\n"- injected": y\n',
+    );
+  });
+
   it('escapes line breaks, quotes, backslashes and every character outside printable ASCII', () => {
     expect(
       renderResult({
         'na\u001bme': 'Ada\nplatformUserId: 1',
         owner: 'Zo\u00eb "\\u001b"\u0007',
       }),
-    ).toBe('na\\u001bme: Ada\\nplatformUserId: 1\nowner:      Zo\\u00eb \\"\\\\u001b\\"\\u0007\n');
+    ).toBe(
+      '"na\\u001bme": "Ada\\nplatformUserId: 1"\nowner:        "Zo\\u00eb \\"\\\\u001b\\"\\u0007"\n',
+    );
   });
 
   it('shows a field named like an object prototype property as an ordinary field', () => {
@@ -168,15 +196,16 @@ describe('the terminal form of a command result', () => {
     );
   });
 
-  it('shows a result nested deeper than it indents as JSON text on one line', () => {
+  it('stops nesting at a fixed depth and points to --json for the rest', () => {
     let deep: unknown = 'bottom';
-    for (let level = 0; level < 3000; level += 1) deep = { next: deep };
+    for (let level = 0; level < 5000; level += 1) deep = [deep];
 
-    const shown = renderResult({ deep });
+    const lines = renderResult({ deep }).trimEnd().split('\n');
 
-    const lines = shown.trimEnd().split('\n');
     expect(lines.length).toBeLessThan(40);
-    expect(lines.at(-1)).toMatch(/^ +next: \{\\"next\\":.*\\"bottom\\"\}+$/u);
+    expect(lines.at(-1)).toMatch(
+      /- \[nested too deep to show here, run the command with --json\]$/u,
+    );
   });
 });
 
@@ -208,5 +237,58 @@ describe('the --json request', () => {
       requestsJson(['invoke', '--', '--json']),
       requestsJson(['relay', 'status']),
     ]).toEqual([true, true, false, false]);
+  });
+});
+
+const builtCli = fileURLToPath(new URL('../dist/bin/stendar.js', import.meta.url));
+
+const ptyRunner = `
+import json, os, pty, sys
+argv = json.loads(sys.argv[1])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(argv[0], argv)
+chunks = []
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    chunks.append(data)
+_, status = os.waitpid(pid, 0)
+sys.stdout.write(json.dumps({"code": os.waitstatus_to_exitcode(status), "output": b"".join(chunks).decode()}))
+`;
+
+const builtCliOnTerminal = (args: readonly string[]): { code: unknown; output: unknown } => {
+  const run = spawnSync(
+    'python3',
+    ['-I', '-c', ptyRunner, JSON.stringify([process.execPath, builtCli, ...args])],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: freshInstallation().HOME } },
+  );
+  const parsed: unknown = JSON.parse(run.stdout);
+  return typeof parsed === 'object' && parsed !== null && 'code' in parsed && 'output' in parsed
+    ? { code: parsed.code, output: parsed.output }
+    : { code: undefined, output: undefined };
+};
+
+describe('a retired command run from the built stendar at a terminal', () => {
+  it('shows its retired result one field per line and exits 2', () => {
+    expect(existsSync(builtCli)).toBe(true);
+
+    const run = builtCliOnTerminal(['init']);
+
+    expect(run.code).toBe(2);
+    expect(run.output).toMatch(
+      /^requestId: +req_[0-9a-f]{32}\r\nresult:\r\n {2}kind: +retired\r$/mu,
+    );
+  });
+
+  it('prints its retired result as one JSON line with --json and exits 2', () => {
+    const run = builtCliOnTerminal(['init', '--json']);
+
+    expect(run.code).toBe(2);
+    expect(run.output).toMatch(/^\{"requestId":"req_[0-9a-f]{32}","result":\{"kind":"retired"/mu);
   });
 });

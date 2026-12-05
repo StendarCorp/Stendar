@@ -2893,8 +2893,7 @@ describe('setup and login ceremonies', () => {
         /^stendar_credential_ncr_[0-9a-f]{32}_\S+\n$/u,
       );
       expect(decided.output).not.toContain('stendar_credential_');
-      expect(decided.output).toMatch(/^ *kind: +decided\r$/mu);
-      expect(decided.output).toMatch(/^ *outcome: +accepted\r$/mu);
+      expect(decided.output).toMatch(/^kind: +decided\r\n(?:.+\r\n)*?outcome: +accepted\r$/mu);
     } finally {
       await release(paths);
     }

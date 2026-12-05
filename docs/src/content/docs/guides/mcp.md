@@ -242,9 +242,9 @@ Setup there asks whether a person watches the client and answers Stendar's appro
 - On [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer), setup sets up every client as unattended, and refuses `--watched` and `--scope actions:approve-on-card`.
 - On any other install, setup treats the client as watched, and `--unattended` still leaves out the card scope.
 
-A watched client gets the default scopes, including `actions:approve-on-card`, so a card answer from it counts as your approval. An unattended client cannot approve a trade by card. If a proposal needs your decision, review it with `stendar proposals` or decide it in another place you configured, such as Telegram. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The JSON report gives the answer as `attendance`, `watched` or `unattended`.
+A watched client gets the default scopes, including `actions:approve-on-card`, so a card answer from it counts as your approval. An unattended client cannot approve a trade by card. If a proposal needs your decision, review it with `stendar proposals` or decide it in another place you configured, such as Telegram. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The result gives the answer as `attendance`, `watched` or `unattended`.
 
-When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no AI client file and no SSH file. In the JSON report these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
+When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no AI client file and no SSH file. In the result these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
 
 To approve proposals away from a system installation's terminal, set up another place to decide: a watched client, Telegram, or a paired phone. Without one, setup warns once and `stendar doctor` shows `no_off_host_approval_route`. You can still decide a waiting proposal at the terminal before it expires. These count as a place to decide away from the terminal:
 
@@ -252,7 +252,7 @@ To approve proposals away from a system installation's terminal, set up another 
 - A messaging channel that is active in `approve-and-reject` mode, while no conflict pauses it.
 - A paired phone, once it holds a passkey, and only while the relay is on.
 
-The JSON report of `mcp setup` gives the result as `offHostRoute`:
+The result of `mcp setup` gives the result as `offHostRoute`:
 
 - `present` when at least one of those places exists.
 - `none` when none exists.

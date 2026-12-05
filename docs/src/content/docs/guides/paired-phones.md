@@ -111,7 +111,7 @@ stendar relay pair --name "My phone"
 1. Open the pairing link on your phone. The terminal shows the link, a QR code if there is enough room, and the pairing expiry. The link works once, for 10 minutes. Keep it private. The first person to open it can start pairing, and finishing requires the code in the next step.
 2. When the phone opens the link, the terminal shows a random six-digit code, and the phone asks for it.
 3. Type that code on the phone. The phone never sends the code. It proves to the daemon that it knows the code, and the daemon proves the same back, over the encrypted pairing channel. When the proof matches, the daemon stores the phone as a messaging channel in mode notify and sends the phone its own relay mailbox over the same channel. It waits up to 30 seconds for the phone to open that mailbox.
-4. Wait for the terminal to print `kind: paired` and the phone's `channelId`. Keep the `channelId` for [setting the phone's decision mode](#set-what-a-phone-may-decide). You can find it later with `stendar relay devices list`.
+4. Wait for the terminal to print a `kind` line that says `paired`, and the phone's `channelId`. Keep the `channelId` for [setting the phone's decision mode](#set-what-a-phone-may-decide). You can find it later with `stendar relay devices list`.
 
 At the start, the command prints `{"kind":"pairing-started","pairingId","expiresAt"}` on stdout and sends the link and QR code to stderr. It exits `0` once the phone pairs.
 

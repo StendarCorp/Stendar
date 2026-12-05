@@ -305,7 +305,7 @@ const withCommandOptions = (
 export const registerIntegrationCommands = (
   program: Command,
   dependencies: IntegrationCommandDependencies = {},
-): void => {
+): IntegrationRuntime => {
   program.option(jsonFlag, 'Print each result as one JSON line, also at a terminal');
   let json = false;
   const resolved = resolveIntegrationRuntime(dependencies.runtime);
@@ -536,6 +536,7 @@ export const registerIntegrationCommands = (
       return prepare({ kind: 'status', humanId: options.human }, options);
     },
   );
+  return runtime;
 };
 
 export const runIntegrationArgv = async (
@@ -554,7 +555,7 @@ export const runIntegrationArgv = async (
       runtime.stderr.write(text);
     },
   });
-  registerIntegrationCommands(program, { runtime });
+  const commandRuntime = registerIntegrationCommands(program, { runtime });
   try {
     await program.parseAsync(argv, { from: 'user' });
   } catch (error) {
@@ -563,7 +564,7 @@ export const runIntegrationArgv = async (
         runtime.setExitCode(integrationExitCodes.success);
         return integrationExitCodes.success;
       }
-      reportCommandFailure(runtime, integrationExitCodes.rejection, error.message);
+      reportCommandFailure(commandRuntime, integrationExitCodes.rejection, error.message);
       return integrationExitCodes.rejection;
     }
     throw error;
