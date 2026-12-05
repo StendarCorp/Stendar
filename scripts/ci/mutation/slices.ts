@@ -36,36 +36,61 @@ const declaredName = (statement: ts.Statement): string | undefined => {
     : undefined;
 };
 
-const lineRange = (range: DeclarationRange): string => {
-  const file = ts.createSourceFile(
-    range.path,
-    readFileSync(`${root}${range.path}`, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
+const sourceFile = (path: string): ts.SourceFile =>
+  ts.createSourceFile(path, readFileSync(`${root}${path}`, 'utf8'), ts.ScriptTarget.Latest, true);
+
+const lineOf = (file: ts.SourceFile, position: number): number =>
+  file.getLineAndCharacterOfPosition(position).line + 1;
+
+const nestedStatement = (outer: ts.Node, name: string): ts.Statement | undefined =>
+  ts.forEachChild(outer, (child) =>
+    ts.isVariableStatement(child) && declaredName(child) === name
+      ? child
+      : nestedStatement(child, name),
   );
-  const lineOf = (position: number): number =>
-    file.getLineAndCharacterOfPosition(position).line + 1;
-  const nestedStatement = (outer: ts.Node, name: string): ts.Statement | undefined =>
-    ts.forEachChild(outer, (child) =>
-      ts.isVariableStatement(child) && declaredName(child) === name
-        ? child
-        : nestedStatement(child, name),
+
+const boundaryStatement = (file: ts.SourceFile, boundary: string): ts.Statement => {
+  const [name, inner, ...deeper] = boundary.split('.');
+  const outer =
+    deeper.length === 0
+      ? file.statements.find((candidate) => declaredName(candidate) === name)
+      : undefined;
+  const statement =
+    outer === undefined || inner === undefined ? outer : nestedStatement(outer, inner);
+  if (statement === undefined) {
+    throw new Error(
+      `${file.fileName} has no declaration named ${boundary}; move the mutation slice boundary to a top-level declaration it has, or to outer.inner for a variable declared inside one`,
     );
-  const startOf = (boundary: string): number => {
-    const [name, inner] = boundary.split('.');
-    const outer = file.statements.find((candidate) => declaredName(candidate) === name);
-    const statement =
-      outer === undefined || inner === undefined ? outer : nestedStatement(outer, inner);
-    if (statement === undefined) {
-      throw new Error(
-        `${range.path} has no declaration named ${boundary}; move the mutation slice boundary to a top-level declaration it has, or to outer.inner for a variable declared inside one`,
-      );
-    }
-    return lineOf(statement.getStart(file));
-  };
+  }
+  return statement;
+};
+
+const lineRange = (range: DeclarationRange): string => {
+  const file = sourceFile(range.path);
+  const startOf = (boundary: string): number =>
+    lineOf(file, boundaryStatement(file, boundary).getStart(file));
   const first = range.from === undefined ? 1 : startOf(range.from);
-  const last = range.before === undefined ? lineOf(file.end) : startOf(range.before) - 1;
+  const last = range.before === undefined ? lineOf(file, file.end) : startOf(range.before) - 1;
   return `${range.path}:${String(first)}-${String(last)}`;
+};
+
+export const nodesAcrossBoundary = (input: {
+  readonly path: string;
+  readonly boundary: string;
+}): readonly string[] => {
+  const file = sourceFile(input.path);
+  const statement = boundaryStatement(file, input.boundary);
+  const splitLine = lineOf(file, statement.getStart(file));
+  const across: string[] = [];
+  for (let node = statement.parent; !ts.isSourceFile(node); node = node.parent) {
+    if (
+      (ts.isFunctionLike(node) || ts.isBlock(node)) &&
+      lineOf(file, node.getStart(file)) < splitLine
+    ) {
+      across.unshift(`${String(lineOf(file, node.getStart(file)))} ${ts.SyntaxKind[node.kind]}`);
+    }
+  }
+  return across;
 };
 
 export const mutatePattern = (target: MutateTarget): string =>
