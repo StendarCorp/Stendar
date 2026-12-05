@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { onRequest } from '../../docs/functions/_middleware.ts';
@@ -109,6 +110,14 @@ describe('built documentation for agents', () => {
 describe('documentation HTTP responses', () => {
   const request = (path: string) => new Request(new URL(path, 'https://docs.stendar.com'));
   const publicSite = { DOCS_PUBLIC_LAUNCH: 'true' };
+  it('opens the production Pages deployment and keeps preview deployments gated', () => {
+    const config = getStaticTOMLValue(
+      parseTOML(readFileSync(new URL('wrangler.toml', docs), 'utf8')),
+    );
+    expect(config).toHaveProperty('env.production.vars.DOCS_PUBLIC_LAUNCH', 'true');
+    expect(config).not.toHaveProperty('vars.DOCS_PUBLIC_LAUNCH', 'true');
+    expect(config).not.toHaveProperty('env.preview.vars.DOCS_PUBLIC_LAUNCH', 'true');
+  });
   const page = async () => new Response('docs', { headers: { 'cache-control': 'no-cache' } });
 
   it('keeps unpublished documentation private and outside browser caches', async () => {
