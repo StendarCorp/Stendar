@@ -182,7 +182,7 @@ The full reported test name, including enclosing suites, identifies the observed
 
 Expected results come from an interface contract, domain invariant, protocol specification, or independent example. Do not recompute the expected value with the production algorithm or copy current output without an independent contract.
 
-Write focused unit tests alongside new behavior, not as a batch after implementation. A real bug fix gets a regression test that would have caught it. Multi-step user flows need integration tests. Prefer fewer tests that prove the behavior over repeated smoke tests or assertions of facts the compiler already proves. Work test first through the [tdd](./.agents/skills/tdd/SKILL.md) skill; it follows this contract.
+Write focused unit tests alongside new behavior, not as a batch after implementation. A bug fix adds one regression test, not one per call site. Put that test on the code the fix changed, so that reverting the fix makes it fail. Each call site keeps at most one test that proves it uses that code. Multi-step user flows need integration tests. Prefer fewer tests that prove the behavior over repeated smoke tests or assertions of facts the compiler already proves. Work test first through the [tdd](./.agents/skills/tdd/SKILL.md) skill; it follows this contract.
 
 #### Doubles and interactions
 
@@ -206,6 +206,7 @@ A test is invalid when its only claim is that:
 
 - A typed export, field, method, or component exists.
 - A value has the static shape that TypeScript already proves.
+- A file path, export, or module member does not exist, and the test runs no code that would remove it.
 - A configuration table contains the same literals as its declaration.
 - A function returns the supplied fixture or constant without a meaningful transformation.
 - One declarative row behaves like every other row under the same invariant, but each row has a copied test.
