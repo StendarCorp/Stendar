@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,6 +88,8 @@ const realToolLocations = (
   };
 };
 
+const absentEntryCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
+
 const runtimeVariablePrefix = 'STENDAR_LOCAL_RUNTIME_';
 const keychainServiceVariable = `${runtimeVariablePrefix}SECRET_SERVICE`;
 
@@ -143,7 +145,14 @@ export default async function setup(project: Pick<TestProject, 'provide'>): Prom
   const { SYSTEM_INSTALLATION } = await import('../control/src/lifecycle/system-installation.ts');
   const { home, restore } = isolateHome(process.env, {
     platform: process.platform,
-    systemInstallation: () => existsSync(SYSTEM_INSTALLATION.unitPath),
+    systemInstallation: () => {
+      try {
+        lstatSync(SYSTEM_INSTALLATION.unitPath);
+        return true;
+      } catch (cause) {
+        return !(cause instanceof Error && 'code' in cause && absentEntryCodes.has(cause.code));
+      }
+    },
   });
   project.provide('isolatedHome', home);
   return restore;

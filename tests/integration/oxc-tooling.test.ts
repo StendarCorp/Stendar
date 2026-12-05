@@ -421,6 +421,10 @@ describe('integration: runtime test syntax through root lint', () => {
       `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nimport { isolatedChildEnvironment } from '../isolated-home.js';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { ...isolatedChildEnvironment(), PATH: process.env.PATH } }).status).toBe(0); });`,
     ],
     [
+      'a child process environment taken from a destructured options constant',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nconst options = { env: { ...process.env, HOME: '/tmp/h' }, cwd: '/tmp' };\nconst { env } = options;\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env }).status).toBe(0); });`,
+    ],
+    [
       'a child process environment that sets HOME to a folder of its own',
       `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nimport { tmpdir } from 'node:os';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { PATH: process.env.PATH, HOME: tmpdir() } }).status).toBe(0); });`,
     ],

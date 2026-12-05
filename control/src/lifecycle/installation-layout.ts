@@ -206,7 +206,7 @@ export type InstallationLayout =
 export type InstallationLayoutRefusal = Exclude<InstallationLayout, { readonly kind: 'located' }>;
 
 export const unreadableProfileRecordText = (recordPath: string): string =>
-  `The install profile record ${recordPath} could not be read. Repair it, or remove it. Once it is removed, Stendar looks for its state in the default directory, so on the agent's own computer profile run stendar setup --profile agent-computer to record ~/stendar/state again.`;
+  `The install profile record ${recordPath} could not be read. Repair it, or remove it. Once it is removed, Stendar looks for its state in the default directory, so on the agent's own computer profile run stendar setup --profile agent-computer to record the state folder of that profile again.`;
 
 const systemLayout = (home: string | undefined): InstallationLayout => ({
   kind: 'located',

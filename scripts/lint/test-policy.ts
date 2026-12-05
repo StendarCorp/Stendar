@@ -1134,7 +1134,8 @@ const plugin: Plugin = {
           return definition?.type === 'Variable' &&
             definition.parent?.type === 'VariableDeclaration' &&
             definition.parent.kind === 'const' &&
-            definition.node.type === 'VariableDeclarator'
+            definition.node.type === 'VariableDeclarator' &&
+            definition.node.id.type === 'Identifier'
             ? environments(definition.node.init, seen)
             : [];
         };

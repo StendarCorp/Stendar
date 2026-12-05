@@ -45,6 +45,14 @@ describe('finding the build that a module belongs to', () => {
     expect(buildRootOf(path.join(root, 'lib/cli/dist/bin'))).toEqual({ build: 'release', root });
   });
 
+  it('names a checkout kept inside a folder that holds a release stamp by its workspace file', () => {
+    const root = tree(['lib/cli/release.json', 'work/stendar/pnpm-workspace.yaml']);
+    expect(buildRootOf(path.join(root, 'work/stendar/control/dist'))).toEqual({
+      build: 'source',
+      root: path.join(root, 'work/stendar'),
+    });
+  });
+
   it('finds neither build for a module outside a release and a checkout', () => {
     const root = tree(['lib/x.js']);
     expect(buildRootOf(path.join(root, 'lib'))).toBeUndefined();

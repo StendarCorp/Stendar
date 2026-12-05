@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Socket } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   parseSetupReleaseRecord,
@@ -721,8 +721,18 @@ const ancestorsOf = (directory: string): readonly string[] => {
 export const buildRootOf = (moduleDirectory: string): BuildRoot | undefined => {
   const ancestors = ancestorsOf(moduleDirectory);
   const release = ancestors.find((directory) => existsSync(join(directory, releaseStampPath)));
-  if (release !== undefined) return { build: 'release', root: release };
   const source = ancestors.find((directory) => existsSync(join(directory, 'pnpm-workspace.yaml')));
+  const releasePackages = release === undefined ? undefined : join(release, 'lib');
+  if (
+    release !== undefined &&
+    releasePackages !== undefined &&
+    (source === undefined ||
+      source.length <= release.length ||
+      source === releasePackages ||
+      source.startsWith(`${releasePackages}${sep}`))
+  ) {
+    return { build: 'release', root: release };
+  }
   return source === undefined ? undefined : { build: 'source', root: source };
 };
 
