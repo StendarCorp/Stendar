@@ -33,6 +33,10 @@ Stendar Corp. builds and maintains Stendar. See [Licence](#licence) for the lice
 
 The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Apart from that relay, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
 
+- [Privacy Notice](https://stendar.com/legal/privacy/)
+- [Terms](https://stendar.com/legal/terms)
+- [Risk](https://stendar.com/legal/risk)
+
 <a name="install-the-alpha"></a>
 
 ## Install the beta
