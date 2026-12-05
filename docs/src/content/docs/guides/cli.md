@@ -14,6 +14,22 @@ stendar --help
 stendar --version
 ```
 
+## How results print
+
+A command prints its result on stdout and its messages to you on stderr. When stdout is a terminal, the result shows one field per line, as `name: value`. A field that holds a list or an object shows its entries under its name, one level deeper, and each list entry starts with `-`. An empty list shows as `[]`, an empty object as `{}`, and empty text as `""`. Field names, codes, and values keep the spelling of the JSON form. A name or a text value made of printable ASCII with no space, quote, or backslash shows as it is, unless it is spelled like a JSON number, `true`, `false`, or `null`, or starts with `[` or `{`. Any other name or text value shows in double quotes, with JSON escapes for line breaks, quotes, backslashes, and every character outside printable ASCII. So a value cannot add a line, move the cursor, or change the terminal, and quotes show where a text value with spaces starts and ends. Past 32 levels of nesting, the entry says to run the command with `--json`.
+
+```text
+kind:         daemon-status
+runState:     running
+bootIdentity: known
+```
+
+When stdout is a pipe or a file, or when you pass `--json`, each result is one JSON line, as an agent or a script reads it. An agent or a script that parses a result passes `--json`, because some agent tools run commands in a terminal. The guides write results in that JSON form. At a terminal, `{"kind":"paired","channelId":"mch_..."}` shows as a `kind` line that says `paired` and a `channelId` line. `stendar evidence verify` prints its report as indented JSON in every case.
+
+```bash
+stendar daemon status --json
+```
+
 ## Enroll the first human
 
 ```bash
@@ -86,7 +102,7 @@ The issued secret appears once, on stderr when stderr is a terminal or on the de
 - `requests decide --accept` also needs stderr on a terminal to show the terms, so `--output-fd` does not let it accept with stderr redirected.
 - If the secret cannot be shown after acceptance, the command exits `3` and prints the credential ID and `stendar credential revoke <credential-id>`. Revoke it and issue a new credential.
 
-JSON output and audit records contain the credential ID, not the secret.
+Command results and audit records contain the credential ID, not the secret.
 
 ### Accept a request at the terminal
 
@@ -110,7 +126,7 @@ When the summary and the rows after it do not fit on one screen, the command sho
 
 A screen is the terminal's size, up to 80 columns and 24 rows. When the terminal reports no usable size, the command uses 80 columns and 24 rows. It chooses the screens for the terminal's size when it shows the first one.
 
-At a terminal, the command then asks you to type `yes`, and anything else leaves the request undecided. The prompt follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal). `--reject` needs no terminal. `stendar requests show <request-id>` prints the full request as JSON.
+At a terminal, the command then asks you to type `yes`, and anything else leaves the request undecided. The prompt follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal). `--reject` needs no terminal. `stendar requests show <request-id>` prints the full request.
 
 In each of these cases, the command exits `2` with `requests-decide-declined` and leaves the request undecided:
 
@@ -439,7 +455,7 @@ stendar doctor --secret-fd <fd>
 
 When the relay is on, doctor also [fetches the phone page files from the relay](/guides/troubleshooting/#phone-page). Doctor keeps the report on your machine. The login records its usual state, such as the login throttle. Doctor applies no fixes.
 
-Stdout carries the report as one JSON line, `{"kind":"doctor","parts":[...]}`. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
+Stdout carries the report `{"kind":"doctor","parts":[...]}`, which a terminal shows one field per line, as [How results print](#how-results-print) describes. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
 
 Stderr carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.` A report longer than 4,000 characters adds a line that suggests email to support@stendar.com instead of the contact form.
 

@@ -357,6 +357,7 @@ export const chromeStartupPhases = {
   spawnRequested: 'browser spawn requested',
   devtoolsListening: 'DevTools listening',
   devtoolsConnected: 'DevTools connected',
+  pageReady: 'page ready',
 } as const;
 
 type ChromeStartupPhase = (typeof chromeStartupPhases)[keyof typeof chromeStartupPhases];
@@ -403,5 +404,7 @@ export const openChromePage = async (options: {
     readiness.abort();
   }
   options.onStartupPhase?.(chromeStartupPhases.devtoolsConnected);
-  return pageFromSocket(pageSocket, output, waits);
+  const page = await pageFromSocket(pageSocket, output, waits);
+  options.onStartupPhase?.(chromeStartupPhases.pageReady);
+  return page;
 };

@@ -107,6 +107,23 @@ const ELEMENT_NAME = '[A-Za-z][A-Za-z0-9_.:-]*';
 const ELEMENT_OPEN_TAG_PATTERN = new RegExp(`<(${ELEMENT_NAME})(?:\\s[^<>]*)?(?<!\\/)>`, 'g');
 const ELEMENT_CLOSE_TAG_PATTERN = new RegExp(`</(${ELEMENT_NAME})\\s*>`, 'g');
 const UNCLOSED_ELEMENT_VALUE_PATTERN = /[A-Za-z0-9_+/=-][^\n<]*/y;
+const ELEMENT_TAG_START_PATTERN = new RegExp(`<(${ELEMENT_NAME})(?=[\\s/>])`, 'g');
+const ATTRIBUTE_AT_PATTERN =
+  /[\s\p{Cf}]*((?:[^\s\p{Cf}=<>/]|\/(?!>))*)[\s\p{Cf}]*(=[\s\p{Cf}]*)?/uy;
+const UNQUOTED_ATTRIBUTE_VALUE_PATTERN = /(?:[^\s\p{Cf}<>/]|\/(?!>))*/uy;
+const ATTRIBUTE_NAMING_KEY_PATTERN = /^(?:key|name)$/i;
+const NESTED_TAG_PASSES = 3;
+const CALL_ARGUMENT = String.raw`:?(?:[@$]{0,2}[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*[?!]?|[0-9]+|"[^"\r\n]*"|'[^'\r\n]*')`;
+const SECRET_CALL_PAIR_PATTERN = new RegExp(
+  String.raw`${KEY_RUN_START}${KEY_LEAD}(${KEY_RUN})[?!]?(?:${SEPARATOR_CHARACTER_CLASS}*\(\s*|${SEPARATOR_CHARACTER_CLASS}+)(?:\{\s*)?(?:${CALL_ARGUMENT}\s*,\s*){0,8}${CALL_ARGUMENT}\s*=>\s*`,
+  'gu',
+);
+const DESCRIPTIVE_ATTRIBUTE_NAMES: ReadonlySet<string> = new Set([
+  'encoding',
+  'type',
+  'xml:lang',
+  'xml:space',
+]);
 const HEADER_PAIR_SOURCE = String.raw`(?!(?<=\\)\\)(\\*${QUOTE_CHARACTER_CLASS})([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+|cookie|authorization)\1${SEPARATOR_CHARACTER_CLASS}*,\s*(?=\\*${QUOTE_CHARACTER_CLASS})`;
 const HEADER_PAIR_IN_TEXT_PATTERN = new RegExp(HEADER_PAIR_SOURCE, 'giu');
 const KEY_AT_PATTERN = new RegExp(
@@ -144,6 +161,7 @@ const WORD_LIST_KEY_PATTERN = /mnemonic|seed|phrase/i;
 const HEADER_LINE_KEY_PATTERN = /(?:^|[.-])(?:set-)?cookie$/i;
 const COOKIE_KEY_PATTERN = /cookies?$/i;
 const OPENING_QUOTE_PATTERN = new RegExp(String.raw`^\\*${QUOTE_CHARACTER_CLASS}`, 'u');
+const QUOTE_AT_PATTERN = new RegExp(String.raw`\\*${QUOTE_CHARACTER_CLASS}`, 'uy');
 const COMMENT_START_PATTERN = /^\/\/(?:\s|$)/u;
 const OPENING_QUOTE_CONTEXT_PATTERN = new RegExp(String.raw`(?<=(?:^|[\s([{,:=<>])\p{Cf}*)`, 'uy');
 const ASSIGNMENT_CHARACTER_PATTERN = /[:=\uff1a]/u;
@@ -768,17 +786,125 @@ const elementValueEnd = (
   return valueStart + (unclosed.exec(text)?.[0].length ?? 0);
 };
 
-const sensitiveElementSpans = (text: string): readonly Span[] => {
-  const tags = {
-    openings: tagsByName(text, ELEMENT_OPEN_TAG_PATTERN),
-    closings: tagsByName(text, ELEMENT_CLOSE_TAG_PATTERN),
-  };
+const withoutPrefix = (name: string): string => name.slice(name.lastIndexOf(':') + 1);
+
+const namesSecretElement = (name: string): boolean => isSensitiveContextKey(withoutPrefix(name));
+
+const elementTags = (text: string): ElementTags => ({
+  openings: tagsByName(text, ELEMENT_OPEN_TAG_PATTERN),
+  closings: tagsByName(text, ELEMENT_CLOSE_TAG_PATTERN),
+});
+
+const sensitiveElementSpans = (text: string, tags: ElementTags): readonly Span[] => {
   const spans: Span[] = [];
   for (const found of text.matchAll(new RegExp(ELEMENT_OPEN_TAG_PATTERN.source, 'g'))) {
     const name = found[1] ?? '';
-    if (!isSensitiveContextKey(name.slice(name.lastIndexOf(':') + 1))) continue;
+    if (!namesSecretElement(name) && !tagNamesSecret(found[0], name)) continue;
     const start = found.index + found[0].length;
     spans.push({ start, end: elementValueEnd(text, name, start, tags) });
+  }
+  return spans;
+};
+
+interface ElementAttribute {
+  readonly name: string;
+  readonly value: Span;
+}
+
+interface AttributeValue {
+  readonly value: Span;
+  readonly end: number;
+  readonly closed: boolean;
+}
+
+const attributeValueAt = (text: string, start: number): AttributeValue => {
+  const quote = stickyMatch(QUOTE_AT_PATTERN, text, start)?.[0];
+  if (quote !== undefined) {
+    const end = quotedValueEnd(text, start, quote);
+    const closed = end - start > quote.length && text.charAt(end - 1) === quote.at(-1);
+    return {
+      value: { start: start + quote.length, end: closed ? end - quote.length : end },
+      end,
+      closed,
+    };
+  }
+  const end = start + (stickyMatch(UNQUOTED_ATTRIBUTE_VALUE_PATTERN, text, start)?.[0].length ?? 0);
+  return { value: { start, end }, end, closed: true };
+};
+
+const elementAttributes = (
+  text: string,
+  start: number,
+): { attributes: readonly ElementAttribute[]; end: number } => {
+  const attributes: ElementAttribute[] = [];
+  let index = start;
+  for (
+    let found = stickyMatch(ATTRIBUTE_AT_PATTERN, text, index);
+    found !== null && found[0].length > 0;
+    found = stickyMatch(ATTRIBUTE_AT_PATTERN, text, index)
+  ) {
+    index += found[0].length;
+    if (found[2] === undefined) continue;
+    const assigned = attributeValueAt(text, index);
+    attributes.push({ name: found[1] ?? '', value: assigned.value });
+    index = Math.max(assigned.end, index);
+    if (!assigned.closed) break;
+  }
+  return { attributes, end: index };
+};
+
+const namesSecret = ({ name, value }: ElementAttribute, text: string): boolean =>
+  ATTRIBUTE_NAMING_KEY_PATTERN.test(withoutPrefix(name)) &&
+  isSensitiveContextKey(text.slice(value.start, value.end));
+
+const tagNamesSecret = (tag: string, name: string): boolean =>
+  elementAttributes(tag, name.length + 1).attributes.some((attribute) =>
+    namesSecret(attribute, tag),
+  );
+
+const secretTagSpans = (
+  text: string,
+  found: RegExpExecArray,
+  tags: ElementTags,
+): { readonly spans: readonly Span[]; readonly end: number } => {
+  const name = found[1] ?? '';
+  const { attributes, end } = elementAttributes(text, found.index + found[0].length);
+  const namedAttributes = new Set(attributes.filter((attribute) => namesSecret(attribute, text)));
+  if (namedAttributes.size === 0 && !namesSecretElement(name)) return { spans: [], end };
+  const spans = attributes
+    .filter(
+      (attribute) =>
+        !namedAttributes.has(attribute) &&
+        !DESCRIPTIVE_ATTRIBUTE_NAMES.has(attribute.name.toLowerCase()),
+    )
+    .map((attribute) => attribute.value);
+  if (text.charAt(end) === '>') {
+    spans.push({ start: end + 1, end: elementValueEnd(text, name, end + 1, tags) });
+  }
+  return { spans, end };
+};
+
+const sensitiveElementTagSpans = (text: string, tags: ElementTags): readonly Span[] => {
+  const spans: Span[] = [];
+  const tagStart = new RegExp(ELEMENT_TAG_START_PATTERN.source, 'y');
+  let starts = Array.from(
+    text.matchAll(new RegExp(ELEMENT_TAG_START_PATTERN.source, 'g')),
+    (found) => found.index,
+  );
+  for (let pass = 0; pass < NESTED_TAG_PASSES && starts.length > 0; pass += 1) {
+    const inside: number[] = [];
+    let scannedUpTo = 0;
+    for (const start of starts) {
+      const found = start < scannedUpTo ? null : stickyMatch(tagStart, text, start);
+      if (found === null) {
+        inside.push(start);
+        continue;
+      }
+      const scanned = secretTagSpans(text, found, tags);
+      for (const span of scanned.spans) spans.push(span);
+      scannedUpTo = scanned.end;
+    }
+    starts = inside;
   }
   return spans;
 };
@@ -792,6 +918,19 @@ const sensitiveHeaderPairSpans = (text: string): readonly Span[] =>
       holder: 'plain',
       valueStart,
       resumeAt: valueStart,
+      holderClosed: true,
+    };
+  });
+
+const sensitiveCallPairSpans = (text: string): readonly Span[] =>
+  keyedValueSpans(text, SECRET_CALL_PAIR_PATTERN, (found) => {
+    const key = found[1] ?? '';
+    return {
+      key,
+      keyStart: found.index,
+      holder: 'plain',
+      valueStart: found.index + found[0].length,
+      resumeAt: found.index + key.length,
       holderClosed: true,
     };
   });
@@ -961,13 +1100,18 @@ const removedBy = (
 };
 
 const baselinePasses = [baselineShapeSpans, baselineAssignmentSpans];
-const sensitiveKeyedSpans = (text: string): readonly Span[] => [
-  ...sensitiveAssignmentSpans(text),
-  ...sensitiveQuotedSpacedKeySpans(text),
-  ...sensitiveElementSpans(text),
-  ...sensitiveHeaderPairSpans(text),
-  ...sensitiveFlagSpans(text),
-];
+const sensitiveKeyedSpans = (text: string): readonly Span[] => {
+  const tags = elementTags(text);
+  return [
+    ...sensitiveAssignmentSpans(text),
+    ...sensitiveQuotedSpacedKeySpans(text),
+    ...sensitiveElementSpans(text, tags),
+    ...sensitiveElementTagSpans(text, tags),
+    ...sensitiveCallPairSpans(text),
+    ...sensitiveHeaderPairSpans(text),
+    ...sensitiveFlagSpans(text),
+  ];
+};
 
 const passes = [
   patternSpans(PRIVATE_KEY_BLOCK_IN_TEXT_PATTERN),

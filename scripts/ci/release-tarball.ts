@@ -78,12 +78,6 @@ const compiledNoticesSchema = Schema.Record(
   }),
 );
 
-export const readRecordedLicenses = (repositoryRoot: string): RecordedLicenses =>
-  Schema.decodeUnknownSync(recordedLicensesSchema)(readRecord(repositoryRoot));
-
-export const readRecordedCompiledNotices = (repositoryRoot: string): CompiledNotices =>
-  Schema.decodeUnknownSync(compiledNoticesSchema)(readCompiledNotices(repositoryRoot));
-
 export interface ReleaseTarball {
   readonly version: string;
   readonly tarball: string;

@@ -550,6 +550,108 @@ const plantedForms: readonly PlantedForm[] = [
     holderBounds: true,
     body: (key, pick, separator) => `${key}=${pick(wordListValues(separator))}`,
   },
+  {
+    form: '<k attr="v"/>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<${key} value="${pick(quotedValues('"'))}"/>`,
+  },
+  {
+    form: "<k a='x' attr='v'>",
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<${key} id='x' value='${pick(quotedValues("'"))}'>`,
+  },
+  {
+    form: '<k attr=v />',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<${key} value=${pick(tokenValues)} />`,
+  },
+  {
+    form: '<e key="k" value="v"/>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<add key="${key}" value="${pick(quotedValues('"'))}"/>`,
+  },
+  {
+    form: '<e x:Key="k" value="v"/>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<add x:Key="${key}" value="${pick(quotedValues('"'))}"/>`,
+  },
+  {
+    form: '<e key="k">v</e>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<entry key="${key}">${pick(tokenValues)}</entry>`,
+  },
+  {
+    form: '<e key="x k">v</e>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<entry key="x ${key}">${pick(tokenValues)}</entry>`,
+  },
+  {
+    form: '<e note="a<b>" key="k">v</e>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<entry note="a<b/>" key="${key}">${pick(tokenValues)}</entry>`,
+  },
+  {
+    form: '<a note="x <e key="k">v</e>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<a note="x <entry key="${key}">${pick(tokenValues)}</entry>`,
+  },
+  {
+    form: '<a note="x <e note="a>b" key="k">v</e>',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `<a note="x <entry note="a>b" key="${key}">${pick(tokenValues)}</entry>`,
+  },
+  {
+    form: 'k! (:symbol => v)',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key}! (:x => ${pick(tokenValues)})`,
+  },
+  {
+    form: 'k @a, X::Y, 10 => v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick) => `${key} @a, X::Y, 10 => ${pick(tokenValues)}`,
+  },
+  {
+    form: 'k :"symbol" => "v"',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key} :"x" => "${pick(quotedValues('"'))}"`,
+  },
+  {
+    form: 'k(:symbol => "v")',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key}(:x => "${pick(quotedValues('"'))}")`,
+  },
+  {
+    form: 'k "a", :symbol => v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `${key} "a", :x${separator}=>${separator}${pick(tokenValues)}`,
+  },
+  {
+    form: 'k :symbol => "v"',
+    keys: sensitiveKeys,
+    holderBounds: false,
+    body: (key, pick) => `${key} :x => "${pick(quotedValues('"'))}"`,
+  },
+  {
+    form: 'k :symbol => v',
+    keys: sensitiveKeys,
+    holderBounds: true,
+    body: (key, pick, separator) => `${key} :x${separator}=>${separator}${pick(tokenValues)}`,
+  },
 ];
 const formNamed = (name: string): PlantedForm => {
   const form = plantedForms.find((candidate) => candidate.form === name);
@@ -718,11 +820,25 @@ const keyShapes = [
   (key: string) => `${key}:[`,
   (key: string) => `\`${key}=a `,
   (key: string) => `x '${key}: a=b'; s=S `,
+  (key: string) => `<${key} a="`,
+  (key: string) => `<${key} a=`,
+  (key: string) => `<${key} a='b' `,
+  (key: string) => `<a key="${key}" v=`,
+  (key: string) => `${key} :a => `,
+  (key: string) => `${key} :a `,
+  (key: string) => `${key} "a", `,
+  (key: string) => `${key}(:a, `,
+  (key: string) => `${key} {:a, `,
+  (key: string) => `${key} @a.b::C, `,
+  (key: string) => `<a key="${key} x" `,
+  (key: string) => `<a key=${key}>`,
 ] as const;
 const keyedUnits = [
   ...['token', 'Cookie'].flatMap((key) =>
     keyShapes.map((shape) => ({ unit: shape(key), tail: 'a' })),
   ),
+  { key: '<a', unit: ' key="token" v=1', tail: '>' },
+  { key: 'token ', unit: ':a, ', tail: '=> a' },
   { unit: 'mnemonic: a ', tail: '' },
   { unit: 'seed=a, ', tail: '' },
   { unit: 'token: a: ', tail: '' },
@@ -767,6 +883,8 @@ const nestedOpenerTexts = [
   nestedOpeners('--password ', '--token '),
   nestedOpeners('password: ', '--token '),
   nestedOpeners('{"password":', 'token:'),
+  nestedOpeners('<a k=', ' <a k='),
+  nestedOpeners('<entry key="token" v=', ' <entry key="token" v='),
 ];
 const GROWTH_LIMIT_PER_SIZE_STEP = 2;
 const TIMER_NOISE_MILLISECONDS = 2;
@@ -1686,6 +1804,169 @@ describe.each(indexedAndTaggedForms)(
     });
   },
 );
+
+describe('sanitizeErrorText on a secret in an element attribute', () => {
+  it.each([
+    [
+      'a self-closing element named for a secret',
+      '<token value="S"/>',
+      '<token value="[REDACTED]"/>',
+    ],
+    [
+      'a spaced self-closing element',
+      '<credential value="S" />',
+      '<credential value="[REDACTED]" />',
+    ],
+    ['an opening tag', "<password value='S'>", "<password value='[REDACTED]'>"],
+    ['an unquoted value', '<apiKey value=S/> at step 2', '<apiKey value=[REDACTED]/> at step 2'],
+    ['a namespaced element', '<ns:token value="S"/>', '<ns:token value="[REDACTED]"/>'],
+    [
+      'an element inside a JSON string',
+      String.raw`{"msg":"<token value=\"S\"/>"}`,
+      String.raw`{"msg":"<token value=\"[REDACTED]\"/>"}`,
+    ],
+    [
+      'an attribute on a later line',
+      '<token\n  kind="bot"\n  value="S"\n/>',
+      '<token\n  kind="[REDACTED]"\n  value="[REDACTED]"\n/>',
+    ],
+    [
+      'a value whose quote never closes',
+      '<token value="S\nnext=1',
+      '<token value="[REDACTED]\nnext=1',
+    ],
+    [
+      'an element with an attribute that describes the value',
+      '<token type="bot" value="S"/>',
+      '<token type="bot" value="[REDACTED]"/>',
+    ],
+    [
+      'a key attribute that names a secret',
+      '<add key="ApiKey" value="S"/>',
+      '<add key="ApiKey" value="[REDACTED]"/>',
+    ],
+    [
+      'a name attribute that names a secret',
+      '<input name="password" value="S">',
+      '<input name="password" value="[REDACTED]">',
+    ],
+    [
+      'a prefixed key attribute that names a secret',
+      '<add x:Key="password" value="S"/>',
+      '<add x:Key="password" value="[REDACTED]"/>',
+    ],
+    [
+      'the content of an element whose key attribute names a secret',
+      '<entry key="db.password">S</entry>',
+      '<entry key="db.password">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element whose key attribute names a secret in two words',
+      '<entry key="api key">S</entry>',
+      '<entry key="api key">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element whose key attribute names a secret after a slash',
+      '<entry key="db/password">S</entry>',
+      '<entry key="db/password">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element whose key attribute follows a value holding a closing angle bracket',
+      '<entry note="a>b" key="password">S</entry>',
+      '<entry note="[REDACTED]" key="password">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element whose key attribute follows a value holding an opening angle bracket',
+      '<entry note="a<b" key="password">S</entry>',
+      '<entry note="[REDACTED]" key="password">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element whose key attribute follows a value holding a self-closing mark',
+      '<entry note="a/>" key="password">S</entry>',
+      '<entry note="[REDACTED]" key="password">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element that starts inside an unclosed attribute value',
+      '<a note="un <entry key="password">S</entry>',
+      '<a note="un <entry key="password">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element inside a quoted attribute value',
+      `<a note='<entry key="password">S</entry>'>`,
+      `<a note='<entry key="password">[REDACTED]</entry>'>`,
+    ],
+    [
+      'the content of an element inside an unclosed attribute value whose own earlier value holds a closing angle bracket',
+      '<a note="un <entry note="x>y" key="password">S</entry>',
+      '<a note="un <entry note="[REDACTED]" key="password">[REDACTED]</entry>',
+    ],
+    [
+      'the content of an element inside a quoted attribute value whose own earlier value holds an opening angle bracket',
+      `<a note='<entry note="x<y" key="password">S</entry>'>`,
+      `<a note='<entry note="[REDACTED]" key="password">[REDACTED]</entry>'>`,
+    ],
+    [
+      'the content of an element two tag values deep whose own earlier value holds a closing angle bracket',
+      `<a note="u <b note='v <entry note="x>y" key="password">S</entry>`,
+      `<a note="u <b note='v <entry note="[REDACTED]" key="password">[REDACTED]</entry>`,
+    ],
+    [
+      'the content of an element whose name attribute names a secret',
+      '<property name="jdbc.password">S</property>',
+      '<property name="jdbc.password">[REDACTED]</property>',
+    ],
+  ])('removes the value in %s and keeps the tag', (_name, text, expected) => {
+    expect(sanitizeErrorText(text)).toBe(expected);
+  });
+
+  it.each([
+    ['an element that names no secret', '<venue id="v1" kind="spot"/>'],
+    ['a key attribute that names no secret', '<add key="timeout" value="30"/>'],
+    [
+      'the content of an element whose key attribute names no secret',
+      '<entry key="timeout">30</entry>',
+    ],
+    ['a generic type with a union', 'Promise<Token | null> failed at step 3'],
+  ])('leaves %s unchanged', (_name, text) => {
+    expect(sanitizeErrorText(text)).toBe(text);
+  });
+
+  it('removes the rest of the tag after an earlier value that holds a closing angle bracket', () => {
+    expect(sanitizeErrorText('<token title="a>b" value="S"/>')).toBe('<token title="[REDACTED]');
+  });
+});
+
+describe('sanitizeErrorText on a hash-rocket pair after a call named for a secret', () => {
+  it.each([
+    ['auth :token => "S"', 'auth :[REDACTED] "[REDACTED]"'],
+    ['seed :token => "S"', 'seed :[REDACTED] "[REDACTED]"'],
+    ['token :x => "S"', 'token :[REDACTED] => "[REDACTED]"'],
+    ['password :api_key => "S"', 'password :[REDACTED] "[REDACTED]"'],
+    ['token :x=>"S" at step 2', 'token :[REDACTED]"[REDACTED]" at step 2'],
+    ['token :x => S at step 2', 'token :[REDACTED] => [REDACTED] at step 2'],
+    ['token :x => "S", :retries => 3', 'token :[REDACTED] => "[REDACTED]", :retries => 3'],
+    ['token :"x" => "S"', 'token :"[REDACTED]" => "[REDACTED]"'],
+    ['token(:x => "S")', 'token(:x => "[REDACTED]")'],
+    ['token "x" => "S"', 'token "x" => "[REDACTED]"'],
+    ['token :x, :y => "S"', 'token :[REDACTED], :y => "[REDACTED]"'],
+    ['token "abc", :x => "S"', 'token "abc", :x => "[REDACTED]"'],
+    ['token (:x => "S")', 'token (:x => "[REDACTED]")'],
+    ['token! :x => "S"', 'token! :x => "[REDACTED]"'],
+    ['token @x => "S"', 'token @x => "[REDACTED]"'],
+    ['token X::Y => "S"', 'token X::Y => "[REDACTED]"'],
+    ['token 10 => "S"', 'token 10 => "[REDACTED]"'],
+    ['token {:x => "S"}', 'token {:x => "[REDACTED]"}'],
+  ])('removes the value of %s', (text, expected) => {
+    expect(sanitizeErrorText(text)).toBe(expected);
+  });
+
+  it.each([
+    ['a call that names no secret', 'config :timeout => 30'],
+    ['a symbol argument with no pair', 'retry :later at step 2'],
+  ])('leaves %s unchanged', (_name, text) => {
+    expect(sanitizeErrorText(text)).toBe(text);
+  });
+});
 
 describe('sanitizeErrorText on bracket indexes and tags that name no secret', () => {
   it.each([
