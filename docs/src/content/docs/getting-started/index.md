@@ -111,7 +111,7 @@ Setup then records encrypted-file custody, which means the daemon keeps your sec
 
 ## 5) Check the daemon
 
-Setup leaves the daemon running. Check that it reports `"runState":"running"`.
+Setup leaves the daemon running. Check that it reports `Run state: running`.
 
 ```sh
 stendar daemon status

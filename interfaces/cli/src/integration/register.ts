@@ -19,6 +19,7 @@ import {
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import { invalidUnlockDescriptorMessage } from './unlock-passphrase.js';
 import { automationOption } from './login-passphrase.js';
+import { resultOutput } from './result-view.js';
 import {
   commandTokens,
   forbiddenSecretMessage,
@@ -305,7 +306,12 @@ export const registerIntegrationCommands = (
   program: Command,
   dependencies: IntegrationCommandDependencies = {},
 ): void => {
-  const runtime = resolveIntegrationRuntime(dependencies.runtime);
+  program.option('--json', 'Print each result as one JSON line, also at a terminal');
+  const resolved = resolveIntegrationRuntime(dependencies.runtime);
+  const runtime: IntegrationRuntime = {
+    ...resolved,
+    stdout: resultOutput(resolved.stdout, () => program.opts<{ json?: boolean }>().json === true),
+  };
   const parseAsync = program.parseAsync.bind(program);
   const parseIntegration: Command['parseAsync'] = async (argv, options) => {
     const tokens = commandTokens(argv, options);

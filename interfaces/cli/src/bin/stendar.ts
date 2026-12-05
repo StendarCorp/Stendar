@@ -4,16 +4,16 @@ import { createCli } from '../cli.js';
 import { RetiredCommandUnavailableError } from '../commands/retired.js';
 import { commandResultLine } from '../integration/curated-support.js';
 import { generatedRequestId } from '../integration/execute.js';
+import { resultOutput } from '../integration/result-view.js';
 import { cliOutput } from '../output.js';
 
 async function main(): Promise<void> {
   const cli = createCli();
-  await cli.parseAsync(process.argv);
-}
-
-main().catch((error: unknown) => {
-  if (error instanceof RetiredCommandUnavailableError) {
-    process.stdout.write(
+  try {
+    await cli.parseAsync(process.argv);
+  } catch (error) {
+    if (!(error instanceof RetiredCommandUnavailableError)) throw error;
+    resultOutput(process.stdout, () => cli.opts<{ json?: boolean }>().json === true).write(
       commandResultLine({
         exitCode: error.exitCode,
         requestId: generatedRequestId(),
@@ -22,8 +22,10 @@ main().catch((error: unknown) => {
     );
     cliOutput.error(error.message);
     process.exitCode = error.exitCode;
-    return;
   }
+}
+
+main().catch((error: unknown) => {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
   cliOutput.error(message);
   process.exitCode = 1;

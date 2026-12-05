@@ -75,7 +75,7 @@ Doctor changes no product state, apart from what every login writes, such as the
 
 ## Read the report
 
-Standard output carries the report as one JSON line. Each part has a `kind` for the check, a `state` for its observed status, a `cause` code, and `needsAction`. Look for `step` when you need to know what to do. A part can also include `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
+At a terminal, standard output shows the report as labelled lines, with one block for each part. Redirected to a file, or with `--json`, it is one JSON line. Each part has a `kind` for the check, a `state` for its observed status, a `cause` code, and `needsAction`. Look for `step` when you need to know what to do. A part can also include `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
 
 Standard error carries one readable line for each part that needs action. Each line gives `<kind> <cause>: <step>` or just `<kind> <cause>` when the part has no step. The last line is always `Review this report before you send it to anyone.`
 

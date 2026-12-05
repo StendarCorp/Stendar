@@ -14,6 +14,22 @@ stendar --help
 stendar --version
 ```
 
+## How results print
+
+A command prints its result on stdout and its messages to you on stderr. When stdout is a terminal, the result shows as labelled lines. The first line names the kind of result, and each field follows on its own line. A field that holds a list or another object lists its entries under its label, one level deeper. `yes` and `no` stand for true and false, and `none` stands for an empty or missing value. Codes such as `never_started` and `RELAY_DISABLED` keep their exact spelling. Every character outside printable ASCII shows as a `\u` escape, so a value cannot move the cursor or change the terminal.
+
+```text
+Daemon status
+  Run state:     running
+  Boot identity: known
+```
+
+When stdout is a pipe or a file, or when you pass `--json`, each result is one JSON line, as an agent or a script reads it. This guide and the other guides write results in that JSON form. At a terminal, the same field shows as its label, so `"runState":"running"` shows as `Run state: running`. A failure envelope `{"requestId", "result"}` shows as the result, then a `Request ID` line.
+
+```bash
+stendar daemon status --json
+```
+
 ## Enroll the first human
 
 ```bash
@@ -439,7 +455,7 @@ stendar doctor --secret-fd <fd>
 
 When the relay is on, doctor also [fetches the phone page files from the relay](/guides/troubleshooting/#phone-page). Doctor keeps the report on your machine. The login records its usual state, such as the login throttle. Doctor applies no fixes.
 
-Stdout carries the report as one JSON line, `{"kind":"doctor","parts":[...]}`. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
+Stdout carries the report `{"kind":"doctor","parts":[...]}`, which a terminal shows as labelled lines, as [How results print](#how-results-print) describes. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
 
 Stderr carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.` A report longer than 4,000 characters adds a line that suggests email to support@stendar.com instead of the contact form.
 

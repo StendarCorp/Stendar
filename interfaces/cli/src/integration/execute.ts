@@ -61,6 +61,7 @@ import {
   type OpenControllingTerminal,
 } from './login-passphrase.js';
 import { secretReadLimit, type SecretInputStream } from './secret-input.js';
+import type { ResultOutput } from './result-view.js';
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
 import {
@@ -147,7 +148,7 @@ export interface PreparedCommand {
 
 export interface IntegrationRuntime {
   readonly stdin: SecretInputStream;
-  readonly stdout: Writable;
+  readonly stdout: ResultOutput & object;
   readonly stderr: Writable;
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
