@@ -32,11 +32,10 @@ import {
   copyShippedTexts,
   publishPhonePageHash,
   pruneDeployedTree,
-  readRecordedCompiledNotices,
-  readRecordedLicenses,
   workspacePackageNames,
   writeThirdPartyNotices,
 } from '../../scripts/ci/release-tarball.ts';
+import type { CompiledNotices, RecordedLicenses } from '../../scripts/ci/release-tarball.ts';
 import { relativeReadmeLinks } from '../../scripts/ci/release-readme-links.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts';
@@ -444,9 +443,22 @@ const runtimeDirectory = `${store}/local-runtime@file/node_modules/local-runtime
 const controlDirectory = `${store}/@stendar+control@file/node_modules/@stendar/control`;
 const bindingDirectory = `${store}/better-sqlite3-multiple-ciphers@13.0.3/node_modules/better-sqlite3-multiple-ciphers`;
 const zodDirectory = `${store}/zod@4.4.1/node_modules/zod`;
-const fixtureRecordedLicenses = {
-  ...readRecordedLicenses(root),
+const fixtureRecordedLicenses: RecordedLicenses = {
+  'better-sqlite3-multiple-ciphers@13.0.3': { license: 'MIT' },
   'zod@4.4.1': { license: 'MIT' },
+};
+const fixtureCompiledNotices: CompiledNotices = {
+  'better-sqlite3-multiple-ciphers@13.0.3': {
+    binary: 'build/Release/better_sqlite3.node',
+    components: [
+      {
+        component: 'Fixture SQL engine 1.0.0',
+        license: 'blessing',
+        text: ['fixture blessing text'],
+      },
+      { component: 'Fixture cipher 2.0.0', license: 'MIT', text: ['fixture cipher license text'] },
+    ],
+  },
 };
 const sdkCoreDirectory = `${store}/@stendar+core@file/node_modules/@stendar/core`;
 const sdkCoreLicense = readFileSync(join(root, 'sdk/core/LICENSE'), 'utf8');
@@ -565,7 +577,7 @@ const fixtureRelease = (): { readonly workspace: string; readonly release: strin
     nodeVersion: nvmrcVersion,
     workspaceNames: workspacePackageNames(root),
     recordedLicenses: fixtureRecordedLicenses,
-    compiledNotices: readRecordedCompiledNotices(root),
+    compiledNotices: fixtureCompiledNotices,
   });
   clearGroupAndOtherWrite(release);
   return { workspace, release };
@@ -969,7 +981,7 @@ describe('integration: release tarball contents', () => {
         nodeVersion: nvmrcVersion,
         workspaceNames: workspacePackageNames(root),
         recordedLicenses: fixtureRecordedLicenses,
-        compiledNotices: readRecordedCompiledNotices(root),
+        compiledNotices: fixtureCompiledNotices,
       }),
     ).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
   });
@@ -994,10 +1006,10 @@ describe('integration: release tarball contents', () => {
     const notices = readFileSync(join(release, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
 
     expect(notices).toContain(
-      'Component: SQLite 3.53.4, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: blessing\n\nThe author disclaims copyright to this source code.',
+      'Component: Fixture SQL engine 1.0.0, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: blessing\n\nfixture blessing text',
     );
     expect(notices).toContain(
-      'Component: SQLite3 Multiple Ciphers 2.4.0, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: MIT\n\nMIT License\n\nCopyright (c) 2019-2026 Ulrich Telle',
+      'Component: Fixture cipher 2.0.0, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: MIT\n\nfixture cipher license text',
     );
   });
 
@@ -1014,7 +1026,7 @@ describe('integration: release tarball contents', () => {
       nodeVersion: nvmrcVersion,
       workspaceNames: workspacePackageNames(root),
       recordedLicenses: { ...fixtureRecordedLicenses, 'left-pad@1.3.0': { license: 'MIT' } },
-      compiledNotices: readRecordedCompiledNotices(root),
+      compiledNotices: fixtureCompiledNotices,
     });
 
   it('writes a licence file nested inside a shipped package under its path, after the top-level licence', () => {
@@ -1055,7 +1067,7 @@ describe('integration: release tarball contents', () => {
         nodeVersion: nvmrcVersion,
         workspaceNames: workspacePackageNames(root),
         recordedLicenses: fixtureRecordedLicenses,
-        compiledNotices: readRecordedCompiledNotices(root),
+        compiledNotices: fixtureCompiledNotices,
       }),
     ).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
   });
@@ -1074,7 +1086,7 @@ describe('integration: release tarball contents', () => {
         nodeVersion: nvmrcVersion,
         workspaceNames: workspacePackageNames(root),
         recordedLicenses: fixtureRecordedLicenses,
-        compiledNotices: readRecordedCompiledNotices(root),
+        compiledNotices: fixtureCompiledNotices,
       }),
     ).toThrow(
       'left-pad@1.3.0 ships without a recorded licence in scripts/open-source/dependency-licenses.json',
