@@ -54,14 +54,14 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import {
   expectOneWorkspaceCopyOfAuthorityRecord,
   readHumanWorkspaceAuditView,
   type HumanWorkspaceAuditView,
 } from '../fixtures/redesign/audit-chain.js';
 import { matching } from '../../../../tests/matchers.js';
-import { noActiveGrants } from './control-change-no-active-grants.js';
+import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';

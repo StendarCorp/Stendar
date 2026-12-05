@@ -70,12 +70,9 @@ import {
   type ProductDatabaseResource,
   type TrustedClockResource,
 } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-} from '../../src/adapters/sqlite-product-database.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
-import { noActiveGrants } from './control-change-no-active-grants.js';
+import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
+import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import { noActiveGrants } from './support/control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -162,14 +159,10 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         ),
       }),
   };
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
-        if (resource.kind !== 'healthy') throw new Error('expected healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
         const access: AuthorityPersistenceAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),

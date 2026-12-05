@@ -29,12 +29,8 @@ import {
 } from '@stendar/control/authority/reservations';
 import { standingAuthorizationId } from '@stendar/control/authority/standing-authorizations';
 import type { TransactionContext } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -66,11 +62,11 @@ const limitless: ReservationRequest = { capacity: grant, notional: decimal('6'),
 
 interface Harness {
   readonly databasePath: string;
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ReservationPersistenceAccess;
 }
 
-const accessFor = (resource: SqliteProductDatabaseResource): ReservationPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ReservationPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -81,14 +77,10 @@ const withDatabase = async <A>(operation: (harness: Harness) => Promise<A>): Pro
   const directory = mkdtempSync(join(tmpdir(), 'stendar-authority-reservations-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = accessFor(resource);
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -952,11 +944,7 @@ describe('authority reservations for capability_control capacities', () => {
       const outcomes = await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const other = yield* openSqliteProductDatabase({
-              databasePath: harness.databasePath,
-              busyTimeoutMs: 1_000,
-            });
-            if (other.kind !== 'healthy') throw new Error('expected a healthy database');
+            const other = yield* openSqliteTestDatabase(harness.databasePath, 1_000);
             const otherHarness: Harness = { ...harness, resource: other, access: accessFor(other) };
             const liveRequest = request({
               capacity: liveNotional,
