@@ -444,6 +444,10 @@ const runtimeDirectory = `${store}/local-runtime@file/node_modules/local-runtime
 const controlDirectory = `${store}/@stendar+control@file/node_modules/@stendar/control`;
 const bindingDirectory = `${store}/better-sqlite3-multiple-ciphers@13.0.3/node_modules/better-sqlite3-multiple-ciphers`;
 const zodDirectory = `${store}/zod@4.4.1/node_modules/zod`;
+const fixtureRecordedLicenses = {
+  ...readRecordedLicenses(root),
+  'zod@4.4.1': { license: 'MIT' },
+};
 const sdkCoreDirectory = `${store}/@stendar+core@file/node_modules/@stendar/core`;
 const sdkCoreLicense = readFileSync(join(root, 'sdk/core/LICENSE'), 'utf8');
 
@@ -560,7 +564,7 @@ const fixtureRelease = (): { readonly workspace: string; readonly release: strin
     releaseRoot: release,
     nodeVersion: nvmrcVersion,
     workspaceNames: workspacePackageNames(root),
-    recordedLicenses: readRecordedLicenses(root),
+    recordedLicenses: fixtureRecordedLicenses,
     compiledNotices: readRecordedCompiledNotices(root),
   });
   clearGroupAndOtherWrite(release);
@@ -964,7 +968,7 @@ describe('integration: release tarball contents', () => {
         releaseRoot: release,
         nodeVersion: nvmrcVersion,
         workspaceNames: workspacePackageNames(root),
-        recordedLicenses: readRecordedLicenses(root),
+        recordedLicenses: fixtureRecordedLicenses,
         compiledNotices: readRecordedCompiledNotices(root),
       }),
     ).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
@@ -1009,7 +1013,7 @@ describe('integration: release tarball contents', () => {
       releaseRoot: release,
       nodeVersion: nvmrcVersion,
       workspaceNames: workspacePackageNames(root),
-      recordedLicenses: { ...readRecordedLicenses(root), 'left-pad@1.3.0': { license: 'MIT' } },
+      recordedLicenses: { ...fixtureRecordedLicenses, 'left-pad@1.3.0': { license: 'MIT' } },
       compiledNotices: readRecordedCompiledNotices(root),
     });
 
@@ -1050,7 +1054,7 @@ describe('integration: release tarball contents', () => {
         releaseRoot: release,
         nodeVersion: nvmrcVersion,
         workspaceNames: workspacePackageNames(root),
-        recordedLicenses: readRecordedLicenses(root),
+        recordedLicenses: fixtureRecordedLicenses,
         compiledNotices: readRecordedCompiledNotices(root),
       }),
     ).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
@@ -1069,7 +1073,7 @@ describe('integration: release tarball contents', () => {
         releaseRoot: release,
         nodeVersion: nvmrcVersion,
         workspaceNames: workspacePackageNames(root),
-        recordedLicenses: readRecordedLicenses(root),
+        recordedLicenses: fixtureRecordedLicenses,
         compiledNotices: readRecordedCompiledNotices(root),
       }),
     ).toThrow(
