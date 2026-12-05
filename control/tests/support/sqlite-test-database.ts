@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3-multiple-ciphers';
-import { Effect, Exit, Semaphore, type Scope } from 'effect';
+import { Effect, Semaphore, type Scope } from 'effect';
 import {
   StorageTransactionError,
   type ProductDatabaseResource,
