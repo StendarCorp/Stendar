@@ -28,7 +28,7 @@ export async function onRequest(context: MiddlewareContext): Promise<Response> {
     const path = new URL(context.request.url).pathname;
     if (
       (asset.ok || asset.status === 304) &&
-      /^\/_astro\/(?:[^/]+\.[\w-]{8,}|ec\.[\w-]{5})\.(?:js|css)$/.test(path)
+      /^\/_astro\/(?:[^/]+\.[\w-]{8}|ec\.[\w-]{5})\.(?:js|css)$/.test(path)
     ) {
       response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
     }
