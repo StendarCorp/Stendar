@@ -182,7 +182,7 @@ const layoutOf = (
   ) => InstallationProfileRecord = readInstallationProfileRecord,
 ) =>
   resolveInstallationLayout({
-    build: runningBuild(),
+    build: runningBuild,
     platform: runtime.platform,
     env: runtime.env,
     systemInstallation: systemInstallationPresent,

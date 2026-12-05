@@ -1,7 +1,6 @@
 import {
   systemInstallationPresent,
-  readInstallationProfileRecord,
-  runningBuild,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import path from 'node:path';
 import type { Command } from 'commander';
@@ -30,7 +29,6 @@ import {
 import {
   agentCredentialFile,
   parseAgentCredentialName,
-  resolveInstallationLayout,
   SYSTEM_INSTALLATION,
   systemAgentConfigDirectory,
   unreadableProfileRecordText,
@@ -65,7 +63,7 @@ import {
 import { integrationExitCodes } from './execute.js';
 import { isWsl, type HostFacts } from './host-platform.js';
 import type { CredentialStore } from './credential-store.js';
-import { mcpLauncherLink } from './release-install.js';
+import { mcpLauncherLink, requireReleaseLauncherConfig } from './release-install.js';
 import { admitAgentAccount, type AgentAccounts, type CredentialAccount } from './agent-account.js';
 import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
@@ -290,12 +288,10 @@ export const registerMcpCommands = (
       if (launcher === undefined) {
         throw new Error('stendar mcp setup needs HOME set to an absolute path.');
       }
-      const layout = resolveInstallationLayout({
-        build: runningBuild(),
+      const layout = resolveRunningInstallationLayout({
         platform: facts.platform,
         env: facts.env,
         systemInstallation,
-        profileRecord: readInstallationProfileRecord,
       });
       if (layout.kind !== 'located') {
         throw new Error(
@@ -303,6 +299,15 @@ export const registerMcpCommands = (
             ? 'STENDAR_LOCAL_RUNTIME_CONFIG_DIR and STENDAR_LOCAL_RUNTIME_STATE_DIR must be absolute paths.'
             : unreadableProfileRecordText(layout.path),
         );
+      }
+      if (account === undefined) {
+        requireReleaseLauncherConfig({
+          command: 'stendar mcp setup',
+          platform: facts.platform,
+          env: facts.env,
+          systemInstallation,
+          configDirectory: layout.configDirectory,
+        });
       }
       const scopes = requestedScopes(
         source.scope,

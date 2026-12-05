@@ -46,6 +46,6 @@ describe('finding the build that a module belongs to', () => {
 
 describe('the build these tests run from', () => {
   it('is the source tree, so a daemon or command started from this checkout keeps off the installed release', () => {
-    expect(runningBuild()).toBe('source');
+    expect(runningBuild).toBe('source');
   });
 });

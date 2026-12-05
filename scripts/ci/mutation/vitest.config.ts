@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { configDefaults, defineConfig } from 'vitest/config';
 import { selectedMutationSlice, testsReloadingModules } from './slices.ts';
-import { isolatedHomeSetup } from '../../../tests/isolated-home.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const manifestSchema = Schema.Struct({
@@ -27,7 +26,7 @@ export default defineConfig({
   root,
   resolve: { alias: slice.sourcePackages.flatMap(sourceAliases) },
   test: {
-    globalSetup: [isolatedHomeSetup],
+    globalSetup: [fileURLToPath(new URL('../../../tests/isolated-home.ts', import.meta.url))],
     globals: false,
     environment: 'node',
     env: { TZ: 'UTC' },

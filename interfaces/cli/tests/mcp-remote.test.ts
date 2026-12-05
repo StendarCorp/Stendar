@@ -471,7 +471,10 @@ describe('the credential store a remote command holds', () => {
 });
 
 describe('stendar mcp remote arguments', () => {
-  const parse = async (argv: readonly string[], options: { systemInstallation?: boolean } = {}) => {
+  const parse = async (
+    argv: readonly string[],
+    options: { systemInstallation?: boolean; env?: NodeJS.ProcessEnv } = {},
+  ) => {
     const program = new Command();
     program.exitOverride();
     const prepared: { command?: McpRemoteCommand; error?: string } = {};
@@ -487,7 +490,7 @@ describe('stendar mcp remote arguments', () => {
         });
       },
       {
-        env: { HOME: '/home/ada', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+        env: options.env ?? { HOME: '/home/ada', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
         platform: 'linux',
         stderr: new PassThrough(),
         systemInstallation: () => options.systemInstallation ?? false,
@@ -496,6 +499,17 @@ describe('stendar mcp remote arguments', () => {
     await program.parseAsync(['mcp', 'remote', ...argv], { from: 'user' });
     return prepared;
   };
+
+  it('refuses in a source checkout when the token would go to the dev folder that the installed release it runs never reads', async () => {
+    const { command, error } = await parse(['add', 'grok-bot', '--output-fd', '2'], {
+      env: { HOME: '/home/ada' },
+    });
+
+    expect(command).toBeUndefined();
+    expect(error).toBe(
+      'stendar mcp remote from a source checkout would use the agent credentials in /home/ada/.config/stendar-dev, but the installed release that it sets up to run reads /home/ada/.config/stendar. Run stendar mcp remote from the installed release. Nothing was changed.',
+    );
+  });
 
   it('leaves the approval card scope out of a remote agent unless --scope names it', async () => {
     const added = await parse(['add', 'grok-bot', '--output-fd', '2']);

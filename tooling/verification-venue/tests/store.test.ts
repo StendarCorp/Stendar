@@ -12,6 +12,7 @@ import {
 } from '@stendar/verification-venue';
 import { Effect, Exit } from 'effect';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const packageDirectory = path.resolve(import.meta.dirname, '..');
 const firstOpenAt = '2026-10-08T12:00:00.000Z';
@@ -666,6 +667,7 @@ describe('verification venue store lifetime', () => {
       {
         cwd: packageDirectory,
         env: {
+          ...isolatedChildEnvironment(),
           PATH: process.env.PATH,
           VENUE_STATE_DIRECTORY: stateDirectory,
           VENUE_CONFIGURATION: JSON.stringify(venueConfiguration),

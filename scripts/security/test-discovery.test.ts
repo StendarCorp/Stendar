@@ -207,9 +207,26 @@ describe('every executed test project runs in the shared temporary home', () => 
       }),
     );
     expect(result.issues).toEqual([]);
-    expect(checkIsolatedHome(result)).toEqual([
-      "sdk/forgotten/vitest.config.mjs: set test.globalSetup to [isolatedHomeSetup] from tests/isolated-home.ts, so its tests run in a temporary home and never reach the developer's real Stendar install.",
-      "sdk/unconfigured/ (no Vitest config file): set test.globalSetup to [isolatedHomeSetup] from tests/isolated-home.ts, so its tests run in a temporary home and never reach the developer's real Stendar install.",
+    expect(checkIsolatedHome(result, [])).toEqual([
+      "sdk/forgotten/vitest.config.mjs: add tests/isolated-home.ts to test.globalSetup as fileURLToPath(new URL('<path from the config to tests/isolated-home.ts>', import.meta.url)), so its tests run in a temporary home and never reach the developer's real Stendar install.",
+      "sdk/unconfigured/ (no Vitest config file): add tests/isolated-home.ts to test.globalSetup as fileURLToPath(new URL('<path from the config to tests/isolated-home.ts>', import.meta.url)), so its tests run in a temporary home and never reach the developer's real Stendar install.",
+    ]);
+  });
+
+  it('names a tracked Vitest config that no CI command loads when its text does not point test.globalSetup at the shared home setup', () => {
+    expect(
+      checkIsolatedHome({ discoveries: [] }, [
+        {
+          path: 'scripts/ci/mutation/vitest.config.ts',
+          text: "export default { test: { globalSetup: [fileURLToPath(new URL('../../../tests/isolated-home.ts', import.meta.url))] } };",
+        },
+        {
+          path: 'scripts/ci/other/vitest.config.ts',
+          text: "export default { test: { globalSetup: [fileURLToPath(new URL('../../tests/isolated-home.ts', import.meta.url))] } };",
+        },
+      ]),
+    ).toEqual([
+      "scripts/ci/other/vitest.config.ts: add tests/isolated-home.ts to test.globalSetup as fileURLToPath(new URL('<path from the config to tests/isolated-home.ts>', import.meta.url)), so its tests run in a temporary home and never reach the developer's real Stendar install.",
     ]);
   });
 });

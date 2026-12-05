@@ -366,6 +366,16 @@ describe('integration: runtime test syntax through root lint', () => {
       `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('drops the legacy export', () => { expect(Reflect.has(api, 'legacy')).toBe(false); expect(Object.keys(api)).not.toContain('older'); });`,
       'absence-only',
     ],
+    [
+      'child process environment that sets PATH and leaves HOME out',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { PATH: process.env.PATH } }).status).toBe(0); });`,
+      'child-home',
+    ],
+    [
+      'child process environment without HOME in one branch of a fallback',
+      `import { it, expect } from 'vitest';\nimport * as childProcess from 'node:child_process';\nit('runs the tool', () => { const given = process.env.TOOL_ENV === undefined ? undefined : process.env; expect(childProcess.execFileSync('node', ['-v'], { env: given ?? { PATH: '/usr/bin' } }).length).toBeGreaterThan(0); });`,
+      'child-home',
+    ],
   ])('rejects %s syntax', (_name, source, rule) => {
     const result = lintRuntimeFixture(source);
     expect(result.status, result.output).toBe(1);
@@ -400,6 +410,18 @@ describe('integration: runtime test syntax through root lint', () => {
     [
       'an ordering comparison between two calls',
       `import { it, expect } from 'vitest';\nimport { nextSequence } from '../src/contract.ts';\nit('issues increasing numbers', () => { const first = nextSequence(); expect(nextSequence()).toBeGreaterThan(first); });`,
+    ],
+    [
+      'a child process environment that spreads the isolated child environment',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nimport { isolatedChildEnvironment } from '../isolated-home.js';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { ...isolatedChildEnvironment(), PATH: process.env.PATH } }).status).toBe(0); });`,
+    ],
+    [
+      'a child process environment that sets HOME to a folder of its own',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nimport { tmpdir } from 'node:os';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { PATH: process.env.PATH, HOME: tmpdir() } }).status).toBe(0); });`,
+    ],
+    [
+      'an environment without HOME handed to code that runs in the test process',
+      `import { it, expect } from 'vitest';\nimport { work } from '../src/contract.ts';\nit('refuses without a home', () => { expect(work({ env: { PATH: '/usr/bin' } })).toBe(1); });`,
     ],
     [
       'a negated comparison between two calls',

@@ -12,6 +12,7 @@ import {
   trendTable,
   type PerformanceHistoryEntry,
 } from '../../scripts/ci/performance-history.ts';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const script = resolve(process.cwd(), 'scripts/ci/performance-history.ts');
 const directories: string[] = [];
@@ -95,7 +96,7 @@ describe('performance history', () => {
       return spawnSync(
         process.execPath,
         [script, '--report', reportPath, '--history', historyPath, '--commit', `commit${day}`],
-        { encoding: 'utf8', env: { PATH: process.env.PATH } },
+        { encoding: 'utf8', env: { ...isolatedChildEnvironment(), PATH: process.env.PATH } },
       );
     };
 

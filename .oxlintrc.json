@@ -872,6 +872,7 @@
         "test-policy/mocked-subject": "error",
         "test-policy/absence-only": "error",
         "test-policy/expected-from-subject": "error",
+        "test-policy/child-home": "error",
         "suppression-policy/no-suppression": [
           "error",
           {

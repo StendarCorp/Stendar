@@ -2421,7 +2421,7 @@ describe('stendar_capabilities runtime_unreachable run record parsing', () => {
   it('reads the run record only from the state directory of the layout whose socket it used', async () => {
     const ready = readyServer({ connect: refusingConnector() });
     const defaultLayout = resolveInstallationLayout({
-      build: runningBuild(),
+      build: runningBuild,
       platform: 'linux',
       env: { HOME: ready.world.root },
       systemInstallation: () => false,

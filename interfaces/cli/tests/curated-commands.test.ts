@@ -1605,8 +1605,12 @@ describe('curated command presentation', () => {
     let parsed: Awaited<ReturnType<typeof parseCurated>>;
     let wroteFile: boolean;
     try {
-      parsed = await parseCurated(['mcp', 'setup', 'claude-code'], { HOME: home });
-      wroteFile = existsSync(join(home, '.config', 'stendar', 'agent-credentials'));
+      const config = join(home, '.config', 'stendar');
+      parsed = await parseCurated(['mcp', 'setup', 'claude-code'], {
+        HOME: home,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+      });
+      wroteFile = existsSync(join(config, 'agent-credentials'));
     } finally {
       await rm(home, { recursive: true, force: true });
     }

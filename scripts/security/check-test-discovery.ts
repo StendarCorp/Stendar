@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { createVitest, parseCLI } from 'vitest/node';
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
+import { isolatedHomeSetup } from '../../tests/isolated-home.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -21,7 +22,14 @@ const manifestScriptsSchema = Schema.Struct({
   scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 
-export const isolatedHomeSetup = 'tests/isolated-home.ts';
+export const isolatedHomeSetupPath = relative(
+  resolve(dirname(scriptPath), '../..'),
+  isolatedHomeSetup,
+)
+  .split(path.sep)
+  .join('/');
+const vitestConfig = /(?:^|\/)vitest\.config\.[cm]?[jt]s$/u;
+const setupReference = /new URL\(\s*'([^']+)',\s*import\.meta\.url\s*\)/gu;
 
 type ProjectSetup = { readonly config: string; readonly globalSetup: readonly string[] };
 
@@ -301,21 +309,39 @@ export async function checkTestDiscovery({
   };
 }
 
-export function checkIsolatedHome(report: Pick<TestDiscoveryReport, 'discoveries'>): string[] {
-  const missing = new Set(
-    report.discoveries.flatMap(({ projectSetups }) =>
-      projectSetups
-        .filter(({ globalSetup }) => !globalSetup.includes(isolatedHomeSetup))
-        .map(({ config }) => config),
-    ),
+const setupAdvice = (config: string): string =>
+  `${config}: add ${isolatedHomeSetupPath} to test.globalSetup as fileURLToPath(new URL('<path from the config to ${isolatedHomeSetupPath}>', import.meta.url)), so its tests run in a temporary home and never reach the developer's real Stendar install.`;
+
+const referencesSetup = (config: { readonly path: string; readonly text: string }): boolean =>
+  [...config.text.matchAll(setupReference)].some(
+    (match) =>
+      path.posix.join(path.posix.dirname(config.path), match[1] ?? '') === isolatedHomeSetupPath,
   );
-  return [...missing]
-    .sort()
-    .map(
-      (config) =>
-        `${config}: set test.globalSetup to [isolatedHomeSetup] from ${isolatedHomeSetup}, so its tests run in a temporary home and never reach the developer's real Stendar install.`,
-    );
+
+export function checkIsolatedHome(
+  report: Pick<TestDiscoveryReport, 'discoveries'>,
+  configs: readonly { readonly path: string; readonly text: string }[],
+): string[] {
+  const projects = report.discoveries.flatMap(({ projectSetups }) => projectSetups);
+  const loaded = new Set(projects.map(({ config }) => config));
+  const missing = new Set([
+    ...projects
+      .filter(({ globalSetup }) => !globalSetup.includes(isolatedHomeSetupPath))
+      .map(({ config }) => config),
+    ...configs
+      .filter((config) => !loaded.has(config.path) && !referencesSetup(config))
+      .map((config) => config.path),
+  ]);
+  return [...missing].sort().map(setupAdvice);
 }
+
+export const trackedVitestConfigs = (
+  repoRoot: string,
+  files: readonly string[],
+): { readonly path: string; readonly text: string }[] =>
+  files
+    .filter((file) => vitestConfig.test(file))
+    .map((file) => ({ path: file, text: readFileSync(join(repoRoot, file), 'utf8') }));
 
 function requiredArgument(index: number): string {
   const value = process.argv[index];
@@ -439,13 +465,17 @@ if (process.argv[2] === '--discover') {
   const files = trackedFiles(repoRoot);
   const result = await checkTestDiscovery({ repoRoot, trackedFiles: files });
   const typecheck = await checkTestTypecheck({ repoRoot, trackedFiles: files });
-  const issues = [...result.issues, ...checkIsolatedHome(result), ...typecheck.issues];
+  const issues = [
+    ...result.issues,
+    ...checkIsolatedHome(result, trackedVitestConfigs(repoRoot, files)),
+    ...typecheck.issues,
+  ];
   if (issues.length) {
     process.stderr.write(`${issues.join('\n')}\n`);
     process.exitCode = 1;
   } else {
     process.stdout.write(
-      `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, every one of their Vitest projects in the temporary home of ${isolatedHomeSetup}, and ${typecheck.checked} package tests under their package typecheck.\n`,
+      `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, every Vitest config in the temporary home of ${isolatedHomeSetupPath}, and ${typecheck.checked} package tests under their package typecheck.\n`,
     );
   }
 }

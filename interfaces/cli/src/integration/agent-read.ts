@@ -3,16 +3,13 @@ import { userInfo } from 'node:os';
 import { Option } from 'commander';
 import {
   readAgentCredential,
-  readInstallationProfileRecord,
-  systemInstallationPresent,
-  runningBuild,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { MESSAGING_READ_SCOPE } from '@stendar/control/authority/messaging';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
   agentConfigDirectory,
   parseAgentCredentialName,
-  resolveInstallationLayout,
   type AgentCredentialName,
   type InstallationProfile,
 } from '@stendar/control/lifecycle';
@@ -66,13 +63,7 @@ export const connectAgentReader = async (input: {
   readonly name: AgentCredentialName;
   readonly accountHome?: () => string;
 }): Promise<ReadConnection> => {
-  const layout = resolveInstallationLayout({
-    build: runningBuild(),
-    platform: input.platform,
-    env: input.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
   if (layout.kind !== 'located') throw new Error(installationPathsDetail(layout));
   const read = await readAgentCredential({
     configDirectory: agentConfigDirectory({

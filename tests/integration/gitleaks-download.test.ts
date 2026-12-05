@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 import { isMap, isSeq, parseDocument } from 'yaml';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 function installScript(): string {
   const workflow = parseDocument(readFileSync('.github/workflows/ci.yml', 'utf8'));
@@ -55,6 +56,7 @@ async function runInstallation(input: {
       ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', installScript()],
       {
         env: {
+          ...isolatedChildEnvironment(),
           PATH: process.env.PATH,
           RUNNER_TEMP: directory,
           GITLEAKS_VERSION: 'fixture-version',

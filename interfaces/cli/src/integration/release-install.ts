@@ -23,15 +23,12 @@ import {
   readDaemonRunRecord,
   readSetupReleaseRecord,
   recordedDaemonIsRunning,
-  systemInstallationPresent,
-  readInstallationProfileRecord,
-  runningBuild,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
   encryptedCustodyFilePath,
   encryptedCustodyFileVariable,
-  resolveInstallationLayout,
   setupReleaseRecordPath,
   unreadableProfileRecordText,
   type InstallationLayout,
@@ -141,6 +138,20 @@ export const mcpLauncherLink = (
 ): string | undefined => {
   const layout = releaseLayout(env);
   return layout === undefined ? undefined : launcherLink(layout, name);
+};
+
+export const requireReleaseLauncherConfig = (input: {
+  readonly command: string;
+  readonly platform: NodeJS.Platform;
+  readonly env: NodeJS.ProcessEnv;
+  readonly systemInstallation: () => boolean;
+  readonly configDirectory: string;
+}): void => {
+  const release = resolveRunningInstallationLayout({ ...input, build: 'release' });
+  if (release.kind === 'located' && release.configDirectory === input.configDirectory) return;
+  throw new Error(
+    `${input.command} from a source checkout would use the agent credentials in ${input.configDirectory}, but the installed release that it sets up to run reads ${release.kind === 'located' ? release.configDirectory : 'other folders'}. Run ${input.command} from the installed release. Nothing was changed.`,
+  );
 };
 
 export const launcherLinkState = (
@@ -729,12 +740,13 @@ const install = async (
     );
     return;
   }
-  const installation = resolveInstallationLayout({
-    build: runningBuild(),
+  const installation = resolveRunningInstallationLayout({
+    build: 'release',
     platform: runtime.platform,
     env: runtime.env,
-    systemInstallation: runtime.systemHost?.installed ?? systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
+    ...(runtime.systemHost === undefined
+      ? {}
+      : { systemInstallation: runtime.systemHost.installed }),
   });
   if (installation.kind === 'unreadable-profile-record') {
     throw unreadableProfileRecord(installation.path);
@@ -1282,12 +1294,10 @@ export const removeInstalled = (change: ReleaseChange, entry: string): void => {
 };
 
 const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
-  const installation = resolveInstallationLayout({
-    build: runningBuild(),
+  const installation = resolveRunningInstallationLayout({
+    build: 'release',
     platform: runtime.platform,
     env: runtime.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
   });
   if (installation.kind === 'unreadable-profile-record') {
     throw unreadableProfileRecord(installation.path);

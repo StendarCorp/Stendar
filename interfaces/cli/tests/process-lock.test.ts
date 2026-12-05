@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const contenderHarness = fileURLToPath(
   new URL('./process-lock-contender-harness.ts', import.meta.url),
@@ -29,6 +30,7 @@ const startContender = (lockPath: string) => {
   const child = spawn(process.execPath, ['--import', 'tsx', contenderHarness], {
     cwd: tsxDirectory,
     env: {
+      ...isolatedChildEnvironment(),
       PATH: process.env.PATH,
       STENDAR_CONTENDER_LOCK: lockPath,
       STENDAR_CONTENDER_ATTEMPTS: String(attemptsPerContender),

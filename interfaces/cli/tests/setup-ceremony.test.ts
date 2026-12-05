@@ -31,6 +31,7 @@ import {
 } from './outcome-unknown.js';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { matching } from '../../../tests/matchers.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const watchedDigests = vi.hoisted(() => ({
   hex: new Set<string>(),
@@ -691,7 +692,7 @@ const onTerminal = async (
     'python3',
     ['-I', '-c', ptyDriver, JSON.stringify({ ...launch, steps, seconds: 150 })],
     {
-      env: { PATH: process.env.PATH },
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
       stdio: [
         'ignore',
         'pipe',

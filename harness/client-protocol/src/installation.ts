@@ -30,6 +30,7 @@ import {
   parseInstallationProfileRecord,
   resolveInstallationLayout,
   type InstallationBuild,
+  type InstallationLayout,
   type InstallationLayoutRefusal,
   type InstallationProfileRecord,
   type RecordedInstallationProfile,
@@ -725,8 +726,25 @@ export const buildRootOf = (moduleDirectory: string): BuildRoot | undefined => {
   }
 };
 
-export const runningBuild = (): InstallationBuild =>
-  buildRootOf(dirname(fileURLToPath(import.meta.url)))?.build ?? 'source';
+export const runningBuildRoot: BuildRoot | undefined = buildRootOf(
+  dirname(fileURLToPath(import.meta.url)),
+);
+
+export const runningBuild: InstallationBuild = runningBuildRoot?.build ?? 'source';
+
+export const resolveRunningInstallationLayout = (input: {
+  readonly platform: NodeJS.Platform;
+  readonly env: NodeJS.ProcessEnv;
+  readonly build?: InstallationBuild;
+  readonly systemInstallation?: () => boolean;
+}): InstallationLayout =>
+  resolveInstallationLayout({
+    build: input.build ?? runningBuild,
+    platform: input.platform,
+    env: input.env,
+    systemInstallation: input.systemInstallation ?? systemInstallationPresent,
+    profileRecord: readInstallationProfileRecord,
+  });
 
 export const systemInstallationPresent = (): boolean => {
   try {
@@ -773,13 +791,7 @@ export const connectInstallation = ({
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
 }): InstallationConnection => {
-  const layout = resolveInstallationLayout({
-    build: runningBuild(),
-    platform,
-    env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const layout = resolveRunningInstallationLayout({ platform, env });
   if (layout.kind !== 'located') return layout;
   return {
     kind: 'connected',

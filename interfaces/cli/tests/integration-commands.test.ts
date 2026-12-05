@@ -94,6 +94,7 @@ import {
   forbiddenSecretText,
   outputNotTerminalText,
 } from './passphrase-terminal-harness.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
 const printedField = (text: string, ...path: readonly string[]): unknown =>
@@ -327,7 +328,7 @@ const capturePtyPassphrase = async (input: {
     'python3',
     ['-c', ptyPassphraseCaptureScript, ...input.argv, input.passphrase],
     {
-      env: input.env ?? { PATH: process.env.PATH },
+      env: input.env ?? { ...isolatedChildEnvironment(), PATH: process.env.PATH },
     },
   );
   let output = '';

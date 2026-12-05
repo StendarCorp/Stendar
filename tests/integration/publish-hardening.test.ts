@@ -42,6 +42,7 @@ import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts'
 import { readModules } from '../../scripts/ci/modules.ts';
 import { requireLane } from '../applicability.js';
 import { matching } from '../matchers.js';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const workspaceYaml = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
@@ -590,7 +591,7 @@ const fixtureRelease = (): { readonly workspace: string; readonly release: strin
 const packFixture = (workspace: string): string => {
   const tarballPath = join(workspace, releaseTarballName);
   execFileSync('tar', ['-czf', tarballPath, '-C', workspace, releaseTop], {
-    env: { PATH: process.env.PATH, COPYFILE_DISABLE: '1' },
+    env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, COPYFILE_DISABLE: '1' },
   });
   return tarballPath;
 };

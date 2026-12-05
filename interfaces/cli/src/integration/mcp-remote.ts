@@ -28,7 +28,6 @@ import {
   parseAllowedHost,
   parseCloudflareAccessTarget,
   parseTailscaleLogin,
-  resolveInstallationLayout,
   SYSTEM_INSTALLATION,
   systemAgentConfigDirectory,
   unreadableProfileRecordText,
@@ -40,8 +39,7 @@ import {
 import {
   readAgentRemoteToken,
   type RemoteTokenRead,
-  readInstallationProfileRecord,
-  runningBuild,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { Effect } from 'effect';
 import {
@@ -90,7 +88,7 @@ import {
   type DirectorySync,
   type RemoteCredentialStore,
 } from './credential-store.js';
-import { mcpLauncherLink } from './release-install.js';
+import { mcpLauncherLink, requireReleaseLauncherConfig } from './release-install.js';
 import {
   credentialState,
   type CredentialState,
@@ -198,13 +196,7 @@ const holderOf = (
         '--for-user and --accept-privileged-account need a system install. Nothing was changed.',
       );
     }
-    const layout = resolveInstallationLayout({
-      build: runningBuild(),
-      platform: facts.platform,
-      env: facts.env,
-      systemInstallation: facts.systemInstallation,
-      profileRecord: readInstallationProfileRecord,
-    });
+    const layout = resolveRunningInstallationLayout(facts);
     if (layout.kind !== 'located') {
       throw new Error(
         layout.kind === 'invalid-override'
@@ -212,6 +204,11 @@ const holderOf = (
           : unreadableProfileRecordText(layout.path),
       );
     }
+    requireReleaseLauncherConfig({
+      ...facts,
+      command: 'stendar mcp remote',
+      configDirectory: layout.configDirectory,
+    });
     return { kind: 'own-account', configDirectory: layout.configDirectory };
   }
   if (forUser === undefined) {

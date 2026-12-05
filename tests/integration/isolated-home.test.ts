@@ -4,12 +4,15 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, inject, it } from 'vitest';
 import { resolveInstallationLayout } from '../../control/src/lifecycle/index.ts';
-import { isolateHome, type IsolatedHome } from '../isolated-home.ts';
+import { isolatedChildEnvironment, isolateHome, type IsolatedHome } from '../isolated-home.ts';
 
 const inside = (pathApi: path.PlatformPath, parent: string, child: string): boolean => {
   const relative = pathApi.relative(pathApi.resolve(parent), pathApi.resolve(child));
   return relative !== '' && !relative.startsWith('..') && !pathApi.isAbsolute(relative);
 };
+
+const reportHome =
+  'process.stdout.write(JSON.stringify([require("node:os").homedir(), process.env.STENDAR_LOCAL_RUNTIME_SECRET_SERVICE]))';
 
 describe('a test run keeps every default install path inside its own temporary home', () => {
   it.each(['linux', 'darwin', 'win32'] as const)(
@@ -17,9 +20,6 @@ describe('a test run keeps every default install path inside its own temporary h
     (platform) => {
       const home: IsolatedHome = inject('isolatedHome');
       const pathApi = platform === 'win32' ? path.win32 : path.posix;
-      expect(
-        Object.keys(process.env).filter((name) => name.startsWith('STENDAR_LOCAL_RUNTIME_')),
-      ).toEqual(['STENDAR_LOCAL_RUNTIME_SECRET_SERVICE']);
       const layout = resolveInstallationLayout({
         platform,
         build: 'release',
@@ -30,24 +30,33 @@ describe('a test run keeps every default install path inside its own temporary h
       if (layout.kind !== 'located') throw new Error(`no installation layout: ${layout.kind}`);
       expect(inside(pathApi, home.root, layout.stateDirectory)).toBe(true);
       expect(inside(pathApi, home.root, layout.configDirectory)).toBe(true);
-      expect(homedir()).toBe(home.root);
     },
   );
 
-  it('hands a child process the run home and keeps the keychain service of the installed runtime out of reach', () => {
+  it('runs with the run home as its home and no inherited install folder override, only its own keychain service', () => {
     const home: IsolatedHome = inject('isolatedHome');
-    const child = spawnSync(
-      process.execPath,
-      [
-        '-e',
-        'process.stdout.write(JSON.stringify([require("node:os").homedir(), process.env.STENDAR_LOCAL_RUNTIME_SECRET_SERVICE]))',
-      ],
-      { encoding: 'utf8' },
-    );
+    expect(homedir()).toBe(home.root);
+    expect(
+      Object.keys(process.env).filter((name) => name.startsWith('STENDAR_LOCAL_RUNTIME_')),
+    ).toEqual(['STENDAR_LOCAL_RUNTIME_SECRET_SERVICE']);
+    expect(home.keychainService).not.toBe('stendar-local-runtime');
+  });
+
+  it.each([
+    ['inherits the whole environment', undefined],
+    [
+      'gets only PATH and the isolated child environment',
+      { PATH: process.env.PATH, ...isolatedChildEnvironment() },
+    ],
+  ])('hands the run home and keychain service to a child process that %s', (_name, env) => {
+    const home: IsolatedHome = inject('isolatedHome');
+    const child = spawnSync(process.execPath, ['-e', reportHome], {
+      encoding: 'utf8',
+      ...(env === undefined ? {} : { env }),
+    });
     expect(child.status, child.stderr).toBe(0);
     const reported: unknown = JSON.parse(child.stdout);
     expect(reported).toEqual([home.root, home.keychainService]);
-    expect(home.keychainService).not.toBe('stendar-local-runtime');
   });
 
   it('lets a child pnpm reach its pinned version and the package store without the network', () => {
@@ -72,7 +81,7 @@ describe('the shared test home setup', () => {
       PATH: '/usr/bin',
     };
     const before = { ...env };
-    const { home, restore } = isolateHome(env);
+    const { home, restore } = isolateHome(env, 'linux');
     expect(env).toMatchObject({
       HOME: home.root,
       USERPROFILE: home.root,
@@ -86,5 +95,62 @@ describe('the shared test home setup', () => {
     restore();
     expect(existsSync(home.root)).toBe(false);
     expect(env).toEqual(before);
+  });
+
+  it.each([
+    [
+      'linux',
+      { HOME: '/home/real' },
+      {
+        COREPACK_HOME: '/home/real/.cache/node/corepack',
+        PNPM_HOME: '/home/real/.local/share/pnpm',
+        pnpm_config_cache_dir: '/home/real/.cache/pnpm',
+        NPM_CONFIG_USERCONFIG: '/home/real/.npmrc',
+        npm_config_cache: '/home/real/.npm',
+      },
+    ],
+    [
+      'darwin',
+      { HOME: '/Users/real' },
+      {
+        COREPACK_HOME: '/Users/real/.cache/node/corepack',
+        PNPM_HOME: '/Users/real/Library/pnpm',
+        pnpm_config_cache_dir: '/Users/real/Library/Caches/pnpm',
+        NPM_CONFIG_USERCONFIG: '/Users/real/.npmrc',
+        npm_config_cache: '/Users/real/.npm',
+      },
+    ],
+    [
+      'win32',
+      { USERPROFILE: '/Users/real', LOCALAPPDATA: '/Users/real/AppData/Local' },
+      {
+        COREPACK_HOME: '/Users/real/AppData/Local/node/corepack',
+        PNPM_HOME: '/Users/real/AppData/Local/pnpm',
+        pnpm_config_cache_dir: '/Users/real/AppData/Local/pnpm-cache',
+        NPM_CONFIG_USERCONFIG: '/Users/real/.npmrc',
+        npm_config_cache: '/Users/real/AppData/Local/npm-cache',
+      },
+    ],
+  ] as const)(
+    'keeps the corepack, pnpm and npm folders that %s tools use for the real home when the run moves the home',
+    (platform, real, tools) => {
+      const env: NodeJS.ProcessEnv = { ...real, PATH: '/usr/bin' };
+      const { restore } = isolateHome(env, platform);
+      try {
+        expect(env).toMatchObject(tools);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it('leaves a tool folder that the developer set alone', () => {
+    const env: NodeJS.ProcessEnv = { HOME: '/home/real', PNPM_HOME: '/opt/pnpm', PATH: '/usr/bin' };
+    const { restore } = isolateHome(env, 'linux');
+    try {
+      expect(env.PNPM_HOME).toBe('/opt/pnpm');
+    } finally {
+      restore();
+    }
   });
 });

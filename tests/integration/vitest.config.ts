@@ -1,9 +1,9 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
-import { isolatedHomeSetup } from '../isolated-home.ts';
 
 export default defineConfig({
   test: {
-    globalSetup: [isolatedHomeSetup],
+    globalSetup: [fileURLToPath(new URL('../isolated-home.ts', import.meta.url))],
     environment: 'node',
     include: [
       'tests/integration/**/*.test.ts',

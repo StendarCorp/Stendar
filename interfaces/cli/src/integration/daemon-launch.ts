@@ -32,11 +32,8 @@ import {
   type ReadEnrollmentClient,
   type RecordedStartFailureReason,
   type StartFailureReason,
-  systemInstallationPresent,
-  readInstallationProfileRecord,
-  runningBuild,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
-import { resolveInstallationLayout } from '@stendar/control/lifecycle';
 import {
   processRunning,
   signalProcess,
@@ -827,13 +824,7 @@ export const reportRecordedDaemonRun = (input: {
   readonly host: DaemonRunHost;
   readonly live: boolean;
 }): DaemonRunReport => {
-  const layout = resolveInstallationLayout({
-    build: runningBuild(),
-    platform: input.platform,
-    env: input.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
   if (layout.kind !== 'located') {
     return { runState: 'record_unreadable', bootIdentity: input.host.bootIdentity().kind };
   }
@@ -904,13 +895,7 @@ const startHoldingStartLock = (
       if (!isDaemonProcessOwnershipSupported(input.platform)) {
         return { kind: 'unavailable' as const, detail: unsupportedProcessOwnership };
       }
-      const layout = resolveInstallationLayout({
-        build: runningBuild(),
-        platform: input.platform,
-        env: input.env,
-        systemInstallation: systemInstallationPresent,
-        profileRecord: readInstallationProfileRecord,
-      });
+      const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
       if (layout.kind !== 'located') {
         return { kind: 'unavailable' as const, detail: installationPathsDetail(layout) };
       }
@@ -1205,13 +1190,7 @@ const prepareHoldingStartLock = (
       if (!isDaemonProcessOwnershipSupported(input.platform)) {
         return unavailable(unsupportedProcessOwnership);
       }
-      const layout = resolveInstallationLayout({
-        build: runningBuild(),
-        platform: input.platform,
-        env: input.env,
-        systemInstallation: systemInstallationPresent,
-        profileRecord: readInstallationProfileRecord,
-      });
+      const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
       if (layout.kind !== 'located') return unavailable(installationPathsDetail(layout));
       yield* Effect.try({
         try: () => mkdirSync(layout.stateDirectory, { recursive: true, mode: 0o700 }),
@@ -1294,13 +1273,7 @@ export const daemonReachability = (input: {
   readonly env: NodeJS.ProcessEnv;
 }): Effect.Effect<{ readonly ready: boolean; readonly detail: string }> =>
   Effect.gen(function* () {
-    const layout = resolveInstallationLayout({
-      build: runningBuild(),
-      platform: input.platform,
-      env: input.env,
-      systemInstallation: systemInstallationPresent,
-      profileRecord: readInstallationProfileRecord,
-    });
+    const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
     if (layout.kind !== 'located') return { ready: false, detail: installationPathsDetail(layout) };
     if (yield* probeSocket(layout.socketPath)) return { ready: true, detail: '' };
     return { ready: false, detail: runtimeSocketUnavailable };

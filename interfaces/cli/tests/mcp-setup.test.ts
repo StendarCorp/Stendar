@@ -999,9 +999,22 @@ describe('stendar mcp setup options', () => {
     }
   });
 
+  it('refuses in a source checkout when the credential would go to the dev folder that the installed release it starts never reads', async () => {
+    const { command, error } = await parse(['claude-code'], { env: { HOME: home } });
+
+    expect(command).toBeUndefined();
+    expect(error).toBe(
+      `stendar mcp setup from a source checkout would use the agent credentials in ${join(home, '.config', 'stendar-dev')}, but the installed release that it sets up to run reads ${join(home, '.config', 'stendar')}. Run stendar mcp setup from the installed release. Nothing was changed.`,
+    );
+  });
+
   it('records the WSL distribution and Linux user when the kernel reports WSL', async () => {
     const { command } = await parse(['claude-desktop'], {
-      env: { HOME: home, WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+      env: {
+        HOME: home,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+        WSL_DISTRO_NAME: 'Ubuntu-24.04',
+      },
       host: hostWith({ kernelRelease: () => '5.15.153.1-microsoft-standard-WSL2' }),
     });
 
@@ -1015,11 +1028,15 @@ describe('stendar mcp setup options', () => {
   it('refuses under WSL when the distribution name or the Linux user is unknown, before any credential exists', async () => {
     const wslKernel = { kernelRelease: () => '5.15.153.1-microsoft-standard-WSL2' };
     const noDistribution = await parse(['cursor'], {
-      env: { HOME: home },
+      env: { HOME: home, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
       host: hostWith(wslKernel),
     });
     const noUser = await parse(['cursor'], {
-      env: { HOME: home, WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+      env: {
+        HOME: home,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+        WSL_DISTRO_NAME: 'Ubuntu-24.04',
+      },
       host: hostWith({ ...wslKernel, linuxUser: () => undefined }),
     });
 

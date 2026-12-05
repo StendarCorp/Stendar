@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 import { lintWorkspaceFixture, withWorkspaceFixture } from '../workspace-fixture.js';
-import { toolLocations } from '../isolated-home.js';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const parse = "export const value: unknown = JSON.parse('1');\n";
@@ -116,8 +116,7 @@ describe('integration: a lint fixture runs in a workspace copy outside the worki
               encoding: 'utf8',
               env: {
                 PATH: process.env.PATH,
-                HOME: process.env.HOME,
-                ...toolLocations(process.env),
+                ...isolatedChildEnvironment(),
                 TMPDIR: temporary,
               },
             },

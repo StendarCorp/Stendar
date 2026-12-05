@@ -38,68 +38,85 @@ const homeVariables = (root: string): Readonly<Record<HomeVariable, string>> => 
 const present = (value: string | undefined): string | undefined =>
   value === undefined || value === '' ? undefined : value;
 
-export const toolLocationVariables = [
+const homeVariableNames = Object.keys(homeVariables(tmpdir()));
+
+const toolLocationVariables = [
   'COREPACK_HOME',
   'PNPM_HOME',
+  'pnpm_config_cache_dir',
   'NPM_CONFIG_USERCONFIG',
   'npm_config_cache',
-  'XDG_CACHE_HOME',
 ] as const;
 
 type ToolLocationVariable = (typeof toolLocationVariables)[number];
 
 const realToolLocations = (
   env: NodeJS.ProcessEnv,
-): Readonly<Partial<Record<ToolLocationVariable, string>>> => {
-  const home = homedir();
-  const windows = process.platform === 'win32';
-  const localAppData = present(env.LOCALAPPDATA) ?? path.join(home, 'AppData', 'Local');
-  const cache = present(env.XDG_CACHE_HOME) ?? path.join(home, '.cache');
+  platform: NodeJS.Platform,
+): Readonly<Record<ToolLocationVariable, string>> => {
+  const windows = platform === 'win32';
+  const home = present(windows ? env.USERPROFILE : env.HOME) ?? homedir();
+  const localAppData = present(env.LOCALAPPDATA);
+  const cache = present(env.XDG_CACHE_HOME);
   const pnpmData = (): string => {
     const data = present(env.XDG_DATA_HOME);
     if (data !== undefined) return path.join(data, 'pnpm');
-    if (process.platform === 'darwin') return path.join(home, 'Library', 'pnpm');
-    return windows ? path.join(localAppData, 'pnpm') : path.join(home, '.local', 'share', 'pnpm');
+    if (platform === 'darwin') return path.join(home, 'Library', 'pnpm');
+    if (!windows) return path.join(home, '.local', 'share', 'pnpm');
+    return localAppData === undefined ? path.join(home, '.pnpm') : path.join(localAppData, 'pnpm');
+  };
+  const pnpmCache = (): string => {
+    if (cache !== undefined) return path.join(cache, 'pnpm');
+    if (platform === 'darwin') return path.join(home, 'Library', 'Caches', 'pnpm');
+    if (!windows) return path.join(home, '.cache', 'pnpm');
+    return localAppData === undefined
+      ? path.join(home, '.pnpm-cache')
+      : path.join(localAppData, 'pnpm-cache');
   };
   return {
     COREPACK_HOME: path.join(
-      present(env.XDG_CACHE_HOME) ?? present(env.LOCALAPPDATA) ?? (windows ? localAppData : cache),
+      cache ?? localAppData ?? path.join(home, windows ? path.join('AppData', 'Local') : '.cache'),
       'node',
       'corepack',
     ),
     PNPM_HOME: pnpmData(),
+    pnpm_config_cache_dir: pnpmCache(),
     NPM_CONFIG_USERCONFIG: path.join(home, '.npmrc'),
-    npm_config_cache: windows ? path.join(localAppData, 'npm-cache') : path.join(home, '.npm'),
-    ...(windows ? {} : { XDG_CACHE_HOME: cache }),
+    npm_config_cache: windows
+      ? path.join(localAppData ?? path.join(home, 'AppData', 'Local'), 'npm-cache')
+      : path.join(home, '.npm'),
   };
 };
 
-export const toolLocations = (env: NodeJS.ProcessEnv): Readonly<Record<string, string>> =>
+const runtimeVariablePrefix = 'STENDAR_LOCAL_RUNTIME_';
+const keychainServiceVariable = `${runtimeVariablePrefix}SECRET_SERVICE`;
+
+export const isolatedChildEnvironment = (
+  env: NodeJS.ProcessEnv = process.env,
+): Readonly<Record<string, string>> =>
   Object.fromEntries(
-    toolLocationVariables.flatMap((name) => {
+    [...homeVariableNames, keychainServiceVariable, ...toolLocationVariables].flatMap((name) => {
       const value = present(env[name]);
       return value === undefined ? [] : [[name, value]];
     }),
   );
 
-const runtimeVariablePrefix = 'STENDAR_LOCAL_RUNTIME_';
-
 export const isolateHome = (
   env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
 ): { readonly home: IsolatedHome; readonly restore: () => void } => {
   const original = { ...env };
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'stendar-test-home-')));
   const home: IsolatedHome = { root, keychainService: `stendar-test-${path.basename(root)}` };
-  const real = realToolLocations(original);
+  const real = realToolLocations(original, platform);
   for (const name of toolLocationVariables) {
-    const location = real[name];
-    if (present(original[name]) === undefined && location !== undefined) env[name] = location;
+    if (present(original[name]) === undefined) env[name] = real[name];
   }
   for (const name of Object.keys(env)) {
     if (name.startsWith(runtimeVariablePrefix)) delete env[name];
   }
   Object.assign(env, homeVariables(root));
-  env.STENDAR_LOCAL_RUNTIME_SECRET_SERVICE = home.keychainService;
+  env[keychainServiceVariable] = home.keychainService;
   return {
     home,
     restore: () => {
