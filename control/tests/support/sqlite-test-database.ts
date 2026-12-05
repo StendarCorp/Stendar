@@ -1,0 +1,168 @@
+import Database from 'better-sqlite3-multiple-ciphers';
+import { Effect, Exit, Semaphore, type Scope } from 'effect';
+import {
+  StorageTransactionError,
+  type ProductDatabaseResource,
+  type StorageInspection,
+  type TransactionContext,
+} from '@stendar/control/resources';
+
+export interface SqliteTestReadAccess {
+  readonly queryRows: (
+    sql: string,
+    parameters?: readonly unknown[],
+  ) => readonly Readonly<Record<string, unknown>>[];
+}
+
+export interface SqliteTestWriteAccess extends SqliteTestReadAccess {
+  readonly execute: (sql: string, parameters?: readonly unknown[]) => void;
+}
+
+export interface SqliteTestDatabase extends ProductDatabaseResource {
+  readonly readTransaction: (context: TransactionContext) => SqliteTestReadAccess;
+  readonly writeTransaction: (context: TransactionContext) => SqliteTestWriteAccess;
+}
+
+const issuedContexts = new WeakSet<object>();
+
+const isIssuedContext = (value: object): value is TransactionContext => issuedContexts.has(value);
+
+const issueContext = (): TransactionContext => {
+  const context = Object.freeze({});
+  issuedContexts.add(context);
+  if (!isIssuedContext(context)) {
+    throw new TypeError('the transaction context was not recorded as issued');
+  }
+  return context;
+};
+
+const isRow = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const storage = <A>(statement: () => A): A => {
+  try {
+    return statement();
+  } catch (cause) {
+    throw new StorageTransactionError({
+      kind:
+        cause instanceof Error && /database is (?:busy|locked)/iu.test(cause.message)
+          ? 'busy'
+          : 'operation-failed',
+      cause,
+    });
+  }
+};
+
+const accessTo = (database: Database.Database): SqliteTestWriteAccess => ({
+  execute: (sql, parameters = []) => {
+    storage(() => database.prepare(sql).run(...parameters));
+  },
+  queryRows: (sql, parameters = []) =>
+    storage(() =>
+      database
+        .prepare(sql)
+        .all(...parameters)
+        .filter(isRow),
+    ),
+});
+
+const storageFailures = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | StorageTransactionError, R> =>
+  Effect.catchDefect(effect, (defect) =>
+    defect instanceof StorageTransactionError ? Effect.fail(defect) : Effect.die(defect),
+  );
+
+const settings = {
+  journalMode: 'wal',
+  synchronous: 'full',
+  fullfsync: false,
+  foreignKeys: true,
+  busyTimeoutMs: 250,
+} as const satisfies ProductDatabaseResource['settings'];
+
+const firstRow = (rows: unknown): Readonly<Record<string, unknown>> | undefined => {
+  const first: unknown = Array.isArray(rows) ? rows[0] : undefined;
+  return isRow(first) ? first : undefined;
+};
+
+const makeDatabase = (database: Database.Database): SqliteTestDatabase => {
+  const permit = Semaphore.makeUnsafe(1);
+  const readAccess = new Map<TransactionContext, SqliteTestReadAccess>();
+  const writeAccess = new Map<TransactionContext, SqliteTestWriteAccess>();
+  const transaction =
+    (mode: 'read' | 'write') =>
+    <A, E, R>(operation: (context: TransactionContext) => Effect.Effect<A, E, R>) =>
+      permit.withPermit(
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+            database.pragma(`query_only = ${mode === 'read' ? 'ON' : 'OFF'}`);
+            const context = issueContext();
+            const access = accessTo(database);
+            readAccess.set(context, access);
+            if (mode === 'write') writeAccess.set(context, access);
+            return context;
+          }),
+          (context) => storageFailures(operation(context)),
+          (context, exit) =>
+            Effect.sync(() => {
+              readAccess.delete(context);
+              writeAccess.delete(context);
+              database.exec(Exit.isSuccess(exit) ? 'COMMIT' : 'ROLLBACK');
+              database.pragma('query_only = OFF');
+            }),
+        ),
+      );
+  const accessFor = <Access>(
+    accesses: ReadonlyMap<TransactionContext, Access>,
+    context: TransactionContext,
+  ): Access => {
+    const access = accesses.get(context);
+    if (access === undefined) throw new Error('the transaction context is not open');
+    return access;
+  };
+  return {
+    settings,
+    inspect: () =>
+      permit.withPermit(
+        Effect.sync((): StorageInspection => {
+          const detail = String(database.pragma('quick_check', { simple: true }));
+          return { integrity: detail === 'ok' ? 'ok' : 'damaged', detail };
+        }),
+      ),
+    checkpoint: () =>
+      permit.withPermit(
+        Effect.sync(() => {
+          const row = firstRow(database.pragma('wal_checkpoint(PASSIVE)'));
+          return {
+            busy: Number(row?.busy) !== 0,
+            logFrames: Number(row?.log ?? 0),
+            checkpointedFrames: Number(row?.checkpointed ?? 0),
+          };
+        }),
+      ),
+    read: transaction('read'),
+    write: transaction('write'),
+    readTransaction: (context) => accessFor(readAccess, context),
+    writeTransaction: (context) => accessFor(writeAccess, context),
+  };
+};
+
+export const openSqliteTestDatabase = (
+  databasePath: string,
+): Effect.Effect<SqliteTestDatabase, never, Scope.Scope> =>
+  Effect.map(
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const database = new Database(databasePath);
+        database.pragma(`journal_mode = ${settings.journalMode}`);
+        database.pragma(`synchronous = ${settings.synchronous}`);
+        database.pragma(`busy_timeout = ${String(settings.busyTimeoutMs)}`);
+        database.pragma('foreign_keys = ON');
+        return database;
+      }),
+      (database) => Effect.sync(() => database.close()),
+    ),
+    makeDatabase,
+  );

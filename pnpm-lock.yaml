@@ -383,6 +383,9 @@ importers:
       '@types/node':
         specifier: 22.19.17
         version: 22.19.17
+      better-sqlite3-multiple-ciphers:
+        specifier: 13.0.3
+        version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       fast-check:
         specifier: 4.10.0
         version: 4.10.0
