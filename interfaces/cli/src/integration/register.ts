@@ -19,6 +19,7 @@ import {
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import { invalidUnlockDescriptorMessage } from './unlock-passphrase.js';
 import { automationOption } from './login-passphrase.js';
+import { jsonFlag, requestsJson, resultOutput } from './result-view.js';
 import {
   commandTokens,
   forbiddenSecretMessage,
@@ -304,11 +305,18 @@ const withCommandOptions = (
 export const registerIntegrationCommands = (
   program: Command,
   dependencies: IntegrationCommandDependencies = {},
-): void => {
-  const runtime = resolveIntegrationRuntime(dependencies.runtime);
+): IntegrationRuntime => {
+  program.option(jsonFlag, 'Print each result as one JSON line, also at a terminal');
+  let json = false;
+  const resolved = resolveIntegrationRuntime(dependencies.runtime);
+  const runtime: IntegrationRuntime = {
+    ...resolved,
+    stdout: resultOutput(resolved.stdout, () => json),
+  };
   const parseAsync = program.parseAsync.bind(program);
   const parseIntegration: Command['parseAsync'] = async (argv, options) => {
     const tokens = commandTokens(argv, options);
+    json = requestsJson(tokens);
     if (rejectsSecretChannel(tokens, runtime.env)) {
       reportCommandFailure(runtime, integrationExitCodes.rejection, forbiddenSecretMessage);
       return program;
@@ -528,6 +536,7 @@ export const registerIntegrationCommands = (
       return prepare({ kind: 'status', humanId: options.human }, options);
     },
   );
+  return runtime;
 };
 
 export const runIntegrationArgv = async (
@@ -546,7 +555,7 @@ export const runIntegrationArgv = async (
       runtime.stderr.write(text);
     },
   });
-  registerIntegrationCommands(program, { runtime });
+  const commandRuntime = registerIntegrationCommands(program, { runtime });
   try {
     await program.parseAsync(argv, { from: 'user' });
   } catch (error) {
@@ -555,7 +564,7 @@ export const runIntegrationArgv = async (
         runtime.setExitCode(integrationExitCodes.success);
         return integrationExitCodes.success;
       }
-      reportCommandFailure(runtime, integrationExitCodes.rejection, error.message);
+      reportCommandFailure(commandRuntime, integrationExitCodes.rejection, error.message);
       return integrationExitCodes.rejection;
     }
     throw error;

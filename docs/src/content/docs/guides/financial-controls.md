@@ -87,7 +87,7 @@ It also stops in these cases:
 - The terminal input cannot be read.
 - The terms no longer fit the terminal.
 
-When it finishes, or stops for one of the reasons above, it prints a JSON summary of what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
+When it finishes, or stops for one of the reasons above, it prints a `reviewed` result with what it decided and skipped. A malformed daemon answer or a failed request also stops it with a line that says how many it decided, but without that summary. When the malformed answer is to a decision it sent, the line says that decision's outcome is unknown and names `stendar actions show` for it.
 
 `proposals review` runs only at a terminal. Unless standard input and standard error are both a terminal, it prints `proposals-review-declined`, exits `2`, and decides nothing. It refuses `--automation` and `--secret-fd`. One run reads up to ten pages of waiting proposals, newest first, and walks those oldest first. When more wait, it says so, and you run it again for the rest. The oldest of them wait until a later run reaches them.
 
@@ -166,7 +166,7 @@ When an active, unexpired grant already has the document of the request, `reques
 
 Names and IDs from the request, such as account and instrument IDs, appear in quotes, one per labelled row, with every character outside printable ASCII escaped. Each of those rows fits in 80 columns, so a value too long for its row is shortened to its start, `...`, and its end. A long list shows eight values and a count of the rest. Next to the prompt come a summary row for each list, such as `Accounts: 3 listed above`. After them come the sides, postures, limits, expiry, effect, subject, and workspace. So names and IDs in a request an agent wrote cannot add lines or hide them, and cannot push those terms off the screen.
 
-With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show <id>` prints the full request as JSON, with every value in full, including those after the eighth in a list and those shortened on screen.
+With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show <id>` prints the full request, with every value in full, including those after the eighth in a list and those shortened on screen.
 
 At a terminal, each unbounded limit needs its own typed phrase unless you pass its `--confirm-no-*` flag. The command then asks for `yes`. The rows after the lists, each typed phrase, and the `yes` prompt must fit on one screen together. When they do not, the command says that the terminal is too small, exits `2`, and creates or accepts nothing. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply to each prompt.
 
