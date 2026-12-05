@@ -11,12 +11,8 @@ import {
   type BooksPersistenceAccess,
 } from '@stendar/control/books/assembly';
 import { BooksPublicationInputError, BooksStoredFactError } from '@stendar/control/books';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const bindingId = 'con_0123456789abcdef0123456789abcdef';
@@ -33,7 +29,7 @@ const thirdRecordedAt = '2026-10-24T11:00:01.000Z';
 
 type Definitions = readonly { readonly createStatement: string }[];
 
-const accessFor = (resource: SqliteProductDatabaseResource): BooksPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): BooksPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -42,7 +38,7 @@ const accessFor = (resource: SqliteProductDatabaseResource): BooksPersistenceAcc
 
 const withBooks = async <A>(
   operation: (input: {
-    readonly resource: SqliteProductDatabaseResource;
+    readonly resource: SqliteTestDatabase;
     readonly access: BooksPersistenceAccess;
   }) => Promise<A>,
   definitions: Definitions = [
@@ -53,14 +49,10 @@ const withBooks = async <A>(
   const directory = mkdtempSync(join(tmpdir(), 'stendar-books-balances-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const definition of definitions) {
@@ -75,7 +67,7 @@ const withBooks = async <A>(
 };
 
 const publish = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: BooksPersistenceAccess,
   batch: unknown,
   recordedAt = firstRecordedAt,
@@ -86,14 +78,10 @@ const publish = (
     ),
   );
 
-const rows = (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-  sql: string,
-) =>
+const rows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess, sql: string) =>
   Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
 
-const balanceRows = (resource: SqliteProductDatabaseResource, access: BooksPersistenceAccess) =>
+const balanceRows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess) =>
   rows(
     resource,
     access,
@@ -122,7 +110,7 @@ const marker = (observedAt = firstObservedAt, binding = bindingId) => ({
 });
 
 const latest = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: BooksPersistenceAccess,
   asset: string,
   account = accountId,
@@ -171,10 +159,7 @@ const bookTables = [...BOOKS_PERSISTENCE_DEFINITIONS, ...BOOKS_BALANCE_PERSISTEN
   (definition) => definition.tableName,
 );
 
-const tableCounts = async (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-) => {
+const tableCounts = async (resource: SqliteTestDatabase, access: BooksPersistenceAccess) => {
   const counts: Record<string, unknown> = {};
   for (const table of bookTables) {
     const [row] = await rows(resource, access, `SELECT COUNT(*) AS count FROM ${table}`);
@@ -231,7 +216,7 @@ const failureText = (failure: unknown): string => {
 };
 
 const executeStatement = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: BooksPersistenceAccess,
   sql: string,
 ) =>

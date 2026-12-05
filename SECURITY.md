@@ -309,7 +309,7 @@ Each review here is the documented security review that the supply-chain control
 
 ### better-sqlite3-multiple-ciphers 13.0.3
 
-Reviewed on 30 October 2026. Local-runtime and the verification venue use it in place of `better-sqlite3` 12.10.0. Both package manifests pin the exact version.
+Reviewed on 30 October 2026. Local-runtime and the verification venue use it in place of `better-sqlite3` 12.10.0. Control's tests use it as a development dependency for their test database. Each of the three package manifests pins the exact version.
 
 - **Maintainers.** The npm package has one maintainer, `m4heshd`, Mahesh Bandara Wijerathna. It is a fork of `better-sqlite3`, whose npm package also has one maintainer. SQLite3MultipleCiphers, the encryption extension it bundles, has one maintainer, Ulrich Telle, who publishes its releases as `utelle`.
 - **Provenance.** GitHub Actions published 13.0.3 on 7 August 2026 through npm trusted publishing. Its SLSA v1 provenance attestation names the workflow `.github/workflows/build-and-publish.yml` in `m4heshd/better-sqlite3-multiple-ciphers` at tag `v13.0.3`, commit `227825029b1bbf80917d5a26a37ac9c00bf5e0d3`. The lockfile records the tarball integrity `sha512-UYabM82r1J84TLWc/SszoHs6XopWpl/2HCg3Nui1JUaFXg/VLswzkPowYiRhK/4CftI8dgtikwyZQecMldrGxQ==`. This review read the attestation from the npm registry. It did not verify the attestation signature, because `npm audit signatures` could not download the registry keys in the reviewing session.

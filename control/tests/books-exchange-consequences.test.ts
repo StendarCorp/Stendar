@@ -11,11 +11,7 @@ import {
 } from '@stendar/control/books/assembly';
 import { BooksConsequencesInputError } from '@stendar/control/books';
 import { addDecimal, parseDecimal } from '@stendar/control/contracts';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 
 const directories: string[] = [];
 const bindingId = 'verification-venue';
@@ -27,7 +23,7 @@ const feeIdentifier = (index: number) => `fee_${String(index).repeat(32)}`;
 const observedAt = (sequence: number) => `2026-10-07T12:00:0${String(sequence)}.000Z`;
 const recordedAt = '2026-10-07T12:01:00.000Z';
 
-const accessFor = (resource: SqliteProductDatabaseResource): BooksPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): BooksPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -36,21 +32,17 @@ const accessFor = (resource: SqliteProductDatabaseResource): BooksPersistenceAcc
 
 const withBooks = async <A>(
   operation: (input: {
-    readonly resource: SqliteProductDatabaseResource;
+    readonly resource: SqliteTestDatabase;
     readonly access: BooksPersistenceAccess;
   }) => Promise<A>,
 ): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-books-consequences-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const definition of BOOKS_PERSISTENCE_DEFINITIONS) {
@@ -65,7 +57,7 @@ const withBooks = async <A>(
 };
 
 const apply = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: BooksPersistenceAccess,
   consequences: unknown,
   at = recordedAt,
@@ -78,11 +70,7 @@ const apply = (
     ),
   );
 
-const rows = (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-  sql: string,
-) =>
+const rows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess, sql: string) =>
   Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
 
 const fill = (index: number, quantity: string, price: string, fee = '0.01') => ({
@@ -134,10 +122,7 @@ const consequences = (input: {
   };
 };
 
-const sixOfTen = async (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-) => {
+const sixOfTen = async (resource: SqliteTestDatabase, access: BooksPersistenceAccess) => {
   await apply(resource, access, consequences({ sequence: 1, fills: [fill(1, '4', '0.98')] }));
   await apply(resource, access, consequences({ sequence: 2, fills: [fill(2, '2', '1')] }));
   return apply(
@@ -174,10 +159,7 @@ const consequenceTables = [
   'stendar_books_contradictions',
 ] as const;
 
-const tableCounts = async (
-  resource: SqliteProductDatabaseResource,
-  access: BooksPersistenceAccess,
-) => {
+const tableCounts = async (resource: SqliteTestDatabase, access: BooksPersistenceAccess) => {
   const counts: Record<string, unknown> = {};
   for (const table of consequenceTables) {
     const [row] = await rows(resource, access, `SELECT COUNT(*) AS count FROM ${table}`);
@@ -186,14 +168,14 @@ const tableCounts = async (
   return counts;
 };
 
-const orderState = (resource: SqliteProductDatabaseResource, access: BooksPersistenceAccess) =>
+const orderState = (resource: SqliteTestDatabase, access: BooksPersistenceAccess) =>
   rows(
     resource,
     access,
     'SELECT status, cancellation_pending, filled_quantity, remaining_quantity, gross_proceeds FROM stendar_books_orders',
   );
 
-const contradictions = (resource: SqliteProductDatabaseResource, access: BooksPersistenceAccess) =>
+const contradictions = (resource: SqliteTestDatabase, access: BooksPersistenceAccess) =>
   rows(
     resource,
     access,
