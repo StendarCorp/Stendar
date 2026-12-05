@@ -110,7 +110,7 @@ describe('integration: CLI terminal input only through the shared helpers', () =
 
   it('accepts type-only readline imports and the shared consent helper in a command module', () => {
     const result = lintFixture(`
-      import { type Interface } from 'node:readline';
+      import type { Interface } from 'node:readline';
       import { askConsent } from '../consent-prompt.js';
       export type Lines = Interface;
       export { askConsent };
