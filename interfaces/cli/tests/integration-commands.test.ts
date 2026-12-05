@@ -145,8 +145,11 @@ class FakeTerminal extends Readable implements SecretInputStream {
 class ScriptedTerminal extends Readable implements SecretInputStream {
   isRaw = false;
 
-  constructor(private readonly chunks: readonly Buffer[]) {
+  private readonly chunks: readonly Buffer[];
+
+  constructor(chunks: readonly Buffer[]) {
     super();
+    this.chunks = chunks;
   }
 
   override _read(): void {}
@@ -165,8 +168,11 @@ class ChunkPerPromptTerminal extends Readable implements SecretInputStream {
   isRaw = false;
   private prompts = 0;
 
-  constructor(private readonly chunks: readonly Buffer[]) {
+  private readonly chunks: readonly Buffer[];
+
+  constructor(chunks: readonly Buffer[]) {
     super();
+    this.chunks = chunks;
   }
 
   override _read(): void {}

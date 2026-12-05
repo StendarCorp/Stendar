@@ -2,7 +2,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { Command } from 'commander';
 import { Effect } from 'effect';
 import { assert, describe, expect, it } from 'vitest';
-import { type ConsentOutcome } from '../src/integration/consent-prompt.js';
+import type { ConsentOutcome } from '../src/integration/consent-prompt.js';
 import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,

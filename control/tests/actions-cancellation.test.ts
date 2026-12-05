@@ -47,12 +47,8 @@ import {
   type LifecyclePersistenceAccess,
 } from '@stendar/control/lifecycle/assembly';
 import { runtimeInstanceId, type TransactionContext } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -129,7 +125,7 @@ interface Fence {
 }
 
 interface Database {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ActionsPersistenceAccess;
   readonly lifecycle: LifecyclePersistenceAccess;
   readonly appendAudit: (
@@ -142,14 +138,10 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
   const directory = mkdtempSync(join(tmpdir(), 'stendar-actions-cancellation-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const lifecycle: LifecyclePersistenceAccess = {
           queryValue: (context, sql, parameters) =>
             resource.writeTransaction(context).queryValue(sql, parameters),

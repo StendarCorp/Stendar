@@ -54,11 +54,13 @@ class TerminalOutput extends Writable {
   rows: number;
   columns: number;
   private window: Size;
+  private readonly onWrite: (output: TerminalOutput, chunk: string) => void;
   constructor(
     size: Size,
-    private readonly onWrite: (output: TerminalOutput, chunk: string) => void = () => undefined,
+    onWrite: (output: TerminalOutput, chunk: string) => void = () => undefined,
   ) {
     super();
+    this.onWrite = onWrite;
     this.rows = size.rows;
     this.columns = size.columns;
     this.window = size;

@@ -3406,8 +3406,11 @@ class PageNode {
   disabled = false;
   children: PageNode[] = [];
   private readonly clicks: (() => void)[] = [];
+  readonly tag: string;
 
-  constructor(readonly tag: string) {}
+  constructor(tag: string) {
+    this.tag = tag;
+  }
 
   append(...nodes: PageNode[]) {
     this.children.push(...nodes);

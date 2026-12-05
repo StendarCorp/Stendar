@@ -1,4 +1,4 @@
-import { type Node, type Plugin } from './plugin-api.ts';
+import type { Node, Plugin } from './plugin-api.ts';
 
 const pagingText = /cursor|continuation|pagetoken|nexttoken|nextpage|startingafter/u;
 

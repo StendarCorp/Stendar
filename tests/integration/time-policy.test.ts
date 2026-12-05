@@ -74,14 +74,13 @@ describe('integration: timers only where time is owned', () => {
     const result = lintSource(
       [
         "import type { setTimeout as Timer } from 'node:timers/promises';",
-        "import { type setTimeout as Later } from 'node:timers/promises';",
         "import { Effect } from 'effect';",
         'const setTimeout = (run: () => void) => run();',
         'setTimeout(() => {});',
         'export const value = Effect.succeed(1);',
         'export const names = { setInterval: 1 };',
         'export const read = (clock: { setInterval: number }) => clock.setInterval;',
-        'export type T = typeof Timer | typeof Later | ReturnType<typeof globalThis.setInterval>;',
+        'export type T = typeof Timer | ReturnType<typeof globalThis.setInterval>;',
         '',
       ].join('\n'),
       'source',

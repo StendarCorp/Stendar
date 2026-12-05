@@ -33,7 +33,7 @@ import {
   type HumanSessionService,
   type SessionTransitionReason,
 } from '../sessions/assembly.js';
-import { type AuthenticationAdmissionController } from '../throttle/assembly.js';
+import type { AuthenticationAdmissionController } from '../throttle/assembly.js';
 
 export const RECOVERY_CODE_SET_FACT_ID = 'identity.recovery-code-sets' as const;
 export const RECOVERY_CODE_SET_REPLACE_OPERATION = 'identity.recovery-code-set.replace' as const;
