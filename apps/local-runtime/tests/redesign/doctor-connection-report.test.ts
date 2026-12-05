@@ -37,19 +37,15 @@ const humanDoctor = async (daemon: InProcessDaemon, human: Human, label: string)
 const agentDoctor = async (daemon: InProcessDaemon, credentialSecret: string) =>
   doctorParts(await invokeSecret(daemon, credentialSecret, 'doctor.read', {}));
 
-const healthyConnections = async (
-  daemon: InProcessDaemon,
-  human: Human,
-  connectionIds: readonly string[],
-) => {
+const healthyConnection = async (daemon: InProcessDaemon, human: Human, connectionId: string) => {
   let attempt = 0;
   await waitFor(async () => {
     attempt += 1;
     const healthy = (await humanDoctor(daemon, human, `doctor-wait-${String(attempt)}`))
       .filter((part) => part.kind === 'connection' && part.cause === 'connection_healthy')
       .map((part) => part.subjectId);
-    return connectionIds.every((connectionId) => healthy.includes(connectionId));
-  }, 'the fixture connections never became healthy');
+    return healthy.includes(connectionId);
+  }, 'the fixture connection never became healthy');
 };
 
 describe('doctor connection parts on the composed daemon', () => {
@@ -64,7 +60,7 @@ describe('doctor connection parts on the composed daemon', () => {
       human,
       keyName: 'organizations/org-doctor/apiKeys/key-doctor-1',
     });
-    await healthyConnections(daemon, human, [connectionId]);
+    await healthyConnection(daemon, human, connectionId);
     const reader = await issueAgent(daemon, human, 'doctor-connections-reader', [
       'connections:read',
       'connections:request',
