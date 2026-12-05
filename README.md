@@ -100,7 +100,7 @@ Under WSL, setup prints the `.wslconfig` setting below before it asks anything. 
 
 ### 5. Check the daemon
 
-Setup leaves the daemon running. Check that it reports `"runState":"running"`.
+Setup leaves the daemon running. Check that its `runState` line says `running`.
 
 ```sh
 stendar daemon status

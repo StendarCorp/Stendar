@@ -90,7 +90,7 @@ It then asks `Type enable to continue: `. The outcomes are:
 stendar capability-controls show <connection-id>
 ```
 
-`show` prints the document as one JSON line, then one line for the binding, the version, and each field. Agents can read the controls through the `authority.capability-controls.read` operation.
+`show` prints the document, then one line for the binding, the version, and each field. Agents can read the controls through the `authority.capability-controls.read` operation.
 
 ### Narrow or turn off live trading
 

@@ -2891,8 +2891,9 @@ describe('setup and login ceremonies', () => {
         /^stendar_credential_ncr_[0-9a-f]{32}_\S+\n$/u,
       );
       expect(decided.output).not.toContain('stendar_credential_');
-      const result = decided.output.slice(decided.output.lastIndexOf('{"kind":"decided"'));
-      expect(JSON.parse(result.trim())).toMatchObject({ kind: 'decided', outcome: 'accepted' });
+      expect(decided.output).toMatch(
+        /^kind: +decided\r\n(?:(?!kind:).+\r\n)*?outcome: +accepted\r$/mu,
+      );
     } finally {
       await release(paths);
     }
@@ -5235,7 +5236,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       const setup = await setupOnTerminal(paths, interactiveSetup(strongPassphrase));
       expect(setup.code, setup.output).toBe(0);
       expect(setup.answered).toBe(6);
-      expect(setup.output).toContain('"kind":"enrolled"');
+      expect(setup.output).toMatch(/^ *kind: +enrolled\r$/mu);
       expect(setup.output).not.toContain(strongPassphrase);
       expect(setup.output).not.toContain(unlockPassphrase);
     } finally {
@@ -5335,7 +5336,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       ]);
       expect(setup.code, setup.output).toBe(0);
       expect(setup.answered).toBe(7);
-      expect(setup.output).toContain('"kind":"enrolled"');
+      expect(setup.output).toMatch(/^ *kind: +enrolled\r$/mu);
     } finally {
       await release(paths);
     }
@@ -5400,7 +5401,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       expect(status.out).toContain('"runState":"stopped"');
       const again = await setupOnTerminal(paths, interactiveSetup(strongPassphrase));
       expect(again.code, again.output).toBe(0);
-      expect(again.output).toContain('"kind":"enrolled"');
+      expect(again.output).toMatch(/^ *kind: +enrolled\r$/mu);
     } finally {
       await release(paths);
     }
@@ -5418,7 +5419,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       expect(interrupted.answered).toBe(5);
       const again = await setupOnTerminal(paths, interactiveSetup(strongPassphrase));
       expect(again.code, again.output).toBe(0);
-      expect(again.output).toContain('"kind":"enrolled"');
+      expect(again.output).toMatch(/^ *kind: +enrolled\r$/mu);
     } finally {
       await release(paths);
     }
