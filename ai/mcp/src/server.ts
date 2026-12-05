@@ -129,7 +129,7 @@ const SERVER_INSTRUCTIONS = [
   'Follow the continuation timing.',
 ].join('\n');
 
-const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
+export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
 const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
 const CAPABILITIES_TOOL = 'stendar_capabilities';
 const CAPABILITIES_FACILITY = 'capabilities';
