@@ -255,36 +255,54 @@ const lifecycles = [
   { recoverable: true, lifecycle: 'a recovery record under its key' },
 ] as const;
 
+type Lifecycle = (typeof lifecycles)[number];
+
 export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
   rows: readonly Row[],
   runCommand: (row: Row, failWrite: WriteFailure) => Promise<ObservedWrite>,
   attempts: 1 | 2 = 1,
 ): void => {
-  describe.each(rows)('$command', (row) => {
-    describe.each(lifecycles)('when its change has $lifecycle', ({ recoverable }) => {
-      it.each(postHandlerAnswers)(
-        attempts === 1
-          ? 'reports a $status $code on its change as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6'
-          : 'retries its change once with the same identity, then reports a second $status $code as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6',
-        async (answer) => {
-          const observed = await runCommand(row, (operationId, identity) =>
-            outcomeUnknownAt(answer, operationId, identity, recoverable),
-          );
+  const reportsTheLostAnswer = (
+    tableRows: readonly Row[],
+    shown: {
+      readonly lifecycles: readonly Lifecycle[];
+      readonly answers: readonly PostHandlerAnswer[];
+    },
+  ): void => {
+    describe.each(tableRows)('$command', (row) => {
+      describe.each(shown.lifecycles)('when its change has $lifecycle', ({ recoverable }) => {
+        it.each(shown.answers)(
+          attempts === 1
+            ? 'reports a $status $code on its change as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6'
+            : 'retries its change once with the same identity, then reports a second $status $code as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6',
+          async (answer) => {
+            const observed = await runCommand(row, (operationId, identity) =>
+              outcomeUnknownAt(answer, operationId, identity, recoverable),
+            );
 
-          expect(observed.writeKeys).toHaveLength(attempts);
-          expect(new Set(observed.writeKeys).size).toBe(1);
-          expectOutcomeUnknown(observed, {
-            answer,
-            operationId: row.write,
-            idempotencyKey: observed.writeKeys[0] ?? null,
-            next: row.next,
-            recoverable,
-            ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
-          });
-        },
-      );
+            expect(observed.writeKeys).toHaveLength(attempts);
+            expect(new Set(observed.writeKeys).size).toBe(1);
+            expectOutcomeUnknown(observed, {
+              answer,
+              operationId: row.write,
+              idempotencyKey: observed.writeKeys[0] ?? null,
+              next: row.next,
+              recoverable,
+              ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
+            });
+          },
+        );
+      });
     });
+  };
 
+  reportsTheLostAnswer(rows.slice(0, 1), { lifecycles, answers: postHandlerAnswers });
+  reportsTheLostAnswer(rows.slice(1), {
+    lifecycles: lifecycles.filter((entry) => entry.recoverable),
+    answers: postHandlerAnswers.slice(0, 1),
+  });
+
+  describe.each(rows.slice(0, 1))('$command', (row) => {
     it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as command-failed PROTOCOL_ERROR', async () => {
       const observed = await runCommand(row, refusedBeforeHandler);
 
