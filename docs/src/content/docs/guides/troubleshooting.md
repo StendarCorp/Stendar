@@ -354,7 +354,7 @@ An agent relays your next steps. It never asks for your login passphrase, your u
 
 1. Run `stendar doctor`.
 2. Review the whole report before you send it. Doctor leaves out names, labels you chose, account identifiers, balances, the host name, secrets, and file paths. Under WSL it includes the Linux user, so that support can compare it with your `wsl.exe -u` entry. No redaction catches every leak, so read it yourself.
-3. Email the reviewed report to [support@stendar.com](mailto:support@stendar.com) or paste it into the [Stendar contact form](https://stendar.com/contact). The form removes line breaks and keeps up to 4,000 characters. Use email for a longer report.
+3. Email the reviewed report to [support@stendar.com](mailto:support@stendar.com).
 
 To save the report to a file, redirect stdout:
 
