@@ -460,10 +460,12 @@ const linkFixture = (target: string, link: string): void => {
 };
 
 const store = 'lib/cli/node_modules/.pnpm';
-const runtimeDirectory = `${store}/local-runtime@file/node_modules/local-runtime`;
+const runtimeModules = `${store}/local-runtime@file/node_modules`;
+const runtimeDirectory = `${runtimeModules}/local-runtime`;
 const controlDirectory = `${store}/@stendar+control@file/node_modules/@stendar/control`;
-const bindingDirectory = `${store}/better-sqlite3-multiple-ciphers@13.0.3/node_modules/better-sqlite3-multiple-ciphers`;
-const zodDirectory = `${store}/zod@4.4.1/node_modules/zod`;
+const bindingDirectory = `${store}/better-sqlite3-multiple-ciphers@${bindingVersion}/node_modules/better-sqlite3-multiple-ciphers`;
+const zodDirectory = `${store}/zod@${zodVersion}/node_modules/zod`;
+const wrongBindingVersion = '0.0.0';
 const sdkCoreDirectory = `${store}/@stendar+core@file/node_modules/@stendar/core`;
 const sdkCoreLicense = readFileSync(join(root, 'sdk/core/LICENSE'), 'utf8');
 
@@ -507,7 +509,8 @@ const fixtureRelease = (): { readonly workspace: string; readonly release: strin
       name: 'local-runtime',
       dependencies: {
         '@stendar/control': 'workspace:*',
-        'better-sqlite3-multiple-ciphers': '13.0.3',
+        'better-sqlite3-multiple-ciphers': bindingVersion,
+        zod: zodVersion,
       },
     },
     {
@@ -525,7 +528,7 @@ const fixtureRelease = (): { readonly workspace: string; readonly release: strin
   );
   writeFixturePackage(
     join(release, bindingDirectory),
-    { name: 'better-sqlite3-multiple-ciphers', version: '13.0.3', license: 'MIT' },
+    { name: 'better-sqlite3-multiple-ciphers', version: bindingVersion, license: 'MIT' },
     {
       LICENSE: 'better-sqlite3 license text\n',
       'build/Release/better_sqlite3.node': 'binding',
@@ -543,25 +546,22 @@ const fixtureRelease = (): { readonly workspace: string; readonly release: strin
   );
   writeFixturePackage(
     join(release, zodDirectory),
-    { name: 'zod', version: '4.4.1', license: 'MIT' },
+    { name: 'zod', version: zodVersion, license: 'MIT' },
     { LICENSE: 'zod license text\n', 'index.js': '', 'src/tests/parse.test.ts': '' },
   );
   linkFixture(
-    '.pnpm/local-runtime@file/node_modules/local-runtime',
+    posix.relative('lib/cli/node_modules', runtimeDirectory),
     join(release, 'lib/cli/node_modules/local-runtime'),
   );
   linkFixture(
     '../../../@stendar+control@file/node_modules/@stendar/control',
-    join(release, `${store}/local-runtime@file/node_modules/@stendar/control`),
+    join(release, runtimeModules, '@stendar/control'),
   );
   linkFixture(
-    '../../better-sqlite3-multiple-ciphers@13.0.3/node_modules/better-sqlite3-multiple-ciphers',
-    join(release, `${store}/local-runtime@file/node_modules/better-sqlite3-multiple-ciphers`),
+    posix.relative(runtimeModules, bindingDirectory),
+    join(release, runtimeModules, 'better-sqlite3-multiple-ciphers'),
   );
-  linkFixture(
-    '../../zod@4.4.1/node_modules/zod',
-    join(release, `${store}/local-runtime@file/node_modules/zod`),
-  );
+  linkFixture(posix.relative(runtimeModules, zodDirectory), join(release, runtimeModules, 'zod'));
   pruneDeployedTree(join(release, 'lib'));
   const pageBuild = join(workspace, 'checkout');
   writeFixtureFile(
@@ -843,7 +843,7 @@ const releaseFaults: readonly {
       const notices = join(release, 'THIRD_PARTY_NOTICES.txt');
       writeFileSync(notices, readFileSync(notices, 'utf8').replace('zod license text', ''));
     },
-    failures: ['THIRD_PARTY_NOTICES.txt has no license text for zod 4.4.1'],
+    failures: [`THIRD_PARTY_NOTICES.txt has no license text for zod ${zodVersion}`],
   },
   {
     fault: 'the notices drop the components compiled into the native module',
@@ -852,13 +852,13 @@ const releaseFaults: readonly {
       writeFileSync(
         notices,
         readFileSync(notices, 'utf8').replaceAll(
-          ', compiled into better-sqlite3-multiple-ciphers 13.0.3\n',
+          `, compiled into better-sqlite3-multiple-ciphers ${bindingVersion}\n`,
           '\n',
         ),
       );
     },
     failures: [
-      'THIRD_PARTY_NOTICES.txt has no notice for the code compiled into better-sqlite3-multiple-ciphers 13.0.3',
+      `THIRD_PARTY_NOTICES.txt has no notice for the code compiled into better-sqlite3-multiple-ciphers ${bindingVersion}`,
     ],
   },
   {
@@ -905,13 +905,13 @@ const releaseFaults: readonly {
     apply: (release) =>
       writeFixturePackage(join(release, bindingDirectory), {
         name: 'better-sqlite3-multiple-ciphers',
-        version: '13.0.4',
+        version: wrongBindingVersion,
         license: 'MIT',
       }),
     failures: [
-      'better-sqlite3-multiple-ciphers 13.0.4 is not the locked version 13.0.3',
-      'THIRD_PARTY_NOTICES.txt has no license text for better-sqlite3-multiple-ciphers 13.0.4',
-      'THIRD_PARTY_NOTICES.txt has no notice for the code compiled into better-sqlite3-multiple-ciphers 13.0.4',
+      `better-sqlite3-multiple-ciphers ${wrongBindingVersion} is not the locked version ${bindingVersion}`,
+      `THIRD_PARTY_NOTICES.txt has no license text for better-sqlite3-multiple-ciphers ${wrongBindingVersion}`,
+      `THIRD_PARTY_NOTICES.txt has no notice for the code compiled into better-sqlite3-multiple-ciphers ${wrongBindingVersion}`,
     ],
   },
 ];
@@ -1010,10 +1010,10 @@ describe('integration: release tarball contents', () => {
     const notices = readFileSync(join(release, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
 
     expect(notices).toContain(
-      'Component: SQLite 3.53.4, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: blessing\n\nThe author disclaims copyright to this source code.',
+      `Component: SQLite 3.53.4, compiled into better-sqlite3-multiple-ciphers ${bindingVersion}\nLicense: blessing\n\nThe author disclaims copyright to this source code.`,
     );
     expect(notices).toContain(
-      'Component: SQLite3 Multiple Ciphers 2.4.0, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: MIT\n\nMIT License\n\nCopyright (c) 2019-2026 Ulrich Telle',
+      `Component: SQLite3 Multiple Ciphers 2.4.0, compiled into better-sqlite3-multiple-ciphers ${bindingVersion}\nLicense: MIT\n\nMIT License\n\nCopyright (c) 2019-2026 Ulrich Telle`,
     );
   });
 
