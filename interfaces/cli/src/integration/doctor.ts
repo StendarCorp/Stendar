@@ -1004,9 +1004,6 @@ export const registerDoctorCommand = (
 };
 
 const reviewNotice = 'Review this report before you send it to anyone.';
-const contactFormLimit = 4000;
-const emailSuggestion =
-  'This report is longer than 4,000 characters, which the contact form does not accept. Send it by email to support@stendar.com instead.';
 
 const actionLine = (part: DoctorPart): string =>
   part.step === undefined
@@ -1041,7 +1038,6 @@ export const writeDoctorReport = (input: {
           ...agentComputerShortStatements,
         ]),
     ...input.parts.filter((part) => part.needsAction).map(actionLine),
-    ...(line.trimEnd().length > contactFormLimit ? [emailSuggestion] : []),
     reviewNotice,
   ];
   input.runtime.stderr.write(`${lines.join('\n')}\n`);
