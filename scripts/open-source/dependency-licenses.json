@@ -1919,9 +1919,6 @@
   "yocto-queue@1.2.2": {
     "license": "MIT"
   },
-  "zod@4.4.1": {
-    "license": "MIT"
-  },
   "zod@4.6.7": {
     "license": "MIT"
   },
