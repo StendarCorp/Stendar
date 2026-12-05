@@ -456,7 +456,11 @@ const fixtureCompiledNotices: CompiledNotices = {
         license: 'blessing',
         text: ['fixture blessing text'],
       },
-      { component: 'Fixture cipher 2.0.0', license: 'MIT', text: ['fixture cipher license text'] },
+      {
+        component: 'Fixture cipher 2.0.0',
+        license: 'MIT',
+        text: ['fixture cipher license', '', 'second paragraph'],
+      },
     ],
   },
 };
@@ -1009,7 +1013,7 @@ describe('integration: release tarball contents', () => {
       'Component: Fixture SQL engine 1.0.0, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: blessing\n\nfixture blessing text',
     );
     expect(notices).toContain(
-      'Component: Fixture cipher 2.0.0, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: MIT\n\nfixture cipher license text',
+      'Component: Fixture cipher 2.0.0, compiled into better-sqlite3-multiple-ciphers 13.0.3\nLicense: MIT\n\nfixture cipher license\n\nsecond paragraph',
     );
   });
 
