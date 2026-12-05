@@ -39,8 +39,16 @@ const issueContext = (): TransactionContext => {
 const isRow = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const busyCodes = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED']);
+
 const storageError = (cause: unknown) =>
-  new StorageTransactionError({ kind: 'operation-failed', cause });
+  new StorageTransactionError({
+    kind:
+      cause instanceof Error && 'code' in cause && busyCodes.has(String(cause.code))
+        ? 'busy'
+        : 'operation-failed',
+    cause,
+  });
 
 const storage = <A>(statement: () => A): A => {
   try {
@@ -72,20 +80,15 @@ const storageFailures = <A, E, R>(
     defect instanceof StorageTransactionError ? Effect.fail(defect) : Effect.die(defect),
   );
 
-const settings = {
-  journalMode: 'wal',
-  synchronous: 'full',
-  fullfsync: false,
-  foreignKeys: true,
-  busyTimeoutMs: 250,
-} as const satisfies ProductDatabaseResource['settings'];
-
 const firstRow = (rows: unknown): Readonly<Record<string, unknown>> | undefined => {
   const first: unknown = Array.isArray(rows) ? rows[0] : undefined;
   return isRow(first) ? first : undefined;
 };
 
-const makeDatabase = (database: Database.Database): SqliteTestDatabase => {
+const makeDatabase = (
+  database: Database.Database,
+  settings: ProductDatabaseResource['settings'],
+): SqliteTestDatabase => {
   const permit = Semaphore.makeUnsafe(1);
   const readAccess = new Map<TransactionContext, SqliteTestReadAccess>();
   const writeAccess = new Map<TransactionContext, SqliteTestWriteAccess>();
@@ -96,11 +99,13 @@ const makeDatabase = (database: Database.Database): SqliteTestDatabase => {
         Effect.acquireUseRelease(
           storageStep(() => {
             database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
-            try {
-              database.pragma(`query_only = ${mode === 'read' ? 'ON' : 'OFF'}`);
-            } catch (cause) {
-              database.exec('ROLLBACK');
-              throw cause;
+            if (mode === 'read') {
+              try {
+                database.pragma('query_only = ON');
+              } catch (cause) {
+                database.exec('ROLLBACK');
+                throw cause;
+              }
             }
             const context = issueContext();
             const access = accessTo(database);
@@ -122,7 +127,7 @@ const makeDatabase = (database: Database.Database): SqliteTestDatabase => {
               try {
                 if (database.inTransaction) database.exec('ROLLBACK');
               } finally {
-                database.pragma('query_only = OFF');
+                if (mode === 'read') database.pragma('query_only = OFF');
               }
             }),
         ),
@@ -166,8 +171,16 @@ const makeDatabase = (database: Database.Database): SqliteTestDatabase => {
 
 export const openSqliteTestDatabase = (
   databasePath: string,
-): Effect.Effect<SqliteTestDatabase, never, Scope.Scope> =>
-  Effect.map(
+  busyTimeoutMs = 250,
+): Effect.Effect<SqliteTestDatabase, never, Scope.Scope> => {
+  const settings = {
+    journalMode: 'wal',
+    synchronous: 'full',
+    fullfsync: false,
+    foreignKeys: true,
+    busyTimeoutMs,
+  } as const satisfies ProductDatabaseResource['settings'];
+  return Effect.map(
     Effect.acquireRelease(
       Effect.sync(() => {
         const database = new Database(databasePath);
@@ -179,5 +192,6 @@ export const openSqliteTestDatabase = (
       }),
       (database) => Effect.sync(() => database.close()),
     ),
-    makeDatabase,
+    (database) => makeDatabase(database, settings),
   );
+};
