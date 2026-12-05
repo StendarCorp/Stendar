@@ -57,6 +57,8 @@
   ],
   "rules": {
     "no-console": "warn",
+    "no-empty": "error",
+    "no-lone-blocks": "error",
     "suppression-policy/no-suppression": "error",
     "input-policy/bounded-regex-repeat": "error",
     "pnpm-policy/pinned-pnpm": "error",

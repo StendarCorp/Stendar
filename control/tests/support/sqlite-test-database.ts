@@ -2,6 +2,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect, Semaphore, type Scope } from 'effect';
 import {
   StorageTransactionError,
+  storageTransactionError,
   type ProductDatabaseResource,
   type StorageInspection,
   type TransactionContext,
@@ -40,26 +41,16 @@ const issueContext = (): TransactionContext => {
 const isRow = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const busyCodes = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED']);
-
-const storageError = (cause: unknown) =>
-  new StorageTransactionError({
-    kind:
-      cause instanceof Error && 'code' in cause && busyCodes.has(String(cause.code))
-        ? 'busy'
-        : 'operation-failed',
-    cause,
-  });
-
 const storage = <A>(statement: () => A): A => {
   try {
     return statement();
   } catch (cause) {
-    throw storageError(cause);
+    throw storageTransactionError(cause);
   }
 };
 
-const storageStep = <A>(statement: () => A) => Effect.try({ try: statement, catch: storageError });
+const storageStep = <A>(statement: () => A) =>
+  Effect.try({ try: statement, catch: storageTransactionError });
 
 const accessTo = (database: Database.Database): SqliteTestWriteAccess => ({
   execute: (sql, parameters = []) => {
@@ -144,7 +135,7 @@ const makeDatabase = (
   ): Access => {
     const access = accesses.get(context);
     if (access === undefined) {
-      throw storageError(new Error('the transaction context is not open'));
+      throw storageTransactionError(new Error('the transaction context is not open'));
     }
     return access;
   };

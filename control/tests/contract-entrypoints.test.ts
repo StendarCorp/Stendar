@@ -144,6 +144,7 @@ const releasedResourcesExports = [
   'observedTrustedClockCheckpoint',
   'passphraseDerivationProfiles',
   'runtimeInstanceId',
+  'storageTransactionError',
 ];
 const providerTransportAndSecretEffectExports = [
   'PROVIDER_REQUEST_TIMEOUT_DEFAULT_MILLISECONDS',

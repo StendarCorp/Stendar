@@ -178,7 +178,11 @@
     },
     {
       "id": "control-identity",
-      "roots": ["control/src/identity", "control/tests/identity-operations.test.ts"],
+      "roots": [
+        "control/src/identity",
+        "control/tests/identity-operations.test.ts",
+        "control/tests/support/enrolled-passphrase.ts"
+      ],
       "moneyPath": true,
       "registrations": [
         {
@@ -272,30 +276,29 @@
       "roots": [
         "control/src/authority",
         "control/tests/authority-approval-settings.test.ts",
-        "control/tests/authority-operations.test.ts",
-        "control/tests/authority-proposal-decisions.test.ts",
-        "control/tests/authority-proposal-routing.test.ts",
-        "control/tests/authority-reservations.test.ts",
-        "control/tests/control-change-table-set.test.ts",
-        "control/tests/control-change-v2.test.ts",
-        "control/tests/support/control-change-no-active-grants.ts",
-        "control/tests/support/enrolled-passphrase.ts",
         "control/tests/authority-capability-controls.test.ts",
         "control/tests/authority-capacity-properties.test.ts",
         "control/tests/authority-decision-begin-rejections.test.ts",
         "control/tests/authority-emergency-contract.test.ts",
         "control/tests/authority-financial-operations.test.ts",
         "control/tests/authority-messaging.test.ts",
+        "control/tests/authority-operations.test.ts",
         "control/tests/authority-policy-evaluator.test.ts",
         "control/tests/authority-policy-properties.test.ts",
         "control/tests/authority-proposal-decision-contract.test.ts",
+        "control/tests/authority-proposal-decisions.test.ts",
         "control/tests/authority-proposal-operations.test.ts",
+        "control/tests/authority-proposal-routing.test.ts",
         "control/tests/authority-reservation-properties.test.ts",
+        "control/tests/authority-reservations.test.ts",
         "control/tests/authority-standing-model.test.ts",
         "control/tests/control-change-requests.test.ts",
+        "control/tests/control-change-table-set.test.ts",
+        "control/tests/control-change-v2.test.ts",
         "control/tests/decision-challenge-encoding.test.ts",
         "control/tests/decision-challenge-material.test.ts",
-        "control/tests/fixtures/read-snapshot-compile-fail"
+        "control/tests/fixtures/read-snapshot-compile-fail",
+        "control/tests/support/control-change-no-active-grants.ts"
       ],
       "moneyPath": true,
       "registrations": [

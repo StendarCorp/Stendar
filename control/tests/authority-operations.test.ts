@@ -309,8 +309,6 @@ const withOperations = async <A>(
         ),
       }),
   };
-  if (fresh) {
-  }
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
