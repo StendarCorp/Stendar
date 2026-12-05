@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import path from 'node:path';
+import { describe, expect, inject, it } from 'vitest';
+import type { IsolatedHome } from '../../tests/isolated-home.js';
 import {
   agentComputerStateDirectory,
   installationProfileRecordText,
@@ -253,4 +255,29 @@ describe('the default folders of a release and of a build run from the source tr
       stateDirectory: '/tmp/agent-state',
     });
   });
+});
+
+const inside = (pathApi: path.PlatformPath, parent: string, child: string): boolean => {
+  const relative = pathApi.relative(pathApi.resolve(parent), pathApi.resolve(child));
+  return relative !== '' && !relative.startsWith('..') && !pathApi.isAbsolute(relative);
+};
+
+describe('a test run keeps every default install path inside its own temporary home', () => {
+  it.each(['linux', 'darwin', 'win32'] as const)(
+    'resolves the platform default state and config folders on %s under the run home, not the real one',
+    (platform) => {
+      const home: IsolatedHome = inject('isolatedHome');
+      const pathApi = platform === 'win32' ? path.win32 : path.posix;
+      const layout = resolveInstallationLayout({
+        platform,
+        build: 'release',
+        env: process.env,
+        systemInstallation: () => false,
+        profileRecord: () => ({ kind: 'absent' }),
+      });
+      if (layout.kind !== 'located') throw new Error(`no installation layout: ${layout.kind}`);
+      expect(inside(pathApi, home.root, layout.stateDirectory)).toBe(true);
+      expect(inside(pathApi, home.root, layout.configDirectory)).toBe(true);
+    },
+  );
 });

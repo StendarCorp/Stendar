@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, inject, it } from 'vitest';
-import { resolveInstallationLayout } from '../../control/src/lifecycle/index.ts';
 import { isolatedChildEnvironment, isolateHome, type IsolatedHome } from '../isolated-home.ts';
 
 const inside = (pathApi: path.PlatformPath, parent: string, child: string): boolean => {
@@ -17,24 +16,6 @@ const reportHome =
   'process.stdout.write(JSON.stringify([require("node:os").homedir(), process.env.STENDAR_LOCAL_RUNTIME_SECRET_SERVICE]))';
 
 describe('a test run keeps every default install path inside its own temporary home', () => {
-  it.each(['linux', 'darwin', 'win32'] as const)(
-    'resolves the platform default state and config folders on %s under the run home, not the real one',
-    (platform) => {
-      const home: IsolatedHome = inject('isolatedHome');
-      const pathApi = platform === 'win32' ? path.win32 : path.posix;
-      const layout = resolveInstallationLayout({
-        platform,
-        build: 'release',
-        env: process.env,
-        systemInstallation: () => false,
-        profileRecord: () => ({ kind: 'absent' }),
-      });
-      if (layout.kind !== 'located') throw new Error(`no installation layout: ${layout.kind}`);
-      expect(inside(pathApi, home.root, layout.stateDirectory)).toBe(true);
-      expect(inside(pathApi, home.root, layout.configDirectory)).toBe(true);
-    },
-  );
-
   it('runs with the run home as its home and no inherited install folder override, only its own keychain service', () => {
     const home: IsolatedHome = inject('isolatedHome');
     expect(homedir()).toBe(home.root);
