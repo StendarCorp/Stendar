@@ -19,6 +19,7 @@ import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { parseDocument } from 'yaml';
 
 import {
   isStendarPackageOutsideWorkspace,
@@ -391,6 +392,25 @@ describe('integration: legacy runtime release exclusion', () => {
 });
 
 const nvmrcVersion = readFileSync(join(root, '.nvmrc'), 'utf8').trim();
+const lockfile = parseDocument(readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8'));
+
+function lockedRuntimeVersion(name: string): string {
+  const reference: unknown = lockfile.getIn([
+    'importers',
+    localRuntimePath,
+    'dependencies',
+    name,
+    'version',
+  ]);
+  const version = typeof reference === 'string' ? reference.split('(', 1)[0] : undefined;
+  if (!version || !lockfile.hasIn(['packages', `${name}@${version}`])) {
+    throw new Error(`pnpm-lock.yaml must resolve ${localRuntimePath}'s dependency on ${name}`);
+  }
+  return version;
+}
+
+const bindingVersion = lockedRuntimeVersion('better-sqlite3-multiple-ciphers');
+const zodVersion = lockedRuntimeVersion('zod');
 const releaseTop = 'stendar-0.1.0-beta.1';
 const releaseTarballName = `${releaseTop}-linux-x64.tar.gz`;
 const releaseScratch: string[] = [];
@@ -970,7 +990,7 @@ describe('integration: release tarball contents', () => {
     ).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
   });
 
-  it('writes a notices section with the license text for Node and each shipped dependency', () => {
+  it('writes license text for Node and each fixture dependency at its locked runtime version', () => {
     const { release } = fixtureRelease();
     const notices = readFileSync(join(release, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
 
@@ -978,9 +998,9 @@ describe('integration: release tarball contents', () => {
       `Component: Node.js ${nvmrcVersion}\nLicense: MIT\n\nNode.js license text`,
     );
     expect(notices).toContain(
-      'Component: better-sqlite3-multiple-ciphers 13.0.3\nLicense: MIT\n\nbetter-sqlite3 license text',
+      `Component: better-sqlite3-multiple-ciphers ${bindingVersion}\nLicense: MIT\n\nbetter-sqlite3 license text`,
     );
-    expect(notices).toContain('Component: zod 4.4.1\nLicense: MIT\n\nzod license text');
+    expect(notices).toContain(`Component: zod ${zodVersion}\nLicense: MIT\n\nzod license text`);
     expect(notices).not.toContain('@stendar/control');
     expect(notices).not.toContain('local-runtime');
   });
