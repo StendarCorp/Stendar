@@ -3,6 +3,7 @@ import { QUOTE_CHARACTER_SET } from './keyed-value-probes.js';
 type QuoteText = Pick<string, 'length' | 'charAt'>;
 
 export type QuotedValueEnd = (start: number, opening: string) => number;
+export type QuotedValueEndAtWidth = (start: number, width: number, delimiter: string) => number;
 
 const recordClosure = (byWidth: Map<number, number[]>, width: number, offset: number): void => {
   const positions = byWidth.get(width);
@@ -47,7 +48,7 @@ const indexQuoteBoundaries = (text: QuoteText) => {
   return { lineBreaks, closures };
 };
 
-const firstPositionAtOrAfter = (
+export const firstPositionAtOrAfter = (
   positions: readonly number[],
   start: number,
 ): number | undefined => {
@@ -61,15 +62,17 @@ const firstPositionAtOrAfter = (
   return positions[lower];
 };
 
-export const quotedValueEndLookup = (text: QuoteText): QuotedValueEnd => {
+export const quotedValueEndLookups = (text: QuoteText) => {
   let boundaries: ReturnType<typeof indexQuoteBoundaries> | undefined;
-  return (start, opening) => {
+  const atWidth: QuotedValueEndAtWidth = (start, width, delimiter) => {
     const { lineBreaks, closures } = (boundaries ??= indexQuoteBoundaries(text));
-    const contentStart = start + opening.length;
-    const closing = opening.charAt(opening.length - 1);
+    const contentStart = start + width;
     const line = firstPositionAtOrAfter(lineBreaks, contentStart) ?? text.length;
-    const closingPositions = closures.get(closing)?.get(opening.length);
+    const closingPositions = closures.get(delimiter)?.get(width);
     const found = closingPositions && firstPositionAtOrAfter(closingPositions, contentStart);
     return found === undefined ? line : Math.min(line, found + 1);
   };
+  const withOpening: QuotedValueEnd = (start, opening) =>
+    atWidth(start, opening.length, opening.charAt(opening.length - 1));
+  return { atWidth, withOpening };
 };

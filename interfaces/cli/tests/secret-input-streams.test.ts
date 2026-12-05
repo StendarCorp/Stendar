@@ -226,6 +226,15 @@ describe('reading one owned chunk from an input stream', () => {
     await expect(readOwnedChunk({ stream, signal: unaborted() })).rejects.toBe(failure);
   });
 
+  it('rejects with the failure of a stream that failed without being destroyed, and stops listening to it', async () => {
+    const stream = new Readable({ read: () => undefined, autoDestroy: false });
+    stream.push(null);
+    expect(() => stream.push('late')).toThrow();
+
+    await expect(readOwnedChunk({ stream, signal: unaborted() })).rejects.toBe(stream.errored);
+    await stopsListening(stream);
+  });
+
   it('rejects when reading the stream throws', async () => {
     const failure = new Error('read failed');
     const stream = new (class extends HeldInput {
@@ -632,10 +641,10 @@ describe('answering caller request lines from stdin', () => {
         stdin.write('ok\nabcde');
       },
     });
-    await vi.waitFor(() => {
-      expect(stdin.isPaused()).toBe(true);
-    });
     stdin.write('more\n');
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
 
     expect({
       lines,

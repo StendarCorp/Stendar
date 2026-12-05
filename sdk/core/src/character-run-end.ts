@@ -4,12 +4,12 @@ const BLOCK_LENGTH = 64;
 
 export const characterRunEndLookup = (
   text: CharacterText,
-  accepts: (character: string) => boolean,
+  accepts: (character: string, index: number) => boolean,
 ) => {
   let blockEnds: Map<number, number> | undefined;
   const firstOutsideRun = (start: number, end: number): number | undefined => {
     for (let index = start; index < end; index += 1) {
-      if (!accepts(text.charAt(index))) return index;
+      if (!accepts(text.charAt(index), index)) return index;
     }
     return undefined;
   };
@@ -42,5 +42,41 @@ export const characterRunEndLookup = (
       }
     }
     return end;
+  };
+};
+
+export const characterRunStartLookup = (
+  text: CharacterText,
+  accepts: (character: string) => boolean,
+) => {
+  const endInReverse = characterRunEndLookup(
+    { length: text.length, charAt: (index) => text.charAt(text.length - index - 1) },
+    accepts,
+  );
+  return (end: number): number => text.length - endInReverse(text.length - end);
+};
+
+const HIGH_SURROGATE = /^[\ud800-\udbff]$/u;
+const LOW_SURROGATE = /^[\udc00-\udfff]$/u;
+
+export const codePointRunEndLookup = (
+  text: CharacterText & Pick<string, 'slice'>,
+  accepts: (character: string) => boolean,
+) => {
+  const endAt = characterRunEndLookup(text, (character, index) => {
+    if (HIGH_SURROGATE.test(character) && LOW_SURROGATE.test(text.charAt(index + 1))) {
+      return accepts(text.slice(index, index + 2));
+    }
+    if (LOW_SURROGATE.test(character) && HIGH_SURROGATE.test(text.charAt(index - 1))) {
+      return accepts(text.slice(index - 1, index + 1));
+    }
+    return accepts(character);
+  });
+  return (start: number): number => {
+    const character = text.charAt(start);
+    if (LOW_SURROGATE.test(character) && HIGH_SURROGATE.test(text.charAt(start - 1))) {
+      return accepts(character) ? endAt(start + 1) : start;
+    }
+    return endAt(start);
   };
 };

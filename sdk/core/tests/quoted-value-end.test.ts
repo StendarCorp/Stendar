@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { quotedValueEndLookup } from '../src/quoted-value-end.js';
+import { quotedValueEndLookups } from '../src/quoted-value-end.js';
 
 describe('quoted value endpoints', () => {
   it('preserves the closing quote and line fallback for ordinary and escaped labels', () => {
@@ -9,7 +9,7 @@ describe('quoted value endpoints', () => {
     const continued = '"title\\\n continues"';
     const unfinished = '"Paragraph\nNext item';
     const text = `${first} ${second} ${continued} ${unfinished}`;
-    const closeAt = quotedValueEndLookup(text);
+    const closeAt = quotedValueEndLookups(text).withOpening;
     const secondAt = first.length + 1;
     const continuedAt = secondAt + second.length + 1;
     const unfinishedAt = continuedAt + continued.length + 1;
@@ -25,13 +25,13 @@ describe('quoted value endpoints', () => {
     const second = "'Return by the orchard and the picnic shelter.'";
     const text = `${first}\n${second}`;
     let reads = 0;
-    const endAt = quotedValueEndLookup({
+    const endAt = quotedValueEndLookups({
       length: text.length,
       charAt: (index) => {
         reads += 1;
         return text.charAt(index);
       },
-    });
+    }).withOpening;
     const firstEnd = endAt(0, '"');
     const secondEnd = endAt(first.length + 1, "'");
     const initialReads = reads;

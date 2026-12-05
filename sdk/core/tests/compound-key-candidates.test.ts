@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+
+import { compoundKeyCandidates, nextKeyCandidate } from '../src/compound-key-candidates.js';
+import { sanitizeErrorText } from '../src/errors.js';
+import { keyedValueProbes } from '../src/keyed-value-probes.js';
+import { collectKeyedSpans } from '../src/keyed-value-scans.js';
+
+describe('compound key candidates', () => {
+  it('uses the same leading key characters for a capture and word-list recovery', () => {
+    const text = 'seed: maple 2d = north; room: west';
+    const probes = keyedValueProbes(text);
+    const capture = nextKeyCandidate(
+      text.length,
+      text.indexOf('2d'),
+      compoundKeyCandidates(text, probes).assignmentAt,
+    );
+    expect(capture?.key).toBe('d');
+    expect(sanitizeErrorText(text)).toBe('seed: [REDACTED] 2d = north; room: west');
+  });
+
+  it('keeps ordinary capture and resume boundaries before any key filter', () => {
+    const entries = [
+      ['assignmentAt', ' _12path+= west', 'path', '+=', false],
+      ['assignmentAt', ' "label" ] ： east', 'label', '：', true],
+      ['spacedAssignmentAt', " 'room label' ??= west", 'room label', '??=', true],
+      ['headerAt', ' "X-Route-Name",\n "east"', 'X-Route-Name', '', true],
+      ['headerAt', ' "CooKie", "east"', 'CooKie', '', true],
+      ['callAt', ` _3setRoute(:area.name, 'front gate', 15 => west`, 'setRoute', '', false],
+      ['flagAt', ' _3--route-name=west', 'route-name', '', false],
+      ['flagAt', ` --route-name',\r\n west`, 'route-name', '', false],
+      ['nestedAssignmentAt', ' "room":west', 'room', ':', true],
+    ] as const;
+
+    for (const [family, text, key, separator, quotedKey] of entries) {
+      const at = compoundKeyCandidates(text, keyedValueProbes(text))[family];
+      const valueStart = text.lastIndexOf(text.endsWith('west') ? 'west' : 'east');
+      const resumeAt = separator ? text.indexOf(separator) + separator.length : valueStart;
+      expect(nextKeyCandidate(text.length, 0, at)).toEqual({
+        key,
+        keyStart: 1,
+        valueStart: family === 'headerAt' ? valueStart - 1 : valueStart,
+        resumeAt:
+          family === 'callAt' ? 1 + key.length : family === 'headerAt' ? valueStart - 1 : resumeAt,
+        quotedKey,
+        holderClosed: family === 'headerAt' || family === 'callAt' || text.includes("name'"),
+      });
+    }
+  });
+
+  it('uses bounded shared probes for the ordinary candidate grammars on one source', () => {
+    const lines = [
+      'room=west, floor=8, door: north',
+      '"room title" = "reading room"',
+      '"X-Library-Floor", "Second"',
+      'setRoute(area.branch, place.north, 8 => desk',
+      'read-map --floor 8 --route west',
+    ];
+    const fixture = lines.join('\n');
+    let reads = 0;
+    let capturedUnits = 0;
+    const source = {
+      length: fixture.length,
+      charAt: (index: number) => {
+        reads += 1;
+        return fixture.charAt(index);
+      },
+      slice: (start: number, end: number) => {
+        capturedUnits += end - start;
+        return fixture.slice(start, end);
+      },
+      startsWith: fixture.startsWith.bind(fixture),
+    };
+    const candidates = compoundKeyCandidates(source, keyedValueProbes(source));
+    for (const at of Object.values(candidates)) {
+      let from = 0;
+      for (
+        let found = nextKeyCandidate(source.length, from, at);
+        found !== null;
+        found = nextKeyCandidate(source.length, from, at)
+      ) {
+        expect(found.keyStart).toBeGreaterThanOrEqual(from);
+        expect(found.resumeAt).toBeGreaterThan(found.keyStart);
+        from = found.resumeAt;
+      }
+    }
+    expect(reads + capturedUnits).toBeLessThanOrEqual(45 * fixture.length);
+  });
+
+  it('resumes at accepted recovery boundaries and copies only the visited key captures', () => {
+    const fixture = 'room=west, password="visitor note floor=8", route=east';
+    let capturedUnits = 0;
+    const text = {
+      length: fixture.length,
+      charAt: fixture.charAt.bind(fixture),
+      startsWith: fixture.startsWith.bind(fixture),
+      slice: (start: number, end: number) => {
+        capturedUnits += end - start;
+        return fixture.slice(start, end);
+      },
+    };
+    const candidates = compoundKeyCandidates(text, keyedValueProbes(text));
+    const visited: [string, number][] = [];
+    const end = fixture.lastIndexOf('"');
+    const span = { start: fixture.indexOf('visitor'), end };
+    const spans = collectKeyedSpans(text.length, candidates.assignmentAt, (found, redactedUpTo) => {
+      visited.push([found.key, redactedUpTo]);
+      return found.key === 'password' ? { span, resumeAt: end + 1 } : null;
+    });
+    expect(spans).toEqual([span]);
+    expect(visited).toEqual([
+      ['room', 0],
+      ['password', 0],
+      ['route', end],
+    ]);
+    expect(capturedUnits).toBe('roompasswordroute'.length);
+    expect(sanitizeErrorText(fixture)).toBe('room=west, password="[REDACTED]", route=east');
+  });
+});

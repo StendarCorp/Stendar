@@ -149,7 +149,7 @@
     },
     {
       "id": "secret-form-owner",
-      "reason": "The one-owner rule sends every secret form, Stendar secret prefix and the recovery code alphabet in package source through @stendar/core/secret-forms, so the log redactor and the disclosure scan catch the same forms. It is off only in sdk/core/src/secret-forms.ts, the table itself.",
+      "reason": "The one-owner rule keeps the log redactor and disclosure scan on the shared secret-form registry, including the Stendar secret prefixes and recovery code alphabet. The lint override exempts only the registry implementation.",
       "rules": ["secret-form-policy/one-owner"]
     },
     {

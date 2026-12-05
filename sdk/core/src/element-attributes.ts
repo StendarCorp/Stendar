@@ -1,6 +1,12 @@
+import { characterRunEndLookup } from './character-run-end.js';
+import type { KeyedValueProbes } from './keyed-value-probes.js';
+import type { QuotedValueEndAtWidth } from './quoted-value-end.js';
+import type { Span } from './span-coverage.js';
+
 type AttributeText = Pick<string, 'length' | 'charAt' | 'codePointAt' | 'slice'>;
 
 const ATTRIBUTE_SPACING = /^[\s\p{Cf}]$/u;
+const UNCLOSED_VALUE_FIRST = /^[A-Za-z0-9_+/=-]$/u;
 
 const codePointAt = (text: AttributeText, index: number): string => {
   const point = text.codePointAt(index);
@@ -51,3 +57,36 @@ export const scanAttributePrefix = (text: AttributeText, start: number): Attribu
 
 export const scanUnquotedAttributeEnd = (text: AttributeText, start: number): number =>
   endOfAttributeRun(text, start, 'value');
+
+interface AttributeValue {
+  readonly value: Span;
+  readonly end: number;
+  readonly closed: boolean;
+}
+
+export type ElementAttributeValueAt = (start: number) => AttributeValue;
+
+export const elementAttributeValueLookup =
+  (
+    text: AttributeText,
+    quoteEndAt: KeyedValueProbes['quoteEndAt'],
+    quotedEndAt: QuotedValueEndAtWidth,
+  ): ElementAttributeValueAt =>
+  (start) => {
+    const openingEnd = quoteEndAt(start);
+    if (openingEnd === undefined) {
+      const end = scanUnquotedAttributeEnd(text, start);
+      return { value: { start, end }, end, closed: true };
+    }
+    const width = openingEnd - start;
+    const delimiter = text.charAt(openingEnd - 1);
+    const end = quotedEndAt(start, width, delimiter);
+    const closed = end > openingEnd && text.charAt(end - 1) === delimiter;
+    return { value: { start: openingEnd, end: closed ? end - width : end }, end, closed };
+  };
+
+export const unclosedElementEndLookup = (text: Pick<string, 'length' | 'charAt'>) => {
+  const endAt = characterRunEndLookup(text, (character) => character !== '\n' && character !== '<');
+  return (start: number): number =>
+    UNCLOSED_VALUE_FIRST.test(text.charAt(start)) ? endAt(start) : start;
+};

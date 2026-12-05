@@ -1,25 +1,56 @@
-import { characterRunEndLookup } from './character-run-end.js';
+import { characterRunEndLookup, codePointRunEndLookup } from './character-run-end.js';
 
 export const REDACTED_VALUE = '[REDACTED]';
 export const SEPARATOR_CHARACTER_CLASS = String.raw`[\p{Zs}\t]`;
 export const QUOTE_CHARACTERS = ['"', "'", '`'] as const;
 export const QUOTE_CHARACTER_SET: ReadonlySet<string> = new Set(QUOTE_CHARACTERS);
 export const ASSIGNMENT_CHARACTERS: ReadonlySet<string> = new Set([':', '=', '\uff1a']);
+const STRUCTURE_CLOSERS = [')', ']', '}'] as const;
+export const STRUCTURE_CLOSE_SET: ReadonlySet<string> = new Set(STRUCTURE_CLOSERS);
+export const STRUCTURE_CLOSE_CHARACTERS = STRUCTURE_CLOSERS.map((character) =>
+  character === ']' ? '\\]' : character,
+).join('');
 
 const HORIZONTAL_SPACE = new RegExp(SEPARATOR_CHARACTER_CLASS, 'u');
 const WHITESPACE = /\s/u;
+const ASSIGNMENT_SPACING = /^[\s\p{Cf}]$/u;
+const KEY_LEAD_CHARACTER = /^[_$0-9.-]$/u;
+const UNQUOTED_VALUE_DELIMITERS = new Set(['&', ';', ',', '"', "'"]);
+
+export const isHorizontalSpace = (character: string): boolean => HORIZONTAL_SPACE.test(character);
+export const isWhitespace = (character: string): boolean => WHITESPACE.test(character);
+export const isKeyLeadCharacter = (character: string): boolean =>
+  KEY_LEAD_CHARACTER.test(character);
+
+export const isUnquotedValueDelimiter = (character: string): boolean =>
+  UNQUOTED_VALUE_DELIMITERS.has(character) || isWhitespace(character);
+
+export const startsComment = (text: Pick<string, 'charAt'>, start: number): boolean => {
+  if (text.charAt(start) !== '/' || text.charAt(start + 1) !== '/') return false;
+  const following = text.charAt(start + 2);
+  return following === '' || isWhitespace(following);
+};
 
 type ProbeText = Pick<string, 'length' | 'charAt' | 'slice' | 'startsWith'>;
 
 export const keyedValueProbes = (text: ProbeText) => {
-  const afterHorizontalSpace = characterRunEndLookup(text, (character) =>
-    HORIZONTAL_SPACE.test(character),
-  );
-  const afterWhitespace = characterRunEndLookup(text, (character) => WHITESPACE.test(character));
+  const afterHorizontalSpace = characterRunEndLookup(text, isHorizontalSpace);
+  const afterWhitespace = characterRunEndLookup(text, isWhitespace);
   const afterOperators = characterRunEndLookup(text, (character) =>
     ASSIGNMENT_CHARACTERS.has(character),
   );
   const afterEscapes = characterRunEndLookup(text, (character) => character === '\\');
+  const afterKeyLead = characterRunEndLookup(text, isKeyLeadCharacter);
+  const afterDollarLead = characterRunEndLookup(
+    text,
+    (character) => character !== '$' && isKeyLeadCharacter(character),
+  );
+  const afterAssignmentSpacing = codePointRunEndLookup(text, (character) =>
+    ASSIGNMENT_SPACING.test(character),
+  );
+
+  const assignmentAheadAt = (start: number): boolean =>
+    ASSIGNMENT_CHARACTERS.has(text.charAt(afterAssignmentSpacing(start)));
 
   const quoteEnd = (start: number): number | undefined => {
     const endOfEscapes = afterEscapes(start);
@@ -59,17 +90,30 @@ export const keyedValueProbes = (text: ProbeText) => {
       : undefined;
   };
 
+  let openings: Map<number, string> | undefined;
   const openingQuoteAt = (start: number): string => {
+    const known = openings?.get(start);
+    if (known !== undefined) return known;
     const end = quoteEnd(start);
-    return end === undefined ? '' : text.slice(start, end);
+    if (end === undefined) return '';
+    const opening = text.slice(start, end);
+    (openings ??= new Map<number, string>()).set(start, opening);
+    return opening;
   };
 
   return {
+    afterAssignmentSpacing,
+    afterDollarLead,
+    afterEscapes,
     afterHorizontalSpace,
+    afterKeyLead,
+    afterWhitespace,
+    assignmentAheadAt,
     operatorTailEnd,
     continuedQuoteAt,
     followingGroupAt,
     openingQuoteAt,
+    quoteEndAt: quoteEnd,
   };
 };
 
