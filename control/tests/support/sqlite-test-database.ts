@@ -8,6 +8,7 @@ import {
 } from '@stendar/control/resources';
 
 export interface SqliteTestReadAccess {
+  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => unknown;
   readonly queryRows: (
     sql: string,
     parameters?: readonly unknown[],
@@ -64,6 +65,11 @@ const accessTo = (database: Database.Database): SqliteTestWriteAccess => ({
   execute: (sql, parameters = []) => {
     storage(() => database.prepare(sql).run(...parameters));
   },
+  queryValue: (sql, parameters = []) =>
+    storage(() => {
+      const row: unknown = database.prepare(sql).get(...parameters);
+      return isRow(row) ? Object.values(row)[0] : undefined;
+    }),
   queryRows: (sql, parameters = []) =>
     storage(() =>
       database
