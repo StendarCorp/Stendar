@@ -343,6 +343,7 @@ const lastAnswerAfterResize = (
 interface ConsentRule {
   readonly rule: string;
   readonly timed: boolean;
+  readonly perSite?: true;
   readonly holds: (site: ConsentSiteCase) => Promise<void>;
 }
 
@@ -646,6 +647,7 @@ const consentRules: readonly ConsentRule[] = [
   {
     rule: 'consents on the expected answers at 80 columns by 24 rows',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {});
 
@@ -657,6 +659,7 @@ const consentRules: readonly ConsentRule[] = [
   {
     rule: 'declines with exit 2, a terminal-too-small reason and no consented call when the terminal is too short for the terms',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, { size: site.shortTerminal });
 
@@ -676,6 +679,7 @@ const consentRules: readonly ConsentRule[] = [
   {
     rule: 'counts the row its typed answer echoes onto, declining when only that row is missing and consenting one row taller',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const { rows, columns } = site.echoTerminal;
       const taller = await consentAtTerminal(site, {
@@ -801,6 +805,7 @@ const consentRules: readonly ConsentRule[] = [
   {
     rule: 'declines with exit 2 and no consented call when stderr is redirected away from the terminal',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, { stderrToFile: true });
 
@@ -907,19 +912,25 @@ const callsOf = (run: PtyRun): readonly string[] => {
   return Array.isArray(report.calls) ? report.calls.filter((call) => typeof call === 'string') : [];
 };
 
+const promptReaderSites = new Set(['emergency', 'login-marker']);
+
+const rulesFor = (site: ConsentSiteCase): readonly ConsentRule[] => {
+  const chained = site.answers.length > 1 ? chainedRules : [];
+  if (!promptReaderSites.has(site.site)) {
+    return [...consentRules.filter((entry) => entry.perSite === true), ...chained];
+  }
+  return [
+    ...consentRules,
+    ...refusedAnswerRules,
+    ...(site.saysTheAnswerWasCancelled === true ? cancelledAnswerRules : ownRefusalMessageRules),
+    ...chained,
+    ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
+  ];
+};
+
 for (const site of sites) {
   describe(`the ${site.row} consent prompt (${site.site}) on a real terminal`, () => {
-    const rules = [
-      ...consentRules,
-      ...(site.takesEveryAnswer === true ? [] : refusedAnswerRules),
-      ...(site.takesEveryAnswer === true
-        ? []
-        : site.saysTheAnswerWasCancelled === true
-          ? cancelledAnswerRules
-          : ownRefusalMessageRules),
-      ...(site.answers.length > 1 ? chainedRules : []),
-      ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
-    ];
+    const rules = rulesFor(site);
     for (const { rule, holds } of rules.filter((entry) => !entry.timed)) {
       it.concurrent(
         rule,

@@ -29,7 +29,6 @@ export interface ConsentSiteCase {
   readonly consented: readonly string[];
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
-  readonly takesEveryAnswer?: true;
   readonly saysTheAnswerWasCancelled?: true;
 }
 
@@ -200,7 +199,6 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     row: 'A16',
     answers: [{ after: reviewPrompt, type: 'yes\r' }],
     consented: ['authority.proposal-decision.approve'],
-    takesEveryAnswer: true,
     shortTerminal: { rows: 4, columns: 80 },
     echoTerminal: { rows: 8, columns: 46 },
   },
