@@ -107,11 +107,13 @@ type ModeStep = 'switches' | 'ignores' | 'throws';
 class ModeTerminal extends UnreadInput {
   readonly rawModes: boolean[] = [];
   isRaw: boolean;
+  private readonly steps: { readonly enter: ModeStep; readonly restore: ModeStep };
   constructor(
-    private readonly steps: { readonly enter: ModeStep; readonly restore: ModeStep },
+    steps: { readonly enter: ModeStep; readonly restore: ModeStep },
     initiallyRaw = false,
   ) {
     super();
+    this.steps = steps;
     this.isRaw = initiallyRaw;
   }
   setRawMode(mode: boolean): this {

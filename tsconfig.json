@@ -2,9 +2,7 @@
   "extends": ["@stendar/typescript-config/base.json", "@stendar/typescript-config/test.json"],
   "compilerOptions": {
     "rootDir": ".",
-    "types": ["node"],
-    "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true
+    "types": ["node"]
   },
   "include": [
     "tests",

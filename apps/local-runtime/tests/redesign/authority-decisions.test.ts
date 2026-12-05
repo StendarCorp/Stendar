@@ -26,9 +26,9 @@ import {
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
-import {
-  type ControlChangeProposalV2,
-  type ControlChangeRequest,
+import type {
+  ControlChangeProposalV2,
+  ControlChangeRequest,
 } from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,

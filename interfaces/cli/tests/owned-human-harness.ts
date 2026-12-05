@@ -40,7 +40,7 @@ import {
   withProcessSessionKey,
   type SecretInputStream,
 } from '../src/integration/index.js';
-import { type CuratedConnection } from '../src/integration/curated-support.js';
+import type { CuratedConnection } from '../src/integration/curated-support.js';
 import type { ProcessSessionKey } from '../src/integration/session-key.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 
