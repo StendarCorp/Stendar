@@ -104,6 +104,7 @@ const prepareFixture = (resource: SqliteProductDatabaseResource) =>
 
 const records = [
   {
+    actorId: null,
     eventType: 'action.accepted',
     evidence: { actionId: 'action-1', amount: 25 },
     id: 'audit-1',
@@ -111,6 +112,7 @@ const records = [
     scope: 'workspace-alpha',
   },
   {
+    actorId: null,
     eventType: 'action.completed',
     evidence: { actionId: 'action-1', receipt: 'receipt-1' },
     id: 'audit-2',
@@ -118,6 +120,7 @@ const records = [
     scope: 'workspace-alpha',
   },
   {
+    actorId: null,
     eventType: 'connector.observed',
     evidence: { connectorId: 'connector-1' },
     id: 'audit-3',

@@ -174,7 +174,7 @@ export interface AuditRecordInput {
   readonly scope: string;
   readonly eventType: string;
   readonly evidence: unknown;
-  readonly actorId?: string | null;
+  readonly actorId: string | null;
   readonly subjectCredentialIds?: readonly string[];
 }
 

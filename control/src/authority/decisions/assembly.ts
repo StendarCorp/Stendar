@@ -52,6 +52,7 @@ import type {
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
   controlChangeDecisionPrompt,
+  controlChangeReadPrompt,
   decisionChallengeMaterial,
 } from './index.js';
 
@@ -152,7 +153,7 @@ interface DecisionAuditRecord {
   readonly scope: string;
   readonly eventType: string;
   readonly evidence: unknown;
-  readonly actorId?: string | null;
+  readonly actorId: string | null;
   readonly subjectCredentialIds?: readonly string[];
 }
 
@@ -659,6 +660,10 @@ export const createDecisionOwner = (input: {
     return terminalResult(request);
   };
   return {
+    readPrompt: (request: ControlChangeRequestV2) =>
+      Effect.map(capabilityControlsBaseline(request), (baseline) =>
+        controlChangeReadPrompt(request, baseline),
+      ),
     beginDecision: (request: {
       readonly principal: unknown;
       readonly requestId: string;

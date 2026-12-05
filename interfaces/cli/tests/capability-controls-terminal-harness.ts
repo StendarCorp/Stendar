@@ -46,20 +46,25 @@ const pendingRequest = {
   decisionEpoch: 1,
   assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
 };
+const proposal = {
+  kind: 'change_capability_controls',
+  bindingId,
+  document: proposedDocument,
+  expectedVersion: 0,
+};
+const liveDisclosure = {
+  code: 'exchange.live.v2',
+  version: 2,
+  text: 'Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.',
+};
 const daemonAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.read': {
     kind: 'visible',
-    prompt: null,
-    sameTerms: null,
-    request: {
-      ...pendingRequest,
-      proposal: {
-        kind: 'change_capability_controls',
-        bindingId,
-        document: proposedDocument,
-        expectedVersion: 0,
-      },
+    prompt: {
+      material: { ...proposal, changes: { kind: 'not_compared' }, disclosures: [liveDisclosure] },
     },
+    sameTerms: null,
+    request: { ...pendingRequest, proposal },
   },
   'authority.capability-controls.read': {
     kind: 'controls',

@@ -77,7 +77,6 @@ import {
 import type { ControlChangeOwner } from './control-changes/assembly.js';
 import {
   CONTROL_CHANGE_ACCEPT_OPERATION,
-  controlChangeReadPrompt,
   decisionChallengeFromHex,
   HexDecisionChallengeSchema,
   hexDecisionChallenge,
@@ -1196,7 +1195,9 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
           kind: 'visible' as const,
           request: view,
           prompt: assignee
-            ? contract.renderReadPrompt(controlChangeReadPrompt(result.request))
+            ? contract.renderReadPrompt(
+                await Effect.runPromise(dependencies.decisions.readPrompt(result.request)),
+              )
             : null,
           sameTerms: assignee
             ? await Effect.runPromise(

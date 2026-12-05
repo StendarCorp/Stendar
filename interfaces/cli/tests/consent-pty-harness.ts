@@ -273,6 +273,26 @@ const telegramChannels = (current: ConsentSite) =>
         };
 
 const unassigned = process.env.STENDAR_HARNESS_UNASSIGNED === '1';
+const readPrompts: Readonly<Partial<Record<ConsentSite, unknown>>> = {
+  emergency: { requestId, actor: { kind: 'human', id: 'human-2' } },
+  'capability-controls-accept': {
+    material: {
+      kind: 'change_capability_controls',
+      bindingId,
+      document: capabilityControlsDocument,
+      expectedVersion: 0,
+      changes: { kind: 'not_compared' },
+      disclosures: [
+        {
+          code: 'exchange.live.v2',
+          version: 2,
+          text: 'Live trading can place Coinbase orders using real funds. By default, you approve each order unless a standing authorization covers it. You can set a policy to allow matching orders automatically. Your trading limits always apply.',
+        },
+      ],
+    },
+  },
+};
+
 let routed = false;
 
 const answers = (operationId: string): unknown => {
@@ -288,8 +308,7 @@ const answers = (operationId: string): unknown => {
           ...(unassigned && !routed ? { assignment: null } : {}),
           proposal: proposals[site],
         },
-        prompt:
-          site === 'emergency' ? { requestId, actor: { kind: 'human', id: 'human-2' } } : null,
+        prompt: readPrompts[site] ?? null,
         sameTerms: null,
       };
     case 'authority.capability-controls.read':

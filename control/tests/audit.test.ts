@@ -132,6 +132,7 @@ describe('audit service', () => {
     const result = await Effect.runPromise(
       Effect.result(
         makeAuditService({ persistence, resource }).appendInformational({
+          actorId: null,
           eventType: 'audit.observed',
           evidence: { amount: Number.NaN },
           id: 'audit-1',

@@ -268,6 +268,7 @@ export const completeFirstEnrollment = (input: {
                     recordedAt,
                     scope: 'default',
                     eventType,
+                    actorId: enrolledHuman,
                     evidence: {
                       chainPositionGroup: attempt.id,
                       attemptId: attempt.id,
