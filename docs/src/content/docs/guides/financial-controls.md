@@ -166,7 +166,7 @@ When an active, unexpired grant already has the document of the request, `reques
 
 Names and IDs from the request, such as account and instrument IDs, appear in quotes, one per labelled row, with every character outside printable ASCII escaped. Each of those rows fits in 80 columns, so a value too long for its row is shortened to its start, `...`, and its end. A long list shows eight values and a count of the rest. Next to the prompt come a summary row for each list, such as `Accounts: 3 listed above`. After them come the sides, postures, limits, expiry, effect, subject, and workspace. So names and IDs in a request an agent wrote cannot add lines or hide them, and cannot push those terms off the screen.
 
-With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show <id>` prints the full request as JSON, with every value in full, including those after the eighth in a list and those shortened on screen.
+With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show <id>` prints the full request, with every value in full, including those after the eighth in a list and those shortened on screen.
 
 At a terminal, each unbounded limit needs its own typed phrase unless you pass its `--confirm-no-*` flag. The command then asks for `yes`. The rows after the lists, each typed phrase, and the `yes` prompt must fit on one screen together. When they do not, the command says that the terminal is too small, exits `2`, and creates or accepts nothing. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply to each prompt.
 

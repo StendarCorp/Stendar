@@ -5,7 +5,7 @@ import { Readable, Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
-import { renderResult } from '../src/integration/result-view.js';
+import { renderResult, requestsJson, resultOutput } from '../src/integration/result-view.js';
 import cliPackage from '../package.json' with { type: 'json' };
 
 const roots: string[] = [];
@@ -37,7 +37,7 @@ const host: HostFacts = {
   processStartTime: () => undefined,
 };
 
-const daemonStatusStdout = async (input: {
+const commandStdout = async (input: {
   readonly argv: readonly string[];
   readonly terminal: boolean;
 }): Promise<string> => {
@@ -70,83 +70,143 @@ const daemonStatusStdout = async (input: {
 
 const statusLine = '{"kind":"daemon-status","runState":"never_started","bootIdentity":"known"}\n';
 
-describe('stendar command results on stdout', () => {
-  it('shows a result as labelled lines when stdout is a terminal', async () => {
-    const out = await daemonStatusStdout({ argv: ['daemon', 'status'], terminal: true });
+const terminal = () => {
+  let out = '';
+  return {
+    stream: { isTTY: true, write: (text: string) => (out += text) },
+    out: () => out,
+  };
+};
 
-    expect(out).toBe('Daemon status\n  Run state:     never_started\n  Boot identity: known\n');
+describe('stendar command results on stdout', () => {
+  it('shows a result as one name and value per line when stdout is a terminal', async () => {
+    const out = await commandStdout({ argv: ['daemon', 'status'], terminal: true });
+
+    expect(out).toBe(
+      'kind:         daemon-status\nrunState:     never_started\nbootIdentity: known\n',
+    );
   });
 
   it('prints the result as one JSON line at a terminal when --json is given', async () => {
-    const out = await daemonStatusStdout({ argv: ['daemon', 'status', '--json'], terminal: true });
+    const out = await commandStdout({ argv: ['daemon', 'status', '--json'], terminal: true });
 
     expect(out).toBe(statusLine);
   });
 
   it('prints the result as one JSON line when stdout is not a terminal', async () => {
-    const out = await daemonStatusStdout({ argv: ['daemon', 'status'], terminal: false });
+    const out = await commandStdout({ argv: ['daemon', 'status'], terminal: false });
 
     expect(out).toBe(statusLine);
   });
+
+  it('prints a refusal made before the command line is parsed as one JSON line when --json is given', async () => {
+    const out = await commandStdout({
+      argv: ['--json', 'daemon', 'status', '--passphrase'],
+      terminal: true,
+    });
+
+    expect(JSON.parse(out)).toMatchObject({ result: { kind: 'command-failed' } });
+  });
 });
 
-describe('the readable form of a command result', () => {
-  it('heads the result with its kind and aligns the labels of its plain fields', () => {
+describe('the terminal form of a command result', () => {
+  it('keeps every field name and code as the JSON spells it and aligns the values', () => {
     expect(
-      renderResult({ kind: 'paired', channelId: 'mch_1', phoneName: 'Pixel', confirmed: true }),
-    ).toBe('Paired\n  Channel ID: mch_1\n  Phone name: Pixel\n  Confirmed:  yes\n');
+      renderResult({ kind: 'paired', channelId: 'mch_1', confirmed: true, capUsd: 50, note: null }),
+    ).toBe(
+      'kind:      paired\nchannelId: mch_1\nconfirmed: true\ncapUsd:    50\nnote:      null\n',
+    );
   });
 
-  it('nests objects and lists under their label and names a missing or empty value none', () => {
+  it('nests objects and lists one level deeper under their name', () => {
     expect(
       renderResult({
-        kind: 'status',
         relay: { kind: 'stendar-operated', url: 'wss://relay.example.test/relay' },
-        phones: [
-          { kind: 'paired', name: 'Pixel', lastSeenAt: null },
-          { name: 'Spare', capUsd: 50 },
-        ],
-        scopes: ['read', 'decide'],
-        warnings: [],
+        phones: [{ kind: 'paired', name: 'Pixel' }, 'spare'],
       }),
     ).toBe(
       [
-        'Status',
-        '  Relay: Stendar operated',
-        '    URL: wss://relay.example.test/relay',
-        '  Phones:',
-        '    - Paired',
-        '      Name:         Pixel',
-        '      Last seen at: none',
-        '    - Name:    Spare',
-        '      Cap USD: 50',
-        '  Scopes:',
-        '    - read',
-        '    - decide',
-        '  Warnings: none',
+        'relay:',
+        '  kind: stendar-operated',
+        '  url:  wss://relay.example.test/relay',
+        'phones:',
+        '  - kind: paired',
+        '    name: Pixel',
+        '  - spare',
         '',
       ].join('\n'),
     );
   });
 
-  it('shows a failure envelope as its result followed by the request ID', () => {
+  it('shows an empty list, an empty object and an empty string in their JSON form', () => {
+    expect(renderResult({ warnings: [], settings: {}, name: '' })).toBe(
+      'warnings: []\nsettings: {}\nname:     ""\n',
+    );
+  });
+
+  it('shows a failure envelope with its request ID and its result nested under result', () => {
     expect(
       renderResult({
         requestId: 'req_1',
         result: { kind: 'command-failed', code: 'RELAY_DISABLED' },
       }),
-    ).toBe('Command failed\n  Code: RELAY_DISABLED\nRequest ID: req_1\n');
+    ).toBe('requestId: req_1\nresult:\n  kind: command-failed\n  code: RELAY_DISABLED\n');
   });
 
-  it('shows a value that spans lines as an indented block under its label', () => {
-    expect(renderResult({ kind: 'entry', text: 'line one\nline two' })).toBe(
-      'Entry\n  Text:\n    line one\n    line two\n',
+  it('escapes line breaks, quotes, backslashes and every character outside printable ASCII', () => {
+    expect(
+      renderResult({
+        'na\u001bme': 'Ada\nplatformUserId: 1',
+        owner: 'Zo\u00eb "\\u001b"\u0007',
+      }),
+    ).toBe('na\\u001bme: Ada\\nplatformUserId: 1\nowner:      Zo\\u00eb \\"\\\\u001b\\"\\u0007\n');
+  });
+
+  it('shows a field named like an object prototype property as an ordinary field', () => {
+    expect(renderResult({ constructor: 'a', toString: 'b' })).toBe(
+      'constructor: a\ntoString:    b\n',
     );
   });
 
-  it('escapes every character outside printable ASCII in labels and values', () => {
-    expect(
-      renderResult({ kind: 'devices', 'na\u001bme': 'Pixel\u001b[2J\u0007', owner: 'Zoë' }),
-    ).toBe('Devices\n  Na\\u001bme: Pixel\\u001b[2J\\u0007\n  Owner:      Zo\\u00eb\n');
+  it('shows a result nested deeper than it indents as JSON text on one line', () => {
+    let deep: unknown = 'bottom';
+    for (let level = 0; level < 3000; level += 1) deep = { next: deep };
+
+    const shown = renderResult({ deep });
+
+    const lines = shown.trimEnd().split('\n');
+    expect(lines.length).toBeLessThan(40);
+    expect(lines.at(-1)).toMatch(/^ +next: \{\\"next\\":.*\\"bottom\\"\}+$/u);
+  });
+});
+
+describe('the result output adapter at a terminal', () => {
+  it('passes text that is not a JSON object through unchanged, including an unfinished line', () => {
+    const stdout = terminal();
+    const output = resultOutput(stdout.stream, () => false);
+
+    output.write('Usage: stendar [options]\n[1,2]\n{not json\n');
+    output.write('Login passphrase: ');
+
+    expect(stdout.out()).toBe('Usage: stendar [options]\n[1,2]\n{not json\nLogin passphrase: ');
+  });
+
+  it('writes the JSON line unchanged when JSON is requested', () => {
+    const stdout = terminal();
+
+    resultOutput(stdout.stream, () => true).write('{"kind":"paired"}\n');
+
+    expect(stdout.out()).toBe('{"kind":"paired"}\n');
+  });
+});
+
+describe('the --json request', () => {
+  it('counts --json only before the -- that ends the options', () => {
+    expect([
+      requestsJson(['relay', 'status', '--json']),
+      requestsJson(['--json', 'relay', 'status']),
+      requestsJson(['invoke', '--', '--json']),
+      requestsJson(['relay', 'status']),
+    ]).toEqual([true, true, false, false]);
   });
 });

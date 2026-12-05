@@ -4,7 +4,7 @@ import { createCli } from '../cli.js';
 import { RetiredCommandUnavailableError } from '../commands/retired.js';
 import { commandResultLine } from '../integration/curated-support.js';
 import { generatedRequestId } from '../integration/execute.js';
-import { resultOutput } from '../integration/result-view.js';
+import { requestsJson, resultOutput } from '../integration/result-view.js';
 import { cliOutput } from '../output.js';
 
 async function main(): Promise<void> {
@@ -13,7 +13,7 @@ async function main(): Promise<void> {
     await cli.parseAsync(process.argv);
   } catch (error) {
     if (!(error instanceof RetiredCommandUnavailableError)) throw error;
-    resultOutput(process.stdout, () => cli.opts<{ json?: boolean }>().json === true).write(
+    resultOutput(process.stdout, () => requestsJson(process.argv.slice(2))).write(
       commandResultLine({
         exitCode: error.exitCode,
         requestId: generatedRequestId(),

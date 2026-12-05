@@ -69,7 +69,7 @@ tar -xzf stendar-<version>-linux-x64.tar.gz
 stendar setup --profile agent-computer
 ```
 
-Setup starts the daemon. Run `stendar daemon status` and check for `Run state: running`. Then [connect the Coinbase key](/guides/coinbase/) from the terminal while you control the computer.
+Setup starts the daemon. Run `stendar daemon status` and check that its `runState` line says `running`. Then [connect the Coinbase key](/guides/coinbase/) from the terminal while you control the computer.
 
 ## Connect the agent
 

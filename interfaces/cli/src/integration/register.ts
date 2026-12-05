@@ -19,7 +19,7 @@ import {
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import { invalidUnlockDescriptorMessage } from './unlock-passphrase.js';
 import { automationOption } from './login-passphrase.js';
-import { resultOutput } from './result-view.js';
+import { jsonFlag, requestsJson, resultOutput } from './result-view.js';
 import {
   commandTokens,
   forbiddenSecretMessage,
@@ -306,15 +306,17 @@ export const registerIntegrationCommands = (
   program: Command,
   dependencies: IntegrationCommandDependencies = {},
 ): void => {
-  program.option('--json', 'Print each result as one JSON line, also at a terminal');
+  program.option(jsonFlag, 'Print each result as one JSON line, also at a terminal');
+  let json = false;
   const resolved = resolveIntegrationRuntime(dependencies.runtime);
   const runtime: IntegrationRuntime = {
     ...resolved,
-    stdout: resultOutput(resolved.stdout, () => program.opts<{ json?: boolean }>().json === true),
+    stdout: resultOutput(resolved.stdout, () => json),
   };
   const parseAsync = program.parseAsync.bind(program);
   const parseIntegration: Command['parseAsync'] = async (argv, options) => {
     const tokens = commandTokens(argv, options);
+    json = requestsJson(tokens);
     if (rejectsSecretChannel(tokens, runtime.env)) {
       reportCommandFailure(runtime, integrationExitCodes.rejection, forbiddenSecretMessage);
       return program;

@@ -15,6 +15,8 @@ Every `stendar relay` command needs your login passphrase. Enter it at the promp
 
 Choose and enable a relay, check the page it serves, and pair the phone. Then register the passkey and choose what the phone may decide. Notifications are optional.
 
+This guide writes each result in its JSON form. At a terminal, the result shows one field per line, as [How results print](/guides/cli/#how-results-print) describes.
+
 ## What the relay sees
 
 The daemon opens outbound WebSocket connections to the relay and opens no listener. The relay forwards end-to-end encrypted frames between the daemon and each paired phone, and it cannot read them. It does see connection metadata, such as IP addresses and connection times.
@@ -109,7 +111,7 @@ stendar relay pair --name "My phone"
 1. Open the pairing link on your phone. The terminal shows the link, a QR code if there is enough room, and the pairing expiry. The link works once, for 10 minutes. Keep it private. The first person to open it can start pairing, and finishing requires the code in the next step.
 2. When the phone opens the link, the terminal shows a random six-digit code, and the phone asks for it.
 3. Type that code on the phone. The phone never sends the code. It proves to the daemon that it knows the code, and the daemon proves the same back, over the encrypted pairing channel. When the proof matches, the daemon stores the phone as a messaging channel in mode notify and sends the phone its own relay mailbox over the same channel. It waits up to 30 seconds for the phone to open that mailbox.
-4. Wait for the terminal to print `Paired` with the phone's `Channel ID`. Keep that ID for [setting the phone's decision mode](#set-what-a-phone-may-decide). You can find it later with `stendar relay devices list`.
+4. Wait for the terminal to print `kind: paired` and the phone's `channelId`. Keep the `channelId` for [setting the phone's decision mode](#set-what-a-phone-may-decide). You can find it later with `stendar relay devices list`.
 
 At the start, the command prints `{"kind":"pairing-started","pairingId","expiresAt"}` on stdout and sends the link and QR code to stderr. It exits `0` once the phone pairs.
 

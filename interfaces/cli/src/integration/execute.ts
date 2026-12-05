@@ -148,7 +148,7 @@ export interface PreparedCommand {
 
 export interface IntegrationRuntime {
   readonly stdin: SecretInputStream;
-  readonly stdout: ResultOutput & object;
+  readonly stdout: ResultOutput;
   readonly stderr: Writable;
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
