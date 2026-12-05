@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { Command } from 'commander';
+import { Effect } from 'effect';
+import { StandingAuthorizationDocumentWireSchema } from '@stendar/control/authority/standing-authorizations';
 import { describe, expect, it, vi } from 'vitest';
 import {
   executeCuratedCommand,
@@ -14,6 +16,8 @@ import type {
   ConnectionsRuntime,
 } from '../src/integration/curated-connections.js';
 import { registerStandingAuthorizationsCommands } from '../src/integration/curated-standing-authorizations.js';
+import { confirmStandingAuthorizationAcceptance } from '../src/integration/terms-confirmation.js';
+import { literal } from '../src/integration/terminal-terms.js';
 import type { NoLimitField } from '../src/integration/no-limit-confirmation.js';
 import { record, SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -978,6 +982,50 @@ describe('stendar requests decide refuses a standing authorization when no termi
     expect(result.stderr).toBe('');
     expect(decided.calls.at(-1)?.operationId).toBe('authority.decision.decline');
   });
+});
+
+describe('the standing authorization acceptance at a terminal', () => {
+  const accepting = async (input: {
+    readonly terminal: ConnectionsInput | undefined;
+    readonly stderrIsTTY: boolean;
+  }) => {
+    let shown = '';
+    const stderr = Object.assign(
+      new Writable({
+        write(chunk, _encoding, callback) {
+          shown += String(chunk);
+          callback();
+        },
+      }),
+      { isTTY: input.stderrIsTTY },
+    );
+    const accepted = await Effect.runPromise(
+      confirmStandingAuthorizationAcceptance({
+        requestId,
+        proposal: { kind: 'create_standing_authorization', document: grantDocument },
+        document: StandingAuthorizationDocumentWireSchema.parse(grantDocument),
+        stderr,
+        terminal: input.terminal,
+        confirmedNoLimit: new Set(),
+        question: literal('Accept this standing authorization?'),
+        notices: [],
+      }),
+    );
+    return { accepted, shown };
+  };
+
+  it.each([
+    ['no person is at a terminal', undefined, true, 'no-terminal'],
+    ['stderr is not a terminal', terminalAnswering('yes'), false, 'output-not-terminal'],
+  ] as const)(
+    'reports the terminal unavailable and shows no terms when %s',
+    async (_terminal, terminal, stderrIsTTY, confirmation) => {
+      expect(await accepting({ terminal, stderrIsTTY })).toEqual({
+        accepted: { kind: 'unavailable', confirmation },
+        shown: '',
+      });
+    },
+  );
 });
 
 describe('stendar requests decide permission interrupt for a standing authorization', () => {
