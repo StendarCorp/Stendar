@@ -55,13 +55,13 @@ afterAll(() => {
 
 describe('opening the controlling terminal', () => {
   it.each([
-    ['the read end cannot be opened', ['fails']],
-    ['the write end cannot be opened', ['opens a file', 'fails']],
-    ['the read end is not a terminal', ['opens a file', 'opens a file']],
-    ['the write end is not a terminal', ['opens a terminal', 'opens a file']],
+    ['the read end cannot be opened', ['fails'], 0],
+    ['the write end cannot be opened', ['opens a file', 'fails'], 1],
+    ['the read end is not a terminal', ['opens a file', 'opens a file'], 2],
+    ['the write end is not a terminal', ['opens a terminal', 'opens a file'], 2],
   ] as const)(
     'reports no controlling terminal and closes every descriptor it opened when %s',
-    async (_failure, openings) => {
+    async (_failure, openings, opened) => {
       terminalDevice.openings.push(...openings);
 
       const terminal = openControllingTerminal();
@@ -69,8 +69,13 @@ describe('opening the controlling terminal', () => {
         setImmediate(resolve);
       });
 
-      expect({ terminal, leftOpen: terminalDevice.opened.filter(stillOpen) }).toEqual({
+      expect({
+        terminal,
+        opened: terminalDevice.opened.length,
+        leftOpen: terminalDevice.opened.filter(stillOpen),
+      }).toEqual({
         terminal: undefined,
+        opened,
         leftOpen: [],
       });
     },

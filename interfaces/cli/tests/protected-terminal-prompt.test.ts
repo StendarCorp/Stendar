@@ -170,10 +170,14 @@ describe('the protected terminal secret prompt', () => {
     expect(shown.text()).toBe('Credential: \n');
   });
 
-  it.each(['ignores', 'throws'] as const)(
-    'refuses with the protected-terminal refusal, writes no prompt, leaves the typing unread, and restores the prior mode when the terminal %s the switch to raw mode',
-    async (enter) => {
-      const terminal = new ModeTerminal({ enter, restore: 'switches' });
+  it.each([
+    ['ignores', 'switches'],
+    ['throws', 'switches'],
+    ['throws', 'throws'],
+  ] as const)(
+    'refuses with the protected-terminal refusal, writes no prompt, leaves the typing unread, and leaves the terminal in its prior mode when the terminal %s the switch to raw mode and %s the switch back',
+    async (enter, restore) => {
+      const terminal = new ModeTerminal({ enter, restore });
       const output = rawStateAtEachWrite(terminal);
 
       const read = await readAtTerminal(terminal, output.stream);
@@ -185,15 +189,6 @@ describe('the protected terminal secret prompt', () => {
       expect(terminal.rawModes).toEqual([true, false]);
     },
   );
-
-  it('refuses with the protected-terminal refusal when the terminal throws on every mode switch', async () => {
-    const terminal = new ModeTerminal({ enter: 'throws', restore: 'throws' });
-
-    expect(await readAtTerminal(terminal, written().stream)).toEqual({
-      kind: 'rejected',
-      message: protectedTerminalRefusal,
-    });
-  });
 });
 
 describe('a protected terminal secret read whose input ends before Enter', () => {
@@ -1624,7 +1619,7 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
     });
   });
 
-  it('leaves no copy of a passphrase whose line ends after the wait ran out', async () => {
+  it('leaves no copy of a passphrase, and no timer running, when its line ends after the wait ran out', async () => {
     fakeStreamingTimers();
     const terminal = new TypedTerminal([]);
     const started = Buffer.from('k');
@@ -1654,7 +1649,7 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
 
   it.each([
     ['too long', 'p'.repeat(9000), 'invalid-secret: too-long'],
-    ['ended', null, 'The terminal input ended before the answer was complete.'],
+    ['ended', null, inputEndedText],
   ] as const)(
     'refuses a passphrase as %s, not as timed out, when that happens after the wait ran out',
     async (_ending, typedAfterTheWait, message) => {
@@ -1690,8 +1685,12 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
       terminal.push(Buffer.from('k'));
       await vi.advanceTimersByTimeAsync(20);
     }
+    const settledWhileKeysArrived = settled;
 
-    expect(await read).toEqual({ kind: 'rejected', message: stillArrivingText });
+    expect({ settledWhileKeysArrived, read: await read }).toEqual({
+      settledWhileKeysArrived: true,
+      read: { kind: 'rejected', message: stillArrivingText },
+    });
   });
 
   it('takes a line typed before the wait runs out even when the typing pauses for more than a second', async () => {

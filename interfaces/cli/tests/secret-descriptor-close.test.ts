@@ -1,8 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  type ReadPosition,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   claimCallerDescriptors,
   type DescriptorFacts,
@@ -31,13 +38,15 @@ vi.mock('node:fs', async (importOriginal) => {
       }
       actual.closeSync(fd);
     },
-    readSync: (...args: Parameters<typeof actual.readSync>): number => {
-      const [fd, buffer, offset, length] = args;
+    readSync: (
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: ReadPosition | null,
+    ): number => {
       const served = descriptors.served.get(fd);
-      if (served === undefined) return actual.readSync(...args);
-      if (!Buffer.isBuffer(buffer) || typeof offset !== 'number' || typeof length !== 'number') {
-        throw new TypeError('the served descriptor reads into a buffer at an offset');
-      }
+      if (served === undefined) return actual.readSync(fd, buffer, offset, length, position);
       const count = served.copy(buffer, offset, 0, length);
       descriptors.served.set(fd, served.subarray(count));
       return count;
@@ -54,7 +63,7 @@ afterEach(() => {
 describe('a secret read from an opened file whose descriptor fails to close', () => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-secret-close-'));
 
-  afterEach(() => {
+  afterAll(() => {
     rmSync(directory, { recursive: true, force: true });
   });
 
