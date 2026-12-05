@@ -9,7 +9,8 @@ const indentStep = '  ';
 const nestingLimit = 32;
 const tooDeep = '[nested too deep to show here, run the command with --json]';
 const bareText = /^[!#-[\]-~]+$/u;
-const spelledLikeOtherJson = /^(?:null|true|false)$|^-?[0-9]|^[[{]/u;
+const spelledLikeOtherJson =
+  /^(?:null|true|false)$|^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$|^[[{]/u;
 
 type Shape =
   | { readonly kind: 'record'; readonly fields: readonly (readonly [string, unknown])[] }
@@ -19,11 +20,11 @@ type Shape =
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const text = (value: string): string =>
+const shownText = (value: string): string =>
   bareText.test(value) && !spelledLikeOtherJson.test(value) ? value : quotedTermsText(value);
 
 const shapeOf = (value: unknown, depth: number): Shape => {
-  if (typeof value === 'string') return { kind: 'scalar', text: text(value) };
+  if (typeof value === 'string') return { kind: 'scalar', text: shownText(value) };
   if (Array.isArray(value)) {
     if (value.length === 0) return { kind: 'scalar', text: '[]' };
     return depth < nestingLimit
@@ -64,7 +65,7 @@ const fieldRows = (
   depth: number,
 ): readonly string[] => {
   const rows = fields.map(([key, field]) => ({
-    label: `${text(key)}:`,
+    label: `${shownText(key)}:`,
     shape: shapeOf(field, depth + 1),
   }));
   const width = Math.max(

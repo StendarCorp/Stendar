@@ -101,6 +101,24 @@ describe('stendar command results on stdout', () => {
     expect(out).toBe(statusLine);
   });
 
+  it('shows a command line error one field per line at a terminal', async () => {
+    const out = await commandStdout({
+      argv: ['daemon', 'status', '--no-such-option'],
+      terminal: true,
+    });
+
+    expect(out).toMatch(/^requestId: +req_[0-9a-f]{32}\nresult:\n {2}kind: +command-failed\n/u);
+  });
+
+  it('prints a command line error as one JSON line at a terminal when --json is given', async () => {
+    const out = await commandStdout({
+      argv: ['daemon', 'status', '--no-such-option', '--json'],
+      terminal: true,
+    });
+
+    expect(JSON.parse(out)).toMatchObject({ result: { kind: 'command-failed' } });
+  });
+
   it('prints a refusal made before the command line is parsed as one JSON line when --json is given', async () => {
     const out = await commandStdout({
       argv: ['--json', 'daemon', 'status', '--passphrase'],
@@ -161,16 +179,31 @@ describe('the terminal form of a command result', () => {
     ).toBe('requestId: req_1\nresult:\n  kind: command-failed\n  code: RELAY_DISABLED\n');
   });
 
-  it('quotes text that holds a space, so a long value that wraps cannot pass for a row', () => {
+  it('quotes text that holds a space', () => {
     const value = `ok${' '.repeat(100)}kind: approved`;
 
     expect(renderResult({ note: value })).toBe(`note: "${value}"\n`);
   });
 
-  it('quotes text spelled like a JSON null, boolean, number, list or object', () => {
-    expect(renderResult({ a: 'null', b: 'true', c: '42', d: '-1', e: '[]', f: '{}' })).toBe(
-      'a: "null"\nb: "true"\nc: "42"\nd: "-1"\ne: "[]"\nf: "{}"\n',
+  it('shows an ID or a date that starts with a digit as it is', () => {
+    expect(renderResult({ bootId: '3aefaee4-d987-42b5', at: '2026-12-05T10:00:00.000Z' })).toBe(
+      'bootId: 3aefaee4-d987-42b5\nat:     2026-12-05T10:00:00.000Z\n',
     );
+  });
+
+  it('quotes text spelled like a JSON null, boolean, number, list or object', () => {
+    expect(
+      renderResult({
+        a: 'null',
+        b: 'true',
+        c: '42',
+        d: '-1',
+        g: '50.00',
+        h: '1e5',
+        e: '[]',
+        f: '{}',
+      }),
+    ).toBe('a: "null"\nb: "true"\nc: "42"\nd: "-1"\ng: "50.00"\nh: "1e5"\ne: "[]"\nf: "{}"\n');
   });
 
   it('quotes a field name that holds a space, so it cannot pass for a nested row or a list entry', () => {
@@ -196,15 +229,24 @@ describe('the terminal form of a command result', () => {
     );
   });
 
-  it('stops nesting at a fixed depth and points to --json for the rest', () => {
+  it('shows nested lists past 32 levels as one entry that points to --json', () => {
     let deep: unknown = 'bottom';
     for (let level = 0; level < 5000; level += 1) deep = [deep];
 
+    expect(renderResult({ deep })).toBe(
+      `deep:\n  ${'- '.repeat(31)}[nested too deep to show here, run the command with --json]\n`,
+    );
+  });
+
+  it('shows nested objects past 32 levels as one field that points to --json', () => {
+    let deep: unknown = 'bottom';
+    for (let level = 0; level < 5000; level += 1) deep = { next: deep };
+
     const lines = renderResult({ deep }).trimEnd().split('\n');
 
-    expect(lines.length).toBeLessThan(40);
-    expect(lines.at(-1)).toMatch(
-      /- \[nested too deep to show here, run the command with --json\]$/u,
+    expect(lines).toHaveLength(32);
+    expect(lines.at(-1)).toBe(
+      `${'  '.repeat(31)}next: [nested too deep to show here, run the command with --json]`,
     );
   });
 });
