@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { DecisionMaterial } from '@stendar/control/contracts/decision-material';
-import { assertProperty } from '../../../control/tests/support/property-runs.js';
+import { assertProperty } from '../../../sdk/core/tests/support/property-runs.js';
 import { proposalTerms, reviewedProposalTerms } from '../src/integration/proposal-terms.js';
 import type { TerminalScreen } from '../src/integration/terminal-terms.js';
 import type { ShownTerms } from '../src/integration/terms-confirmation.js';
