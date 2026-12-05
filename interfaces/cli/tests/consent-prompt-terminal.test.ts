@@ -912,17 +912,16 @@ const callsOf = (run: PtyRun): readonly string[] => {
   return Array.isArray(report.calls) ? report.calls.filter((call) => typeof call === 'string') : [];
 };
 
-const promptReaderSites = new Set(['emergency', 'login-marker']);
-
 const rulesFor = (site: ConsentSiteCase): readonly ConsentRule[] => {
   const chained = site.answers.length > 1 ? chainedRules : [];
-  if (!promptReaderSites.has(site.site)) {
-    return [...consentRules.filter((entry) => entry.perSite === true), ...chained];
+  const cancelled = site.saysTheAnswerWasCancelled === true ? cancelledAnswerRules : [];
+  if (site.provesThePromptReader !== true) {
+    return [...consentRules.filter((entry) => entry.perSite === true), ...cancelled, ...chained];
   }
   return [
     ...consentRules,
     ...refusedAnswerRules,
-    ...(site.saysTheAnswerWasCancelled === true ? cancelledAnswerRules : ownRefusalMessageRules),
+    ...(site.saysTheAnswerWasCancelled === true ? cancelled : ownRefusalMessageRules),
     ...chained,
     ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
   ];

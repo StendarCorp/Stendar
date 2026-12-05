@@ -200,10 +200,13 @@ const enrolled = (
   argv: () => [...commandPath, ...extra()],
   installation: 'enrolled',
   login: 'message',
-  typedPassphraseRefusal: { code: 3, message: 'authentication was rejected' },
 });
 
-const terminalOnlyLoginCommands: readonly LoginCommand[] = [enrolled(['proposals', 'review'])];
+const loginRejected = { code: 3, message: 'authentication was rejected' } as const;
+
+const terminalOnlyLoginCommands: readonly LoginCommand[] = [
+  { ...enrolled(['proposals', 'review']), typedPassphraseRefusal: loginRejected },
+];
 
 const terminalOnlyRefusal =
   'proposals review reads the login passphrase and every answer at a terminal. Run it at a terminal without --secret-fd.';
@@ -228,6 +231,7 @@ const loginCommands: readonly LoginCommand[] = [
       '--scope',
       'audit:read',
     ]),
+    typedPassphraseRefusal: loginRejected,
     provesTheReadPath: true,
   },
   enrolled(['credential', 'list']),
@@ -376,7 +380,11 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['mcp', 'remote', 'rotate'], () => ['grok-bot', '--output-fd', '1']),
   enrolled(['mcp', 'remote', 'revoke'], () => ['grok-bot']),
   enrolled(['mcp', 'remote', 'list']),
-  enrolled(['capabilities'], () => ['--login']),
+  {
+    ...enrolled(['capabilities'], () => ['--login']),
+    typedPassphraseRefusal: loginRejected,
+    provesTheReadPath: true,
+  },
   enrolled(['describe'], () => ['audit.read', '--login']),
   enrolled(['invoke'], () => [
     'audit.read',
@@ -654,88 +662,91 @@ describe('every command that reads the login passphrase follows the terminal rul
     loginCommands
       .filter((command) => command.provesTheReadPath === true)
       .map((command) => [command.path.join(' '), command] as const),
-  )('stendar %s', (_name, command) => {
-    it('refuses a login passphrase descriptor without the automation flag and leaves it unread', async () => {
-      const result = await run({
-        argv: withChannel(command, 'descriptor'),
-        env: envFor(command),
-        channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
-        descriptors,
+  )(
+    'stendar %s, for every command that reads the login passphrase the way it does',
+    (_name, command) => {
+      it('refuses a login passphrase descriptor without the automation flag and leaves it unread', async () => {
+        const result = await run({
+          argv: withChannel(command, 'descriptor'),
+          env: envFor(command),
+          channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
+          descriptors,
+        });
+        refused(result, loginPassphraseRefusals.terminalRequired, command);
+        expect(result.descriptorReads).not.toContain(loginDescriptor);
       });
-      refused(result, loginPassphraseRefusals.terminalRequired, command);
-      expect(result.descriptorReads).not.toContain(loginDescriptor);
-    });
 
-    it('reads a piped login passphrase with the automation flag when no marker is set', async () => {
-      const stdin = new CountedInput(overLimit);
-      const result = await run({
-        argv: [...withChannel(command, 'stdin'), automationFlag],
-        env: envFor(command),
-        channel: { stdin, stdinIsTTY: false, descriptor: false },
-        descriptors,
+      it('reads a piped login passphrase with the automation flag when no marker is set', async () => {
+        const stdin = new CountedInput(overLimit);
+        const result = await run({
+          argv: [...withChannel(command, 'stdin'), automationFlag],
+          env: envFor(command),
+          channel: { stdin, stdinIsTTY: false, descriptor: false },
+          descriptors,
+        });
+        admitted(command, result);
+        expect(stdin.reads).toBeGreaterThan(0);
       });
-      admitted(command, result);
-      expect(stdin.reads).toBeGreaterThan(0);
-    });
 
-    it('refuses with the automation flag when a marker is set and no terminal can confirm it', async () => {
-      const stdin = new CountedInput(overLimit);
-      const result = await run({
-        argv: [...withChannel(command, 'descriptor'), automationFlag],
-        env: envFor(command, { CLAUDECODE: '1' }),
-        channel: { stdin, stdinIsTTY: false, descriptor: true },
-        descriptors,
+      it('refuses with the automation flag when a marker is set and no terminal can confirm it', async () => {
+        const stdin = new CountedInput(overLimit);
+        const result = await run({
+          argv: [...withChannel(command, 'descriptor'), automationFlag],
+          env: envFor(command, { CLAUDECODE: '1' }),
+          channel: { stdin, stdinIsTTY: false, descriptor: true },
+          descriptors,
+        });
+        refused(result, loginPassphraseRefusals.confirmationUnavailable, command);
+        expect(result.descriptorReads).not.toContain(loginDescriptor);
       });
-      refused(result, loginPassphraseRefusals.confirmationUnavailable, command);
-      expect(result.descriptorReads).not.toContain(loginDescriptor);
-    });
 
-    it('reads the login passphrase with the automation flag and a marker once the human types the confirmation at the controlling terminal', async () => {
-      const confirming = separateTerminal([markerConfirmationPhrase]);
-      const result = await run({
-        argv: [...withChannel(command, 'descriptor'), automationFlag],
-        env: envFor(command, { CLAUDECODE: '1' }),
-        channel: {
-          stdin: new CountedInput(''),
-          stdinIsTTY: false,
-          descriptor: true,
-          controllingTerminal: () => confirming.terminal,
-        },
-        descriptors,
+      it('reads the login passphrase with the automation flag and a marker once the human types the confirmation at the controlling terminal', async () => {
+        const confirming = separateTerminal([markerConfirmationPhrase]);
+        const result = await run({
+          argv: [...withChannel(command, 'descriptor'), automationFlag],
+          env: envFor(command, { CLAUDECODE: '1' }),
+          channel: {
+            stdin: new CountedInput(''),
+            stdinIsTTY: false,
+            descriptor: true,
+            controllingTerminal: () => confirming.terminal,
+          },
+          descriptors,
+        });
+        admitted(command, result);
+        expect(result.descriptorReads).toContain(loginDescriptor);
       });
-      admitted(command, result);
-      expect(result.descriptorReads).toContain(loginDescriptor);
-    });
 
-    it('refuses a mistyped marker confirmation even with the automation flag', async () => {
-      const confirming = separateTerminal(['yes']);
-      const result = await run({
-        argv: [...withChannel(command, 'descriptor'), automationFlag],
-        env: envFor(command, { CLAUDECODE: '1' }),
-        channel: {
-          stdin: new CountedInput(''),
-          stdinIsTTY: false,
-          descriptor: true,
-          controllingTerminal: () => confirming.terminal,
-        },
-        descriptors,
+      it('refuses a mistyped marker confirmation even with the automation flag', async () => {
+        const confirming = separateTerminal(['yes']);
+        const result = await run({
+          argv: [...withChannel(command, 'descriptor'), automationFlag],
+          env: envFor(command, { CLAUDECODE: '1' }),
+          channel: {
+            stdin: new CountedInput(''),
+            stdinIsTTY: false,
+            descriptor: true,
+            controllingTerminal: () => confirming.terminal,
+          },
+          descriptors,
+        });
+        refused(result, loginPassphraseRefusals.confirmationMismatch, command);
+        expect(result.descriptorReads).not.toContain(loginDescriptor);
       });
-      refused(result, loginPassphraseRefusals.confirmationMismatch, command);
-      expect(result.descriptorReads).not.toContain(loginDescriptor);
-    });
 
-    it('reads the login passphrase typed at the terminal without the automation flag', async () => {
-      const terminal = new TypedTerminal([...(command.unlockLines ?? []), overLimit]);
-      const result = await run({
-        argv: command.argv(),
-        env: envFor(command),
-        channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
-        descriptors,
+      it('reads the login passphrase typed at the terminal without the automation flag', async () => {
+        const terminal = new TypedTerminal([...(command.unlockLines ?? []), overLimit]);
+        const result = await run({
+          argv: command.argv(),
+          env: envFor(command),
+          channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
+          descriptors,
+        });
+        admitted(command, result);
+        expect(terminal.rawModes.slice(-2)).toEqual([true, false]);
       });
-      admitted(command, result);
-      expect(terminal.rawModes.slice(-2)).toEqual([true, false]);
-    });
-  });
+    },
+  );
 });
 
 describe.each(
@@ -787,7 +798,7 @@ describe.each(
 
 describe.each(
   [...loginCommands, ...terminalOnlyLoginCommands].flatMap((command) =>
-    command.typedPassphraseRefusal === undefined || command.provesTheReadPath !== true
+    command.typedPassphraseRefusal === undefined
       ? []
       : [[command.path.join(' '), command, command.typedPassphraseRefusal] as const],
   ),

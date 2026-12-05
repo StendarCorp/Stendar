@@ -30,6 +30,7 @@ export interface ConsentSiteCase {
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
   readonly saysTheAnswerWasCancelled?: true;
+  readonly provesThePromptReader?: true;
 }
 
 const decided = ['authority.decision.begin', 'authority.decision.accept'];
@@ -48,7 +49,10 @@ const requestAccept = (
 });
 
 export const consentTerminalSites: readonly ConsentSiteCase[] = [
-  requestAccept('emergency', 'A1', { shortRows: 6, echoTerminal: { rows: 8, columns: 46 } }),
+  {
+    ...requestAccept('emergency', 'A1', { shortRows: 6, echoTerminal: { rows: 8, columns: 46 } }),
+    provesThePromptReader: true,
+  },
   requestAccept('policy', 'A2', { shortRows: 6, echoTerminal: { rows: 14, columns: 46 } }),
   requestAccept('credential-issue', 'A3', {
     shortRows: 6,
@@ -131,6 +135,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
   {
     site: 'login-marker',
     saysTheAnswerWasCancelled: true,
+    provesThePromptReader: true,
     row: 'A13',
     answers: [{ after: markerConfirmationPrompt, type: `${markerConfirmationPhrase}\r` }],
     consented: ['login.marker.confirmed'],
