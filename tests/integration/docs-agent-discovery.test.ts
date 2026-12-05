@@ -123,8 +123,8 @@ describe('documentation HTTP responses', () => {
     const response = await onRequest({ env: publicSite, request: request('/'), next: page });
     expect(await response.text()).toBe('docs');
     expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-    expect(response.headers.get('content-security-policy')).not.toContain('script-src');
-    expect(response.headers.get('content-security-policy-report-only')).toContain('script-src');
+    expect(response.headers.get('content-security-policy')).toContain("'wasm-unsafe-eval'");
+    expect(response.headers.get('content-security-policy')).toContain("worker-src 'self' blob:");
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('cache-control')).toBe('no-cache');
   });

@@ -6,7 +6,7 @@ interface MiddlewareContext {
 
 const restrictions =
   "base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'";
-const resourcePolicy = [
+const contentSecurityPolicy = [
   restrictions,
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.cloudflareinsights.com",
@@ -20,8 +20,7 @@ export async function onRequest(context: MiddlewareContext): Promise<Response> {
   if (context.env?.DOCS_PUBLIC_LAUNCH === 'true') {
     const asset = await context.next();
     const response = new Response(asset.body, asset);
-    response.headers.set('Content-Security-Policy', restrictions);
-    response.headers.set('Content-Security-Policy-Report-Only', resourcePolicy);
+    response.headers.set('Content-Security-Policy', contentSecurityPolicy);
     response.headers.set('X-Content-Type-Options', 'nosniff');
     response.headers.set('X-Frame-Options', 'DENY');
     response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
