@@ -1,6 +1,6 @@
 # Isolated daemon and doctor
 
-`stendar setup` creates an isolated installation and starts its composed local authority. The runner adopts that daemon, proves nonce-bound TLS liveness, and the scenario reports a matching doctor result.
+`stendar setup` creates a fresh, isolated installation and starts its composed local authority. The runner adopts that daemon, proves nonce-bound TLS liveness, and the scenario reports a matching doctor result.
 
 ## Sub-features
 
@@ -10,7 +10,7 @@
 - Startup nonce ownership proof
 - Initialized lifecycle after setup
 - `stendar doctor` report with host checks and the human view of `doctor.read`
-- Setup that records encrypted-file custody and reads the unlock passphrase from a descriptor, then a restart that fails without the unlock passphrase, reports `unlock passphrase rejected` at once for a wrong one, and succeeds with the right one
+- Setup that records encrypted-file custody and reads the unlock passphrase from a descriptor, then a same-build restart that fails without the unlock passphrase, reports `unlock passphrase rejected` at once for a wrong one, and succeeds with the right one
 - `stendar daemon start` before setup, which refuses and names `stendar setup`
 
 ## How to get to it (user POV)
@@ -47,6 +47,8 @@ Evidence:
 - `10-start-before-setup.json`
 
 ## Gotchas
+
+For the migration and release checks, see [persistence and release coverage](README.md#persistence-and-release-coverage).
 
 Doctor in this feature is top-level `stendar doctor`. There is still no `stendar local doctor` command.
 

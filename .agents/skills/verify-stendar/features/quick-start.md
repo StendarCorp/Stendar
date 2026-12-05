@@ -1,6 +1,6 @@
 # Quick start walkthrough
 
-A new user follows the Quick start page in `docs/src/content/docs/getting-started/index.md` from an unpacked release tarball to a checked installation: install, PATH, setup at a terminal, a daemon restart, an AI client, and doctor.
+The scenario follows the Quick start page in `docs/src/content/docs/getting-started/index.md` using one unpacked release. It checks install, PATH, setup at a terminal, a same-build daemon restart, AI client setup, and doctor.
 
 ## Sub-features
 
@@ -54,6 +54,8 @@ Evidence:
 - `quick-start-06-doctor.json`
 
 ## Gotchas
+
+For the migration and release checks, see [persistence and release coverage](README.md#persistence-and-release-coverage).
 
 Right after a daemon start, the daemon confirms its clock, and a command that logs in reports `CLOCK_UNCERTAIN` with the seconds to wait. The page tells the user to run the command again, and the scenario does the same for up to five minutes.
 
