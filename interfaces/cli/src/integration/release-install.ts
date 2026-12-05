@@ -145,12 +145,20 @@ export const requireReleaseLauncherConfig = (input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly systemInstallation: () => boolean;
-  readonly configDirectory: string;
+  readonly layout: Pick<LocatedInstallation, 'configDirectory' | 'stateDirectory' | 'socketPath'>;
 }): void => {
   const release = resolveRunningInstallationLayout({ ...input, build: 'release' });
-  if (release.kind === 'located' && release.configDirectory === input.configDirectory) return;
+  if (
+    release.kind === 'located' &&
+    release.configDirectory === input.layout.configDirectory &&
+    release.stateDirectory === input.layout.stateDirectory &&
+    release.socketPath === input.layout.socketPath
+  )
+    return;
+  const used = (folders: Pick<LocatedInstallation, 'configDirectory' | 'stateDirectory'>) =>
+    `${folders.configDirectory} and ${folders.stateDirectory}`;
   throw new Error(
-    `${input.command} from a source checkout would use the agent credentials in ${input.configDirectory}, but the installed release that it sets up to run reads ${release.kind === 'located' ? release.configDirectory : 'other folders'}. Run ${input.command} from the installed release. Nothing was changed.`,
+    `${input.command} from a source checkout would use ${used(input.layout)}, but the installed release that it sets up to run uses ${release.kind === 'located' ? used(release) : 'other folders'}. Run ${input.command} from the installed release. Nothing was changed.`,
   );
 };
 
@@ -744,9 +752,7 @@ const install = async (
     build: 'release',
     platform: runtime.platform,
     env: runtime.env,
-    ...(runtime.systemHost === undefined
-      ? {}
-      : { systemInstallation: runtime.systemHost.installed }),
+    systemInstallation: runtime.systemHost?.installed,
   });
   if (installation.kind === 'unreadable-profile-record') {
     throw unreadableProfileRecord(installation.path);

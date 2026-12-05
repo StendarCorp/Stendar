@@ -372,6 +372,11 @@ describe('integration: runtime test syntax through root lint', () => {
       'child-home',
     ],
     [
+      'child process environment without HOME kept in a constant',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nconst env = { PATH: '/usr/bin' };\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env }).status).toBe(0); });`,
+      'child-home',
+    ],
+    [
       'child process environment without HOME in one branch of a fallback',
       `import { it, expect } from 'vitest';\nimport * as childProcess from 'node:child_process';\nit('runs the tool', () => { const given = process.env.TOOL_ENV === undefined ? undefined : process.env; expect(childProcess.execFileSync('node', ['-v'], { env: given ?? { PATH: '/usr/bin' } }).length).toBeGreaterThan(0); });`,
       'child-home',

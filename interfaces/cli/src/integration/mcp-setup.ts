@@ -306,7 +306,7 @@ export const registerMcpCommands = (
           platform: facts.platform,
           env: facts.env,
           systemInstallation,
-          configDirectory: layout.configDirectory,
+          layout,
         });
       }
       const scopes = requestedScopes(

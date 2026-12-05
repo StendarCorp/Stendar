@@ -1609,6 +1609,7 @@ describe('curated command presentation', () => {
       parsed = await parseCurated(['mcp', 'setup', 'claude-code'], {
         HOME: home,
         STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: join(home, 'state'),
       });
       wroteFile = existsSync(join(config, 'agent-credentials'));
     } finally {

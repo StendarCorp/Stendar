@@ -1463,9 +1463,7 @@ const withRuntime = async <T>(
   const layout = resolveRunningInstallationLayout({
     platform: config.platform,
     env: config.env,
-    ...(config.systemInstallation === undefined
-      ? {}
-      : { systemInstallation: config.systemInstallation }),
+    systemInstallation: config.systemInstallation,
   });
   if (layout.kind !== 'located') return runtimeTrustInvalid;
   if (layout.profile === 'system' && (config.runtimeLocked ?? systemRuntimeLocked)()) {

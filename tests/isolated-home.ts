@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -101,14 +101,24 @@ export const isolatedChildEnvironment = (
     }),
   );
 
+export interface TestHost {
+  readonly platform: NodeJS.Platform;
+  readonly systemInstallation: () => boolean;
+}
+
 export const isolateHome = (
   env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform = process.platform,
+  host: TestHost,
 ): { readonly home: IsolatedHome; readonly restore: () => void } => {
+  if (host.platform === 'linux' && host.systemInstallation()) {
+    throw new Error(
+      'This computer runs Stendar as a system service, and every build from this checkout uses that install, so the tests would reach it. Run the tests on a computer or in a container without the system install.',
+    );
+  }
   const original = { ...env };
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'stendar-test-home-')));
   const home: IsolatedHome = { root, keychainService: `stendar-test-${path.basename(root)}` };
-  const real = realToolLocations(original, platform);
+  const real = realToolLocations(original, host.platform);
   for (const name of toolLocationVariables) {
     if (present(original[name]) === undefined) env[name] = real[name];
   }
@@ -129,8 +139,12 @@ export const isolateHome = (
   };
 };
 
-export default function setup(project: Pick<TestProject, 'provide'>): () => void {
-  const { home, restore } = isolateHome(process.env);
+export default async function setup(project: Pick<TestProject, 'provide'>): Promise<() => void> {
+  const { SYSTEM_INSTALLATION } = await import('../control/src/lifecycle/system-installation.ts');
+  const { home, restore } = isolateHome(process.env, {
+    platform: process.platform,
+    systemInstallation: () => existsSync(SYSTEM_INSTALLATION.unitPath),
+  });
   project.provide('isolatedHome', home);
   return restore;
 }

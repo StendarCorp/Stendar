@@ -490,7 +490,11 @@ describe('stendar mcp remote arguments', () => {
         });
       },
       {
-        env: options.env ?? { HOME: '/home/ada', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+        env: options.env ?? {
+          HOME: '/home/ada',
+          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+          STENDAR_LOCAL_RUNTIME_STATE_DIR: '/state',
+        },
         platform: 'linux',
         stderr: new PassThrough(),
         systemInstallation: () => options.systemInstallation ?? false,
@@ -507,7 +511,7 @@ describe('stendar mcp remote arguments', () => {
 
     expect(command).toBeUndefined();
     expect(error).toBe(
-      'stendar mcp remote from a source checkout would use the agent credentials in /home/ada/.config/stendar-dev, but the installed release that it sets up to run reads /home/ada/.config/stendar. Run stendar mcp remote from the installed release. Nothing was changed.',
+      'stendar mcp remote from a source checkout would use /home/ada/.config/stendar-dev and /home/ada/.local/state/stendar-dev, but the installed release that it sets up to run uses /home/ada/.config/stendar and /home/ada/.local/state/stendar. Run stendar mcp remote from the installed release. Nothing was changed.',
     );
   });
 

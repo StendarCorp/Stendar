@@ -906,7 +906,11 @@ describe('stendar mcp setup options', () => {
         });
       },
       {
-        env: options.env ?? { HOME: home, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+        env: options.env ?? {
+          HOME: home,
+          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+          STENDAR_LOCAL_RUNTIME_STATE_DIR: '/state',
+        },
         platform: 'linux',
         host: options.host ?? hostWith(),
         systemInstallation: () => options.systemInstallation ?? false,
@@ -1004,7 +1008,18 @@ describe('stendar mcp setup options', () => {
 
     expect(command).toBeUndefined();
     expect(error).toBe(
-      `stendar mcp setup from a source checkout would use the agent credentials in ${join(home, '.config', 'stendar-dev')}, but the installed release that it sets up to run reads ${join(home, '.config', 'stendar')}. Run stendar mcp setup from the installed release. Nothing was changed.`,
+      `stendar mcp setup from a source checkout would use ${join(home, '.config', 'stendar-dev')} and ${join(home, '.local', 'state', 'stendar-dev')}, but the installed release that it sets up to run uses ${join(home, '.config', 'stendar')} and ${join(home, '.local', 'state', 'stendar')}. Run stendar mcp setup from the installed release. Nothing was changed.`,
+    );
+  });
+
+  it('refuses in a source checkout that sets only the config folder, because the installed release it starts would reach another daemon', async () => {
+    const { command, error } = await parse(['claude-code'], {
+      env: { HOME: home, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+    });
+
+    expect(command).toBeUndefined();
+    expect(error).toBe(
+      `stendar mcp setup from a source checkout would use /cfg and ${join(home, '.local', 'state', 'stendar-dev')}, but the installed release that it sets up to run uses /cfg and ${join(home, '.local', 'state', 'stendar')}. Run stendar mcp setup from the installed release. Nothing was changed.`,
     );
   });
 
@@ -1013,6 +1028,7 @@ describe('stendar mcp setup options', () => {
       env: {
         HOME: home,
         STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: '/state',
         WSL_DISTRO_NAME: 'Ubuntu-24.04',
       },
       host: hostWith({ kernelRelease: () => '5.15.153.1-microsoft-standard-WSL2' }),
@@ -1028,13 +1044,18 @@ describe('stendar mcp setup options', () => {
   it('refuses under WSL when the distribution name or the Linux user is unknown, before any credential exists', async () => {
     const wslKernel = { kernelRelease: () => '5.15.153.1-microsoft-standard-WSL2' };
     const noDistribution = await parse(['cursor'], {
-      env: { HOME: home, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+      env: {
+        HOME: home,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: '/state',
+      },
       host: hostWith(wslKernel),
     });
     const noUser = await parse(['cursor'], {
       env: {
         HOME: home,
         STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: '/state',
         WSL_DISTRO_NAME: 'Ubuntu-24.04',
       },
       host: hostWith({ ...wslKernel, linuxUser: () => undefined }),
@@ -1055,7 +1076,11 @@ describe('stendar mcp setup options', () => {
       return words;
     });
   const atConfigDirectory = () => ({
-    env: { HOME: home, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: configDirectory },
+    env: {
+      HOME: home,
+      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: configDirectory,
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: join(home, 'state'),
+    },
   });
 
   it('prints setup advice that parses back to the same name, scopes, and lifetime', async () => {
@@ -1800,7 +1825,11 @@ describe('stendar mcp setup watched, unattended and ssh options', () => {
         });
       },
       {
-        env: { HOME: '/home/ada', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg' },
+        env: {
+          HOME: '/home/ada',
+          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: '/cfg',
+          STENDAR_LOCAL_RUNTIME_STATE_DIR: '/state',
+        },
         platform: 'linux',
         host: hostWith(),
         systemInstallation: () => systemInstallation,
@@ -1884,7 +1913,11 @@ describe("stendar mcp setup on the agent's own computer profile", () => {
           });
         },
         {
-          env: { HOME: '/home/box', STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config },
+          env: {
+            HOME: '/home/box',
+            STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+            STENDAR_LOCAL_RUNTIME_STATE_DIR: '/home/box/state',
+          },
           platform: 'linux',
           host: hostWith(),
           systemInstallation: () => false,

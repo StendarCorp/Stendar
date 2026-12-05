@@ -100,7 +100,7 @@ describe('the installation layout', () => {
         return {
           kind: 'recorded',
           profile: 'agent-computer',
-          stateDirectory: agentComputerStateDirectory('/home/box'),
+          stateDirectory: agentComputerStateDirectory({ home: '/home/box', build: 'release' }),
         };
       },
     });
@@ -195,6 +195,15 @@ const platformHomes = {
 } as const;
 
 describe('the default folders of a release and of a build run from the source tree', () => {
+  it('keeps the agent computer state of a build run from the source tree apart from the folder the release uses', () => {
+    expect(agentComputerStateDirectory({ home: '/home/box', build: 'release' })).toBe(
+      '/home/box/stendar/state',
+    );
+    expect(agentComputerStateDirectory({ home: '/home/box', build: 'source' })).toBe(
+      '/home/box/stendar-dev/state',
+    );
+  });
+
   it.each([
     {
       platform: 'linux',

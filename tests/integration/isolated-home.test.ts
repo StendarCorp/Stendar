@@ -11,6 +11,8 @@ const inside = (pathApi: path.PlatformPath, parent: string, child: string): bool
   return relative !== '' && !relative.startsWith('..') && !pathApi.isAbsolute(relative);
 };
 
+const linuxHost = { platform: 'linux', systemInstallation: () => false } as const;
+
 const reportHome =
   'process.stdout.write(JSON.stringify([require("node:os").homedir(), process.env.STENDAR_LOCAL_RUNTIME_SECRET_SERVICE]))';
 
@@ -81,7 +83,7 @@ describe('the shared test home setup', () => {
       PATH: '/usr/bin',
     };
     const before = { ...env };
-    const { home, restore } = isolateHome(env, 'linux');
+    const { home, restore } = isolateHome(env, linuxHost);
     expect(env).toMatchObject({
       HOME: home.root,
       USERPROFILE: home.root,
@@ -135,7 +137,7 @@ describe('the shared test home setup', () => {
     'keeps the corepack, pnpm and npm folders that %s tools use for the real home when the run moves the home',
     (platform, real, tools) => {
       const env: NodeJS.ProcessEnv = { ...real, PATH: '/usr/bin' };
-      const { restore } = isolateHome(env, platform);
+      const { restore } = isolateHome(env, { platform, systemInstallation: () => false });
       try {
         expect(env).toMatchObject(tools);
       } finally {
@@ -144,9 +146,17 @@ describe('the shared test home setup', () => {
     },
   );
 
+  it('refuses to start a run on a Linux computer with a system install, which every build from the checkout would reach, and leaves the environment alone', () => {
+    const env: NodeJS.ProcessEnv = { HOME: '/home/real', PATH: '/usr/bin' };
+    expect(() => isolateHome(env, { platform: 'linux', systemInstallation: () => true })).toThrow(
+      'This computer runs Stendar as a system service',
+    );
+    expect(env).toEqual({ HOME: '/home/real', PATH: '/usr/bin' });
+  });
+
   it('leaves a tool folder that the developer set alone', () => {
     const env: NodeJS.ProcessEnv = { HOME: '/home/real', PNPM_HOME: '/opt/pnpm', PATH: '/usr/bin' };
-    const { restore } = isolateHome(env, 'linux');
+    const { restore } = isolateHome(env, linuxHost);
     try {
       expect(env.PNPM_HOME).toBe('/opt/pnpm');
     } finally {

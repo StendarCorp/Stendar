@@ -35,6 +35,21 @@ describe('finding the build that a module belongs to', () => {
     });
   });
 
+  it('names a release by its stamp even when a deploy leaves a workspace file inside one of its packages', () => {
+    const root = tree([
+      'lib/cli/release.json',
+      'lib/cli/pnpm-workspace.yaml',
+      'lib/mcp/pnpm-workspace.yaml',
+    ]);
+    expect(buildRootOf(path.join(root, 'lib/mcp/dist/bin'))).toEqual({ build: 'release', root });
+    expect(buildRootOf(path.join(root, 'lib/cli/dist/bin'))).toEqual({ build: 'release', root });
+  });
+
+  it('finds neither build for a module outside a release and a checkout', () => {
+    const root = tree(['lib/x.js']);
+    expect(buildRootOf(path.join(root, 'lib'))).toBeUndefined();
+  });
+
   it('names a release unpacked inside a checkout by the release, the nearer of the two', () => {
     const root = tree(['pnpm-workspace.yaml', 'scratch/stendar/lib/cli/release.json']);
     expect(buildRootOf(path.join(root, 'scratch/stendar/lib/cli/dist'))).toEqual({

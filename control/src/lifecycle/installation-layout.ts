@@ -3,6 +3,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { parseJsonAnySpelling } from '../contracts/index.js';
+import { SYSTEM_INSTALLATION } from './system-installation.js';
+
+export { SYSTEM_INSTALLATION };
 
 const optionalPath = (value: string | undefined): string | undefined => {
   const normalized = value?.trim();
@@ -43,27 +46,6 @@ const homeDirectory = (
     return undefined;
   }
 };
-
-export const SYSTEM_INSTALLATION = {
-  serviceAccount: 'stendar',
-  clientGroup: 'stendar-clients',
-  unitName: 'stendar.service',
-  unitPath: '/etc/systemd/system/stendar.service',
-  programDirectory: '/opt/stendar',
-  launcherDirectory: '/usr/local/bin',
-  configDirectory: '/etc/stendar',
-  stateDirectory: '/var/lib/stendar',
-  runtimeDirectory: '/run/stendar',
-  socketPath: '/run/stendar/runtime.sock',
-  trustRecordPath: '/run/stendar/installation-trust.json',
-  publishedTrustRecordPath: '/etc/stendar/installation-trust.json',
-  lockMarkerPath: '/run/stendar/runtime-locked',
-  credentialDirectory: '/run/credstore',
-  unlockCredential: 'stendar.unlock-passphrase',
-  encryptedCredentialDirectory: '/etc/credstore.encrypted',
-  unlockKeyCredential: 'stendar.unlock-key',
-  unlockRefusedExitStatus: 78,
-} as const;
 
 export type InstallationProfile = 'same-user' | 'system' | 'agent-computer';
 
@@ -182,9 +164,6 @@ export const parseSetupReleaseRecord = (
 
 export const productDatabaseFile = 'product.sqlite';
 
-export const agentComputerStateDirectory = (home: string): string =>
-  path.posix.join(home, 'stendar', 'state');
-
 const unixSocketPathMaxBytes: Partial<Record<NodeJS.Platform, number>> = {
   darwin: 103,
   linux: 107,
@@ -249,6 +228,14 @@ const productDirectoryNames = {
   release: { lower: 'stendar', titled: 'Stendar' },
   source: { lower: 'stendar-dev', titled: 'Stendar Dev' },
 } as const satisfies Record<InstallationBuild, { readonly lower: string; readonly titled: string }>;
+
+export const agentComputerStateLabel = (build: InstallationBuild): string =>
+  path.posix.join('~', productDirectoryNames[build].lower, 'state');
+
+export const agentComputerStateDirectory = (input: {
+  readonly home: string;
+  readonly build: InstallationBuild;
+}): string => path.posix.join(input.home, productDirectoryNames[input.build].lower, 'state');
 
 export const resolveInstallationLayout = (input: {
   readonly platform: NodeJS.Platform;

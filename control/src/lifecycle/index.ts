@@ -3,6 +3,7 @@ import type { z } from 'zod';
 
 export {
   agentComputerStateDirectory,
+  agentComputerStateLabel,
   encryptedCustodyFilePath,
   encryptedCustodyFileVariable,
   installationLayoutEnvironmentKeys,

@@ -713,17 +713,17 @@ export interface BuildRoot {
 
 const releaseStampPath = join('lib', 'cli', 'release.json');
 
+const ancestorsOf = (directory: string): readonly string[] => {
+  const parent = dirname(directory);
+  return parent === directory ? [directory] : [directory, ...ancestorsOf(parent)];
+};
+
 export const buildRootOf = (moduleDirectory: string): BuildRoot | undefined => {
-  let directory = moduleDirectory;
-  for (;;) {
-    if (existsSync(join(directory, releaseStampPath))) return { build: 'release', root: directory };
-    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) {
-      return { build: 'source', root: directory };
-    }
-    const parent = dirname(directory);
-    if (parent === directory) return undefined;
-    directory = parent;
-  }
+  const ancestors = ancestorsOf(moduleDirectory);
+  const release = ancestors.find((directory) => existsSync(join(directory, releaseStampPath)));
+  if (release !== undefined) return { build: 'release', root: release };
+  const source = ancestors.find((directory) => existsSync(join(directory, 'pnpm-workspace.yaml')));
+  return source === undefined ? undefined : { build: 'source', root: source };
 };
 
 export const runningBuildRoot: BuildRoot | undefined = buildRootOf(
@@ -735,15 +735,16 @@ export const runningBuild: InstallationBuild = runningBuildRoot?.build ?? 'sourc
 export const resolveRunningInstallationLayout = (input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
-  readonly build?: InstallationBuild;
-  readonly systemInstallation?: () => boolean;
+  readonly build?: InstallationBuild | undefined;
+  readonly systemInstallation?: (() => boolean) | undefined;
+  readonly profileRecord?: ((configDirectory: string) => InstallationProfileRecord) | undefined;
 }): InstallationLayout =>
   resolveInstallationLayout({
     build: input.build ?? runningBuild,
     platform: input.platform,
     env: input.env,
     systemInstallation: input.systemInstallation ?? systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
+    profileRecord: input.profileRecord ?? readInstallationProfileRecord,
   });
 
 export const systemInstallationPresent = (): boolean => {

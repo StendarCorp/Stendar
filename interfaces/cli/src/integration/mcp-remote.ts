@@ -207,7 +207,7 @@ const holderOf = (
     requireReleaseLauncherConfig({
       ...facts,
       command: 'stendar mcp remote',
-      configDirectory: layout.configDirectory,
+      layout,
     });
     return { kind: 'own-account', configDirectory: layout.configDirectory };
   }
