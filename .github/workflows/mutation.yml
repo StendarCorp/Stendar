@@ -75,6 +75,9 @@ jobs:
           - slice: cli-secret-input-10
             run-minutes: 270
             job-minutes: 350
+          - slice: cli-secret-input-11
+            run-minutes: 270
+            job-minutes: 350
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"

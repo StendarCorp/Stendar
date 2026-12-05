@@ -45,11 +45,20 @@ const lineRange = (range: DeclarationRange): string => {
   );
   const lineOf = (position: number): number =>
     file.getLineAndCharacterOfPosition(position).line + 1;
-  const startOf = (name: string): number => {
-    const statement = file.statements.find((candidate) => declaredName(candidate) === name);
+  const nestedStatement = (outer: ts.Node, name: string): ts.Statement | undefined =>
+    ts.forEachChild(outer, (child) =>
+      ts.isVariableStatement(child) && declaredName(child) === name
+        ? child
+        : nestedStatement(child, name),
+    );
+  const startOf = (boundary: string): number => {
+    const [name, inner] = boundary.split('.');
+    const outer = file.statements.find((candidate) => declaredName(candidate) === name);
+    const statement =
+      outer === undefined || inner === undefined ? outer : nestedStatement(outer, inner);
     if (statement === undefined) {
       throw new Error(
-        `${range.path} has no top-level declaration named ${name}; move the mutation slice boundary to one it has`,
+        `${range.path} has no declaration named ${boundary}; move the mutation slice boundary to a top-level declaration it has, or to outer.inner for a variable declared inside one`,
       );
     }
     return lineOf(statement.getStart(file));
@@ -70,6 +79,7 @@ const secretInputBoundaries = [
   'tracksOpenDescriptors',
   'ReadFileDescriptor',
   'readOwnedChunk',
+  'readOwnedChunk.take',
   'EchoLayout',
   'readWaitedLine',
   'ProtectedTerminalMode',
