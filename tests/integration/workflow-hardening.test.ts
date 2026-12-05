@@ -62,6 +62,7 @@ const workflowStep = Schema.Struct({
   id: Schema.optionalKey(Schema.String),
   name: Schema.optionalKey(Schema.String),
   if: Schema.optionalKey(Schema.Unknown),
+  'continue-on-error': Schema.optionalKey(Schema.Unknown),
   run: Schema.optionalKey(Schema.String),
   uses: Schema.optionalKey(Schema.String),
   env: Schema.optionalKey(mapping),
@@ -597,12 +598,17 @@ describe('workflow security and required CI contracts', () => {
     expect(integration?.if).toBe(
       "${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}",
     );
-    expect(required?.needs).toEqual([
-      'pull-request-static',
-      'pull-request-unit-tests',
-      'pull-request-model',
-      'integration-test',
-    ]);
+    expect(required?.needs).toHaveLength(4);
+    expect(new Set(required?.needs)).toEqual(
+      new Set([
+        'pull-request-static',
+        'pull-request-unit-tests',
+        'pull-request-model',
+        'integration-test',
+      ]),
+    );
+    expect(integration?.['continue-on-error'] ?? false).toBe(false);
+    expect(required?.['continue-on-error'] ?? false).toBe(false);
     expect(job(workflow('ci.yml'), 'pull-request-checks')).toContain('name: Pull request checks');
   });
 
@@ -611,6 +617,8 @@ describe('workflow security and required CI contracts', () => {
     const fast = { STATIC_RESULT: 'success', UNIT_RESULT: 'success', MODEL_RESULT: 'success' };
 
     assert(step?.run);
+    expect(step.if).toBeUndefined();
+    expect(step['continue-on-error'] ?? false).toBe(false);
     expect(step.env).toEqual({
       STATIC_RESULT: '${{ needs.pull-request-static.result }}',
       UNIT_RESULT: '${{ needs.pull-request-unit-tests.result }}',
@@ -621,6 +629,7 @@ describe('workflow security and required CI contracts', () => {
     const status = (event: string, integration: string, overrides = {}) =>
       spawnSync('bash', ['-c', run], {
         env: {
+          ...isolatedChildEnvironment(),
           PATH: process.env.PATH,
           GITHUB_EVENT_NAME: event,
           INTEGRATION_RESULT: integration,
@@ -874,8 +883,10 @@ describe('workflow security and required CI contracts', () => {
 
     expect(build).toBeGreaterThanOrEqual(0);
     expect(integration).toBeGreaterThan(build);
-    expect(steps[build]?.if).toBeUndefined();
-    expect(steps[integration]?.if).toBeUndefined();
+    for (const index of [build, integration]) {
+      expect(steps[index]?.if).toBeUndefined();
+      expect(steps[index]?.['continue-on-error'] ?? false).toBe(false);
+    }
     expect(job(ci, 'build-test')).not.toContain('test:integration');
     expect(job(ci, 'build-test')).toContain('corepack pnpm check:test-discovery');
     expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
@@ -985,6 +996,7 @@ const parsedWorkflow = (name: string) =>
         Schema.Struct({
           needs: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
           if: Schema.optionalKey(Schema.Unknown),
+          'continue-on-error': Schema.optionalKey(Schema.Unknown),
           uses: Schema.optionalKey(Schema.String),
           with: Schema.optionalKey(mapping),
           environment: Schema.optionalKey(Schema.Unknown),
