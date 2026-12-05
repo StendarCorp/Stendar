@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { onRequest } from '../../docs/functions/_middleware.ts';
+
 const docs = new URL('../../docs/', import.meta.url);
 const previewOrigin = 'http://127.0.0.1:4321';
 
@@ -101,5 +103,52 @@ describe('built documentation for agents', () => {
     expect(server).toContain('](/getting-started.md#1-check-the-tarball)');
     expect(quickStart).toMatch(/^## 1\) Check the tarball$/mu);
     expect(quickStartHtml).toContain('id="1-check-the-tarball"');
+  });
+});
+
+describe('documentation HTTP responses', () => {
+  const request = (path: string) => new Request(new URL(path, 'https://docs.stendar.com'));
+  const publicSite = { DOCS_PUBLIC_LAUNCH: 'true' };
+  const page = async () => new Response('docs', { headers: { 'cache-control': 'no-cache' } });
+
+  it('keeps unpublished documentation private and outside browser caches', async () => {
+    const response = await onRequest({ request: request('/'), next: page });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  });
+
+  it('serves public HTML with framing protection and preserves its revalidation policy', async () => {
+    const response = await onRequest({ env: publicSite, request: request('/'), next: page });
+    expect(await response.text()).toBe('docs');
+    expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(response.headers.get('content-security-policy')).not.toContain('script-src');
+    expect(response.headers.get('content-security-policy-report-only')).toContain('script-src');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it.each(['common.1234abcd.css', 'ec.abc12.css', 'ec.abc12.js'])(
+    'caches the fingerprinted asset %s for a year',
+    async (file) => {
+      const response = await onRequest({
+        env: publicSite,
+        request: request('/_astro/' + file),
+        next: page,
+      });
+      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    },
+  );
+
+  it('keeps error responses for missing assets out of the immutable cache', async () => {
+    const next = async () => new Response(null, { status: 404 });
+    const response = await onRequest({
+      env: publicSite,
+      request: request('/_astro/missing.1234abcd.css'),
+      next,
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBeNull();
   });
 });
