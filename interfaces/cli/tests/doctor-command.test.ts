@@ -773,22 +773,12 @@ describe('the doctor report on stderr', () => {
     return text;
   };
 
-  const emailLine =
-    'This report is longer than 4,000 characters, which the contact form does not accept. Send it by email to support@stendar.com instead.';
-
-  it('suggests email before the review notice when the report line is longer than 4,000 characters', () => {
+  it('writes only the review notice to stderr for a long report with no part that needs action', () => {
     const { out, err } = written(
       Array.from({ length: 40 }, (_, index) => ({ subjectId: `family-${String(index)}` })),
     );
 
     expect(out.length).toBeGreaterThan(4001);
-    expect(err).toBe(`${emailLine}\n${reviewNotice}\n`);
-  });
-
-  it('suggests no email when the report line fits in 4,000 characters', () => {
-    const { out, err } = written([{ subjectId: 'lifecycle' }]);
-
-    expect(out.length).toBeLessThan(4000);
     expect(err).toBe(`${reviewNotice}\n`);
   });
 

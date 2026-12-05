@@ -6,7 +6,6 @@ import { Cause, Effect, Exit, Fiber } from 'effect';
 import { WaitRequestSchema } from '@stendar/client-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { daemonLogs, type DaemonLogEntry } from './daemon-logs.js';
-import { z } from 'zod';
 import {
   AUDIT_PERSISTENCE_DEFINITIONS,
   makeAuditPersistence,
@@ -112,16 +111,7 @@ import {
   unlockedEnv,
 } from './composition-harness.js';
 import { M3_AGENT_SCOPES, agentClient, issueAgent, type Human } from './exchange-lifecycle-flow.js';
-import {
-  DOCTOR_SECRET_STEP_TEXT,
-  renderDoctorPart,
-  type DoctorCauseRow,
-  type DoctorPart,
-} from '@stendar/control/doctor';
-import {
-  doctorHostRows,
-  writeDoctorReport,
-} from '../../../../interfaces/cli/src/integration/index.ts';
+import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
 import { matching } from '../../../../tests/matchers.js';
 
 const waitForCustody = { timeout: 10_000 };
@@ -2565,20 +2555,6 @@ describe('messaging conflict detection', () => {
   });
 });
 
-const DoctorPartSchema = z
-  .object({
-    kind: z.string(),
-    subjectId: z.string().exactOptional(),
-    subjectLabel: z.string().exactOptional(),
-    state: z.string(),
-    cause: z.string(),
-    needsAction: z.boolean(),
-    count: z.number().exactOptional(),
-    ageSeconds: z.number().exactOptional(),
-    step: z.string().exactOptional(),
-  })
-  .strict();
-
 const doctorPrincipal = VerifiedPrincipalContextSchema.parse({
   kind: 'human-session',
   humanId: human,
@@ -2983,7 +2959,7 @@ describe('messaging daemon composition', () => {
     expect(JSON.stringify(read)).not.toContain(botToken);
   }, 180_000);
 
-  it('shows the enrolled human a messaging part in doctor.read without any Telegram identifier or the bot token, never shows an agent anything about messaging, and keeps the one-line report with the parts that exist today and a channel in a webhook conflict in notify mode with a fresh poll under 4,000 characters', async () => {
+  it('shows the enrolled human a messaging part in doctor.read without any Telegram identifier or the bot token, and never shows an agent anything about messaging', async () => {
     const world = newTelegramWorld();
     const daemon = await startMessagingDaemon(temporaryLayout(), world);
     const enrolled = await authenticateHuman(daemon, 'global');
@@ -3062,43 +3038,6 @@ describe('messaging daemon composition', () => {
     const agentView = await invokeSecret(daemon, agent.credentialSecret, 'doctor.read', {});
     expect(outputOfInvocation(agentView)).toMatchObject({ view: 'agent' });
     expect(JSON.stringify(agentView).toLowerCase()).not.toMatch(/messaging|telegram/u);
-    const healthyHostRows = new Map<string, DoctorCauseRow>();
-    for (const row of doctorHostRows) {
-      if (row.step === null && !row.needsAction && !healthyHostRows.has(row.partKind)) {
-        healthyHostRows.set(row.partKind, row);
-      }
-    }
-    const hostParts = [...healthyHostRows.values()].map((row) =>
-      renderDoctorPart(
-        row,
-        { cause: row.cause, state: 'reported', subjectLabel: 'Ubuntu-24.04' },
-        'human',
-      ),
-    );
-    const daemonParts: DoctorPart[] = z.array(DoctorPartSchema).parse(conflicted?.parts);
-    let stdout = '';
-    let stderr = '';
-    writeDoctorReport({
-      runtime: {
-        stdout: {
-          write: (text: string) => {
-            stdout += text;
-            return true;
-          },
-        },
-        stderr: {
-          write: (text: string) => {
-            stderr += text;
-            return true;
-          },
-        },
-        setExitCode: () => undefined,
-      },
-      parts: [...hostParts, ...daemonParts],
-      daemonPartsRead: true,
-    });
-    expect(stdout.trimEnd().length).toBeLessThan(4_000);
-    expect(stderr).not.toContain('longer than 4,000 characters');
   }, 180_000);
 
   it('compacts, in the messaging-delivery fiber, a pending delivery whose proposal assignment no longer waits, while the same fiber keeps polling Telegram', async () => {
