@@ -204,6 +204,9 @@ jobs:
       - name: Check workflow hardening
         run: corepack pnpm check:workflow-hardening
 
+      - name: Check that the MCP tool list and server instructions did not grow
+        run: node scripts/ci/mcp-context-budget.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+
       - name: Check public intake
         run: corepack pnpm check:public-intake
 
