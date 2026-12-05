@@ -746,9 +746,13 @@ const reviewOne = (
     const begun = yield* beginDecision(connection, actionId, current.proposal.item);
     if (begun.kind === 'malformed') return begun;
     if (begun.kind === 'answered') {
-      return text(record(begun.result)?.kind) === 'material_changed'
-        ? { kind: 'stopped', reason: 'material_disagreement' }
-        : reviewedFrom(begun.result, actionId);
+      if (text(record(begun.result)?.kind) !== 'material_changed') {
+        return reviewedFrom(begun.result, actionId);
+      }
+      const reread = yield* currentAssignment(connection, shown);
+      if (reread.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
+      if (reread.kind !== 'current') return reread;
+      return { kind: 'stopped', reason: 'material_disagreement' };
     }
     if (
       begun.prompt.kind === 'unusable' ||

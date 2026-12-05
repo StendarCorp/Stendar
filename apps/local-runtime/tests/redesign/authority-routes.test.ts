@@ -358,6 +358,7 @@ const withAuthority = async <A>(
                     materialVersions: evidence.materialVersions,
                     humanId: evidence.humanId,
                     sessionId: session.sessionId,
+                    callerClock: 'transaction-only',
                   }),
                 appendAudit: (context, record) => {
                   if (audit === 'fail') throw new Error('audit failed');
@@ -978,6 +979,7 @@ describe('authority grants and routes', () => {
                   materialVersions: evidence.materialVersions,
                   humanId: evidence.humanId,
                   sessionId: session.sessionId,
+                  callerClock: 'transaction-only',
                 }),
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });

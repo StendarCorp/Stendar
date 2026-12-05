@@ -381,6 +381,7 @@ const withControlChanges = async <A>(
                   materialVersions: evidence.materialVersions,
                   humanId: evidence.humanId,
                   sessionId: authenticated.session.sessionId,
+                  callerClock: 'transaction-only',
                 }),
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });

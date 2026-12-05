@@ -28,6 +28,10 @@ const messages = {
     'This {{what}} leaves the decision challenge open: the same function settles the challenge further down, so a caller refused here keeps its challenge until it expires. A human may hold only a few decision challenges at once, so refusals that keep them stall the next decision. Settle the challenge before the first exit of the function, then report the refusal from the settled result. A suppression comment is not the fix.',
   missing:
     'This function reads a decision challenge id and its signature and never settles the challenge: every caller it refuses keeps its challenge until it expires, and a human may hold only a few at once. Call spendDecisionChallenge or consumeDecisionChallenge before the first exit, or let a helper in this module do it, and report the refusal from the settled result. A suppression comment is not the fix.',
+  branched:
+    'This {{what}} comes after a settle that runs on only some paths, so on the others the caller is refused with its decision challenge still open. Settle the challenge in a statement every path runs, before the first exit, and report the refusal from the settled result. A suppression comment is not the fix.',
+  caught:
+    'This refuse call runs inside the try of Effect.try, whose catch turns the rollback into a storage failure, so the write re-opens the challenge the caller proved it holds. Call refuse outside Effect.try, from the write callback itself. A suppression comment is not the fix.',
   unrouted:
     "This {{what}} comes after the decision challenge is settled, so it fails the write and the rollback re-opens the challenge the caller already proved it holds. Return the refusal through the write callback's refuse argument, or catch the error in a try whose catch passes the refusal to refuse. A bare rethrow and a built-in Error for a defect may stay. A suppression comment is not the fix.",
 };
@@ -64,17 +68,70 @@ function isCallback(fn: Node): boolean {
   return object?.type === 'ObjectExpression' && passedTo(object);
 }
 
-function reachingFunctions(node: Node): readonly Node[] {
-  const reached: Node[] = [];
+const iterationNames: ReadonlySet<string> = new Set([
+  'forEach',
+  'map',
+  'flatMap',
+  'filter',
+  'find',
+  'findIndex',
+  'some',
+  'every',
+  'reduce',
+]);
+
+const loopTypes: ReadonlySet<string> = new Set([
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'WhileStatement',
+  'DoWhileStatement',
+  'SwitchCase',
+  'CatchClause',
+]);
+
+function branches(parent: Node, child: Node): boolean {
+  if (parent.type === 'IfStatement' || parent.type === 'ConditionalExpression') {
+    return parent.test !== child;
+  }
+  if (parent.type === 'LogicalExpression') return parent.right === child;
+  if (loopTypes.has(parent.type)) return true;
+  if (parent.type !== 'CallExpression') return false;
+  const name = calleeName(parent);
+  return name !== undefined && iterationNames.has(name) && parent.callee !== child;
+}
+
+interface Reach {
+  readonly fn: Node;
+  readonly always: boolean;
+  readonly viaTry: boolean;
+  readonly viaWrite: boolean;
+}
+
+function reaching(node: Node): readonly Reach[] {
+  const reached: Reach[] = [];
+  let always = true;
+  let viaTry = false;
+  let viaWrite = false;
+  let child: Node = node;
   let current: Node | null = node.parent;
   while (current) {
     if (functionTypes.has(current.type)) {
-      reached.push(current);
+      reached.push({ fn: current, always, viaTry, viaWrite });
       if (!isCallback(current)) break;
+      if (current.parent?.type === 'Property') viaTry = true;
+      if (current.parent !== null && calleeName(current.parent) === 'write') viaWrite = true;
+    } else if (branches(current, child)) {
+      always = false;
     }
+    child = current;
     current = current.parent;
   }
   return reached;
+}
+
+function reachingFunctions(node: Node): readonly Node[] {
+  return reaching(node).map((reach) => reach.fn);
 }
 
 function thrownClass(node: Node): string | undefined {
@@ -276,17 +333,36 @@ const plugin: Plugin = {
           },
           'Program:exit'() {
             const settlePoints = new Map<Node, number>();
+            const dominating = new Map<Node, number>();
+            const branched = new Map<Node, number>();
             const ownSettles = new Set<Node>();
+            const earliest = (points: Map<Node, number>, fn: Node, at: number): void => {
+              const first = points.get(fn);
+              if (first === undefined || at < first) points.set(fn, at);
+            };
+            const exitOf = (node: Node, fn: Node): boolean => {
+              let current: Node | null = node.parent;
+              while (current && current !== fn) {
+                if (current.type === 'ReturnStatement' || current.type === 'ThrowStatement') {
+                  return true;
+                }
+                current = current.parent;
+              }
+              return false;
+            };
             const findSettles = (): void => {
               settlePoints.clear();
+              dominating.clear();
+              branched.clear();
               ownSettles.clear();
               for (const call of calls) {
                 if (!settles.has(call.name)) continue;
-                ownSettles.add(call.owner);
-                for (const reached of reachingFunctions(call.node)) {
-                  const first = settlePoints.get(reached);
-                  if (first === undefined || call.node.start < first) {
-                    settlePoints.set(reached, call.node.start);
+                for (const reached of reaching(call.node)) {
+                  if (!reached.viaWrite) ownSettles.add(reached.fn);
+                  earliest(settlePoints, reached.fn, call.node.start);
+                  if (reached.always) earliest(dominating, reached.fn, call.node.start);
+                  else if (!exitOf(call.node, reached.fn)) {
+                    earliest(branched, reached.fn, call.node.start);
                   }
                 }
               }
@@ -341,14 +417,31 @@ const plugin: Plugin = {
             };
             for (const exit of exits) {
               if (exit.what === 'silent return') continue;
-              const first = settlePoints.get(exit.owner);
-              if (first === undefined || exit.node.start >= first) continue;
+              const first = dominating.get(exit.owner) ?? settlePoints.get(exit.owner);
+              if (first === undefined || exit.node.start >= first) {
+                const branch = branched.get(exit.owner);
+                const settledFirst = dominating.get(exit.owner);
+                if (branch === undefined || exit.node.start <= branch) continue;
+                if (settledFirst !== undefined && settledFirst < exit.node.start) continue;
+                if (settling(exit.node) || !checked(exit)) continue;
+                context.report({
+                  node: exit.node,
+                  messageId: 'branched',
+                  data: { what: exit.what },
+                });
+                continue;
+              }
               if (settling(exit.node) || !checked(exit)) continue;
               context.report({
                 node: exit.node,
                 messageId: 'unsettled',
                 data: { what: exit.what },
               });
+            }
+            for (const call of calls) {
+              if (call.name !== 'refuse') continue;
+              if (!reaching(call.node).some((reach) => reach.viaTry)) continue;
+              context.report({ node: call.node, messageId: 'caught' });
             }
             const refusedInCatch = (node: Node, settled: Node): boolean =>
               tries.some(

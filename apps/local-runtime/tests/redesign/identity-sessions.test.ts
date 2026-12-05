@@ -1878,6 +1878,7 @@ describe('decision challenges', () => {
         materialVersions: { lifetimeMinutes: 12, version: 0 },
         humanId: humanId('human-1'),
         sessionId: session.sessionId,
+        callerClock: 'transaction-only' as const,
       };
       const failed = await Effect.runPromise(
         Effect.exit(coordinator.execute(transition, [consumption, { fail: true }])),

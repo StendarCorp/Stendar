@@ -192,6 +192,43 @@ describe('integration: a decide path settles its decision challenge before it re
     expect(result.status, result.output).toBe(0);
   });
 
+  it('rejects a refusal after a settle that runs only when a branch is taken', () => {
+    const result = lintDecidePath([
+      'if (challengeId.startsWith("hch_")) {',
+      '  sessions.spendDecisionChallenge(challengeId);',
+      '}',
+      'if (stale(challengeId)) return "action_stale";',
+      'return "decided";',
+    ]);
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('runs on only some paths');
+  });
+
+  it('rejects a refusal after a settle inside a callback that runs once per element', () => {
+    const result = lintDecidePath([
+      '[challengeId].forEach((id) => {',
+      '  sessions.spendDecisionChallenge(id);',
+      '});',
+      'if (stale(challengeId)) return "action_stale";',
+      'return "decided";',
+    ]);
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('runs on only some paths');
+  });
+
+  it('accepts refusals that each return the settled result of their own branch', () => {
+    const result = lintDecidePath([
+      'if (stale(challengeId)) {',
+      '  return sessions.spendDecisionChallenge(challengeId).kind === "spent" ? "action_stale" : "expired";',
+      '}',
+      'return "reserved";',
+    ]);
+
+    expect(result.status, result.output).toBe(0);
+  });
+
   it('accepts a built-in error thrown before the challenge is settled, because it marks a defect that rolls the write back', () => {
     const result = lintDecidePath([
       'if (challengeId.length === 0) throw new TypeError("challenge id is empty");',
@@ -293,6 +330,42 @@ describe('integration: a refusal after the settle goes through the write refuse 
     ]);
 
     expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: refuse runs outside a catch that would swallow it', () => {
+  it('rejects a refuse call inside the try of Effect.try', () => {
+    const result = lintWorkspaceFixture({
+      parent: 'control/src/coordination',
+      files: {
+        'module.ts': [
+          'interface Spend {',
+          "  readonly kind: 'spent' | 'rejected';",
+          '}',
+          'interface Sessions {',
+          '  readonly spendDecisionChallenge: (context: string, challengeId: string) => Spend;',
+          '}',
+          'interface Resource {',
+          '  readonly write: <A>(operation: (context: string, refuse: (value: A) => never) => A) => A;',
+          '}',
+          'export declare const Effect: {',
+          '  readonly try: <A>(input: { readonly try: () => A; readonly catch: () => Error }) => A;',
+          '};',
+          'export const decide = (sessions: Sessions, resource: Resource, challengeId: string) =>',
+          '  resource.write((context: string, refuse: (value: string) => never): string => {',
+          '    const settled = sessions.spendDecisionChallenge(context, challengeId);',
+          '    return Effect.try({',
+          "      try: () => (settled.kind === 'spent' ? 'decided' : refuse('challenge_expired')),",
+          "      catch: () => new Error('storage failed'),",
+          '    });',
+          '  });',
+          '',
+        ].join('\n'),
+      },
+    });
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('inside the try of Effect.try');
   });
 });
 

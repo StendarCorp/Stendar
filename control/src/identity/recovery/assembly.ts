@@ -1091,6 +1091,7 @@ export const createRecoveryCodeOwner = (input: {
     materialVersions: request.materialVersions,
     humanId: request.humanId,
     sessionId: request.sessionId,
+    callerClock: 'transaction-only' as const,
   });
   const transactionTime = (
     context: TransactionContext,
@@ -1495,6 +1496,7 @@ export const createRecoveryCodeOwner = (input: {
           },
           humanId: request.humanId,
           sessionId: undefined,
+          callerClock: 'transaction-only' as const,
           bindingDigest,
         };
         const refuseSettled = <A>(
@@ -1675,6 +1677,9 @@ export const createRecoveryCodeOwner = (input: {
         const finished = yield* input.sessions.resource.write(
           (context, refuse: (value: RecoveryCommit) => never) =>
             Effect.sync((): RecoveryCommit => {
+              const consumed = input.sessions.consumeDecisionChallenge(context, boundConsumption);
+              const settled = (result: RecoveryCommit): RecoveryCommit =>
+                consumed.kind === 'rejected' ? consumed : result;
               const existing = readReceipt(context, input.access, request.attemptId);
               if (existing !== undefined) {
                 if (
@@ -1686,7 +1691,7 @@ export const createRecoveryCodeOwner = (input: {
                   ) ||
                   !consumedCodeMatches(context, input.access, existing, compact)
                 ) {
-                  return refuseSettled(context, {
+                  return settled({
                     kind: 'rejected' as const,
                     reason: 'attempt-binding' as const,
                   });
@@ -1701,13 +1706,13 @@ export const createRecoveryCodeOwner = (input: {
               }
               const versions = readAuthenticatorVersions(context, input.access, request.humanId);
               if (versions === 'inactive') {
-                return refuseSettled(context, {
+                return settled({
                   kind: 'rejected' as const,
                   reason: 'inactive-human' as const,
                 });
               }
               if (versions === 'missing') {
-                return refuseSettled(context, {
+                return settled({
                   kind: 'rejected' as const,
                   reason: 'wrong-code' as const,
                 });
@@ -1716,7 +1721,7 @@ export const createRecoveryCodeOwner = (input: {
                 versions.credentialVersion !== request.expectedCredentialVersion ||
                 versions.revocationVersion !== request.expectedRevocationVersion
               ) {
-                return refuseSettled(context, {
+                return settled({
                   kind: 'rejected' as const,
                   reason: 'credential-stale' as const,
                 });
@@ -1733,12 +1738,11 @@ export const createRecoveryCodeOwner = (input: {
                 throw new TypeError('absent recovery-code comparison matched');
               }
               if (active === undefined || ordinal === undefined) {
-                return refuseSettled(context, {
+                return settled({
                   kind: 'rejected' as const,
                   reason: 'wrong-code' as const,
                 });
               }
-              const consumed = input.sessions.consumeDecisionChallenge(context, boundConsumption);
               if (consumed.kind === 'rejected') return consumed;
               try {
                 recoverAuthenticator(context, {

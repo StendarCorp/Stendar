@@ -418,6 +418,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
                   materialVersions: evidence.materialVersions,
                   humanId: evidence.humanId,
                   sessionId: authenticated.session.sessionId,
+                  callerClock: 'transaction-only',
                 }),
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
@@ -926,6 +927,7 @@ describe('authority decisions', () => {
             materialVersions: proof.material,
             humanId: humanId('human-1'),
             sessionId: harness.session.sessionId,
+            callerClock: 'transaction-only',
           },
           undefined,
         ]),

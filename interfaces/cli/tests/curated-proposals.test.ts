@@ -1416,6 +1416,33 @@ describe('curated proposals commands', () => {
     });
   });
 
+  it('review skips a proposal whose begin reports changed material when reading it again shows it changed, and decides the rest', async () => {
+    const newestFirst = [...reviewIds].reverse();
+    const world = reviewWorld(
+      newestFirst,
+      { [reviewIds[1]]: { begin: { kind: 'material_changed' } } },
+      (_cursor, listCall) =>
+        listedFor(
+          listCall === 4 ? newestFirst.filter((id) => id !== reviewIds[1]) : newestFirst,
+          null,
+        ),
+    );
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      kind: 'reviewed',
+      decided: [
+        { actionId: reviewIds[0], outcome: 'approved_once' },
+        { actionId: reviewIds[2], outcome: 'approved_once' },
+      ],
+      skipped: [{ actionId: reviewIds[1], reason: 'changed' }],
+      stopped: null,
+      more: false,
+    });
+  });
+
   const sessionRejected = new ClientProtocolError({
     status: 401,
     code: 'AUTHENTICATION_REJECTED',

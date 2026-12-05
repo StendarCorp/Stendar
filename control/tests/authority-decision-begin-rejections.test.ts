@@ -25,7 +25,10 @@ const beginKinds: { readonly [Reason in RejectedReason]: BeginRejectionRow<Reaso
     rejection: { kind: 'rejected', reason: 'payload-digest' },
     kind: 'material_changed',
   },
-  material: { rejection: { kind: 'rejected', reason: 'material' }, kind: 'material_changed' },
+  material: {
+    rejection: { kind: 'rejected', reason: 'material' },
+    kind: 'authentication_required',
+  },
   'clock-uncertain': {
     rejection: { kind: 'rejected', reason: 'clock-uncertain' },
     kind: 'clock_uncertain',

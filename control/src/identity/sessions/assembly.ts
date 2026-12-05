@@ -124,12 +124,12 @@ export interface DecisionChallengeConsumption {
   readonly materialVersions: Readonly<Record<string, number>>;
   readonly humanId: HumanId;
   readonly sessionId: string | undefined;
+  readonly callerClock: 'transaction-only' | 'trusted' | 'uncertain';
   readonly bindingDigest?: string;
 }
 
 export type DecisionChallengeSpendInput = Omit<DecisionChallengeConsumption, 'materialVersions'> & {
   readonly challenge?: Uint8Array;
-  readonly callerClock?: 'trusted' | 'uncertain';
 };
 
 export type DecisionChallengeSpend =
@@ -506,15 +506,17 @@ const remember = (set: Set<string>, id: string) => {
   set.add(id);
 };
 
-const reservedDecisionChallenges = new WeakMap<TransactionContext, DecisionChallengeConsumption>();
+export type ReservedDecisionChallenge = Omit<DecisionChallengeConsumption, 'callerClock'>;
+
+const reservedDecisionChallenges = new WeakMap<TransactionContext, ReservedDecisionChallenge>();
 
 export const reservedDecisionChallenge = (
   context: TransactionContext,
-): DecisionChallengeConsumption | undefined => reservedDecisionChallenges.get(context);
+): ReservedDecisionChallenge | undefined => reservedDecisionChallenges.get(context);
 
 const rememberReservedDecisionChallenge = (
   context: TransactionContext,
-  consumption: DecisionChallengeConsumption,
+  consumption: ReservedDecisionChallenge,
 ): void => {
   reservedDecisionChallenges.set(context, {
     challengeId: consumption.challengeId,
@@ -1584,6 +1586,7 @@ const createHumanSessions = (input: {
                 },
                 humanId: request.humanId,
                 sessionId: request.sessionId,
+                callerClock: 'transaction-only',
               });
               if (consumed.kind === 'rejected') return lifetimeRejection(consumed.reason);
               const clock = readTransactionClock(context);

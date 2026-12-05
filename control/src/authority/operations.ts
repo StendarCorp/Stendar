@@ -1475,6 +1475,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
               materialVersions: evidence.materialVersions,
               humanId: evidence.humanId,
               sessionId: caller.sessionId,
+              callerClock: 'transaction-only',
             }),
           appendAudit: dependencies.appendRouteAudit,
           recordedAt: new Date(now).toISOString(),

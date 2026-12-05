@@ -317,8 +317,8 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
     case 'challenge-capacity':
       return 'challenge_capacity';
     case 'payload-digest':
-    case 'material':
       return 'material_changed';
+    case 'material':
     case 'malformed':
     case 'expired':
     case 'consumed':
@@ -761,6 +761,7 @@ const decideInTransaction = (
     operation: CONTROL_CHANGE_DECIDE_OPERATION,
     humanId: human,
     sessionId: input.request.sessionId,
+    callerClock: 'transaction-only',
   });
   const transactionClock = input.sessions.readTransactionClock(context);
   if (transactionClock.kind !== 'trusted' || !Number.isSafeInteger(transactionClock.now)) {
