@@ -34,7 +34,6 @@
   overflow: visible;
   clip: auto;
   clip-path: none;
-  order: -1;
 }
 
 .social-icons a:is(:hover, :focus-visible) {

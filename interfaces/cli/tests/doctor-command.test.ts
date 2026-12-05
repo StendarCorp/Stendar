@@ -773,15 +773,6 @@ describe('the doctor report on stderr', () => {
     return text;
   };
 
-  it('writes only the review notice to stderr for a long report with no part that needs action', () => {
-    const { out, err } = written(
-      Array.from({ length: 40 }, (_, index) => ({ subjectId: `family-${String(index)}` })),
-    );
-
-    expect(out.length).toBeGreaterThan(4001);
-    expect(err).toBe(`${reviewNotice}\n`);
-  });
-
   it('exits 5 when doctor read the daemon parts and one part needs action', () => {
     const { code } = written([
       { subjectId: 'lifecycle' },

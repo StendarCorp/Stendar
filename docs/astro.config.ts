@@ -22,7 +22,7 @@ const siteNotices: AstroIntegration = {
 };
 
 const repository = 'https://github.com/StendarCorp/Stendar';
-const website = process.env.STENDAR_WEBSITE_URL ?? 'https://stendar.com';
+const website = 'https://stendar.com';
 const address = {
   site: 'https://docs.stendar.com',
 };
