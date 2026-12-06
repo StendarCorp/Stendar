@@ -62,6 +62,7 @@ const workflowStep = Schema.Struct({
   id: Schema.optionalKey(Schema.String),
   name: Schema.optionalKey(Schema.String),
   if: Schema.optionalKey(Schema.Unknown),
+  'continue-on-error': Schema.optionalKey(Schema.Unknown),
   run: Schema.optionalKey(Schema.String),
   uses: Schema.optionalKey(Schema.String),
   env: Schema.optionalKey(mapping),
@@ -361,7 +362,7 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
-  it('runs the secret scan and fast lane on pull requests and merge groups, and the slow lane on push to main, nightly, and dispatch', () => {
+  it('runs the secret scan and fast lane on pull requests and merge groups, and the other slow jobs on push to main, nightly, and dispatch', () => {
     for (const [file, content] of workflows()) {
       expect(content, file).not.toContain('CI_PROFILE');
       expect(content, file).not.toContain('pull_request.draft');
@@ -400,7 +401,6 @@ describe('workflow security and required CI contracts', () => {
       'static-analysis',
       'build-test',
       'verify-stendar',
-      'integration-test',
       'release-installed',
       'supply-chain-firewall',
       'dependency-audit',
@@ -589,24 +589,68 @@ describe('workflow security and required CI contracts', () => {
     });
   });
 
-  it('reports one fast-lane result that fails unless every fast-lane job passed', () => {
-    const ci = workflow('ci.yml');
-    const result = job(ci, 'pull-request-checks');
-    const [step] = jobSteps('pull-request-checks');
+  it('runs Integration on a merge group even when scope is skipped and waits for it before reporting Pull request checks', () => {
+    const { jobs } = parsedWorkflow('ci.yml');
+    const integration = jobs['integration-test'];
+    const required = jobs['pull-request-checks'];
 
-    expect(result).toContain('name: Pull request checks');
-    expect(result).toContain(
-      'needs: [pull-request-static, pull-request-unit-tests, pull-request-model]',
+    expect(integration?.needs).toBe('scope');
+    expect(integration?.if).toBe(
+      "${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}",
     );
-    expect(step?.env?.RESULTS).toBe("${{ join(needs.*.result, ' ') }}");
-    expect(step?.run).toContain('if [ "${result}" != success ]; then');
-    expect(step?.run).toContain('exit 1');
+    expect(required?.needs).toHaveLength(4);
+    expect(new Set(required?.needs)).toEqual(
+      new Set([
+        'pull-request-static',
+        'pull-request-unit-tests',
+        'pull-request-model',
+        'integration-test',
+      ]),
+    );
+    expect(integration?.['continue-on-error'] ?? false).toBe(false);
+    expect(required?.['continue-on-error'] ?? false).toBe(false);
+    expect(job(workflow('ci.yml'), 'pull-request-checks')).toContain('name: Pull request checks');
   });
 
-  it('fails the fast-lane result when it receives no job results', () => {
+  it('requires explicit success from every fast job and from Integration on merge groups', () => {
     const [step] = jobSteps('pull-request-checks');
+    const fast = { STATIC_RESULT: 'success', UNIT_RESULT: 'success', MODEL_RESULT: 'success' };
 
-    expect(step?.run).toContain('if [ -z "${RESULTS}" ]; then\n  exit 1\nfi\n');
+    assert(step?.run);
+    expect(step.if).toBeUndefined();
+    expect(step['continue-on-error'] ?? false).toBe(false);
+    expect(step.env).toEqual({
+      STATIC_RESULT: '${{ needs.pull-request-static.result }}',
+      UNIT_RESULT: '${{ needs.pull-request-unit-tests.result }}',
+      MODEL_RESULT: '${{ needs.pull-request-model.result }}',
+      INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
+    });
+    const run = step.run;
+    const status = (event: string, integration: string, overrides = {}) =>
+      spawnSync('bash', ['-c', run], {
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: event,
+          INTEGRATION_RESULT: integration,
+          ...fast,
+          ...overrides,
+        },
+      }).status;
+
+    expect(status('pull_request', 'skipped')).toBe(0);
+    expect(status('merge_group', 'success')).toBe(0);
+    for (const result of ['failure', 'skipped', 'cancelled', '']) {
+      expect(status('merge_group', result), `Integration result ${JSON.stringify(result)}`).toBe(1);
+      for (const name of Object.keys(fast)) {
+        for (const event of ['pull_request', 'merge_group']) {
+          expect(
+            status(event, 'success', { [name]: result }),
+            `${event}: ${name} = ${result}`,
+          ).toBe(1);
+        }
+      }
+    }
   });
 
   it('fails a fast-lane test that its lane promises instead of skipping it', () => {
@@ -615,7 +659,7 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('leaves integration tests, the verifier, and the installed release to the slow lane', () => {
+  it('keeps the integration workload, the verifier, and the installed release out of fast jobs', () => {
     for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-checks']) {
       expect(job(workflow('ci.yml'), name), name).not.toMatch(
         /test:integration|verify-stendar|release-tarball/,
@@ -756,6 +800,7 @@ describe('workflow security and required CI contracts', () => {
       'pull-request-static',
       'pull-request-unit-tests',
       'pull-request-model',
+      'integration-test',
     ]) {
       const checkout = jobSteps(name).find((step) => step.name === 'Checkout');
 
@@ -830,8 +875,18 @@ describe('workflow security and required CI contracts', () => {
 
   it('runs integration contracts in their own job, beside build-test', () => {
     const ci = workflow('ci.yml');
-    expect(job(ci, 'integration-test')).toContain('corepack pnpm turbo run test:integration');
-    expect(job(ci, 'integration-test')).toContain('needs: scope');
+    const steps = jobSteps('integration-test');
+    const build = steps.findIndex((step) => step.run === 'corepack pnpm turbo build');
+    const integration = steps.findIndex(
+      (step) => step.run === 'corepack pnpm turbo run test:integration',
+    );
+
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(integration).toBeGreaterThan(build);
+    for (const index of [build, integration]) {
+      expect(steps[index]?.if).toBeUndefined();
+      expect(steps[index]?.['continue-on-error'] ?? false).toBe(false);
+    }
     expect(job(ci, 'build-test')).not.toContain('test:integration');
     expect(job(ci, 'build-test')).toContain('corepack pnpm check:test-discovery');
     expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
@@ -941,6 +996,7 @@ const parsedWorkflow = (name: string) =>
         Schema.Struct({
           needs: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
           if: Schema.optionalKey(Schema.Unknown),
+          'continue-on-error': Schema.optionalKey(Schema.Unknown),
           uses: Schema.optionalKey(Schema.String),
           with: Schema.optionalKey(mapping),
           environment: Schema.optionalKey(Schema.Unknown),
