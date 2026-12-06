@@ -1,25 +1,69 @@
 import { characterRunEndLookup } from './character-run-end.js';
 import { isWhitespace } from './keyed-value-probes.js';
-import {
-  PRIVATE_KEY_FENCE,
-  PRIVATE_KEY_LABEL_CLASS,
-  PRIVATE_KEY_MAX_SUFFIX_WIDTH,
-  PRIVATE_KEY_SUFFIX_SOURCE,
-  SECRET_FORMS,
-  SECRET_TOKEN_CHARACTER_CLASS,
-  SECRET_TOKEN_PREFIXES,
-  type SecretFormName,
-} from './secret-form-registry.js';
+import { SECRET_FORMS, type SecretFormName } from './secret-forms.js';
 import type { Span } from './span-coverage.js';
 
 const BASE58_CHARACTER = /^[1-9A-HJ-NP-Za-km-z]$/i;
 const HEX_CHARACTER = /^[0-9a-f]$/i;
 const BEARER_CHARACTER = /^[A-Za-z0-9._~+/=-]$/i;
-const SECRET_TOKEN_CHARACTER = new RegExp(`^${SECRET_TOKEN_CHARACTER_CLASS}$`, 'i');
 const URL_USER_CHARACTER = /^[^\s/?#@:]/;
 const URL_PASSWORD_CHARACTER = /^[^\s/?#@]/;
-const PRIVATE_KEY_LABEL_CHARACTER = new RegExp(`^${PRIVATE_KEY_LABEL_CLASS}$`, 'i');
-const PRIVATE_KEY_SUFFIX = new RegExp(`${PRIVATE_KEY_SUFFIX_SOURCE}$`, 'i');
+
+const TOKEN_TAIL = /(\[[^\]]+\])\{([0-9]+)\}\1\*$/u;
+const BLOCK_CONTENT = String.raw`(?:[\s\S]*?`;
+const BLOCK_FALLBACK = String.raw`|[\s\S]*$)`;
+const BLOCK_BOUNDARY = /^((-+)[A-Z]+ )(\[[^\]]+\])\*([A-Z ]+(?:\(\?:[A-Z ]+\)\?)?)\2$/u;
+
+const tokenSyntax = ({ source }: RegExp) => {
+  const tail = TOKEN_TAIL.exec(source);
+  const [, characterClass, minimum] = tail ?? [];
+  if (tail === null || characterClass === undefined || minimum === undefined) {
+    throw new Error('Expected a secret form with a bounded prefix and a repeated token class');
+  }
+  return { prefix: source.slice(0, tail.index), characterClass, minimum: Number(minimum) };
+};
+
+const blockBoundary = (source: string) => {
+  const [, marker, fence, labelClass, suffix] = BLOCK_BOUNDARY.exec(source) ?? [];
+  if (
+    marker === undefined ||
+    fence === undefined ||
+    labelClass === undefined ||
+    suffix === undefined
+  ) {
+    throw new Error('Expected a fenced block boundary in the private-key secret form');
+  }
+  return {
+    marker: new RegExp(marker, 'iy'),
+    fence,
+    labelClass,
+    suffix: new RegExp(`${suffix}$`, 'i'),
+    suffixWidth: suffix.length,
+  };
+};
+
+const blockSyntax = ({ source }: RegExp) => {
+  const middle = source.indexOf(BLOCK_CONTENT);
+  if (middle < 0 || !source.endsWith(BLOCK_FALLBACK)) {
+    throw new Error('Expected a fenced private-key block in the secret form table');
+  }
+  const opening = blockBoundary(source.slice(0, middle));
+  const closing = blockBoundary(
+    source.slice(middle + BLOCK_CONTENT.length, -BLOCK_FALLBACK.length),
+  );
+  if (opening.labelClass !== closing.labelClass) {
+    throw new Error('Expected matching label classes at both ends of a private-key block');
+  }
+  return { opening, closing, label: new RegExp(`^${opening.labelClass}$`, 'i') };
+};
+
+const STENDAR_TOKEN = tokenSyntax(SECRET_FORMS.stendarSecret);
+const TELEGRAM_TOKEN = tokenSyntax(SECRET_FORMS.telegramBotToken);
+if (STENDAR_TOKEN.characterClass !== TELEGRAM_TOKEN.characterClass) {
+  throw new Error('Expected variable-width secret forms to share one token character class');
+}
+const SECRET_TOKEN_CHARACTER = new RegExp(`^${STENDAR_TOKEN.characterClass}$`, 'i');
+const PRIVATE_KEY_BLOCK = blockSyntax(SECRET_FORMS.privateKey);
 
 type ShapeEndAt = (start: number) => number | undefined;
 type TokenFormName = Exclude<SecretFormName, 'privateKey'>;
@@ -103,11 +147,8 @@ export const sensitiveValueSpans = (text: string): readonly Span[] => {
     URL_PASSWORD_CHARACTER.test(character),
   );
 
-  const variableToken = ({
-    source,
-    minimum,
-  }: (typeof SECRET_TOKEN_PREFIXES)[keyof typeof SECRET_TOKEN_PREFIXES]): ShapeEndAt => {
-    const pattern = new RegExp(source, 'iy');
+  const variableToken = ({ prefix, minimum }: ReturnType<typeof tokenSyntax>): ShapeEndAt => {
+    const pattern = new RegExp(prefix, 'iy');
     return (start) => {
       const prefixEnd = matchEndAt(text, pattern, start);
       if (prefixEnd === undefined) return undefined;
@@ -122,10 +163,10 @@ export const sensitiveValueSpans = (text: string): readonly Span[] => {
   };
 
   const detectorByForm = {
-    stendarSecret: variableToken(SECRET_TOKEN_PREFIXES.stendarSecret),
+    stendarSecret: variableToken(STENDAR_TOKEN),
     recoveryCode: fixedToken(SECRET_FORMS.recoveryCode),
     compactRecoveryCode: fixedToken(SECRET_FORMS.compactRecoveryCode),
-    telegramBotToken: variableToken(SECRET_TOKEN_PREFIXES.telegramBotToken),
+    telegramBotToken: variableToken(TELEGRAM_TOKEN),
   } satisfies Record<TokenFormName, ShapeEndAt>;
   const detectors = tokenFormNames.map((name) => detectorByForm[name]);
 
@@ -154,23 +195,20 @@ export const sensitiveValueSpans = (text: string): readonly Span[] => {
 };
 
 export const privateKeyBlockSpans = (text: string): readonly Span[] => {
-  const opening = new RegExp(`${PRIVATE_KEY_FENCE}BEGIN `, 'iy');
-  const closing = new RegExp(`${PRIVATE_KEY_FENCE}END `, 'iy');
-  const afterLabel = characterRunEndLookup(text, (character) =>
-    PRIVATE_KEY_LABEL_CHARACTER.test(character),
-  );
+  const { opening, closing, label } = PRIVATE_KEY_BLOCK;
+  const afterLabel = characterRunEndLookup(text, (character) => label.test(character));
 
-  const boundaryEnd = (marker: RegExp, start: number): number | undefined => {
-    if (text.charAt(start) !== '-') return undefined;
+  const boundaryEnd = (
+    { marker, fence, suffix, suffixWidth }: ReturnType<typeof blockBoundary>,
+    start: number,
+  ): number | undefined => {
+    if (text.charAt(start) !== fence.charAt(0)) return undefined;
     const labelStart = matchEndAt(text, marker, start);
     if (labelStart === undefined) return undefined;
     const labelEnd = afterLabel(labelStart);
-    if (!text.startsWith(PRIVATE_KEY_FENCE, labelEnd)) return undefined;
-    const suffix = text.slice(
-      Math.max(labelStart, labelEnd - PRIVATE_KEY_MAX_SUFFIX_WIDTH),
-      labelEnd,
-    );
-    return PRIVATE_KEY_SUFFIX.test(suffix) ? labelEnd + PRIVATE_KEY_FENCE.length : undefined;
+    if (!text.startsWith(fence, labelEnd)) return undefined;
+    const labelTail = text.slice(Math.max(labelStart, labelEnd - suffixWidth), labelEnd);
+    return suffix.test(labelTail) ? labelEnd + fence.length : undefined;
   };
 
   return collectShapes(text.length, (start) => {

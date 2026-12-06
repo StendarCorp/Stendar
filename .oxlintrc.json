@@ -702,7 +702,7 @@
       }
     },
     {
-      "files": ["sdk/core/src/secret-form-registry.ts"],
+      "files": ["sdk/core/src/secret-forms.ts"],
       "rules": {
         "secret-form-policy/one-owner": "off"
       }

@@ -7,7 +7,7 @@ import {
 } from './keyed-value-probes.js';
 import { isLineBreak, type LineEndLookup } from './line-end.js';
 import type { OpeningQuoteContext } from './quote-context.js';
-import { firstPositionAtOrAfter } from './quoted-value-end.js';
+import { quotedDelimiterLookup } from './quoted-value-end.js';
 
 type HolderText = Pick<string, 'length' | 'charAt'>;
 type HolderProbes = Pick<KeyedValueProbes, 'afterEscapes' | 'afterHorizontalSpace'>;
@@ -48,7 +48,8 @@ export const holderRecovery = (
   );
   const beforeEscapes = characterRunStartLookup(text, (character) => character === '\\');
   let unescaped: ReadonlyMap<string, readonly number[]> | undefined;
-  const headerQuotes = new Map<string, readonly number[]>();
+  const regularQuotes = new Map<string, ReturnType<typeof quotedDelimiterLookup>>();
+  const headerQuotes = new Map<string, ReturnType<typeof quotedDelimiterLookup>>();
 
   const headerClosesAt = (index: number): boolean => {
     const following = text.charAt(afterHorizontalSpace(index + 1));
@@ -60,14 +61,17 @@ export const holderRecovery = (
     );
   };
 
-  const quotePositions = (quote: string, header: boolean): readonly number[] => {
-    const positions = (unescaped ??= collectUnescapedQuotes(text)).get(quote) ?? [];
-    if (!header) return positions;
-    const known = headerQuotes.get(quote);
+  const quoteLookup = (quote: string, header: boolean) => {
+    const lookups = header ? headerQuotes : regularQuotes;
+    const known = lookups.get(quote);
     if (known !== undefined) return known;
-    const qualified = positions.filter(headerClosesAt);
-    headerQuotes.set(quote, qualified);
-    return qualified;
+    const positions = (unescaped ??= collectUnescapedQuotes(text)).get(quote) ?? [];
+    const find = quotedDelimiterLookup(
+      header ? positions.filter(headerClosesAt) : positions,
+      text.length,
+    );
+    lookups.set(quote, find);
+    return find;
   };
 
   const closingAt = (start: number, end: number, quote: string, header: boolean): number => {
@@ -80,7 +84,7 @@ export const holderRecovery = (
       (!header || headerClosesAt(first))
     )
       return first;
-    const closing = firstPositionAtOrAfter(quotePositions(quote, header), first + 1);
+    const closing = quoteLookup(quote, header)(first + 1);
     return Math.min(closing ?? end, end);
   };
 

@@ -149,7 +149,7 @@
     },
     {
       "id": "secret-form-owner",
-      "reason": "The one-owner rule keeps the log redactor and disclosure scan on the shared secret-form registry, including the Stendar secret prefixes and recovery code alphabet. The lint override exempts only the registry implementation.",
+      "reason": "The one-owner rule keeps the log redactor and disclosure scan on the shared secret-form registry, including the Stendar secret prefixes and recovery code alphabet. The lint override exempts only the table in sdk/core/src/secret-forms.ts.",
       "rules": ["secret-form-policy/one-owner"]
     },
     {

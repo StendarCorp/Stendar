@@ -34,7 +34,7 @@ const plugin: Plugin = {
         type: 'problem',
         schema: [],
         messages: {
-          copy: 'Found the {{form}} secret form outside its table in sdk/core/src/secret-form-registry.ts. The log redactor and the disclosure scan read every secret form, Stendar secret prefix and the recovery code alphabet from SECRET_FORMS, STENDAR_SECRET_PREFIXES and RECOVERY_CODE_ALPHABET in @stendar/core/secret-forms, so a copy here can drift from what they catch. Import it from @stendar/core/secret-forms, or add the form to that table, instead; a suppression comment is not the fix.',
+          copy: 'Found the {{form}} secret form outside its table in sdk/core/src/secret-forms.ts. The log redactor and the disclosure scan read every secret form, Stendar secret prefix and the recovery code alphabet from SECRET_FORMS, STENDAR_SECRET_PREFIXES and RECOVERY_CODE_ALPHABET in @stendar/core/secret-forms, so a copy here can drift from what they catch. Import it from @stendar/core/secret-forms, or add the form to that table, instead; a suppression comment is not the fix.',
         },
       },
       create(context) {

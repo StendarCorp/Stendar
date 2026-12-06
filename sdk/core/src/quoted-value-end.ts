@@ -5,74 +5,81 @@ type QuoteText = Pick<string, 'length' | 'charAt'>;
 export type QuotedValueEnd = (start: number, opening: string) => number;
 export type QuotedValueEndAtWidth = (start: number, width: number, delimiter: string) => number;
 
-const recordClosure = (byWidth: Map<number, number[]>, width: number, offset: number): void => {
-  const positions = byWidth.get(width);
-  if (positions === undefined) byWidth.set(width, [offset]);
-  else positions.push(offset);
-};
-
 const recordMatchingWidths = (
-  byWidth: Map<number, number[]>,
+  byWidth: Map<number, number>,
   closingWidth: number,
   offset: number,
 ): void => {
   for (let divisor = 1; divisor * divisor <= closingWidth; divisor += 1) {
     if (closingWidth % divisor !== 0) continue;
     const other = closingWidth / divisor;
-    if (other % 2 === 1) recordClosure(byWidth, divisor, offset);
-    if (other !== divisor && divisor % 2 === 1) recordClosure(byWidth, other, offset);
+    if (other % 2 === 1) byWidth.set(divisor, offset);
+    if (other !== divisor && divisor % 2 === 1) byWidth.set(other, offset);
   }
 };
 
-const indexQuoteBoundaries = (text: QuoteText) => {
-  const lineBreaks: number[] = [];
-  const closures = new Map<string, Map<number, number[]>>();
-  let escapes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text.charAt(index);
-    if (character === '\\') {
-      escapes += 1;
-      continue;
+const indexQuotedEnds = (text: QuoteText): Uint32Array => {
+  const ends = new Uint32Array(text.length);
+  const closures = new Map<string, Map<number, number>>();
+  let line = text.length;
+  const recordBoundary = (character: string, offset: number, runWidth: number): void => {
+    if (character === '\n' && runWidth % 2 === 1) line = offset;
+    if (!QUOTE_CHARACTER_SET.has(character)) return;
+    let byWidth = closures.get(character);
+    if (byWidth === undefined) {
+      byWidth = new Map<number, number>();
+      closures.set(character, byWidth);
     }
-    if (character === '\n' && escapes % 2 === 0) lineBreaks.push(index);
-    if (QUOTE_CHARACTER_SET.has(character)) {
-      let byWidth = closures.get(character);
-      if (byWidth === undefined) {
-        byWidth = new Map<number, number[]>();
-        closures.set(character, byWidth);
-      }
-      recordMatchingWidths(byWidth, escapes + 1, index);
+    for (let openingWidth = 1; openingWidth <= runWidth; openingWidth += 1) {
+      const close = byWidth.get(openingWidth);
+      ends[offset + 1 - openingWidth] = close === undefined ? line : Math.min(line, close + 1);
     }
-    escapes = 0;
+    recordMatchingWidths(byWidth, runWidth, offset);
+  };
+  let pendingOffset = text.length;
+  let pendingCharacter = '';
+  for (let offset = text.length - 1; offset >= 0; offset -= 1) {
+    const character = text.charAt(offset);
+    if (character === '\\') continue;
+    recordBoundary(pendingCharacter, pendingOffset, pendingOffset - offset);
+    pendingOffset = offset;
+    pendingCharacter = character;
   }
-  return { lineBreaks, closures };
+  recordBoundary(pendingCharacter, pendingOffset, pendingOffset + 1);
+  return ends;
 };
 
-export const firstPositionAtOrAfter = (
-  positions: readonly number[],
-  start: number,
-): number | undefined => {
-  let lower = 0;
-  let upper = positions.length;
-  while (lower < upper) {
-    const middle = Math.floor((lower + upper) / 2);
-    if ((positions[middle] ?? start) < start) lower = middle + 1;
-    else upper = middle;
+const DELIMITER_BLOCK_WIDTH = 32;
+
+export const quotedDelimiterLookup = (positions: readonly number[], length: number) => {
+  if (positions.length === 0) return (_start: number): number | undefined => undefined;
+  const positionAtBlock = new Uint32Array(Math.ceil(length / DELIMITER_BLOCK_WIDTH));
+  let index = 0;
+  for (let block = 0; block < positionAtBlock.length; block += 1) {
+    const blockStart = block * DELIMITER_BLOCK_WIDTH;
+    while ((positions[index] ?? length) < blockStart) index += 1;
+    positionAtBlock[block] = index;
   }
-  return positions[lower];
+  return (start: number): number | undefined => {
+    const first = positionAtBlock[Math.floor(start / DELIMITER_BLOCK_WIDTH)];
+    if (first === undefined) return undefined;
+    let index = first;
+    let position = positions[index];
+    while (position !== undefined && position < start) {
+      index += 1;
+      position = positions[index];
+    }
+    return position;
+  };
 };
 
 export const quotedValueEndLookups = (text: QuoteText) => {
-  let boundaries: ReturnType<typeof indexQuoteBoundaries> | undefined;
-  const atWidth: QuotedValueEndAtWidth = (start, width, delimiter) => {
-    const { lineBreaks, closures } = (boundaries ??= indexQuoteBoundaries(text));
-    const contentStart = start + width;
-    const line = firstPositionAtOrAfter(lineBreaks, contentStart) ?? text.length;
-    const closingPositions = closures.get(delimiter)?.get(width);
-    const found = closingPositions && firstPositionAtOrAfter(closingPositions, contentStart);
-    return found === undefined ? line : Math.min(line, found + 1);
+  let ends: Uint32Array | undefined;
+  const endAt = (openingStart: number): number => {
+    const end = (ends ??= indexQuotedEnds(text))[openingStart];
+    return end === undefined || end === 0 ? text.length : end;
   };
-  const withOpening: QuotedValueEnd = (start, opening) =>
-    atWidth(start, opening.length, opening.charAt(opening.length - 1));
+  const atWidth: QuotedValueEndAtWidth = endAt;
+  const withOpening: QuotedValueEnd = endAt;
   return { atWidth, withOpening };
 };
