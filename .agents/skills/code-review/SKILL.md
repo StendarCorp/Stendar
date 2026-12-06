@@ -77,6 +77,7 @@ For a delegated review, launch the two read-only reviewers in parallel with no n
 
 - The same pinned review target and evidence.
 - The recorded spec or original task from step 2.
+- If an existing command starts creating, changing, or removing a retained local file, check that the verification map links to a test for that side effect or marks it unverified.
 - The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep), not counting a check and sweep that fix a bug class at its source; (c) requirements that look implemented but where the implementation looks wrong, each with the deterministic check that would ban its class and the other places the class already occurs, or why no check can. Quote the spec line for each finding. Under 400 words."
 
 If the spec is missing, do not launch a Spec reviewer. Report that axis as unverified in either execution mode.

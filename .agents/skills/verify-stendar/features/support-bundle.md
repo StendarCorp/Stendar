@@ -30,6 +30,8 @@ Evidence:
 
 ## Gotchas
 
-The scenario proves the user-facing command and its contents. The CLI unit tests in `interfaces/cli/tests/support-bundle.test.ts` prove that the command opens no network connection, looks up no host name, and starts no child process, and that a planted secret, private key, and account number never reach the file.
+The scenario checks the command and the bundle fields listed above. The CLI unit tests in `interfaces/cli/tests/support-bundle.test.ts` prove that the command opens no network connection, looks up no host name, and starts no child process, and that a planted secret, private key, and account number never reach the file.
+
+The bundle excludes the local call record by design. The verification scenario and CLI bundle tests do not directly assert that exclusion. See [Call record and diagnostics cleanup](README.md#call-record-and-diagnostics-cleanup) for the focused tests that cover that record.
 
 The evidence file holds the command's output and counts from the bundle, not the bundle itself.
