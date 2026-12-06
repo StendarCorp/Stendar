@@ -880,12 +880,10 @@ const recordedStop = ({ emergency }: McpStdioSliceObservation) => {
 };
 
 const stopNamesResumeFailures = (observed: McpStdioSliceObservation): string[] => {
-  const { emergency } = observed;
-  const [firstStop] = emergency.stops;
-  const stopRead = succeededCall(firstStop, stoppedSchema);
+  const stopRead = recordedStop(observed);
   if (stopRead.kind === 'unanswered') {
     return [
-      `stendar_emergency_stop did not succeed: ${JSON.stringify(firstStop?.structuredContent ?? null)}`,
+      `stendar_emergency_stop did not succeed: ${JSON.stringify(observed.emergency.stops[0]?.structuredContent ?? null)}`,
     ];
   }
   const stop = stopRead.value;
@@ -1158,7 +1156,7 @@ type KeyedRepeat =
       readonly calls: readonly McpToolCallEvidence[];
       readonly record: z.ZodType<KeyedRecord>;
       readonly list: McpToolCallEvidence | undefined;
-      readonly listed: z.ZodType<readonly KeyedRecord[]>;
+      readonly listSchema: z.ZodType<readonly KeyedRecord[]>;
     };
 
 const keyedRepeats = ({
@@ -1182,7 +1180,7 @@ const keyedRepeats = ({
     calls: standing.requests,
     record: requestedSchema.transform(({ result }) => ({ id: result.request.id })),
     list: standing.requestList,
-    listed: requestListQuerySchema.transform(({ result }) => result.requests),
+    listSchema: requestListQuerySchema.transform(({ result }) => result.requests),
   },
   {
     kind: 'reports-replayed',
@@ -1216,16 +1214,12 @@ const keyedRepeats = ({
 const notRepeated = (tool: string) =>
   `${tool} takes an idempotencyKey, but it was not called twice with the same arguments`;
 
-type RepeatedRecords<Record extends KeyedRecord> =
-  | { readonly kind: 'failed'; readonly failure: string }
-  | { readonly kind: 'same'; readonly first: Record; readonly repeated: Record };
-
-const repeatedRecords = <Record extends KeyedRecord>(
+const repeatedRecordFailures = <Record extends KeyedRecord>(
   tool: string,
   calls: readonly McpToolCallEvidence[],
   record: z.ZodType<Record>,
-): RepeatedRecords<Record> => {
-  const failed = (failure: string) => ({ kind: 'failed', failure }) as const;
+  proof: (first: Record, repeated: Record) => string[],
+): string[] => {
   const [first, repeated] = calls;
   if (
     first === undefined ||
@@ -1235,57 +1229,54 @@ const repeatedRecords = <Record extends KeyedRecord>(
     typeof first.arguments.idempotencyKey !== 'string' ||
     JSON.stringify(first.arguments) !== JSON.stringify(repeated.arguments)
   ) {
-    return failed(notRepeated(tool));
+    return [notRepeated(tool)];
   }
   const firstRecord = succeededCall(first, record);
   if (firstRecord.kind === 'unanswered') {
-    return failed(
+    return [
       `the first call of ${tool} did not succeed: ${JSON.stringify(first.structuredContent)}`,
-    );
+    ];
   }
   const repeatedRecord = succeededCall(repeated, record);
   if (repeatedRecord.kind === 'unanswered') {
-    return failed(
+    return [
       `the same-key repeat of ${tool} did not succeed: ${JSON.stringify(repeated.structuredContent)}`,
-    );
+    ];
   }
   if (repeatedRecord.value.id !== firstRecord.value.id) {
-    return failed(
+    return [
       `the same-key repeat of ${tool} returned ${repeatedRecord.value.id}, expected the first call's record ${firstRecord.value.id}`,
-    );
+    ];
   }
-  return { kind: 'same', first: firstRecord.value, repeated: repeatedRecord.value };
+  return proof(firstRecord.value, repeatedRecord.value);
 };
 
 const sameKeyRepeatFailures = (tool: string, repeat: KeyedRepeat | undefined): string[] => {
   if (repeat === undefined) return [notRepeated(tool)];
   switch (repeat.kind) {
-    case 'reports-replayed': {
-      const records = repeatedRecords(tool, repeat.calls, repeat.record);
-      if (records.kind === 'failed') return [records.failure];
-      const { first, repeated } = records;
-      return !first.replayed && repeated.replayed
-        ? []
-        : [
-            `the same-key repeat of ${tool} reported replayed ${String(repeated.replayed)} after a first call with replayed ${String(first.replayed)}, expected false then true`,
+    case 'reports-replayed':
+      return repeatedRecordFailures(tool, repeat.calls, repeat.record, (first, repeated) =>
+        !first.replayed && repeated.replayed
+          ? []
+          : [
+              `the same-key repeat of ${tool} reported replayed ${String(repeated.replayed)} after a first call with replayed ${String(first.replayed)}, expected false then true`,
+            ],
+      );
+    case 'lists-one-record':
+      return repeatedRecordFailures(tool, repeat.calls, repeat.record, (first) => {
+        const listed = succeededCall(repeat.list, repeat.listSchema);
+        if (listed.kind === 'unanswered') {
+          return [
+            `the list after the same-key repeat of ${tool} did not succeed: ${JSON.stringify(repeat.list?.structuredContent ?? null)}`,
           ];
-    }
-    case 'lists-one-record': {
-      const records = repeatedRecords(tool, repeat.calls, repeat.record);
-      if (records.kind === 'failed') return [records.failure];
-      const listed = succeededCall(repeat.list, repeat.listed);
-      if (listed.kind === 'unanswered') {
-        return [
-          `the list after the same-key repeat of ${tool} did not succeed: ${JSON.stringify(repeat.list?.structuredContent ?? null)}`,
-        ];
-      }
-      const ids = listed.value.map(({ id }) => id);
-      return ids.length === 1 && ids[0] === records.first.id
-        ? []
-        : [
-            `after the same-key repeat of ${tool}, the list held ${JSON.stringify(ids)}, expected only the first call's record ${records.first.id}`,
-          ];
-    }
+        }
+        const ids = listed.value.map(({ id }) => id);
+        return ids.length === 1 && ids[0] === first.id
+          ? []
+          : [
+              `after the same-key repeat of ${tool}, the list held ${JSON.stringify(ids)}, expected only the first call's record ${first.id}`,
+            ];
+      });
   }
 };
 
