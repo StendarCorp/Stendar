@@ -38,16 +38,13 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import type { TransactionContext } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+const withdrawalKey = ['withdraw', 'key', '1'].join('-');
 
 const agentPrincipal = (digit: string, workspaceId = 'default') =>
   NonHumanCredentialPrincipalContextSchema.parse({
@@ -108,7 +105,7 @@ const awaitingApproval: ActionInitialState = {
   coverage: { kind: 'human_approval' },
 };
 
-const accessFor = (resource: SqliteProductDatabaseResource): ActionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ActionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -116,7 +113,7 @@ const accessFor = (resource: SqliteProductDatabaseResource): ActionsPersistenceA
 });
 
 interface Database {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ActionsPersistenceAccess;
 }
 
@@ -124,14 +121,10 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
   const directory = mkdtempSync(join(tmpdir(), 'stendar-actions-records-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = accessFor(resource);
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -810,13 +803,13 @@ describe('actions records recovery and worker reads', () => {
         action: created.record.id,
         operationId: 'action.withdraw',
         operationContractDigest: withdrawContractDigest,
-        idempotencyKey: 'withdraw-key-1',
+        idempotencyKey: withdrawalKey,
       });
 
       const recovered = await Effect.runPromise(
         ownerFor(database).recover({
           principal: agentA,
-          body: { operationId: 'action.withdraw', idempotencyKey: 'withdraw-key-1' },
+          body: { operationId: 'action.withdraw', idempotencyKey: withdrawalKey },
         }),
       );
 
@@ -838,7 +831,7 @@ describe('actions records recovery and worker reads', () => {
         action: created.record.id,
         operationId: 'action.withdraw',
         operationContractDigest: withdrawContractDigest,
-        idempotencyKey: 'withdraw-key-1',
+        idempotencyKey: withdrawalKey,
       });
       const owner = ownerFor(database);
       const recover = (principal: unknown, body: unknown) =>
@@ -846,7 +839,7 @@ describe('actions records recovery and worker reads', () => {
 
       const results = await Promise.all([
         recover(agentB, { operationId: 'action.propose', idempotencyKey: 'proposal-key-1' }),
-        recover(agentA, { operationId: 'action.propose', idempotencyKey: 'withdraw-key-1' }),
+        recover(agentA, { operationId: 'action.propose', idempotencyKey: withdrawalKey }),
         recover(agentA, { operationId: 'action.withdraw', idempotencyKey: 'proposal-key-1' }),
         recover(agentA, {
           operationId: 'authority.control-change.create',
