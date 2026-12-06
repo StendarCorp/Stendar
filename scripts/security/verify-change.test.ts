@@ -2223,7 +2223,7 @@ describe('change verification runs the authored-files check before the full veri
   });
 });
 
-describe('change verification runs the exchange integration files when a money path or its harness changes', () => {
+describe('change verification runs the exchange integration files when a money path, a custody module or their harness changes', () => {
   const exchangeTests = [
     'tests/integration/coinbase-exchange-recovery.test.ts',
     'tests/integration/connection-lifecycle-flow.test.ts',
@@ -2240,7 +2240,7 @@ describe('change verification runs the exchange integration files when a money p
     repo.write('tests/integration/workflow-hardening.test.ts', 'workflow\n');
   };
 
-  it('selects every exchange integration file for a change under each money path root and harness root, and none for another path', () => {
+  it('selects every exchange integration file for a change under each money path, custody and harness root, and none for another path', () => {
     const changedFor = (root: string) =>
       root.endsWith('-') ? `${root}harness.ts` : `${root}/x.ts`;
     for (const root of integrationSelection.changedRoots) {
@@ -2256,6 +2256,8 @@ describe('change verification runs the exchange integration files when a money p
         'control/src/books',
         'control/src/coordination',
         'control/src/contracts',
+        'control/src/resources',
+        'interfaces/cli/src/integration',
       ]),
     );
     for (const changed of ['interfaces/cli/src/index.ts', 'features/exchange-notes.md']) {

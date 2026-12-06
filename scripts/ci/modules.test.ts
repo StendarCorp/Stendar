@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ModulesError,
+  custodySourceRoots,
   moneyPathSourceRoots,
   ownershipFailures,
   parseModules,
@@ -167,6 +168,22 @@ describe('money-path source roots', () => {
         { id: 'control-resources', roots: ['control/src/resources'], custody: true },
       ]),
     ).toEqual(['control/src/identity', 'features/exchange/src']);
+  });
+});
+
+describe('custody source roots', () => {
+  it('lists the source roots of custody modules and leaves out their tests and other modules', () => {
+    expect(
+      custodySourceRoots([
+        {
+          id: 'control-resources',
+          roots: ['control/src/resources', 'control/tests/secret-holder.test.ts'],
+          custody: true,
+        },
+        { id: 'cli-integration', roots: ['interfaces/cli/src/integration'], custody: true },
+        { id: 'exchange', roots: ['features/exchange/src'], moneyPath: true },
+      ]),
+    ).toEqual(['control/src/resources', 'interfaces/cli/src/integration']);
   });
 });
 

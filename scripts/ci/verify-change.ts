@@ -25,7 +25,7 @@ import {
   type ProveFixInput,
 } from './prove-fix.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
-import { moneyPathSourceRoots, readModules } from './modules.ts';
+import { custodySourceRoots, moneyPathSourceRoots, readModules } from './modules.ts';
 import {
   changedFiles,
   packageGraph,
@@ -151,13 +151,12 @@ const changedIntegrationRoots = (): {
   readonly testPrefixes: readonly string[];
 } => {
   const { harnessRoots, testPrefixes } = readIntegrationSelection();
-  const moneyPathRoots = moneyPathSourceRoots(
-    readModules(fileURLToPath(new URL('../..', import.meta.url))),
-  );
+  const modules = readModules(fileURLToPath(new URL('../..', import.meta.url)));
+  const moneyPathRoots = moneyPathSourceRoots(modules);
   if (moneyPathRoots.length === 0)
     throw new Error('scripts/ci/modules.json marks no money-path source root');
   return {
-    changedRoots: [...moneyPathRoots, ...harnessRoots],
+    changedRoots: [...moneyPathRoots, ...custodySourceRoots(modules), ...harnessRoots],
     testPrefixes,
   };
 };
