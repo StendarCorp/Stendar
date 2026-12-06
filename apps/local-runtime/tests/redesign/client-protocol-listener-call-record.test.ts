@@ -540,7 +540,45 @@ describe('the client protocol listener call record', () => {
         outcome: { kind: 'answered', answer: 'ok' },
         durationMs: anyDuration,
         requestId: 'request-slow',
-        traceId: matching.stringMatching(/^trace/u),
+        traceId: matching.stringMatching(/^trace_/u),
+        answeredByDeadline: true,
+      },
+    ]);
+  });
+
+  it('marks a failed call answered by the deadline when the facility throws after the handler deadline answered the client', async () => {
+    const deadlineAnswered = signalled();
+    const { calls } = await recordingListener(
+      {
+        maximumWaitMs: 25,
+        requestTimeoutMs: 50,
+        handlerDeadlineMs: 100,
+        invoke: async () => {
+          await deadlineAnswered.happened;
+          throw new Error('the facility failed');
+        },
+      },
+      async (server, recorded) => {
+        const response = await post(
+          server,
+          '/stendar/v1/invocations',
+          JSON.stringify({ operation: fixtureOperation, input: {}, requestId: 'request-late' }),
+        );
+        expect(response.status).toBe(503);
+        deadlineAnswered.signal();
+        await expect.poll(() => recorded.length).toBe(1);
+      },
+    );
+
+    expect(calls).toEqual([
+      {
+        facility: 'invoke',
+        operation: fixtureOperation.operationId,
+        principal: fixtureAgent,
+        outcome: { kind: 'failed' },
+        durationMs: anyDuration,
+        requestId: 'request-late',
+        traceId: null,
         answeredByDeadline: true,
       },
     ]);

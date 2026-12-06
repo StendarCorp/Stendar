@@ -1171,7 +1171,8 @@ const answerRecordedCall = async (call: {
       durationMs: Math.round(performance.now() - call.startedAt),
       requestId: answer?.trace?.requestId ?? requestedId(frame),
       traceId: answer?.trace?.traceId ?? null,
-      answeredByDeadline: answer?.answeredByDeadline ?? false,
+      answeredByDeadline:
+        answer === undefined ? call.response.writableEnded : (answer.answeredByDeadline ?? false),
     });
   }
 };
