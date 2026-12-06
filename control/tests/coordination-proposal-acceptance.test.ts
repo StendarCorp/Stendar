@@ -46,6 +46,7 @@ import {
   enrolledHuman,
   financialEpoch,
   financialStart,
+  markTrustedTimeBehind,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -527,6 +528,27 @@ describe('proposal acceptance coordinated transition', () => {
       expect(repeated).toStrictEqual({ kind: 'accepted', action: first.action, replayed: true });
       expect(await actionRows(harness)).toHaveLength(1);
       expect(await acceptanceAudits(harness)).toHaveLength(1);
+    });
+  });
+
+  it('returns the stored action as a replay for a repeated key and digest while trusted time is uncertain, without writing again', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      const first = await accepted(harness, agent, proposalBody(plan));
+      const bindings = await bindingRows(harness);
+      const state = await stateOutsideBindings(harness);
+      await markTrustedTimeBehind(harness);
+
+      const repeated = await accept(
+        harness,
+        agent,
+        proposalBody(plan, { callerRequestId: 'caller-proposal-2' }),
+      );
+
+      expect(repeated).toStrictEqual({ kind: 'accepted', action: first.action, replayed: true });
+      expect(await bindingRows(harness)).toStrictEqual(bindings);
+      expect(await stateOutsideBindings(harness)).toStrictEqual(state);
     });
   });
 

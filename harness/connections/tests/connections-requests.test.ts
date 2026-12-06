@@ -451,6 +451,19 @@ describe('connections enrollment request creation', () => {
     });
   });
 
+  it('a repeated create with the same key and intent returns the same request as replayed while trusted time is uncertain and writes nothing more', async () => {
+    await withOwner({}, async (owner) => {
+      const first = await createdRequest(owner, agent, { idempotencyKey: 'repeat-uncertain' });
+      const before = await writtenFacts(owner);
+      owner.setClock({ kind: 'clock_uncertain', recordedAt: startRecordedAt });
+
+      const repeated = await create(owner, agent, { idempotencyKey: 'repeat-uncertain' });
+
+      expect(repeated).toEqual({ kind: 'replayed', request: first, setupGuideUrl: null });
+      expect(await writtenFacts(owner)).toEqual(before);
+    });
+  });
+
   it('the same key with a different label is an idempotency conflict and writes nothing', async () => {
     await withOwner({}, async (owner) => {
       await createdRequest(owner, agent, { idempotencyKey: 'repeat-2' });

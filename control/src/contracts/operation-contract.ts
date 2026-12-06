@@ -205,6 +205,20 @@ export const OperationLifecycleSchema = z
   })
   .strict();
 
+export type OperationLifecycle = z.infer<typeof OperationLifecycleSchema>;
+
+export interface KeyRecoveryLifecycle {
+  readonly recovery: Extract<
+    OperationLifecycle['recovery'],
+    { readonly kind: 'idempotency-binding' }
+  >;
+}
+
+export const recoversByIdempotencyKey = <Lifecycle extends Pick<OperationLifecycle, 'recovery'>>(
+  lifecycle: Lifecycle,
+): lifecycle is Lifecycle & KeyRecoveryLifecycle =>
+  lifecycle.recovery.kind === 'idempotency-binding';
+
 export const OperationContractBoundarySchema = z
   .object({
     operationId: OperationIdSchema,

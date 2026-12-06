@@ -1204,6 +1204,24 @@ describe('emergency stop and proposal decision scenario declarations', () => {
 });
 
 const mcpPrincipalId = 'prn_verifier_mcp_agent';
+const unkeyedInput = { type: 'object', properties: { kind: { type: 'string' } } };
+const keyedInput = {
+  type: 'object',
+  properties: { idempotencyKey: { type: 'string' }, scope: { type: 'object' } },
+};
+const keyedVariantsInput = {
+  type: 'object',
+  oneOf: [
+    {
+      type: 'object',
+      properties: { kind: { const: 'new_connection' }, idempotencyKey: { type: 'string' } },
+    },
+    {
+      type: 'object',
+      properties: { kind: { const: 'credential_replacement' }, idempotencyKey: { type: 'string' } },
+    },
+  ],
+};
 const readOnlyAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -1213,18 +1231,21 @@ const readOnlyAnnotations = {
 const capabilitiesTool = {
   name: 'stendar_capabilities',
   description: 'Report what this agent can do through Stendar.',
+  inputSchema: { type: 'object', properties: {} },
   annotations: readOnlyAnnotations,
   ui: null,
 };
 const queryTool = {
   name: 'stendar_query',
   description: 'Read any Stendar state this agent can see.',
+  inputSchema: unkeyedInput,
   annotations: readOnlyAnnotations,
   ui: null,
 };
 const planTool = {
   name: 'stendar_exchange_plan',
   description: 'Plan an exchange order on an execution binding.',
+  inputSchema: unkeyedInput,
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -1236,6 +1257,7 @@ const planTool = {
 const proposeTool = {
   name: 'stendar_plan_propose',
   description: 'Propose one stored plan as an action.',
+  inputSchema: keyedInput,
   annotations: {
     readOnlyHint: false,
     destructiveHint: true,
@@ -1247,6 +1269,7 @@ const proposeTool = {
 const controlRequestTool = {
   name: 'stendar_control_request_create',
   description: 'Ask a human for a control change.',
+  inputSchema: keyedInput,
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -1258,6 +1281,7 @@ const controlRequestTool = {
 const connectionRequestTool = {
   name: 'stendar_connection_request_create',
   description: 'Ask a human to connect a provider account.',
+  inputSchema: keyedVariantsInput,
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -1275,18 +1299,21 @@ const destructiveClosedWorldAnnotations = {
 const cancelTool = {
   name: 'stendar_action_cancel',
   description: 'Request cancellation of one action.',
+  inputSchema: keyedInput,
   annotations: destructiveClosedWorldAnnotations,
   ui: null,
 };
 const stopTool = {
   name: 'stendar_emergency_stop',
   description: 'Stop new and unstarted financial work at an emergency scope.',
+  inputSchema: keyedInput,
   annotations: destructiveClosedWorldAnnotations,
   ui: null,
 };
 const cardAnswerTool = {
   name: 'stendar_approval_card_answer',
   description: "Stendar's approval card app calls this tool when the human answers the card.",
+  inputSchema: unkeyedInput,
   annotations: {
     readOnlyHint: false,
     destructiveHint: true,
@@ -1598,6 +1625,14 @@ const controlRequestCall = ({
       next,
     },
   );
+const controlRequestListCall = (
+  requests: readonly unknown[] = [{ id: standingRequestId, state: 'pending', recordVersion: 1 }],
+) =>
+  toolCall(
+    'stendar_query',
+    { kind: 'authority.control-change.list' },
+    succeededQuery('authority.control-change.list', { kind: 'listed', requests, nextCursor: null }),
+  );
 const grantsCall = (grants: readonly unknown[] = [{ id: standingGrantId, status: 'active' }]) =>
   toolCall(
     'stendar_query',
@@ -1646,6 +1681,7 @@ const aboveCall = (overrides: Partial<Parameters<typeof coveredProposalCall>[0]>
   });
 const passingMcpStanding: McpStdioSliceObservation['standing'] = {
   requests: [controlRequestCall(), controlRequestCall()],
+  requestList: controlRequestListCall(),
   acceptance: {
     kind: 'ran',
     printed: 'decided',
@@ -1668,7 +1704,16 @@ const resumeSteps = (commands: readonly string[] = [authorityCommand, resumeComm
   commands,
   guidance: `A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
 });
-const cancelCall = ({ id = aboveActionId }: { readonly id?: string } = {}) =>
+const cancellationRequestId = 'acr_0123456789abcdef0123456789abcdef';
+const cancelCall = ({
+  id = aboveActionId,
+  requestId = cancellationRequestId,
+  replayed = false,
+}: {
+  readonly id?: string;
+  readonly requestId?: string;
+  readonly replayed?: boolean;
+} = {}) =>
   toolCall(
     'stendar_action_cancel',
     { idempotencyKey: 'mcp-cancel-key', actionId: aboveActionId },
@@ -1678,9 +1723,9 @@ const cancelCall = ({ id = aboveActionId }: { readonly id?: string } = {}) =>
       outcome: 'succeeded',
       result: {
         kind: 'stopped',
-        request: { id: 'acr_0123456789abcdef0123456789abcdef', state: 'stopped_before_attempt' },
+        request: { id: requestId, state: 'stopped_before_attempt' },
         action: { id, version: 2, state: 'cancelled', terminalCause: 'cancellation_requested' },
-        replayed: false,
+        replayed,
       },
       next: null,
     },
@@ -1695,19 +1740,26 @@ const actionReadCall = (action: {
     { arguments: { actionId: action.id } },
     succeededQuery('action.read', { kind: 'visible', action }),
   );
+const stopRestrictionId = 'emr_0123456789abcdef0123456789abcdef';
 const stopCall = ({
   scopeKey = mcpSelfScopeKey,
   cancelledActionIds = [mcpActionId],
   next = resumeSteps(),
+  restrictionId = stopRestrictionId,
+  replayed = false,
+  idempotencyKey = 'mcp-stop-key',
 }: {
   readonly scopeKey?: string;
   readonly cancelledActionIds?: readonly string[] | null;
   readonly next?: unknown;
+  readonly restrictionId?: string;
+  readonly replayed?: boolean;
+  readonly idempotencyKey?: string;
 } = {}) =>
   toolCall(
     'stendar_emergency_stop',
     {
-      idempotencyKey: 'mcp-stop-key',
+      idempotencyKey,
       scope: { kind: 'self', principalKind: 'agent', principalId: mcpPrincipalId },
     },
     {
@@ -1716,14 +1768,16 @@ const stopCall = ({
       outcome: 'succeeded',
       result: {
         kind: 'stopped',
-        restrictionId: 'emr_0123456789abcdef0123456789abcdef',
+        restrictionId,
         scopeKey,
         cancelledActionIds,
-        replayed: false,
+        replayed,
       },
       next,
     },
   );
+const repeatedStopCall = (overrides: Parameters<typeof stopCall>[0] = {}) =>
+  stopCall({ cancelledActionIds: null, replayed: true, ...overrides });
 const deniedProposalCall = ({
   state = 'denied',
   blocker = { code: 'EMERGENCY_STOP', message: `emergency stop at ${mcpSelfScopeKey} is active` },
@@ -1751,13 +1805,13 @@ const deniedProposalCall = ({
     },
   );
 const passingMcpEmergency: McpStdioSliceObservation['emergency'] = {
-  cancel: cancelCall(),
+  cancels: [cancelCall(), cancelCall({ replayed: true })],
   cancelledRead: actionReadCall({
     id: aboveActionId,
     state: 'cancelled',
     terminalCause: 'cancellation_requested',
   }),
-  stop: stopCall(),
+  stops: [stopCall(), repeatedStopCall()],
   stoppedRead: actionReadCall({
     id: mcpActionId,
     state: 'cancelled',
@@ -1902,12 +1956,10 @@ const mcpInvariantIds = [
   'mcp-query-waits-on-cli-created-action',
   'mcp-query-human-only-kind-unknown',
   'mcp-exchange-proposal-awaits-human',
-  'mcp-exchange-proposal-replays-key',
   'mcp-exchange-human-runs-named-decision-command',
   'mcp-exchange-query-follows-action-out-of-approval',
   'mcp-exchange-one-venue-submission',
   'mcp-standing-request-names-decide-command',
-  'mcp-standing-request-replays-key',
   'mcp-standing-human-runs-named-accept-command',
   'mcp-standing-query-shows-authorization',
   'mcp-standing-inside-limits-executes-under-authorization',
@@ -1921,9 +1973,9 @@ const mcpInvariantIds = [
   'mcp-connection-request-missing-scope',
   'mcp-connection-request-pending-on-fixture-rail',
   'mcp-connection-request-names-fulfill-command',
-  'mcp-connection-request-replays-key',
   'mcp-connection-query-reads-and-lists-request',
   'mcp-connection-query-other-principal-unknown',
+  'mcp-keyed-tools-repeat-same-key',
   'mcp-no-credential-secret',
   'mcp-audit-final-chain',
 ];
@@ -1961,6 +2013,13 @@ const withSession = (
   sessions: {
     ...passingMcp.sessions,
     [protocol]: { ...passingMcp.sessions[protocol], ...session },
+  },
+});
+const withListedTools = (tools: McpStdioEvidence['tools']): McpStdioSliceObservation => ({
+  ...passingMcp,
+  sessions: {
+    '2026-07-28': { ...passingMcp.sessions['2026-07-28'], tools },
+    '2025-06-18': { ...passingMcp.sessions['2025-06-18'], tools },
   },
 });
 const withCalls = (
@@ -2017,6 +2076,7 @@ const failingMcp: readonly {
         {
           name: 'stendar_emergency_resume',
           description: 'Lift an emergency stop.',
+          inputSchema: unkeyedInput,
           annotations: destructiveClosedWorldAnnotations,
           ui: null,
         },
@@ -2281,24 +2341,25 @@ const failingMcp: readonly {
     detail: 'next was',
   },
   {
-    id: 'mcp-exchange-proposal-replays-key',
+    id: 'mcp-keyed-tools-repeat-same-key',
     observation: withExchange({ proposals: [proposalCall(), proposalCall({ replayed: false })] }),
-    detail: 'repeated proposal returned',
+    detail: 'the same-key repeat of stendar_plan_propose reported replayed false',
   },
   {
-    id: 'mcp-exchange-proposal-replays-key',
+    id: 'mcp-keyed-tools-repeat-same-key',
     observation: withExchange({
       proposals: [
         proposalCall(),
         proposalCall({ replayed: true, id: 'act_ffffffffffffffffffffffffffffffff' }),
       ],
     }),
-    detail: 'repeated proposal returned',
+    detail: `the same-key repeat of stendar_plan_propose returned act_ffffffffffffffffffffffffffffffff, expected the first call's record ${proposedActionId}`,
   },
   {
-    id: 'mcp-exchange-proposal-replays-key',
+    id: 'mcp-keyed-tools-repeat-same-key',
     observation: withExchange({ proposals: [proposalCall()] }),
-    detail: 'repeated proposal returned',
+    detail:
+      'stendar_plan_propose takes an idempotencyKey, but it was not called twice with the same arguments',
   },
   {
     id: 'mcp-exchange-human-runs-named-decision-command',
@@ -2387,21 +2448,36 @@ const failingMcp: readonly {
     detail: 'next was',
   },
   {
-    id: 'mcp-standing-request-replays-key',
+    id: 'mcp-keyed-tools-repeat-same-key',
     observation: withStanding({
       requests: [
         controlRequestCall(),
         controlRequestCall({ id: 'ccr_ffffffffffffffffffffffffffffffff' }),
       ],
     }),
-    detail: 'repeated request returned',
+    detail: `the same-key repeat of stendar_control_request_create returned ccr_ffffffffffffffffffffffffffffffff, expected the first call's record ${standingRequestId}`,
   },
   {
-    id: 'mcp-standing-request-replays-key',
+    id: 'mcp-keyed-tools-repeat-same-key',
     observation: withStanding({
       requests: [controlRequestCall(), { ...controlRequestCall(), isError: true }],
     }),
-    detail: 'repeated request returned',
+    detail: 'the same-key repeat of stendar_control_request_create did not succeed',
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withStanding({
+      requestList: controlRequestListCall([
+        { id: standingRequestId, state: 'pending', recordVersion: 1 },
+        { id: 'ccr_ffffffffffffffffffffffffffffffff', state: 'pending', recordVersion: 1 },
+      ]),
+    }),
+    detail: `after the same-key repeat of stendar_control_request_create, the list held ["${standingRequestId}","ccr_ffffffffffffffffffffffffffffffff"], expected only the first call's record ${standingRequestId}`,
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withStanding({ requestList: undefined }),
+    detail: 'the list after the same-key repeat of stendar_control_request_create did not succeed',
   },
   {
     id: 'mcp-standing-human-runs-named-accept-command',
@@ -2543,12 +2619,12 @@ const failingMcp: readonly {
   },
   {
     id: 'mcp-cancel-awaiting-action-reads-cancelled',
-    observation: withEmergency({ cancel: undefined }),
-    detail: 'stendar_action_cancel did not succeed',
-  },
-  {
-    id: 'mcp-cancel-awaiting-action-reads-cancelled',
-    observation: withEmergency({ cancel: cancelCall({ id: insideActionId }) }),
+    observation: withEmergency({
+      cancels: [
+        cancelCall({ id: insideActionId }),
+        cancelCall({ id: insideActionId, replayed: true }),
+      ],
+    }),
     detail: `cancelled ${insideActionId}, expected the proposal above the limits ${aboveActionId}`,
   },
   {
@@ -2569,36 +2645,45 @@ const failingMcp: readonly {
   },
   {
     id: 'mcp-emergency-stop-names-resume-commands',
-    observation: withEmergency({ stop: stopCall({ scopeKey: 'global' }) }),
+    observation: withEmergency({
+      stops: [stopCall({ scopeKey: 'global' }), repeatedStopCall({ scopeKey: 'global' })],
+    }),
     detail: `stop returned stopped at global, expected stopped at ${mcpSelfScopeKey}`,
   },
   {
     id: 'mcp-emergency-stop-names-resume-commands',
-    observation: withEmergency({ stop: stopCall({ next: resumeSteps([resumeCommand]) }) }),
+    observation: withEmergency({
+      stops: [stopCall({ next: resumeSteps([resumeCommand]) }), repeatedStopCall()],
+    }),
     detail: `next was {"kind":"human-steps","commands":["${resumeCommand}"]`,
   },
   {
     id: 'mcp-emergency-stop-names-resume-commands',
     observation: withEmergency({
-      stop: stopCall({
-        next: {
-          kind: 'human-step',
-          command: resumeCommand,
-          guidance: resumeSteps().guidance,
-        },
-      }),
+      stops: [
+        stopCall({
+          next: {
+            kind: 'human-step',
+            command: resumeCommand,
+            guidance: resumeSteps().guidance,
+          },
+        }),
+        repeatedStopCall(),
+      ],
     }),
     detail: 'next was {"kind":"human-step",',
   },
   {
     id: 'mcp-emergency-stop-cancels-pending-proposal',
-    observation: withEmergency({ stop: stopCall({ cancelledActionIds: [] }) }),
+    observation: withEmergency({
+      stops: [stopCall({ cancelledActionIds: [] }), repeatedStopCall()],
+    }),
     detail: `stop cancelled [], expected exactly the waiting proposal ${mcpActionId}`,
   },
   {
     id: 'mcp-emergency-stop-cancels-pending-proposal',
     observation: withEmergency({
-      stop: stopCall({ cancelledActionIds: [mcpActionId, aboveActionId] }),
+      stops: [stopCall({ cancelledActionIds: [mcpActionId, aboveActionId] }), repeatedStopCall()],
     }),
     detail: 'expected exactly the waiting proposal',
   },
@@ -2758,21 +2843,78 @@ const failingMcp: readonly {
     detail: 'stendar connections requests',
   },
   {
-    id: 'mcp-connection-request-replays-key',
+    id: 'mcp-keyed-tools-repeat-same-key',
     observation: withConnection({
       requests: [connectionRequestCall(), connectionRequestCall({ replayed: false })],
     }),
-    detail: 'replayed',
+    detail: 'the same-key repeat of stendar_connection_request_create reported replayed false',
   },
   {
-    id: 'mcp-connection-request-replays-key',
+    id: 'mcp-keyed-tools-repeat-same-key',
     observation: withConnection({
       requests: [
         connectionRequestCall(),
         connectionRequestCall({ replayed: true, requestId: otherEnrollmentId }),
       ],
     }),
-    detail: otherEnrollmentId,
+    detail: `the same-key repeat of stendar_connection_request_create returned ${otherEnrollmentId}`,
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withEmergency({ cancels: [cancelCall()] }),
+    detail:
+      'stendar_action_cancel takes an idempotencyKey, but it was not called twice with the same arguments',
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withEmergency({
+      cancels: [
+        cancelCall(),
+        cancelCall({ requestId: 'acr_ffffffffffffffffffffffffffffffff', replayed: true }),
+      ],
+    }),
+    detail: `the same-key repeat of stendar_action_cancel returned acr_ffffffffffffffffffffffffffffffff, expected the first call's record ${cancellationRequestId}`,
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withEmergency({ stops: [stopCall()] }),
+    detail:
+      'stendar_emergency_stop takes an idempotencyKey, but it was not called twice with the same arguments',
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withEmergency({
+      stops: [
+        stopCall(),
+        stopCall({ restrictionId: 'emr_ffffffffffffffffffffffffffffffff', cancelledActionIds: [] }),
+      ],
+    }),
+    detail: `the same-key repeat of stendar_emergency_stop returned emr_ffffffffffffffffffffffffffffffff, expected the first call's record ${stopRestrictionId}`,
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withEmergency({
+      stops: [stopCall(), repeatedStopCall({ idempotencyKey: 'mcp-stop-other-key' })],
+    }),
+    detail:
+      'stendar_emergency_stop takes an idempotencyKey, but it was not called twice with the same arguments',
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withSession('2026-07-28', {
+      tools: listedTools.map((tool) =>
+        tool.name === 'stendar_exchange_plan' ? { ...tool, inputSchema: keyedInput } : tool,
+      ),
+    }),
+    detail:
+      'stendar_exchange_plan takes an idempotencyKey, but it was not called twice with the same arguments',
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withListedTools(
+      listedTools.map((tool) => ({ ...tool, inputSchema: unkeyedInput })),
+    ),
+    detail: 'tools/list named no tool whose input takes an idempotencyKey',
   },
   {
     id: 'mcp-connection-query-reads-and-lists-request',
@@ -2804,7 +2946,7 @@ const failingMcp: readonly {
 ];
 
 describe('mcp stdio slice invariants', () => {
-  it('passes all thirty-three invariants, in declaration order, for both revisions listing the eight tools, reporting the issued agent, reading and waiting on its action, refusing a human-only kind, planning, proposing, replaying, deciding through the named command, following, and submitting once, requesting a standing authorization that the human accepts through the named command, seeing it, executing inside it, and waiting above it, then cancelling the waiting proposal, stopping the self scope, being denied, resuming through the named commands, and routing to the human again, then refusing a connection request without connections:request, creating a pending verification fixture request that names the fulfill command and the Coinbase setup guide, replaying it, reading and listing it, and reading a request of another principal as unknown, with no secret in any artifact', () => {
+  it('passes all thirty-one invariants, in declaration order, for both revisions listing the eight tools, reporting the issued agent, reading and waiting on its action, refusing a human-only kind, planning, proposing, deciding through the named command, following, and submitting once, requesting a standing authorization that the human accepts through the named command, seeing it, executing inside it, and waiting above it, then cancelling the waiting proposal, stopping the self scope, being denied, resuming through the named commands, and routing to the human again, then refusing a connection request without connections:request, creating a pending verification fixture request that names the fulfill command and the Coinbase setup guide, reading and listing it, and reading a request of another principal as unknown, with every tool that tools/list shows taking an idempotencyKey answering a repeat with the same arguments and key with the record of the first call, and no secret in any artifact', () => {
     expect(mcpStdioSliceInvariants(passingMcp)).toEqual(
       mcpInvariantIds.map((id) => ({ id, status: 'passed' })),
     );
@@ -2816,6 +2958,16 @@ describe('mcp stdio slice invariants', () => {
         withSession('2025-06-18', { cacheHints: { ttlMs: 60_000, cacheScope: 'public' } }),
       ),
     ).toEqual(mcpInvariantIds.map((id) => ({ id, status: 'passed' })));
+  });
+
+  it('fails the cancellation invariant and the same-key repeat invariant, and no other, when no cancellation was observed', () => {
+    const results = mcpStdioSliceInvariants(withEmergency({ cancels: [] }));
+    expect(
+      results.filter((result) => result.status === 'failed').map((result) => result.id),
+    ).toEqual(['mcp-cancel-awaiting-action-reads-cancelled', 'mcp-keyed-tools-repeat-same-key']);
+    expect(
+      results.find((result) => result.id === 'mcp-cancel-awaiting-action-reads-cancelled')?.detail,
+    ).toContain('stendar_action_cancel did not succeed');
   });
 
   it.each(failingMcp)(

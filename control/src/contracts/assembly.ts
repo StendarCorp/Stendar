@@ -50,6 +50,7 @@ export type {
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   OperationContractBoundarySchema,
+  recoversByIdempotencyKey,
   type OperationContract,
   type OperationDefinition,
 } from './operation-contract.js';
@@ -451,7 +452,7 @@ const validateCombination = (contract: OperationContract): void => {
   if (
     contract.execution.kind === 'durable' &&
     contract.lifecycle.wait.kind === 'bounded-record-observation' &&
-    contract.lifecycle.recovery.kind !== 'idempotency-binding'
+    !recoversByIdempotencyKey(contract.lifecycle)
   ) {
     registryError(
       contract.operationId,
