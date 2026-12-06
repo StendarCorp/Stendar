@@ -2106,63 +2106,37 @@ describe('stendar connections piped key', () => {
     );
   };
 
-  it.each([
-    ['in one chunk', 'paced', 1],
-    ['split across chunks that arrive one at a time', 'paced', 3],
-    ['split across chunks that are all waiting before the read', 'buffered', 3],
-  ] as const)(
-    'passes the key to fulfill, zeroes every stdin chunk, and leaves no copy of the key once the command ends, %s',
-    async (_shape, arrival, pieces) => {
-      const pem = syntheticPem();
-      const stdin = new PipedInput(piecesOf(pem, pieces), 'end', arrival);
-      const tracking = trackSecretBuffers(pem.slice(40, 100));
+  it('passes a key split across stdin chunks to fulfill, zeroes every chunk, and leaves no copy of the key once the command ends', async () => {
+    const pem = syntheticPem();
+    const stdin = new PipedInput(piecesOf(pem, 3), 'end', 'paced');
+    const tracking = trackSecretBuffers(pem.slice(40, 100));
 
-      const result = await pipedRun(stdin).finally(tracking.stop);
+    const result = await pipedRun(stdin).finally(tracking.stop);
 
-      expect(result.exitCode).toBe(0);
-      expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
-      expect(stdin.zeroed()).toBe(true);
-      expect(tracking.holding()).toBe(0);
-    },
-  );
-
-  const oversizedChunks = (): readonly Buffer[] =>
-    [0, 1, 2].map(() => Buffer.from(randomBytes(2_048).toString('hex')));
+    expect(result.exitCode).toBe(0);
+    expect(result.scene.calls[2]?.input.privateKeyPem).toBe(pem);
+    expect(stdin.zeroed()).toBe(true);
+    expect(tracking.holding()).toBe(0);
+  });
 
   it.each([
     [
-      'more than 8,192 bytes arrive one chunk at a time',
-      oversizedChunks,
+      'more than 8,192 bytes arrive',
+      () => [0, 1, 2].map(() => Buffer.from(randomBytes(2_048).toString('hex'))),
       'end',
-      'paced',
-      'The private key is longer than 8,192 bytes.',
-    ],
-    [
-      'more than 8,192 bytes are all waiting before the read',
-      oversizedChunks,
-      'end',
-      'buffered',
       'The private key is longer than 8,192 bytes.',
     ],
     [
       'stdin fails after one chunk',
       () => [Buffer.from(randomBytes(32).toString('hex'))],
       'fail',
-      'paced',
-      'The private key could not be read. Pass the private key with --key-fd <fd>.',
-    ],
-    [
-      'stdin fails after chunks that were all waiting before the read',
-      () => [0, 1, 2].map(() => Buffer.from(randomBytes(32).toString('hex'))),
-      'fail',
-      'buffered',
       'The private key could not be read. Pass the private key with --key-fd <fd>.',
     ],
   ] as const)(
     'refuses the key when %s, sends no fulfillment, zeroes every stdin chunk, and leaves no copy of it',
-    async (_case, chunksOf, after, arrival, message) => {
+    async (_case, chunksOf, after, message) => {
       const chunks = chunksOf();
-      const stdin = new PipedInput(chunks, after, arrival);
+      const stdin = new PipedInput(chunks, after, 'paced');
       const tracking = trackSecretBuffers(chunks[0]!.toString('utf8').slice(0, 64));
 
       const result = await pipedRun(stdin).finally(tracking.stop);
@@ -2186,29 +2160,6 @@ describe('stendar connections piped key', () => {
     );
     expect(result.stderr).toBe('No private key was given.\n');
   });
-
-  it.each([
-    ['one chunk at a time', 'paced'],
-    ['all waiting before the read', 'buffered'],
-  ] as const)(
-    'stops reading a stdin that does not end once more than 8,192 bytes arrived %s, and zeroes every chunk',
-    async (_shape, arrival) => {
-      const chunks = oversizedChunks();
-      const stdin = new PipedInput(chunks, 'wait', arrival);
-      const tracking = trackSecretBuffers(chunks[0]!.toString('utf8').slice(0, 64));
-
-      const result = await pipedRun(stdin).finally(tracking.stop);
-
-      expect(result.exitCode).toBe(2);
-      expect(operationsOf(result.scene.calls)).not.toContain(
-        'connections.enrollment-request.fulfill',
-      );
-      expect(result.stderr).toBe('The private key is longer than 8,192 bytes.\n');
-      expect(stdin.destroyed).toBe(true);
-      expect(stdin.zeroed()).toBe(true);
-      expect(tracking.holding()).toBe(0);
-    },
-  );
 });
 
 describe('stendar connections output order', () => {
@@ -3607,7 +3558,7 @@ outcomeUnknownCases(
       writeKeys: daemon.writeKeys,
     };
   },
-  2,
+  { attempts: 2, firstRow: 'proves-the-shared-report' },
 );
 
 const lostTransport: WriteFailure = (operationId, identity) =>

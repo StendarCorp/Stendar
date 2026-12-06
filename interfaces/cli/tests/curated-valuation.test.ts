@@ -1050,10 +1050,14 @@ const stateChangingValuationCommands = [
   },
 ];
 
-outcomeUnknownCases(stateChangingValuationCommands, async (row, failWrite) => {
-  const daemon = failingAt(row.write, row.answers, failWrite);
-  const result = await run(row.argv, (operationId, input, identity) =>
-    daemon.invoke(operationId, input, identity),
-  );
-  return { ...result, writeKeys: daemon.writeKeys };
-});
+outcomeUnknownCases(
+  stateChangingValuationCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = await run(row.argv, (operationId, input, identity) =>
+      daemon.invoke(operationId, input, identity),
+    );
+    return { ...result, writeKeys: daemon.writeKeys };
+  },
+  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+);

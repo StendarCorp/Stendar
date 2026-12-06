@@ -647,17 +647,6 @@ describe('every command that reads the login passphrase follows the terminal rul
         refused(result, loginRefusalTexts.terminalRequired, command);
         expect(stdin.reads).toBe(0);
       });
-
-      it('reads a login passphrase descriptor with the automation flag when no marker is set', async () => {
-        const result = await run({
-          argv: [...withChannel(command, 'descriptor'), automationFlag],
-          env: envFor(command),
-          channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
-          descriptors,
-        });
-        admitted(command, result);
-        expect(result.descriptorReads).toContain(loginDescriptor);
-      });
     },
   );
 
@@ -677,6 +666,17 @@ describe('every command that reads the login passphrase follows the terminal rul
         });
         refused(result, loginRefusalTexts.terminalRequired, command);
         expect(result.descriptorReads).not.toContain(loginDescriptor);
+      });
+
+      it('reads a login passphrase descriptor with the automation flag when no marker is set', async () => {
+        const result = await run({
+          argv: [...withChannel(command, 'descriptor'), automationFlag],
+          env: envFor(command),
+          channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
+          descriptors,
+        });
+        admitted(command, result);
+        expect(result.descriptorReads).toContain(loginDescriptor);
       });
 
       it('reads a piped login passphrase with the automation flag when no marker is set', async () => {

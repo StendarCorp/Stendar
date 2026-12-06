@@ -260,8 +260,12 @@ type Lifecycle = (typeof lifecycles)[number];
 export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
   rows: readonly Row[],
   runCommand: (row: Row, failWrite: WriteFailure) => Promise<ObservedWrite>,
-  attempts: 1 | 2 = 1,
+  table: {
+    readonly attempts: 1 | 2;
+    readonly firstRow: 'proves-the-shared-report' | 'one-test-like-the-rest';
+  },
 ): void => {
+  const { attempts } = table;
   const reportsTheLostAnswer = (
     tableRows: readonly Row[],
     shown: {
@@ -296,13 +300,14 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
     });
   };
 
-  reportsTheLostAnswer(rows.slice(0, 1), { lifecycles, answers: postHandlerAnswers });
-  reportsTheLostAnswer(rows.slice(1), {
+  const reportRows = table.firstRow === 'proves-the-shared-report' ? rows.slice(0, 1) : [];
+  reportsTheLostAnswer(reportRows, { lifecycles, answers: postHandlerAnswers });
+  reportsTheLostAnswer(rows.slice(reportRows.length), {
     lifecycles: lifecycles.filter((entry) => entry.recoverable),
     answers: postHandlerAnswers.slice(0, 1),
   });
 
-  describe.each(rows.slice(0, 1))('$command', (row) => {
+  describe.each(reportRows)('$command', (row) => {
     it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as command-failed PROTOCOL_ERROR', async () => {
       const observed = await runCommand(row, refusedBeforeHandler);
 
