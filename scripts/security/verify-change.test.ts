@@ -2419,7 +2419,7 @@ describe('change verification proves that the changed test of a fix commit fails
     return Object.assign(run, { calls });
   };
 
-  it('runs the proof in the merged checkout after the static checks and before the full verifier, and records it', () => {
+  it('runs the proof in the merged checkout after the static checks and before the full verifier', () => {
     const repo = fixChange();
     const order: string[] = [];
     const proof = proofRunner('proven', () => {
@@ -2438,10 +2438,7 @@ describe('change verification proves that the changed test of a fix commit fails
         return passingRunner(repo)();
       },
     });
-    expect(result).toMatchObject({
-      status: 'passed',
-      fixProof: { verdict: 'proven', base: repo.base, head: repo.head, fixCommits: [repo.head] },
-    });
+    expect(result.status).toBe('passed');
     expect(order).toEqual(['static-checks', 'fix-proof', 'full-verifier']);
     expect(proof.calls).toEqual([
       matching.objectContaining({
@@ -2451,6 +2448,21 @@ describe('change verification proves that the changed test of a fix commit fails
         scope: matching.objectContaining({ tests: ['tests/runtime.test.ts'] }),
       }),
     ]);
+  });
+
+  it('records the proof in the structured result, the summary, and its own report', () => {
+    const repo = fixChange();
+    const result = verifyChange({
+      ...repo,
+      fixProofRunner: proofRunner('proven'),
+      runner: passingRunner(repo),
+    });
+    expect(result.fixProof).toMatchObject({
+      verdict: 'proven',
+      base: repo.base,
+      head: repo.head,
+      fixCommits: [repo.head],
+    });
     expect(JSON.parse(readFileSync(evidencePath(result.evidence.fixProof), 'utf8'))).toMatchObject({
       verdict: 'proven',
     });

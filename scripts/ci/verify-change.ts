@@ -1,10 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns, StdioOptions } from 'node:child_process';
 import {
-  closeSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -37,6 +35,7 @@ import {
 } from './select-scope.ts';
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
+import { frozenInstall, runLogged } from './logged-run.ts';
 
 export interface StepResult {
   readonly status: number | null;
@@ -240,32 +239,13 @@ export function runAuthoredFilesCheck({
   });
 }
 
-function runLogged<R extends object>({
-  log,
-  run,
-}: {
-  readonly log: string;
-  readonly run: (descriptor: number) => R;
-}): R & { readonly log: string } {
-  const descriptor = openSync(log, 'w', 0o600);
-  try {
-    return { ...run(descriptor), log };
-  } finally {
-    closeSync(descriptor);
-  }
-}
-
 export function runMergedInstall({
   cwd,
   evidenceDirectory,
 }: StepInput): SpawnSyncReturns<Buffer> & { readonly log: string } {
   return runLogged({
     log: join(evidenceDirectory, 'install.log'),
-    run: (descriptor) =>
-      spawnSync('corepack', ['pnpm', 'install', '--frozen-lockfile'], {
-        cwd,
-        stdio: ['ignore', descriptor, descriptor],
-      }),
+    run: (descriptor) => frozenInstall({ cwd, descriptor }),
   });
 }
 

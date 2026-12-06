@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { Schema } from 'effect';
@@ -7,6 +7,7 @@ import { Schema } from 'effect';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 import { testCandidate } from '../security/check-test-discovery.ts';
 import { trailerValuesIn } from './feature-verification.ts';
+import { frozenInstall, runLogged } from './logged-run.ts';
 import { withoutImplicitInstall } from './run-static-checks.ts';
 
 export const fixProofExemptionTrailer = 'Fix-Proof-Exemption';
@@ -15,6 +16,7 @@ export const baseRunsRequired = 2;
 
 const fixSubject = /^fix(?:\([^()\s]+\))?!?: \S/u;
 const sourceFile = /\.[cm]?[jt]sx?$/u;
+const configFile = /(?:^|\/)[^/]+\.config\.[cm]?[jt]s$/u;
 const testDirectory = /(?:^|\/)tests\//u;
 const workflowRoot = '.github/';
 const isolationSetup = 'tests/isolated-home.ts';
@@ -78,7 +80,10 @@ export const isTestSidePath = (path: string): boolean =>
   testCandidate.test(path) || testDirectory.test(path);
 
 const isSourceChange = (path: string): boolean =>
-  sourceFile.test(path) && !isTestSidePath(path) && !path.startsWith(workflowRoot);
+  sourceFile.test(path) &&
+  !configFile.test(path) &&
+  !isTestSidePath(path) &&
+  !path.startsWith(workflowRoot);
 
 const git = (cwd: string, args: readonly string[]): string =>
   execFileSync('git', args, {
@@ -102,14 +107,10 @@ export function fixProofScope({
   readonly comparison: string;
 }): FixProofScope {
   const commits = `${base}..${head}`;
-  const fixCommits = listed(git(cwd, ['log', '--no-merges', '--format=%H%x00%s%x00', commits]))
-    .reduce<string[][]>((pairs, field, index) => {
-      if (index % 2 === 0) pairs.push([field]);
-      else pairs.at(-1)?.push(field);
-      return pairs;
-    }, [])
-    .filter(([, subject]) => fixSubject.test(subject ?? ''))
-    .map(([commit]) => commit ?? '');
+  const fixCommits = git(cwd, ['log', '--no-merges', '--format=%H %s', commits])
+    .split('\n')
+    .filter((line) => fixSubject.test(line.slice(line.indexOf(' ') + 1)))
+    .map((line) => line.slice(0, line.indexOf(' ')));
   if (fixCommits.length === 0)
     return { kind: 'not-applicable', detail: 'no commit has the fix type', fixCommits };
   const changed = listed(git(cwd, ['diff', '--no-renames', '--name-only', '-z', comparison, '--']));
@@ -144,7 +145,7 @@ const reportSchema = Schema.Struct({
       assertionResults: Schema.Array(
         Schema.Struct({
           fullName: Schema.String,
-          status: Schema.String,
+          status: Schema.Literals(['passed', 'failed', 'skipped', 'pending', 'todo', 'disabled']),
           failureMessages: Schema.Array(Schema.String),
         }),
       ),
@@ -207,8 +208,10 @@ export function readTestReport({
       ? [{ file, test: null, outcome: 'error', message: firstLine(result.message) }, ...tests]
       : tests;
   });
-  const failed = entries.some(
-    (entry) => entry.outcome === 'assertion-failed' || entry.outcome === 'error',
+  const failed = parsed.testResults.some(
+    (result) =>
+      result.message !== '' ||
+      result.assertionResults.some((assertion) => assertion.status === 'failed'),
   );
   if (status !== 0 && !failed)
     return [
@@ -269,6 +272,7 @@ export function judgeFixProof({
   const proof = tests.find(
     (test) =>
       test.test !== null &&
+      test.head === 'passed' &&
       test.base.length === baseRunsRequired &&
       test.base.every((outcome) => outcome === 'assertion-failed'),
   );
@@ -309,30 +313,22 @@ export interface TestRunInput extends TreeStepInput {
 export type TreeStep = (input: TreeStepInput) => { readonly status: number | null };
 export type TestRun = (input: TestRunInput) => TestEntry[];
 
-const inLog = (
-  log: string,
-  run: (descriptor: number) => { readonly status: number | null },
-): { readonly status: number | null } => {
-  const descriptor = openSync(log, 'a', 0o600);
-  try {
-    return run(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-};
-
 const pnpmIn =
   (args: readonly string[], env: NodeJS.ProcessEnv = withoutImplicitInstall()) =>
   ({ tree, log }: TreeStepInput): { readonly status: number | null } =>
-    inLog(log, (descriptor) =>
-      spawnSync('corepack', ['pnpm', ...args], {
-        cwd: tree,
-        env,
-        stdio: ['ignore', descriptor, descriptor],
-      }),
-    );
+    runLogged({
+      log,
+      append: true,
+      run: (descriptor) =>
+        spawnSync('corepack', ['pnpm', ...args], {
+          cwd: tree,
+          env,
+          stdio: ['ignore', descriptor, descriptor],
+        }),
+    });
 
-export const installTree: TreeStep = pnpmIn(['install', '--frozen-lockfile']);
+export const installTree: TreeStep = ({ tree, log }) =>
+  runLogged({ log, append: true, run: (descriptor) => frozenInstall({ cwd: tree, descriptor }) });
 
 export const buildTree =
   (cacheTree: string): TreeStep =>
@@ -428,7 +424,7 @@ export function proveFix({
     baseTree,
     base,
   ]);
-  try {
+  const onBase = (): FixProof => {
     if (!existsSync(join(baseTree, isolationSetup)))
       throw new Error(
         `The base lacks ${isolationSetup}, so its tests could reach the real install`,
@@ -448,7 +444,7 @@ export function proveFix({
       return outcome({
         verdict: 'base-cannot-run',
         detail: 'the workspace build fails on the base with the changed test files laid over it',
-        tests: [],
+        tests: judgeFixProof({ head: headRun, base: [] }).tests,
       });
     const baseRuns: TestEntry[][] = [];
     for (let run = 1; run <= baseRunsRequired; run += 1) {
@@ -467,9 +463,22 @@ export function proveFix({
         base: Array.from({ length: baseRunsRequired }, (_, index) => baseRuns[index] ?? []),
       }),
     );
-  } finally {
-    git(cwd, ['worktree', 'remove', '--force', baseTree]);
+  };
+  const removeBase = () =>
+    spawnSync('git', ['worktree', 'remove', '--force', baseTree], { cwd, encoding: 'utf8' });
+  let proof: FixProof;
+  try {
+    proof = onBase();
+  } catch (failure) {
+    removeBase();
+    throw failure;
   }
+  const removal = removeBase();
+  if (removal.status !== 0)
+    throw new Error(
+      `The fix proof verdict was ${proof.verdict}, but the base worktree at ${baseTree} could not be removed: ${removal.stderr.trim()}`,
+    );
+  return proof;
 }
 
 export function fixProofWithoutRuns({
