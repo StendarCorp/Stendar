@@ -26,18 +26,17 @@ import {
   type ConnectionsTrustedNow,
 } from '@stendar/connections';
 import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+  openSqliteTestDatabase,
+  type SqliteTestDatabase,
+} from '../../../control/tests/support/sqlite-test-database.js';
+import { matching } from '../../../tests/matchers.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type Rail = 'live_rail' | 'verification_fixture';
 
 interface Owner {
   readonly requests: EnrollmentRequests;
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ConnectionsPersistenceAccess;
   readonly setClock: (now: ConnectionsTrustedNow) => void;
   readonly auditRecords: () => Promise<readonly AuditRecord[]>;
@@ -149,7 +148,7 @@ afterEach(() => {
   }
 });
 
-const accessFor = (resource: SqliteProductDatabaseResource): ConnectionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -163,15 +162,11 @@ const withOwner = async <A>(
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-requests-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   let now = trustedAt(startMilliseconds);
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = accessFor(resource);
         yield* resource.write((context) =>
           Effect.sync(() => {

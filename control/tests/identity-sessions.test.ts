@@ -45,12 +45,8 @@ import {
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -96,7 +92,7 @@ const proofFor = (input: {
 
 const withSessions = async <A>(
   run: (input: {
-    readonly resource: SqliteProductDatabaseResource;
+    readonly resource: SqliteTestDatabase;
     readonly owner: ReturnType<typeof createIdentityOwner>;
     readonly sessions: HumanSessionService;
     readonly acquireSessions: () => Effect.Effect<
@@ -142,14 +138,10 @@ const withSessions = async <A>(
         ),
       }),
   };
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const admission = yield* acquireAuthenticationAdmissionController();
         const access = {
           queryRows: (

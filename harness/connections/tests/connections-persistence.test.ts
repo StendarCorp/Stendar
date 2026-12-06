@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Cause, Effect } from 'effect';
@@ -36,11 +36,10 @@ import {
   type SecretEffectRecord,
 } from '@stendar/connections';
 import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+  openSqliteTestDatabase,
+  type SqliteTestDatabase,
+} from '../../../control/tests/support/sqlite-test-database.js';
+import { matching } from '../../../tests/matchers.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type Seed = readonly (readonly [string, Row])[];
@@ -95,7 +94,7 @@ const createDatabasePath = (): string => {
   return join(directory, 'product.sqlite');
 };
 
-const accessFor = (resource: SqliteProductDatabaseResource): ConnectionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -104,28 +103,22 @@ const accessFor = (resource: SqliteProductDatabaseResource): ConnectionsPersiste
 
 const withDatabase = async <A>(
   operation: (input: {
-    readonly resource: SqliteProductDatabaseResource;
+    readonly resource: SqliteTestDatabase;
     readonly access: ConnectionsPersistenceAccess;
   }) => Promise<A>,
   databasePath: string = createDatabasePath(),
 ): Promise<A> => {
-  if (!existsSync(databasePath)) {
-    await Effect.runPromise(
-      initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-    );
-  }
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         return yield* Effect.promise(() => operation({ resource, access: accessFor(resource) }));
       }),
     ),
   );
 };
 
-const installSchema = (resource: SqliteProductDatabaseResource) =>
+const installSchema = (resource: SqliteTestDatabase) =>
   Effect.runPromise(
     resource.write((context) =>
       Effect.sync(() => {
@@ -137,7 +130,7 @@ const installSchema = (resource: SqliteProductDatabaseResource) =>
   );
 
 const insertRow = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   context: Parameters<ConnectionsPersistenceAccess['execute']>[0],
   tableName: string,
   row: Row,
@@ -151,7 +144,7 @@ const insertRow = (
     );
 };
 
-const writeRows = (resource: SqliteProductDatabaseResource, rows: Seed) =>
+const writeRows = (resource: SqliteTestDatabase, rows: Seed) =>
   Effect.runPromise(
     Effect.result(
       resource.write((context) =>
@@ -163,7 +156,7 @@ const writeRows = (resource: SqliteProductDatabaseResource, rows: Seed) =>
   );
 
 const countRows = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   access: ConnectionsPersistenceAccess,
   tableName: string,
 ) =>
