@@ -50,7 +50,7 @@ const RELEASED_M2_OPERATION_DIGESTS = {
   'authority.routing.retry': 'bbb902ae94e8c7ae3b6d3a688a81fe1c521341b04c90f2d42c8f326e41bc0e11',
   'authority.routes.list': 'f270a2a93ff7687252b0a85f0bcbaebefd5ed4ce3a3aafd295e80ba59420924f',
   'authority.routes.history': '1f02dee1c51659cb461e94dbc42678967201d5c99823693ece2c3abe5b0acbce',
-  'authority.routes.replace': '916e4c3fd3645fcde0a6acf6a99d48619bf51fda57de4dd5e90aabdc6a836ae4',
+  'authority.routes.replace': '44027034ecc04e0a099f7efb7f41fbbb02920a9bbf285cdd2e0fc9b7dc3109a2',
   'authority.grants.read': '81e12713bb865fc4c609bc9115f23f833d850fa2f04ccc4cbf112ee1223db659',
   'authority.issuance-secret.reveal':
     'e8dd668e893400986b5bf6b76419338811eef0edcdc6238500b765d544cb2a66',

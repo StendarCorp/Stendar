@@ -13,10 +13,18 @@ import {
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
   kindsWithShape,
+  reversedBy,
+  reversedBySelf,
   type ResultShapes,
 } from '../contracts/operation-contract.js';
-import { humanId, type HumanId } from '../identity/index.js';
+import {
+  humanId,
+  IDENTITY_ID_MAXIMUM_CHARACTERS,
+  IDENTITY_ID_PATTERN,
+  type HumanId,
+} from '../identity/index.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import type { SessionProof } from '../identity/sessions/assembly.js';
 import {
@@ -93,6 +101,7 @@ const outputByteBudget = 65_536;
 const cursorCharacters = 1_024;
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 const token = z.string().min(1).max(256);
+const humanIdInput = z.string().max(IDENTITY_ID_MAXIMUM_CHARACTERS).regex(IDENTITY_ID_PATTERN);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const timestamp = z.string().min(1).max(64);
 const encodedBytes = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/u);
@@ -434,6 +443,7 @@ export const STANDING_AUTHORIZATION_LIST_OPERATION =
   'authority.standing-authorization.list' as const;
 export const STANDING_AUTHORIZATION_REVOKE_OPERATION =
   'authority.standing-authorization.revoke' as const;
+export const EMERGENCY_GRANT_REVOKE_OPERATION = 'authority.emergency.grant.revoke' as const;
 export const STANDING_AUTHORIZATIONS_READ_SCOPE = 'standing-authorizations:read' as const;
 export const PROPOSAL_CARD_READ_OPERATION = 'authority.proposal-card.read' as const;
 export const PROPOSAL_CARD_ANSWER_OPERATION = 'authority.proposal-card.answer' as const;
@@ -572,7 +582,7 @@ export const emergencyResumeContract = {
   ),
   execution: durableExecution,
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_STOP_OPERATION)),
   access: accessFor(EMERGENCY_RESUME_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
@@ -638,7 +648,7 @@ export const emergencySelfStopEnableContract = {
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_SELF_STOP_DISABLE_OPERATION)),
   access: accessFor(EMERGENCY_SELF_STOP_ENABLE_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
@@ -668,6 +678,29 @@ export const emergencySelfStopDisableContract = {
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(EMERGENCY_SELF_STOP_DISABLE_OPERATION, 'none'),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
+export const emergencyGrantRevokeContract = {
+  ...contractBase(
+    EMERGENCY_GRANT_REVOKE_OPERATION,
+    'Revoke every active emergency grant that one human holds for a capability and scope. The holder is the caller unless holderHumanId names another human. Any human may revoke any grant',
+    z
+      .object({
+        holderHumanId: humanIdInput.optional(),
+        capability: EmergencyCapabilitySchema,
+        scope: EmergencyScopeSchema,
+      })
+      .strict(),
+    z.union([
+      z.object({ kind: z.literal('revoked'), revokedCount: positiveInteger }).strict(),
+      bareKinds(['none_active']),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  stateEffect: { kind: 'mutation' as const },
+  authorityEffect: { kind: 'reduces' as const },
+  access: accessFor(EMERGENCY_GRANT_REVOKE_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -714,7 +747,7 @@ export const approvalSettingsSetContract = {
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(APPROVAL_SETTINGS_SET_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
@@ -911,7 +944,7 @@ export const cardApprovalCapSetContract = {
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(CARD_APPROVAL_CAP_SET_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
@@ -922,6 +955,7 @@ export const financialAuthorityOperationScopeSources = [
   emergencyListContract,
   emergencySelfStopEnableContract,
   emergencySelfStopDisableContract,
+  emergencyGrantRevokeContract,
   approvalSettingsReadContract,
   approvalSettingsSetContract,
   policyReadContract,
@@ -1300,6 +1334,15 @@ export interface FinancialAuthorityOperationDependencies {
       }
     | { readonly kind: 'unknown' }
   >;
+  readonly revokeEmergencyGrants: (input: {
+    readonly humanId: HumanId;
+    readonly workspaceId: string;
+    readonly holderHumanId: HumanId;
+    readonly capability: EmergencyCapability;
+    readonly scope: EmergencyScope;
+  }) => ProgramResult<
+    { readonly kind: 'revoked'; readonly revokedCount: number } | { readonly kind: 'none_active' }
+  >;
   readonly readApprovalSettings: () => ProgramResult<readonly ApprovalSettingView[]>;
   readonly setApprovalSetting: (input: {
     readonly humanId: HumanId;
@@ -1396,13 +1439,15 @@ const approvalSettingView = (setting: ApprovalSettingView) => ({
   version: setting.version,
 });
 
-const humanCallerId = (context: unknown) => {
+const humanSessionCaller = (context: unknown) => {
   const caller = verifiedCaller(context);
   if (caller.kind !== 'human-session') {
     throw new TypeError('a human-only financial authority operation requires a human session');
   }
-  return humanId(caller.humanId);
+  return caller;
 };
+
+const humanCallerId = (context: unknown) => humanId(humanSessionCaller(context).humanId);
 
 const verifiedCaller = (context: unknown) => VerifiedPrincipalContextSchema.parse(context);
 
@@ -1622,6 +1667,21 @@ export const createFinancialAuthorityOperations = (
         settings: settings.map(approvalSettingView),
         defaultMilliseconds: EXCHANGE_APPROVAL_VALIDITY_DEFAULT_MILLISECONDS,
       };
+    },
+  }),
+  defineOperation({
+    contract: emergencyGrantRevokeContract,
+    handler: async (input, context) => {
+      const caller = humanSessionCaller(context);
+      return Effect.runPromise(
+        dependencies.revokeEmergencyGrants({
+          humanId: humanId(caller.humanId),
+          workspaceId: caller.workspaceId,
+          holderHumanId: humanId(input.holderHumanId ?? caller.humanId),
+          capability: input.capability,
+          scope: input.scope,
+        }),
+      );
     },
   }),
   defineOperation({

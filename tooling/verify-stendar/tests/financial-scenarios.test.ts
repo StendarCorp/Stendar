@@ -664,6 +664,7 @@ const passingEmergency: EmergencyStopObservation = {
     proposed: { kind: 'accepted', action: detailedAction(emergencyP3, 'awaiting_approval') },
     listedActionIds: [emergencyP3],
   },
+  revocation: { revokeKind: 'revoked', resumeAfterKind: 'forbidden' },
   venueRequests: quotes,
   eventTypes: [
     'identity.human.enrolled',
@@ -673,6 +674,7 @@ const passingEmergency: EmergencyStopObservation = {
     'authority.emergency.grant',
     'authority.emergency.resume',
     'action.proposal.accepted',
+    'authority.emergency.grant.revoke',
   ],
   finalAuditVerified: true,
 };
@@ -684,6 +686,7 @@ const emergencyInvariantIds = [
   'emergency-agent-cannot-resume',
   'emergency-human-resumes',
   'emergency-resume-revives-nothing',
+  'emergency-revoked-authority-cannot-resume',
   'emergency-audit-final-chain',
 ];
 
@@ -827,6 +830,32 @@ const failingEmergency: readonly {
     detail: 'P3 proposal was rejected with reason idempotency-mismatch',
   },
   {
+    id: 'emergency-revoked-authority-cannot-resume',
+    observation: {
+      ...passingEmergency,
+      revocation: { ...passingEmergency.revocation, revokeKind: 'none_active' },
+    },
+    detail: 'revoke-authority printed none_active',
+  },
+  {
+    id: 'emergency-revoked-authority-cannot-resume',
+    observation: {
+      ...passingEmergency,
+      revocation: { ...passingEmergency.revocation, resumeAfterKind: 'not_stopped' },
+    },
+    detail: 'resume after the revocation printed not_stopped',
+  },
+  {
+    id: 'emergency-revoked-authority-cannot-resume',
+    observation: {
+      ...passingEmergency,
+      eventTypes: passingEmergency.eventTypes.filter(
+        (eventType) => eventType !== 'authority.emergency.grant.revoke',
+      ),
+    },
+    detail: 'authority.emergency.grant.revoke 0 times',
+  },
+  {
     id: 'emergency-audit-final-chain',
     observation: { ...passingEmergency, finalAuditVerified: false },
     detail: 'final audit chain',
@@ -834,7 +863,7 @@ const failingEmergency: readonly {
 ];
 
 describe('emergency stop invariants', () => {
-  it('passes all seven invariants, in declaration order, for a self-stop that cancels P1, denies P2, refuses the agent resume, and resumes only future proposals', () => {
+  it('passes all eight invariants, in declaration order, for a self-stop that cancels P1, denies P2, refuses the agent resume, resumes only future proposals, and refuses a resume after the grant is revoked', () => {
     expect(emergencyStopInvariants(passingEmergency)).toEqual(
       emergencyInvariantIds.map((id) => ({ id, status: 'passed' })),
     );

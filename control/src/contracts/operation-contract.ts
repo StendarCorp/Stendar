@@ -79,8 +79,46 @@ export const OperationStateEffectSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('authority-change') }).strict(),
 ]);
 
+const OperationReversalSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('self') }).strict(),
+  z.object({ kind: z.literal('operation'), operationId: OperationIdSchema }).strict(),
+]);
+
+export type OperationReversal = z.infer<typeof OperationReversalSchema>;
+
+export const reversedBySelf = { kind: 'self' } as const satisfies OperationReversal;
+
+export const reversedBy = (operationId: string): OperationReversal => ({
+  kind: 'operation',
+  operationId: OperationIdSchema.parse(operationId),
+});
+
+const reversalTarget = (reversal: OperationReversal): string =>
+  reversal.kind === 'self' ? reversal.kind : reversal.operationId;
+export const grantsReversedBy = (
+  first: OperationReversal,
+  ...rest: OperationReversal[]
+): { kind: 'grants'; reversals: [OperationReversal, ...OperationReversal[]] } => ({
+  kind: 'grants',
+  reversals: [
+    first,
+    ...new Map(
+      rest
+        .filter((reversal) => reversalTarget(reversal) !== reversalTarget(first))
+        .map((reversal) => [reversalTarget(reversal), reversal]),
+    ).values(),
+  ],
+});
+
 const OperationAuthorityEffectSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('grants') }).strict(),
+  z
+    .object({
+      kind: z.literal('grants'),
+      reversals: z
+        .tuple([OperationReversalSchema], OperationReversalSchema)
+        .refine((reversals) => new Set(reversals.map(reversalTarget)).size === reversals.length),
+    })
+    .strict(),
   z.object({ kind: z.literal('uses') }).strict(),
   z.object({ kind: z.literal('reduces') }).strict(),
   z.object({ kind: z.literal('neither') }).strict(),

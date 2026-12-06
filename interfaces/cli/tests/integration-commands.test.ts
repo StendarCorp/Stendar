@@ -4102,6 +4102,10 @@ describe('every CLI command in the command registry, classified by what a lost a
       '--scope',
       'global',
     ),
+    'emergency revoke-authority': {
+      ...fixed('emergency', 'revoke-authority', '--capability', 'resume', '--scope', 'global'),
+      rerunByDesign: 'Run the same stendar emergency revoke-authority command again.',
+    },
     'emergency self-stop': {
       ...fixed(
         'emergency',
@@ -4638,6 +4642,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     'emergency stop': { change: 'authority.emergency.stop' },
     'emergency resume': { change: 'authority.emergency.resume' },
     'emergency authority': { change: 'authority.control-change.create' },
+    'emergency revoke-authority': { change: 'authority.emergency.grant.revoke' },
     'emergency self-stop': { change: 'authority.emergency.self-stop.enable' },
     'approval-settings set': {
       change: 'authority.approval-settings.set',

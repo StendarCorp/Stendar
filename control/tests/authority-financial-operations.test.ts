@@ -14,6 +14,7 @@ const families = {
   'authority.emergency.list': 'authority',
   'authority.emergency.self-stop.enable': 'authority',
   'authority.emergency.self-stop.disable': 'authority',
+  'authority.emergency.grant.revoke': 'authority',
   'authority.approval-settings.read': 'authority',
   'authority.approval-settings.set': 'authority',
   'authority.policy.read': 'policy',
@@ -29,6 +30,7 @@ const humanOnly = [
   'authority.emergency.resume',
   'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
+  'authority.emergency.grant.revoke',
   'authority.approval-settings.read',
   'authority.approval-settings.set',
   'authority.standing-authorization.revoke',
@@ -39,7 +41,7 @@ const humanOnly = [
 const agentOnly = ['authority.proposal-card.read', 'authority.proposal-card.answer'];
 
 describe('financial authority operation contracts', () => {
-  it('pass the operation contract boundary schema for the fourteen canonical financial authority operations', () => {
+  it('pass the operation contract boundary schema for the fifteen canonical financial authority operations', () => {
     expect(financialAuthorityOperationScopeSources.map((contract) => contract.operationId)).toEqual(
       Object.keys(families).map((operationId) => OperationIdSchema.parse(operationId)),
     );

@@ -2267,6 +2267,8 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
       return { kind: 'lost-request', issuesCredential: false };
     case 'emergency-self-stop':
       return { kind: 'repeat', command: 'emergency-self-stop' };
+    case 'emergency-revoke-authority':
+      return { kind: 'repeat', command: 'emergency-revoke-authority' };
     case 'approval-settings-set':
       return checkState(['stendar', 'approval-settings', 'show']);
     case 'card-cap-set':

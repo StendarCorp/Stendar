@@ -233,9 +233,10 @@ stendar emergency authority --capability resume --scope global
 stendar emergency stop --scope workspace:<workspace-id>
 stendar emergency resume --scope workspace:<workspace-id>
 stendar emergency self-stop --principal-kind agent --principal-id <principal-id> --disable
+stendar emergency revoke-authority --capability resume --scope global
 ```
 
-`--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`. A human holds no emergency authority until `emergency authority` grants it. That command creates an emergency-authority request and, when the route assigns the request to you, accepts it in the same session. Otherwise it prints `emergency-authority-pending` with the request ID. `emergency stop` and `emergency resume` send a fresh idempotency key and request ID with each run.
+`--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`. A human holds no emergency authority until `emergency authority` grants it. That command creates an emergency-authority request and, when the route assigns the request to you, accepts it in the same session. Otherwise it prints `emergency-authority-pending` with the request ID. `emergency stop` and `emergency resume` send a fresh idempotency key and request ID with each run. `emergency revoke-authority` revokes your own active emergency authority for that capability and exact scope and prints `revoked` with the count. `--human <humanId>` revokes another human's grant instead. When no matching grant is active, it prints `none_active` and exits 2.
 
 Every agent and automation can stop itself by default. `emergency self-stop` takes exactly one of `--enable` or `--disable`. Without `--expected-version`, it retries once against the current version after a `version_conflict`. With `--expected-version`, it prints the conflict. When `emergency stop` or `emergency resume` names a `self` scope, or `emergency self-stop` names a principal, and the runtime has no identity record for that principal, the command prints `{ "kind": "unknown" }`, names the unknown agent or automation on stderr, and exits 2.
 

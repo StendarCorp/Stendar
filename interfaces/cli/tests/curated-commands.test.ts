@@ -308,7 +308,7 @@ describe('curated command presentation', () => {
       program.commands
         .find((entry) => entry.name() === 'emergency')
         ?.commands.map((entry) => entry.name()),
-    ).toEqual(['list', 'stop', 'resume', 'authority', 'self-stop']);
+    ).toEqual(['list', 'stop', 'resume', 'authority', 'revoke-authority', 'self-stop']);
     expect(
       program.commands
         .find((entry) => entry.name() === 'approval-settings')

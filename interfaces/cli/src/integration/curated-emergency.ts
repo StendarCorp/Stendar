@@ -51,6 +51,12 @@ export type EmergencyCommand =
       readonly scope: EmergencyScope;
     }
   | {
+      readonly kind: 'emergency-revoke-authority';
+      readonly capability: EmergencyCapability;
+      readonly scope: EmergencyScope;
+      readonly holderHumanId: string | undefined;
+    }
+  | {
       readonly kind: 'emergency-self-stop';
       readonly principalKind: SelfStopPrincipalKind;
       readonly principalId: string;
@@ -63,6 +69,7 @@ const emergencyCommandKinds: ReadonlySet<string> = new Set<EmergencyCommand['kin
   'emergency-stop',
   'emergency-resume',
   'emergency-authority',
+  'emergency-revoke-authority',
   'emergency-self-stop',
 ]);
 
@@ -74,6 +81,7 @@ const emergencySuccessKinds: ReadonlySet<string> = new Set([
   'emergency',
   'stopped',
   'resumed',
+  'revoked',
   'set',
 ]);
 
@@ -171,6 +179,26 @@ export const registerEmergencyCommands = (
           kind: 'emergency-authority',
           capability: capabilityFromText(source.capability),
           scope: scopeFromText(source.scope),
+        },
+        secretFd: secretFd(options),
+      };
+    },
+  );
+  bind(
+    emergency
+      .command('revoke-authority')
+      .requiredOption('--capability <stop|resume>')
+      .requiredOption('--scope <scope>')
+      .option('--human <humanId>')
+      .option('--secret-fd <fd>'),
+    (options) => {
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'emergency-revoke-authority',
+          capability: capabilityFromText(source.capability),
+          scope: scopeFromText(source.scope),
+          holderHumanId: text(source.human),
         },
         secretFd: secretFd(options),
       };
@@ -281,6 +309,18 @@ export const runEmergencyCommand = (
       return durableScopeChange(runtime, connection, 'resume', command.scope);
     case 'emergency-authority':
       return grantAuthority(command, runtime, connection);
+    case 'emergency-revoke-authority':
+      return simple(
+        runtime,
+        connection,
+        'authority.emergency.grant.revoke',
+        {
+          capability: command.capability,
+          scope: command.scope,
+          ...(command.holderHumanId === undefined ? {} : { holderHumanId: command.holderHumanId }),
+        },
+        emergencySuccessKinds,
+      );
     case 'emergency-self-stop':
       return configureSelfStop(command, runtime, connection);
   }

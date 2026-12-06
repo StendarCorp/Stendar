@@ -57,13 +57,17 @@ export {
   POST_HANDLER_INVOCATION_REJECTION_CODES,
   SharedEnvelopeRevisionSchema,
   defineOperation,
+  grantsReversedBy,
   isPostHandlerInvocationRejectionCode,
   operationOrigin,
+  reversedBy,
+  reversedBySelf,
 } from './operation-contract.js';
 export type {
   OperationContract,
   OperationDefinition,
   OperationHandler,
+  OperationReversal,
   PostHandlerInvocationRejectionCode,
 } from './operation-contract.js';
 export {

@@ -122,6 +122,7 @@ const M3_HUMAN_ONLY_OPERATION_IDS = [
   'authority.emergency.resume',
   'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
+  'authority.emergency.grant.revoke',
   'authority.approval-settings.read',
   'authority.approval-settings.set',
   'authority.standing-authorization.revoke',

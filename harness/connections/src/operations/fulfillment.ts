@@ -1,11 +1,12 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { defineOperation } from '@stendar/control/contracts';
+import { defineOperation, grantsReversedBy, reversedBy } from '@stendar/control/contracts';
 import {
   DurableRecordReferenceWireSchema,
   RecordVersionSchema,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
+import { disconnectOperationId } from '../disconnection-programs.js';
 import type { FulfillResult, Fulfillment } from '../fulfillment-programs.js';
 import {
   CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,
@@ -97,7 +98,7 @@ export const enrollmentRequestFulfillContract = {
   ),
   execution: durableExecution,
   stateEffect: { kind: 'authority-change' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(disconnectOperationId)),
   access: {
     ...accessFor(fulfillOperation, 'human', 'human-session', []),
     secretInputFields: ['privateKeyPem'],
