@@ -402,18 +402,19 @@ const callFor = (session: McpStdioEvidence, kind: string) =>
 
 type Answered<T> =
   | { readonly kind: 'answered'; readonly value: T }
-  | { readonly kind: 'unanswered' };
-
-const unanswered = { kind: 'unanswered' } as const;
+  | { readonly kind: 'unanswered'; readonly returned: unknown };
 
 const answeredWith = <T>(
   call: McpToolCallEvidence | undefined,
   schema: z.ZodType<T>,
   isError: boolean,
 ): Answered<T> => {
-  if (call === undefined || call.isError !== isError) return unanswered;
-  const parsed = schema.safeParse(call.structuredContent);
-  return parsed.success ? { kind: 'answered', value: parsed.data } : unanswered;
+  const returned = call?.structuredContent ?? null;
+  if (call === undefined || call.isError !== isError) return { kind: 'unanswered', returned };
+  const parsed = schema.safeParse(returned);
+  return parsed.success
+    ? { kind: 'answered', value: parsed.data }
+    : { kind: 'unanswered', returned };
 };
 
 const parsedCall = <T>(
@@ -445,10 +446,11 @@ const readFailures = (observed: McpStdioSliceObservation): string[] =>
   });
 
 const runtimeMaximumWaitMs = (session: McpStdioEvidence): Answered<number> => {
-  const parsed = capabilitiesSchema.safeParse(session.capabilities.structuredContent);
+  const returned = session.capabilities.structuredContent;
+  const parsed = capabilitiesSchema.safeParse(returned);
   return parsed.success
     ? { kind: 'answered', value: parsed.data.result.protocol.maximumWaitMs }
-    : unanswered;
+    : { kind: 'unanswered', returned };
 };
 
 const waitFailures = (observed: McpStdioSliceObservation): string[] =>
@@ -550,10 +552,9 @@ const firstProposal = ({ exchange }: McpStdioSliceObservation) =>
 
 const awaitsHumanFailures = (observed: McpStdioSliceObservation): string[] => {
   const failures: string[] = [];
-  if (succeededCall(observed.exchange.plan, plannedSchema).kind === 'unanswered') {
-    failures.push(
-      `stendar_exchange_plan did not plan: ${JSON.stringify(observed.exchange.plan?.structuredContent ?? null)}`,
-    );
+  const planRead = succeededCall(observed.exchange.plan, plannedSchema);
+  if (planRead.kind === 'unanswered') {
+    failures.push(`stendar_exchange_plan did not plan: ${JSON.stringify(planRead.returned)}`);
   }
   const proposalRead = firstProposal(observed);
   if (proposalRead.kind === 'unanswered')
@@ -670,7 +671,7 @@ const requestNamesDecisionFailures = (observed: McpStdioSliceObservation): strin
   const requestRead = firstRequest(observed);
   if (requestRead.kind === 'unanswered') {
     return [
-      `stendar_control_request_create did not succeed: ${JSON.stringify(observed.standing.requests[0]?.structuredContent ?? null)}`,
+      `stendar_control_request_create did not succeed: ${JSON.stringify(requestRead.returned)}`,
     ];
   }
   const request = requestRead.value;
@@ -849,9 +850,7 @@ const cancelFailures = (observed: McpStdioSliceObservation): string[] => {
   const [cancel] = emergency.cancels;
   const cancelledRead = succeededCall(cancel, cancelledSchema);
   if (cancelledRead.kind === 'unanswered') {
-    return [
-      `stendar_action_cancel did not succeed: ${JSON.stringify(cancel?.structuredContent ?? null)}`,
-    ];
+    return [`stendar_action_cancel did not succeed: ${JSON.stringify(cancelledRead.returned)}`];
   }
   const cancelled = cancelledRead.value;
   const above = aboveProposal(observed);
@@ -882,9 +881,7 @@ const recordedStop = ({ emergency }: McpStdioSliceObservation) => {
 const stopNamesResumeFailures = (observed: McpStdioSliceObservation): string[] => {
   const stopRead = recordedStop(observed);
   if (stopRead.kind === 'unanswered') {
-    return [
-      `stendar_emergency_stop did not succeed: ${JSON.stringify(observed.emergency.stops[0]?.structuredContent ?? null)}`,
-    ];
+    return [`stendar_emergency_stop did not succeed: ${JSON.stringify(stopRead.returned)}`];
   }
   const stop = stopRead.value;
   const expectedKey = selfScopeKey(observed.principalId);
@@ -1023,9 +1020,7 @@ const connectionMissingScopeFailures = ({ connection }: McpStdioSliceObservation
 const connectionPendingFailures = (observed: McpStdioSliceObservation): string[] => {
   const created = firstConnectionRequest(observed);
   if (created.kind === 'unanswered') {
-    return [
-      `stendar_connection_request_create returned ${JSON.stringify(observed.connection.requests[0]?.structuredContent ?? null)}`,
-    ];
+    return [`stendar_connection_request_create returned ${JSON.stringify(created.returned)}`];
   }
   const { request, setupGuideUrl } = created.value.result;
   return [
@@ -1267,7 +1262,7 @@ const sameKeyRepeatFailures = (tool: string, repeat: KeyedRepeat | undefined): s
         const listed = succeededCall(repeat.list, repeat.listSchema);
         if (listed.kind === 'unanswered') {
           return [
-            `the list after the same-key repeat of ${tool} did not succeed: ${JSON.stringify(repeat.list?.structuredContent ?? null)}`,
+            `the list after the same-key repeat of ${tool} did not succeed: ${JSON.stringify(listed.returned)}`,
           ];
         }
         const ids = listed.value.map(({ id }) => id);
