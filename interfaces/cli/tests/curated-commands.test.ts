@@ -2189,14 +2189,18 @@ const stateChangingCuratedCommands: readonly {
   },
 ];
 
-outcomeUnknownCases(stateChangingCuratedCommands, async (row, failWrite) => {
-  const daemon = failingAt(row.write, row.answers, failWrite);
-  const result = (row.accepting === true ? acceptingRuntime : runtime)(connection(daemon.invoke));
-  const exitCode = await executeCuratedCommand(row.input, result.value);
-  return {
-    exitCode,
-    stdout: result.stdout.value(),
-    stderr: result.stderr.value(),
-    writeKeys: daemon.writeKeys,
-  };
-});
+outcomeUnknownCases(
+  stateChangingCuratedCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = (row.accepting === true ? acceptingRuntime : runtime)(connection(daemon.invoke));
+    const exitCode = await executeCuratedCommand(row.input, result.value);
+    return {
+      exitCode,
+      stdout: result.stdout.value(),
+      stderr: result.stderr.value(),
+      writeKeys: daemon.writeKeys,
+    };
+  },
+  { attempts: 1, firstRow: 'proves-the-shared-report' },
+);
