@@ -1,0 +1,159 @@
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { TestProject } from 'vitest/node';
+import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
+
+export const isolatedHomeSetup = fileURLToPath(import.meta.url);
+
+export interface IsolatedHome {
+  readonly root: string;
+  readonly keychainService: string;
+}
+
+declare module 'vitest' {
+  export interface ProvidedContext {
+    readonly isolatedHome: IsolatedHome;
+  }
+}
+
+type HomeVariable = (typeof installationLayoutEnvironmentKeys)[number] | 'XDG_DATA_HOME';
+
+const homeVariables = (root: string): Readonly<Record<HomeVariable, string>> => {
+  const drive = path.parse(root).root.replace(/[\\/]$/u, '');
+  return {
+    HOME: root,
+    USERPROFILE: root,
+    HOMEDRIVE: drive,
+    HOMEPATH: root.slice(drive.length),
+    APPDATA: path.join(root, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(root, 'AppData', 'Local'),
+    XDG_CONFIG_HOME: path.join(root, '.config'),
+    XDG_STATE_HOME: path.join(root, '.local', 'state'),
+    XDG_DATA_HOME: path.join(root, '.local', 'share'),
+  };
+};
+
+const present = (value: string | undefined): string | undefined =>
+  value === undefined || value === '' ? undefined : value;
+
+const homeVariableNames = Object.keys(homeVariables(tmpdir()));
+
+const toolLocationVariables = [
+  'COREPACK_HOME',
+  'PNPM_HOME',
+  'pnpm_config_cache_dir',
+  'NPM_CONFIG_USERCONFIG',
+  'npm_config_cache',
+] as const;
+
+type ToolLocationVariable = (typeof toolLocationVariables)[number];
+
+const realToolLocations = (
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Readonly<Record<ToolLocationVariable, string>> => {
+  const windows = platform === 'win32';
+  const home = present(windows ? env.USERPROFILE : env.HOME) ?? homedir();
+  const localAppData = present(env.LOCALAPPDATA);
+  const cache = present(env.XDG_CACHE_HOME);
+  const pnpmData = (): string => {
+    const data = present(env.XDG_DATA_HOME);
+    if (data !== undefined) return path.join(data, 'pnpm');
+    if (platform === 'darwin') return path.join(home, 'Library', 'pnpm');
+    if (!windows) return path.join(home, '.local', 'share', 'pnpm');
+    return localAppData === undefined ? path.join(home, '.pnpm') : path.join(localAppData, 'pnpm');
+  };
+  const pnpmCache = (): string => {
+    if (cache !== undefined) return path.join(cache, 'pnpm');
+    if (platform === 'darwin') return path.join(home, 'Library', 'Caches', 'pnpm');
+    if (!windows) return path.join(home, '.cache', 'pnpm');
+    return localAppData === undefined
+      ? path.join(home, '.pnpm-cache')
+      : path.join(localAppData, 'pnpm-cache');
+  };
+  return {
+    COREPACK_HOME: path.join(
+      cache ?? localAppData ?? path.join(home, windows ? path.join('AppData', 'Local') : '.cache'),
+      'node',
+      'corepack',
+    ),
+    PNPM_HOME: pnpmData(),
+    pnpm_config_cache_dir: pnpmCache(),
+    NPM_CONFIG_USERCONFIG: path.join(home, '.npmrc'),
+    npm_config_cache: windows
+      ? path.join(localAppData ?? path.join(home, 'AppData', 'Local'), 'npm-cache')
+      : path.join(home, '.npm'),
+  };
+};
+
+const absentEntryCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
+
+const runtimeVariablePrefix = 'STENDAR_LOCAL_RUNTIME_';
+const keychainServiceVariable = `${runtimeVariablePrefix}SECRET_SERVICE`;
+
+export const isolatedChildEnvironment = (
+  env: NodeJS.ProcessEnv = process.env,
+): Readonly<Record<string, string>> =>
+  Object.fromEntries(
+    [...homeVariableNames, keychainServiceVariable, ...toolLocationVariables].flatMap((name) => {
+      const value = present(env[name]);
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
+
+export interface TestHost {
+  readonly platform: NodeJS.Platform;
+  readonly systemInstallation: () => boolean;
+}
+
+export const isolateHome = (
+  env: NodeJS.ProcessEnv,
+  host: TestHost,
+): { readonly home: IsolatedHome; readonly restore: () => void } => {
+  if (host.platform === 'linux' && host.systemInstallation()) {
+    throw new Error(
+      'This computer runs Stendar as a system service, and every build from this checkout uses that install, so the tests would reach it. Run the tests on a computer or in a container without the system install.',
+    );
+  }
+  const original = { ...env };
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'stendar-test-home-')));
+  const home: IsolatedHome = { root, keychainService: `stendar-test-${path.basename(root)}` };
+  const real = realToolLocations(original, host.platform);
+  for (const name of toolLocationVariables) {
+    if (present(original[name]) === undefined) env[name] = real[name];
+  }
+  for (const name of Object.keys(env)) {
+    if (name.startsWith(runtimeVariablePrefix)) delete env[name];
+  }
+  Object.assign(env, homeVariables(root));
+  env[keychainServiceVariable] = home.keychainService;
+  return {
+    home,
+    restore: () => {
+      for (const name of Object.keys(env)) {
+        if (!(name in original)) delete env[name];
+      }
+      Object.assign(env, original);
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+};
+
+export default async function setup(project: Pick<TestProject, 'provide'>): Promise<() => void> {
+  const { SYSTEM_INSTALLATION } = await import('../control/src/lifecycle/system-installation.ts');
+  const { home, restore } = isolateHome(process.env, {
+    platform: process.platform,
+    systemInstallation: () => {
+      try {
+        lstatSync(SYSTEM_INSTALLATION.unitPath);
+        return true;
+      } catch (cause) {
+        return !(cause instanceof Error && 'code' in cause && absentEntryCodes.has(cause.code));
+      }
+    },
+  });
+  project.provide('isolatedHome', home);
+  return restore;
+}

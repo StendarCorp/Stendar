@@ -3,6 +3,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -14,7 +15,8 @@ import {
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Socket } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   parseSetupReleaseRecord,
   setupReleaseRecordMaximumBytes,
@@ -27,6 +29,8 @@ import {
   installationProfileRecordText,
   parseInstallationProfileRecord,
   resolveInstallationLayout,
+  type InstallationBuild,
+  type InstallationLayout,
   type InstallationLayoutRefusal,
   type InstallationProfileRecord,
   type RecordedInstallationProfile,
@@ -705,6 +709,57 @@ export const installationHoldsState = (stateDirectory: string): boolean => {
   }
 };
 
+export interface BuildRoot {
+  readonly build: InstallationBuild;
+  readonly root: string;
+}
+
+const releaseStampPath = join('lib', 'cli', 'release.json');
+
+const ancestorsOf = (directory: string): readonly string[] => {
+  const parent = dirname(directory);
+  return parent === directory ? [directory] : [directory, ...ancestorsOf(parent)];
+};
+
+export const buildRootOf = (moduleDirectory: string): BuildRoot | undefined => {
+  const ancestors = ancestorsOf(moduleDirectory);
+  const release = ancestors.find((directory) => existsSync(join(directory, releaseStampPath)));
+  const source = ancestors.find((directory) => existsSync(join(directory, 'pnpm-workspace.yaml')));
+  const releasePackages = release === undefined ? undefined : join(release, 'lib');
+  if (
+    release !== undefined &&
+    releasePackages !== undefined &&
+    (source === undefined ||
+      source.length <= release.length ||
+      source === releasePackages ||
+      source.startsWith(`${releasePackages}${sep}`))
+  ) {
+    return { build: 'release', root: release };
+  }
+  return source === undefined ? undefined : { build: 'source', root: source };
+};
+
+export const runningBuildRoot: BuildRoot | undefined = buildRootOf(
+  dirname(fileURLToPath(import.meta.url)),
+);
+
+export const runningBuild: InstallationBuild = runningBuildRoot?.build ?? 'source';
+
+export const resolveRunningInstallationLayout = (input: {
+  readonly platform: NodeJS.Platform;
+  readonly env: NodeJS.ProcessEnv;
+  readonly build?: InstallationBuild | undefined;
+  readonly systemInstallation?: (() => boolean) | undefined;
+  readonly profileRecord?: ((configDirectory: string) => InstallationProfileRecord) | undefined;
+}): InstallationLayout =>
+  resolveInstallationLayout({
+    build: input.build ?? runningBuild,
+    platform: input.platform,
+    env: input.env,
+    systemInstallation: input.systemInstallation ?? systemInstallationPresent,
+    profileRecord: input.profileRecord ?? readInstallationProfileRecord,
+  });
+
 export const systemInstallationPresent = (): boolean => {
   try {
     lstatSync(SYSTEM_INSTALLATION.unitPath);
@@ -750,12 +805,7 @@ export const connectInstallation = ({
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
 }): InstallationConnection => {
-  const layout = resolveInstallationLayout({
-    platform,
-    env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const layout = resolveRunningInstallationLayout({ platform, env });
   if (layout.kind !== 'located') return layout;
   return {
     kind: 'connected',

@@ -13,6 +13,7 @@ import path from 'node:path';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { requireLane } from '../../tests/applicability.js';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { trackTestPhases } from '../../tests/test-phases.js';
 import {
   placeholder,
@@ -34,7 +35,11 @@ afterAll(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
 
-const shellEnvironment = { PATH: '/usr/bin:/bin', LC_ALL: 'C.UTF-8' };
+const shellEnvironment = {
+  ...isolatedChildEnvironment(),
+  PATH: '/usr/bin:/bin',
+  LC_ALL: 'C.UTF-8',
+};
 const printArguments = 'printf "%s\\0" "$@"';
 const writeArguments = 'printf "%s\\0" "$@" > "$0"';
 const sentinel = 'start';

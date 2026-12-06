@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { queryWithInputElements } from '../fixtures/query-with-input-elements.js';
+import { isolatedChildEnvironment } from '../../../../tests/isolated-home.js';
 
 const builtStdioEntry = fileURLToPath(new URL('../../dist/bin/stdio.js', import.meta.url));
 const roots: string[] = [];
@@ -28,7 +29,7 @@ const emptyInstallation = () => {
 const runWithoutStendarEnvironment = () =>
   spawnSync(process.execPath, [builtStdioEntry], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH },
+    env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
     input: '',
     timeout: 10_000,
   });

@@ -1,19 +1,13 @@
-import {
-  systemInstallationPresent,
-  readInstallationProfileRecord,
-} from '@stendar/client-protocol/installation';
-import { resolveInstallationLayout } from '@stendar/control/lifecycle';
+import { resolveRunningInstallationLayout } from '@stendar/client-protocol/installation';
 import { literal, type TermsText } from './terminal-terms.js';
 
 export const onAgentComputer = (runtime: {
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly platform?: NodeJS.Platform | undefined;
 }): boolean => {
-  const layout = resolveInstallationLayout({
+  const layout = resolveRunningInstallationLayout({
     platform: runtime.platform ?? process.platform,
     env: runtime.env ?? process.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
   });
   return layout.kind === 'located' && layout.profile === 'agent-computer';
 };

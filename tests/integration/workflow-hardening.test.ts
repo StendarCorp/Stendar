@@ -12,6 +12,7 @@ import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import { matching } from '../matchers.js';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const root = process.cwd();
 const releaseBuildWorkflow = 'release-build.yml';
@@ -88,7 +89,11 @@ function securitySuiteFiles(): string[] {
   );
   const expanded = spawnSync('bash', ['-c', 'eval "set -- $STENDAR_SCRIPT"; printf "%s\\0" "$@"'], {
     cwd: root,
-    env: { PATH: process.env.PATH, STENDAR_SCRIPT: scripts['test:security'] ?? '' },
+    env: {
+      ...isolatedChildEnvironment(),
+      PATH: process.env.PATH,
+      STENDAR_SCRIPT: scripts['test:security'] ?? '',
+    },
     encoding: 'utf8',
   });
   const [runner, mode, flag, config, ...files] = expanded.stdout.split('\0').slice(0, -1);

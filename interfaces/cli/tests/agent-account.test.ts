@@ -25,6 +25,7 @@ import {
   type RemoteWriterTarget,
 } from '../src/integration/agent-account.js';
 import type { SystemHost } from '../src/integration/system-install.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const roots: string[] = [];
 
@@ -140,7 +141,10 @@ const scriptedWriter = (lines: readonly unknown[]) => () =>
       '-e',
       `for (const line of ${JSON.stringify(lines.map((line) => JSON.stringify(line)))}) process.stdout.write(line + "\\n");`,
     ],
-    { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'ignore', 'pipe'] },
+    {
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      stdio: ['ignore', 'pipe', 'ignore', 'pipe'],
+    },
   );
 
 describe('the lock release that a credential writer reports', () => {

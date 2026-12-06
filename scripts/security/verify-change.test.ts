@@ -31,6 +31,7 @@ import {
 } from '../ci/verify-change.ts';
 import { matching } from '../../tests/matchers.js';
 import { exitedProcess } from '../../tests/processes.js';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
 const scratch: string[] = [];
 
@@ -2386,7 +2387,11 @@ describe('change verification tells the developer what to do after each failure'
       {
         cwd: repo.cwd,
         encoding: 'utf8',
-        env: { PATH: process.env.PATH, STENDAR_VERIFY_EVIDENCE_DIR: repo.evidenceParent },
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          STENDAR_VERIFY_EVIDENCE_DIR: repo.evidenceParent,
+        },
       },
     );
     expect(execution.status).toBe(1);

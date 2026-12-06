@@ -4,7 +4,7 @@ import path from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 import { ResourceUnavailable, Secret } from '@stendar/control/resources';
 import { Cause, Effect, Exit, Schema } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, inject, it } from 'vitest';
 import {
   configuredProtectedSecretCustody,
   CustodyFileMissing,
@@ -18,6 +18,7 @@ import {
   type ConfiguredProtectedSecretCustody,
   type EncryptedCustodyKeyDerivation,
 } from '../../src/adapters/configured-protected-secret-custody.js';
+import type { IsolatedHome } from '../../../../tests/isolated-home.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const directories: string[] = [];
@@ -478,6 +479,27 @@ describe('configured protected secret custody', () => {
         'stendar-fixture-service installation-keychain/protected-secret-custody:installation-identity',
       ]),
     );
+  });
+
+  it('files the keychain entries of a test run under the run service, never under the service of the installed runtime', async () => {
+    const keychain = recordingKeychain();
+    const home: IsolatedHome = inject('isolatedHome');
+    const configured = await Effect.runPromise(
+      configuredProtectedSecretCustody({
+        env: process.env,
+        configDirectory: recordMode('keychain'),
+        stateDirectory: temporaryDirectory(),
+        unlockPassphraseDescriptor: undefined,
+        installationScope: 'installation-keychain',
+        loadKeychain: async () => keychain.module,
+      }),
+    );
+
+    await generateInstallationIdentity(configured);
+
+    const services = new Set(keychain.calls.map((call) => call.split(' ')[1]));
+    expect(services).toEqual(new Set([home.keychainService]));
+    expect(services.has('stendar-local-runtime')).toBe(false);
   });
 
   it('fails closed with the setup guidance when the configuration records keychain custody and the OS keychain cannot load', async () => {

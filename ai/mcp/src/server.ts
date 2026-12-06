@@ -26,9 +26,8 @@ import {
   reportDaemonRun,
   type DaemonRunHost,
   type DaemonRunState,
-  systemInstallationPresent,
   systemRuntimeLocked,
-  readInstallationProfileRecord,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
 import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
@@ -55,7 +54,7 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
 import { identitySelfReadContract } from '@stendar/control/identity/operations';
-import { resolveInstallationLayout, agentConfigDirectory } from '@stendar/control/lifecycle';
+import { agentConfigDirectory } from '@stendar/control/lifecycle';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { ResourceUnavailable } from '@stendar/control/resources';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
@@ -1461,11 +1460,10 @@ const withRuntime = async <T>(
   if (config.credentialName === undefined) {
     return blocked({ code: 'credential_not_configured', retryable: false }, SETUP_STEP);
   }
-  const layout = resolveInstallationLayout({
+  const layout = resolveRunningInstallationLayout({
     platform: config.platform,
     env: config.env,
-    systemInstallation: config.systemInstallation ?? systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
+    systemInstallation: config.systemInstallation,
   });
   if (layout.kind !== 'located') return runtimeTrustInvalid;
   if (layout.profile === 'system' && (config.runtimeLocked ?? systemRuntimeLocked)()) {

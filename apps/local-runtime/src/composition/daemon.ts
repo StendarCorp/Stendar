@@ -127,7 +127,6 @@ import {
   MigrationHistoryBlocker,
   OccupancyHeld,
   readTrustedTime,
-  resolveInstallationLayout,
   SYSTEM_INSTALLATION,
   trustedTimeAfterFailedCheckpointRead,
   type EnrollmentState,
@@ -222,8 +221,8 @@ import {
   enrollmentAdmissionClockWaitMilliseconds,
   enrollmentClientPath,
   type DaemonStartupFailureReason,
-  systemInstallationPresent,
-  readInstallationProfileRecord,
+  resolveRunningInstallationLayout,
+  runningBuildRoot,
 } from '@stendar/client-protocol/installation';
 import type { SqliteProductDatabaseResource } from '../adapters/sqlite-product-database.js';
 import { systemClockReadings, type ClockReadings } from '../adapters/trusted-clock.js';
@@ -382,11 +381,7 @@ export const resolveDaemonLayout = (input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
 }): DaemonLayout | InstallationLayoutRefusal => {
-  const located = resolveInstallationLayout({
-    ...input,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const located = resolveRunningInstallationLayout(input);
   if (located.kind !== 'located') return located;
   const pathApi = input.platform === 'win32' ? path.win32 : path.posix;
   return {
@@ -1129,21 +1124,6 @@ export const createRuntimeLogger = (
   write: (level: 'debug' | 'info' | 'warn' | 'error', payload: string) => void,
 ): RuntimeLogger => new ConsoleLogger({}, { write });
 
-const releaseDirectoryOf = (moduleDirectory: string): string | undefined => {
-  let directory = moduleDirectory;
-  for (;;) {
-    if (
-      existsSync(path.join(directory, 'pnpm-workspace.yaml')) ||
-      existsSync(path.join(directory, 'lib', 'cli', 'release.json'))
-    ) {
-      return directory;
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return undefined;
-    directory = parent;
-  }
-};
-
 const realDirectory = (directory: string): string => {
   try {
     return realpathSync(directory);
@@ -1188,7 +1168,7 @@ export const createDaemonLogger = (input: {
       pathPlaceholders: directoryPlaceholders([
         [located?.stateDirectory, '<state>'],
         [located?.configDirectory, '<config>'],
-        [releaseDirectoryOf(path.dirname(fileURLToPath(import.meta.url))), '<release>'],
+        [runningBuildRoot?.root, '<release>'],
         [located?.homeDirectory, '<home>'],
       ]),
       write: (_level, payload) => {
