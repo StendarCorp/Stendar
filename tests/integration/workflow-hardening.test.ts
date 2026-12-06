@@ -561,6 +561,12 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
+  it('checks for unused code in the fast lane, so a change that leaves a dead file, export or dependency fails its pull request', () => {
+    expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
+      'corepack pnpm check:unused-code',
+    );
+  });
+
   it('checks test discovery in the fast lane, so a shard that finds no tests cannot hide a lost test file', () => {
     expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
       'corepack pnpm check:test-discovery',
