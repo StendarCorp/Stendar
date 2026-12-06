@@ -18,6 +18,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 
 import { runFeatureVerificationCheck } from './feature-verification.ts';
+import {
+  fixProofScope,
+  fixProofWithoutRuns,
+  proveFix,
+  provedOrOutOfScope,
+  type FixProof,
+  type ProveFixInput,
+} from './prove-fix.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
 import { moneyPathSourceRoots, readModules } from './modules.ts';
 import {
@@ -93,6 +101,7 @@ export interface ChangeEvidence {
   logErrorNames: string | null;
   integration: string | null;
   staticChecks: string | null;
+  fixProof: string | null;
 }
 
 export interface ChangeResult {
@@ -101,6 +110,7 @@ export interface ChangeResult {
   comparison: string | null;
   merged: string | null;
   integrationFiles: readonly string[] | null;
+  fixProof: FixProof | null;
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
   evidence: ChangeEvidence;
@@ -128,6 +138,7 @@ export interface VerifyChangeOptions {
   readonly advisedCommandsRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly logErrorNamesRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly integrationRunner?: Step<IntegrationInput, LoggedStepResult> | undefined;
+  readonly fixProofRunner?: Step<ProveFixInput, FixProof> | undefined;
   readonly evidenceParent?: string | undefined;
 }
 
@@ -516,6 +527,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     advisedCommandsRunner = runAdvisedCommandsCheck,
     logErrorNamesRunner = runLogErrorNamesCheck,
     integrationRunner = runIntegration,
+    fixProofRunner = proveFix,
     evidenceParent: requestedEvidenceParent = process.env.STENDAR_VERIFY_EVIDENCE_DIR ??
       join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'stendar/verification'),
   } = options;
@@ -526,6 +538,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     comparison: null,
     merged: null,
     integrationFiles: null,
+    fixProof: null,
     status: 'failed',
     reason: 'invalid-comparison',
     evidence: {
@@ -542,6 +555,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       logErrorNames: null,
       integration: null,
       staticChecks: null,
+      fixProof: null,
     },
   };
   const git = (...args: string[]): string => gitIn(cwd, ...args);
@@ -550,7 +564,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     result.reason = 'evidence-unavailable';
     mkdirSync(evidenceParent, { recursive: true });
     evidenceParent = realpathSync(evidenceParent);
-    result.evidence.summary = join(mkdtempSync(join(evidenceParent, 'change-')), 'summary.json');
+    const summaryPath = join(mkdtempSync(join(evidenceParent, 'change-')), 'summary.json');
+    result.evidence.summary = summaryPath;
     result.reason = 'invalid-comparison';
     if (typeof base !== 'string' || !base || typeof head !== 'string' || !head)
       throw new Error('Expected base and head');
@@ -612,6 +627,25 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     result.reason = 'feature-verification-failed';
     if (featureVerification.failures.length)
       throw new Error('Feature change lacks verifier coverage');
+    const recordFixProof = (proof: FixProof): void => {
+      result.fixProof = proof;
+      const report = join(dirname(summaryPath), 'fix-proof-report.json');
+      result.evidence.fixProof = report;
+      writeFileSync(report, `${JSON.stringify(proof, null, 2)}\n`, { mode: 0o600 });
+      result.reason = 'fix-proof-failed';
+      if (!provedOrOutOfScope(proof.verdict)) throw new Error(`Fix not proven: ${proof.detail}`);
+    };
+    result.reason = 'fix-proof-unavailable';
+    const fixScope = fixProofScope({
+      cwd,
+      base: result.base,
+      head: result.head,
+      comparison: result.comparison,
+    });
+    if (fixScope.kind !== 'applicable')
+      recordFixProof(
+        fixProofWithoutRuns({ scope: fixScope, base: result.base, head: result.head }),
+      );
     const plainDocumentationOnly = paths.every((path) => {
       if (
         !/^docs\/src\/content\/docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) ||
@@ -646,18 +680,20 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         throw new Error('Base and head conflict');
       }
       result.merged = merge.commit;
-      if (merge.kind === 'merged') {
+      if (merge.kind === 'merged' || fixScope.kind === 'applicable') {
         const repositoryRoot = realpathSync(git('rev-parse', '--show-toplevel').trim());
         if (`${evidenceDirectory}/`.startsWith(`${repositoryRoot}/`))
           throw new Error('Expected the merged checkout outside the repository');
         removeStaleCheckouts(
           cwd,
           (directory) =>
-            basename(directory) === 'merged' &&
+            (basename(directory) === 'merged' || basename(directory) === 'base') &&
             dirname(dirname(directory)) === evidenceParent &&
             basename(dirname(directory)).startsWith('change-'),
         );
         writeFileSync(join(evidenceDirectory, 'owner'), ownerRecord(), { mode: 0o600 });
+      }
+      if (merge.kind === 'merged') {
         const checkout = join(evidenceDirectory, 'merged');
         git('worktree', 'add', '--detach', '--quiet', checkout, result.merged);
         scratch = checkout;
@@ -742,6 +778,20 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         result.evidence.integration = execution.log ?? null;
         if (execution.status !== 0 || execution.error)
           throw new Error('Selected integration tests failed');
+      }
+      if (fixScope.kind === 'applicable') {
+        result.reason = 'fix-proof-unavailable';
+        recordFixProof(
+          fixProofRunner({
+            cwd,
+            tree,
+            base: result.base,
+            head: result.head,
+            merged: result.merged,
+            scope: fixScope,
+            evidenceDirectory,
+          }),
+        );
       }
       const existingEvidence = new Set(readdirSync(evidenceParent));
       result.reason = 'verifier-failed';
