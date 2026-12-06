@@ -62,7 +62,7 @@ import {
   otherFixturePrincipal,
 } from '../fixtures/redesign/client-protocol-fixture.js';
 import { encodeInstallationCertificate } from '../../src/adapters/installation-certificate.js';
-import { createProtectedSecretCustodyResource } from '../../src/adapters/protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
 import {
   largeAnswerOverrides,
   listenerTestOptions,

@@ -19,7 +19,7 @@ import type {
   ProductDatabaseResource,
   ProtectedSecretCustodyResource,
 } from '@stendar/control/resources';
-import { createProtectedSecretCustodyResource } from '../../../src/adapters/protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
 import type { SqliteProductDatabaseResource } from '../../../src/adapters/sqlite-product-database.js';
 
 export const writeEnrolledEvidenceSigningLineage = (input: {

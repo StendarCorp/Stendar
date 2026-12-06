@@ -26,7 +26,7 @@ import { encodeInstallationCertificate } from '../../src/adapters/installation-c
 import {
   createProtectedSecretCustodyResource,
   type ProtectedSecretValueStore,
-} from '../../src/adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import {
   makeProviderHttpTransport,
   type ProviderHostRule,

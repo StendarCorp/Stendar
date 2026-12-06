@@ -196,6 +196,12 @@ export function moneyPathSourceRoots(modules: readonly Module[]): string[] {
     .flatMap((entry) => entry.roots.filter((root) => !testRoot.test(root)));
 }
 
+export function custodySourceRoots(modules: readonly Module[]): string[] {
+  return modules
+    .filter((entry) => entry.custody === true)
+    .flatMap((entry) => entry.roots.filter((root) => !testRoot.test(root)));
+}
+
 export function ownershipFailures({
   modules,
   files,

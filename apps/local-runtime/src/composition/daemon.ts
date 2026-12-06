@@ -193,7 +193,7 @@ import { createNodePassphraseDerivationResource } from '../adapters/passphrase-d
 import {
   messagingCredentialCustody,
   relayCredentialCustody,
-} from '../adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import { webSocketRelayTransport, type RelayTransport } from '../adapters/relay-websocket.js';
 import { makeRelayLinks } from './relay-links.js';
 import { makeProviderHttpTransport } from '../adapters/provider-http-transport.js';

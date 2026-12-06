@@ -357,16 +357,18 @@ export function checkFeatureVerification({
   return { changes, featureMapChanged, scenarioChanged, exemptions, failures };
 }
 
-export function exemptionsIn({
+export function trailerValuesIn({
   cwd,
   commits,
+  trailer,
 }: {
   readonly cwd: string;
   readonly commits: string;
+  readonly trailer: string;
 }): string[] {
   return git(cwd, [
     'log',
-    `--format=%(trailers:key=${policy.exemptionTrailer},valueonly,separator=%x00)%x00`,
+    `--format=%(trailers:key=${trailer},valueonly,separator=%x00)%x00`,
     commits,
   ])
     .split('\0')
@@ -395,6 +397,10 @@ export function runFeatureVerificationCheck({
   return checkFeatureVerification({
     changedPaths,
     changes: featureChanges({ changedPaths, before, after }),
-    exemptions: exemptionsIn({ cwd, commits: `${base}..${head}` }),
+    exemptions: trailerValuesIn({
+      cwd,
+      commits: `${base}..${head}`,
+      trailer: policy.exemptionTrailer,
+    }),
   });
 }

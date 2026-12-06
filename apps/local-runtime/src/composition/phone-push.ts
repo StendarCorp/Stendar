@@ -8,7 +8,7 @@ import type {
   StorageTransactionError,
 } from '@stendar/control/resources';
 import { Effect } from 'effect';
-import type { WebPushKey } from '../adapters/protected-secret-custody.js';
+import type { WebPushKey } from '@stendar/control/resources/protected-secret-custody';
 import { sendProposalWaitingPush } from '../adapters/web-push.js';
 
 export const PHONE_PUSH_PASS_MILLISECONDS = 2_000;
