@@ -358,7 +358,7 @@ When an agent says that Stendar refused it, read the call record. The daemon wri
 tail ~/.local/state/stendar/calls.jsonl
 ```
 
-Each line is a JSON object. Its `timestamp` is when the daemon wrote the line, as the call ended, and its `context` holds:
+Each line is a JSON object. Its `timestamp` is when the daemon wrote the line. That is when the call ended, except for a line of held waits, which the daemon writes up to a minute later. Its `context` holds:
 
 - `facility`: `describe`, `invoke`, `query`, `recover`, or `wait`.
 - `operation`: the operation the call named, or `recordType` and `recordId` for a wait. A request whose body is JSON but not a valid request names neither.
@@ -366,12 +366,12 @@ Each line is a JSON object. Its `timestamp` is when the daemon wrote the line, a
 - `outcome`: `ok` for an answered call, `accepted` when the daemon accepted a durable operation and went on with it, `described` for a describe, `changed` or `wait-ended` for a wait that saw the record change or reached its time limit, and `recovered` or `record-unknown` for a recovery. A refusal holds its code, such as `MISSING_SCOPE`, `OPERATION_UNAVAILABLE`, `INPUT_INVALID`, or `MALFORMED_FRAME`. `client-closed` means the client left before a wait ended. `failed` means the daemon could not produce an answer, and the client received `MALFORMED_RESPONSE`, or `REQUEST_TIMEOUT` when `answeredByDeadline` is set.
 - `durationMs`: the milliseconds from the request to the end of the call.
 - `answeredByDeadline`: `true` when the daemon answered the client with `REQUEST_TIMEOUT` before the call ended, because the call passed the handler deadline or the connection stalled. The `outcome` still says how the call ended, so an order the client saw time out can show `accepted`.
-- `requestId` and `traceId`: the identifiers that the answer to the client carries, when the call has them.
-- `folded`: how many waits on the same record by the same principal the daemon left out since that principal's previous line for the record. A client that waits for a decision asks again each second, so the daemon writes at most one `wait-ended` line a minute for each principal and record.
+- `requestId` and `traceId`: the call's request ID and trace ID, when the request or the daemon's result has them.
+- `folded`: how many other waits on the same record by the same principal this line stands for. A client that waits for a decision asks again each second. So the daemon writes the first `wait-ended` line for a principal and record at once, holds the `wait-ended` answers that follow for a minute, and then writes the latest of them with the count of the others. Any other outcome for that record, and an answer by the deadline, ends the minute early and gets its own line.
 
 A line never holds the call's input, its output, or a secret. Every value in it is an identifier, a code, a number, or `true`, and the daemon log's redaction of secret-shaped values runs over each line. The record leaves out liveness checks, capability lists, login and enrollment, and `RATE_LIMITED` answers. It also leaves out requests that the credential check refuses and requests refused before it, such as a body that is too large or is not JSON, because the daemon does not know who sent them. So a flood of refused requests cannot push the calls out of the file.
 
-Only your OS account can read the file. When the next line would take it past 1 MiB, the daemon moves it to `calls.previous.jsonl`, replacing the older one, and starts a new `calls.jsonl`. One line takes about 350 bytes, so the two files keep between about 3,000 and 5,900 calls. A failed write to the file does not change or delay the answer the client receives, and the daemon log names each kind of failure once while the daemon runs. Lines and wait counts that the daemon has not written when it stops are lost. When more than 256 principal and record pairs wait at once, the daemon can also drop the count of an older pair. `stendar diagnostics clear` deletes both files. The support bundle does not include them. Read the lines yourself, and send support only the ones you choose.
+Only your OS account can read the file. When the next line would take it past 1 MiB, the daemon moves it to `calls.previous.jsonl`, replacing the older one, and starts a new `calls.jsonl`. One line takes about 350 bytes, so the two files keep between about 3,000 and 5,900 calls. A failed write to the file does not change or delay the answer the client receives, and the daemon log names each kind of failure once while the daemon runs. Lines and held waits that the daemon has not written when it stops are lost. `stendar diagnostics clear` deletes both files. The support bundle does not include them. Read the lines yourself, and send support only the ones you choose.
 
 ## Share the report with support
 
