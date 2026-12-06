@@ -25,7 +25,7 @@ const unread = (owner: string) => () => Effect.die(new Error(`${owner} is not re
 
 const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
   systemInstall: false,
-  readHumanCredentials: async () => [],
+  readAgentCardApprovals: unread('agent card approvals'),
   clock: {
     monotonicEpoch: unread('clock'),
     monotonicNow: unread('clock'),

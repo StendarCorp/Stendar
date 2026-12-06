@@ -1726,18 +1726,7 @@ export const productionDaemon = (
         readMessagingChannels: messagingPrograms.read,
         readRelayStatus: relayLinks.status,
         systemInstall: layout.profile === 'system',
-        readHumanCredentials: (human) =>
-          Effect.runPromise(
-            resource.read((context) =>
-              Effect.sync(
-                () =>
-                  sessionsForAuthority.credentials.listCredentials(context, {
-                    kind: 'human',
-                    humanId: humanId(human),
-                  }).credentials,
-              ),
-            ),
-          ),
+        readAgentCardApprovals: coordination.financialAuthority.listAgentCardApprovals,
       }),
     });
     if (!isOperationDefinition(doctor)) {

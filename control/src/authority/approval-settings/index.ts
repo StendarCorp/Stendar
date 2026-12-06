@@ -175,6 +175,21 @@ export const agentCardApprovalsState = (input: {
     : 'on';
 };
 
+export const agentCardApprovalsText = (input: {
+  readonly approvals: AgentCardApprovals;
+  readonly state: AgentCardApprovalsState;
+}): string => {
+  const { approvals } = input;
+  if (approvals.kind === 'off') return 'card approvals off';
+  if (input.state === 'ended' && approvals.endsAt !== null) {
+    return `card approvals ended at ${approvals.endsAt}`;
+  }
+  const cap =
+    approvals.cap.kind === 'none' ? 'no agent cap' : `agent cap ${approvals.cap.amount} per card`;
+  const end = approvals.endsAt === null ? 'no end time' : `until ${approvals.endsAt}`;
+  return `card approvals on, ${cap}, ${end}`;
+};
+
 export const lowerCardApprovalCap = (input: {
   readonly shared: CardApprovalCapSetting;
   readonly agent: AgentCardCap;

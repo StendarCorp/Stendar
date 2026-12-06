@@ -392,7 +392,7 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
           makeDoctorReadOperation({
             sources: makeDoctorPartSources({
               systemInstall: false,
-              readHumanCredentials: async () => [],
+              readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
               clock: doctorClock(options.clock ?? 'trusted'),
               readEnrollmentState: () =>
                 Effect.die(new Error('the connection parts read no enrollment')),
