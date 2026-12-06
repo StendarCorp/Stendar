@@ -3445,7 +3445,6 @@ describe('stendar connections disconnect with outstanding obligations', () => {
 const stateChangingConnectionsCommands = [
   {
     command: 'connections add coinbase',
-    provesTheLostAnswerReport: true as const,
     write: 'connections.enrollment-request.create',
     next: lostEnrollment,
     respond: enrollmentResponses(),
@@ -3559,7 +3558,7 @@ outcomeUnknownCases(
       writeKeys: daemon.writeKeys,
     };
   },
-  2,
+  { attempts: 2, firstRow: 'proves-the-shared-report' },
 );
 
 const lostTransport: WriteFailure = (operationId, identity) =>
