@@ -60,6 +60,7 @@ export {
   grantsReversedBy,
   isPostHandlerInvocationRejectionCode,
   operationOrigin,
+  recoversByIdempotencyKey,
   reversedBy,
   reversedBySelf,
 } from './operation-contract.js';
@@ -67,6 +68,7 @@ export type {
   OperationContract,
   OperationDefinition,
   OperationHandler,
+  OperationLifecycle,
   OperationReversal,
   PostHandlerInvocationRejectionCode,
 } from './operation-contract.js';

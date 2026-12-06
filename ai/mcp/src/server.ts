@@ -40,6 +40,8 @@ import { controlChangeCreateContract } from '@stendar/control/authority/operatio
 import {
   isPostHandlerInvocationRejectionCode,
   OperationLifecycleSchema,
+  recoversByIdempotencyKey,
+  type OperationLifecycle,
 } from '@stendar/control/contracts';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
@@ -922,20 +924,6 @@ type Read<T> =
   | { readonly kind: 'read'; readonly value: T }
   | { readonly kind: 'stopped'; readonly failure: Failure };
 
-const KEY_RECOVERY = 'idempotency-binding';
-
-interface Recovery {
-  readonly lifecycle: { readonly recovery: { readonly kind: string } };
-}
-
-interface KeyRecovery {
-  readonly lifecycle: { readonly recovery: { readonly kind: typeof KEY_RECOVERY } };
-}
-
-const recoversByKey = <Described extends Recovery>(
-  described: Described,
-): described is Described & KeyRecovery => described.lifecycle.recovery.kind === KEY_RECOVERY;
-
 const DescribedRecoverySchema = z
   .object({
     lifecycle: z.object({ recovery: OperationLifecycleSchema.shape.recovery }).loose(),
@@ -997,7 +985,7 @@ const describedContract = async (
   const artifact = DescribedRecoverySchema.safeParse(description.artifact);
   const operation = {
     contract: description.contract,
-    recoverable: artifact.success && recoversByKey(artifact.data),
+    recoverable: artifact.success && recoversByIdempotencyKey(artifact.data.lifecycle),
   };
   if (cacheMatchesSession()) described.contracts.set(operationId, operation);
   return { kind: 'described', ...operation };
@@ -1428,14 +1416,19 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
   };
 };
 
-interface DurableContract extends Recovery {
+interface DurableContract {
   readonly operationId: OperationReference['operationId'];
   readonly input: z.ZodType<{ readonly idempotencyKey: string }>;
+  readonly lifecycle: Pick<OperationLifecycle, 'recovery'>;
 }
 
-type ReadAfterLoss<Contract extends DurableContract> = Contract extends KeyRecovery
-  ? []
-  : [lost: LostCheck];
+type KeyRecovery = Extract<
+  OperationLifecycle['recovery'],
+  { readonly kind: 'idempotency-binding' }
+>;
+
+type ReadAfterLoss<Contract extends DurableContract> =
+  Contract['lifecycle']['recovery'] extends KeyRecovery ? [] : [lost: LostCheck];
 
 type Invocation =
   | { readonly kind: 'unkeyed'; readonly input: unknown }
