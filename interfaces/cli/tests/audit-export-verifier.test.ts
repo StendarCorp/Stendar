@@ -53,7 +53,7 @@ const resource: ProductDatabaseResource = {
 const goldenRecords = (): readonly AuditRecord[] => {
   const fixturePath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    '../../../apps/local-runtime/tests/fixtures/redesign/audit-owner-v1.golden.jsonl',
+    '../../../control/tests/fixtures/audit-owner-v1.golden.jsonl',
   );
   return readFileSync(fixturePath, 'utf8')
     .trimEnd()
@@ -404,7 +404,7 @@ describe('signed audit export and the CLI offline verifier', () => {
     const { exportBytes, exported, lineage, manifestPath, persistence } = await exportGoldenChain();
     const fixturePath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
-      '../../../apps/local-runtime/tests/fixtures/redesign/audit-owner-v1.golden.jsonl',
+      '../../../control/tests/fixtures/audit-owner-v1.golden.jsonl',
     );
 
     expect(exportBytes).toEqual(readFileSync(fixturePath));

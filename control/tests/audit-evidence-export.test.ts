@@ -31,20 +31,16 @@ import {
 } from '@stendar/control/audit/assembly';
 import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
 import type { ProtectedSecretValueStore } from '@stendar/control/resources/protected-secret-custody';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-} from '../../src/adapters/sqlite-product-database.js';
-import type { SqliteProductDatabaseResource } from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import {
   AUDIT_GOLDEN_FIXTURE_PATH,
   seedCommittedGoldenAuditChain,
   writeEnrolledEvidenceSigningLineage,
-} from '../fixtures/redesign/audit-chain.js';
+} from './support/audit-chain.js';
 import {
   COORDINATOR_FIXTURE_PERSISTENCE_DEFINITIONS,
   writeCoordinatorFixtureFirst,
-} from '../fixtures/redesign/coordinator-participant.js';
+} from './support/coordinator-participant.js';
 
 const tempDirectories: string[] = [];
 
@@ -56,27 +52,11 @@ const createStateDirectory = (): string => {
 
 const withResource = <A>(
   databasePath: string,
-  operation: (resource: SqliteProductDatabaseResource) => Effect.Effect<A, unknown>,
+  operation: (resource: SqliteTestDatabase) => Effect.Effect<A, unknown>,
 ) =>
-  Effect.runPromise(
-    Effect.scoped(
-      Effect.flatMap(
-        fs.existsSync(databasePath)
-          ? Effect.void
-          : initializeFreshSqliteProductDatabase({ busyTimeoutMs: 250, databasePath }),
-        () =>
-          Effect.flatMap(
-            openSqliteProductDatabase({ busyTimeoutMs: 250, databasePath }),
-            (resource) =>
-              resource.kind === 'healthy'
-                ? operation(resource)
-                : Effect.fail(new Error('expected a healthy fixture database')),
-          ),
-      ),
-    ),
-  );
+  Effect.runPromise(Effect.scoped(Effect.flatMap(openSqliteTestDatabase(databasePath), operation)));
 
-const makePersistence = (resource: SqliteProductDatabaseResource) =>
+const makePersistence = (resource: SqliteTestDatabase) =>
   makeAuditPersistence({
     access: {
       execute: (context, sql, parameters) =>
@@ -90,7 +70,7 @@ const makePersistence = (resource: SqliteProductDatabaseResource) =>
 const rootCause = (error: unknown): unknown =>
   error instanceof Error && error.cause !== undefined ? rootCause(error.cause) : error;
 
-const prepareFixture = (resource: SqliteProductDatabaseResource) =>
+const prepareFixture = (resource: SqliteTestDatabase) =>
   resource.write((context) =>
     Effect.sync(() => {
       for (const definition of [
@@ -192,7 +172,7 @@ const auditWithLineage = (dependencies: {
   readonly custody: ProtectedSecretCustodyResource;
   readonly exportDirectory: AuditExportDirectory;
   readonly persistence: AuditPersistence;
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
 }) => ({
   service: makeAuditService(dependencies),
   enrollLineage: (createdAt: string) =>

@@ -13,7 +13,6 @@ import type { AuditRecord } from '@stendar/control/audit';
 import {
   type ProtectedSecretHandleCustody,
   ResourceUnavailable,
-  Secret,
   StorageTransactionError,
   type TransactionContext,
 } from '@stendar/control/resources';
@@ -39,13 +38,13 @@ import {
   type SecretEffectId,
   type SecretEffectRecord,
 } from '@stendar/connections';
-import { encryptedFileProtectedSecretCustody } from '../../src/adapters/configured-protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
+import { protectedSecretFileStore } from '../../../control/tests/support/protected-secret-file-store.js';
 import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+  openSqliteTestDatabase,
+  type SqliteTestDatabase,
+} from '../../../control/tests/support/sqlite-test-database.js';
+import { matching } from '../../../tests/matchers.js';
 
 type CustodyCall = keyof ProtectedSecretHandleCustody;
 
@@ -61,14 +60,13 @@ interface Installation {
 
 interface Owner {
   readonly secretEffects: SecretEffects;
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ConnectionsPersistenceAccess;
   readonly custody: ProtectedSecretHandleCustody;
   readonly auditRecords: () => Promise<readonly AuditRecord[]>;
 }
 
 const directories: string[] = [];
-const passphrase = 'secret-effects-passphrase';
 const workspaceId = 'workspace-a';
 const otherWorkspaceId = 'workspace-b';
 const defaultWorkspaceId = 'default';
@@ -132,13 +130,10 @@ const createInstallation = async (): Promise<Installation> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-secret-effects-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
-  return { databasePath, secretFilePath: join(directory, 'secrets.enc.json') };
+  return { databasePath, secretFilePath: join(directory, 'secrets.json') };
 };
 
-const accessFor = (resource: SqliteProductDatabaseResource): ConnectionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -153,21 +148,14 @@ const withOwner = async <A>(
   },
   operation: (owner: Owner) => Promise<A>,
 ): Promise<A> => {
-  const configured = encryptedFileProtectedSecretCustody({
-    filePath: installation.secretFilePath,
-    passphrase: Secret.fromText(passphrase),
-    installationScope: 'installation-secret-effects',
-  });
-  if (configured.kind !== 'encrypted-file') throw new Error('expected encrypted-file custody');
-  const custody = faultInjecting(configured.custody, options.faults ?? noFaults());
+  const storedCustody = createProtectedSecretCustodyResource(
+    protectedSecretFileStore(installation.secretFilePath),
+  );
+  const custody = faultInjecting(storedCustody, options.faults ?? noFaults());
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({
-          databasePath: installation.databasePath,
-          busyTimeoutMs: 250,
-        });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(installation.databasePath);
         const access = accessFor(resource);
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -194,7 +182,7 @@ const withOwner = async <A>(
             secretEffects,
             resource,
             access,
-            custody: configured.custody,
+            custody: storedCustody,
             auditRecords: () =>
               Effect.runPromise(persistence.readChain({ afterOrdinal: 0, limit: 100 })),
           }),

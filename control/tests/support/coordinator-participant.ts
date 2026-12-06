@@ -1,5 +1,5 @@
 import type { TransactionContext } from '@stendar/control/resources';
-import type { SqliteProductDatabaseResource } from '../../../src/adapters/sqlite-product-database.js';
+import type { SqliteTestDatabase } from './sqlite-test-database.js';
 
 const COORDINATOR_FIXTURE_FACT_IDS = {
   records: 'fixture.coordinator-records',
@@ -19,7 +19,7 @@ export const COORDINATOR_FIXTURE_PERSISTENCE_DEFINITIONS = [
 ] as const;
 
 export interface CoordinatorFixtureWrite {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly id: string;
   readonly value: string;
 }

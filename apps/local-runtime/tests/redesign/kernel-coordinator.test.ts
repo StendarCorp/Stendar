@@ -26,7 +26,7 @@ import {
   COORDINATOR_FIXTURE_PERSISTENCE_DEFINITIONS,
   writeCoordinatorFixtureFirst,
   writeCoordinatorFixtureSecond,
-} from '../fixtures/redesign/coordinator-participant.js';
+} from '../../../../control/tests/support/coordinator-participant.js';
 
 const tempDirectories: string[] = [];
 let migrationResource: SqliteProductDatabaseResource;
