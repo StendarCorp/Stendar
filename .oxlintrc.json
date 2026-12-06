@@ -377,6 +377,10 @@
             "context": "source",
             "owners": [
               {
+                "path": "apps/local-runtime/src/adapters/call-record.ts",
+                "reason": "checks each second for held wait answers whose minute has ended and writes them to the call record"
+              },
+              {
                 "path": "apps/local-runtime/src/adapters/client-protocol-listener.ts",
                 "reason": "bounds each client request and closes a stalled socket on its deadline"
               },
@@ -541,6 +545,10 @@
           "error",
           {
             "owners": [
+              {
+                "path": "apps/local-runtime/src/adapters/call-record.ts",
+                "reason": "appends lines to the call record, an append-only log that only the daemon writes, and renames the full file over the previous one"
+              },
               {
                 "path": "apps/local-runtime/src/composition/lifecycle-activation.ts",
                 "reason": "copies the database and its SQLite companion files into a private temporary directory to read the schema, and database files are outside this rule"

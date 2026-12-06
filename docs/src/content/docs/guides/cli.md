@@ -230,7 +230,7 @@ stendar diagnostics clear
 - An entry never contains the refused value.
 - A path keeps only field names that the operation's output contract declares. Any other key, such as an account ID or a file path used as a key, appears as `[redacted]`, and so does a declared name that looks like a secret or exceeds 128 characters.
 - An unknown reference exits `2`. When no readable entry has the reference and some entry in the file cannot be read, the command says so and exits `3`, because the entry may be the unreadable one.
-- The file keeps the newest 1,000 entries. `stendar diagnostics clear` deletes it.
+- The file keeps the newest 1,000 entries. `stendar diagnostics clear` deletes it, empties the daemon log, and deletes the [call record](/guides/troubleshooting/#check-what-the-daemon-answered-an-agent).
 
 The daemon writes these entries to `diagnostics.v1.jsonl` in the state directory, readable only by your OS account, and also writes each entry to its stderr log. A failed write to the file does not change the result the client receives.
 

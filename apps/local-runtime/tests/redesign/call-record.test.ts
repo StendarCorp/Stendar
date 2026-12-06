@@ -1,0 +1,239 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
+import { OperationReferenceSchema } from '@stendar/control/contracts/domain-envelopes';
+import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
+import { issueAgent } from './exchange-lifecycle-flow.js';
+import {
+  authedClient,
+  authenticateHuman,
+  cleanupCompositionHarness,
+  invokeOperation,
+  invokeSecret,
+  recordOf,
+  startInProcessDaemon,
+  temporaryLayout,
+  textField,
+  type CompositionLayout,
+  type InProcessDaemon,
+} from './composition-harness.js';
+import { matching } from '../../../../tests/matchers.js';
+
+afterEach(() => cleanupCompositionHarness());
+
+const documentedCapBytes = 1_048_576;
+
+const ordinary: ExchangeLifecycleInput = { lineagePosture: 'ordinary', executionBindings: [] };
+
+const CallLineSchema = z.object({
+  level: z.literal('info'),
+  msg: z.literal('call'),
+  context: z.record(z.string(), z.union([z.string(), z.number()])),
+});
+
+const fileText = (file: string): string => (existsSync(file) ? readFileSync(file, 'utf8') : '');
+
+const recordedCalls = (daemon: InProcessDaemon) =>
+  fileText(callRecordPath(daemon.stateDirectory))
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .map((line) => CallLineSchema.parse(JSON.parse(line)).context);
+
+const invocationsOf = (daemon: InProcessDaemon, operation: string) =>
+  recordedCalls(daemon).filter(
+    (call) => call.facility === 'invoke' && call.operation === operation,
+  );
+
+const warningsOf = (daemon: InProcessDaemon) =>
+  daemon
+    .logLines()
+    .map((line) => recordOf(JSON.parse(line)))
+    .filter((line) => line?.msg === 'the call record was not written')
+    .map((line) => line?.context);
+
+const traceOf = (result: unknown) => {
+  const trace = recordOf(recordOf(result)?.trace);
+  return { requestId: textField(trace, 'requestId'), traceId: textField(trace, 'traceId') };
+};
+
+const start = (layout: CompositionLayout = temporaryLayout()) =>
+  startInProcessDaemon({ layout, ...ordinary });
+
+const startWithAgent = async (scopes: readonly string[]) => {
+  const daemon = await start();
+  const human = await authenticateHuman(daemon, 'global');
+  const agent = await issueAgent(daemon, human, 'caller', scopes);
+  const self = await invokeSecret(daemon, agent.credentialSecret, 'identity.self.read', {});
+  return {
+    daemon,
+    credentialSecret: agent.credentialSecret,
+    principalId: textField(recordOf(recordOf(self)?.output)?.principal, 'principalId'),
+  };
+};
+
+const humanGuess = async (
+  daemon: InProcessDaemon,
+  human: Awaited<ReturnType<typeof authenticateHuman>>,
+  proofRequestId: string,
+) => {
+  const invocation = {
+    operation: OperationReferenceSchema.parse({
+      revision: 'operation-reference.v1',
+      kind: 'operation-reference',
+      operationId: 'authority.nonexistent.operation',
+      contractVersion: 1,
+      inputDigest: 'a'.repeat(64),
+      outputDigest: 'b'.repeat(64),
+      contractDigest: 'c'.repeat(64),
+    }),
+    input: {},
+  };
+  return authedClient(
+    daemon,
+    human.privateKey,
+    human.session,
+    Buffer.from(JSON.stringify(invocation)),
+    proofRequestId,
+  ).invoke(invocation);
+};
+
+describe('the daemon call record', () => {
+  it('writes one line for an agent call that succeeds, naming the operation, the agent and outcome ok and holding nothing of its input', async () => {
+    const { daemon, credentialSecret, principalId } = await startWithAgent(['audit:read']);
+
+    const read = await invokeSecret(daemon, credentialSecret, 'audit.read', { limit: 7 });
+
+    expect(recordOf(read)?.kind).toBe('normalized-result');
+    await expect.poll(() => invocationsOf(daemon, 'audit.read')).toHaveLength(1);
+    expect(invocationsOf(daemon, 'audit.read')).toEqual([
+      {
+        facility: 'invoke',
+        operation: 'audit.read',
+        principalKind: 'agent',
+        principalId,
+        outcome: 'ok',
+        durationMs: matching.any(Number),
+        ...traceOf(read),
+      },
+    ]);
+  }, 180_000);
+
+  it('writes one line with the refusal code and the agent for an agent call the daemon refuses', async () => {
+    const { daemon, credentialSecret, principalId } = await startWithAgent(['audit:read']);
+
+    const refused = await invokeSecret(daemon, credentialSecret, 'audit.verify', {});
+
+    expect(recordOf(refused)?.code).toBe('MISSING_SCOPE');
+    await expect.poll(() => invocationsOf(daemon, 'audit.verify')).toHaveLength(1);
+    expect(invocationsOf(daemon, 'audit.verify')).toEqual([
+      {
+        facility: 'invoke',
+        operation: 'audit.verify',
+        principalKind: 'agent',
+        principalId,
+        outcome: 'MISSING_SCOPE',
+        durationMs: matching.any(Number),
+        ...traceOf(refused),
+      },
+    ]);
+  }, 180_000);
+
+  it('writes one line with OPERATION_UNAVAILABLE for a human session the listener refuses an unregistered operation', async () => {
+    const daemon = await start();
+    const human = await authenticateHuman(daemon);
+
+    const refused = await humanGuess(daemon, human, 'human-guess');
+
+    expect(recordOf(refused)?.code).toBe('OPERATION_UNAVAILABLE');
+    await expect
+      .poll(() => invocationsOf(daemon, 'authority.nonexistent.operation'))
+      .toHaveLength(1);
+    expect(invocationsOf(daemon, 'authority.nonexistent.operation')).toEqual([
+      {
+        facility: 'invoke',
+        operation: 'authority.nonexistent.operation',
+        principalKind: 'human',
+        principalId: human.humanId,
+        outcome: 'OPERATION_UNAVAILABLE',
+        durationMs: matching.any(Number),
+        ...traceOf(refused),
+      },
+    ]);
+  }, 180_000);
+
+  it('writes no part of a secret-shaped value that a call carries in its input', async () => {
+    const daemon = await start();
+    const human = await authenticateHuman(daemon);
+    const carried = `stendar_credential_${randomBytes(16).toString('hex')}_${randomBytes(32).toString('base64url').slice(0, 43)}`;
+
+    await invokeOperation(
+      daemon,
+      human.privateKey,
+      human.session,
+      'audit.read',
+      { cursor: carried },
+      'carried-secret',
+    );
+
+    await expect.poll(() => invocationsOf(daemon, 'audit.read')).toHaveLength(1);
+    const written =
+      fileText(callRecordPath(daemon.stateDirectory)) +
+      fileText(previousCallRecordPath(daemon.stateDirectory));
+    const slices = Array.from({ length: carried.length - 7 }, (_, start) =>
+      carried.slice(start, start + 8),
+    );
+    expect(slices.filter((slice) => written.includes(slice))).toEqual([]);
+  }, 180_000);
+
+  it('moves a call record that a call would take past its cap to the previous file and starts a new one', async () => {
+    const layout = temporaryLayout();
+    const earlier = Buffer.from(`${'x'.repeat(documentedCapBytes - 6)}\n`);
+    writeFileSync(callRecordPath(layout.stateDirectory), earlier, { mode: 0o600 });
+    const daemon = await start(layout);
+    const human = await authenticateHuman(daemon);
+
+    await invokeOperation(
+      daemon,
+      human.privateKey,
+      human.session,
+      'identity.self.read',
+      {},
+      'self',
+    );
+
+    await expect.poll(() => invocationsOf(daemon, 'identity.self.read')).toHaveLength(1);
+    expect(readFileSync(previousCallRecordPath(daemon.stateDirectory))).toEqual(earlier);
+    expect(statSync(callRecordPath(daemon.stateDirectory)).size).toBeLessThanOrEqual(
+      documentedCapBytes,
+    );
+    expect(
+      recordedCalls(daemon).map((call) => [call.facility, call.operation, call.outcome]),
+    ).toEqual([
+      ['describe', 'identity.self.read', 'described'],
+      ['invoke', 'identity.self.read', 'ok'],
+    ]);
+  }, 180_000);
+
+  it('answers a call the same when its line cannot be written and logs one warning with the write failure code', async () => {
+    const layout = temporaryLayout();
+    mkdirSync(callRecordPath(layout.stateDirectory));
+    const daemon = await start(layout);
+    const human = await authenticateHuman(daemon);
+    const selfRead = (requestId: string) =>
+      invokeOperation(daemon, human.privateKey, human.session, 'identity.self.read', {}, requestId);
+
+    const unwritten = await selfRead('self-unwritten');
+    await selfRead('self-unwritten-again');
+    rmSync(callRecordPath(layout.stateDirectory), { recursive: true });
+    const written = await selfRead('self-written');
+
+    await expect
+      .poll(() => invocationsOf(daemon, 'identity.self.read').map((call) => call.traceId))
+      .toContain(traceOf(written).traceId);
+    expect(recordOf(unwritten)?.kind).toBe('normalized-result');
+    expect(recordOf(unwritten)?.output).toEqual(recordOf(written)?.output);
+    expect(warningsOf(daemon)).toEqual([{ code: 'EISDIR' }]);
+  }, 180_000);
+});

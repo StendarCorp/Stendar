@@ -350,6 +350,29 @@ When your agent's MCP server cannot reach the daemon, it returns the `runtime_un
 
 An agent relays your next steps. It never asks for your login passphrase, your unlock passphrase, or a key.
 
+## Check what the daemon answered an agent
+
+When an agent says that Stendar refused it, read the call record. The daemon writes one line to `calls.jsonl` in the state directory for each call that an authenticated client sends to describe an operation, invoke one, query, recover a record, or wait on a record. On a system service install the file is `/var/lib/stendar/calls.jsonl` and belongs to the `stendar` account, so read it with `sudo`.
+
+```bash
+tail ~/.local/state/stendar/calls.jsonl
+```
+
+Each line is a JSON object. Its `timestamp` is when the daemon wrote the line. That is when the call ended, except for a line of held waits, which the daemon writes up to about a minute after the latest of those waits ended. Its `context` holds:
+
+- `facility`: `describe`, `invoke`, `query`, `recover`, or `wait`.
+- `operation`: the operation the call named, or `recordType` and `recordId` for a wait. A request whose body is JSON but not a valid request names neither.
+- `principalKind` and `principalId`: `human` with your human ID, or `agent` or `automation` with the agent's principal ID.
+- `outcome`: `ok` for an answered call, `accepted` when the daemon accepted a durable operation and went on with it, `described` for a describe, `changed` or `wait-ended` for a wait that saw the record change or reached its time limit, and `recovered` or `record-unknown` for a recovery. A refusal holds its code, such as `MISSING_SCOPE`, `OPERATION_UNAVAILABLE`, `INPUT_INVALID`, or `MALFORMED_FRAME`. `client-closed` means the client left before a wait ended. `failed` means the daemon could not produce an answer.
+- `durationMs`: the milliseconds from the request to the end of the call.
+- `clientReceived`: the protocol error the daemon sent the client in place of the call's own answer. `REQUEST_TIMEOUT` means the daemon answered before the call ended, because the call passed the handler deadline or the connection stalled. `MALFORMED_RESPONSE` means the answer was larger than the response limit, or the daemon could not produce one. The `outcome` still says how the call ended, so an order whose client saw an error can show `accepted`. A `failed` line without this field means the daemon sent the client nothing, because the client had left or the daemon was stopping.
+- `requestId` and `traceId`: the call's request ID and trace ID, when the request or the daemon's result has them.
+- `folded`: how many other waits on the same record by the same principal this line stands for. A client that waits for a decision asks again each second. So the daemon writes the first `wait-ended` line for a principal and record at once, holds the `wait-ended` answers that follow for a minute, and then writes the latest of them with the count of the others. A client that keeps waiting gets one such line a minute. Any other outcome for that principal and record, and a wait whose client received an error, ends the minute early: the daemon writes the held line first, then the new call on its own line. When more than 256 principal and record pairs have an open minute, the daemon ends the oldest minute early and writes its held line, if it has one.
+
+A line never holds the call's input, its output, or a secret. Every value in it is an identifier, a code, or a number, and the daemon log's redaction of secret-shaped values runs over each line. The record leaves out liveness checks, capability lists, login and enrollment, and `RATE_LIMITED` answers. It also leaves out requests that the credential check refuses and requests refused before it, such as a body that is too large or is not JSON, because the daemon does not know who sent them. So a flood of refused requests cannot push the calls out of the file.
+
+Only your OS account can read the file. When the next line would take it past 1 MiB, the daemon moves it to `calls.previous.jsonl`, replacing the older one, and starts a new `calls.jsonl`. One line takes about 350 bytes, so the two files keep between about 3,000 and 6,000 calls. A failed write to the file does not change or delay the answer the client receives, and the daemon log names each kind of failure once while the daemon runs. When a write stops partway, for example on a full disk, the next line starts on a new line, so only the cut line cannot be read. Lines and held waits that the daemon has not written when it stops are lost. `stendar diagnostics clear` deletes both files. The support bundle does not include them. Read the lines yourself, and send support only the ones you choose.
+
 ## Share the report with support
 
 1. Run `stendar doctor`.

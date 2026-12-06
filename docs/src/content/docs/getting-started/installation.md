@@ -40,7 +40,7 @@ GitHub Actions builds and publishes nightly prereleases. The stable release work
 
 | Path                     | What it holds                                                                                                       |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `~/.local/state/stendar` | The daemon's state, including the audit log, the books, and the daemon log                                          |
+| `~/.local/state/stendar` | The daemon's state, including the audit log, the books, the daemon log, and the call record                         |
 | `~/.config/stendar`      | The installation's configuration, the encrypted secret file, and the agent credential files in `agent-credentials/` |
 
 `XDG_STATE_HOME` and `XDG_CONFIG_HOME` replace `~/.local/state` and `~/.config`. `STENDAR_LOCAL_RUNTIME_STATE_DIR` and `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` set either directory directly, as an absolute path. Keep both in the Linux file system. Setup and `stendar daemon start` refuse a directory on a Windows drive mount such as `/mnt/c`, because those mounts cannot keep files owner-only.
@@ -65,7 +65,7 @@ sudo stendar setup --system
 | `/opt/stendar/releases/<version>`, `/opt/stendar/current`                                       | root, writable by root only                | The release                                                                                  |
 | `/usr/local/bin/stendar`, `/usr/local/bin/stendar-mcp-stdio`, `/usr/local/bin/stendar-mcp-http` | root                                       | Links to the launchers under `current`                                                       |
 | `/etc/stendar`                                                                                  | `stendar`, `0700`                          | The configuration and the encrypted secret file                                              |
-| `/var/lib/stendar`                                                                              | `stendar`, `0700`                          | The daemon's state, including the audit log and the daemon log                               |
+| `/var/lib/stendar`                                                                              | `stendar`, `0700`                          | The daemon's state, including the audit log, the daemon log, and the call record             |
 | `/run/stendar`                                                                                  | `stendar`, group `stendar-clients`, `0750` | The socket, and copies of the trust record and the enrollment record, while the service runs |
 | `/etc/systemd/system/stendar.service`                                                           | root                                       | The service unit                                                                             |
 | `/etc/credstore.encrypted/stendar.unlock-key`                                                   | root, `0600`                               | The unlock key that systemd-creds sealed, when the service starts unattended                 |

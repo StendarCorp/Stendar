@@ -63,6 +63,8 @@ export {
   type RemoteTokenRead,
 } from './agent-credential-files.js';
 
+export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
+
 export {
   clearDaemonLog,
   createDaemonLogBound,
@@ -70,6 +72,7 @@ export {
   daemonLogLockRetryMilliseconds,
   daemonLogOpenFlags,
   daemonLogPath,
+  fileErrorCode,
   openDaemonLog,
   previousDaemonLogPath,
   readDaemonLogText,
