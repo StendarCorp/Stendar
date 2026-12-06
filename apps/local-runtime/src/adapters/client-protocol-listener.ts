@@ -75,6 +75,47 @@ interface ScopedOperationListing {
 
 type InvocationExecutionShape = 'immediate' | 'durable' | 'contract-mismatch' | 'unresolved';
 
+type CallAnswer =
+  | 'ok'
+  | 'accepted'
+  | 'described'
+  | 'changed'
+  | 'wait-ended'
+  | 'recovered'
+  | 'record-unknown';
+
+export type CallOutcome =
+  | { readonly kind: 'answered'; readonly answer: CallAnswer }
+  | { readonly kind: 'refused'; readonly code: string }
+  | { readonly kind: 'client-closed' }
+  | { readonly kind: 'failed' };
+
+type CallSubject =
+  | {
+      readonly facility: 'describe' | 'invoke' | 'query' | 'recover';
+      readonly operation: string | null;
+    }
+  | {
+      readonly facility: 'wait';
+      readonly record: { readonly recordType: string; readonly recordId: string } | null;
+    };
+
+export type ListenerCall = CallSubject & {
+  readonly principal: {
+    readonly kind:
+      | 'human'
+      | Extract<
+          VerifiedPrincipalContext,
+          { readonly kind: 'non-human-credential' }
+        >['principalKind'];
+    readonly id: string;
+  };
+  readonly outcome: CallOutcome;
+  readonly durationMs: number;
+  readonly requestId: string | null;
+  readonly traceId: string | null;
+};
+
 export interface ClientProtocolListenerOptions {
   readonly authenticate: (
     credential: ClientProtocolCredential,
