@@ -32,11 +32,7 @@ import {
 } from '@stendar/control/identity/credentials/assembly';
 import { CONTROL_CHANGE_SAME_TERMS_LIMIT } from '@stendar/control/authority/control-changes';
 import type { TransactionContext } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 
 const directories: string[] = [];
 const issuedAt = '2026-09-24T00:00:00.000Z';
@@ -48,7 +44,7 @@ const iso = (milliseconds: number): string => new Date(milliseconds).toISOString
 
 const withCredentials = async <A>(
   run: (input: {
-    readonly resource: SqliteProductDatabaseResource;
+    readonly resource: SqliteTestDatabase;
     readonly owner: CredentialOwner;
     readonly access: IdentityPersistenceAccess;
     readonly databasePath: string;
@@ -59,14 +55,10 @@ const withCredentials = async <A>(
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
   let comparisons = 0;
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = {
           queryRows: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
             resource.readTransaction(context).queryRows(sql, parameters),
@@ -124,13 +116,13 @@ const issueInput = {
 };
 
 const write = <A>(
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   operation: (context: TransactionContext) => A,
 ): Promise<A> =>
   Effect.runPromise(resource.write((context) => Effect.sync(() => operation(context))));
 
 const read = <A>(
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   operation: (context: TransactionContext) => A,
 ): Promise<A> =>
   Effect.runPromise(resource.read((context) => Effect.sync(() => operation(context))));
@@ -818,13 +810,9 @@ describe('identity non-human credentials', () => {
     const databasePath = join(directory, 'product.sqlite');
     const ready = Deferred.makeUnsafe<void>();
     await Effect.runPromise(
-      initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-    );
-    await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-          if (resource.kind !== 'healthy') throw new Error('expected healthy database');
+          const resource = yield* openSqliteTestDatabase(databasePath);
           const access = {
             queryRows: (
               context: TransactionContext,
@@ -867,8 +855,7 @@ describe('identity non-human credentials', () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-          if (resource.kind !== 'healthy') throw new Error('expected healthy database');
+          const resource = yield* openSqliteTestDatabase(databasePath);
           const owner = createCredentialOwner({
             access: {
               queryRows: (context, sql, parameters) =>
@@ -981,11 +968,7 @@ describe('identity non-human credentials', () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const resource = yield* openSqliteProductDatabase({
-            databasePath: retained.databasePath,
-            busyTimeoutMs: 250,
-          });
-          if (resource.kind !== 'healthy') throw new Error('expected healthy database');
+          const resource = yield* openSqliteTestDatabase(retained.databasePath);
           const owner = createCredentialOwner({
             access: {
               queryRows: (context, sql, parameters) =>
