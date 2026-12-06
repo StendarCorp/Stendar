@@ -239,9 +239,9 @@ interface McpStandingObservation {
 }
 
 interface McpEmergencyObservation {
-  readonly cancel: McpToolCallEvidence | undefined;
+  readonly cancels: readonly McpToolCallEvidence[];
   readonly cancelledRead: McpToolCallEvidence | undefined;
-  readonly stop: McpToolCallEvidence | undefined;
+  readonly stops: readonly McpToolCallEvidence[];
   readonly stoppedRead: McpToolCallEvidence | undefined;
   readonly denied: McpToolCallEvidence | undefined;
   readonly resume:
@@ -570,20 +570,6 @@ const awaitsHumanFailures = (observed: McpStdioSliceObservation): string[] => {
   return failures;
 };
 
-const replayFailures = (observed: McpStdioSliceObservation): string[] => {
-  const first = firstProposal(observed);
-  const repeated = succeededCall(observed.exchange.proposals[1], proposedSchema);
-  return first.kind === 'answered' &&
-    !first.value.result.replayed &&
-    repeated.kind === 'answered' &&
-    repeated.value.result.replayed &&
-    repeated.value.result.action.id === first.value.result.action.id
-    ? []
-    : [
-        `repeated proposal returned ${JSON.stringify(observed.exchange.proposals[1]?.structuredContent ?? null)}, expected ${first.kind === 'answered' ? first.value.result.action.id : 'the first action'} with replayed true`,
-      ];
-};
-
 const namedDecisionFailures = (observed: McpStdioSliceObservation): string[] => {
   const { decision } = observed.exchange;
   if (decision.kind === 'not-run') return ['no decision command was named and run'];
@@ -689,18 +675,6 @@ const requestNamesDecisionFailures = (observed: McpStdioSliceObservation): strin
   return failures;
 };
 
-const requestReplayFailures = (observed: McpStdioSliceObservation): string[] => {
-  const first = firstRequest(observed);
-  const repeated = succeededCall(observed.standing.requests[1], requestedSchema);
-  return first.kind === 'answered' &&
-    repeated.kind === 'answered' &&
-    repeated.value.result.request.id === first.value.result.request.id
-    ? []
-    : [
-        `repeated request returned ${JSON.stringify(observed.standing.requests[1]?.structuredContent ?? null)}, expected ${first.kind === 'answered' ? first.value.result.request.id : 'the first request'}`,
-      ];
-};
-
 const namedAcceptFailures = (observed: McpStdioSliceObservation): string[] => {
   const { acceptance } = observed.standing;
   if (acceptance.kind === 'not-run') return ['no accept command was named and run'];
@@ -802,7 +776,11 @@ const aboveLimitsFailures = (observed: McpStdioSliceObservation): string[] => {
 
 const cancelledSchema = z.object({
   outcome: z.literal('succeeded'),
-  result: z.object({ action: z.object({ id: z.string() }) }),
+  result: z.object({
+    request: z.object({ id: z.string() }),
+    action: z.object({ id: z.string() }),
+    replayed: z.boolean(),
+  }),
 });
 const readActionSchema = z.object({
   outcome: z.literal('succeeded'),
@@ -814,8 +792,10 @@ const stoppedSchema = z.object({
   outcome: z.literal('succeeded'),
   result: z.object({
     kind: z.literal('stopped'),
+    restrictionId: z.string(),
     scopeKey: z.string(),
     cancelledActionIds: z.array(z.string()).nullable(),
+    replayed: z.boolean(),
   }),
   next: z.unknown(),
 });
@@ -857,10 +837,11 @@ const aboveProposal = ({ standing }: McpStdioSliceObservation) =>
 
 const cancelFailures = (observed: McpStdioSliceObservation): string[] => {
   const { emergency } = observed;
-  const cancelledRead = succeededCall(emergency.cancel, cancelledSchema);
+  const [cancel] = emergency.cancels;
+  const cancelledRead = succeededCall(cancel, cancelledSchema);
   if (cancelledRead.kind === 'unanswered') {
     return [
-      `stendar_action_cancel did not succeed: ${JSON.stringify(emergency.cancel?.structuredContent ?? null)}`,
+      `stendar_action_cancel did not succeed: ${JSON.stringify(cancel?.structuredContent ?? null)}`,
     ];
   }
   const cancelled = cancelledRead.value;
@@ -885,13 +866,13 @@ const cancelFailures = (observed: McpStdioSliceObservation): string[] => {
 };
 
 const recordedStop = ({ emergency }: McpStdioSliceObservation) =>
-  succeededCall(emergency.stop, stoppedSchema);
+  succeededCall(emergency.stops[0], stoppedSchema);
 
 const stopNamesResumeFailures = (observed: McpStdioSliceObservation): string[] => {
   const stopRead = recordedStop(observed);
   if (stopRead.kind === 'unanswered') {
     return [
-      `stendar_emergency_stop did not succeed: ${JSON.stringify(observed.emergency.stop?.structuredContent ?? null)}`,
+      `stendar_emergency_stop did not succeed: ${JSON.stringify(observed.emergency.stops[0]?.structuredContent ?? null)}`,
     ];
   }
   const stop = stopRead.value;
@@ -1080,19 +1061,6 @@ const connectionNamedCommandFailures = (observed: McpStdioSliceObservation): str
   ];
 };
 
-const connectionReplayFailures = (observed: McpStdioSliceObservation): string[] => {
-  const first = firstConnectionRequest(observed);
-  const repeated = succeededCall(observed.connection.requests[1], connectionRequestedSchema);
-  return first.kind === 'answered' &&
-    repeated.kind === 'answered' &&
-    repeated.value.result.replayed &&
-    repeated.value.result.request.requestId === first.value.result.request.requestId
-    ? []
-    : [
-        `repeated call returned ${JSON.stringify(observed.connection.requests[1]?.structuredContent ?? null)}, expected request ${first.kind === 'answered' ? first.value.result.request.requestId : 'from the first call'} replayed`,
-      ];
-};
-
 const connectionQueryFailures = (observed: McpStdioSliceObservation): string[] => {
   const created = firstConnectionRequest(observed);
   if (created.kind === 'unanswered') return ['no connection request to read'];
@@ -1129,6 +1097,140 @@ const connectionOtherPrincipalFailures = ({ connection }: McpStdioSliceObservati
       ];
 };
 
+const InputSchemaNodeSchema = z
+  .object({
+    properties: z.record(z.string(), z.unknown()).optional(),
+    oneOf: z.array(z.unknown()).optional(),
+    anyOf: z.array(z.unknown()).optional(),
+  })
+  .loose();
+
+const takesIdempotencyKey = (schema: unknown): boolean => {
+  const node = InputSchemaNodeSchema.safeParse(schema);
+  return (
+    node.success &&
+    (Object.hasOwn(node.data.properties ?? {}, 'idempotencyKey') ||
+      [...(node.data.oneOf ?? []), ...(node.data.anyOf ?? [])].some(takesIdempotencyKey))
+  );
+};
+
+const keyedTools = (observed: McpStdioSliceObservation): readonly string[] => [
+  ...new Set(
+    protocols.flatMap((protocol) =>
+      observed.sessions[protocol].tools
+        .filter((tool) => takesIdempotencyKey(tool.inputSchema))
+        .map((tool) => tool.name),
+    ),
+  ),
+];
+
+interface KeyedRecord {
+  readonly id: string;
+  readonly replayed: boolean | null;
+}
+
+interface KeyedRepeat {
+  readonly tool: string;
+  readonly calls: readonly McpToolCallEvidence[];
+  readonly record: z.ZodType<KeyedRecord>;
+}
+
+const keyedRepeats = ({
+  exchange,
+  standing,
+  emergency,
+  connection,
+}: McpStdioSliceObservation): readonly KeyedRepeat[] => [
+  {
+    tool: 'stendar_plan_propose',
+    calls: exchange.proposals,
+    record: proposedSchema.transform(({ result }) => ({
+      id: result.action.id,
+      replayed: result.replayed,
+    })),
+  },
+  {
+    tool: 'stendar_control_request_create',
+    calls: standing.requests,
+    record: requestedSchema.transform(({ result }) => ({ id: result.request.id, replayed: null })),
+  },
+  {
+    tool: 'stendar_connection_request_create',
+    calls: connection.requests,
+    record: connectionRequestedSchema.transform(({ result }) => ({
+      id: result.request.requestId,
+      replayed: result.replayed,
+    })),
+  },
+  {
+    tool: 'stendar_action_cancel',
+    calls: emergency.cancels,
+    record: cancelledSchema.transform(({ result }) => ({
+      id: result.request.id,
+      replayed: result.replayed,
+    })),
+  },
+  {
+    tool: 'stendar_emergency_stop',
+    calls: emergency.stops,
+    record: stoppedSchema.transform(({ result }) => ({
+      id: result.restrictionId,
+      replayed: result.replayed,
+    })),
+  },
+];
+
+const sameKeyRepeatFailures = (tool: string, repeat: KeyedRepeat | undefined): string[] => {
+  const [first, repeated] = repeat?.calls ?? [];
+  if (
+    repeat === undefined ||
+    first === undefined ||
+    repeated === undefined ||
+    first.name !== tool ||
+    repeated.name !== tool ||
+    typeof first.arguments.idempotencyKey !== 'string' ||
+    JSON.stringify(first.arguments) !== JSON.stringify(repeated.arguments)
+  ) {
+    return [`${tool} takes an idempotencyKey, but it was not called twice with the same arguments`];
+  }
+  const firstRecord = succeededCall(first, repeat.record);
+  if (firstRecord.kind === 'unanswered') {
+    return [
+      `the first call of ${tool} did not succeed: ${JSON.stringify(first.structuredContent)}`,
+    ];
+  }
+  const repeatedRecord = succeededCall(repeated, repeat.record);
+  if (repeatedRecord.kind === 'unanswered') {
+    return [
+      `the same-key repeat of ${tool} did not succeed: ${JSON.stringify(repeated.structuredContent)}`,
+    ];
+  }
+  const expected = firstRecord.value;
+  const answered = repeatedRecord.value;
+  if (answered.id !== expected.id) {
+    return [
+      `the same-key repeat of ${tool} returned ${answered.id}, expected the first call's record ${expected.id}`,
+    ];
+  }
+  return expected.replayed === null || (!expected.replayed && answered.replayed === true)
+    ? []
+    : [
+        `the same-key repeat of ${tool} reported replayed ${String(answered.replayed)} after a first call with replayed ${String(expected.replayed)}, expected false then true`,
+      ];
+};
+
+const keyedToolsRepeatFailures = (observed: McpStdioSliceObservation): string[] => {
+  const keyed = keyedTools(observed);
+  if (keyed.length === 0) return ['tools/list named no tool whose input takes an idempotencyKey'];
+  const repeats = keyedRepeats(observed);
+  return keyed.flatMap((tool) =>
+    sameKeyRepeatFailures(
+      tool,
+      repeats.find((repeat) => repeat.tool === tool),
+    ),
+  );
+};
+
 export const mcpStdioSliceInvariants = (observed: McpStdioSliceObservation): InvariantResult[] => [
   verdict(
     'mcp-audit-initial-chain',
@@ -1148,12 +1250,10 @@ export const mcpStdioSliceInvariants = (observed: McpStdioSliceObservation): Inv
   verdict('mcp-query-waits-on-cli-created-action', waitFailures(observed)),
   verdict('mcp-query-human-only-kind-unknown', humanOnlyFailures(observed)),
   verdict('mcp-exchange-proposal-awaits-human', awaitsHumanFailures(observed)),
-  verdict('mcp-exchange-proposal-replays-key', replayFailures(observed)),
   verdict('mcp-exchange-human-runs-named-decision-command', namedDecisionFailures(observed)),
   verdict('mcp-exchange-query-follows-action-out-of-approval', followFailures(observed)),
   verdict('mcp-exchange-one-venue-submission', venueFailures(observed)),
   verdict('mcp-standing-request-names-decide-command', requestNamesDecisionFailures(observed)),
-  verdict('mcp-standing-request-replays-key', requestReplayFailures(observed)),
   verdict('mcp-standing-human-runs-named-accept-command', namedAcceptFailures(observed)),
   verdict('mcp-standing-query-shows-authorization', grantShownFailures(observed)),
   verdict(
@@ -1173,12 +1273,12 @@ export const mcpStdioSliceInvariants = (observed: McpStdioSliceObservation): Inv
   verdict('mcp-connection-request-missing-scope', connectionMissingScopeFailures(observed)),
   verdict('mcp-connection-request-pending-on-fixture-rail', connectionPendingFailures(observed)),
   verdict('mcp-connection-request-names-fulfill-command', connectionNamedCommandFailures(observed)),
-  verdict('mcp-connection-request-replays-key', connectionReplayFailures(observed)),
   verdict('mcp-connection-query-reads-and-lists-request', connectionQueryFailures(observed)),
   verdict(
     'mcp-connection-query-other-principal-unknown',
     connectionOtherPrincipalFailures(observed),
   ),
+  verdict('mcp-keyed-tools-repeat-same-key', keyedToolsRepeatFailures(observed)),
   verdict(
     'mcp-no-credential-secret',
     observed.secretFound.map((artifact) => `${artifact} contains credential material`),
@@ -1453,6 +1553,11 @@ const resumeStepsSchema = z.object({
   commands: z.array(z.string().startsWith('stendar ')).min(1),
 });
 
+const observedCalls = (
+  ...calls: readonly (McpToolCallEvidence | undefined)[]
+): readonly McpToolCallEvidence[] =>
+  calls.filter((call): call is McpToolCallEvidence => call !== undefined);
+
 const capabilitiesPrincipalId = (session: McpStdioEvidence) =>
   capabilitiesSchema.safeParse(session.capabilities.structuredContent).data?.result.principal
     .principalId;
@@ -1466,9 +1571,9 @@ const runEmergency = async (
   },
 ): Promise<McpEmergencyObservation> => {
   const unfinished: McpEmergencyObservation = {
-    cancel: undefined,
+    cancels: [],
     cancelledRead: undefined,
-    stop: undefined,
+    stops: [],
     stoppedRead: undefined,
     denied: undefined,
     resume: { kind: 'not-run' },
@@ -1482,26 +1587,40 @@ const runEmergency = async (
     name: 'stendar_query',
     arguments: { kind: 'action.read', arguments: { actionId } },
   });
+  const cancelCall: McpToolCall = {
+    name: 'stendar_action_cancel',
+    arguments: { idempotencyKey: cancelKey, actionId: above },
+  };
+  const stopCall: McpToolCall = {
+    name: 'stendar_emergency_stop',
+    arguments: {
+      idempotencyKey: stopKey,
+      scope: { kind: 'self', principalKind: 'agent', principalId },
+    },
+  };
   const emergencySession = await runSession(
     context,
     exchangeProtocol,
     [
-      { name: 'stendar_action_cancel', arguments: { idempotencyKey: cancelKey, actionId: above } },
+      cancelCall,
+      cancelCall,
       readCall(above),
-      {
-        name: 'stendar_emergency_stop',
-        arguments: {
-          idempotencyKey: stopKey,
-          scope: { kind: 'self', principalKind: 'agent', principalId },
-        },
-      },
+      stopCall,
+      stopCall,
       readCall(observed.waiting.id),
       { name: 'stendar_exchange_plan', arguments: buyPlanInput(aboveLimitsBuy) },
     ],
     emergencySessions.stop,
   );
-  const [cancel, cancelledRead, stop, stoppedRead, deniedPlan] = emergencySession.calls;
-  const afterStop = { ...unfinished, cancel, cancelledRead, stop, stoppedRead };
+  const [cancel, cancelRepeat, cancelledRead, stop, stopRepeat, stoppedRead, deniedPlan] =
+    emergencySession.calls;
+  const afterStop = {
+    ...unfinished,
+    cancels: observedCalls(cancel, cancelRepeat),
+    cancelledRead,
+    stops: observedCalls(stop, stopRepeat),
+    stoppedRead,
+  };
   const deniedCall = proposeCallFor(deniedPlan, 'mcp-emergency-denied-01');
   const denied =
     deniedCall === undefined
@@ -1761,12 +1880,10 @@ export const mcpStdioSliceScenario: ScenarioModule = {
     'mcp-query-waits-on-cli-created-action',
     'mcp-query-human-only-kind-unknown',
     'mcp-exchange-proposal-awaits-human',
-    'mcp-exchange-proposal-replays-key',
     'mcp-exchange-human-runs-named-decision-command',
     'mcp-exchange-query-follows-action-out-of-approval',
     'mcp-exchange-one-venue-submission',
     'mcp-standing-request-names-decide-command',
-    'mcp-standing-request-replays-key',
     'mcp-standing-human-runs-named-accept-command',
     'mcp-standing-query-shows-authorization',
     'mcp-standing-inside-limits-executes-under-authorization',
@@ -1780,9 +1897,9 @@ export const mcpStdioSliceScenario: ScenarioModule = {
     'mcp-connection-request-missing-scope',
     'mcp-connection-request-pending-on-fixture-rail',
     'mcp-connection-request-names-fulfill-command',
-    'mcp-connection-request-replays-key',
     'mcp-connection-query-reads-and-lists-request',
     'mcp-connection-query-other-principal-unknown',
+    'mcp-keyed-tools-repeat-same-key',
     'mcp-no-credential-secret',
     'mcp-audit-final-chain',
   ],

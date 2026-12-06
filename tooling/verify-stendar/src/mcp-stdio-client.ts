@@ -38,6 +38,7 @@ export interface McpStdioEvidence {
   readonly tools: readonly {
     readonly name: string;
     readonly description: string | null;
+    readonly inputSchema: unknown;
     readonly annotations: unknown;
     readonly ui: unknown;
   }[];
@@ -359,6 +360,7 @@ export async function driveMcpStdio(
       tools: listed.tools.map((tool) => ({
         name: tool.name,
         description: tool.description ?? null,
+        inputSchema: tool.inputSchema,
         annotations: tool.annotations,
         ui: recordOf(tool._meta)?.ui ?? null,
       })),
