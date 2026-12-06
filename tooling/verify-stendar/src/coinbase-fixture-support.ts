@@ -5,11 +5,12 @@ import type {
   CoinbaseFixtureRecord,
 } from '@stendar/verification-venue/coinbase';
 
-import { runCliAtTerminal, unparsed } from './scenario-support.js';
+import { observedStdout } from './financial-support.js';
+import { runCliAtTerminal } from './scenario-support.js';
 import type { ScenarioContext } from './types.js';
 
 export const coinbaseFixtureProductId = 'BTC-USD';
-export const enableLivePrompt = 'Type enable to continue: ';
+const enableLivePrompt = 'Type enable to continue: ';
 
 export interface CoinbaseFixtureKey {
   readonly keyName: string;
@@ -93,14 +94,6 @@ export const enableLiveArguments = (input: {
   '--accept-weak-recovery',
 ];
 
-const parsedLine = (line: string): unknown => {
-  try {
-    return JSON.parse(line);
-  } catch {
-    return unparsed;
-  }
-};
-
 export const enableLiveAtTerminal = async (context: ScenarioContext, args: readonly string[]) => {
   const run = await runCliAtTerminal(context, {
     args,
@@ -110,7 +103,7 @@ export const enableLiveAtTerminal = async (context: ScenarioContext, args: reado
     status: run.status,
     stdout: run.stdout,
     transcript: run.transcript,
-    output: parsedLine(run.stdout.trim().split('\n').at(-1) ?? ''),
+    output: observedStdout({ stdout: run.stdout.trim().split('\n').at(-1) ?? '' }),
     confirmed: run.transcript.includes(enableLivePrompt),
   };
 };

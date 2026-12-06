@@ -10,17 +10,6 @@ import {
 } from '../src/scenarios/coinbase-market-order.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
 
-const invariantIds = [
-  'market-connection-added-and-enabled',
-  'market-agent-buy-by-quote-notional',
-  'market-human-sell-by-quantity',
-  'market-actions-and-books',
-  'market-global-stop-denies',
-  'market-human-cancel',
-  'market-live-disabled-denies',
-  'market-audit-intact',
-];
-
 const trade = (
   side: 'BUY' | 'SELL',
   worstPrice: string,
@@ -33,6 +22,7 @@ const trade = (
   decisionOutcome: 'approved_once',
   finalState: 'succeeded',
   filledQuantity: '0.0010',
+  createRequests: 1,
   fixtureOrder: {
     side,
     orderType: 'SOR_LIMIT_IOC',
@@ -118,19 +108,20 @@ describe('coinbase-market-order scenario declaration', () => {
     expect(coinbase.data?.permissions.canTransfer).toBe(false);
   });
 
-  it('declares the invariant IDs that the invariant function reports, none shared with another scenario', () => {
-    expect(coinbaseMarketOrderScenario.invariantIds).toEqual(invariantIds);
+  it('declares invariant IDs that no other scenario declares', () => {
     const others = productionScenarios
       .filter((scenario) => scenario !== coinbaseMarketOrderScenario)
       .flatMap((scenario) => scenario.invariantIds);
-    expect(invariantIds.filter((id) => others.includes(id))).toEqual([]);
+    expect(coinbaseMarketOrderScenario.invariantIds.filter((id) => others.includes(id))).toEqual(
+      [],
+    );
   });
 });
 
 describe('coinbase-market-order invariants', () => {
   it('passes every invariant, in declaration order, for an agent market buy and a human market sell that fill, a global stop, a human cancel, and live trading turned off', () => {
     const results = coinbaseMarketOrderInvariants(passing);
-    expect(results.map((result) => result.id)).toEqual(invariantIds);
+    expect(results.map((result) => result.id)).toEqual(coinbaseMarketOrderScenario.invariantIds);
     expect(results.filter((result) => result.status !== 'passed')).toEqual([]);
   });
 
@@ -172,6 +163,12 @@ describe('coinbase-market-order invariants', () => {
     expect(
       failedIds({ ...passing, buy: trade('BUY', '60100', { planQuantity: '0.00100001' }) }),
     ).toEqual(['market-agent-buy-by-quote-notional']);
+  });
+
+  it('market-agent-buy-by-quote-notional fails when one approval sends two create requests to Coinbase', () => {
+    expect(failedIds({ ...passing, buy: trade('BUY', '60100', { createRequests: 2 }) })).toEqual([
+      'market-agent-buy-by-quote-notional',
+    ]);
   });
 
   it('market-human-sell-by-quantity fails when the sell reaches Coinbase as a plain market order', () => {

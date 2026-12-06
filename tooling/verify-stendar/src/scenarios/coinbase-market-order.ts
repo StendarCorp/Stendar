@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-
 import type {
   CoinbaseFixtureConfigurationInput,
   CoinbaseFixtureOrdersRecord,
@@ -32,11 +30,10 @@ import {
   waitForTrustedClock,
 } from '../financial-support.js';
 import { openMcpStdioSession, type McpToolCallEvidence } from '../mcp-stdio-client.js';
-import { inheritedProcessEnvironment } from '../process-environment.js';
 import { recordOf, sameAmount, serialized, textOf, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
-import { exchangeProtocol, writeCredentialFile } from './mcp-stdio-slice.js';
+import { exchangeProtocol, scratchMcpLaunch, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const portfolioUuid = '4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56';
 const accountId = `coinbase:fixture:${portfolioUuid}`;
@@ -103,6 +100,7 @@ export interface MarketTradeObservation {
   readonly decisionOutcome: string | null;
   readonly finalState: string;
   readonly filledQuantity: string | null;
+  readonly createRequests: number;
   readonly fixtureOrder: FixtureOrderView | null;
 }
 
@@ -182,6 +180,11 @@ const tradeFailures = (
   }
   if (!sameAmount(trade.filledQuantity, expected.quantity)) {
     failures.push(`${label} filled ${String(trade.filledQuantity)}, expected ${expected.quantity}`);
+  }
+  if (trade.createRequests !== 1) {
+    failures.push(
+      `${label} sent ${trade.createRequests} create requests to the fixture, expected 1`,
+    );
   }
   const order = trade.fixtureOrder;
   if (
@@ -512,19 +515,13 @@ const agentPlanAndPropose = async (
   context: ScenarioContext,
   connectionId: string,
 ): Promise<ProposalAttempt> => {
-  const session = await openMcpStdioSession({
-    command: context.mcp.command,
-    args: [...context.mcp.args, '--credential', agentCredentialName],
-    cwd: context.root,
-    env: {
-      ...inheritedProcessEnvironment(),
-      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(context.scratchRoot, 'config'),
-      STENDAR_LOCAL_RUNTIME_STATE_DIR: join(context.scratchRoot, 'state'),
-    },
-    protocol: exchangeProtocol,
-    stderrPath: join(context.evidenceRoot, agentMcpStderrArtifact),
-    signal: context.signal,
-  });
+  const session = await openMcpStdioSession(
+    scratchMcpLaunch(context, {
+      credential: agentCredentialName,
+      protocol: exchangeProtocol,
+      stderrArtifact: agentMcpStderrArtifact,
+    }),
+  );
   try {
     const planned = await session.callTool({
       name: 'stendar_exchange_plan',
@@ -601,9 +598,11 @@ const approveAndSettle = async (
       decisionOutcome: null,
       finalState: 'not-proposed',
       filledQuantity: null,
+      createRequests: 0,
       fixtureOrder: null,
     };
   }
+  const createsBefore = await fixture.createRequests(context);
   const decided = await approveAtTerminal(context, [
     'proposals',
     'decide',
@@ -617,6 +616,7 @@ const approveAndSettle = async (
     fillWaitMilliseconds,
   );
   const fixtureOrder = await lastFixtureOrder(context);
+  const createsAfter = await fixture.createRequests(context);
   context.writeEvidence(
     artifacts.settlement,
     serialized({
@@ -631,6 +631,7 @@ const approveAndSettle = async (
     decisionOutcome: textOf(recordOf(decided.output)?.outcome),
     finalState: final.state ?? 'unparsed',
     filledQuantity: final.filledQuantity,
+    createRequests: createsAfter - createsBefore,
     fixtureOrder,
   };
 };
@@ -682,7 +683,7 @@ const addConnection = async (context: ScenarioContext) => {
   };
 };
 
-const controlsDocument = async (context: ScenarioContext, connectionId: string) => {
+const readControls = async (context: ScenarioContext, connectionId: string) => {
   const shown = await runHuman(context, ['capability-controls', 'show', connectionId]);
   return { result: shown.result, document: recordOf(recordOf(shown.output)?.document) };
 };
@@ -692,7 +693,7 @@ const enableLive = async (context: ScenarioContext, connectionId: string) => {
     context,
     enableLiveArguments({ connectionId, orderTypes: ['market'] }),
   );
-  const shown = await controlsDocument(context, connectionId);
+  const shown = await readControls(context, connectionId);
   context.writeEvidence(
     'market-04-enable-live.json',
     serialized({
@@ -828,7 +829,12 @@ const humanCancelFlow = async (context: ScenarioContext, connectionId: string) =
   );
   if (attempt.kind === 'not-proposed') {
     context.writeEvidence('market-13-human-cancel.json', serialized(attempt.evidence));
-    return { stateBeforeCancel: null, cancelExitCode: null, finalState: null, createRequests: 0 };
+    return {
+      stateBeforeCancel: null,
+      cancelExitCode: null,
+      finalState: null,
+      createRequests: (await fixture.createRequests(context)) - createsBefore,
+    };
   }
   const waiting = await showAction(context, attempt.actionId);
   const cancelled = await runHuman(context, ['actions', 'cancel', attempt.actionId]);
@@ -858,7 +864,7 @@ const humanCancelFlow = async (context: ScenarioContext, connectionId: string) =
 
 const liveDisabledFlow = async (context: ScenarioContext, connectionId: string) => {
   const disabled = await runHuman(context, ['capability-controls', 'disable', connectionId]);
-  const shown = await controlsDocument(context, connectionId);
+  const shown = await readControls(context, connectionId);
   context.writeEvidence(
     'market-14-live-disabled.json',
     serialized({
