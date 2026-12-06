@@ -359,7 +359,7 @@ describe('generated secret filename policy', () => {
     }
   });
 
-  it('prints the history scan configuration with every history fixture path, and refuses to judge history fixtures in a shallow checkout', () => {
+  it('checks a fresh working tree but requires fixture provenance to print history scan configuration', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'secret-path-history-'));
     const shallowDir = `${workDir}-shallow`;
     try {
@@ -381,10 +381,35 @@ describe('generated secret filename policy', () => {
         spawnSync('git', ['clone', '--quiet', '--depth', '1', `file://${workDir}`, shallowDir])
           .status,
       ).toBe(0);
-      const shallow = spawnSync(process.execPath, [join(shallowDir, script)], {
+      expect(
+        spawnSync('git', ['checkout', '--quiet', '--orphan', 'snapshot'], { cwd: workDir }).status,
+      ).toBe(0);
+      expect(
+        spawnSync('git', [...fixtureIdentity, 'commit', '--quiet', '-m', 'snapshot'], {
+          cwd: workDir,
+        }).status,
+      ).toBe(0);
+      const workingTree = spawnSync(process.execPath, [join(workDir, script)], {
+        encoding: 'utf8',
+      });
+      expect(workingTree.status, workingTree.stderr).toBe(0);
+      const missingHistory = spawnSync(
+        process.execPath,
+        [join(workDir, script), '--history-config'],
+        {
+          encoding: 'utf8',
+        },
+      );
+      expect(missingHistory.status).toBe(1);
+      expect(missingHistory.stdout).toBe('');
+      expect(missingHistory.stderr).toContain(
+        'never held the secret its history scanner fixture names',
+      );
+      const shallow = spawnSync(process.execPath, [join(shallowDir, script), '--history-config'], {
         encoding: 'utf8',
       });
       expect(shallow.status).toBe(1);
+      expect(shallow.stdout).toBe('');
       expect(shallow.stderr).toContain(
         'this checkout lacks the full history that proves them. Fetch the full history with git fetch --unshallow',
       );
