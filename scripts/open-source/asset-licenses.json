@@ -6,6 +6,20 @@
       "Copyright 2026 Stendar Corp. The Stendar logo is a trademark of Stendar Corp. The licences of the Stendar software give you rights in the code. They do not give you rights in the Stendar logo. The trademark policy at https://stendar.com/legal/trademark-policy says how you may use it."
     ]
   },
+  ".github/stendar-readme-logo-dark.png": {
+    "source": "The Stendar logo on the GitHub dark background for the README in a dark theme, made by Stendar Corp.",
+    "license": "LicenseRef-Stendar-Marks",
+    "text": [
+      "Copyright 2026 Stendar Corp. The Stendar logo is a trademark of Stendar Corp. The licences of the Stendar software give you rights in the code. They do not give you rights in the Stendar logo. The trademark policy at https://stendar.com/legal/trademark-policy says how you may use it."
+    ]
+  },
+  ".github/stendar-readme-logo.png": {
+    "source": "The Stendar logo on a dark tile for the README in a light theme, made by Stendar Corp.",
+    "license": "LicenseRef-Stendar-Marks",
+    "text": [
+      "Copyright 2026 Stendar Corp. The Stendar logo is a trademark of Stendar Corp. The licences of the Stendar software give you rights in the code. They do not give you rights in the Stendar logo. The trademark policy at https://stendar.com/legal/trademark-policy says how you may use it."
+    ]
+  },
   "docs/public/social-card.png": {
     "source": "The Stendar docs link preview image, made by Stendar Corp.",
     "license": "LicenseRef-Stendar-Marks",

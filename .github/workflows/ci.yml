@@ -389,26 +389,31 @@ jobs:
   pull-request-checks:
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: Pull request checks
-    needs: [pull-request-static, pull-request-unit-tests, pull-request-model]
+    needs: [pull-request-static, pull-request-unit-tests, pull-request-model, integration-test]
     runs-on: ubuntu-slim
     permissions: {}
-    timeout-minutes: 5
+    timeout-minutes: 2
     steps:
-      - name: Require every fast-lane job to pass
+      - name: Require fast checks and merge group Integration to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          STATIC_RESULT: ${{ needs.pull-request-static.result }}
+          UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
+          MODEL_RESULT: ${{ needs.pull-request-model.result }}
+          INTEGRATION_RESULT: ${{ needs.integration-test.result }}
         shell: bash
         run: |
           set -euo pipefail
-          echo "Fast-lane results: ${RESULTS}"
-          if [ -z "${RESULTS}" ]; then
-            exit 1
+          require_success() {
+            printf '%s: %s\n' "$1" "${2:-missing}"
+            test "$2" = success
+          }
+
+          require_success pull-request-static "$STATIC_RESULT"
+          require_success pull-request-unit-tests "$UNIT_RESULT"
+          require_success pull-request-model "$MODEL_RESULT"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            require_success integration-test "$INTEGRATION_RESULT"
           fi
-          for result in ${RESULTS}; do
-            if [ "${result}" != success ]; then
-              exit 1
-            fi
-          done
 
   static-analysis:
     name: Static analysis
@@ -770,6 +775,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 10
 
   integration-test:
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}
     name: Integration tests (ubuntu-latest)
     needs: scope
     runs-on: ubuntu-latest
