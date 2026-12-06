@@ -26,6 +26,7 @@ export default defineConfig({
   root,
   resolve: { alias: slice.sourcePackages.flatMap(sourceAliases) },
   test: {
+    globalSetup: [fileURLToPath(new URL('../../../tests/isolated-home.ts', import.meta.url))],
     globals: false,
     environment: 'node',
     env: { TZ: 'UTC' },

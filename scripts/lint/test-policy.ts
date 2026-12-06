@@ -38,6 +38,15 @@ const testNames: ReadonlySet<unknown> = new Set([
   'fdescribe',
 ]);
 const conditionalMethods: ReadonlySet<unknown> = new Set(['skipIf', 'runIf']);
+const childProcessCalls: ReadonlySet<unknown> = new Set([
+  'spawn',
+  'spawnSync',
+  'exec',
+  'execSync',
+  'execFile',
+  'execFileSync',
+  'fork',
+]);
 const forbiddenMethods: ReadonlySet<unknown> = new Set(['only', 'skip', 'todo']);
 
 const testCallees: ReadonlySet<unknown> = new Set(['it', 'test']);
@@ -1093,6 +1102,66 @@ const plugin: Plugin = {
               messageId: 'untyped',
               data: { name: [...modifiers, names.at(-1)].join('.') },
             });
+          },
+        };
+      },
+    },
+    'child-home': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          homeless:
+            "Found a child process environment that sets neither HOME nor a spread environment. The child then finds the developer's real home from the account database, outside the temporary home that tests/isolated-home.ts gives the run, and can reach the real Stendar install. Spread isolatedChildEnvironment() from tests/isolated-home.ts into it. A suppression comment is not the fix.",
+        },
+      },
+      create(context) {
+        const sourceCode = context.sourceCode;
+        const environments = (node: Node | null | undefined, seen: Set<Node>): Node[] => {
+          const current = unwrapped(node);
+          if (!current || seen.has(current)) return [];
+          seen.add(current);
+          if (current.type === 'ObjectExpression') return [current];
+          if (current.type === 'LogicalExpression')
+            return [...environments(current.left, seen), ...environments(current.right, seen)];
+          if (current.type === 'ConditionalExpression')
+            return [
+              ...environments(current.consequent, seen),
+              ...environments(current.alternate, seen),
+            ];
+          if (current.type !== 'Identifier') return [];
+          const definition = binding(current, sourceCode)?.defs[0];
+          return definition?.type === 'Variable' &&
+            definition.parent?.type === 'VariableDeclaration' &&
+            definition.parent.kind === 'const' &&
+            definition.node.type === 'VariableDeclarator' &&
+            definition.node.id.type === 'Identifier'
+            ? environments(definition.node.init, seen)
+            : [];
+        };
+        const homeless = (environment: Node): boolean =>
+          environment.type === 'ObjectExpression' &&
+          environment.properties.every(
+            (property) =>
+              property.type !== 'SpreadElement' &&
+              (property.computed || nameOrValue(property.key) !== 'HOME'),
+          );
+        return {
+          CallExpression(node) {
+            if (!childProcessCalls.has(calleePath(node.callee)?.split('.').at(-1))) return;
+            for (const argument of node.arguments) {
+              const options = unwrapped(argument);
+              if (options?.type !== 'ObjectExpression') continue;
+              for (const property of options.properties) {
+                if (property.type === 'SpreadElement' || property.computed) continue;
+                if (nameOrValue(property.key) !== 'env') continue;
+                const value = property.shorthand ? property.key : property.value;
+                for (const environment of environments(value, new Set())) {
+                  if (homeless(environment))
+                    context.report({ node: environment, messageId: 'homeless' });
+                }
+              }
+            }
           },
         };
       },

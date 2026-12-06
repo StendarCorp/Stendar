@@ -5,25 +5,51 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { createVitest, parseCLI } from 'vitest/node';
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
+import { isolatedHomeSetup } from '../../tests/isolated-home.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 
 const scriptPath = fileURLToPath(import.meta.url);
 export const testCandidate = /(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 const strings = Schema.Array(Schema.String);
-const discoverySchema = Schema.Struct({ files: strings, testProjects: strings });
+const projectSetupSchema = Schema.Struct({ config: Schema.String, globalSetup: strings });
+const discoverySchema = Schema.Struct({
+  files: strings,
+  testProjects: strings,
+  projectSetups: Schema.Array(projectSetupSchema),
+});
 const manifestScriptsSchema = Schema.Struct({
   scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 
-type Discovery = { readonly files: readonly string[]; readonly testProjects: readonly string[] };
+export const isolatedHomeSetupPath = relative(
+  resolve(dirname(scriptPath), '../..'),
+  isolatedHomeSetup,
+)
+  .split(path.sep)
+  .join('/');
+const vitestConfig = /(?:^|\/)vitest\.config\.[cm]?[jt]s$/u;
+const setupReference = /new URL\(\s*'([^']+)',\s*import\.meta\.url\s*\)/gu;
+
+type ProjectSetup = { readonly config: string; readonly globalSetup: readonly string[] };
+
+type Discovery = {
+  readonly files: readonly string[];
+  readonly testProjects: readonly string[];
+  readonly projectSetups: readonly ProjectSetup[];
+};
 
 export type TestDiscoveryReport = {
   issues: string[];
   candidates: number;
   commands: string[];
   discovered: string[];
-  discoveries: { command: string; testProjects: string[]; files: string[] }[];
+  discoveries: {
+    command: string;
+    testProjects: string[];
+    files: string[];
+    projectSetups: ProjectSetup[];
+  }[];
 };
 
 function trackedFiles(repoRoot: string): string[] {
@@ -166,6 +192,10 @@ async function discoverVitest({
     }
     const specifications = await vitest.globTestSpecifications(filter);
     const canonicalRoot = realpathSync(repoRoot);
+    const repositoryPath = (file: string): string =>
+      relative(canonicalRoot, existsSync(file) ? realpathSync(file) : file)
+        .split(path.sep)
+        .join('/');
     return {
       files: specifications.map((specification) =>
         relative(canonicalRoot, realpathSync(specification.moduleId)).split(path.sep).join('/'),
@@ -182,6 +212,12 @@ async function discoverVitest({
             ),
         ),
       ].sort(),
+      projectSetups: vitest.projects.map((project) => ({
+        config: project.vite.config.configFile
+          ? repositoryPath(project.vite.config.configFile)
+          : `${repositoryPath(project.config.root)}/ (no Vitest config file)`,
+        globalSetup: [project.config.globalSetup].flat().map(repositoryPath),
+      })),
     };
   } finally {
     await vitest.close();
@@ -230,7 +266,11 @@ export async function checkTestDiscovery({
       const label = `${manifestPath}#${name}`;
       try {
         const args = directCommand(command);
-        const { files, testProjects } = await discover({ repoRoot, workspace, args });
+        const { files, testProjects, projectSetups } = await discover({
+          repoRoot,
+          workspace,
+          args,
+        });
         for (const file of files) discovered.add(file);
         discoveries.push({
           command: label,
@@ -241,6 +281,7 @@ export async function checkTestDiscovery({
             discoveredProjects: testProjects,
           }),
           files: [...files].sort(),
+          projectSetups: [...projectSetups],
         });
         commands.push(label);
       } catch (error) {
@@ -267,6 +308,40 @@ export async function checkTestDiscovery({
     discoveries,
   };
 }
+
+const setupAdvice = (config: string): string =>
+  `${config}: add ${isolatedHomeSetupPath} to test.globalSetup as fileURLToPath(new URL('<path from the config to ${isolatedHomeSetupPath}>', import.meta.url)), so its tests run in a temporary home and never reach the developer's real Stendar install.`;
+
+const referencesSetup = (config: { readonly path: string; readonly text: string }): boolean =>
+  [...config.text.matchAll(setupReference)].some(
+    (match) =>
+      path.posix.join(path.posix.dirname(config.path), match[1] ?? '') === isolatedHomeSetupPath,
+  );
+
+export function checkIsolatedHome(
+  report: Pick<TestDiscoveryReport, 'discoveries'>,
+  configs: readonly { readonly path: string; readonly text: string }[],
+): string[] {
+  const projects = report.discoveries.flatMap(({ projectSetups }) => projectSetups);
+  const loaded = new Set(projects.map(({ config }) => config));
+  const missing = new Set([
+    ...projects
+      .filter(({ globalSetup }) => !globalSetup.includes(isolatedHomeSetupPath))
+      .map(({ config }) => config),
+    ...configs
+      .filter((config) => !loaded.has(config.path) && !referencesSetup(config))
+      .map((config) => config.path),
+  ]);
+  return [...missing].sort().map(setupAdvice);
+}
+
+export const trackedVitestConfigs = (
+  repoRoot: string,
+  files: readonly string[],
+): { readonly path: string; readonly text: string }[] =>
+  files
+    .filter((file) => vitestConfig.test(file))
+    .map((file) => ({ path: file, text: readFileSync(join(repoRoot, file), 'utf8') }));
 
 function requiredArgument(index: number): string {
   const value = process.argv[index];
@@ -390,13 +465,17 @@ if (process.argv[2] === '--discover') {
   const files = trackedFiles(repoRoot);
   const result = await checkTestDiscovery({ repoRoot, trackedFiles: files });
   const typecheck = await checkTestTypecheck({ repoRoot, trackedFiles: files });
-  const issues = [...result.issues, ...typecheck.issues];
+  const issues = [
+    ...result.issues,
+    ...checkIsolatedHome(result, trackedVitestConfigs(repoRoot, files)),
+    ...typecheck.issues,
+  ];
   if (issues.length) {
     process.stderr.write(`${issues.join('\n')}\n`);
     process.exitCode = 1;
   } else {
     process.stdout.write(
-      `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, and ${typecheck.checked} package tests under their package typecheck.\n`,
+      `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, every Vitest config in the temporary home of ${isolatedHomeSetupPath}, and ${typecheck.checked} package tests under their package typecheck.\n`,
     );
   }
 }

@@ -31,6 +31,7 @@ import {
 } from './outcome-unknown.js';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { matching } from '../../../tests/matchers.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const watchedDigests = vi.hoisted(() => ({
   hex: new Set<string>(),
@@ -697,7 +698,7 @@ const onTerminal = async (
     'python3',
     ['-I', '-c', ptyDriver, JSON.stringify({ ...launch, steps, seconds: 150 })],
     {
-      env: { PATH: process.env.PATH },
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
       stdio: [
         'ignore',
         'pipe',
@@ -4017,8 +4018,8 @@ describe("the agent's own computer profile", () => {
   it('takes the typing that follows a confirmed profile change before it refuses an unreadable state directory, so a later read finds none of it', async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
-      await mkdir(join(paths.home, 'stendar'));
+      const state = join(paths.home, 'stendar-dev', 'state');
+      await mkdir(join(paths.home, 'stendar-dev'));
       await symlink(state, state);
       const stdin = new AnsweringTerminal([`yes\r${typedAfterAnAnswer}`]);
 
@@ -4099,7 +4100,7 @@ describe("the agent's own computer profile", () => {
     },
   );
 
-  it('records the agent computer profile once the person types yes to its four statements, with its state in ~/stendar/state', async () => {
+  it('records the agent computer profile once the person types yes to its four statements, with its state in ~/stendar-dev/state', async () => {
     const paths = await agentHome();
     try {
       await mkdir(join(paths.home, '.local', 'state', 'stendar'), { recursive: true, mode: 0o700 });
@@ -4120,7 +4121,7 @@ describe("the agent's own computer profile", () => {
         expect(setup.err).toContain(statement);
       }
       expect(setup.err).toContain("Type yes to use the agent's own computer profile: ");
-      const stateDirectory = join(paths.home, 'stendar', 'state');
+      const stateDirectory = join(paths.home, 'stendar-dev', 'state');
       expect(await recorded(paths.record)).toEqual({
         version: 'install-profile.v1',
         profile: 'agent-computer',
@@ -4162,7 +4163,7 @@ describe("the agent's own computer profile", () => {
   it('switches an enrolled install between profiles in one step and keeps its state directory', async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, '.local', 'state', 'stendar');
+      const state = join(paths.home, '.local', 'state', 'stendar-dev');
       await mkdir(state, { recursive: true, mode: 0o700 });
       await writeFile(join(state, 'product.sqlite'), '');
       await writeFile(join(paths.config, 'installation-trust.json'), '{}\n');
@@ -4208,10 +4209,10 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it('finds ~/stendar/state again when an enrolled install records the agent computer profile after its record was removed, even when the default directory exists', async () => {
+  it('finds ~/stendar-dev/state again when an enrolled install records the agent computer profile after its record was removed, even when the default directory exists', async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
+      const state = join(paths.home, 'stendar-dev', 'state');
       await mkdir(state, { recursive: true, mode: 0o700 });
       await writeFile(join(state, 'product.sqlite'), '');
       await mkdir(join(paths.home, '.local', 'state', 'stendar'), { recursive: true, mode: 0o700 });
@@ -4315,11 +4316,11 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it("refuses the agent's own computer profile and records nothing when it cannot check ~/stendar/state for a database", async () => {
+  it("refuses the agent's own computer profile and records nothing when it cannot check ~/stendar-dev/state for a database", async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
-      await mkdir(join(paths.home, 'stendar'));
+      const state = join(paths.home, 'stendar-dev', 'state');
+      await mkdir(join(paths.home, 'stendar-dev'));
       await symlink(state, state);
 
       const setup = await run(['setup', '--profile', 'agent-computer'], {
@@ -4339,10 +4340,10 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it("refuses the agent's own computer profile and records nothing when ~/stendar/state holds a database that no record in the fresh config ties to this install", async () => {
+  it("refuses the agent's own computer profile and records nothing when ~/stendar-dev/state holds a database that no record in the fresh config ties to this install", async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
+      const state = join(paths.home, 'stendar-dev', 'state');
       await mkdir(state, { recursive: true, mode: 0o700 });
       await writeFile(join(state, 'product.sqlite'), '');
 

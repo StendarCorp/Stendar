@@ -167,6 +167,7 @@ describe('installation layout socket path', () => {
   const uid = String(process.getuid?.());
   const socketPathOf = (platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string | undefined => {
     const layout = resolveInstallationLayout({
+      build: 'release',
       platform,
       env: { HOME: '/home/u', ...env },
       systemInstallation: () => false,

@@ -1,12 +1,5 @@
-import {
-  systemInstallationPresent,
-  readInstallationProfileRecord,
-} from '@stendar/client-protocol/installation';
-import {
-  checkAgentRemoteToken,
-  resolveInstallationLayout,
-  agentConfigDirectory,
-} from '@stendar/control/lifecycle';
+import { resolveRunningInstallationLayout } from '@stendar/client-protocol/installation';
+import { checkAgentRemoteToken, agentConfigDirectory } from '@stendar/control/lifecycle';
 
 import { ownAccountHome } from './account-home.js';
 import { readAgentRemoteToken, type CredentialName } from './credential.js';
@@ -23,11 +16,10 @@ export const remoteTokenChecker =
   }) =>
   async (presented: string | undefined): Promise<BearerCheck> => {
     if (presented === undefined) return 'denied';
-    const layout = resolveInstallationLayout({
+    const layout = resolveRunningInstallationLayout({
       platform: config.platform,
       env: config.env,
-      systemInstallation: config.systemInstallation ?? systemInstallationPresent,
-      profileRecord: readInstallationProfileRecord,
+      systemInstallation: config.systemInstallation,
     });
     if (layout.kind !== 'located') return 'denied';
     const read = await readAgentRemoteToken({
