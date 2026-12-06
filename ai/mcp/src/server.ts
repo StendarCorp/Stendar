@@ -37,7 +37,10 @@ import {
   proposalCardAnswerContract,
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
-import { isPostHandlerInvocationRejectionCode } from '@stendar/control/contracts';
+import {
+  isPostHandlerInvocationRejectionCode,
+  OperationLifecycleSchema,
+} from '@stendar/control/contracts';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
   BlockerSchema,
@@ -919,9 +922,34 @@ type Read<T> =
   | { readonly kind: 'read'; readonly value: T }
   | { readonly kind: 'stopped'; readonly failure: Failure };
 
+const KEY_RECOVERY = 'idempotency-binding';
+
+interface Recovery {
+  readonly lifecycle: { readonly recovery: { readonly kind: string } };
+}
+
+interface KeyRecovery {
+  readonly lifecycle: { readonly recovery: { readonly kind: typeof KEY_RECOVERY } };
+}
+
+const recoversByKey = <Described extends Recovery>(
+  described: Described,
+): described is Described & KeyRecovery => described.lifecycle.recovery.kind === KEY_RECOVERY;
+
+const DescribedRecoverySchema = z
+  .object({
+    lifecycle: z.object({ recovery: OperationLifecycleSchema.shape.recovery }).loose(),
+  })
+  .loose();
+
+interface DescribedOperation {
+  readonly contract: OperationReference;
+  readonly recoverable: boolean;
+}
+
 interface DescribedContracts {
   catalogRevision: string | undefined;
-  readonly contracts: Map<string, OperationReference>;
+  readonly contracts: Map<string, DescribedOperation>;
 }
 
 interface ReadSession {
@@ -953,7 +981,7 @@ const openSession = async (
 };
 
 type Description =
-  | { readonly kind: 'described'; readonly contract: OperationReference }
+  | ({ readonly kind: 'described' } & DescribedOperation)
   | { readonly kind: 'undescribed' };
 
 const describedContract = async (
@@ -963,11 +991,16 @@ const describedContract = async (
   const { described } = session;
   const cacheMatchesSession = () => described.catalogRevision === session.catalogRevision;
   const cached = cacheMatchesSession() ? described.contracts.get(operationId) : undefined;
-  if (cached !== undefined) return { kind: 'described', contract: cached };
+  if (cached !== undefined) return { kind: 'described', ...cached };
   const description = await session.client.describe(operationId);
   if (description.kind !== 'operation-described') return { kind: 'undescribed' };
-  if (cacheMatchesSession()) described.contracts.set(operationId, description.contract);
-  return { kind: 'described', contract: description.contract };
+  const artifact = DescribedRecoverySchema.safeParse(description.artifact);
+  const operation = {
+    contract: description.contract,
+    recoverable: artifact.success && recoversByKey(artifact.data),
+  };
+  if (cacheMatchesSession()) described.contracts.set(operationId, operation);
+  return { kind: 'described', ...operation };
 };
 
 const rejectionError = (rejection: InvocationRejected): RejectionError => ({
@@ -1091,6 +1124,29 @@ const unknownQueryKind = rejected(
   null,
 );
 
+const NOT_RECOVERABLE = 'This operation cannot be looked up by idempotencyKey.';
+
+const unrecoverableKind = (operationId: OperationReference['operationId']): Failure =>
+  rejected(
+    {
+      code: 'INPUT_INVALID',
+      retryable: false,
+      fieldIssues: [
+        {
+          revision: FIELD_ISSUE_ENVELOPE_REVISION,
+          kind: 'field-issue',
+          path: ['recover'],
+          code: 'INPUT_INVALID',
+          message:
+            operationId === emergencyStopContract.operationId
+              ? `${NOT_RECOVERABLE} Check a stop with ${QUERY_TOOL} of ${EMERGENCY_STOP_LOST_CHECK.arguments.kind}.`
+              : NOT_RECOVERABLE,
+        },
+      ],
+    },
+    null,
+  );
+
 const renameQueryKindIssues = (result: InvocationResult): InvocationResult =>
   result.kind === 'invocation-rejected'
     ? {
@@ -1198,6 +1254,7 @@ const runQuery = async (
   if (description.kind === 'undescribed') return unknownQueryKind;
   const requestId = randomUUID();
   if (input.recover !== undefined) {
+    if (!description.recoverable) return unrecoverableKind(input.kind);
     if (!capabilities.facilities.includes('recover')) {
       return rejected({ code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] }, null);
     }
@@ -1371,15 +1428,12 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
   };
 };
 
-interface DurableContract {
+interface DurableContract extends Recovery {
   readonly operationId: OperationReference['operationId'];
   readonly input: z.ZodType<{ readonly idempotencyKey: string }>;
-  readonly lifecycle: { readonly recovery: { readonly kind: string } };
 }
 
-type ReadAfterLoss<Contract extends DurableContract> = Contract extends {
-  readonly lifecycle: { readonly recovery: { readonly kind: 'idempotency-binding' } };
-}
+type ReadAfterLoss<Contract extends DurableContract> = Contract extends KeyRecovery
   ? []
   : [lost: LostCheck];
 

@@ -145,7 +145,7 @@ The agent builds its self scope, `{ "kind": "self", "principalKind": "agent", "p
 
 ### Queries and waits
 
-The server keeps no list of kinds. It describes each kind once per `catalogRevision` and sends the exact contract version and digest. After a `refresh-contract` rejection, it describes the kind again on the next call. A kind the runtime does not describe to the agent, such as a human-only operation, returns `OPERATION_UNKNOWN` with a field issue at `kind`. A runtime field issue at `queryKind` is renamed to `kind`. `arguments` defaults to `{}`, and the runtime bounds its size.
+The server keeps no list of kinds. It describes each kind once per `catalogRevision` and sends the exact contract version and digest. After a `refresh-contract` rejection, it describes the kind again on the next call. A kind the runtime does not describe to the agent, such as a human-only operation, returns `OPERATION_UNKNOWN` with a field issue at `kind`. A `recover` of a kind whose described contract has no `idempotency-binding` recovery, such as a read or `authority.emergency.stop`, returns `INPUT_INVALID` with a field issue at `recover`, and the server sends no recovery. For the stop, the field issue names `authority.emergency.list` as the check. A runtime field issue at `queryKind` is renamed to `kind`. `arguments` defaults to `{}`, and the runtime bounds its size.
 
 An optional `wait` names `recordType`, `recordId`, `lastObservedVersion`, and a `durationMs` of at least 1. The server waits for the smaller of `durationMs` and the runtime's `maximumWaitMs`, then runs the query. The wait and the query share one request ID per tool call. A rejected wait returns its rejection and runs no query. The result adds:
 

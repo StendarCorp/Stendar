@@ -183,7 +183,7 @@ For `stendar_plan_propose`, `stendar_control_request_create`, `stendar_connectio
 - `record-recovered` names the record, its version, and a continuation that waits on it.
 - `not-found-yet` means local-runtime has no record for the key yet. The call may still be running, so it does not show that the call never took effect. Its guidance gives the same advice about a repeat.
 
-For `stendar_emergency_stop`, which local-runtime cannot look up by key, the check is `stendar_query` of `authority.emergency.list`.
+For `stendar_emergency_stop`, which local-runtime cannot look up by key, the check is `stendar_query` of `authority.emergency.list`. A `recover` check of the stop, or of any other operation that local-runtime cannot look up by key, is rejected with `INPUT_INVALID` and a field issue at `recover`.
 
 A connection that fails before the server sent the call, such as a missing socket, a refused connection, or a reset while connecting, returns `runtime_unreachable` instead. A failed TLS handshake returns `runtime_trust_invalid`. Nothing happened, because local-runtime never received such a call.
 

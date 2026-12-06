@@ -16,9 +16,21 @@ import {
   type ClientProtocolTransportResponse,
   type ProtocolErrorCode,
 } from '@stendar/client-protocol';
+import { enrollmentRequestCreateContract } from '@stendar/connections';
+import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
+import {
+  emergencyListContract,
+  emergencyStopContract,
+  proposalCardAnswerContract,
+} from '@stendar/control/authority/financial-operations';
+import { controlChangeCreateContract } from '@stendar/control/authority/operations';
 import { POST_HANDLER_INVOCATION_REJECTION_CODES } from '@stendar/control/contracts';
+import { makeOperationRegistry } from '@stendar/control/contracts/assembly';
+import { identitySelfReadContract } from '@stendar/control/identity/operations';
 import { resolveInstallationLayout } from '@stendar/control/lifecycle';
+import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { runningBuild } from '@stendar/client-protocol/installation';
+import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -92,6 +104,23 @@ const reference = (operationId: string, character: string) => ({
   outputDigest: digest(character),
   contractDigest: digest(character),
 });
+const neverRun = async (): Promise<never> => {
+  throw new Error('the fake runtime runs no operation handler');
+};
+const registration = makeOperationRegistry(
+  [
+    identitySelfReadContract,
+    lifecycleStatusContract,
+    exchangePlanContract,
+    actionProposeContract,
+    controlChangeCreateContract,
+    enrollmentRequestCreateContract,
+    actionCancelContract,
+    emergencyStopContract,
+    emergencyListContract,
+    proposalCardAnswerContract,
+  ].map((contract) => ({ contract, handler: neverRun })),
+);
 const principal = {
   revision: 'safe-principal-summary.v1',
   kind: 'safe-principal-summary',
@@ -161,7 +190,7 @@ const readyDaemon =
       return ok({
         kind: 'operation-described',
         contract: reference(request.operationId, state.character),
-        artifact: {},
+        artifact: registration.describe(request.operationId)?.artifact ?? {},
       });
     }
     if (request.kind === 'invoke') {
@@ -1882,6 +1911,76 @@ describe('stendar_query recover', () => {
       next: null,
     });
     expect(recoveriesOf(ready.daemon.requests)).toEqual([]);
+  });
+
+  it('sends a recovery for exactly the registered operations whose contract recovers by idempotencyKey, and refuses recover for every other one without reaching the runtime', async () => {
+    const observed = [];
+    for (const { operationId } of registration.snapshot.operations) {
+      const ready = recoveringServer({ kind: 'record-unknown' });
+      const { client } = await connect(ready.config);
+      const result = await callQuery(client, {
+        kind: operationId,
+        recover: { idempotencyKey: 'recover-key-01' },
+      });
+      observed.push({
+        operationId,
+        recovered: recoveriesOf(ready.daemon.requests).map((recovery) => recovery.operationId),
+        answer: result.structuredContent,
+      });
+    }
+
+    expect(observed).toEqual(
+      registration.snapshot.operations.map(({ operationId }) =>
+        registration.resolve(operationId)?.contract.lifecycle.recovery.kind ===
+        'idempotency-binding'
+          ? {
+              operationId,
+              recovered: [operationId],
+              answer: matching.objectContaining({ outcome: 'succeeded' }),
+            }
+          : {
+              operationId,
+              recovered: [],
+              answer: matching.objectContaining({
+                outcome: 'rejected',
+                error: matching.objectContaining({
+                  fieldIssues: [matching.objectContaining({ path: ['recover'] })],
+                }),
+              }),
+            },
+      ),
+    );
+  });
+
+  it('refuses recover of an emergency stop with a field issue that names authority.emergency.list as the check', async () => {
+    const ready = recoveringServer({ kind: 'record-unknown' });
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, {
+      kind: 'authority.emergency.stop',
+      recover: { idempotencyKey: 'stop-key-01' },
+    });
+
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_query',
+      operation: 'authority.emergency.stop',
+      outcome: 'rejected',
+      error: {
+        code: 'INPUT_INVALID',
+        retryable: false,
+        fieldIssues: [
+          {
+            revision: 'field-issue.v1',
+            kind: 'field-issue',
+            path: ['recover'],
+            code: 'INPUT_INVALID',
+            message:
+              'This operation cannot be looked up by idempotencyKey. Check a stop with stendar_query of authority.emergency.list.',
+          },
+        ],
+      },
+      next: null,
+    });
   });
 });
 
