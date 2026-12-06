@@ -38,7 +38,7 @@ const stateDirectory = (): string => {
 const LineSchema = z.object({
   level: z.literal('info'),
   msg: z.literal('call'),
-  context: z.record(z.string(), z.union([z.string(), z.number()])),
+  context: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
 });
 
 const recordedLines = (directory: string) =>
@@ -74,6 +74,7 @@ const invocation = (requestId: string): ListenerCall => ({
   durationMs: 3,
   requestId,
   traceId: `trace-${requestId}`,
+  answeredByDeadline: false,
 });
 
 const waitOn = (
@@ -90,6 +91,7 @@ const waitOn = (
   durationMs: 1000,
   requestId: 'wait-request',
   traceId: null,
+  answeredByDeadline: false,
 });
 
 const writtenWait = (
@@ -166,7 +168,7 @@ describe('the call record writer', () => {
     const directory = stateDirectory();
     const calls = recorder(directory);
     for (let index = 0; index < 1200; index += 1) calls.record(invocation(`request-${index}`));
-    expect(calls.failures).toContain('QUEUE_FULL');
+    expect(calls.failures).toEqual(Array.from({ length: 200 }, () => 'QUEUE_FULL'));
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -221,6 +223,33 @@ describe('the call record writer', () => {
     calls.record(invocation('request-1'));
 
     await expect.poll(() => calls.failures).toEqual(['CallRecordNotRegularFile']);
+  });
+
+  it('reports ENXIO for a pipe at the call record path that no process reads, without waiting for a reader, and writes the next call once the pipe is gone', async () => {
+    const directory = stateDirectory();
+    expect(spawnSync('mkfifo', [callRecordPath(directory)]).status).toBe(0);
+    const calls = recorder(directory);
+    calls.record(invocation('request-lost'));
+    await expect.poll(() => calls.failures).toEqual(['ENXIO']);
+    rmSync(callRecordPath(directory));
+    calls.record(invocation('request-kept'));
+
+    await expect
+      .poll(() => recordedLines(directory).map((line) => line.requestId))
+      .toEqual(['request-kept']);
+  });
+
+  it('marks the line of a call that the handler deadline answered first, and leaves the mark off every other line', async () => {
+    const directory = stateDirectory();
+    const calls = recorder(directory);
+    calls.record({ ...invocation('request-late'), answeredByDeadline: true });
+    calls.record(invocation('request-on-time'));
+
+    await expect.poll(() => recordedLines(directory).length).toBe(2);
+    expect(recordedLines(directory).map((line) => line.answeredByDeadline)).toEqual([
+      true,
+      undefined,
+    ]);
   });
 
   it('drops a batch it cannot write and writes the calls recorded after it', async () => {

@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
 import { OperationReferenceSchema } from '@stendar/control/contracts/domain-envelopes';
-import { callRecordByteLimit } from '../../src/adapters/call-record.js';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
 import { issueAgent } from './exchange-lifecycle-flow.js';
 import {
@@ -23,6 +22,8 @@ import {
 import { matching } from '../../../../tests/matchers.js';
 
 afterEach(() => cleanupCompositionHarness());
+
+const documentedCapBytes = 1_048_576;
 
 const ordinary: ExchangeLifecycleInput = { lineagePosture: 'ordinary', executionBindings: [] };
 
@@ -188,7 +189,7 @@ describe('the daemon call record', () => {
 
   it('moves a call record that a call would take past its cap to the previous file and starts a new one', async () => {
     const layout = temporaryLayout();
-    const earlier = Buffer.from(`${'x'.repeat(callRecordByteLimit - 6)}\n`);
+    const earlier = Buffer.from(`${'x'.repeat(documentedCapBytes - 6)}\n`);
     writeFileSync(callRecordPath(layout.stateDirectory), earlier, { mode: 0o600 });
     const daemon = await start(layout);
     const human = await authenticateHuman(daemon);
@@ -205,7 +206,7 @@ describe('the daemon call record', () => {
     await expect.poll(() => invocationsOf(daemon, 'identity.self.read')).toHaveLength(1);
     expect(readFileSync(previousCallRecordPath(daemon.stateDirectory))).toEqual(earlier);
     expect(statSync(callRecordPath(daemon.stateDirectory)).size).toBeLessThanOrEqual(
-      callRecordByteLimit,
+      documentedCapBytes,
     );
     expect(
       recordedCalls(daemon).map((call) => [call.facility, call.operation, call.outcome]),

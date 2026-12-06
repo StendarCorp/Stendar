@@ -1,11 +1,15 @@
 import { constants, type Stats } from 'node:fs';
 import { open, rename, type FileHandle } from 'node:fs/promises';
 import { Data } from 'effect';
-import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
+import {
+  callRecordPath,
+  fileErrorCode,
+  previousCallRecordPath,
+} from '@stendar/client-protocol/installation';
 import { ConsoleLogger, type LogContext } from '@stendar/core/logger';
 import type { CallOutcome, ListenerCall } from './client-protocol-listener.js';
 
-export const callRecordByteLimit = 1_048_576;
+const callRecordByteLimit = 1_048_576;
 
 const pendingLineLimit = 1_000;
 const waitFoldMilliseconds = 60_000;
@@ -20,12 +24,8 @@ const callRecordOpenFlags =
 
 class CallRecordNotRegularFile extends Data.TaggedError('CallRecordNotRegularFile') {}
 
-const failureCode = (cause: unknown): string => {
-  if (cause instanceof CallRecordNotRegularFile) return cause._tag;
-  return cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : 'unknown';
-};
+const failureCode = (cause: unknown): string =>
+  cause instanceof CallRecordNotRegularFile ? cause._tag : (fileErrorCode(cause) ?? 'unknown');
 
 const outcomeText = (outcome: CallOutcome): string => {
   switch (outcome.kind) {
@@ -55,6 +55,7 @@ const lineContext = (call: ListenerCall, folded: number): LogContext => ({
   durationMs: call.durationMs,
   ...(call.requestId === null ? {} : { requestId: call.requestId }),
   ...(call.traceId === null ? {} : { traceId: call.traceId }),
+  ...(call.answeredByDeadline ? { answeredByDeadline: true } : {}),
   ...(folded === 0 ? {} : { folded }),
 });
 

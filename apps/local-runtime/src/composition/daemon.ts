@@ -1277,7 +1277,10 @@ const diagnosticRecorder =
     }
   };
 
-const callRecorder = (logger: RuntimeLogger | undefined, stateDirectory: string) => {
+const callRecorderWarningOncePerCode = (
+  logger: RuntimeLogger | undefined,
+  stateDirectory: string,
+) => {
   const reportedCodes = new Set<string>();
   return createCallRecorder({
     stateDirectory,
@@ -1837,7 +1840,7 @@ export const productionDaemon = (
     });
     const daemonStartupNonce = startupNonce(input.env ?? process.env);
     const peerUidReader = layout.profile === 'system' ? loadPeerUidReader() : undefined;
-    const recordCall = callRecorder(input.logger, layout.stateDirectory);
+    const recordCall = callRecorderWarningOncePerCode(input.logger, layout.stateDirectory);
     const openListener = () =>
       createTlsLocalIpcClientProtocolListener({
         authenticate: async (credential, request) => {

@@ -186,6 +186,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: null,
         traceId: null,
+        answeredByDeadline: false,
       },
       {
         facility: 'invoke',
@@ -195,6 +196,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-read',
         traceId: value.read,
+        answeredByDeadline: false,
       },
       {
         facility: 'invoke',
@@ -204,6 +206,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-intent-1',
         traceId: value.accepted,
+        answeredByDeadline: false,
       },
       {
         facility: 'query',
@@ -213,6 +216,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-query',
         traceId: value.query,
+        answeredByDeadline: false,
       },
       {
         facility: 'recover',
@@ -222,6 +226,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-recover',
         traceId: null,
+        answeredByDeadline: false,
       },
       {
         facility: 'recover',
@@ -231,6 +236,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-recover-unknown',
         traceId: null,
+        answeredByDeadline: false,
       },
       {
         facility: 'wait',
@@ -240,6 +246,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-wait',
         traceId: null,
+        answeredByDeadline: false,
       },
       {
         facility: 'wait',
@@ -249,6 +256,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-changed',
         traceId: null,
+        answeredByDeadline: false,
       },
     ]);
     expect(calls.map((call) => Number.isInteger(call.durationMs))).not.toContain(false);
@@ -397,6 +405,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-closed',
         traceId: null,
+        answeredByDeadline: false,
       },
     ]);
   });
@@ -422,6 +431,7 @@ describe('the client protocol listener call record', () => {
       durationMs: anyDuration,
       requestId: null,
       traceId: null,
+      answeredByDeadline: false,
     };
     expect(calls).toEqual([
       ...(['describe', 'invoke', 'query', 'recover'] as const).map((facility) => ({
@@ -459,6 +469,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: null,
         traceId: null,
+        answeredByDeadline: false,
       },
     ]);
   });
@@ -491,11 +502,12 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-failed',
         traceId: null,
+        answeredByDeadline: false,
       },
     ]);
   });
 
-  it('records REQUEST_TIMEOUT when the handler deadline answered before the facility did', async () => {
+  it('records the outcome the facility reached and marks the line answered by the deadline when the handler deadline answered the client first', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     const deadlineAnswered = signalled();
     const { calls } = await recordingListener(
@@ -525,10 +537,11 @@ describe('the client protocol listener call record', () => {
         facility: 'invoke',
         operation: fixtureOperation.operationId,
         principal: fixtureAgent,
-        outcome: { kind: 'refused', code: 'REQUEST_TIMEOUT' },
+        outcome: { kind: 'answered', answer: 'ok' },
         durationMs: anyDuration,
         requestId: 'request-slow',
-        traceId: matching.stringMatching(/^trace_/u),
+        traceId: matching.stringMatching(/^trace/u),
+        answeredByDeadline: true,
       },
     ]);
   });

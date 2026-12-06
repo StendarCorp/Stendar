@@ -115,6 +115,7 @@ export type ListenerCall = CallSubject & {
   readonly durationMs: number;
   readonly requestId: string | null;
   readonly traceId: string | null;
+  readonly answeredByDeadline: boolean;
 };
 
 export interface ClientProtocolListenerOptions {
@@ -951,20 +952,24 @@ const callPrincipal = (principal: VerifiedPrincipalContext): ListenerCall['princ
 
 interface AnsweredCall {
   readonly outcome: CallOutcome;
+  readonly answeredByDeadline?: true;
   readonly trace?: TraceCorrelation;
 }
 
 const answered = (answer: CallAnswer): CallOutcome => ({ kind: 'answered', answer });
 const refused = (code: string): CallOutcome => ({ kind: 'refused', code });
 
-const sentOutcome = (sent: SentAnswer, outcome: CallOutcome): CallOutcome => {
+const sentAnswer = (
+  sent: SentAnswer,
+  outcome: CallOutcome,
+): Pick<AnsweredCall, 'outcome' | 'answeredByDeadline'> => {
   switch (sent) {
     case 'body':
-      return outcome;
+      return { outcome };
     case 'response-limit-error':
-      return refused('MALFORMED_RESPONSE');
+      return { outcome: refused('MALFORMED_RESPONSE') };
     case 'already-ended':
-      return refused('REQUEST_TIMEOUT');
+      return { outcome, answeredByDeadline: true };
   }
 };
 
@@ -1011,7 +1016,7 @@ const invocationAnswer = (
   success: 'ok' | 'accepted',
   responseBytes: number,
 ): AnsweredCall => ({
-  outcome: sentOutcome(
+  ...sentAnswer(
     sendJson(response, 200, result, responseBytes),
     result.kind === 'normalized-result' ? answered(success) : refused(result.code),
   ),
@@ -1043,13 +1048,10 @@ const answerWait = async (
     const parsed = WaitResultSchema.parse(result);
     const sent = sendJson(response, 200, parsed, options.responseBytes);
     if (parsed.kind === 'invocation-rejected') {
-      return { outcome: sentOutcome(sent, refused(parsed.code)), trace: parsed.trace };
+      return { ...sentAnswer(sent, refused(parsed.code)), trace: parsed.trace };
     }
     return {
-      outcome: sentOutcome(
-        sent,
-        answered(parsed.kind === 'record-changed' ? 'changed' : 'wait-ended'),
-      ),
+      ...sentAnswer(sent, answered(parsed.kind === 'record-changed' ? 'changed' : 'wait-ended')),
     };
   } finally {
     request.off('aborted', abortOnDisconnect);
@@ -1087,7 +1089,7 @@ const answerFacilityRequest = async (
         options.responseBytes,
       );
       return {
-        outcome: sentOutcome(
+        ...sentAnswer(
           sent,
           description === undefined ? refused('OPERATION_UNAVAILABLE') : answered('described'),
         ),
@@ -1116,7 +1118,7 @@ const answerFacilityRequest = async (
     case 'recover': {
       const result = RecoveryResultSchema.parse(await options.recover(parsed.request, principal));
       return {
-        outcome: sentOutcome(
+        ...sentAnswer(
           sendJson(response, 200, result, options.responseBytes),
           answered(result.kind === 'record-recovered' ? 'recovered' : 'record-unknown'),
         ),
@@ -1143,7 +1145,7 @@ const answerRecordedCall = async (call: {
     answer =
       frame.kind === 'malformed'
         ? {
-            outcome: sentOutcome(
+            ...sentAnswer(
               protocolError(
                 call.response,
                 400,
@@ -1169,6 +1171,7 @@ const answerRecordedCall = async (call: {
       durationMs: Math.round(performance.now() - call.startedAt),
       requestId: answer?.trace?.requestId ?? requestedId(frame),
       traceId: answer?.trace?.traceId ?? null,
+      answeredByDeadline: answer?.answeredByDeadline ?? false,
     });
   }
 };
