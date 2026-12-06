@@ -25,11 +25,33 @@ const unusedCodeGuidance = [
   'Rerun the check with pnpm check:unused-code, which sets the mutation slice that Knip needs to load the Stryker configuration.',
 ].join('\n');
 
-export const runUnusedCodeCheck = ({
-  cwd,
-}: {
-  readonly cwd: string;
-}): { readonly status: number; readonly output: string } => {
+type KnipRun = {
+  readonly status: number | null;
+  readonly signal: string | null;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
+type CheckResult = { readonly status: number; readonly output: string };
+
+const unfinishedStatus = 2;
+
+export const reportKnipRun = (run: KnipRun): CheckResult => {
+  const report = `${run.stdout}${run.stderr}`;
+  if (run.status === 0)
+    return { status: 0, output: 'Knip found no unused files, exports, types or dependencies.\n' };
+  if (run.status === 1) return { status: 1, output: `${report}${unusedCodeGuidance}\n` };
+  const ending =
+    run.status === null
+      ? `was stopped by ${run.signal ?? 'an unknown signal'}`
+      : `exited ${String(run.status)}`;
+  return {
+    status: run.status ?? unfinishedStatus,
+    output: `${report}Knip could not finish and ${ending}. Its output above names the cause.\n`,
+  };
+};
+
+export const runUnusedCodeCheck = ({ cwd }: { readonly cwd: string }): CheckResult => {
   const run = spawnSync(
     process.execPath,
     [knipCli, '--no-progress', '--treat-config-hints-as-errors'],
@@ -40,15 +62,7 @@ export const runUnusedCodeCheck = ({
     },
   );
   if (run.error !== undefined) throw run.error;
-  const status = run.status ?? 1;
-  const report = `${run.stdout}${run.stderr}`;
-  if (status === 0)
-    return { status, output: 'Knip found no unused files, exports, types or dependencies.\n' };
-  if (status === 1) return { status, output: `${report}${unusedCodeGuidance}\n` };
-  return {
-    status,
-    output: `${report}Knip could not finish and exited ${String(status)}. Its output above names the cause.\n`,
-  };
+  return reportKnipRun(run);
 };
 
 if (
