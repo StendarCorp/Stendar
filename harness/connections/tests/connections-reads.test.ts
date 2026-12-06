@@ -29,20 +29,19 @@ import type {
   ConnectionsTrustedNow,
   EnrollmentVerification,
 } from '@stendar/connections';
-import { encryptedFileProtectedSecretCustody } from '../../src/adapters/configured-protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
+import { protectedSecretFileStore } from '../../../control/tests/support/protected-secret-file-store.js';
 import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { Secret } from '@stendar/control/resources';
+  openSqliteTestDatabase,
+  type SqliteTestDatabase,
+} from '../../../control/tests/support/sqlite-test-database.js';
 
 type HumanPrincipal = Extract<ConnectionsPrincipal, { kind: 'human' }>;
 type Verified = Extract<EnrollmentVerification, { kind: 'verified' }>;
 
 interface Owner {
   readonly reads: ConnectionReads;
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly enroll: (input: {
     readonly human: HumanPrincipal;
     readonly portfolioUuid: string;
@@ -123,7 +122,7 @@ afterEach(() => {
   }
 });
 
-const accessFor = (resource: SqliteProductDatabaseResource): ConnectionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -147,16 +146,9 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-reads-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
+  const custody = createProtectedSecretCustodyResource(
+    protectedSecretFileStore(join(directory, 'secrets.json')),
   );
-  const configured = encryptedFileProtectedSecretCustody({
-    filePath: join(directory, 'secrets.enc.json'),
-    passphrase: Secret.fromText('connections-reads-passphrase'),
-    installationScope: 'installation-connections-reads',
-  });
-  if (configured.kind !== 'encrypted-file') throw new Error('expected encrypted-file custody');
-  const custody = configured.custody;
   let now = trustedAt(startRecordedAt);
   let verification: Verified | null = null;
   const verifier: ConnectionEnrollmentVerifier = {
@@ -169,8 +161,7 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = accessFor(resource);
         yield* resource.write((context) =>
           Effect.sync(() => {

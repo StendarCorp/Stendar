@@ -20,7 +20,7 @@ import type {
   ProtectedSecretCustodyResource,
 } from '@stendar/control/resources';
 import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
-import type { SqliteProductDatabaseResource } from '../../../src/adapters/sqlite-product-database.js';
+import type { SqliteTestDatabase } from './sqlite-test-database.js';
 
 export const writeEnrolledEvidenceSigningLineage = (input: {
   readonly custody: ProtectedSecretCustodyResource;
@@ -57,10 +57,12 @@ export const writeEnrolledEvidenceSigningLineage = (input: {
 
 export const AUDIT_GOLDEN_FIXTURE_PATH = path.join(
   import.meta.dirname,
+  '..',
+  'fixtures',
   'audit-owner-v1.golden.jsonl',
 );
 
-export const seedCommittedGoldenAuditChain = (resource: SqliteProductDatabaseResource) =>
+export const seedCommittedGoldenAuditChain = (resource: SqliteTestDatabase) =>
   resource.write((context) =>
     Effect.sync(() => {
       const access = resource.writeTransaction(context);
@@ -93,7 +95,7 @@ export const seedCommittedGoldenAuditChain = (resource: SqliteProductDatabaseRes
   );
 
 export const exportSignedAuditLines = async (input: {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: AuditPersistenceAccess;
   readonly stateDirectory: string;
   readonly scope: string;
@@ -146,7 +148,7 @@ export interface HumanWorkspaceAuditView {
 }
 
 export const readHumanWorkspaceAuditView = async (input: {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: AuditPersistenceAccess;
   readonly stateDirectory: string;
   readonly workspaceId: string;

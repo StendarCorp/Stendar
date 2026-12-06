@@ -304,7 +304,10 @@
         "control/tests/decision-challenge-encoding.test.ts",
         "control/tests/decision-challenge-material.test.ts",
         "control/tests/fixtures/read-snapshot-compile-fail",
-        "control/tests/support/control-change-no-active-grants.ts"
+        "control/tests/support/control-change-no-active-grants.ts",
+        "control/tests/authority-decisions.test.ts",
+        "control/tests/authority-routes.test.ts",
+        "control/tests/control-change-request-operations.test.ts"
       ],
       "moneyPath": true,
       "registrations": [
@@ -763,7 +766,11 @@
         "control/tests/audit.test.ts",
         "control/tests/audit-export-directory-windows.test.ts",
         "control/tests/audit-operations.test.ts",
-        "control/tests/audit-chain-properties.test.ts"
+        "control/tests/audit-chain-properties.test.ts",
+        "control/tests/audit-evidence-export.test.ts",
+        "control/tests/audit-owner.test.ts",
+        "control/tests/fixtures/audit-owner-v1.golden.jsonl",
+        "control/tests/support/audit-chain.ts"
       ],
       "registrations": [
         {
@@ -824,7 +831,8 @@
         "control/tests/coordination-routing-retry.test.ts",
         "control/tests/financial-support.test.ts",
         "control/tests/messaging-decision.test.ts",
-        "control/tests/support/coordination-financial-harness.ts"
+        "control/tests/support/coordination-financial-harness.ts",
+        "control/tests/support/coordinator-participant.ts"
       ],
       "moneyPath": true
     },
@@ -841,7 +849,8 @@
         "control/tests/process-signal.test.ts",
         "control/tests/protected-secret-custody.test.ts",
         "control/tests/state-file.test.ts",
-        "control/tests/termination.test.ts"
+        "control/tests/termination.test.ts",
+        "control/tests/support/protected-secret-file-store.ts"
       ],
       "custody": true
     },
@@ -917,7 +926,10 @@
         "harness/connections/tests/connections-persistence.test.ts",
         "harness/connections/tests/connections-request-operations.test.ts",
         "harness/connections/tests/connections-requests.test.ts",
-        "harness/connections/tests/fixtures/disconnect-compile-fail"
+        "harness/connections/tests/fixtures/disconnect-compile-fail",
+        "harness/connections/tests/connections-observation.test.ts",
+        "harness/connections/tests/connections-reads.test.ts",
+        "harness/connections/tests/connections-secret-effects.test.ts"
       ],
       "moneyPath": true,
       "registrations": [

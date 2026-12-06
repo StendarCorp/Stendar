@@ -80,7 +80,7 @@ import {
 } from '@stendar/feature-exchange';
 import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
 import type { ProtectedSecretValueStore } from '@stendar/control/resources/protected-secret-custody';
-import { writeEnrolledEvidenceSigningLineage } from '../fixtures/redesign/audit-chain.js';
+import { writeEnrolledEvidenceSigningLineage } from '../../../../control/tests/support/audit-chain.js';
 import {
   enrolledHuman,
   financialStart,

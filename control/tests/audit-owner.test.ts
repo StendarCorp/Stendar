@@ -18,20 +18,13 @@ import {
   makeAuditPersistence,
   makeAuditService,
 } from '@stendar/control/audit/assembly';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import {
-  AUDIT_GOLDEN_FIXTURE_PATH,
-  seedCommittedGoldenAuditChain,
-} from '../fixtures/redesign/audit-chain.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { AUDIT_GOLDEN_FIXTURE_PATH, seedCommittedGoldenAuditChain } from './support/audit-chain.js';
 import {
   COORDINATOR_FIXTURE_PERSISTENCE_DEFINITIONS,
   writeCoordinatorFixtureFirst,
-} from '../fixtures/redesign/coordinator-participant.js';
-import { matching } from '../../../../tests/matchers.js';
+} from './support/coordinator-participant.js';
+import { matching } from '../../tests/matchers.js';
 
 const tempDirectories: string[] = [];
 
@@ -47,27 +40,11 @@ const createDatabasePath = (): string => {
 
 const withResource = <A>(
   databasePath: string,
-  operation: (resource: SqliteProductDatabaseResource) => Effect.Effect<A, unknown>,
+  operation: (resource: SqliteTestDatabase) => Effect.Effect<A, unknown>,
 ) =>
-  Effect.runPromise(
-    Effect.scoped(
-      Effect.flatMap(
-        fs.existsSync(databasePath)
-          ? Effect.void
-          : initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-        () =>
-          Effect.flatMap(
-            openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-            (resource) =>
-              resource.kind === 'healthy'
-                ? operation(resource)
-                : Effect.fail(new Error('expected a healthy fixture database')),
-          ),
-      ),
-    ),
-  );
+  Effect.runPromise(Effect.scoped(Effect.flatMap(openSqliteTestDatabase(databasePath), operation)));
 
-const makePersistence = (resource: SqliteProductDatabaseResource) =>
+const makePersistence = (resource: SqliteTestDatabase) =>
   makeAuditPersistence({
     resource,
     access: {
@@ -78,7 +55,7 @@ const makePersistence = (resource: SqliteProductDatabaseResource) =>
     },
   });
 
-const prepareFixture = (resource: SqliteProductDatabaseResource) =>
+const prepareFixture = (resource: SqliteTestDatabase) =>
   resource.write((context) =>
     Effect.sync(() => {
       for (const definition of [
@@ -136,14 +113,14 @@ const accessorEvidence = (): unknown =>
     get: () => 'derived',
   });
 
-const appendTransactional = (resource: SqliteProductDatabaseResource, record: AuditRecordInput) => {
+const appendTransactional = (resource: SqliteTestDatabase, record: AuditRecordInput) => {
   const persistence = makePersistence(resource);
   return resource.write((context) =>
     Effect.sync(() => appendAuditRecord(context, { persistence, record })),
   );
 };
 
-const executeStatement = (resource: SqliteProductDatabaseResource, sql: string) =>
+const executeStatement = (resource: SqliteTestDatabase, sql: string) =>
   resource.write((context) =>
     Effect.sync(() => {
       resource.writeTransaction(context).execute(sql);
@@ -153,7 +130,7 @@ const executeStatement = (resource: SqliteProductDatabaseResource, sql: string) 
 const rootCause = (error: unknown): unknown =>
   error instanceof Error && error.cause !== undefined ? rootCause(error.cause) : error;
 
-const readFixtureRows = (resource: SqliteProductDatabaseResource) =>
+const readFixtureRows = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() =>
       resource
@@ -163,7 +140,7 @@ const readFixtureRows = (resource: SqliteProductDatabaseResource) =>
   );
 
 const executeAuditAndFixtureTransition = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   persistence: ReturnType<typeof makePersistence>,
   record: AuditRecordInput,
 ) =>
