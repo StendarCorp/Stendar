@@ -463,6 +463,12 @@
           "registeredByModuleId": "local-runtime-exchange-lifecycle"
         },
         {
+          "namespace": "authority.emergency.grant.revoke",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
           "namespace": "authority.approval-settings.read",
           "sourcePath": "control/src/authority/financial-operations.ts",
           "targetInterface": "control/src/authority/financial-operations.ts",
@@ -864,6 +870,8 @@
       "id": "control-domain-envelopes",
       "roots": [
         "control/src/contracts",
+        "control/tests/operation-contract-type-contract.test.ts",
+        "control/tests/fixtures/operation-contract-compile-fail",
         "control/tests/decimal-contracts.test.ts",
         "control/tests/decimal-properties.test.ts",
         "control/tests/support/json-values.ts",

@@ -1,7 +1,12 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { ConnectorSetupGuideUrlSchema } from '@stendar/control/connectors';
-import { defineOperation, secretMaterialPaths } from '@stendar/control/contracts';
+import {
+  defineOperation,
+  grantsReversedBy,
+  reversedBy,
+  secretMaterialPaths,
+} from '@stendar/control/contracts';
 import {
   FIELD_ISSUE_ENVELOPE_REVISION,
   FieldIssueWireSchema,
@@ -225,7 +230,7 @@ export const enrollmentRequestClaimContract = {
   ),
   execution: durableExecution,
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(declineOperation)),
   access: accessFor(claimOperation, 'human', 'human-session', []),
   lifecycle: durableLifecycle('not-applicable'),
 };

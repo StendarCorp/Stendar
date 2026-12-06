@@ -495,6 +495,61 @@ describe('stendar emergency stop and resume durability', () => {
   });
 });
 
+describe('stendar emergency revoke-authority', () => {
+  it('sends the capability and scope with no holder, so the daemon revokes a grant the caller holds, prints the revoked count, and exits 0', async () => {
+    const revoked = world(() => ({ kind: 'revoked', revokedCount: 1 }));
+
+    const result = await run(
+      ['emergency', 'revoke-authority', '--capability', 'resume', '--scope', 'connector:binding-a'],
+      revoked.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(revoked.calls).toEqual([
+      {
+        operationId: 'authority.emergency.grant.revoke',
+        input: { capability: 'resume', scope: { kind: 'connector', bindingId: 'binding-a' } },
+        identity: undefined,
+      },
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual({ kind: 'revoked', revokedCount: 1 });
+  });
+
+  it('names the holder when --human gives another human', async () => {
+    const revoked = world(() => ({ kind: 'revoked', revokedCount: 1 }));
+
+    await run(
+      [
+        'emergency',
+        'revoke-authority',
+        '--capability',
+        'stop',
+        '--scope',
+        'global',
+        '--human',
+        'human-2',
+      ],
+      revoked.client,
+    );
+
+    expect(revoked.calls.map((call) => call.input)).toEqual([
+      { capability: 'stop', scope: { kind: 'global' }, holderHumanId: 'human-2' },
+    ]);
+  });
+
+  it('prints none_active and exits 2 when the holder has no active grant with those terms', async () => {
+    const none = world(() => ({ kind: 'none_active' }));
+
+    const result = await run(
+      ['emergency', 'revoke-authority', '--capability', 'stop', '--scope', 'global'],
+      none.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'none_active' }));
+  });
+});
+
 describe('stendar emergency list', () => {
   it('reads the restrictions and grants with an empty input and prints them', async () => {
     const listing = {

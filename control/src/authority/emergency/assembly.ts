@@ -44,6 +44,8 @@ export const EMERGENCY_SELF_STOP_CONFIGURE_EVENT_TYPE =
 
 export const EMERGENCY_GRANT_EVENT_TYPE = 'authority.emergency.grant' as const;
 
+export const EMERGENCY_GRANT_REVOKE_EVENT_TYPE = 'authority.emergency.grant.revoke' as const;
+
 type EmergencyFactId = (typeof EMERGENCY_FACT_IDS)[keyof typeof EMERGENCY_FACT_IDS];
 
 export interface EmergencyPersistenceDefinition {
@@ -219,6 +221,24 @@ export interface EmergencyGrantAuditRecord {
     readonly scopeKey: string;
   };
 }
+
+export interface EmergencyGrantRevokeAuditRecord {
+  readonly id: string;
+  readonly recordedAt: string;
+  readonly scope: string;
+  readonly eventType: typeof EMERGENCY_GRANT_REVOKE_EVENT_TYPE;
+  readonly actorId: HumanId;
+  readonly evidence: {
+    readonly emergencyGrantId: EmergencyGrantId;
+    readonly holderHumanId: HumanId;
+    readonly capability: EmergencyCapability;
+    readonly scopeKey: string;
+  };
+}
+
+export type EmergencyGrantRevocationResult =
+  | { readonly kind: 'revoked'; readonly revokedCount: number }
+  | { readonly kind: 'none_active' };
 
 export interface ConfiguredSelfStopSetting {
   readonly principalKind: EmergencySelfScope['principalKind'];
@@ -820,12 +840,6 @@ export const resumeScope = (
   if (principal.principalKind !== 'human') return { kind: 'unknown' };
   const auditWorkspace = emergencyScopeWorkspace(context, { access, scope });
   if (auditWorkspace === null) return { kind: 'unknown' };
-  const grant = coveringGrants(context, access, {
-    holder: principal.principalId,
-    capability: 'resume',
-    scope,
-  })[0];
-  if (grant === undefined) return { kind: 'forbidden' };
   const scopeKey = emergencyScopeKey(scope);
   const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
   const stoppedNow = latestEventForScope(context, access, scopeKey)?.event === 'stop';
@@ -842,6 +856,12 @@ export const resumeScope = (
       ? { kind: 'resumed', restriction: existing }
       : { kind: 'idempotency_conflict' };
   }
+  const grant = coveringGrants(context, access, {
+    holder: principal.principalId,
+    capability: 'resume',
+    scope,
+  })[0];
+  if (grant === undefined) return { kind: 'forbidden' };
   if (!stoppedNow) {
     return { kind: 'not_stopped' };
   }
@@ -1014,4 +1034,55 @@ export const applyAcceptedEmergencyAuthority = (
     actorId: input.humanId,
     evidence: { requestId: request.id, emergencyGrantId: id, capability, scopeKey },
   });
+};
+
+export const revokeEmergencyGrants = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly holderHumanId: HumanId;
+    readonly capability: EmergencyCapability;
+    readonly scope: EmergencyScope;
+    readonly humanId: HumanId;
+    readonly workspaceId: string;
+    readonly recordedAt: string;
+    readonly appendAudit: (
+      context: TransactionContext,
+      record: EmergencyGrantRevokeAuditRecord,
+    ) => void;
+  },
+): EmergencyGrantRevocationResult => {
+  const scopeKey = emergencyScopeKey(input.scope);
+  const grants = input.access
+    .queryRows(
+      context,
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND scope_key = ? AND status = 'active' ORDER BY rowid`,
+      [input.holderHumanId, input.capability, scopeKey],
+    )
+    .map(grantFromRow);
+  if (grants.length === 0) return { kind: 'none_active' };
+  const auditWorkspace =
+    emergencyScopeWorkspace(context, { access: input.access, scope: input.scope }) ??
+    input.workspaceId;
+  for (const grant of grants) {
+    input.access.execute(
+      context,
+      `UPDATE ${grantsTable} SET status = 'revoked' WHERE id = ? AND status = 'active'`,
+      [grant.id],
+    );
+    input.appendAudit(context, {
+      id: `authority-emergency-grant-revoke-${grant.id}`,
+      recordedAt: input.recordedAt,
+      scope: auditWorkspace,
+      eventType: EMERGENCY_GRANT_REVOKE_EVENT_TYPE,
+      actorId: input.humanId,
+      evidence: {
+        emergencyGrantId: grant.id,
+        holderHumanId: grant.holderHumanId,
+        capability: grant.capability,
+        scopeKey,
+      },
+    });
+  }
+  return { kind: 'revoked', revokedCount: grants.length };
 };

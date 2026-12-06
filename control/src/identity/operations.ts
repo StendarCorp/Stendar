@@ -12,6 +12,10 @@ import { CREDENTIAL_ID_PATTERN } from '../contracts/index.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
+  reversedBy,
+  reversedBySelf,
+  type OperationContract,
 } from '../contracts/operation-contract.js';
 import type { TransactionContext } from '../resources/index.js';
 import { humanId } from './index.js';
@@ -68,7 +72,7 @@ const contractFor = <Input, Output>(
   input: z.ZodType<Input>,
   output: z.ZodType<Output>,
   stateEffect: 'read' | 'mutation' | 'authority-change',
-  authorityEffect: 'grants' | 'reduces' | 'neither',
+  authorityEffect: OperationContract['authorityEffect'],
   access: ReturnType<typeof accessFor>,
   sharedEnvelopeRevisions: readonly string[],
 ) => ({
@@ -82,7 +86,7 @@ const contractFor = <Input, Output>(
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: stateEffect },
-  authorityEffect: { kind: authorityEffect },
+  authorityEffect,
   access,
   lifecycle: readLifecycle,
   capabilityFamily: 'identity',
@@ -125,7 +129,7 @@ export const identitySelfReadContract = contractFor(
     })
     .strict(),
   'read',
-  'neither',
+  { kind: 'neither' },
   accessFor('any', 'verified', 'identity.self.summary', 'none'),
   ['operation-reference.v1', SAFE_PRINCIPAL_SUMMARY_ENVELOPE_REVISION],
 );
@@ -136,7 +140,7 @@ export const identityPrincipalsListContract = contractFor(
   emptyInput,
   ListedPrincipalsSchema,
   'read',
-  'neither',
+  { kind: 'neither' },
   accessFor('human', 'human-session', 'identity.principals.list', 'none'),
   ['operation-reference.v1'],
 );
@@ -147,7 +151,7 @@ export const identityCredentialsListContract = contractFor(
   emptyInput,
   ListedCredentialsSchema,
   'read',
-  'neither',
+  { kind: 'neither' },
   accessFor('human', 'human-session', 'identity.credentials.list', 'none'),
   ['operation-reference.v1'],
 );
@@ -172,7 +176,7 @@ export const identityCredentialRevokeContract = contractFor(
       .strict(),
   ]),
   'mutation',
-  'reduces',
+  { kind: 'reduces' },
   accessFor('any', 'verified', 'identity.credential.revoke', 'none'),
   ['operation-reference.v1'],
 );
@@ -181,6 +185,8 @@ const challengeFields = {
   challengeId: z.string().min(1).max(128).optional(),
   signature: z.string().min(1).max(256).optional(),
 };
+
+const recoveryCodesInvalidateOperation = 'identity.recovery-codes.invalidate';
 
 export const identityRecoveryCodesReplaceContract = contractFor(
   'identity.recovery-codes.replace',
@@ -207,13 +213,13 @@ export const identityRecoveryCodesReplaceContract = contractFor(
     rejectedOutput,
   ]),
   'authority-change',
-  'grants',
+  grantsReversedBy(reversedBy(recoveryCodesInvalidateOperation)),
   accessFor('human', 'human-session', 'identity.recovery-codes.replaced', 'fresh-human-presence'),
   ['operation-reference.v1'],
 );
 
 export const identityRecoveryCodesInvalidateContract = contractFor(
-  'identity.recovery-codes.invalidate',
+  recoveryCodesInvalidateOperation,
   'Invalidate the human recovery-code set',
   z
     .object({
@@ -234,7 +240,7 @@ export const identityRecoveryCodesInvalidateContract = contractFor(
     rejectedOutput,
   ]),
   'mutation',
-  'reduces',
+  { kind: 'reduces' },
   accessFor(
     'human',
     'human-session',
@@ -263,7 +269,7 @@ export const identitySessionLifetimeReadContract = contractFor(
     rejectedOutput,
   ]),
   'read',
-  'neither',
+  { kind: 'neither' },
   accessFor('human', 'human-session', 'identity.session-lifetime.read', 'none'),
   ['operation-reference.v1'],
 );
@@ -298,7 +304,7 @@ export const identitySessionLifetimeChangeContract = contractFor(
     rejectedOutput,
   ]),
   'mutation',
-  'grants',
+  grantsReversedBy(reversedBySelf),
   accessFor('human', 'human-session', 'identity.session-lifetime.change', 'fresh-human-presence'),
   ['operation-reference.v1'],
 );

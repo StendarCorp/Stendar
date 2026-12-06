@@ -207,6 +207,7 @@ stendar emergency list
 stendar emergency authority --capability resume --scope global
 stendar emergency stop --scope global
 stendar emergency resume --scope global
+stendar emergency revoke-authority --capability resume --scope global
 stendar emergency self-stop --principal-kind agent --principal-id <principal-id> --disable
 ```
 
@@ -222,6 +223,8 @@ When another human asks for emergency authority and the request comes to you, `s
 A human holds at most one active emergency grant for each capability and scope. When the human the request names already holds one with the same capability and scope, `requests decide --accept` shows no terms, names that grant, exits `2` with `requests-decide-declined` and the grant's ID in `sameTermsActive`, and leaves the request pending for you to reject. The daemon refuses that acceptance as `action_stale` too. Other pending requests from that human for the same capability and scope appear above the prompt.
 
 `stendar emergency authority` reads which grants the human already holds before it creates anything. That read writes nothing. When the human already holds an active grant with the capability and scope asked for, the command creates no request, names that grant, and exits `2` with `same-terms-grant-active` and the grant's ID in `sameTermsActive`. Other pending requests with the same capability and scope appear on stderr before it creates the request. A grant that becomes active between that read and the acceptance still stops the acceptance: the command then withdraws the request it created, names that grant, and exits `2` with `requests-decide-declined`. When the withdrawal does not take, it prints the `stendar requests decide` command that rejects the request it created.
+
+`stendar emergency revoke-authority` revokes the active emergency grant that a human holds for the capability and exact scope you name. The grant is your own unless `--human <human-id>` names another human. Any human can revoke any human's grant, and the revocation takes effect at once without a request. The audit log records who revoked which grant. The command prints `revoked` and exits `0`, or prints `none_active` and exits `2` when that human holds no active grant with that capability and scope. A grant with another capability or scope stays active, so a human who also holds a broader grant, such as one at `global`, can still stop or resume inside the revoked scope. Revoke that grant too to end the authority. To hold that authority again, ask for it with `stendar emergency authority`.
 
 A stop applies to one scope: self, workspace, connector, or global. `--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`.
 

@@ -1,7 +1,8 @@
 export { OS_ACCOUNT_NAME_PATTERN, OsAccountSchema, type OsAccount } from './os-account.js';
 export const PASSPHRASE_ENCODING_VERSION = 'passphrase-encoding.v1' as const;
 const maximumPassphraseBytes = 1024;
-const maximumIdentityIdCharacters = 128;
+export const IDENTITY_ID_MAXIMUM_CHARACTERS = 128;
+export const IDENTITY_ID_PATTERN = /^[^\u0000-\u001f\u007f]+$/u;
 export const DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS = 90 * 86_400_000;
 
 declare const HumanIdTypeId: unique symbol;
@@ -11,9 +12,7 @@ export type HumanId = string & { readonly [HumanIdTypeId]: typeof HumanIdTypeId 
 export type WorkspaceId = string & { readonly [WorkspaceIdTypeId]: typeof WorkspaceIdTypeId };
 
 const isIdentityIdText = (value: string): boolean =>
-  value.length > 0 &&
-  value.length <= maximumIdentityIdCharacters &&
-  !/[\u0000-\u001f\u007f]/u.test(value);
+  value.length <= IDENTITY_ID_MAXIMUM_CHARACTERS && IDENTITY_ID_PATTERN.test(value);
 
 const identityId = <A extends string>(
   value: string,

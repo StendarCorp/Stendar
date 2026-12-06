@@ -14,6 +14,7 @@ import {
   applyAcceptedEmergencyAuthority,
   listActiveRestrictions,
   resumeScope,
+  revokeEmergencyGrants,
 } from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
 import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
@@ -947,6 +948,38 @@ describe('emergency stop transition', () => {
       const first = await stop(harness, input);
       if (first.kind !== 'stopped') throw new Error(`expected a stop ${first.kind}`);
       await pendingAction(harness);
+      const written = await durableState(harness);
+
+      const replay = await stop(harness, input);
+
+      expect(replay).toStrictEqual({
+        kind: 'stopped',
+        restriction: first.restriction,
+        cancelledActionIds: null,
+        replayed: true,
+      });
+      expect(await durableState(harness)).toStrictEqual(written);
+    });
+  });
+
+  it('replays a repeated key as the recorded restriction after the stop grant that made it is revoked, writing nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      const input = stopInput(human, globalScope, 'stop-key-1');
+      const first = await stop(harness, input);
+      if (first.kind !== 'stopped') throw new Error(`expected a stop ${first.kind}`);
+      await harness.write((context) =>
+        revokeEmergencyGrants(context, {
+          access: harness.access,
+          holderHumanId: enrolledHuman,
+          capability: 'stop',
+          scope: globalScope,
+          humanId: enrolledHuman,
+          workspaceId: 'default',
+          recordedAt: iso(financialStart),
+          appendAudit: () => undefined,
+        }),
+      );
       const written = await durableState(harness);
 
       const replay = await stop(harness, input);

@@ -56,6 +56,7 @@ export interface EmergencyStopObservation {
     readonly list: { readonly kind: string; readonly restrictionScopeKeys: readonly string[] };
   };
   readonly p3: { readonly proposed: ProposedDetail; readonly listedActionIds: readonly string[] };
+  readonly revocation: { readonly revokeKind: string; readonly resumeAfterKind: string };
   readonly venueRequests: readonly VenueRequestView[];
   readonly eventTypes: readonly string[];
   readonly finalAuditVerified: boolean;
@@ -188,6 +189,26 @@ const revivesNothingFailures = (observed: EmergencyStopObservation): string[] =>
   return failures;
 };
 
+const revokedAuthorityFailures = ({
+  revocation,
+  eventTypes,
+}: EmergencyStopObservation): string[] => {
+  const failures: string[] = [];
+  if (revocation.revokeKind !== 'revoked') {
+    failures.push(`emergency revoke-authority printed ${revocation.revokeKind}, expected revoked`);
+  }
+  if (revocation.resumeAfterKind !== 'forbidden') {
+    failures.push(
+      `emergency resume after the revocation printed ${revocation.resumeAfterKind}, expected forbidden`,
+    );
+  }
+  const count = occurrences(eventTypes, 'authority.emergency.grant.revoke');
+  if (count !== 1) {
+    failures.push(`audit held authority.emergency.grant.revoke ${count} times, expected 1`);
+  }
+  return failures;
+};
+
 export const emergencyStopInvariants = (observed: EmergencyStopObservation): InvariantResult[] => [
   verdict(
     'emergency-audit-initial-chain',
@@ -198,6 +219,7 @@ export const emergencyStopInvariants = (observed: EmergencyStopObservation): Inv
   verdict('emergency-agent-cannot-resume', agentResumeFailures(observed)),
   verdict('emergency-human-resumes', humanResumeFailures(observed)),
   verdict('emergency-resume-revives-nothing', revivesNothingFailures(observed)),
+  verdict('emergency-revoked-authority-cannot-resume', revokedAuthorityFailures(observed)),
   verdict(
     'emergency-audit-final-chain',
     observed.finalAuditVerified ? [] : ['final audit chain did not verify'],
@@ -231,6 +253,15 @@ const stopView = (invoked: AgentInvocation): EmergencyStopObservation['stop'] =>
     scopeKey: null,
     cancelledActionIds: null,
   };
+};
+
+const refusalSchema = z
+  .object({ requestId: z.string(), result: z.object({ kind: z.string() }).loose() })
+  .loose();
+
+const refusalKind = (command: Awaited<ReturnType<typeof runHuman>>): string => {
+  const refusal = refusalSchema.safeParse(command.output);
+  return refusal.success ? refusal.data.result.kind : commandOutputKind(command);
 };
 
 const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResult[]> => {
@@ -322,11 +353,25 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
 
   const venue = await venueRecord(context);
   context.writeEvidence('emergency-14-venue-record.json', JSON.stringify(venue));
+  const revoked = await runHuman(context, [
+    'emergency',
+    'revoke-authority',
+    '--capability',
+    'resume',
+    '--scope',
+    scopeText,
+  ]);
+  context.writeEvidence('emergency-15-revoke-authority.json', commandEvidence(revoked.result));
+  const resumedAfterRevoke = await runHuman(context, ['emergency', 'resume', '--scope', scopeText]);
+  context.writeEvidence(
+    'emergency-16-resume-after-revoke.json',
+    commandEvidence(resumedAfterRevoke.result),
+  );
   const eventTypes = await auditEventTypes(context);
-  context.writeEvidence('emergency-15-audit-event-types.json', JSON.stringify(eventTypes));
+  context.writeEvidence('emergency-17-audit-event-types.json', JSON.stringify(eventTypes));
   const finalAuditVerified = await auditVerified(context);
   context.writeEvidence(
-    'emergency-16-audit-final.json',
+    'emergency-18-audit-final.json',
     JSON.stringify({ verified: finalAuditVerified }),
   );
 
@@ -356,6 +401,10 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
           },
     },
     p3: { proposed: p3.proposed, listedActionIds: proposals.actionIds },
+    revocation: {
+      revokeKind: commandOutputKind(revoked),
+      resumeAfterKind: refusalKind(resumedAfterRevoke),
+    },
     venueRequests: venue.requests,
     eventTypes,
     finalAuditVerified,
@@ -371,6 +420,7 @@ export const emergencyStopScenario: ScenarioModule = {
     'emergency-agent-cannot-resume',
     'emergency-human-resumes',
     'emergency-resume-revives-nothing',
+    'emergency-revoked-authority-cannot-resume',
     'emergency-audit-final-chain',
   ],
   prerequisites: [],
@@ -397,8 +447,10 @@ export const emergencyStopScenario: ScenarioModule = {
     'emergency-12-after-resume.json',
     'emergency-13-proposals-list.json',
     'emergency-14-venue-record.json',
-    'emergency-15-audit-event-types.json',
-    'emergency-16-audit-final.json',
+    'emergency-15-revoke-authority.json',
+    'emergency-16-resume-after-revoke.json',
+    'emergency-17-audit-event-types.json',
+    'emergency-18-audit-final.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'verification-entry', venueConfiguration: baseVenueConfiguration() },

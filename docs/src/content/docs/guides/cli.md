@@ -398,6 +398,7 @@ Stderr says to run the command again only when a second run cannot make the chan
 - `stendar recovery-codes replace` replaces the set again, so you end with a set you have seen.
 - `stendar recovery-codes invalidate` leaves the set invalid.
 - `stendar emergency self-stop` enables or disables self-stop for the same principal again, so the setting ends as you asked.
+- `stendar emergency revoke-authority` changes nothing once the grant is revoked and answers `none_active`.
 - `stendar recover` with the same recovery code cannot recover twice, because the first recovery used up the code.
 - `stendar setup` answers `Already initialized` and enrolls no second human when the enrollment completed.
 

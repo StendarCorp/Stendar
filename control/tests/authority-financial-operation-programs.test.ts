@@ -329,6 +329,7 @@ const humanOnlyCalls = [
     { settingKey: 'global', value: { kind: 'no_expiry' }, expectedVersion: 0 },
   ],
   ['authority.standing-authorization.revoke', { id: `sta_${'0'.repeat(32)}`, expectedVersion: 1 }],
+  ['authority.emergency.grant.revoke', { capability: 'resume', scope: globalScope }],
 ] as const;
 
 describe('financial authority operations over the coordination programs and SQLite', () => {
@@ -1139,6 +1140,85 @@ describe('financial authority operations over the coordination programs and SQLi
             expectedVersion: 1,
           }),
         ).toStrictEqual({ kind: 'unknown' });
+      });
+    });
+  });
+
+  describe('authority.emergency.grant.revoke', () => {
+    const secondHuman = HumanSessionPrincipalContextSchema.parse({
+      ...human,
+      humanId: 'human-2',
+      sessionId: 'session-human-2',
+    });
+    const grantRows = (financial: FinancialHarness) =>
+      financial.query(
+        'SELECT holder_human_id, capability, status FROM stendar_authority_emergency_grants ORDER BY capability',
+      );
+    const revokeAudit = async (financial: FinancialHarness) =>
+      (
+        await financial.query(
+          "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.emergency.grant.revoke' ORDER BY ordinal",
+        )
+      ).map((row) => ({
+        actorId: row.actor_id,
+        evidence: z.record(z.string(), z.unknown()).parse(JSON.parse(String(row.evidence_json))),
+      }));
+
+    it('revokes a grant the caller holds when no holder is named, and audits the caller as both revoker and holder', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        await grantEmergency(financial, 'stop', globalScope);
+        await grantEmergency(financial, 'resume', globalScope);
+
+        expect(
+          await invoke(human, 'authority.emergency.grant.revoke', {
+            capability: 'resume',
+            scope: globalScope,
+          }),
+        ).toStrictEqual({ kind: 'revoked', revokedCount: 1 });
+        expect(await grantRows(financial)).toStrictEqual([
+          { holder_human_id: 'human-1', capability: 'resume', status: 'revoked' },
+          { holder_human_id: 'human-1', capability: 'stop', status: 'active' },
+        ]);
+        expect(await revokeAudit(financial)).toMatchObject([
+          { actorId: 'human-1', evidence: { holderHumanId: 'human-1', capability: 'resume' } },
+        ]);
+      });
+    });
+
+    it('revokes a grant the named holder holds when another human calls it, and audits that human as the revoker', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        await grantEmergency(financial, 'resume', globalScope);
+
+        expect(
+          await invoke(secondHuman, 'authority.emergency.grant.revoke', {
+            holderHumanId: 'human-1',
+            capability: 'resume',
+            scope: globalScope,
+          }),
+        ).toStrictEqual({ kind: 'revoked', revokedCount: 1 });
+        expect(await grantRows(financial)).toStrictEqual([
+          { holder_human_id: 'human-1', capability: 'resume', status: 'revoked' },
+        ]);
+        expect(await revokeAudit(financial)).toMatchObject([
+          { actorId: 'human-2', evidence: { holderHumanId: 'human-1', capability: 'resume' } },
+        ]);
+      });
+    });
+
+    it('refuses a holder that is not a human ID at the input boundary and revokes nothing', async () => {
+      await withOperations(async ({ financial, dispatch }) => {
+        await grantEmergency(financial, 'resume', globalScope);
+
+        const result = await dispatch(human, 'authority.emergency.grant.revoke', {
+          holderHumanId: 'h'.repeat(200),
+          capability: 'resume',
+          scope: globalScope,
+        });
+
+        expect(result).toMatchObject({ kind: 'invocation-rejected', code: 'INPUT_INVALID' });
+        expect(await grantRows(financial)).toStrictEqual([
+          { holder_human_id: 'human-1', capability: 'resume', status: 'active' },
+        ]);
       });
     });
   });

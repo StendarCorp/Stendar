@@ -431,6 +431,7 @@ type RepeatedByDesign =
   | 'recovery-codes-replace'
   | 'recovery-codes-invalidate'
   | 'audit-export'
+  | 'emergency-revoke-authority'
   | 'emergency-self-stop';
 
 type AgentCredentialStage =
@@ -496,6 +497,8 @@ const repeatedByDesignSteps = {
     'Run stendar recovery-codes invalidate again to make sure the set is invalid.',
   'audit-export':
     'Run stendar audit export again. Another export writes another file and changes no authority.',
+  'emergency-revoke-authority':
+    'Run the same stendar emergency revoke-authority command again. Once the grant is revoked, running it again changes nothing and answers none_active.',
   'emergency-self-stop':
     'Run the same stendar emergency self-stop command again, because stendar emergency list does not show this setting to a human. Running it again asks only for the same setting.',
 } as const satisfies Record<RepeatedByDesign, string>;

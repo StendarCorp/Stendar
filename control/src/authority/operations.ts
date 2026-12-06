@@ -38,8 +38,22 @@ import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
   kindsWithShape,
+  reversedBy,
+  reversedBySelf,
+  type OperationContract,
+  type OperationReversal,
 } from '../contracts/operation-contract.js';
+import { identityCredentialRevokeContract } from '../identity/operations.js';
+import {
+  EMERGENCY_GRANT_REVOKE_OPERATION,
+  STANDING_AUTHORIZATION_REVOKE_OPERATION,
+} from './financial-operations.js';
+import {
+  CAPABILITY_CONTROLS_NARROW_OPERATION,
+  VALUATION_PARITY_DISABLE_OPERATION,
+} from './provider-operations.js';
 import { humanId } from '../identity/index.js';
 import {
   sealCredentialSecret,
@@ -72,6 +86,7 @@ import {
   ControlChangeProposalV2WireSchema,
   ControlChangeSameTermsWireSchema,
   controlChangeRequestId,
+  type ControlChangeKindV2,
   type ControlChangeRequestV2,
 } from './control-changes/index.js';
 import type { ControlChangeOwner } from './control-changes/assembly.js';
@@ -388,6 +403,17 @@ const fallbackView = (fallback: RouteFallback) =>
         delayMilliseconds: fallback.delayMilliseconds,
       };
 
+const CONTROL_CHANGE_REVERSALS = {
+  issue_credential: reversedBy(identityCredentialRevokeContract.operationId),
+  change_credential_scopes: reversedBy(identityCredentialRevokeContract.operationId),
+  change_route_management_grant: reversedBySelf,
+  create_standing_authorization: reversedBy(STANDING_AUTHORIZATION_REVOKE_OPERATION),
+  change_policy: reversedBySelf,
+  grant_emergency_authority: reversedBy(EMERGENCY_GRANT_REVOKE_OPERATION),
+  change_valuation_settings: reversedBy(VALUATION_PARITY_DISABLE_OPERATION),
+  change_capability_controls: reversedBy(CAPABILITY_CONTROLS_NARROW_OPERATION),
+} as const satisfies Readonly<Record<ControlChangeKindV2, OperationReversal>>;
+
 const requestOperationContracts = <View, Prompt, ReadPrompt>(
   contract: RequestContract<View, Prompt, ReadPrompt>,
 ) => {
@@ -433,12 +459,12 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     operationId: string,
     description: string,
     input: z.ZodType<Input>,
-    authorityEffect: 'grants' | 'reduces',
+    authorityEffect: OperationContract['authorityEffect'],
   ) => ({
     ...contractBase(operationId, description, input, decisionOutput, ['operation-reference.v1']),
     execution: { kind: 'immediate' as const },
     stateEffect: { kind: 'human-decision' as const },
-    authorityEffect: { kind: authorityEffect },
+    authorityEffect,
     access: accessFor('human', 'human-session', `${operationId}.result`, 'fresh-human-presence'),
     lifecycle: immediateLifecycle('not-applicable'),
   });
@@ -576,13 +602,16 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       CONTROL_CHANGE_ACCEPT_OPERATION,
       'Accept a control-change request as its assigned human. The answer is action_stale when the request has moved on since the prompt, which includes an active grant that already has the terms of a standing authorization or emergency grant request, because Stendar accepts no second one while that grant stays active.',
       acceptInput,
-      'grants',
+      grantsReversedBy(
+        CONTROL_CHANGE_REVERSALS.issue_credential,
+        ...Object.values(CONTROL_CHANGE_REVERSALS),
+      ),
     ),
     decline: decisionContract(
       'authority.decision.decline',
       'Reject a control-change request or request changes to it as its assigned human',
       z.object({ ...decisionInput, outcome: z.enum(['rejected', 'changes_requested']) }).strict(),
-      'reduces',
+      { kind: 'reduces' },
     ),
     retry: {
       ...contractBase(
@@ -863,7 +892,7 @@ export const routesReplaceContract = {
   ),
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: 'authority-change' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(
     'human',
     'human-session',

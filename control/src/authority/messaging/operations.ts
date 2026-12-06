@@ -19,6 +19,8 @@ import {
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
+  reversedBy,
 } from '../../contracts/operation-contract.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
@@ -162,7 +164,10 @@ export const messagingChannelConnectContract = {
     ]),
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(
+    reversedBy(MESSAGING_CHANNEL_CANCEL_OPERATION),
+    reversedBy(MESSAGING_CHANNEL_DISCONNECT_OPERATION),
+  ),
   access: accessFor(MESSAGING_CHANNEL_CONNECT_OPERATION, { secretInputFields: ['botToken'] }),
 };
 
@@ -177,7 +182,7 @@ export const messagingChannelConfirmContract = {
     ]),
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(MESSAGING_CHANNEL_DISCONNECT_OPERATION)),
   access: accessFor(MESSAGING_CHANNEL_CONFIRM_OPERATION),
 };
 
@@ -228,7 +233,7 @@ export const messagingChannelCredentialReplaceContract = {
     ]),
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(MESSAGING_CHANNEL_DISCONNECT_OPERATION)),
   access: accessFor(MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION, {
     secretInputFields: ['botToken'],
   }),
@@ -387,7 +392,7 @@ export const messagingDecisionSettingsChangeContract = {
     decisionSettingsOutput,
   ),
   stateEffect: { kind: 'authority-change' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION)),
   access: accessFor(MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION, {
     presence: 'fresh-human-presence',
   }),
@@ -431,7 +436,7 @@ export const relayEnableContract = {
     ]),
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(RELAY_DISABLE_OPERATION)),
   access: accessFor(RELAY_ENABLE_OPERATION, { secretInputFields: ['admission'] }),
 };
 
@@ -482,7 +487,10 @@ export const relayPairingStartContract = {
     ]),
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(
+    reversedBy(RELAY_PAIRING_CANCEL_OPERATION),
+    reversedBy(RELAY_DEVICE_REVOKE_OPERATION),
+  ),
   access: accessFor(RELAY_PAIRING_START_OPERATION),
 };
 

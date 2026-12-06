@@ -238,6 +238,7 @@ const M3_OPERATION_IDS = [
   'authority.emergency.list',
   'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
+  'authority.emergency.grant.revoke',
   'authority.approval-settings.read',
   'authority.approval-settings.set',
   'authority.policy.read',

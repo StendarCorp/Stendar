@@ -280,6 +280,7 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['emergency', 'stop'], () => ['--scope', 'global']),
   enrolled(['emergency', 'resume'], () => ['--scope', 'global']),
   enrolled(['emergency', 'authority'], () => ['--capability', 'stop', '--scope', 'global']),
+  enrolled(['emergency', 'revoke-authority'], () => ['--capability', 'stop', '--scope', 'global']),
   enrolled(['emergency', 'self-stop'], () => [
     '--principal-kind',
     'agent',
