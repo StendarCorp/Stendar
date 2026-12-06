@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const setupFile = fileURLToPath(new URL('./child-processes.ts', import.meta.url));
@@ -131,7 +132,11 @@ const runFixture = (input: {
   const run = spawnSync(
     process.execPath,
     [join(repositoryRoot, 'node_modules/vitest/vitest.mjs'), 'run', '--root', directory],
-    { cwd: directory, env: { PATH: process.env.PATH }, encoding: 'utf8' },
+    {
+      cwd: directory,
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      encoding: 'utf8',
+    },
   );
   return {
     status: run.status,

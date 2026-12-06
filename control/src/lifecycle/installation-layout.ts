@@ -3,6 +3,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { parseJsonAnySpelling } from '../contracts/index.js';
+import { SYSTEM_INSTALLATION } from './system-installation.js';
+
+export { SYSTEM_INSTALLATION };
 
 const optionalPath = (value: string | undefined): string | undefined => {
   const normalized = value?.trim();
@@ -43,27 +46,6 @@ const homeDirectory = (
     return undefined;
   }
 };
-
-export const SYSTEM_INSTALLATION = {
-  serviceAccount: 'stendar',
-  clientGroup: 'stendar-clients',
-  unitName: 'stendar.service',
-  unitPath: '/etc/systemd/system/stendar.service',
-  programDirectory: '/opt/stendar',
-  launcherDirectory: '/usr/local/bin',
-  configDirectory: '/etc/stendar',
-  stateDirectory: '/var/lib/stendar',
-  runtimeDirectory: '/run/stendar',
-  socketPath: '/run/stendar/runtime.sock',
-  trustRecordPath: '/run/stendar/installation-trust.json',
-  publishedTrustRecordPath: '/etc/stendar/installation-trust.json',
-  lockMarkerPath: '/run/stendar/runtime-locked',
-  credentialDirectory: '/run/credstore',
-  unlockCredential: 'stendar.unlock-passphrase',
-  encryptedCredentialDirectory: '/etc/credstore.encrypted',
-  unlockKeyCredential: 'stendar.unlock-key',
-  unlockRefusedExitStatus: 78,
-} as const;
 
 export type InstallationProfile = 'same-user' | 'system' | 'agent-computer';
 
@@ -182,9 +164,6 @@ export const parseSetupReleaseRecord = (
 
 export const productDatabaseFile = 'product.sqlite';
 
-export const agentComputerStateDirectory = (home: string): string =>
-  path.posix.join(home, 'stendar', 'state');
-
 const unixSocketPathMaxBytes: Partial<Record<NodeJS.Platform, number>> = {
   darwin: 103,
   linux: 107,
@@ -227,7 +206,7 @@ export type InstallationLayout =
 export type InstallationLayoutRefusal = Exclude<InstallationLayout, { readonly kind: 'located' }>;
 
 export const unreadableProfileRecordText = (recordPath: string): string =>
-  `The install profile record ${recordPath} could not be read. Repair it, or remove it. Once it is removed, Stendar looks for its state in the default directory, so on the agent's own computer profile run stendar setup --profile agent-computer to record ~/stendar/state again.`;
+  `The install profile record ${recordPath} could not be read. Repair it, or remove it. Once it is removed, Stendar looks for its state in the default directory, so on the agent's own computer profile run stendar setup --profile agent-computer to record the state folder of that profile again.`;
 
 const systemLayout = (home: string | undefined): InstallationLayout => ({
   kind: 'located',
@@ -243,8 +222,24 @@ const systemLayout = (home: string | undefined): InstallationLayout => ({
       : SYSTEM_INSTALLATION.stateDirectory,
 });
 
+export type InstallationBuild = 'release' | 'source';
+
+const productDirectoryNames = {
+  release: { lower: 'stendar', titled: 'Stendar' },
+  source: { lower: 'stendar-dev', titled: 'Stendar Dev' },
+} as const satisfies Record<InstallationBuild, { readonly lower: string; readonly titled: string }>;
+
+export const agentComputerStateLabel = (build: InstallationBuild): string =>
+  path.posix.join('~', productDirectoryNames[build].lower, 'state');
+
+export const agentComputerStateDirectory = (input: {
+  readonly home: string;
+  readonly build: InstallationBuild;
+}): string => path.posix.join(input.home, productDirectoryNames[input.build].lower, 'state');
+
 export const resolveInstallationLayout = (input: {
   readonly platform: NodeJS.Platform;
+  readonly build: InstallationBuild;
   readonly systemInstallation: () => boolean;
   readonly profileRecord: (configDirectory: string) => InstallationProfileRecord;
   readonly env: InstallationLayoutEnvironment;
@@ -255,30 +250,31 @@ export const resolveInstallationLayout = (input: {
     return systemLayout(home);
   }
   if (home === undefined || !pathApi.isAbsolute(home)) return { kind: 'invalid-override' };
+  const product = productDirectoryNames[input.build];
   const defaultConfig = (): string => {
     if (input.platform === 'darwin') {
-      return pathApi.join(home, 'Library', 'Application Support', 'Stendar');
+      return pathApi.join(home, 'Library', 'Application Support', product.titled);
     }
     if (input.platform === 'win32') {
       const configRoot =
         optionalPath(input.env.APPDATA) ?? pathApi.join(home, 'AppData', 'Roaming');
-      return pathApi.join(configRoot, 'Stendar');
+      return pathApi.join(configRoot, product.titled);
     }
     const configRoot = optionalPath(input.env.XDG_CONFIG_HOME) ?? pathApi.join(home, '.config');
-    return pathApi.join(configRoot, 'stendar');
+    return pathApi.join(configRoot, product.lower);
   };
   const defaultState = (): string => {
     if (input.platform === 'darwin') {
-      return pathApi.join(home, 'Library', 'Application Support', 'Stendar');
+      return pathApi.join(home, 'Library', 'Application Support', product.titled);
     }
     if (input.platform === 'win32') {
       const stateRoot =
         optionalPath(input.env.LOCALAPPDATA) ?? pathApi.join(home, 'AppData', 'Local');
-      return pathApi.join(stateRoot, 'Stendar');
+      return pathApi.join(stateRoot, product.titled);
     }
     const stateRoot =
       optionalPath(input.env.XDG_STATE_HOME) ?? pathApi.join(home, '.local', 'state');
-    return pathApi.join(stateRoot, 'stendar');
+    return pathApi.join(stateRoot, product.lower);
   };
   const configOverride = input.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR;
   const stateOverride = input.env.STENDAR_LOCAL_RUNTIME_STATE_DIR;

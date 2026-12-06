@@ -13,6 +13,7 @@ import {
   scriptAvailable,
   type BundledHarness,
 } from './pty-driver.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const harnessSource = fileURLToPath(new URL('./descriptor-matrix-harness.ts', import.meta.url));
 const childBoundMilliseconds = 15_000;
@@ -288,7 +289,7 @@ afterAll(async () => {
 const bounded = (command: string, args: readonly string[], stdio: StdioOptions): Promise<Run> =>
   new Promise((resolve) => {
     const child = spawn(command, args, {
-      env: { PATH: process.env.PATH },
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
       stdio,
       timeout: childBoundMilliseconds,
       killSignal: 'SIGKILL',

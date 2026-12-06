@@ -11,7 +11,6 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import {
-  resolveInstallationLayout,
   SYSTEM_INSTALLATION,
   type InstallationLayout,
   type InstallationProfile,
@@ -22,7 +21,7 @@ import {
   daemonRunRecordPath,
   openDaemonLog,
   systemInstallationPresent,
-  readInstallationProfileRecord,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { NO_OFF_HOST_APPROVAL_ROUTE_NOTICE } from '@stendar/control/authority/proposals';
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
@@ -175,11 +174,10 @@ export const systemHostOf = (runtime: IntegrationRuntime): SystemHost =>
   runtime.systemHost ?? defaultSystemHost();
 
 export const installationLayoutOf = (runtime: IntegrationRuntime): InstallationLayout =>
-  resolveInstallationLayout({
+  resolveRunningInstallationLayout({
     platform: runtime.platform,
     env: runtime.env,
     systemInstallation: systemHostOf(runtime).installed,
-    profileRecord: readInstallationProfileRecord,
   });
 
 const sudoStendarCommand = 'sudo stendar command';
