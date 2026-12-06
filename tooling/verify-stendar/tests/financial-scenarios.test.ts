@@ -1624,6 +1624,14 @@ const controlRequestCall = ({
       next,
     },
   );
+const controlRequestListCall = (
+  requests: readonly unknown[] = [{ id: standingRequestId, state: 'pending', recordVersion: 1 }],
+) =>
+  toolCall(
+    'stendar_query',
+    { kind: 'authority.control-change.list' },
+    succeededQuery('authority.control-change.list', { kind: 'listed', requests, nextCursor: null }),
+  );
 const grantsCall = (grants: readonly unknown[] = [{ id: standingGrantId, status: 'active' }]) =>
   toolCall(
     'stendar_query',
@@ -1672,6 +1680,7 @@ const aboveCall = (overrides: Partial<Parameters<typeof coveredProposalCall>[0]>
   });
 const passingMcpStanding: McpStdioSliceObservation['standing'] = {
   requests: [controlRequestCall(), controlRequestCall()],
+  requestList: controlRequestListCall(),
   acceptance: {
     kind: 'ran',
     printed: 'decided',
@@ -2453,6 +2462,21 @@ const failingMcp: readonly {
       requests: [controlRequestCall(), { ...controlRequestCall(), isError: true }],
     }),
     detail: 'the same-key repeat of stendar_control_request_create did not succeed',
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withStanding({
+      requestList: controlRequestListCall([
+        { id: standingRequestId, state: 'pending', recordVersion: 1 },
+        { id: 'ccr_ffffffffffffffffffffffffffffffff', state: 'pending', recordVersion: 1 },
+      ]),
+    }),
+    detail: `after the same-key repeat of stendar_control_request_create, the list held ["${standingRequestId}","ccr_ffffffffffffffffffffffffffffffff"], expected only the first call's record ${standingRequestId}`,
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withStanding({ requestList: undefined }),
+    detail: 'the list after the same-key repeat of stendar_control_request_create did not succeed',
   },
   {
     id: 'mcp-standing-human-runs-named-accept-command',

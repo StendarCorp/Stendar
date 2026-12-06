@@ -167,6 +167,7 @@ const standingGrantValidityMs = 3_600_000;
 const insideLimitsBuy = { quantity: '4', limitPrice: '1' };
 const aboveLimitsBuy = { quantity: '6', limitPrice: '1' };
 const standingListKind = 'authority.standing-authorization.list';
+const controlRequestListKind = 'authority.control-change.list';
 const connectionSessions = {
   unscoped: {
     session: 'mcp-34-connection-unscoped-session.json',
@@ -221,6 +222,7 @@ interface McpExchangeObservation {
 
 interface McpStandingObservation {
   readonly requests: readonly McpToolCallEvidence[];
+  readonly requestList: McpToolCallEvidence | undefined;
   readonly acceptance:
     | { readonly kind: 'not-run' }
     | {
@@ -628,6 +630,13 @@ const requestedSchema = z.object({
   }),
   next: z.unknown(),
 });
+const requestListQuerySchema = z.object({
+  outcome: z.literal('succeeded'),
+  result: z.object({
+    kind: z.literal('listed'),
+    requests: z.array(z.object({ id: z.string() })),
+  }),
+});
 const grantListQuerySchema = z.object({
   outcome: z.literal('succeeded'),
   result: z.object({
@@ -865,14 +874,18 @@ const cancelFailures = (observed: McpStdioSliceObservation): string[] => {
   return failures;
 };
 
-const recordedStop = ({ emergency }: McpStdioSliceObservation) =>
-  succeededCall(emergency.stops[0], stoppedSchema);
+const recordedStop = ({ emergency }: McpStdioSliceObservation) => {
+  const [stop] = emergency.stops;
+  return succeededCall(stop, stoppedSchema);
+};
 
 const stopNamesResumeFailures = (observed: McpStdioSliceObservation): string[] => {
-  const stopRead = recordedStop(observed);
+  const { emergency } = observed;
+  const [firstStop] = emergency.stops;
+  const stopRead = succeededCall(firstStop, stoppedSchema);
   if (stopRead.kind === 'unanswered') {
     return [
-      `stendar_emergency_stop did not succeed: ${JSON.stringify(observed.emergency.stops[0]?.structuredContent ?? null)}`,
+      `stendar_emergency_stop did not succeed: ${JSON.stringify(firstStop?.structuredContent ?? null)}`,
     ];
   }
   const stop = stopRead.value;
@@ -1126,14 +1139,27 @@ const keyedTools = (observed: McpStdioSliceObservation): readonly string[] => [
 
 interface KeyedRecord {
   readonly id: string;
-  readonly replayed: boolean | null;
 }
 
-interface KeyedRepeat {
-  readonly tool: string;
-  readonly calls: readonly McpToolCallEvidence[];
-  readonly record: z.ZodType<KeyedRecord>;
+interface ReplayedRecord extends KeyedRecord {
+  readonly replayed: boolean;
 }
+
+type KeyedRepeat =
+  | {
+      readonly kind: 'reports-replayed';
+      readonly tool: string;
+      readonly calls: readonly McpToolCallEvidence[];
+      readonly record: z.ZodType<ReplayedRecord>;
+    }
+  | {
+      readonly kind: 'lists-one-record';
+      readonly tool: string;
+      readonly calls: readonly McpToolCallEvidence[];
+      readonly record: z.ZodType<KeyedRecord>;
+      readonly list: McpToolCallEvidence | undefined;
+      readonly listed: z.ZodType<readonly KeyedRecord[]>;
+    };
 
 const keyedRepeats = ({
   exchange,
@@ -1142,6 +1168,7 @@ const keyedRepeats = ({
   connection,
 }: McpStdioSliceObservation): readonly KeyedRepeat[] => [
   {
+    kind: 'reports-replayed',
     tool: 'stendar_plan_propose',
     calls: exchange.proposals,
     record: proposedSchema.transform(({ result }) => ({
@@ -1150,11 +1177,15 @@ const keyedRepeats = ({
     })),
   },
   {
+    kind: 'lists-one-record',
     tool: 'stendar_control_request_create',
     calls: standing.requests,
-    record: requestedSchema.transform(({ result }) => ({ id: result.request.id, replayed: null })),
+    record: requestedSchema.transform(({ result }) => ({ id: result.request.id })),
+    list: standing.requestList,
+    listed: requestListQuerySchema.transform(({ result }) => result.requests),
   },
   {
+    kind: 'reports-replayed',
     tool: 'stendar_connection_request_create',
     calls: connection.requests,
     record: connectionRequestedSchema.transform(({ result }) => ({
@@ -1163,6 +1194,7 @@ const keyedRepeats = ({
     })),
   },
   {
+    kind: 'reports-replayed',
     tool: 'stendar_action_cancel',
     calls: emergency.cancels,
     record: cancelledSchema.transform(({ result }) => ({
@@ -1171,6 +1203,7 @@ const keyedRepeats = ({
     })),
   },
   {
+    kind: 'reports-replayed',
     tool: 'stendar_emergency_stop',
     calls: emergency.stops,
     record: stoppedSchema.transform(({ result }) => ({
@@ -1180,10 +1213,21 @@ const keyedRepeats = ({
   },
 ];
 
-const sameKeyRepeatFailures = (tool: string, repeat: KeyedRepeat | undefined): string[] => {
-  const [first, repeated] = repeat?.calls ?? [];
+const notRepeated = (tool: string) =>
+  `${tool} takes an idempotencyKey, but it was not called twice with the same arguments`;
+
+type RepeatedRecords<Record extends KeyedRecord> =
+  | { readonly kind: 'failed'; readonly failure: string }
+  | { readonly kind: 'same'; readonly first: Record; readonly repeated: Record };
+
+const repeatedRecords = <Record extends KeyedRecord>(
+  tool: string,
+  calls: readonly McpToolCallEvidence[],
+  record: z.ZodType<Record>,
+): RepeatedRecords<Record> => {
+  const failed = (failure: string) => ({ kind: 'failed', failure }) as const;
+  const [first, repeated] = calls;
   if (
-    repeat === undefined ||
     first === undefined ||
     repeated === undefined ||
     first.name !== tool ||
@@ -1191,32 +1235,58 @@ const sameKeyRepeatFailures = (tool: string, repeat: KeyedRepeat | undefined): s
     typeof first.arguments.idempotencyKey !== 'string' ||
     JSON.stringify(first.arguments) !== JSON.stringify(repeated.arguments)
   ) {
-    return [`${tool} takes an idempotencyKey, but it was not called twice with the same arguments`];
+    return failed(notRepeated(tool));
   }
-  const firstRecord = succeededCall(first, repeat.record);
+  const firstRecord = succeededCall(first, record);
   if (firstRecord.kind === 'unanswered') {
-    return [
+    return failed(
       `the first call of ${tool} did not succeed: ${JSON.stringify(first.structuredContent)}`,
-    ];
+    );
   }
-  const repeatedRecord = succeededCall(repeated, repeat.record);
+  const repeatedRecord = succeededCall(repeated, record);
   if (repeatedRecord.kind === 'unanswered') {
-    return [
+    return failed(
       `the same-key repeat of ${tool} did not succeed: ${JSON.stringify(repeated.structuredContent)}`,
-    ];
+    );
   }
-  const expected = firstRecord.value;
-  const answered = repeatedRecord.value;
-  if (answered.id !== expected.id) {
-    return [
-      `the same-key repeat of ${tool} returned ${answered.id}, expected the first call's record ${expected.id}`,
-    ];
+  if (repeatedRecord.value.id !== firstRecord.value.id) {
+    return failed(
+      `the same-key repeat of ${tool} returned ${repeatedRecord.value.id}, expected the first call's record ${firstRecord.value.id}`,
+    );
   }
-  return expected.replayed === null || (!expected.replayed && answered.replayed === true)
-    ? []
-    : [
-        `the same-key repeat of ${tool} reported replayed ${String(answered.replayed)} after a first call with replayed ${String(expected.replayed)}, expected false then true`,
-      ];
+  return { kind: 'same', first: firstRecord.value, repeated: repeatedRecord.value };
+};
+
+const sameKeyRepeatFailures = (tool: string, repeat: KeyedRepeat | undefined): string[] => {
+  if (repeat === undefined) return [notRepeated(tool)];
+  switch (repeat.kind) {
+    case 'reports-replayed': {
+      const records = repeatedRecords(tool, repeat.calls, repeat.record);
+      if (records.kind === 'failed') return [records.failure];
+      const { first, repeated } = records;
+      return !first.replayed && repeated.replayed
+        ? []
+        : [
+            `the same-key repeat of ${tool} reported replayed ${String(repeated.replayed)} after a first call with replayed ${String(first.replayed)}, expected false then true`,
+          ];
+    }
+    case 'lists-one-record': {
+      const records = repeatedRecords(tool, repeat.calls, repeat.record);
+      if (records.kind === 'failed') return [records.failure];
+      const listed = succeededCall(repeat.list, repeat.listed);
+      if (listed.kind === 'unanswered') {
+        return [
+          `the list after the same-key repeat of ${tool} did not succeed: ${JSON.stringify(repeat.list?.structuredContent ?? null)}`,
+        ];
+      }
+      const ids = listed.value.map(({ id }) => id);
+      return ids.length === 1 && ids[0] === records.first.id
+        ? []
+        : [
+            `after the same-key repeat of ${tool}, the list held ${JSON.stringify(ids)}, expected only the first call's record ${records.first.id}`,
+          ];
+    }
+  }
 };
 
 const keyedToolsRepeatFailures = (observed: McpStdioSliceObservation): string[] => {
@@ -1477,17 +1547,24 @@ const runStanding = async (
   const requested = await runSession(
     context,
     exchangeProtocol,
-    [requestCall, requestCall],
+    [
+      requestCall,
+      requestCall,
+      { name: 'stendar_query', arguments: { kind: controlRequestListKind } },
+    ],
     standingSessions.request,
   );
+  const [firstRequest, repeatedRequest, requestList] = requested.calls;
+  const requests = observedCalls(firstRequest, repeatedRequest);
   const unfinished: McpStandingObservation = {
-    requests: requested.calls,
+    requests,
+    requestList,
     acceptance: { kind: 'not-run' },
     grants: undefined,
     inside: { proposal: undefined, finalState: null },
     above: undefined,
   };
-  const request = succeededCall(requested.calls[0], requestedSchema);
+  const request = succeededCall(firstRequest, requestedSchema);
   if (request.kind === 'unanswered') return unfinished;
   const named = namedCommandSchema.safeParse(request.value.next);
   if (!named.success) return unfinished;
@@ -1540,7 +1617,8 @@ const runStanding = async (
       : await waitForAction(agentSession, insideProposal.value.result.action.id, ['succeeded']);
   context.writeEvidence('mcp-23-standing-inside-final.json', JSON.stringify(final ?? null));
   return {
-    requests: requested.calls,
+    requests,
+    requestList,
     acceptance,
     grants,
     inside: { proposal: inside, finalState: final?.state ?? null },

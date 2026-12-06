@@ -18,7 +18,7 @@ An AI client starts the built `stendar-mcp-stdio` with `--credential <name>`. Th
 - `stendar_query` of `action.read` with a wait that follows the action out of `awaiting_approval`
 - One venue submission for the proposed action
 - `stendar_control_request_create` of a standing authorization, pending, with the requests decide command and no messaging channel in `next`
-- A repeated `stendar_control_request_create` with the same `idempotencyKey`
+- A repeated `stendar_control_request_create` with the same `idempotencyKey`, then `stendar_query` of `authority.control-change.list`
 - The human acceptance through the command that `next` names
 - `stendar_query` of `authority.standing-authorization.list` showing the accepted authorization
 - `stendar_plan_propose` inside the authorization's limits, executing with coverage `standing_authorization`
@@ -70,7 +70,7 @@ The scenario launches the built verification entrypoint on a fresh verification 
 
 The helper waits through `stendar invoke action.read` until the action succeeds, then reads the venue record. It then drives three more 2026-07-28 sessions for the standing authorization end state:
 
-1. `stendar_control_request_create` requests a `create_standing_authorization` with idempotency key `mcp-control-01`, then repeats the same call. The document is the live smoke grant for the agent: BTC-USD buys on `acct-1` through `verification-venue`, 5 per action, 10 and two actions per day, expiring in one hour.
+1. `stendar_control_request_create` requests a `create_standing_authorization` with idempotency key `mcp-control-01`, then repeats the same call, and `stendar_query` lists the agent's control-change requests with `authority.control-change.list`. The document is the live smoke grant for the agent: BTC-USD buys on `acct-1` through `verification-venue`, 5 per action, 10 and two actions per day, expiring in one hour.
 2. The helper takes `next.command` from the first request, drops the leading `stendar`, and appends `--accept`. It runs that as the human at a pseudo-terminal. The human types the login passphrase, then `yes` at `Accept this standing authorization? Type yes to continue: `.
 3. One session calls `stendar_query` of `authority.standing-authorization.list`, then plans a 4 BTC buy at 1 USD inside the limits and a 6 BTC buy at 1 USD above them.
 4. One session proposes both plans with fresh idempotency keys.
@@ -122,7 +122,7 @@ The feature passes when:
 - Its `next` is a `human-step` whose `command` is `stendar connections fulfill <requestId>`, with the real request ID, and whose `guidance` names the setup guide URL. No part of the result mentions a messaging channel. `stendar connections requests` lists that request.
 - `connections.enrollment-request.read` returns the request `visible` and `pending`, and `connections.enrollment-request.list` lists exactly that request.
 - `connections.enrollment-request.read` of the other agent's request returns `unknown`.
-- `tools/list` names at least one tool whose input schema takes an `idempotencyKey`. Each such tool was called twice with the same arguments and the same key, both calls succeeded, and the repeat returned the record of the first call with the same ID. Where the result reports `replayed`, the first call has `replayed` false and the repeat has `replayed` true.
+- `tools/list` names at least one tool whose input schema takes an `idempotencyKey`. Each such tool was called twice with the same arguments and the same key, both calls succeeded, and the repeat returned the record of the first call with the same ID. Where the result reports `replayed`, the first call has `replayed` false and the repeat has `replayed` true. `stendar_control_request_create` reports no `replayed`, so `authority.control-change.list` after its repeat lists exactly one request, the one the first call returned.
 - No session evidence file and no stderr file contains the secret or any credential secret.
 
 Evidence:
