@@ -86,8 +86,7 @@ interface HeldWaits {
 
 const lineEnd = 0x0a;
 
-const endsMidLine = async (current: string, size: number): Promise<boolean> => {
-  if (size === 0) return false;
+const lastByte = async (current: string, size: number): Promise<number | undefined> => {
   const reader = await open(
     current,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -95,10 +94,16 @@ const endsMidLine = async (current: string, size: number): Promise<boolean> => {
   try {
     const last = Buffer.alloc(1);
     const { bytesRead } = await reader.read(last, 0, 1, size - 1);
-    return bytesRead === 1 && last[0] !== lineEnd;
+    return bytesRead === 1 ? last[0] : undefined;
   } finally {
     await reader.close();
   }
+};
+
+const endsMidLine = async (current: string, size: number): Promise<boolean> => {
+  if (size === 0) return false;
+  const last = await lastByte(current, size).catch(() => undefined);
+  return last !== undefined && last !== lineEnd;
 };
 
 const appendLines = async (stateDirectory: string, lines: Buffer): Promise<void> => {
@@ -110,18 +115,18 @@ const appendLines = async (stateDirectory: string, lines: Buffer): Promise<void>
     try {
       const file = await handle.stat();
       if (!file.isFile()) throw new CallRecordNotRegularFile();
-      if ((file.mode & ~ownerOnlyMode & 0o777) !== 0) await handle.chmod(ownerOnlyMode);
+      if ((file.mode & 0o777) !== ownerOnlyMode) await handle.chmod(ownerOnlyMode);
       return await use(handle, file);
     } finally {
       await handle.close();
     }
   };
   const size = await withOwnerOnlyFile((_handle, file) => file.size);
-  const rotate = size > 0 && size + lines.byteLength > callRecordByteLimit;
+  const lineStart = (await endsMidLine(current, size)) ? Buffer.of(lineEnd) : Buffer.alloc(0);
+  const rotate = size > 0 && size + lineStart.byteLength + lines.byteLength > callRecordByteLimit;
   if (rotate) await rename(current, previousCallRecordPath(stateDirectory));
-  const startNewLine = !rotate && (await endsMidLine(current, size));
   await withOwnerOnlyFile((handle) =>
-    handle.appendFile(startNewLine ? Buffer.concat([Buffer.of(lineEnd), lines]) : lines),
+    handle.appendFile(rotate ? lines : Buffer.concat([lineStart, lines])),
   );
 };
 

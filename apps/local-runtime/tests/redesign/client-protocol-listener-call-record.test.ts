@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ClientProtocolError,
   createClientProtocolAuthorizationHeader,
   createClientProtocolClient,
 } from '@stendar/client-protocol';
@@ -457,6 +456,7 @@ describe('the client protocol listener call record', () => {
           '{}',
         );
         expect(response.status).toBe(500);
+        expect(await response.json()).toMatchObject({ code: 'MALFORMED_RESPONSE' });
       },
     );
 
@@ -488,7 +488,7 @@ describe('the client protocol listener call record', () => {
             input: {},
             requestId: 'request-failed',
           }),
-        ).rejects.toBeInstanceOf(ClientProtocolError);
+        ).rejects.toMatchObject({ name: 'ClientProtocolError', code: 'MALFORMED_RESPONSE' });
         await expect.poll(() => recorded.length).toBe(1);
       },
     );
@@ -503,6 +503,53 @@ describe('the client protocol listener call record', () => {
         requestId: 'request-failed',
         traceId: null,
         clientReceived: 'MALFORMED_RESPONSE',
+      },
+    ]);
+  });
+
+  it('records failed without a protocol error when the facility throws after its client went away', async () => {
+    const waitStarted = signalled();
+    const { calls } = await recordingListener(
+      {
+        wait: (_request, _principal, signal) => {
+          waitStarted.signal();
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              reject(new Error('the facility failed'));
+            });
+          });
+        },
+      },
+      async (server, recorded) => {
+        const controller = new AbortController();
+        const waiting = post(
+          server,
+          '/stendar/v1/waits',
+          JSON.stringify({
+            record: fixtureRecord,
+            lastObservedVersion: firstVersion,
+            durationMs: 1000,
+            requestId: 'request-gone',
+          }),
+          { signal: controller.signal },
+        );
+        await waitStarted.happened;
+        controller.abort();
+        await expect(waiting).rejects.toThrow();
+        await expect.poll(() => recorded.length).toBe(1);
+      },
+    );
+
+    expect(calls).toEqual([
+      {
+        facility: 'wait',
+        record: { recordType: 'fixture-action', recordId: 'record-1' },
+        principal: fixtureAgent,
+        outcome: { kind: 'failed' },
+        durationMs: anyDuration,
+        requestId: 'request-gone',
+        traceId: null,
+        clientReceived: null,
       },
     ]);
   });

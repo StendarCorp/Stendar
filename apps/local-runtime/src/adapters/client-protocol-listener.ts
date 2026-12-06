@@ -101,6 +101,8 @@ type CallSubject =
       readonly record: { readonly recordType: string; readonly recordId: string } | null;
     };
 
+type ClientReceivedError = 'MALFORMED_RESPONSE' | 'REQUEST_TIMEOUT';
+
 export type ListenerCall = CallSubject & {
   readonly principal: {
     readonly kind:
@@ -115,7 +117,7 @@ export type ListenerCall = CallSubject & {
   readonly durationMs: number;
   readonly requestId: string | null;
   readonly traceId: string | null;
-  readonly clientReceived: 'MALFORMED_RESPONSE' | 'REQUEST_TIMEOUT' | null;
+  readonly clientReceived: ClientReceivedError | null;
 };
 
 export interface ClientProtocolListenerOptions {
@@ -952,15 +954,17 @@ const callPrincipal = (principal: VerifiedPrincipalContext): ListenerCall['princ
 
 interface AnsweredCall {
   readonly outcome: CallOutcome;
-  readonly clientReceived?: NonNullable<ListenerCall['clientReceived']>;
+  readonly clientReceived?: ClientReceivedError;
   readonly trace?: TraceCorrelation;
 }
 
 const answered = (answer: CallAnswer): CallOutcome => ({ kind: 'answered', answer });
 const refused = (code: string): CallOutcome => ({ kind: 'refused', code });
 
-const failedAnswer = (response: ServerResponse): NonNullable<ListenerCall['clientReceived']> =>
-  response.writableEnded ? 'REQUEST_TIMEOUT' : 'MALFORMED_RESPONSE';
+const failedAnswer = (response: ServerResponse): ClientReceivedError | null => {
+  if (response.writableEnded) return 'REQUEST_TIMEOUT';
+  return response.destroyed ? null : 'MALFORMED_RESPONSE';
+};
 
 const sentAnswer = (
   sent: SentAnswer,

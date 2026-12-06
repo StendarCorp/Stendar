@@ -292,23 +292,26 @@ describe('the call record writer', () => {
     ]);
   });
 
-  it('narrows a call record that others can read to owner-only and keeps its lines', async () => {
-    const directory = stateDirectory();
-    writeFileSync(
-      callRecordPath(directory),
-      `${JSON.stringify({ level: 'info', msg: 'call', context: { requestId: 'earlier' } })}\n`,
-    );
-    chmodSync(callRecordPath(directory), 0o644);
-    const calls = recorder(directory);
-    calls.record(invocation('request-1'));
+  it.each([0o644, 0o200])(
+    'sets a call record with mode %o to owner read and write only and keeps its lines',
+    async (mode) => {
+      const directory = stateDirectory();
+      writeFileSync(
+        callRecordPath(directory),
+        `${JSON.stringify({ level: 'info', msg: 'call', context: { requestId: 'earlier' } })}\n`,
+      );
+      chmodSync(callRecordPath(directory), mode);
+      const calls = recorder(directory);
+      calls.record(invocation('request-1'));
 
-    await expect.poll(() => recordedLines(directory).length).toBe(2);
-    expect(statSync(callRecordPath(directory)).mode & 0o777).toBe(0o600);
-    expect(recordedLines(directory).map((line) => line.requestId)).toEqual([
-      'earlier',
-      'request-1',
-    ]);
-  });
+      await expect.poll(() => recordedLines(directory).length).toBe(2);
+      expect(statSync(callRecordPath(directory)).mode & 0o777).toBe(0o600);
+      expect(recordedLines(directory).map((line) => line.requestId)).toEqual([
+        'earlier',
+        'request-1',
+      ]);
+    },
+  );
 
   it('refuses to write through a symbolic link at the call record path and reports ELOOP', async () => {
     const directory = stateDirectory();
@@ -367,14 +370,29 @@ describe('the call record writer', () => {
     const directory = stateDirectory();
     writeFileSync(callRecordPath(directory), '{"context":{"facility":"inv', { mode: 0o600 });
     const calls = recorder(directory);
+    const fileLines = () => readFileSync(callRecordPath(directory), 'utf8').split('\n');
     calls.record(invocation('request-after-cut'));
+    await expect.poll(fileLines).toHaveLength(3);
+    calls.record(invocation('request-next'));
 
-    await expect
-      .poll(() => readFileSync(callRecordPath(directory), 'utf8').split('\n'))
-      .toHaveLength(3);
-    const [cut, line] = readFileSync(callRecordPath(directory), 'utf8').split('\n');
+    await expect.poll(fileLines).toHaveLength(4);
+    const [cut, ...lines] = readFileSync(callRecordPath(directory), 'utf8').split('\n');
     expect(cut).toBe('{"context":{"facility":"inv');
-    expect(LineSchema.parse(JSON.parse(line ?? '')).context.requestId).toBe('request-after-cut');
+    expect(
+      lines.map((line) =>
+        line === '' ? '' : LineSchema.parse(JSON.parse(line)).context.requestId,
+      ),
+    ).toEqual(['request-after-cut', 'request-next', '']);
+  });
+
+  it('starts the new file after a rotation with the next line when the full file ends partway through a line', async () => {
+    const directory = stateDirectory();
+    writeFileSync(callRecordPath(directory), '{'.repeat(1_048_576 - 10), { mode: 0o600 });
+    const calls = recorder(directory);
+    calls.record(invocation('request-after-rotation'));
+
+    await expect.poll(() => recordedLines(directory).length).toBe(1);
+    expect(readFileSync(callRecordPath(directory), 'utf8').startsWith('{"context"')).toBe(true);
   });
 
   it('drops a batch it cannot write and writes the calls recorded after it', async () => {
