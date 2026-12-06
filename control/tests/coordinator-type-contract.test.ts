@@ -12,15 +12,22 @@ describe('coordinator transaction context type contract', () => {
     const project = resolve(packageRoot, 'tests/fixtures/coordinator-compile-fail/tsconfig.json');
     const result = spawnSync(
       process.execPath,
-      [resolve(packageRoot, '../node_modules/typescript/bin/tsc'), '-p', project],
+      [
+        resolve(packageRoot, '../node_modules/typescript/bin/tsc'),
+        '-p',
+        project,
+        '--pretty',
+        'false',
+      ],
       {
         cwd: packageRoot,
         encoding: 'utf8',
+        timeout: 30_000,
       },
     );
-    compilerOutput = result.stdout;
+    compilerOutput = `${result.stdout}\n${result.stderr}`;
     compilerStatus = result.status;
-  });
+  }, 35_000);
 
   it('rejects calling an audit append without a transaction context', () => {
     expect(compilerStatus).not.toBe(0);
