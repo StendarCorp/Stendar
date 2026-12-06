@@ -35,11 +35,10 @@ import {
 } from '@stendar/connections/assembly';
 import type { ConnectionsTrustedNow } from '@stendar/connections';
 import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+  openSqliteTestDatabase,
+  type SqliteTestDatabase,
+} from '../../../control/tests/support/sqlite-test-database.js';
+import { matching } from '../../../tests/matchers.js';
 
 const directories: string[] = [];
 const workspaceId = 'default';
@@ -132,7 +131,7 @@ interface Harness {
   readonly registry: OperationRegistry;
   readonly dispatcher: OperationDispatcher;
   readonly operations: readonly OperationDefinition[];
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ConnectionsPersistenceAccess;
   readonly clock: { trustedTime: ConnectionsTrustedNow; wallMilliseconds: number };
   readonly invoke: (
@@ -142,7 +141,7 @@ interface Harness {
   ) => Promise<InvocationDispatchResult>;
 }
 
-const accessFor = (resource: SqliteProductDatabaseResource): ConnectionsPersistenceAccess => ({
+const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess => ({
   queryRows: (context, sql, parameters) =>
     resource.readTransaction(context).queryRows(sql, parameters),
   execute: (context, sql, parameters) =>
@@ -153,14 +152,10 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-request-operations-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access = accessFor(resource);
         yield* resource.write((context) =>
           Effect.sync(() => {

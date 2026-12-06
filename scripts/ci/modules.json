@@ -180,7 +180,9 @@
       "id": "control-identity",
       "roots": [
         "control/src/identity",
+        "control/tests/identity-credentials.test.ts",
         "control/tests/identity-operations.test.ts",
+        "control/tests/identity-sessions.test.ts",
         "control/tests/support/enrolled-passphrase.ts"
       ],
       "moneyPath": true,
@@ -882,6 +884,10 @@
         "harness/connections/vitest.config.ts",
         "harness/connections/README.md",
         "harness/connections/tests/contract-entrypoints.test.ts",
+        "harness/connections/tests/connections-claims.test.ts",
+        "harness/connections/tests/connections-persistence.test.ts",
+        "harness/connections/tests/connections-request-operations.test.ts",
+        "harness/connections/tests/connections-requests.test.ts",
         "harness/connections/tests/disconnect-proof.test.ts"
       ]
     },
