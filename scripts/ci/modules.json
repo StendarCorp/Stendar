@@ -243,6 +243,7 @@
         "control/src/lifecycle",
         "control/tests/disclosure-diagnostics-file.test.ts",
         "control/tests/installation-layout.test.ts",
+        "control/tests/lifecycle-migration-history.test.ts",
         "control/tests/lifecycle-operations.test.ts",
         "control/tests/trusted-clock-checkpoint.test.ts"
       ],
@@ -819,6 +820,7 @@
       "id": "control-coordination",
       "roots": [
         "control/src/coordination",
+        "control/tests/connector-revisions.test.ts",
         "control/tests/coordination-cancellation.test.ts",
         "control/tests/coordination-commitment.test.ts",
         "control/tests/coordination-connection-observation.test.ts",
@@ -829,8 +831,12 @@
         "control/tests/coordination-proposal-acceptance.test.ts",
         "control/tests/coordination-proposal-decision.test.ts",
         "control/tests/coordination-routing-retry.test.ts",
+        "control/tests/coordinator-type-contract.test.ts",
         "control/tests/financial-support.test.ts",
+        "control/tests/fixtures/coordinator-compile-fail",
+        "control/tests/kernel-coordinator.test.ts",
         "control/tests/messaging-decision.test.ts",
+        "control/tests/paired-phone.test.ts",
         "control/tests/support/coordination-financial-harness.ts",
         "control/tests/support/coordinator-participant.ts"
       ],

@@ -59,11 +59,7 @@ import {
   relayCredentialCustody,
   type ProtectedSecretValueStore,
 } from '@stendar/control/resources/protected-secret-custody';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 
 const directories: string[] = [];
 const human = humanId('human-1');
@@ -85,7 +81,7 @@ afterEach(() => {
 
 interface Owner {
   readonly programs: PairedPhonePrograms;
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: MessagingCoordinationAccess;
   readonly custodyValues: Map<string, string>;
   readonly failImports: { value: boolean };
@@ -125,14 +121,10 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
   const directory = mkdtempSync(join(tmpdir(), 'stendar-paired-phone-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access: MessagingCoordinationAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),

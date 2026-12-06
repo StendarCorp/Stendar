@@ -20,12 +20,8 @@ import {
   type TransactionContext,
   type TrustedClockResource,
 } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
-import { matching } from '../../../../tests/matchers.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const wallClock = Date.UTC(2026, 9, 30, 12);
@@ -68,7 +64,7 @@ const oneMinuteLaterClock: TrustedClockResource = {
 };
 
 interface Database {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: ConnectorsPersistenceAccess;
 }
 
@@ -76,14 +72,10 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connector-revisions-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath);
         const access: ConnectorsPersistenceAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
