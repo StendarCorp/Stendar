@@ -322,39 +322,58 @@ const QueryInputSchema = z
     message: 'recover names its record by key and takes no arguments',
   });
 
-const LOST_CHECK_GUIDANCE = [
+const SAME_KEY_ADVICE = [
+  "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
+  'Never repeat the call under a new idempotencyKey, which can make the change twice.',
+];
+
+const STOP_KEY_ADVICE = [
+  'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
+  'After a human lifts that stop, a repeat with that idempotencyKey stops the scope again.',
+  'Never repeat the call under a new idempotencyKey, which can record a second stop.',
+];
+
+const LOST_CHECK_SENTENCES = [
   'The call was sent and its answer was lost, so it may have taken effect.',
   'Check it with stendar_query and these arguments before anything else.',
-  'Do not call the tool again, with this idempotencyKey or a new one: a check that finds nothing yet does not show that the call never took effect.',
-  'If the check still finds nothing, tell the human what you asked for.',
-].join(' ');
+];
 
-const LostCheckSchema = z
-  .object({
-    kind: z.literal('check'),
-    tool: z.literal(QUERY_TOOL),
-    arguments: z.union([
-      z.object({ kind: OperationIdSchema, recover: QueryRecoverSchema }).strict(),
-      z.object({ kind: OperationIdSchema, arguments: QueryArgumentsSchema }).strict(),
-    ]),
-    guidance: z.literal(LOST_CHECK_GUIDANCE),
-  })
-  .strict();
+const LOST_CHECK_GUIDANCE = [...LOST_CHECK_SENTENCES, ...SAME_KEY_ADVICE].join(' ');
 
-const LostSchema = z
-  .object({
-    outcome: z.literal('lost'),
-    error: z
-      .object({
-        code: z.literal('response_lost'),
-        retryable: z.literal(false),
-        requestId: RecoveryRequestSchema.shape.requestId,
-        idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
-      })
-      .strict(),
-    next: LostCheckSchema,
-  })
-  .strict();
+const LostCheckArgumentsSchema = z.union([
+  z.object({ kind: OperationIdSchema, recover: QueryRecoverSchema }).strict(),
+  z.object({ kind: OperationIdSchema, arguments: QueryArgumentsSchema }).strict(),
+]);
+
+const EMERGENCY_STOP_LOST_CHECK = {
+  arguments: { kind: emergencyListContract.operationId, arguments: {} },
+  guidance: [...LOST_CHECK_SENTENCES, ...STOP_KEY_ADVICE].join(' '),
+};
+
+const lostSchema = (guidance: string) =>
+  z
+    .object({
+      outcome: z.literal('lost'),
+      error: z
+        .object({
+          code: z.literal('response_lost'),
+          retryable: z.literal(true),
+          requestId: RecoveryRequestSchema.shape.requestId,
+          idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
+        })
+        .strict(),
+      next: z
+        .object({
+          kind: z.literal('check'),
+          tool: z.literal(QUERY_TOOL),
+          arguments: LostCheckArgumentsSchema,
+          guidance: z.literal(guidance),
+        })
+        .strict(),
+    })
+    .strict();
+
+const LostSchema = lostSchema(LOST_CHECK_GUIDANCE);
 
 const UnkeyedLostSchema = z
   .object({
@@ -595,7 +614,7 @@ const emergencyStopIdentity = operationIdentity(
 
 const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
   ...operationVariants(emergencyStopIdentity, emergencyStopContract, EMERGENCY_STOP_OUTCOMES),
-  LostSchema.extend(emergencyStopIdentity),
+  lostSchema(EMERGENCY_STOP_LOST_CHECK.guidance).extend(emergencyStopIdentity),
 ]);
 
 const recoverableKey = (operationId: OperationReference['operationId'], input: z.ZodObject) => {
@@ -647,8 +666,8 @@ const ActionCancelInputSchema = withoutCallerRequestId(actionCancelContract);
 const EmergencyStopInputSchema = withoutCallerRequestId(emergencyStopContract);
 
 const KEYED_CALL_SENTENCES = [
-  'Give each call a new idempotencyKey of your own.',
-  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+  'Give each new change a new idempotencyKey of your own.',
+  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
 ];
 
 const EXCHANGE_PLAN_DESCRIPTION = [
@@ -683,6 +702,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
   'One plan makes one action: proposing the same plan again under a new idempotencyKey returns that action with replayed true and places no second order.',
   'To trade again, store a new plan with stendar_exchange_plan.',
   ...KEYED_CALL_SENTENCES,
+  ...SAME_KEY_ADVICE,
   'When the action waits for a human and this app shows approval cards, the human may be asked on a card here, and card reports the answer.',
   'Otherwise next names where the human decides.',
   'Follow the action with stendar_query.',
@@ -692,6 +712,7 @@ const CONTROL_REQUEST_DESCRIPTION = [
   'Ask a human for a control change, such as a standing authorization or a policy change.',
   'Creates an inert control-change request, which grants nothing until a human accepts it.',
   ...KEYED_CALL_SENTENCES,
+  ...SAME_KEY_ADVICE,
   'While the request is pending, next names where the human decides.',
   'Follow the request with stendar_query.',
 ].join(' ');
@@ -701,6 +722,7 @@ const CONNECTION_REQUEST_DESCRIPTION = [
   'Creates an inert enrollment request, which holds no secret and grants nothing.',
   'A human enters the key in the Stendar CLI. Never ask for, receive, or relay the key.',
   ...KEYED_CALL_SENTENCES,
+  ...SAME_KEY_ADVICE,
   'While the request is pending, next names the CLI command the human runs and the setup guide when the connector has one.',
   'Follow the request with stendar_query of connections.enrollment-request.read.',
 ].join(' ');
@@ -709,6 +731,7 @@ const ACTION_CANCEL_DESCRIPTION = [
   'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
   'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
   ...KEYED_CALL_SENTENCES,
+  ...SAME_KEY_ADVICE,
   'Follow the action with stendar_query.',
 ].join(' ');
 
@@ -717,6 +740,7 @@ const EMERGENCY_STOP_DESCRIPTION = [
   'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...KEYED_CALL_SENTENCES,
+  ...STOP_KEY_ADVICE,
   'Follow the stop with stendar_query of authority.emergency.list.',
 ].join(' ');
 
@@ -1126,7 +1150,7 @@ const awaitRecord = async (input: {
 const NOT_FOUND_YET = [
   'No record for this idempotencyKey is found yet.',
   'The call may still be running, so this does not show that it never took effect.',
-  'Do not call the tool again. Check later with the same stendar_query arguments.',
+  ...SAME_KEY_ADVICE,
 ].join(' ');
 
 const recoveredByKey = (input: {
@@ -1252,21 +1276,24 @@ const unkeyedResponseLost: UnkeyedLost = {
   next: null,
 };
 
-type LostCheckArguments = z.infer<typeof LostCheckSchema>['arguments'];
+interface LostCheck {
+  readonly arguments: z.infer<typeof LostCheckArgumentsSchema>;
+  readonly guidance: string;
+}
 
 const responseLost = (input: {
   readonly requestId: string;
   readonly idempotencyKey: string;
-  readonly check: LostCheckArguments;
+  readonly check: LostCheck;
 }): Lost => ({
   outcome: 'lost',
   error: {
     code: 'response_lost',
-    retryable: false,
+    retryable: true,
     requestId: input.requestId,
     idempotencyKey: input.idempotencyKey,
   },
-  next: { kind: 'check', tool: QUERY_TOOL, arguments: input.check, guidance: LOST_CHECK_GUIDANCE },
+  next: { kind: 'check', tool: QUERY_TOOL, ...input.check },
 });
 
 const humanStep = (command: string, guidance: string): NextStep => ({
@@ -1354,7 +1381,7 @@ type ReadAfterLoss<Contract extends DurableContract> = Contract extends {
   readonly lifecycle: { readonly recovery: { readonly kind: 'idempotency-binding' } };
 }
   ? []
-  : [read: LostCheckArguments];
+  : [lost: LostCheck];
 
 type Invocation =
   | { readonly kind: 'unkeyed'; readonly input: unknown }
@@ -1362,7 +1389,7 @@ type Invocation =
       readonly kind: 'keyed';
       readonly input: unknown;
       readonly idempotencyKey: string;
-      readonly lostCheck: LostCheckArguments;
+      readonly lostCheck: LostCheck;
     };
 
 const durableInvocation =
@@ -1374,12 +1401,15 @@ const durableInvocation =
   (requestId: string): Invocation => {
     const parsed = contract.input.parse({ ...input, callerRequestId: requestId });
     const { idempotencyKey } = parsed;
-    const [read] = afterLoss;
+    const [lost] = afterLoss;
     return {
       kind: 'keyed',
       input: parsed,
       idempotencyKey,
-      lostCheck: read ?? { kind: contract.operationId, recover: { idempotencyKey } },
+      lostCheck: lost ?? {
+        arguments: { kind: contract.operationId, recover: { idempotencyKey } },
+        guidance: LOST_CHECK_GUIDANCE,
+      },
     };
   };
 
@@ -1928,10 +1958,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: emergencyStopContract,
-          invocation: durableInvocation(emergencyStopContract, input, {
-            kind: emergencyListContract.operationId,
-            arguments: {},
-          }),
+          invocation: durableInvocation(emergencyStopContract, input, EMERGENCY_STOP_LOST_CHECK),
           outcomes: EMERGENCY_STOP_OUTCOMES,
           next: emergencyStopNext,
         }),
