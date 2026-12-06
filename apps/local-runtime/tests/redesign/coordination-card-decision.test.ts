@@ -4,9 +4,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { PlanDraft } from '@stendar/control/actions';
 import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly';
+import type { AgentCardApprovalsRequest } from '@stendar/control/authority/approval-settings';
 import {
+  AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
   APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
   CARD_APPROVAL_CAP_PERSISTENCE_DEFINITIONS,
+  setAgentCardApprovals,
   setCardApprovalCap,
 } from '@stendar/control/authority/approval-settings/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
@@ -40,6 +43,7 @@ import type { PassphraseDerivationResource } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialStart,
+  markTrustedTimeBehind,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -104,6 +108,7 @@ interface CardHarness {
   readonly cards: ProposalCards;
   readonly agent: NonHumanCredentialPrincipalContext;
   readonly agentWithout: NonHumanCredentialPrincipalContext;
+  readonly agentNeverSet: NonHumanCredentialPrincipalContext;
 }
 
 const agentPrincipal = (
@@ -131,6 +136,11 @@ const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
       ]) {
         financial.access.execute(context, definition.createStatement);
       }
+      for (const definition of AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS) {
+        for (const statement of definition.statements) {
+          financial.access.execute(context, statement);
+        }
+      }
       commitEnrollmentGlobalRoute(context, {
         access: financial.access,
         choice: 'global',
@@ -147,23 +157,28 @@ const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
         secret: 'abcdefghijklmno',
       }),
     );
-    const credential = await financial.write((context) => {
-      const issued = createCredentialOwner({
-        access: financial.access,
-        scopes: proposeScopes,
-      }).issueCredential(context, {
-        kind: 'agent',
-        displayName: 'Trading agent',
-        decidingHumanId: enrolledHuman,
-        decisionReference: decisionReference('decision-agent'),
-        scopes: proposeScopes,
-        issuedAt: iso(financialStart),
-        expiresAt: iso(financialStart + day),
+    const issue = (displayName: string) =>
+      financial.write((context) => {
+        const issued = createCredentialOwner({
+          access: financial.access,
+          scopes: proposeScopes,
+        }).issueCredential(context, {
+          kind: 'agent',
+          displayName,
+          decidingHumanId: enrolledHuman,
+          decisionReference: decisionReference('decision-agent'),
+          scopes: proposeScopes,
+          issuedAt: iso(financialStart),
+          expiresAt: iso(financialStart + day),
+        });
+        if (issued.kind !== 'issued') {
+          throw new Error(`expected an issued credential ${issued.kind}`);
+        }
+        return issued.credential.id;
       });
-      if (issued.kind !== 'issued') throw new Error(`expected an issued credential ${issued.kind}`);
-      return issued.credential.id;
-    });
-    return run({
+    const credential = await issue('Trading agent');
+    const neverSet = await issue('Remote agent');
+    const harness: CardHarness = {
       financial,
       cards: makeProposalCards({
         resource: financial.resource,
@@ -172,8 +187,40 @@ const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
       }),
       agent: agentPrincipal(credential, proposeScopes),
       agentWithout: agentPrincipal(credential, mcpClientDefaultScopes('unattended')),
+      agentNeverSet: agentPrincipal(neverSet, proposeScopes),
+    };
+    await cardApprovalsFor(harness, {
+      kind: 'on',
+      cap: { kind: 'none' },
+      duration: { kind: 'no_end' },
+    });
+    return run(harness);
+  });
+
+const cardApprovalsFor = async (
+  harness: CardHarness,
+  request: AgentCardApprovalsRequest,
+): Promise<void> => {
+  const { financial } = harness;
+  const result = await financial.write((context) => {
+    const current = financial.access.queryRows(
+      context,
+      'SELECT version FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
+      [harness.agent.credentialId],
+    )[0];
+    return setAgentCardApprovals(context, {
+      access: financial.access,
+      humanId: enrolledHuman,
+      credentialId: harness.agent.credentialId,
+      request,
+      expectedVersion: typeof current?.version === 'number' ? current.version : 0,
+      clock: { kind: 'trusted', nowMilliseconds: financial.readings.wallClockMilliseconds },
+      recordedAt: iso(financial.readings.wallClockMilliseconds),
+      appendAudit: () => undefined,
     });
   });
+  if (result.kind !== 'set') throw new Error(`expected the card setting to be set ${result.kind}`);
+};
 
 const routedProposal = async (harness: CardHarness): Promise<ActionRow> => {
   const { financial, agent } = harness;
@@ -210,6 +257,12 @@ const routedProposal = async (harness: CardHarness): Promise<ActionRow> => {
   return result.action;
 };
 
+const readCard = (
+  harness: CardHarness,
+  action: ActionRow,
+  principal: NonHumanCredentialPrincipalContext = harness.agent,
+) => Effect.runPromise(harness.cards.readProposalCard({ principal, actionId: action.record.id }));
+
 const cardOf = async (harness: CardHarness, action: ActionRow): Promise<ProposalCard> => {
   const read = await Effect.runPromise(
     harness.cards.readProposalCard({ principal: harness.agent, actionId: action.record.id }),
@@ -222,11 +275,15 @@ const answer = (
   harness: CardHarness,
   action: ActionRow,
   card: ProposalCard,
-  input: { readonly answer: CardAnswer; readonly materialDigest?: string },
+  input: {
+    readonly answer: CardAnswer;
+    readonly materialDigest?: string;
+    readonly principal?: NonHumanCredentialPrincipalContext;
+  },
 ) =>
   Effect.runPromise(
     harness.cards.answerProposalCard({
-      principal: harness.agent,
+      principal: input.principal ?? harness.agent,
       actionId: action.record.id,
       planDigest: card.planDigest,
       materialDigest: input.materialDigest ?? card.materialDigest,
@@ -393,6 +450,136 @@ describe('approval cards in the agent app', () => {
         kind: 'decided',
         outcome: 'approved_once',
       });
+    });
+  });
+
+  it('answers unknown on card read and card answer while the agent card approvals are off, and the proposal still waits', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      await cardApprovalsFor(harness, { kind: 'off' });
+
+      expect(await readCard(harness, action)).toEqual({ kind: 'unknown' });
+      expect(await answer(harness, action, card, { answer: 'approve' })).toEqual({
+        kind: 'unknown',
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('answers unknown to a scoped credential whose card approvals were never set, so a remote credential stays off until the human turns it on', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+
+      expect(await readCard(harness, action, harness.agentNeverSet)).toEqual({ kind: 'unknown' });
+      expect(
+        await answer(harness, action, card, {
+          answer: 'approve',
+          principal: harness.agentNeverSet,
+        }),
+      ).toEqual({ kind: 'unknown' });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('stops card approvals at the end time the human chose, and the proposal waits for the human route', async () => {
+    await withCards(async (harness) => {
+      await cardApprovalsFor(harness, {
+        kind: 'on',
+        cap: { kind: 'none' },
+        duration: { kind: 'milliseconds', milliseconds: 3_600_000 },
+      });
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      harness.financial.readings.wallClockMilliseconds += 3_600_000;
+      harness.financial.readings.monotonicMilliseconds += 3_600_000;
+
+      expect(await readCard(harness, action)).toEqual({ kind: 'unknown' });
+      expect(await answer(harness, action, card, { answer: 'approve' })).toEqual({
+        kind: 'unknown',
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('shows no card while the clock is uncertain', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      await markTrustedTimeBehind(harness.financial);
+
+      expect(await readCard(harness, action)).toEqual({ kind: 'unknown' });
+    });
+  });
+
+  it('offers only reject above the agent cap when it is lower than the shared cap, and an approve decides nothing', async () => {
+    await withCards(async (harness) => {
+      await capAt(harness, '1000');
+      await cardApprovalsFor(harness, {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: DecimalSchema.parse('100') },
+        duration: { kind: 'no_end' },
+      });
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      expect(card.approve).toBe('above_cap');
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'above_cap',
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('applies the shared cap when it is lower than the agent cap', async () => {
+    await withCards(async (harness) => {
+      await capAt(harness, '100');
+      await cardApprovalsFor(harness, {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: DecimalSchema.parse('1000') },
+        duration: { kind: 'no_end' },
+      });
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+
+      expect(card.approve).toBe('above_cap');
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'above_cap',
+      });
+    });
+  });
+
+  it('approves at an agent cap equal to the trade', async () => {
+    await withCards(async (harness) => {
+      await cardApprovalsFor(harness, {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: DecimalSchema.parse('100.5') },
+        duration: { kind: 'no_end' },
+      });
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'decided',
+        outcome: 'approved_once',
+      });
+    });
+  });
+
+  it('applies a changed setting to the next card with the same credential', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      expect((await cardOf(harness, action)).approve).toBe('offered');
+
+      await cardApprovalsFor(harness, { kind: 'off' });
+      expect(await readCard(harness, action)).toEqual({ kind: 'unknown' });
+
+      await cardApprovalsFor(harness, {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: DecimalSchema.parse('50') },
+        duration: { kind: 'no_end' },
+      });
+      expect((await cardOf(harness, action)).approve).toBe('above_cap');
     });
   });
 

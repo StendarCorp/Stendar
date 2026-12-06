@@ -1,5 +1,6 @@
 import { Data } from 'effect';
 import { z } from 'zod';
+import { parseJsonAnySpelling } from '../../contracts/index.js';
 import {
   canonicalDecimalCheck,
   safeTokenCheck,
@@ -7,7 +8,16 @@ import {
 } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
 import type { TransactionContext } from '../../resources/index.js';
+import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '../proposals/index.js';
 import {
+  AGENT_CARD_APPROVALS_KINDS,
+  AGENT_CARD_CAP_KINDS,
+  AgentCardApprovalsSchema,
+  agentCardApprovalsState,
+  type AgentCardApprovals,
+  type AgentCardApprovalsRequest,
+  type AgentCardApprovalsState,
+  type CardApprovalClock,
   APPROVAL_VALIDITY_KINDS,
   CARD_APPROVAL_CAP_KINDS,
   CardApprovalCapSchema,
@@ -356,4 +366,256 @@ export const setCardApprovalCap = (
     evidence: { capKind: cap.kind, amount, version },
   });
   return { kind: 'set', setting: { kind: 'set', cap, version } };
+};
+
+export const AGENT_CARD_APPROVALS_FACT_ID = 'authority.agent-card-approvals' as const;
+
+export const AGENT_CARD_APPROVALS_SET_EVENT_TYPE = 'authority.agent-card-approvals.set' as const;
+
+const agentCardTable = 'stendar_authority_agent_card_approvals';
+
+export interface AgentCardApprovalsPersistenceDefinition {
+  readonly factId: typeof AGENT_CARD_APPROVALS_FACT_ID;
+  readonly tableName: string;
+  readonly statements: readonly [string, ...string[]];
+}
+
+export const AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS: readonly AgentCardApprovalsPersistenceDefinition[] =
+  [
+    {
+      factId: AGENT_CARD_APPROVALS_FACT_ID,
+      tableName: agentCardTable,
+      statements: [
+        `CREATE TABLE IF NOT EXISTS ${agentCardTable} (${[
+          'credential_id TEXT PRIMARY KEY REFERENCES stendar_identity_credentials (id)',
+          `state TEXT NOT NULL CHECK (state IN (${sqlList(AGENT_CARD_APPROVALS_KINDS)}))`,
+          `cap_kind TEXT CHECK (cap_kind IS NULL OR cap_kind IN (${sqlList(AGENT_CARD_CAP_KINDS)}))`,
+          `amount TEXT CHECK (amount IS NULL OR ${canonicalDecimalCheck('amount')})`,
+          'ends_at TEXT CHECK (ends_at IS NULL OR length(ends_at) > 0)',
+          `version INTEGER NOT NULL CHECK ${positiveIntegerCheck('version')}`,
+          `set_by_human_id TEXT NOT NULL CHECK ${safeTokenCheck('set_by_human_id')}`,
+          'recorded_at TEXT NOT NULL CHECK (length(recorded_at) > 0)',
+          "CHECK ((state = 'off' AND cap_kind IS NULL AND amount IS NULL AND ends_at IS NULL) OR (state = 'on' AND ((cap_kind = 'none' AND amount IS NULL) OR (cap_kind = 'bounded' AND amount IS NOT NULL))))",
+        ].join(', ')})`,
+        `INSERT INTO ${agentCardTable} (credential_id, state, cap_kind, amount, ends_at, version, set_by_human_id, recorded_at) SELECT c.id, 'on', 'none', NULL, NULL, 1, p.deciding_human_id, c.issued_at FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.revoked_at IS NULL AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.scopes_json) THEN c.scopes_json ELSE '[]' END) WHERE json_each.value = '${ACTIONS_APPROVE_ON_CARD_SCOPE}') ON CONFLICT (credential_id) DO NOTHING`,
+      ],
+    },
+  ];
+
+export interface AgentCardApprovalsSetting {
+  readonly approvals: AgentCardApprovals;
+  readonly version: number;
+}
+
+export interface AgentCardApprovalsEntry extends AgentCardApprovalsSetting {
+  readonly credentialId: string;
+  readonly displayName: string;
+  readonly state: AgentCardApprovalsState;
+}
+
+export type AgentCardApprovalsSetResult =
+  | {
+      readonly kind: 'set' | 'version_conflict';
+      readonly credentialId: string;
+      readonly setting: AgentCardApprovalsSetting;
+    }
+  | { readonly kind: 'unknown_credential' | 'not_eligible' }
+  | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>;
+
+export interface AgentCardApprovalsAuditRecord {
+  readonly id: string;
+  readonly recordedAt: string;
+  readonly scope: string;
+  readonly eventType: typeof AGENT_CARD_APPROVALS_SET_EVENT_TYPE;
+  readonly actorId: HumanId;
+  readonly subjectCredentialIds: readonly [string];
+  readonly evidence: {
+    readonly credentialId: string;
+    readonly state: AgentCardApprovals['kind'];
+    readonly capKind: AgentCardCapKind | null;
+    readonly amount: string | null;
+    readonly endsAt: string | null;
+    readonly version: number;
+  };
+}
+
+type AgentCardCapKind = (typeof AGENT_CARD_CAP_KINDS)[number];
+
+const agentCardOff: AgentCardApprovalsSetting = { approvals: { kind: 'off' }, version: 0 };
+
+const storedAgentCardSchema = z.object({
+  approvals: AgentCardApprovalsSchema,
+  version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+
+const agentCardSettingFromRow = (row: Row): AgentCardApprovalsSetting => {
+  if (row.state === null || row.state === undefined) return agentCardOff;
+  const parsed = storedAgentCardSchema.safeParse({
+    approvals:
+      row.state === 'on'
+        ? {
+            kind: 'on',
+            cap:
+              row.cap_kind === 'bounded'
+                ? { kind: 'bounded', amount: row.amount }
+                : { kind: row.cap_kind },
+            endsAt: row.ends_at,
+          }
+        : { kind: row.state },
+    version: row.version,
+  });
+  if (!parsed.success) {
+    throw new ApprovalSettingsStoredFactError({
+      settingKey: 'agent_card_approvals',
+      cause: parsed.error,
+    });
+  }
+  return parsed.data;
+};
+
+const agentCardColumns = 'a.state, a.cap_kind, a.amount, a.ends_at, a.version';
+
+const holdsCardScope = (scopesJson: unknown): boolean => {
+  if (typeof scopesJson !== 'string') return false;
+  const scopes = z.array(z.string()).safeParse(parseJsonAnySpelling(scopesJson));
+  return scopes.success && scopes.data.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+};
+
+export const readAgentCardApprovals = (
+  context: TransactionContext,
+  input: { readonly access: ApprovalSettingsPersistenceAccess; readonly credentialId: string },
+): AgentCardApprovalsSetting => {
+  const row = input.access.queryRows(
+    context,
+    `SELECT ${agentCardColumns} FROM ${agentCardTable} a WHERE a.credential_id = ?`,
+    [input.credentialId],
+  )[0];
+  return row === undefined ? agentCardOff : agentCardSettingFromRow(row);
+};
+
+export const listAgentCardApprovals = (
+  context: TransactionContext,
+  input: { readonly access: ApprovalSettingsPersistenceAccess; readonly nowMilliseconds: number },
+): readonly AgentCardApprovalsEntry[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT c.id, c.scopes_json, p.display_name, ${agentCardColumns}
+       FROM stendar_identity_credentials c
+       JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
+       LEFT JOIN ${agentCardTable} a ON a.credential_id = c.id
+       WHERE c.revoked_at IS NULL AND c.expires_at > ?
+       ORDER BY c.issued_at, c.id`,
+      [new Date(input.nowMilliseconds).toISOString()],
+    )
+    .filter((row) => holdsCardScope(row.scopes_json))
+    .map((row) => {
+      const setting = agentCardSettingFromRow(row);
+      if (typeof row.id !== 'string' || typeof row.display_name !== 'string') {
+        throw new ApprovalSettingsStoredFactError({ settingKey: 'agent_card_approvals' });
+      }
+      return {
+        credentialId: row.id,
+        displayName: row.display_name,
+        ...setting,
+        state: agentCardApprovalsState({
+          approvals: setting.approvals,
+          nowMilliseconds: input.nowMilliseconds,
+        }),
+      };
+    });
+
+const requestedApprovals = (
+  request: AgentCardApprovalsRequest,
+  clock: CardApprovalClock,
+): AgentCardApprovals | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }> => {
+  if (request.kind === 'off') return request;
+  if (clock.kind === 'clock_uncertain') return { kind: 'clock_uncertain', clock: clock.clock };
+  return {
+    kind: 'on',
+    cap: request.cap,
+    endsAt:
+      request.duration.kind === 'no_end'
+        ? null
+        : new Date(clock.nowMilliseconds + request.duration.milliseconds).toISOString(),
+  };
+};
+
+export const setAgentCardApprovals = (
+  context: TransactionContext,
+  input: {
+    readonly access: ApprovalSettingsPersistenceAccess;
+    readonly humanId: HumanId;
+    readonly credentialId: string;
+    readonly request: AgentCardApprovalsRequest;
+    readonly expectedVersion: number;
+    readonly clock: CardApprovalClock;
+    readonly recordedAt: string;
+    readonly appendAudit: (
+      context: TransactionContext,
+      record: AgentCardApprovalsAuditRecord,
+    ) => void;
+  },
+): AgentCardApprovalsSetResult => {
+  if (!recordedAtSchema.safeParse(input.recordedAt).success) {
+    throw new TypeError('agent card approvals time must be an offset datetime');
+  }
+  const credential = input.access.queryRows(
+    context,
+    'SELECT scopes_json, revoked_at FROM stendar_identity_credentials WHERE id = ?',
+    [input.credentialId],
+  )[0];
+  if (
+    credential === undefined ||
+    (credential.revoked_at !== null && credential.revoked_at !== undefined)
+  ) {
+    return { kind: 'unknown_credential' };
+  }
+  if (!holdsCardScope(credential.scopes_json)) return { kind: 'not_eligible' };
+  const current = readAgentCardApprovals(context, input);
+  if (current.version !== input.expectedVersion) {
+    return { kind: 'version_conflict', credentialId: input.credentialId, setting: current };
+  }
+  const requested = requestedApprovals(input.request, input.clock);
+  if (requested.kind === 'clock_uncertain') return requested;
+  const setting: AgentCardApprovalsSetting = {
+    approvals: AgentCardApprovalsSchema.parse(requested),
+    version: current.version + 1,
+  };
+  const { approvals } = setting;
+  const capKind = approvals.kind === 'on' ? approvals.cap.kind : null;
+  const amount =
+    approvals.kind === 'on' && approvals.cap.kind === 'bounded' ? approvals.cap.amount : null;
+  const endsAt = approvals.kind === 'on' ? approvals.endsAt : null;
+  input.access.execute(
+    context,
+    `INSERT INTO ${agentCardTable} (credential_id, state, cap_kind, amount, ends_at, version, set_by_human_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (credential_id) DO UPDATE SET state = excluded.state, cap_kind = excluded.cap_kind, amount = excluded.amount, ends_at = excluded.ends_at, version = excluded.version, set_by_human_id = excluded.set_by_human_id, recorded_at = excluded.recorded_at`,
+    [
+      input.credentialId,
+      approvals.kind,
+      capKind,
+      amount,
+      endsAt,
+      setting.version,
+      input.humanId,
+      input.recordedAt,
+    ],
+  );
+  input.appendAudit(context, {
+    id: `authority-agent-card-approvals-set-${input.credentialId}-${String(setting.version)}`,
+    recordedAt: input.recordedAt,
+    scope: DEFAULT_WORKSPACE_ID,
+    eventType: AGENT_CARD_APPROVALS_SET_EVENT_TYPE,
+    actorId: input.humanId,
+    subjectCredentialIds: [input.credentialId],
+    evidence: {
+      credentialId: input.credentialId,
+      state: approvals.kind,
+      capKind,
+      amount,
+      endsAt,
+      version: setting.version,
+    },
+  });
+  return { kind: 'set', credentialId: input.credentialId, setting };
 };

@@ -74,6 +74,7 @@ import {
   makeAuditVerifyOperation,
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
+import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { createAuthorityOwner } from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
@@ -473,6 +474,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
   ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   ...NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
+  ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =

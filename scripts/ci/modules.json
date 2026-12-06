@@ -619,6 +619,18 @@
           "registeredByModuleId": "local-runtime-exchange-lifecycle"
         },
         {
+          "namespace": "authority.agent-card-approvals.list",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "authority.agent-card-approvals.set",
+          "sourcePath": "control/src/authority/financial-operations.ts",
+          "targetInterface": "control/src/authority/financial-operations.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
           "namespace": "authority.capability-controls.read",
           "sourcePath": "control/src/authority/provider-operations.ts",
           "targetInterface": "control/src/authority/provider-operations.ts",

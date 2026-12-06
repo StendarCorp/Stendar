@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { makeOperationRegistry } from '../contracts/assembly.js';
-import { DecimalSchema, canonicalJsonSha256 } from '../contracts/index.js';
+import { CREDENTIAL_ID_PATTERN, DecimalSchema, canonicalJsonSha256 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   OperationIdSchema,
@@ -28,6 +28,12 @@ import {
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import type { SessionProof } from '../identity/sessions/assembly.js';
 import {
+  AGENT_CARD_APPROVALS_STATES,
+  AgentCardApprovalsRequestSchema,
+  AgentCardApprovalsSchema,
+  type AgentCardApprovals,
+  type AgentCardApprovalsRequest,
+  type AgentCardApprovalsState,
   ApprovalSettingValueSchema,
   ApprovalValiditySchema,
   CardApprovalCapSchema,
@@ -449,6 +455,8 @@ export const PROPOSAL_CARD_READ_OPERATION = 'authority.proposal-card.read' as co
 export const PROPOSAL_CARD_ANSWER_OPERATION = 'authority.proposal-card.answer' as const;
 export const CARD_APPROVAL_CAP_READ_OPERATION = 'authority.card-approval-cap.read' as const;
 export const CARD_APPROVAL_CAP_SET_OPERATION = 'authority.card-approval-cap.set' as const;
+export const AGENT_CARD_APPROVALS_LIST_OPERATION = 'authority.agent-card-approvals.list' as const;
+export const AGENT_CARD_APPROVALS_SET_OPERATION = 'authority.agent-card-approvals.set' as const;
 
 export type FinancialAuthorityDurableOperation =
   | typeof EMERGENCY_STOP_OPERATION
@@ -949,6 +957,74 @@ export const cardApprovalCapSetContract = {
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
+const agentCardCredentialId = z.string().regex(CREDENTIAL_ID_PATTERN);
+
+const agentCardApprovalsSettingSchema = z
+  .object({ approvals: AgentCardApprovalsSchema, version })
+  .strict();
+
+export const agentCardApprovalsListContract = {
+  ...contractBase(
+    AGENT_CARD_APPROVALS_LIST_OPERATION,
+    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time",
+    emptyInput,
+    z.union([
+      z
+        .object({
+          kind: z.literal('listed'),
+          agents: z.array(
+            z
+              .object({
+                credentialId: agentCardCredentialId,
+                displayName: z.string().min(1).max(256),
+                approvals: AgentCardApprovalsSchema,
+                version,
+                state: z.enum(AGENT_CARD_APPROVALS_STATES),
+              })
+              .strict(),
+          ),
+        })
+        .strict(),
+      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor(AGENT_CARD_APPROVALS_LIST_OPERATION, 'none'),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
+export const agentCardApprovalsSetContract = {
+  ...contractBase(
+    AGENT_CARD_APPROVALS_SET_OPERATION,
+    'Turn card approvals on or off for one agent credential at its expected version. On takes an optional cap per card and an optional duration; the daemon sets the end time from trusted time',
+    z
+      .object({
+        credentialId: agentCardCredentialId,
+        approvals: AgentCardApprovalsRequestSchema,
+        expectedVersion: version,
+      })
+      .strict(),
+    z.union([
+      z
+        .object({
+          kind: z.enum(['set', 'version_conflict']),
+          credentialId: agentCardCredentialId,
+          setting: agentCardApprovalsSettingSchema,
+        })
+        .strict(),
+      bareKinds(['unknown_credential', 'not_eligible']),
+      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  stateEffect: { kind: 'mutation' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
+  access: accessFor(AGENT_CARD_APPROVALS_SET_OPERATION, 'none'),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
 export const financialAuthorityOperationScopeSources = [
   emergencyStopContract,
   emergencyResumeContract,
@@ -965,6 +1041,8 @@ export const financialAuthorityOperationScopeSources = [
   proposalCardAnswerContract,
   cardApprovalCapReadContract,
   cardApprovalCapSetContract,
+  agentCardApprovalsListContract,
+  agentCardApprovalsSetContract,
 ] as const;
 
 interface ProposalActionRow {
@@ -1424,6 +1502,33 @@ export interface FinancialAuthorityOperationDependencies {
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
   }>;
+  readonly listAgentCardApprovals: () => ProgramResult<
+    | {
+        readonly kind: 'listed';
+        readonly agents: readonly {
+          readonly credentialId: string;
+          readonly displayName: string;
+          readonly approvals: AgentCardApprovals;
+          readonly version: number;
+          readonly state: AgentCardApprovalsState;
+        }[];
+      }
+    | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport }
+  >;
+  readonly setAgentCardApprovals: (input: {
+    readonly humanId: HumanId;
+    readonly credentialId: string;
+    readonly request: AgentCardApprovalsRequest;
+    readonly expectedVersion: number;
+  }) => ProgramResult<
+    | {
+        readonly kind: 'set' | 'version_conflict';
+        readonly credentialId: string;
+        readonly setting: { readonly approvals: AgentCardApprovals; readonly version: number };
+      }
+    | { readonly kind: 'unknown_credential' | 'not_eligible' }
+    | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport }
+  >;
   readonly now: () => number;
 }
 
@@ -1448,6 +1553,11 @@ const humanSessionCaller = (context: unknown) => {
 };
 
 const humanCallerId = (context: unknown) => humanId(humanSessionCaller(context).humanId);
+
+const clockView = (clock: ClockUncertaintyReport) => ({
+  state: clock.state,
+  retryAfterMilliseconds: clock.retryAfterMilliseconds,
+});
 
 const verifiedCaller = (context: unknown) => VerifiedPrincipalContextSchema.parse(context);
 
@@ -1794,6 +1904,53 @@ export const createFinancialAuthorityOperations = (
         }),
       );
       return { kind: result.kind, setting: result.setting };
+    },
+  }),
+  defineOperation({
+    contract: agentCardApprovalsListContract,
+    handler: async (_input, context) => {
+      humanCallerId(context);
+      const result = await Effect.runPromise(dependencies.listAgentCardApprovals());
+      if (result.kind === 'clock_uncertain') {
+        return { kind: result.kind, clock: clockView(result.clock) };
+      }
+      return {
+        kind: result.kind,
+        agents: result.agents.map((agent) => ({
+          credentialId: agent.credentialId,
+          displayName: agent.displayName,
+          approvals: agent.approvals,
+          version: agent.version,
+          state: agent.state,
+        })),
+      };
+    },
+  }),
+  defineOperation({
+    contract: agentCardApprovalsSetContract,
+    handler: async (input, context) => {
+      const result = await Effect.runPromise(
+        dependencies.setAgentCardApprovals({
+          humanId: humanCallerId(context),
+          credentialId: input.credentialId,
+          request: input.approvals,
+          expectedVersion: input.expectedVersion,
+        }),
+      );
+      switch (result.kind) {
+        case 'set':
+        case 'version_conflict':
+          return {
+            kind: result.kind,
+            credentialId: result.credentialId,
+            setting: { approvals: result.setting.approvals, version: result.setting.version },
+          };
+        case 'unknown_credential':
+        case 'not_eligible':
+          return { kind: result.kind };
+        case 'clock_uncertain':
+          return { kind: result.kind, clock: clockView(result.clock) };
+      }
     },
   }),
   defineOperation({
