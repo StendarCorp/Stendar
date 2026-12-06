@@ -166,7 +166,7 @@ export function findFixtureProblems({
 }: {
   readonly files: readonly string[];
   readonly read: (path: string) => string;
-  readonly inHistory: (path: string, secret: string) => boolean;
+  readonly inHistory?: ((path: string, secret: string) => boolean) | undefined;
 }): string[] {
   const tracked = new Set(files);
   const historyProblems = policy.historyScannerFixtures.flatMap((fixture) =>
@@ -175,7 +175,7 @@ export function findFixtureProblems({
         return [
           `${path} is a tracked file, but its fixture is a history scanner fixture, which only the git history scan reads. Build the secret at run time in that file, or move the fixture to scannerFixtures`,
         ];
-      return inHistory(path, fixture.matchParts.join(''))
+      return !inHistory || inHistory(path, fixture.matchParts.join(''))
         ? []
         : [
             `${path} never held the secret its history scanner fixture names in the history of HEAD. Remove the fixture`,
@@ -349,15 +349,7 @@ function main(): void {
       'Usage: node scripts/security/check-secret-path-policy.ts [--write | --history-config]',
     );
   }
-  if (args[0] === '--history-config') {
-    process.stdout.write(renderHistoryScanConfig());
-    return;
-  }
-  const inputs = {
-    gitignore: readFileSync(new URL('.gitignore', root), 'utf8'),
-    gitleaks: readFileSync(new URL('.gitleaks.toml', root), 'utf8'),
-  };
-  const generated = renderSecretPathConfigs(inputs);
+  const historyConfig = args[0] === '--history-config';
   const listed = spawnSync('git', ['ls-files', '-z'], {
     cwd: fileURLToPath(root),
     encoding: 'utf8',
@@ -366,12 +358,21 @@ function main(): void {
   const problems = findFixtureProblems({
     files: listed.stdout.split('\0').filter(Boolean),
     read: (path) => readFileSync(new URL(path, root), 'utf8'),
-    inHistory: heldInHistory,
+    inHistory: historyConfig ? heldInHistory : undefined,
   });
   for (const problem of problems) {
     console.error(`Secret path policy: ${problem}.`);
     process.exitCode = 1;
   }
+  if (historyConfig) {
+    if (problems.length === 0) process.stdout.write(renderHistoryScanConfig());
+    return;
+  }
+  const inputs = {
+    gitignore: readFileSync(new URL('.gitignore', root), 'utf8'),
+    gitleaks: readFileSync(new URL('.gitleaks.toml', root), 'utf8'),
+  };
+  const generated = renderSecretPathConfigs(inputs);
   for (const [key, path] of [
     ['gitignore', '.gitignore'],
     ['gitleaks', '.gitleaks.toml'],
