@@ -78,8 +78,8 @@ import {
   interpretExchangeEvidence,
   type ExchangeEnvelopeV2,
 } from '@stendar/feature-exchange';
-import { createProtectedSecretCustodyResource } from '../../src/adapters/protected-secret-custody.js';
-import type { ProtectedSecretValueStore } from '../../src/adapters/protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
+import type { ProtectedSecretValueStore } from '@stendar/control/resources/protected-secret-custody';
 import { writeEnrolledEvidenceSigningLineage } from '../fixtures/redesign/audit-chain.js';
 import {
   enrolledHuman,

@@ -82,7 +82,7 @@ import {
   relayCredentialCustody,
   type ProtectedSecretValueStore,
   type WebPushKey,
-} from '../../src/adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import {
   PHONE_PUSH_RETRY_BASE_MILLISECONDS,
   makePhonePush,

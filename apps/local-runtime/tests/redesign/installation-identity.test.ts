@@ -18,8 +18,8 @@ import {
   type InstallationIdentityGeneration,
   type InstallationIdentityStagingRecord,
 } from '@stendar/control/lifecycle';
-import { createProtectedSecretCustodyResource } from '../../src/adapters/protected-secret-custody.js';
-import type { ProtectedSecretValueStore } from '../../src/adapters/protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
+import type { ProtectedSecretValueStore } from '@stendar/control/resources/protected-secret-custody';
 import { encodeInstallationCertificate } from '../../src/adapters/installation-certificate.js';
 import { matching } from '../../../../tests/matchers.js';
 

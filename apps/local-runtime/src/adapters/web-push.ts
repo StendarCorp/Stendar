@@ -10,7 +10,7 @@ import { fromBase64url } from '@stendar/paired-phone-protocol';
 import type { ProviderHttpRequest, ProviderHttpTransport } from '@stendar/control/resources';
 import { defectOnRejection } from '@stendar/control/resources';
 import { Effect } from 'effect';
-import type { WebPushKey } from './protected-secret-custody.js';
+import type { WebPushKey } from '@stendar/control/resources/protected-secret-custody';
 
 export const WEB_PUSH_RECORD_SIZE = 4_096;
 export const WEB_PUSH_TIME_TO_LIVE_SECONDS = 3_600;

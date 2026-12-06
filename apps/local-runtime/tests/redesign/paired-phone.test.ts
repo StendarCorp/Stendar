@@ -58,7 +58,7 @@ import {
   createProtectedSecretCustodyResource,
   relayCredentialCustody,
   type ProtectedSecretValueStore,
-} from '../../src/adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,

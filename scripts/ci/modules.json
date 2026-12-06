@@ -819,6 +819,7 @@
         "control/tests/read-snapshot.test.ts",
         "control/tests/secret-holder.test.ts",
         "control/tests/process-signal.test.ts",
+        "control/tests/protected-secret-custody.test.ts",
         "control/tests/state-file.test.ts",
         "control/tests/termination.test.ts"
       ],

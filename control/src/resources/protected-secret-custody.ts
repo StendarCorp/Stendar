@@ -6,9 +6,10 @@ import {
   sign,
   verify,
   type KeyObject,
+  type webcrypto,
 } from 'node:crypto';
 import { createSecureContext, type SecureContext } from 'node:tls';
-import { ExecutionPostureSchema } from '@stendar/control/contracts';
+import { ExecutionPostureSchema, parseJsonAnySpelling } from '../contracts/index.js';
 import { z } from 'zod';
 import {
   ProtectedSecretAlreadyExists,
@@ -27,7 +28,7 @@ import {
   type ProtectedSecretCustodyResource,
   type ProtectedSecretHandleCustody,
   type ProtectedSecretPurpose,
-} from '@stendar/control/resources';
+} from './index.js';
 import { Effect, Semaphore } from 'effect';
 
 type StoredProtectedKey =
@@ -55,11 +56,11 @@ type ParsedProtectedKey =
     };
 
 export interface RelayStaticKeyCustody {
-  readonly relayStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
+  readonly relayStaticKey: () => Effect.Effect<webcrypto.CryptoKey, ResourceUnavailable>;
 }
 
 export interface WebPushKey {
-  readonly signingKey: CryptoKey;
+  readonly signingKey: webcrypto.CryptoKey;
   readonly publicKey: Uint8Array<ArrayBuffer>;
 }
 
@@ -163,7 +164,7 @@ const isInstallationStaging = (
   typeof value.stagingId === 'string';
 
 const parseStoredKey = (value: string): ParsedProtectedKey => {
-  const parsed = JSON.parse(value) as unknown;
+  const parsed = parseJsonAnySpelling(value);
   if (
     typeof parsed !== 'object' ||
     parsed === null ||
@@ -265,7 +266,7 @@ const malformedRecord = (): ResourceUnavailable =>
   custodyFailure(new Error('protected secret custody record is malformed'));
 
 const parseJson = (value: string): Effect.Effect<unknown, ResourceUnavailable> =>
-  Effect.try({ try: (): unknown => JSON.parse(value), catch: malformedRecord });
+  Effect.try({ try: () => parseJsonAnySpelling(value), catch: malformedRecord });
 
 const parseHandleIndex = (
   purpose: ProtectedHandlePurpose,
@@ -404,7 +405,7 @@ const newRelayStaticKeyRecord = (): string => {
   });
 };
 
-const importRelayStaticKey = async (privateKeyPem: string): Promise<CryptoKey> => {
+const importRelayStaticKey = async (privateKeyPem: string): Promise<webcrypto.CryptoKey> => {
   const privateKey = createPrivateKey(privateKeyPem);
   if (privateKey.asymmetricKeyType !== 'x25519') {
     throw new Error('the relay static key is not an X25519 key');
@@ -418,7 +419,9 @@ const importRelayStaticKey = async (privateKeyPem: string): Promise<CryptoKey> =
   );
 };
 
-const relayStaticPrivateKey = (record: string): Effect.Effect<CryptoKey, ResourceUnavailable> =>
+const relayStaticPrivateKey = (
+  record: string,
+): Effect.Effect<webcrypto.CryptoKey, ResourceUnavailable> =>
   Effect.flatMap(parseJson(record), (parsed) => {
     if (
       typeof parsed !== 'object' ||

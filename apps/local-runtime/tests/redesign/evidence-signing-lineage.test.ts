@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createProtectedSecretCustodyResource,
   type ProtectedSecretValueStore,
-} from '../../src/adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import { prepareEvidenceSigningLineage } from '../../src/composition/evidence-signing-lineage.js';
 
 const slowStore = (): ProtectedSecretValueStore & {

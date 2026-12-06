@@ -76,7 +76,7 @@ import {
 import {
   messagingCredentialCustody,
   type ProtectedSecretCustodyAdapter,
-} from '../../src/adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
