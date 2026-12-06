@@ -174,20 +174,12 @@ interface NextStep {
   readonly step: ConsentStep;
 }
 
-interface ScreenShown {
-  readonly visible: string;
-  readonly view: TerminalView;
-}
-
 interface ConsentProgress extends NextStep {
   readonly screens: readonly ConsentScreen[];
-  readonly shown: ScreenShown | 'new-screen';
+  readonly shown: ShownText | 'new-screen';
 }
 
-interface QuietTerminal {
-  readonly typedAheadShown: boolean;
-  readonly nothingUnread: NothingRead;
-}
+type QuietTerminal = Omit<Extract<DrainedTerminal, { readonly kind: 'settled' }>, 'kind'>;
 
 export type ConsentState =
   | { readonly kind: 'nothing-shown' }
@@ -196,7 +188,7 @@ export type ConsentState =
   | { readonly kind: 'fitting'; readonly progress: ConsentProgress; readonly quiet: QuietTerminal }
   | {
       readonly kind: 'reading';
-      readonly progress: ConsentProgress & { readonly shown: ScreenShown };
+      readonly progress: ConsentProgress & { readonly shown: ShownText };
       readonly prompt: string;
       readonly counted: string;
       readonly quiet: QuietTerminal;
@@ -223,25 +215,34 @@ type HoldingTheTerminal = Extract<
   { readonly kind: 'laying-out' | 'fitting' | 'reading' | 'refusing-answer' }
 >;
 
-const holdsTheTerminal = (state: ConsentState): state is HoldingTheTerminal =>
-  state.kind === 'laying-out' ||
-  state.kind === 'fitting' ||
-  state.kind === 'reading' ||
-  state.kind === 'refusing-answer';
+const holdsTheTerminal = (state: ConsentState): state is HoldingTheTerminal => {
+  switch (state.kind) {
+    case 'laying-out':
+    case 'fitting':
+    case 'reading':
+    case 'refusing-answer':
+      return true;
+    case 'nothing-shown':
+    case 'step-ahead':
+    case 'confirmed':
+    case 'refused':
+      return false;
+  }
+};
 
 const nextStepFrom = (
   screens: readonly ConsentScreen[],
   from: StepPosition,
 ): NextStep | undefined => {
   for (let { screen, step } = from; screen < screens.length; screen += 1, step = 0) {
-    const shown = screens[screen]!.steps[step];
-    if (shown !== undefined) return { at: { screen, step }, step: shown };
+    const next = screens[screen]!.steps[step];
+    if (next !== undefined) return { at: { screen, step }, step: next };
   }
   return undefined;
 };
 
 const unsettledRefusal = (
-  drained: 'interrupted' | 'still-arriving',
+  drained: Exclude<DrainedTerminal['kind'], 'settled'>,
 ): 'declined' | 'input-still-arriving' =>
   drained === 'interrupted' ? 'declined' : 'input-still-arriving';
 
@@ -253,10 +254,10 @@ const unreadAtNoPrompt = (
   refusal: refusedWithNothingUnread({ nothingUnread, message: consentRefusalText(kind) }),
 });
 
-const refusedAtNoPrompt = (
-  kind: ConsentRefused['kind'],
-  nothingUnread: NothingRead,
-): ConsentState => ({ kind: 'refused', answer: unreadAtNoPrompt(kind, nothingUnread) });
+const refusedWith = (kind: ConsentRefused['kind'], nothingUnread: NothingRead): ConsentState => ({
+  kind: 'refused',
+  answer: unreadAtNoPrompt(kind, nothingUnread),
+});
 
 const afterAccepted = (
   reading: Extract<ConsentState, { readonly kind: 'reading' }>,
@@ -282,12 +283,12 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
     case 'nothing-shown':
     case 'step-ahead': {
       if (event.kind === 'terminal-unavailable') {
-        return refusedAtNoPrompt('unreadable', event.nothingUnread);
+        return refusedWith('unreadable', event.nothingUnread);
       }
       if (event.kind !== 'drained') break;
       const { drained } = event;
       if (drained.kind !== 'settled') {
-        return refusedAtNoPrompt(unsettledRefusal(drained.kind), drained.nothingUnread);
+        return refusedWith(unsettledRefusal(drained.kind), drained.nothingUnread);
       }
       const quiet = {
         typedAheadShown: drained.typedAheadShown,
@@ -301,10 +302,10 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
       if (event.kind !== 'laid-out') break;
       const { screens } = event;
       if (screens === 'terminal-too-small') {
-        return refusedAtNoPrompt(screens, state.quiet.nothingUnread);
+        return refusedWith(screens, state.quiet.nothingUnread);
       }
       const first = nextStepFrom(screens, { screen: 0, step: 0 });
-      if (first === undefined) return refusedAtNoPrompt('declined', state.quiet.nothingUnread);
+      if (first === undefined) return refusedWith('declined', state.quiet.nothingUnread);
       return {
         kind: 'fitting',
         progress: { ...first, screens, shown: 'new-screen' },
@@ -318,7 +319,7 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
       const visible = newScreen ? '' : progress.shown.visible;
       const counted = `${visible}${progress.step.shown}${progress.step.echo}`;
       if (!readableAfterResize({ text: counted, written: event.view, now: event.now })) {
-        return refusedAtNoPrompt('terminal-too-small', quiet.nothingUnread);
+        return refusedWith('terminal-too-small', quiet.nothingUnread);
       }
       const above = newScreen ? progress.screens[progress.at.screen]!.above : '';
       return {
@@ -333,7 +334,7 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
       if (event.kind !== 'read') break;
       const { typed } = event;
       if (typed.kind !== 'answered') {
-        return refusedAtNoPrompt(typed.kind, typed.nothingUnread);
+        return refusedWith(typed.kind, typed.nothingUnread);
       }
       if (!event.readable) return { kind: 'refusing-answer', refusal: 'terminal-too-small' };
       if (!state.progress.step.accepts(typed.answer)) {
