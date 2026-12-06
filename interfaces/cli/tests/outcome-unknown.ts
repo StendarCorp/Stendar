@@ -244,6 +244,7 @@ export interface OutcomeUnknownRow {
   readonly write: string;
   readonly next: NextStep;
   readonly requestId?: string;
+  readonly provesTheLostAnswerReport?: true;
 }
 
 export interface ObservedWrite extends ObservedCommand {
@@ -296,13 +297,17 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
     });
   };
 
-  reportsTheLostAnswer(rows.slice(0, 1), { lifecycles, answers: postHandlerAnswers });
-  reportsTheLostAnswer(rows.slice(1), {
-    lifecycles: lifecycles.filter((entry) => entry.recoverable),
-    answers: postHandlerAnswers.slice(0, 1),
-  });
+  const reportRows = rows.filter((row) => row.provesTheLostAnswerReport === true);
+  reportsTheLostAnswer(reportRows, { lifecycles, answers: postHandlerAnswers });
+  reportsTheLostAnswer(
+    rows.filter((row) => row.provesTheLostAnswerReport !== true),
+    {
+      lifecycles: lifecycles.filter((entry) => entry.recoverable),
+      answers: postHandlerAnswers.slice(0, 1),
+    },
+  );
 
-  describe.each(rows.slice(0, 1))('$command', (row) => {
+  describe.each(reportRows)('$command', (row) => {
     it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as command-failed PROTOCOL_ERROR', async () => {
       const observed = await runCommand(row, refusedBeforeHandler);
 

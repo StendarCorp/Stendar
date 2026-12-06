@@ -1991,9 +1991,11 @@ const stateChangingCuratedCommands: readonly {
   readonly answers: Readonly<Record<string, unknown>>;
   readonly accepting?: true;
   readonly requestId?: string;
+  readonly provesTheLostAnswerReport?: true;
 }[] = [
   {
     command: 'credential issue',
+    provesTheLostAnswerReport: true,
     input: {
       kind: 'credential-issue',
       principalKind: 'agent',
