@@ -1837,27 +1837,6 @@ describe('stendar_query recover', () => {
     });
   });
 
-  it('says a record not found by its key is not found yet, never that the call did not take effect, and advises a repeat only with the same arguments and the same idempotencyKey', async () => {
-    const ready = recoveringServer({ kind: 'record-unknown' });
-    const { client } = await connect(ready.config);
-
-    const result = await callQuery(client, RECOVER_PROPOSAL);
-
-    expect(result.structuredContent).toEqual({
-      tool: 'stendar_query',
-      operation: 'action.propose',
-      outcome: 'succeeded',
-      result: {
-        kind: 'not-found-yet',
-        guidance:
-          "No record for this idempotencyKey is found yet. The call may still be running, so this does not show that it never took effect. A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change. A repeat under a new idempotencyKey starts a new call.",
-      },
-      wait: null,
-      continuation: null,
-      next: null,
-    });
-  });
-
   it('refuses recover combined with wait without reaching the runtime', async () => {
     const ready = recoveringServer({ kind: 'record-unknown' });
     const { client } = await connect(ready.config);
@@ -3923,22 +3902,22 @@ describe('stendar_plan_propose approval card app', () => {
   });
 });
 
-const LOST_CHECK_GUIDANCE =
-  "The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else. A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change. A repeat under a new idempotencyKey starts a new call.";
+const LOST_CHECK_OPENING =
+  'The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else.';
 
-const STOP_LOST_CHECK_GUIDANCE =
-  'The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else. A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect. After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again. A repeat under a new idempotencyKey starts a new call.';
+const keyedTool = (operation: string) => {
+  const row = stateChangingTools.find((candidate) => candidate.operation === operation);
+  if (row === undefined) throw new Error(`no state-changing tool row for ${operation}`);
+  return row;
+};
 
-const lostCheck = (operation: string, idempotencyKey: string) =>
-  operation === 'authority.emergency.stop'
-    ? {
-        arguments: { kind: 'authority.emergency.list', arguments: {} },
-        guidance: STOP_LOST_CHECK_GUIDANCE,
-      }
-    : {
-        arguments: { kind: operation, recover: { idempotencyKey } },
-        guidance: LOST_CHECK_GUIDANCE,
-      };
+const lostCheck = (operation: string, idempotencyKey: string) => {
+  const { repeat, newKey } = keyedTool(operation);
+  const guidance = [LOST_CHECK_OPENING, ...repeat, newKey].join(' ');
+  return operation === 'authority.emergency.stop'
+    ? { arguments: { kind: 'authority.emergency.list', arguments: {} }, guidance }
+    : { arguments: { kind: operation, recover: { idempotencyKey } }, guidance };
+};
 
 const keyedLost = (
   tool: string,
@@ -5614,6 +5593,14 @@ const STOP_SAME_KEY_REPEAT = [
   'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
 ] as const;
 
+const NEW_KEY_NEW_CALL = 'A repeat under a new idempotencyKey starts a new call.';
+
+const NEW_KEY_SECOND_REQUEST =
+  'A repeat under a new idempotencyKey starts a new call, which can record a second request.';
+
+const NEW_KEY_SECOND_STOP =
+  'A repeat under a new idempotencyKey starts a new call, which can record a second stop.';
+
 const stateChangingTools = [
   {
     tool: 'stendar_plan_propose',
@@ -5622,6 +5609,7 @@ const stateChangingTools = [
     keyLimit: 128,
     input: PROPOSE_INPUT,
     repeat: SAME_KEY_REPEAT,
+    newKey: NEW_KEY_NEW_CALL,
     call: (client: Client) => callPropose(client),
   },
   {
@@ -5631,6 +5619,7 @@ const stateChangingTools = [
     keyLimit: 256,
     input: CONTROL_INPUT,
     repeat: SAME_KEY_REPEAT,
+    newKey: NEW_KEY_SECOND_REQUEST,
     call: (client: Client) => callControlRequest(client),
   },
   {
@@ -5640,6 +5629,7 @@ const stateChangingTools = [
     keyLimit: 128,
     input: CONNECTION_INPUT,
     repeat: SAME_KEY_REPEAT,
+    newKey: NEW_KEY_SECOND_REQUEST,
     call: (client: Client) => callConnectionRequest(client),
   },
   {
@@ -5649,6 +5639,7 @@ const stateChangingTools = [
     keyLimit: 128,
     input: CANCEL_INPUT,
     repeat: SAME_KEY_REPEAT,
+    newKey: NEW_KEY_NEW_CALL,
     call: (client: Client) => callCancel(client),
   },
   {
@@ -5658,6 +5649,7 @@ const stateChangingTools = [
     keyLimit: 256,
     input: STOP_INPUT,
     repeat: STOP_SAME_KEY_REPEAT,
+    newKey: NEW_KEY_SECOND_STOP,
     call: (client: Client) => callStop(client),
   },
 ] as const;
@@ -5714,41 +5706,46 @@ const descriptionSentences = async (tool: string) => {
   return (tools.find((listed) => listed.name === tool)?.description ?? '').split(/(?<=\.)\s+/u);
 };
 
-describe.each(stateChangingTools)('$tool description of a keyed call', ({ tool, repeat }) => {
-  it('asks the agent for a new idempotencyKey of its own for each new change', async () => {
-    expect(await descriptionSentences(tool)).toContain(
-      'Give each new change a new idempotencyKey of your own.',
-    );
-  });
+describe.each(stateChangingTools)(
+  '$tool description of a keyed call',
+  ({ tool, repeat, newKey }) => {
+    it('asks the agent for a new idempotencyKey of its own for each new change', async () => {
+      expect(await descriptionSentences(tool)).toContain(
+        'Give each new change a new idempotencyKey of your own.',
+      );
+    });
 
-  it('says that a lost answer returns outcome lost with next naming the stendar_query check to run', async () => {
-    expect(await descriptionSentences(tool)).toContain(
-      'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
-    );
-  });
+    it('says that a lost answer returns outcome lost with next naming the stendar_query check to run', async () => {
+      expect(await descriptionSentences(tool)).toContain(
+        'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
+      );
+    });
 
-  it('says exactly what a repeat with the same arguments and the same idempotencyKey returns', async () => {
-    const sentences = await descriptionSentences(tool);
+    it('says exactly what a repeat with the same arguments and the same idempotencyKey returns', async () => {
+      const sentences = await descriptionSentences(tool);
 
-    expect(sentences.filter((sentence) => /\brepeat with the same\b/iu.test(sentence))).toEqual(
-      repeat,
-    );
-  });
+      expect(sentences.filter((sentence) => /\brepeat with the same\b/iu.test(sentence))).toEqual(
+        repeat,
+      );
+    });
 
-  it('says that a repeat under a new idempotencyKey starts a new call', async () => {
-    expect(await descriptionSentences(tool)).toContain(
-      'A repeat under a new idempotencyKey starts a new call.',
-    );
-  });
+    it('says what a repeat under a new idempotencyKey does for this tool', async () => {
+      const sentences = await descriptionSentences(tool);
 
-  it('names stendar_query to follow the result', async () => {
-    const sentences = await descriptionSentences(tool);
+      expect(
+        sentences.filter((sentence) => sentence.startsWith('A repeat under a new idempotencyKey')),
+      ).toEqual([newKey]);
+    });
 
-    expect(
-      sentences.filter((sentence) => /^Follow the \w+ with stendar_query\b/u.test(sentence)),
-    ).toHaveLength(1);
-  });
-});
+    it('names stendar_query to follow the result', async () => {
+      const sentences = await descriptionSentences(tool);
+
+      expect(
+        sentences.filter((sentence) => /^Follow the \w+ with stendar_query\b/u.test(sentence)),
+      ).toHaveLength(1);
+    });
+  },
+);
 
 describe.each(stateChangingTools)(
   '$tool idempotencyKey bound',
@@ -5838,6 +5835,33 @@ describe.each(stateChangingTools)('$tool check after a lost answer', ({ operatio
         ? { query: 'authority.emergency.list' }
         : { recover: operation, idempotencyKey: key },
     ]);
+  });
+});
+
+const NOT_FOUND_YET_OPENING =
+  'No record for this idempotencyKey is found yet. The call may still be running, so this does not show that it never took effect.';
+
+describe.each(
+  stateChangingTools.filter(({ operation }) => operation !== 'authority.emergency.stop'),
+)('$tool check that finds no record yet', ({ operation, key, repeat, newKey }) => {
+  it('says the record is not found yet, never that the call did not take effect, and says what a repeat with the same idempotencyKey and a repeat under a new one do', async () => {
+    const ready = recoveringServer({ kind: 'record-unknown' });
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, { kind: operation, recover: { idempotencyKey: key } });
+
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_query',
+      operation,
+      outcome: 'succeeded',
+      result: {
+        kind: 'not-found-yet',
+        guidance: [NOT_FOUND_YET_OPENING, ...repeat, newKey].join(' '),
+      },
+      wait: null,
+      continuation: null,
+      next: null,
+    });
   });
 });
 
