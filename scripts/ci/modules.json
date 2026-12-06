@@ -641,7 +641,8 @@
         "control/tests/actions-operations.test.ts",
         "control/tests/actions-outcomes.test.ts",
         "control/tests/actions-persistence.test.ts",
-        "control/tests/actions-plans.test.ts"
+        "control/tests/actions-plans.test.ts",
+        "control/tests/actions-records.test.ts"
       ],
       "moneyPath": true,
       "registrations": [
