@@ -27,7 +27,7 @@ stendar setup --route global --recovery-codes decline
 stendar credential issue --kind agent --name 'Verifier card agent' --scope exchange:plan --scope actions:propose --scope actions:read --scope actions:cancel --scope standing-authorizations:read --scope books:read --scope actions:approve-on-card --expires-in 90d --output-fd 3
 ```
 
-`stendar mcp setup` grants the same card scope by default. Write the secret to `<config directory>/agent-credentials/verifier-card.credential` as in [MCP stdio slice](mcp-stdio-slice.md), and connect an MCP client that declares `elicitation.form`, or one that declares the `io.modelcontextprotocol/ui` extension with `text/html;profile=mcp-app`. The human sets and reads the cap with:
+`stendar mcp setup` grants the same card scope by default to a watched client, and never to an unattended one. Write the secret to `<config directory>/agent-credentials/verifier-card.credential` as in [MCP stdio slice](mcp-stdio-slice.md), and connect an MCP client that declares `elicitation.form`, or one that declares the `io.modelcontextprotocol/ui` extension with `text/html;profile=mcp-app`. The human sets and reads the cap with:
 
 ```bash
 stendar approval-settings card-cap set --max 2

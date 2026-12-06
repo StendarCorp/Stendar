@@ -32,7 +32,7 @@ The feature passes when:
 - the piped and descriptor runs exit 2 with `terminal-required` on stderr
 - the flagged run without a marker exits 0
 - the marked run without a terminal exits 2 with `confirmation-required` on stderr
-- no refusal names `automation` on stdout or stderr
+- no refusal for piped stdin, a descriptor, or a marker without a terminal names `automation` on stdout or stderr
 - the mistyped descriptor run exits 2 with `confirmation-mismatch`
 - the terminal run exits 0, shows the notice line before `Login passphrase: `, and never shows the confirmation prompt
 - the terminal run's transcript holds no redaction mark, so the typed passphrase was not echoed

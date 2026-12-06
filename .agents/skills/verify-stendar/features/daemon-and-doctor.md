@@ -52,6 +52,6 @@ For the migration and release checks, see [persistence and release coverage](REA
 
 Doctor in this feature is top-level `stendar doctor`. There is still no `stendar local doctor` command.
 
-`stendar local health`, `stendar local capabilities`, `stendar local setup status`, and `stendar local audit verify` remain registered HTTP CLI paths. They are not this feature's doctor sequence.
+`stendar local health`, `stendar local capabilities`, `stendar local setup status`, and `stendar local audit verify` are retired commands. Each fails with the `replaced` result that names `stendar status`, `stendar capabilities`, or `stendar audit`.
 
 Do not drive a daemon unless its current composed liveness carries this run's startup nonce. A later credential-revocation restart replaces that nonce. The helper records doctor evidence before that restart.

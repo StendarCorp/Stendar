@@ -29,7 +29,7 @@ stendar requests decide <id> --reject
 
 The helper issues a second agent credential scoped to `audit:read`. That credential creates a request to add `audit:verify`. The human CLI lists the pending request. The agent invoke of `authority.decision.accept` returns `OPERATION_UNKNOWN` before and after the human decision. The helper starts `stendar wait` on the request record, then the human accepts at a pseudo-terminal: it types the login passphrase and then `yes` after the CLI shows the proposed credential scopes. After the accepted wait, the credential can invoke `audit.verify`. A second request tries to drop back to `audit:read` only; the human rejects it, and `audit.verify` still works.
 
-The feature passes when the pending request appears in the human list, both agent decisions are unknown, the accept transcript shows the `Proposed credential scopes` header and every requested scope before the accept prompt, the accept exits `0`, the accepted wait reports `record-changed` with an advanced version, the request reaches `accepted`, the added scope verifies the audit chain, the rejected request reaches `rejected`, and the prior accepted scope still works.
+The feature passes when the pending request appears in the human list, both agent decisions are unknown, the accept transcript shows the `Proposed credential scopes` header and every requested scope before the accept prompt, the accept exits `0`, the accepted wait reports `record-changed` with an advanced version, the request reaches `accepted`, the added scope verifies the audit chain, the reject prints `decided`, the rejected wait reports `record-changed` with an advanced version, the rejected request reaches `rejected`, and the prior accepted scope still works.
 
 Evidence:
 

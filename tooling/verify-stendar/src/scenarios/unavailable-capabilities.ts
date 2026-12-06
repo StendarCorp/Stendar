@@ -304,15 +304,7 @@ export const unavailableCapabilitiesScenario: ScenarioModule = {
       );
       context.writeEvidence('21-retired-commands.json', JSON.stringify(retiredEvidence));
       const retiredFailures = retiredEvidence.flatMap(({ failures }) => failures);
-      const mcp = await context.runProduct(
-        context.mcp.command,
-        [...context.mcp.args],
-        {
-          STENDAR_LOCAL_RUNTIME_AGENT_TOKEN: 'agt_verify_child_start',
-          STENDAR_LOCAL_RUNTIME_BASE_URL: 'http://127.0.0.1:1',
-        },
-        2_000,
-      );
+      const mcp = await context.runProduct(context.mcp.command, [...context.mcp.args], {}, 2_000);
       context.writeEvidence(
         '24-mcp-child-start.json',
         JSON.stringify({
