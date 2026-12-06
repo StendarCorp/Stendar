@@ -82,4 +82,4 @@ The agent resume must fail as `OPERATION_UNKNOWN`. Agents cannot discover the hu
 
 Resume checks the caller's grant before it looks for a stop, so the resume after the revocation answers `forbidden` even though no stop is active.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after `standing-authorization` and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after `standing-authorization` and declares no prerequisites.

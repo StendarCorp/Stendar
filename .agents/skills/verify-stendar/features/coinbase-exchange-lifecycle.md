@@ -4,7 +4,7 @@ An agent asks for a Coinbase connection on the `verification_fixture` rail, and 
 
 An agent's limit buy on `BTC-USD` for a USDC-settlement account then carries the parity warning. After approval, six of ten fill with USDC fees and the agent cancels the rest. A lost create response is reconciled once. A second lost create response is reconciled once across a daemon restart. A lost create request is never resubmitted. A paper plan is unavailable and reaches no host. With parity turned off, a USDC-fee plan has no valuation.
 
-This is release QA end state 5 in its amended form, and a required end state of the beta gate on the workspace build.
+This is release QA end state 5 in its amended form, and a required end state of the beta gate on the workspace and installed builds.
 
 ## Sub-features
 
@@ -141,7 +141,7 @@ The Coinbase fixture answers in the formats Coinbase publishes. It proves Stenda
 
 `enable-live`, `requests decide --accept` on a capability controls change, and `proposals decide --approve` confirm only at a terminal, so the scenario declares `terminal: 'pseudo-terminal'`. Without util-linux `script`, the runner fails the scenario instead of running it.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon and declares no prerequisites.
+The scenario applies to any build. On an installed build, the runner starts the verification entry beside the release, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon and declares no prerequisites.
 
 Without a Coinbase fixture configuration on its daemon, the scenario fails every invariant with a message that names the missing fixture.
 

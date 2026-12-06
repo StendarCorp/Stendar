@@ -1374,12 +1374,22 @@ describe('verify-stendar verification launch groups', () => {
     expect(launched.map((entry) => entry.config)).toEqual(['']);
   });
 
-  it.each([
-    {
-      violation: 'a verification scenario without workspace build applicability',
-      registry: (): ScenarioModule[] => [
+  it('fails an any-build verification scenario without launching a daemon when the installed release ships no local-runtime to stage the verification entry against', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const environmentLog = join(evidence, 'environment.log');
+    const release = fakeInstalledRelease();
+    let ran = false;
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      build: 'installed',
+      installedBin: release.bin,
+      scenarios: [
         {
-          ...verificationScenario('venue', ['venue-ready'], async () => [passed('venue-ready')]),
+          ...verificationScenario('venue', ['venue-ready'], async () => {
+            ran = true;
+            return [passed('venue-ready')];
+          }),
           applicability: {
             local: true,
             ci: ['ubuntu'],
@@ -1389,9 +1399,29 @@ describe('verify-stendar verification launch groups', () => {
           },
         },
       ],
-      detail:
-        'venue launches the verification entry and must declare workspace build applicability',
-    },
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: environmentLog },
+    });
+    for (const entry of readEnvironmentLog(environmentLog)) remember(entry.pid);
+    expect(result.exitCode).toBe(1);
+    expect(ran).toBe(false);
+    expect(readEnvironmentLog(environmentLog)).toEqual([]);
+    expect(result.summary.scenarios).toEqual([
+      {
+        name: 'venue',
+        invariants: [
+          {
+            id: 'venue-ready',
+            status: 'failed',
+            detail: matching.stringMatching(
+              new RegExp(`^${release.root} has no local-runtime package beside its CLI \\(ENOENT`),
+            ),
+          },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
     {
       violation: 'a verification scenario with a prerequisite',
       registry: (): ScenarioModule[] => [

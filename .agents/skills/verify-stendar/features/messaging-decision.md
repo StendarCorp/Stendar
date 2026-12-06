@@ -122,4 +122,4 @@ This feature proves connecting a bot, proposal notices, Telegram proposal decisi
 
 The fixture is a verification stand-in behind the transport port, not evidence that Telegram behaves the same way.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon before `exchange-lifecycle`, which keeps the financial scenarios consecutive, and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon before `exchange-lifecycle`, which keeps the financial scenarios consecutive, and declares no prerequisites.

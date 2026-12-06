@@ -89,4 +89,4 @@ The venue is a verification fixture, not evidence that any provider works.
 
 `proposals decide --approve` and `proposals review` decide only at a terminal, so the scenario declares `terminal: 'pseudo-terminal'`. Without util-linux `script`, the runner fails the scenario instead of running it.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after `emergency-stop` and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after `emergency-stop` and declares no prerequisites.

@@ -187,4 +187,4 @@ The connection request end state runs after the stop and resume, and it uses sep
 
 The server sees only the config and state directory overrides. The scenario passes no secret through an environment variable, and the server reads none.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after `proposal-decision` and declares no prerequisites. `mcp-stdio-child-starts-without-daemon` in `unavailable-capabilities` still proves that the server starts with no daemon.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after `proposal-decision` and declares no prerequisites. `mcp-stdio-child-starts-without-daemon` in `unavailable-capabilities` still proves that the server starts with no daemon.
