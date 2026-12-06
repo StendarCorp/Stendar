@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { callRecordPath } from '@stendar/client-protocol/installation';
+import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
 import { createCallRecorder, type CallRecorder } from '../../src/adapters/call-record.js';
 import type { ListenerCall } from '../../src/adapters/client-protocol-listener.js';
 
@@ -385,14 +385,25 @@ describe('the call record writer', () => {
     ).toEqual(['request-after-cut', 'request-next', '']);
   });
 
-  it('starts the new file after a rotation with the next line when the full file ends partway through a line', async () => {
+  it('counts the new line that ends a cut line toward the size limit, so a record that would pass 1 MiB by that byte rotates and the new file holds only the next line', async () => {
+    const scratch = stateDirectory();
+    const measured = recorder(scratch);
+    measured.record(invocation('request-measured'));
+    await expect.poll(() => recordedLines(scratch).length).toBe(1);
+    const line = readFileSync(callRecordPath(scratch));
     const directory = stateDirectory();
-    writeFileSync(callRecordPath(directory), '{'.repeat(1_048_576 - 10), { mode: 0o600 });
+    const cut = '{'.repeat(1_048_576 - line.byteLength);
+    writeFileSync(callRecordPath(directory), cut, { mode: 0o600 });
     const calls = recorder(directory);
-    calls.record(invocation('request-after-rotation'));
+    calls.record(invocation('request-measured'));
 
+    await expect.poll(() => existsSync(previousCallRecordPath(directory))).toBe(true);
     await expect.poll(() => recordedLines(directory).length).toBe(1);
-    expect(readFileSync(callRecordPath(directory), 'utf8').startsWith('{"context"')).toBe(true);
+    expect(readFileSync(previousCallRecordPath(directory), 'utf8')).toBe(cut);
+    expect(readFileSync(callRecordPath(directory)).byteLength).toBe(line.byteLength);
+    expect(recordedLines(directory).map((written) => written.requestId)).toEqual([
+      'request-measured',
+    ]);
   });
 
   it('drops a batch it cannot write and writes the calls recorded after it', async () => {

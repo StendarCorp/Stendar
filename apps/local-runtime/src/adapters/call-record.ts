@@ -15,11 +15,7 @@ const pendingLineLimit = 1_000;
 const foldedWaitKeyLimit = 256;
 const ownerOnlyMode = 0o600;
 const callRecordOpenFlags =
-  constants.O_WRONLY |
-  constants.O_APPEND |
-  constants.O_CREAT |
-  constants.O_NOFOLLOW |
-  constants.O_NONBLOCK;
+  constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 class CallRecordNotRegularFile extends Data.TaggedError('CallRecordNotRegularFile') {}
 
@@ -86,32 +82,24 @@ interface HeldWaits {
 
 const lineEnd = 0x0a;
 
-const lastByte = async (current: string, size: number): Promise<number | undefined> => {
-  const reader = await open(
-    current,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  try {
-    const last = Buffer.alloc(1);
-    const { bytesRead } = await reader.read(last, 0, 1, size - 1);
-    return bytesRead === 1 ? last[0] : undefined;
-  } finally {
-    await reader.close();
-  }
-};
-
-const endsMidLine = async (current: string, size: number): Promise<boolean> => {
+const endsMidLine = async (handle: FileHandle, size: number): Promise<boolean> => {
   if (size === 0) return false;
-  const last = await lastByte(current, size).catch(() => undefined);
-  return last !== undefined && last !== lineEnd;
+  const last = Buffer.alloc(1);
+  const { bytesRead } = await handle.read(last, 0, 1, size - 1);
+  return bytesRead === 1 && last[0] !== lineEnd;
 };
 
 const appendLines = async (stateDirectory: string, lines: Buffer): Promise<void> => {
   const current = callRecordPath(stateDirectory);
   const withOwnerOnlyFile = async <T>(
+    access: 'write' | 'read-write',
     use: (handle: FileHandle, file: Stats) => T | Promise<T>,
   ): Promise<T> => {
-    const handle = await open(current, callRecordOpenFlags, ownerOnlyMode);
+    const handle = await open(
+      current,
+      (access === 'write' ? constants.O_WRONLY : constants.O_RDWR) | callRecordOpenFlags,
+      ownerOnlyMode,
+    );
     try {
       const file = await handle.stat();
       if (!file.isFile()) throw new CallRecordNotRegularFile();
@@ -121,13 +109,17 @@ const appendLines = async (stateDirectory: string, lines: Buffer): Promise<void>
       await handle.close();
     }
   };
-  const size = await withOwnerOnlyFile((_handle, file) => file.size);
-  const lineStart = (await endsMidLine(current, size)) ? Buffer.of(lineEnd) : Buffer.alloc(0);
-  const rotate = size > 0 && size + lineStart.byteLength + lines.byteLength > callRecordByteLimit;
-  if (rotate) await rename(current, previousCallRecordPath(stateDirectory));
-  await withOwnerOnlyFile((handle) =>
-    handle.appendFile(rotate ? lines : Buffer.concat([lineStart, lines])),
-  );
+  await withOwnerOnlyFile('write', () => undefined);
+  const rotate = await withOwnerOnlyFile('read-write', async (handle, file) => {
+    const lineStart = (await endsMidLine(handle, file.size)) ? Buffer.of(lineEnd) : Buffer.alloc(0);
+    if (file.size > 0 && file.size + lineStart.byteLength + lines.byteLength > callRecordByteLimit)
+      return true;
+    await handle.appendFile(Buffer.concat([lineStart, lines]));
+    return false;
+  });
+  if (!rotate) return;
+  await rename(current, previousCallRecordPath(stateDirectory));
+  await withOwnerOnlyFile('write', (handle) => handle.appendFile(lines));
 };
 
 export const createCallRecorder = (input: {
