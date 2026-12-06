@@ -12,7 +12,7 @@ import { withoutImplicitInstall } from './run-static-checks.ts';
 
 export const fixProofExemptionTrailer = 'Fix-Proof-Exemption';
 
-export const baseRunsRequired = 2;
+const baseRunsRequired = 2;
 
 const fixSubject = /^fix(?:\([^()\s]+\))?!?: \S/u;
 const sourceFile = /\.[cm]?[jt]sx?$/u;
@@ -21,7 +21,7 @@ const testDirectory = /(?:^|\/)tests\//u;
 const workflowRoot = '.github/';
 const isolationSetup = 'tests/isolated-home.ts';
 
-export type TestOutcome = 'passed' | 'skipped' | 'assertion-failed' | 'error' | 'not-run';
+type TestOutcome = 'passed' | 'skipped' | 'assertion-failed' | 'error' | 'not-run';
 
 export interface TestEntry {
   readonly file: string;
@@ -76,7 +76,7 @@ export type FixProofScope =
       readonly testSidePaths: string[];
     };
 
-export const isTestSidePath = (path: string): boolean =>
+const isTestSidePath = (path: string): boolean =>
   testCandidate.test(path) || testDirectory.test(path);
 
 const isSourceChange = (path: string): boolean =>
@@ -300,18 +300,18 @@ export function judgeFixProof({
   };
 }
 
-export interface TreeStepInput {
+interface TreeStepInput {
   readonly tree: string;
   readonly log: string;
 }
 
-export interface TestRunInput extends TreeStepInput {
+interface TestRunInput extends TreeStepInput {
   readonly files: readonly string[];
   readonly report: string;
 }
 
 export type TreeStep = (input: TreeStepInput) => { readonly status: number | null };
-export type TestRun = (input: TestRunInput) => TestEntry[];
+type TestRun = (input: TestRunInput) => TestEntry[];
 
 const pnpmIn =
   (args: readonly string[], env: NodeJS.ProcessEnv = withoutImplicitInstall()) =>
@@ -327,10 +327,10 @@ const pnpmIn =
         }),
     });
 
-export const installTree: TreeStep = ({ tree, log }) =>
+const installTree: TreeStep = ({ tree, log }) =>
   runLogged({ log, append: true, run: (descriptor) => frozenInstall({ cwd: tree, descriptor }) });
 
-export const buildTree =
+const buildTree =
   (cacheTree: string): TreeStep =>
   (input) =>
     pnpmIn(['run', 'build'], {
@@ -343,7 +343,7 @@ const owningWorkspace = (workspaces: readonly string[], file: string): string =>
     .filter((workspace) => file.startsWith(`${workspace}/`))
     .reduce((longest, workspace) => (workspace.length > longest.length ? workspace : longest), '');
 
-export const runChangedTests: TestRun = ({ tree, files, report, log }) => {
+const runChangedTests: TestRun = ({ tree, files, report, log }) => {
   const workspaces = enumerateWorkspacePackages(
     tree,
     readFileSync(join(tree, 'pnpm-workspace.yaml'), 'utf8'),
