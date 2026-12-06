@@ -105,4 +105,4 @@ The app session stands in for the host and its page: it calls the answer tool di
 
 The approve on the capped card never reaches the runtime. The server refuses it because the card offered only Reject.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after `mcp-stdio-slice` and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after `mcp-stdio-slice` and declares no prerequisites.

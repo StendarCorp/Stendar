@@ -144,4 +144,4 @@ The Coinbase fixture answers in the formats Coinbase publishes. It proves Stenda
 
 `enable-live` and `proposals decide --approve` confirm only at a terminal, so the scenario declares `terminal: 'pseudo-terminal'`. Without util-linux `script`, the runner fails the scenario instead of running it.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint, and the runner's declaration check refuses a verification-entry scenario on any other build. A release build therefore never runs this feature. It runs on its own daemon and declares no prerequisites.
+The scenario applies to any build and is a required end state on the workspace and installed builds. On an installed build, the runner starts the verification entry beside the release, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon and declares no prerequisites.

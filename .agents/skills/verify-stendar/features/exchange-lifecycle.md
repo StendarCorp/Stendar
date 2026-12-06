@@ -89,7 +89,7 @@ The venue is a verification fixture, not evidence that any provider works. Paper
 
 `proposals decide --approve` approves only at a terminal, so the scenario declares `terminal: 'pseudo-terminal'`. Without util-linux `script`, the runner fails the scenario instead of running it.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after the production group and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after the production group and declares no prerequisites.
 
 A failed restart precondition means the held response arrived before the restart, or the venue recorded a second P2 submission. Treat it as a failure to investigate, not a timing flake. Do not lengthen the delay or retry the check.
 

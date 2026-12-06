@@ -962,7 +962,7 @@ export const coinbaseMarketOrderScenario: ScenarioModule = {
   applicability: {
     local: true,
     ci: ['ubuntu'],
-    build: 'workspace',
+    build: 'any',
     platforms: ['linux'],
     terminal: 'pseudo-terminal',
   },
