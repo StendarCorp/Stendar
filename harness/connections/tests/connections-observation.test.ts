@@ -16,7 +16,6 @@ import { makeConnectionObservationPublication } from '@stendar/control/coordinat
 import {
   type ProtectedSecretHandleCustody,
   ResourceUnavailable,
-  Secret,
   type TransactionContext,
 } from '@stendar/control/resources';
 import {
@@ -41,13 +40,14 @@ import type {
   ConnectionsTrustedNow,
   ObservationRead,
 } from '@stendar/connections';
-import { encryptedFileProtectedSecretCustody } from '../../src/adapters/configured-protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
+import { protectedSecretFileStore } from '../../../control/tests/support/protected-secret-file-store.js';
 import {
   financialStart,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from '../../../../control/tests/support/coordination-financial-harness.js';
+} from '../../../control/tests/support/coordination-financial-harness.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type ReaderInput = Parameters<ConnectionObservationReader['read']>[0];
@@ -74,7 +74,6 @@ interface Observed {
 }
 
 const directories: string[] = [];
-const passphrase = 'connections-observation-passphrase';
 const workspace = 'workspace-observed';
 const connectorId = 'coinbase-advanced-trade';
 const purpose = 'provider-credential';
@@ -193,12 +192,11 @@ const withObserved = (
     });
     const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-observation-'));
     directories.push(directory);
-    const configured = encryptedFileProtectedSecretCustody({
-      filePath: join(directory, 'secrets.enc.json'),
-      passphrase: Secret.fromText(passphrase),
-      installationScope: 'installation-connections-observation',
-    });
-    if (configured.kind !== 'encrypted-file') throw new Error('expected encrypted-file custody');
+    const configured = {
+      custody: createProtectedSecretCustodyResource(
+        protectedSecretFileStore(join(directory, 'secrets.enc.json')),
+      ),
+    };
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const handle = generateCredentialHandle();
     const imported = await Effect.runPromise(

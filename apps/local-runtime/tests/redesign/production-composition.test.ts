@@ -357,9 +357,9 @@ describe('production composition root', () => {
   });
 
   it('reports a fixture that imports a file under the fixture root', async () => {
-    const fixtureEntry = `${fixtureRoot}/redesign/audit-chain.ts`;
+    const fixtureEntry = `${fixtureRoot}/redesign/installation-certificate-v1.ts`;
     const fixture = await graphInputs(
-      writeImportFixture(path.join(repositoryRoot, fixtureEntry), 'exportSignedAuditLines'),
+      writeImportFixture(path.join(repositoryRoot, fixtureEntry), 'installationCertificateV1DerHex'),
     );
     expect(
       entrypointGraphViolations({ inputs: fixture, toolingRoots: loadToolingRoots(), fixtureRoot }),

@@ -46,7 +46,7 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
-import { exportSignedAuditLines } from '../fixtures/redesign/audit-chain.js';
+import { exportSignedAuditLines } from '../../../../control/tests/support/audit-chain.js';
 import {
   startTlsLocalIpcTestListener,
   type TlsLocalIpcTestListener,
