@@ -36,6 +36,10 @@ export const failureGuidance: Readonly<Record<string, string>> = {
     'Read static-checks.log in the evidence directory and fix each check it names as that check says. node scripts/ci/run-static-checks.ts <base-sha> <head-sha> repeats them: it runs every check step of the secret-scan, pull-request-static and pull-request-model jobs in .github/workflows/ci.yml that notChecks in that script does not list. Then commit and run again.',
   'integration-failed':
     'A changed path is under a money path root or a harness root in scripts/ci/integration-selection.json, so the exchange integration files ran. Read integration.log in the evidence directory, fix the product or the test, and rerun a file with pnpm test:integration <file>. When no file matched, fix the test prefixes in scripts/ci/integration-selection.json.',
+  'fix-proof-unavailable':
+    'A fix commit changed source, and the check that its test fails on the base could not run. Read fix-proof-head.log and fix-proof-base.log in the evidence directory, fix the git, install or isolation error the cause names, and run again.',
+  'fix-proof-failed':
+    'A fix commit changed source, so a test the change adds or edits must fail by assertion on the base, with the fix left out, and pass on the merged tree. Read fix-proof-report.json in the evidence directory and its verdict. missing-test: add a regression test. not-reproduced: make the test fail without the fix. base-cannot-run: write the test against the interface the base already has, so that it loads and fails by assertion there. head-fails: make the changed tests pass. When the test cannot run on the base because the fix must change that interface, give the reason in a "Fix-Proof-Exemption: <reason>" commit trailer for review.',
   'verifier-failed':
     'Read verifier.stdout.log and verifier.stderr.log in the evidence directory and the failing <scenario>.result.json in the verifier run directory, fix the product or the scenario, and rerun that scenario with bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --scenario <name>.',
   'verifier-evidence-invalid':
