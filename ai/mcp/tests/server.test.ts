@@ -1961,7 +1961,7 @@ describe('stendar_query recover', () => {
             path: ['recover'],
             code: 'INPUT_INVALID',
             message:
-              'This operation cannot be looked up by idempotencyKey. Check a stop with stendar_query of authority.emergency.list.',
+              'This operation cannot be looked up by idempotencyKey. Check it with stendar_query of authority.emergency.list.',
           },
         ],
       },

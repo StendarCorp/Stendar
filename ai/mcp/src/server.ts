@@ -398,6 +398,10 @@ const EMERGENCY_STOP_LOST_CHECK = {
   guidance: lostCheckGuidance(emergencyStopContract.operationId),
 };
 
+const QUERY_CHECKS: ReadonlyMap<OperationReference['operationId'], LostCheck> = new Map([
+  [emergencyStopContract.operationId, EMERGENCY_STOP_LOST_CHECK],
+]);
+
 const keyedLostSchema = (operationId: OperationReference['operationId']) =>
   z
     .object({
@@ -1163,6 +1167,13 @@ const unknownQueryKind = rejected(
 
 const NOT_RECOVERABLE = 'This operation cannot be looked up by idempotencyKey.';
 
+const unrecoverableMessage = (operationId: OperationReference['operationId']): string => {
+  const check = QUERY_CHECKS.get(operationId);
+  return check === undefined
+    ? NOT_RECOVERABLE
+    : `${NOT_RECOVERABLE} Check it with ${QUERY_TOOL} of ${check.arguments.kind}.`;
+};
+
 const unrecoverableKind = (operationId: OperationReference['operationId']): Failure =>
   rejected(
     {
@@ -1174,10 +1185,7 @@ const unrecoverableKind = (operationId: OperationReference['operationId']): Fail
           kind: 'field-issue',
           path: ['recover'],
           code: 'INPUT_INVALID',
-          message:
-            operationId === emergencyStopContract.operationId
-              ? `${NOT_RECOVERABLE} Check a stop with ${QUERY_TOOL} of ${EMERGENCY_STOP_LOST_CHECK.arguments.kind}.`
-              : NOT_RECOVERABLE,
+          message: unrecoverableMessage(operationId),
         },
       ],
     },
