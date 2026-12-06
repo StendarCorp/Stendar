@@ -43,10 +43,7 @@ tags = ["stendar", "npm", "token"]
 description = "Synthetic action idempotency key"
 targetRules = ["generic-api-key"]
 condition = "AND"
-paths = [
-  '''(^|/)apps/local-runtime/tests/redesign/actions-records\.test\.ts$''',
-  '''(^|/)apps/local-runtime/tests/redesign/coordination-cancellation\.test\.ts$''',
-]
+paths = ['''(^|/)apps/local-runtime/tests/redesign/coordination-cancellation\.test\.ts$''']
 regexes = ['''^withdraw-key-1$''']
 
 [[allowlists]]

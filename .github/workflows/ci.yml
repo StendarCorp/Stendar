@@ -145,7 +145,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gitleaks git --config .gitleaks.toml --redact --ignore-gitleaks-allow --no-banner --log-opts="--all"
+          node scripts/security/check-secret-path-policy.ts --history-config > "${RUNNER_TEMP}/gitleaks-history.toml"
+          gitleaks git --config "${RUNNER_TEMP}/gitleaks-history.toml" --redact --ignore-gitleaks-allow --no-banner --log-opts="--all"
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15
