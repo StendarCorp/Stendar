@@ -146,12 +146,9 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-reads-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  const configured = {
-    custody: createProtectedSecretCustodyResource(
-      protectedSecretFileStore(join(directory, 'secrets.enc.json')),
-    ),
-  };
-  const custody = configured.custody;
+  const custody = createProtectedSecretCustodyResource(
+    protectedSecretFileStore(join(directory, 'secrets.json')),
+  );
   let now = trustedAt(startRecordedAt);
   let verification: Verified | null = null;
   const verifier: ConnectionEnrollmentVerifier = {

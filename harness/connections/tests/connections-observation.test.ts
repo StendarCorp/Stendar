@@ -192,15 +192,13 @@ const withObserved = (
     });
     const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-observation-'));
     directories.push(directory);
-    const configured = {
-      custody: createProtectedSecretCustodyResource(
-        protectedSecretFileStore(join(directory, 'secrets.enc.json')),
-      ),
-    };
+    const storedCustody = createProtectedSecretCustodyResource(
+      protectedSecretFileStore(join(directory, 'secrets.json')),
+    );
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const handle = generateCredentialHandle();
     const imported = await Effect.runPromise(
-      configured.custody.importSigningKey({
+      storedCustody.importSigningKey({
         purpose,
         handle,
         privateKeyPem: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
@@ -251,7 +249,7 @@ const withObserved = (
     });
     const custodyFaults = { signUnavailable: false };
     const custody: ProtectedSecretHandleCustody = {
-      ...configured.custody,
+      ...storedCustody,
       signWithHandle: (input) =>
         custodyFaults.signUnavailable
           ? Effect.fail(
@@ -260,7 +258,7 @@ const withObserved = (
                 cause: new Error('injected custody outage'),
               }),
             )
-          : configured.custody.signWithHandle(input),
+          : storedCustody.signWithHandle(input),
     };
     let now: ConnectionsTrustedNow = trustedAt(financialStart);
     let script = snapshotOf();
@@ -306,7 +304,7 @@ const withObserved = (
       runs,
       connectionId,
       publicKey,
-      custody: configured.custody,
+      custody: storedCustody,
       readerCalls,
       signatures,
       custodyFaults,

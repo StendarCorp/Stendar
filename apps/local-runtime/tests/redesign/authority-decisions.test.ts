@@ -30,12 +30,8 @@ import type {
   ControlChangeProposalV2,
   ControlChangeRequest,
 } from '@stendar/control/authority/control-changes';
-import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
-import {
-  HumanSessionPrincipalContextSchema,
-  NonHumanCredentialPrincipalContextSchema,
-} from '@stendar/control/contracts/domain-envelopes';
+import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { humanId } from '@stendar/control/identity';
 import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
@@ -44,7 +40,6 @@ import {
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
-  createCredentialOwner,
 } from '@stendar/control/identity/credentials/assembly';
 import {
   AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
@@ -68,11 +63,6 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
-import {
-  exportSignedAuditLines,
-  readHumanWorkspaceAuditView,
-  type HumanWorkspaceAuditView,
-} from '../../../../control/tests/support/audit-chain.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
@@ -126,55 +116,27 @@ const proofFor = (input: {
 interface Harness {
   readonly databasePath: string;
   readonly owner: ReturnType<typeof createControlChangeOwner>;
-  readonly decisions: ReturnType<typeof createDecisionOwner>;
-  readonly sessions: HumanSessionService;
-  readonly session: HumanSession;
-  readonly otherSession: HumanSession;
-  readonly privateKey: KeyObject;
-  readonly principal: ReturnType<typeof HumanSessionPrincipalContextSchema.parse>;
-  readonly clock: {
-    readonly advance: (milliseconds: number) => void;
-    readonly setStatus: (status: 'trusted' | 'clock_uncertain') => void;
-    readonly stepOnEveryReading: (milliseconds: number) => void;
-  };
-  readonly installRoute: (selector: RouteSelector, primaryHumanId?: string) => Promise<void>;
-  readonly execute: (sql: string, parameters?: readonly unknown[]) => Promise<void>;
-  readonly query: (
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => Promise<readonly Readonly<Record<string, unknown>>[]>;
-  readonly failAudit: { current: boolean };
-  readonly nextRequestId: () => string;
-  readonly exportSignedAudit: (scope: string) => ReturnType<typeof exportSignedAuditLines>;
-  readonly auditView: (workspaceId: string) => Promise<HumanWorkspaceAuditView>;
+  readonly installRoute: (selector: RouteSelector) => Promise<void>;
 }
 
 const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-decision-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  let wall = start;
-  let step = 0;
-  let readings = 0;
-  let status: 'trusted' | 'clock_uncertain' = 'trusted';
-  const reading = (): number => {
-    readings += 1;
-    return wall + readings * step;
-  };
   const clock = {
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('decision-epoch')),
-    monotonicNow: () => Effect.succeed(reading()),
-    wallClockNow: () => Effect.succeed(reading()),
+    monotonicNow: () => Effect.succeed(start),
+    wallClockNow: () => Effect.succeed(start),
     withCheckpoint(observe) {
       return observe(() => this.readCheckpoint());
     },
     readCheckpoint: () =>
       Effect.succeed({
-        wallClockMilliseconds: wall,
-        monotonicMilliseconds: wall,
+        wallClockMilliseconds: start,
+        monotonicMilliseconds: start,
         monotonicEpoch: monotonicEpoch('decision-epoch'),
-        status,
-        lastTrustedWallClockMilliseconds: wall,
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: start,
       }),
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
@@ -288,52 +250,29 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
           return { session: completed.session, privateKey };
         });
         const authenticated = yield* login;
-        const otherLogin = yield* login;
         const privateKey = authenticated.privateKey;
         const persistence = makeAuditPersistence({ resource, access });
-        const failAudit = { current: false };
-        const append = (
-          context: Parameters<typeof appendAuditRecord>[0],
-          record: Parameters<typeof appendAuditRecord>[1]['record'],
-        ) => {
-          if (failAudit.current && record.eventType === 'authority.control-change.decide') {
-            throw new Error('audit failed');
-          }
-          appendAuditRecord(context, { persistence, record });
-        };
         const owner = createControlChangeOwner({
           activeGrants: noActiveGrants,
           resource,
           access,
           clock,
           runtimeInstanceId: runtime,
-          appendAudit: append,
-        });
-        const credentials = createCredentialOwner({
-          access,
-          scopes: ['books.read', 'books.write'],
-        });
-        const decisions = createDecisionOwner({
-          activeGrants: noActiveGrants,
-          resource,
-          sessions,
-          access,
-          credentials,
-          clock,
-          runtimeInstanceId: runtime,
-          appendAudit: append,
+          appendAudit: (context, record) => {
+            appendAuditRecord(context, { persistence, record });
+          },
         });
         let requestNumber = 0;
         const nextRequestId = () => {
           requestNumber += 1;
           return `decision-${requestNumber}`;
         };
-        const installRoute = async (selector: RouteSelector, primaryHumanId = 'human-1') => {
+        const installRoute = async (selector: RouteSelector) => {
           const mutation: RouteMutation = {
             operation: ROUTE_REPLACE_OPERATION,
             selector,
             expectedRevision: null,
-            primaryHumanId,
+            primaryHumanId: 'human-1',
             fallback: { kind: 'none' },
           };
           const material = routeMutationMaterial(mutation);
@@ -404,66 +343,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
             throw new Error(`route was not replaced ${JSON.stringify(replaced)}`);
           }
         };
-        const principal = HumanSessionPrincipalContextSchema.parse({
-          kind: 'human-session',
-          humanId: 'human-1',
-          authenticator: { methodClass: 'secret-knowledge', strength: 'single-factor' },
-          runtimeInstanceId: runtime,
-          sessionId: 'session-manager',
-          authenticatedAt: authenticated.session.authenticatedAt,
-          authorityEpoch: authenticated.session.authorityEpoch,
-          workspaceId: 'default',
-          scopes: ['approval_routing:manage'],
-        });
-        return yield* Effect.promise(() =>
-          run({
-            databasePath,
-            owner,
-            decisions,
-            sessions,
-            session: authenticated.session,
-            otherSession: otherLogin.session,
-            privateKey,
-            principal,
-            clock: {
-              advance: (milliseconds) => {
-                wall += milliseconds;
-              },
-              setStatus: (next) => {
-                status = next;
-              },
-              stepOnEveryReading: (milliseconds) => {
-                step = milliseconds;
-              },
-            },
-            installRoute,
-            execute: (sql, parameters) =>
-              Effect.runPromise(
-                resource.write((context) =>
-                  Effect.sync(() => {
-                    resource.writeTransaction(context).execute(sql, parameters);
-                  }),
-                ),
-              ),
-            query: (sql, parameters) =>
-              Effect.runPromise(
-                resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
-                ),
-              ),
-            failAudit,
-            nextRequestId,
-            exportSignedAudit: (scope) =>
-              exportSignedAuditLines({ resource, access, stateDirectory: directory, scope }),
-            auditView: (workspaceId) =>
-              readHumanWorkspaceAuditView({
-                resource,
-                access,
-                stateDirectory: directory,
-                workspaceId,
-              }),
-          }),
-        );
+        return yield* Effect.promise(() => run({ databasePath, owner, installRoute }));
       }),
     ),
   );

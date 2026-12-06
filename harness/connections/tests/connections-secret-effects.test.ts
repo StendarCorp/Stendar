@@ -130,7 +130,7 @@ const createInstallation = async (): Promise<Installation> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-secret-effects-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  return { databasePath, secretFilePath: join(directory, 'secrets.enc.json') };
+  return { databasePath, secretFilePath: join(directory, 'secrets.json') };
 };
 
 const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess => ({
@@ -148,12 +148,10 @@ const withOwner = async <A>(
   },
   operation: (owner: Owner) => Promise<A>,
 ): Promise<A> => {
-  const configured = {
-    custody: createProtectedSecretCustodyResource(
-      protectedSecretFileStore(installation.secretFilePath),
-    ),
-  };
-  const custody = faultInjecting(configured.custody, options.faults ?? noFaults());
+  const storedCustody = createProtectedSecretCustodyResource(
+    protectedSecretFileStore(installation.secretFilePath),
+  );
+  const custody = faultInjecting(storedCustody, options.faults ?? noFaults());
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -184,7 +182,7 @@ const withOwner = async <A>(
             secretEffects,
             resource,
             access,
-            custody: configured.custody,
+            custody: storedCustody,
             auditRecords: () =>
               Effect.runPromise(persistence.readChain({ afterOrdinal: 0, limit: 100 })),
           }),

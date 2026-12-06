@@ -39,7 +39,6 @@ import {
   decisionChallengeSigningBytes,
   sessionProofSigningBytes,
   type HumanSession,
-  type HumanSessionService,
   type SessionProof,
 } from '@stendar/control/identity/sessions/assembly';
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
@@ -51,13 +50,8 @@ import {
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
-import {
-  readHumanWorkspaceAuditView,
-  type HumanWorkspaceAuditView,
-} from '../../../../control/tests/support/audit-chain.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -108,35 +102,12 @@ const replaceGlobal = (
 
 interface AuthorityContext {
   readonly databasePath: string;
-  readonly resource: SqliteProductDatabaseResource;
-  readonly owner: ReturnType<typeof createAuthorityOwner>;
-  readonly sessions: HumanSessionService;
-  readonly session: HumanSession;
-  readonly privateKey: KeyObject;
   readonly apply: (
     mutation: RouteMutation,
-    audit?: 'commit' | 'fail',
   ) => Promise<import('@stendar/control/authority').RouteChangeResult | RouteChallengeRefusal>;
-  readonly prepare: (
-    mutation: RouteMutation,
-    presented?: RouteMutation,
-  ) => Promise<{
-    readonly run: (
-      audit?: 'commit' | 'fail',
-    ) => Effect.Effect<
-      import('@stendar/control/authority').RouteChangeResult | RouteChallengeRefusal,
-      Error
-    >;
-  }>;
-  readonly auditCount: () => Promise<number>;
-  readonly auditView: (workspaceId: string) => Promise<HumanWorkspaceAuditView>;
-  readonly execute: (sql: string, parameters?: readonly unknown[]) => Promise<void>;
 }
 
-const withAuthority = async <A>(
-  run: (context: AuthorityContext) => Promise<A>,
-  options?: { readonly grant?: boolean },
-): Promise<A> => {
+const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-authority-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
@@ -262,17 +233,15 @@ const withAuthority = async <A>(
         }
         const session = authenticated.session;
         const signingKey = privateKey;
-        if (options?.grant !== false) {
-          yield* resource.write((context) =>
-            Effect.sync(() => {
-              commitInitialRoutingGrant(context, {
-                access,
-                grantId: initialGrant,
-                humanId: enrolledHuman,
-              });
-            }),
-          );
-        }
+        yield* resource.write((context) =>
+          Effect.sync(() => {
+            commitInitialRoutingGrant(context, {
+              access,
+              grantId: initialGrant,
+              humanId: enrolledHuman,
+            });
+          }),
+        );
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const definition of AUDIT_PERSISTENCE_DEFINITIONS) {
@@ -281,7 +250,6 @@ const withAuthority = async <A>(
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
-        const owner = createAuthorityOwner({ resource, access });
         let requestNumber = 0;
         const materialOf = (mutation: RouteMutation) => {
           const material = routeMutationMaterial(mutation);
@@ -289,7 +257,7 @@ const withAuthority = async <A>(
             ? material
             : { digest0: 0 };
         };
-        const prepare = async (mutation: RouteMutation, presented: RouteMutation = mutation) => {
+        const apply = async (mutation: RouteMutation) => {
           const materialVersions = materialOf(mutation);
           requestNumber += 1;
           const payload = canonicalJsonBytes({
@@ -324,70 +292,35 @@ const withAuthority = async <A>(
             }),
             signingKey,
           );
-          return {
-            run: (audit: 'commit' | 'fail' = 'commit') =>
-              runRouteChange({
-                routeTransaction: sessions.resource,
-                access,
-                mutation: presented,
-                challenge: {
-                  challengeId: challenge.challengeId,
-                  humanId: session.humanId,
-                  operation: presented.operation,
-                  materialVersions: materialOf(presented),
-                },
-                consumeChallenge: (context, evidence) =>
-                  sessions.consumeDecisionChallenge(context, {
-                    challengeId: evidence.challengeId,
-                    signature,
-                    operation: evidence.operation,
-                    materialVersions: evidence.materialVersions,
-                    humanId: evidence.humanId,
-                    sessionId: session.sessionId,
-                    callerClock: 'transaction-only',
-                  }),
-                appendAudit: (context, record) => {
-                  if (audit === 'fail') throw new Error('audit failed');
-                  appendAuditRecord(context, { persistence, record });
-                },
-                recordedAt,
-              }),
-          };
+          return Effect.runPromise(
+            runRouteChange({
+              routeTransaction: sessions.resource,
+              access,
+              mutation,
+              challenge: {
+                challengeId: challenge.challengeId,
+                humanId: session.humanId,
+                operation: mutation.operation,
+                materialVersions,
+              },
+              consumeChallenge: (context, evidence) =>
+                sessions.consumeDecisionChallenge(context, {
+                  challengeId: evidence.challengeId,
+                  signature,
+                  operation: evidence.operation,
+                  materialVersions: evidence.materialVersions,
+                  humanId: evidence.humanId,
+                  sessionId: session.sessionId,
+                  callerClock: 'transaction-only',
+                }),
+              appendAudit: (context, record) => {
+                appendAuditRecord(context, { persistence, record });
+              },
+              recordedAt,
+            }),
+          );
         };
-        const apply = async (mutation: RouteMutation, audit: 'commit' | 'fail' = 'commit') => {
-          const prepared = await prepare(mutation);
-          return Effect.runPromise(prepared.run(audit));
-        };
-        return yield* Effect.promise(() =>
-          run({
-            databasePath,
-            resource,
-            owner,
-            sessions,
-            session,
-            privateKey: signingKey,
-            apply,
-            prepare,
-            auditCount: async () =>
-              (await Effect.runPromise(persistence.read({ scope: 'authority', limit: 50 }))).records
-                .length,
-            auditView: (workspaceId) =>
-              readHumanWorkspaceAuditView({
-                resource,
-                access,
-                stateDirectory: directory,
-                workspaceId,
-              }),
-            execute: (sql, parameters) =>
-              Effect.runPromise(
-                resource.write((context) =>
-                  Effect.sync(() => {
-                    resource.writeTransaction(context).execute(sql, parameters);
-                  }),
-                ),
-              ),
-          }),
-        );
+        return yield* Effect.promise(() => run({ databasePath, apply }));
       }),
     ),
   );
