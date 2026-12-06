@@ -15,8 +15,8 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
-import { matching } from '../../../../tests/matchers.js';
+} from './support/coordination-financial-harness.js';
+import { matching } from '../../tests/matchers.js';
 
 const connectionId = 'con_0123456789abcdef0123456789abcdef';
 const otherConnectionId = 'con_fedcba9876543210fedcba9876543210';

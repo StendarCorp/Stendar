@@ -23,7 +23,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from './support/coordination-financial-harness.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const dayMilliseconds = 86_400_000;

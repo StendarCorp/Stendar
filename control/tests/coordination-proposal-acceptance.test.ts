@@ -49,9 +49,9 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
-import { propertyRunParameters } from '../../../../sdk/core/tests/support/property-runs.js';
-import { matching } from '../../../../tests/matchers.js';
+} from './support/coordination-financial-harness.js';
+import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
+import { matching } from '../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
