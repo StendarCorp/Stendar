@@ -49,7 +49,7 @@ The feature passes when:
 - The guessed resume returns rejection code `OPERATION_UNKNOWN`.
 - The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed`, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once.
 - P1 still reads `cancelled` with cause `emergency_stop`, P3 returned `awaiting_approval` and appears in the human's proposals list, and the venue record holds no `submit` request.
-- The revoke printed `revoked`, the resume after it exited 2 with result `forbidden`, and the audit log holds `authority.emergency.grant.revoke` once.
+- The revoke printed `revoked`, the resume after it answered with result `forbidden`, and the audit log holds `authority.emergency.grant.revoke` once.
 
 Evidence:
 

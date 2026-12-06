@@ -5,6 +5,7 @@ export const requiredEndStates: readonly RequiredEndState[] = [
   { name: 'credential-revocation', builds: ['workspace', 'installed'], platforms: ['linux'] },
   { name: 'exchange-lifecycle', builds: ['workspace'], platforms: ['linux'] },
   { name: 'coinbase-exchange-lifecycle', builds: ['workspace'], platforms: ['linux'] },
+  { name: 'coinbase-market-order', builds: ['workspace'], platforms: ['linux'] },
   { name: 'connection-enrollment-observation', builds: ['workspace'], platforms: ['linux'] },
   { name: 'mcp-stdio-slice', builds: ['workspace'], platforms: ['linux'] },
   { name: 'standing-authorization', builds: ['workspace'], platforms: ['linux'] },

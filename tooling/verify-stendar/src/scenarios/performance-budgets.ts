@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { availableParallelism, cpus, loadavg } from 'node:os';
-import { join } from 'node:path';
 
 import { z } from 'zod';
 
@@ -11,11 +10,10 @@ import {
   type McpStdioSession,
   type McpToolCall,
 } from '../mcp-stdio-client.js';
-import { inheritedProcessEnvironment } from '../process-environment.js';
 import { verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
-import { exchangeProtocol, writeCredentialFile } from './mcp-stdio-slice.js';
+import { exchangeProtocol, scratchMcpLaunch, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const performanceRevision = 'stendar-performance.v1';
 const performanceReportArtifact = 'performance.json';
@@ -317,19 +315,13 @@ const runPerformanceBudgets = async (context: ScenarioContext): Promise<Invarian
   await enroll(context);
   const agent = await issueAgent(context, 'Verifier performance agent');
   writeCredentialFile(context, agent.secret);
-  const session = await openMcpStdioSession({
-    command: context.mcp.command,
-    args: [...context.mcp.args, '--credential', 'verifier-mcp'],
-    cwd: context.root,
-    env: {
-      ...inheritedProcessEnvironment(),
-      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(context.scratchRoot, 'config'),
-      STENDAR_LOCAL_RUNTIME_STATE_DIR: join(context.scratchRoot, 'state'),
-    },
-    protocol: exchangeProtocol,
-    stderrPath: join(context.evidenceRoot, 'performance-mcp-stderr.log'),
-    signal: context.signal,
-  });
+  const session = await openMcpStdioSession(
+    scratchMcpLaunch(context, {
+      credential: 'verifier-mcp',
+      protocol: exchangeProtocol,
+      stderrArtifact: 'performance-mcp-stderr.log',
+    }),
+  );
   let mcp: Awaited<ReturnType<typeof measureMcp>>;
   try {
     mcp = await measureMcp(context, session);

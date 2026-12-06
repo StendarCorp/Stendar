@@ -1202,6 +1202,27 @@ export const writeCredentialFile = (
   chmodSync(path, 0o600);
 };
 
+export const scratchMcpLaunch = (
+  context: ScenarioContext,
+  input: {
+    readonly credential: string;
+    readonly protocol: McpProtocolRevision;
+    readonly stderrArtifact: string;
+  },
+) => ({
+  command: context.mcp.command,
+  args: [...context.mcp.args, '--credential', input.credential],
+  cwd: context.root,
+  env: {
+    ...inheritedProcessEnvironment(),
+    STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(context.scratchRoot, 'config'),
+    STENDAR_LOCAL_RUNTIME_STATE_DIR: join(context.scratchRoot, 'state'),
+  },
+  protocol: input.protocol,
+  stderrPath: join(context.evidenceRoot, input.stderrArtifact),
+  signal: context.signal,
+});
+
 export const runSession = (
   context: ScenarioContext,
   protocol: McpProtocolRevision,
@@ -1215,21 +1236,11 @@ export const runSession = (
   appDecision?: McpAppDecision,
 ) =>
   driveMcpStdio({
-    command: context.mcp.command,
-    args: [...context.mcp.args, '--credential', credential],
-    cwd: context.root,
-    env: {
-      ...inheritedProcessEnvironment(),
-      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(context.scratchRoot, 'config'),
-      STENDAR_LOCAL_RUNTIME_STATE_DIR: join(context.scratchRoot, 'state'),
-    },
-    protocol,
+    ...scratchMcpLaunch(context, { credential, protocol, stderrArtifact: artifacts.stderr }),
     calls,
     ...(elicitationReply === undefined ? {} : { elicitationReply }),
     ...(appDecision === undefined ? {} : { appDecision }),
     outputPath: join(context.evidenceRoot, artifacts.session),
-    stderrPath: join(context.evidenceRoot, artifacts.stderr),
-    signal: context.signal,
   });
 
 const namedCommandSchema = z.object({

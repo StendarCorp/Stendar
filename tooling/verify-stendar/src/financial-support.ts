@@ -218,6 +218,36 @@ export const runHuman = async (
   return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
+export const waitFor = async <Value>(
+  label: string,
+  read: () => Promise<Value>,
+  done: (value: Value) => boolean,
+  timeoutMilliseconds: number,
+): Promise<Value> => {
+  const deadline = Date.now() + timeoutMilliseconds;
+  for (;;) {
+    const value = await read();
+    if (done(value)) return value;
+    if (Date.now() >= deadline) throw new Error(`${label} after ${timeoutMilliseconds} ms`);
+    await delay(actionPollMilliseconds);
+  }
+};
+
+export const booksItems = async (
+  context: Pick<ScenarioContext, 'runCliResult' | 'passphrase'>,
+  name: string,
+) => {
+  const { result, output } = await runHuman(context, ['books', name]);
+  const listed = z
+    .object({ kind: z.literal('listed'), items: z.array(z.record(z.string(), z.unknown())) })
+    .loose()
+    .safeParse(output);
+  if (result.status !== 0 || !listed.success) {
+    throw new Error(`stendar books ${name} did not list items`);
+  }
+  return { evidence: commandEvidence(result), items: listed.data.items };
+};
+
 const proposalApprovalPrompt = 'Approve this proposal? Type yes to continue: ';
 const proposalPagePrompt = 'Press Enter to see more of the proposal, or type no to stop: ';
 

@@ -1168,7 +1168,7 @@ describe('proposal decision invariants', () => {
 });
 
 describe('emergency stop and proposal decision scenario declarations', () => {
-  it('declares both as verification-entry scenarios on the base venue that pass the runner declaration rules and run, in that order, right after standing-authorization and before the MCP, approval card, connection, and Coinbase exchange scenarios', () => {
+  it('declares both as verification-entry scenarios on the base venue that pass the runner declaration rules and run, in that order, right after standing-authorization and before the MCP, approval card, connection, Coinbase market order, and Coinbase exchange scenarios', () => {
     expect(scenarioDeclarationFailures([emergencyStopScenario, proposalDecisionScenario])).toEqual(
       [],
     );
@@ -1181,6 +1181,7 @@ describe('emergency stop and proposal decision scenario declarations', () => {
       'mcp-stdio-slice',
       'approval-card',
       'connection-enrollment-observation',
+      'coinbase-market-order',
       'coinbase-exchange-lifecycle',
     ]);
     for (const { daemon } of [emergencyStopScenario, proposalDecisionScenario]) {

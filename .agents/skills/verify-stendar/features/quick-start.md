@@ -24,6 +24,7 @@ export PATH="$HOME/.local/bin:$PATH"
 command -v stendar
 stendar --version
 stendar setup
+stendar daemon stop
 stendar daemon start
 stendar daemon status
 stendar mcp setup claude-code
@@ -42,7 +43,7 @@ The feature passes when:
 - `stendar daemon stop` exits 0, `stendar daemon start` exits 0 and reports `started`, and `stendar daemon status` reports `"runState":"running"`.
 - `stendar mcp setup claude-code` exits 0, writes `~/.config/stendar/agent-credentials/claude-code.credential` with mode 0600, and prints the `claude mcp add --scope user stendar -- ~/.local/bin/stendar-mcp-stdio --credential claude-code` command.
 - `stendar doctor` exits 0 and reports the `running`, `enrolled`, and `clock_trusted` causes.
-- No install output or daemon log contains the login passphrase or the unlock passphrase.
+- No command output or daemon log contains the login passphrase or the unlock passphrase.
 
 Evidence:
 
@@ -61,4 +62,4 @@ Right after a daemon start, the daemon confirms its clock, and a command that lo
 
 The scenario stops at the first step that fails, because each step needs the one before it. It stops the daemon in its home even when a step fails.
 
-The scenario skips the SHA-256 check, because the installed build names no tarball, and the WSL steps, because CI runs native Linux.
+The scenario skips the attestation and SHA-256 checks, because the installed build names no tarball, and the WSL steps, because CI runs native Linux.

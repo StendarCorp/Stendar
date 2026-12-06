@@ -176,7 +176,9 @@ const ordersRecordSchema = z
             clientOrderId: z.string(),
             productId: z.string(),
             side: z.enum(orderSides),
+            orderType: z.enum(orderTypes),
             size: z.string(),
+            limitPrice: z.string().nullable(),
             createdAt: z.string(),
           })
           .strict(),
@@ -453,7 +455,8 @@ const readOrdersRecord = (databasePath: string): CoinbaseFixtureOrdersRecord => 
         orders: database
           .prepare(
             `SELECT order_id AS orderId, client_order_id AS clientOrderId, product_id AS productId,
-                side, base_size AS size, created_at AS createdAt
+                side, order_type AS orderType, base_size AS size, limit_price AS limitPrice,
+                created_at AS createdAt
               FROM coinbase_orders ORDER BY sequence`,
           )
           .all(),

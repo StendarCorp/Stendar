@@ -1,16 +1,13 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
-
 import type {
   CoinbaseFixtureConfigurationInput,
-  CoinbaseFixtureOrdersRecord,
   CoinbaseFixtureRecord,
 } from '@stendar/verification-venue/coinbase';
 import { z } from 'zod';
 
 import {
   approveAtTerminal,
-  actionPollMilliseconds,
   auditVerified,
+  booksItems,
   baseVenueConfiguration,
   commandEvidence,
   createAgentSession,
@@ -25,6 +22,7 @@ import {
   runHuman,
   trustedClockDeadlineMilliseconds,
   waitForAction,
+  waitFor,
   waitForTrustedClock,
   writeScratchJson,
   type Action,
@@ -32,22 +30,38 @@ import {
   rejectionSuffix,
   rejectionText,
 } from '../financial-support.js';
-import { recordOf, runCliAtTerminal, isUnparsed, unparsed, verdict } from '../scenario-support.js';
+import {
+  coinbaseFixtureProductId as productId,
+  coinbaseFixtureReader,
+  enableLiveArguments,
+  enableLiveAtTerminal,
+  generateCoinbaseFixtureKey,
+  rememberCoinbaseFixtureKey,
+} from '../coinbase-fixture-support.js';
+import {
+  decimalText,
+  decimalUnit,
+  decimalUnits,
+  isUnparsed,
+  recordOf,
+  sameAmount,
+  serialized,
+  textOf,
+  unparsed,
+  verdict,
+} from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
-import { delay } from '../bounded-io.js';
 
 const portfolioUuid = '9b2e4c71-3a5d-4f08-8c6e-1d7a0b5f2e94';
 const accountId = `coinbase:fixture:${portfolioUuid}`;
 const coinbaseConnectorId = 'coinbase-advanced-trade';
 const verificationPosture = 'verification_fixture';
-const productId = 'BTC-USD';
 const settlementAsset = 'USDC';
 const takerFeeRate = '0.006';
 const parityWarningCode = 'stablecoin_parity_assumed';
 const parityTurnOffCommand = 'stendar valuation parity off';
 const budgetRuleName = 'coinbase-budget';
-const confirmationPrompt = 'Type enable to continue: ';
 const paperReason = 'sandbox_static_responses';
 
 const agentScopes = [...financialAgentScopes, 'connections:request', 'connections:read'] as const;
@@ -60,33 +74,11 @@ const partialFills = [
 const filledLimitBuy = [{ size: '0.01', price: '59995', commission: '3.5997' }] as const;
 const budgetProbe = { within: '0.05', over: '0.05000001' } as const;
 
-const decimalScale = 18;
-const decimalUnit = 10n ** BigInt(decimalScale);
-
-const decimalUnits = (text: string): bigint | undefined => {
-  const match = /^(0|[1-9][0-9]*)(?:\.([0-9]+))?$/u.exec(text);
-  const fraction = match?.[2] ?? '';
-  if (match?.[1] === undefined || fraction.length > decimalScale) return undefined;
-  return BigInt(match[1]) * decimalUnit + BigInt(fraction.padEnd(decimalScale, '0'));
-};
-
-const decimalText = (units: bigint): string => {
-  const whole = units / decimalUnit;
-  const fraction = (units % decimalUnit).toString().padStart(decimalScale, '0').replace(/0+$/u, '');
-  return fraction.length === 0 ? whole.toString() : `${whole.toString()}.${fraction}`;
-};
-
 const sumOf = (texts: readonly string[]): string =>
   decimalText(texts.reduce((total, text) => total + (decimalUnits(text) ?? 0n), 0n));
 
 const productOf = (left: string, right: string): string =>
   decimalText(((decimalUnits(left) ?? 0n) * (decimalUnits(right) ?? 0n)) / decimalUnit);
-
-const sameAmount = (actual: string | null | undefined, expected: string): boolean => {
-  if (actual === null || actual === undefined) return false;
-  const units = decimalUnits(actual);
-  return units !== undefined && units === decimalUnits(expected);
-};
 
 const fillsCost = (
   fills: readonly { readonly size: string; readonly price: string; readonly commission: string }[],
@@ -141,42 +133,14 @@ const controlsDocument = (liveOrderTypes: readonly string[]) => ({
   weakRecovery: 'accepted',
 });
 
-const enableLiveArguments = (connectionId: string): readonly string[] => [
-  'capability-controls',
-  'enable-live',
-  connectionId,
-  '--order-types',
-  'limit,market',
-  '--instruments',
-  productId,
-  '--per-order',
-  '5000',
-  '--rolling-notional',
-  '100000/1d',
-  '--rolling-orders',
-  '20/1d',
-  '--accept-weak-recovery',
-];
-
-const generatedKey = (() => {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  return {
-    keyName: `organizations/${randomUUID()}/apiKeys/${randomUUID()}`,
-    privateKeyPem: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
-    publicKeyPem: publicKey.export({ format: 'pem', type: 'spki' }).toString(),
-  };
-})();
-
-const keyFingerprint = createHash('sha256')
-  .update(createPublicKey(generatedKey.publicKeyPem).export({ type: 'spki', format: 'der' }))
-  .digest('hex');
+const fixtureKey = generateCoinbaseFixtureKey();
 
 const lostResponseOccurrence = 2;
 const restartOccurrence = 3;
 const lostRequestOccurrence = 4;
 
 const coinbaseExchangeConfiguration: CoinbaseFixtureConfigurationInput = {
-  keys: [{ keyName: generatedKey.keyName, publicKeyPem: generatedKey.publicKeyPem }],
+  keys: [{ keyName: fixtureKey.keyName, publicKeyPem: fixtureKey.publicKeyPem }],
   portfolio: { uuid: portfolioUuid, type: 'DEFAULT' },
   permissions: { canView: true, canTrade: true, canTransfer: false },
   balances: [
@@ -214,8 +178,7 @@ const coinbaseExchangeConfiguration: CoinbaseFixtureConfigurationInput = {
   cancellation: 'confirm',
 };
 
-const missingFixtureMessage =
-  'coinbase-exchange-lifecycle needs the Coinbase fixture: its verification-entry daemon declares no coinbaseConfiguration';
+const fixture = coinbaseFixtureReader('coinbase-exchange-lifecycle');
 
 const observationWaitMilliseconds = 30_000;
 const fillWaitMilliseconds = 60_000;
@@ -310,8 +273,6 @@ export interface CoinbaseExchangeLifecycleObservation {
   };
   readonly finalAuditVerified: boolean;
 }
-
-const serialized = (value: unknown): string => JSON.stringify(value);
 
 const planFailures = (
   label: string,
@@ -576,9 +537,6 @@ export const coinbaseExchangeLifecycleInvariants = (
   ]),
 ];
 
-const recordSchema = z.record(z.string(), z.unknown());
-const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
-
 const readinessSchema = z.array(
   z.object({ control: z.record(z.string(), z.unknown()), result: z.string() }).loose(),
 );
@@ -712,16 +670,6 @@ const approve = async (context: ScenarioContext, actionId: string) => {
   };
 };
 
-const fixtureRecord = async (context: ScenarioContext): Promise<CoinbaseFixtureRecord> => {
-  if (context.readCoinbaseRecord === undefined) throw new Error(missingFixtureMessage);
-  return context.readCoinbaseRecord();
-};
-
-const fixtureOrders = async (context: ScenarioContext): Promise<CoinbaseFixtureOrdersRecord> => {
-  if (context.readCoinbaseOrders === undefined) throw new Error(missingFixtureMessage);
-  return context.readCoinbaseOrders();
-};
-
 const requestsTo = (record: CoinbaseFixtureRecord, endpoint: string): number =>
   record.requests.filter((request) => request.endpoint === endpoint).length;
 
@@ -735,30 +683,10 @@ interface FixtureCounts {
   readonly droppedResponses: number;
 }
 
-const booksItems = async (context: ScenarioContext, name: string) => {
-  const { result, output } = await runHuman(context, ['books', name]);
-  const listed = z
-    .object({ kind: z.literal('listed'), items: z.array(recordSchema) })
-    .loose()
-    .safeParse(output);
-  if (result.status !== 0 || !listed.success) {
-    throw new Error(`stendar books ${name} did not list items`);
-  }
-  return { evidence: commandEvidence(result), items: listed.data.items };
-};
-
-const parsedLine = (line: string): unknown => {
-  try {
-    return JSON.parse(line);
-  } catch {
-    return unparsed;
-  }
-};
-
 const fixtureCounts = async (context: ScenarioContext): Promise<FixtureCounts> => {
-  const record = await fixtureRecord(context);
+  const record = await fixture.record(context);
   return {
-    orders: (await fixtureOrders(context)).orders.length,
+    orders: (await fixture.orders(context)).orders.length,
     creates: requestsTo(record, 'create_order'),
     searches: requestsTo(record, 'search_orders'),
     droppedResponses: record.requests.filter(
@@ -768,21 +696,6 @@ const fixtureCounts = async (context: ScenarioContext): Promise<FixtureCounts> =
     booksOrders: (await booksItems(context, 'orders')).items.length,
     booksFills: (await booksItems(context, 'fills')).items.length,
   };
-};
-
-const waitFor = async <Value>(
-  label: string,
-  read: () => Promise<Value>,
-  done: (value: Value) => boolean,
-  timeoutMilliseconds: number,
-): Promise<Value> => {
-  const deadline = Date.now() + timeoutMilliseconds;
-  for (;;) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() >= deadline) throw new Error(`${label} after ${timeoutMilliseconds} ms`);
-    await delay(actionPollMilliseconds);
-  }
 };
 
 const reconciledOrder = (
@@ -830,12 +743,12 @@ const issueAndEnroll = async (context: ScenarioContext) => {
       'fulfill',
       requestId,
       '--key-name',
-      generatedKey.keyName,
+      fixtureKey.keyName,
       '--key-fd',
       '3',
       '--automation',
     ],
-    { input: `${context.passphrase}\n`, inputDescriptor: generatedKey.privateKeyPem },
+    { input: `${context.passphrase}\n`, inputDescriptor: fixtureKey.privateKeyPem },
   ).result;
   context.writeEvidence('coinbase-04-fulfillment.json', commandEvidence(fulfilled));
   const connection = recordOf(recordOf(observedStdout(fulfilled))?.connection);
@@ -861,15 +774,9 @@ const enableLiveNotices = [
 ];
 
 const confirmAtTerminal = async (context: ScenarioContext, args: readonly string[]) => {
-  const run = await runCliAtTerminal(context, {
-    args,
-    confirmations: [{ prompt: confirmationPrompt, input: 'enable' }],
-  });
+  const run = await enableLiveAtTerminal(context, args);
   return {
-    status: run.status,
-    stdout: run.stdout,
-    output: parsedLine(run.stdout.trim().split('\n').at(-1) ?? ''),
-    confirmed: run.transcript.includes(confirmationPrompt),
+    ...run,
     disclosed: enableLiveNotices.every((text) =>
       run.transcript.replaceAll(/\s+/gu, ' ').includes(text),
     ),
@@ -877,7 +784,10 @@ const confirmAtTerminal = async (context: ScenarioContext, args: readonly string
 };
 
 const enableLive = async (context: ScenarioContext, connectionId: string) => {
-  const enabled = await confirmAtTerminal(context, enableLiveArguments(connectionId));
+  const enabled = await confirmAtTerminal(
+    context,
+    enableLiveArguments({ connectionId, orderTypes: ['limit', 'market'] }),
+  );
   context.writeEvidence(
     'coinbase-07-enable-live.json',
     serialized({ status: enabled.status, stdout: enabled.stdout }),
@@ -1076,7 +986,7 @@ const restartFlow = async (
     'the lost order was not searched for before the restart',
     async () => ({
       action: await readAction(session, action.id),
-      searches: requestsTo(await fixtureRecord(context), 'search_orders') - before.searches,
+      searches: requestsTo(await fixture.record(context), 'search_orders') - before.searches,
     }),
     (read) => read.action.state !== 'executing' && read.searches >= 1,
     reconciliationWaitMilliseconds,
@@ -1085,7 +995,7 @@ const restartFlow = async (
     'coinbase-19-restart-precondition.json',
     serialized({ decision: decision.evidence, action: missed.action, searches: missed.searches }),
   );
-  const searchesAtRestart = requestsTo(await fixtureRecord(context), 'search_orders');
+  const searchesAtRestart = requestsTo(await fixture.record(context), 'search_orders');
   await context.restartDaemon();
   await waitForTrustedClock(session, trustedClockDeadlineMilliseconds);
   const final = await waitForAction(
@@ -1108,12 +1018,12 @@ const restartFlow = async (
 };
 
 const paperFlow = async (context: ScenarioContext, session: AgentSession, connectionId: string) => {
-  const before = (await fixtureRecord(context)).requests.length;
+  const before = (await fixture.record(context)).requests.length;
   const invoked = await session.invoke(
     'exchange.plan',
     limitBuyInput(connectionId, { quantity: limitBuy.quantity, executionPosture: 'paper_mode' }),
   );
-  const after = (await fixtureRecord(context)).requests.length;
+  const after = (await fixture.record(context)).requests.length;
   context.writeEvidence('coinbase-21-paper.json', commandEvidence(invoked.result));
   return {
     plan: planView(invoked.output),
@@ -1142,7 +1052,7 @@ const lostRequestFlow = async (
   );
   const searched = await waitFor(
     'the lost request was not searched for',
-    async () => requestsTo(await fixtureRecord(context), 'search_orders') - before.searches,
+    async () => requestsTo(await fixture.record(context), 'search_orders') - before.searches,
     (searches) => searches >= lostRequestSearches,
     searchWaitMilliseconds,
   );
@@ -1181,12 +1091,8 @@ const parityOffFlow = async (
 const runCoinbaseExchangeLifecycle = async (
   context: ScenarioContext,
 ): Promise<InvariantResult[]> => {
-  if (context.readCoinbaseRecord === undefined || context.readCoinbaseOrders === undefined) {
-    throw new Error(missingFixtureMessage);
-  }
-  context.rememberSecret(generatedKey.privateKeyPem);
-  context.rememberSecret(generatedKey.keyName);
-  context.rememberSecret(keyFingerprint);
+  fixture.requireFixture(context);
+  rememberCoinbaseFixtureKey(context, fixtureKey);
 
   context.writeEvidence('coinbase-01-enrollment.json', await enroll(context));
   const initialAuditVerified = await auditVerified(context);
