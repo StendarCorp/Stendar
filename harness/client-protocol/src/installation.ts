@@ -64,6 +64,8 @@ export {
 } from './agent-credential-files.js';
 
 export {
+  callRecordPath,
+  clearCallRecord,
   clearDaemonLog,
   createDaemonLogBound,
   daemonLogByteLimit,
@@ -71,6 +73,7 @@ export {
   daemonLogOpenFlags,
   daemonLogPath,
   openDaemonLog,
+  previousCallRecordPath,
   previousDaemonLogPath,
   readDaemonLogText,
   type DaemonLogText,

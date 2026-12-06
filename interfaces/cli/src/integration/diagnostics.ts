@@ -6,6 +6,7 @@ import {
   findDisclosureDiagnostic,
 } from '@stendar/control/lifecycle/assembly';
 import {
+  clearCallRecord,
   clearDaemonLog,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
@@ -79,6 +80,7 @@ export const registerDiagnosticsCommands = (
     try {
       clearDisclosureDiagnostics(directory);
       clearDaemonLog(directory);
+      clearCallRecord(directory);
     } catch {
       reportCommandFailure(
         runtime,

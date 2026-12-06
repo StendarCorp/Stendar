@@ -35,6 +35,17 @@ export const previousDaemonLogPath = (stateDirectory: string): string =>
 
 export const daemonLogByteLimit = 1_048_576;
 
+export const callRecordPath = (stateDirectory: string): string =>
+  join(stateDirectory, 'calls.jsonl');
+
+export const previousCallRecordPath = (stateDirectory: string): string =>
+  join(stateDirectory, 'calls.previous.jsonl');
+
+export const clearCallRecord = (stateDirectory: string): void => {
+  rmSync(callRecordPath(stateDirectory), { force: true });
+  rmSync(previousCallRecordPath(stateDirectory), { force: true });
+};
+
 export const daemonLogLockRetryMilliseconds = 5_000;
 
 const isSameFile = (left: Stats, right: Stats): boolean =>
