@@ -11,9 +11,9 @@ import { Effect } from 'effect';
 import type { WebPushKey } from '../adapters/protected-secret-custody.js';
 import { sendProposalWaitingPush } from '../adapters/web-push.js';
 
-export const PHONE_PUSH_PASS_MILLISECONDS = 2_000;
+const PHONE_PUSH_PASS_MILLISECONDS = 2_000;
 export const PHONE_PUSH_RETRY_BASE_MILLISECONDS = 30_000;
-export const PHONE_PUSH_RETRY_CAP_MILLISECONDS = 900_000;
+const PHONE_PUSH_RETRY_CAP_MILLISECONDS = 900_000;
 
 export interface PhonePushDependencies {
   readonly programs: Pick<

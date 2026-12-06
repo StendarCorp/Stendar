@@ -7,7 +7,7 @@ import {
   type AgentCredentialName,
 } from '@stendar/control/lifecycle';
 
-export type RemoteSecondLock =
+type RemoteSecondLock =
   | { readonly kind: 'none' }
   | { readonly kind: 'cloudflare-access'; readonly target: string }
   | { readonly kind: 'tailscale-login'; readonly logins: readonly string[] };
@@ -151,7 +151,7 @@ export interface ServiceFile {
   readonly contents: string;
 }
 
-export interface ServiceDirectoryEntry {
+interface ServiceDirectoryEntry {
   readonly name: string;
   readonly isFile: () => boolean;
   readonly isDirectory: () => boolean;
@@ -165,7 +165,7 @@ export interface ServiceDirectoryReader {
 const missing = (cause: unknown): boolean =>
   typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'ENOENT';
 
-export const nodeServiceDirectory: ServiceDirectoryReader = {
+const nodeServiceDirectory: ServiceDirectoryReader = {
   list: (directory) => {
     try {
       return readdirSync(directory, { withFileTypes: true });

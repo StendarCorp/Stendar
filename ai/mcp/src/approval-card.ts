@@ -112,9 +112,9 @@ export interface CardShown {
   readonly material: DecisionMaterial;
 }
 
-export type CardSurface = 'form' | 'app';
+type CardSurface = 'form' | 'app';
 
-export interface CardHost {
+interface CardHost {
   readonly host: AgentAppHost;
   readonly surface: CardSurface;
 }

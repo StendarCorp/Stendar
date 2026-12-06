@@ -23,7 +23,7 @@ import { installationPathsDetail } from './endpoints.js';
 import { openInstallationClient } from './execute.js';
 import { lookingUp } from './outcome-unknown.js';
 
-export const agentCredentialFlag = '--credential';
+const agentCredentialFlag = '--credential';
 
 export const agentCredentialOption = (): Option =>
   new Option(

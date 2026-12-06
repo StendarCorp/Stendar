@@ -997,8 +997,8 @@ describe('integration: CLI test refusal texts through root lint', () => {
       "import { stillArrivingMessage } from '../../src/integration/secret-input.js';\nexport const text = stillArrivingMessage;",
     ],
     [
-      'the forbidden-secret message through the integration index',
-      "import { forbiddenSecretMessage } from '../src/integration/index.js';\nexport const text = forbiddenSecretMessage;",
+      'the forbidden-secret message',
+      "import { forbiddenSecretMessage } from '../src/integration/secret-input.js';\nexport const text = forbiddenSecretMessage;",
     ],
     [
       'the cancelled-answer message',

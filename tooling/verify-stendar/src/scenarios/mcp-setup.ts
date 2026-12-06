@@ -94,7 +94,7 @@ export const printedLinuxLaunch = (stdout: string): PrintedLaunch | undefined =>
 
 type CommandOutcome = Pick<ProductCommandResult, 'status' | 'stdout' | 'stderr'>;
 
-export interface AgentStatusReads {
+interface AgentStatusReads {
   readonly unscopedStatus: CommandOutcome;
   readonly scopedSetup: CommandOutcome;
   readonly relayStatus: CommandOutcome;

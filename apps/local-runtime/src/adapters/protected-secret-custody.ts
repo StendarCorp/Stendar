@@ -54,7 +54,7 @@ type ParsedProtectedKey =
       readonly publicKeyPem: string;
     };
 
-export interface RelayStaticKeyCustody {
+interface RelayStaticKeyCustody {
   readonly relayStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
 }
 
@@ -63,7 +63,7 @@ export interface WebPushKey {
   readonly publicKey: Uint8Array<ArrayBuffer>;
 }
 
-export interface WebPushKeyCustody {
+interface WebPushKeyCustody {
   readonly webPushKey: () => Effect.Effect<WebPushKey, ResourceUnavailable>;
 }
 

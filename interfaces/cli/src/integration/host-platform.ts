@@ -10,7 +10,7 @@ import {
 } from '@stendar/client-protocol/installation';
 import { errnoCodeOf } from './errno.js';
 
-export interface WindowsLookupInput {
+interface WindowsLookupInput {
   readonly env: NodeJS.ProcessEnv;
   readonly mountTable: string;
 }

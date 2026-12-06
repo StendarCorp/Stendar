@@ -11,7 +11,6 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -1396,8 +1395,4 @@ function assertArtifacts(
       throw new Error(`missing evidence artifact ${artifact}`);
     }
   }
-}
-
-export function readSummary(evidenceRoot: string): VerifierSummary {
-  return summarySchema.parse(JSON.parse(readFileSync(join(evidenceRoot, 'summary.json'), 'utf8')));
 }

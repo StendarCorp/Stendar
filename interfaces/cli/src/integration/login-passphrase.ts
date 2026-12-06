@@ -106,7 +106,7 @@ export type RejectedRead = SettledRefusal;
 const refusedBeforeThePrompt = (message: string): SettledRefusal =>
   refusedWithNothingUnread({ nothingUnread: nothingReadBeforeThePrompt(), message });
 
-export type MarkerClearance = { readonly kind: 'cleared' } | RejectedRead;
+type MarkerClearance = { readonly kind: 'cleared' } | RejectedRead;
 
 const cleared: MarkerClearance = { kind: 'cleared' };
 
@@ -163,10 +163,7 @@ export type TerminalRuleClearance =
   | { readonly kind: 'cleared'; readonly typedAhead: TypedAheadRuling }
   | RejectedRead;
 
-export type TerminalSecretSource = Pick<
-  PassphraseSource,
-  'stdin' | 'stderr' | 'stdinIsTTY' | 'env'
->;
+type TerminalSecretSource = Pick<PassphraseSource, 'stdin' | 'stderr' | 'stdinIsTTY' | 'env'>;
 
 const markerDiscardsTypedAhead = (input: {
   readonly channel: PassphraseChannel;
@@ -328,7 +325,7 @@ export const readRuledCommandSecret = (
     return yield* readCommandSecret({ ...input, typedAhead: clearance.typedAhead });
   });
 
-export const mismatchedLoginPassphraseMessage = 'The login passphrase entries did not match.';
+const mismatchedLoginPassphraseMessage = 'The login passphrase entries did not match.';
 
 export const readNewLoginPassphrase = (input: {
   readonly source: PassphraseSource;

@@ -80,7 +80,7 @@ export const surveyRemoteTokens = async (
   return { kind: 'read', entries };
 };
 
-export const remoteTokenWarningMilliseconds = 7 * 86_400_000;
+const remoteTokenWarningMilliseconds = 7 * 86_400_000;
 
 const day = (instant: string): string => instant.slice(0, 10);
 

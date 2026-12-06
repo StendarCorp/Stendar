@@ -75,7 +75,7 @@ import {
 
 type ProposalOutcome = (typeof PROPOSAL_DECISION_OUTCOMES)[number];
 
-export type ProposalDecision =
+type ProposalDecision =
   | {
       readonly outcome: 'approved_once';
       readonly pinPolicyRevision: boolean;

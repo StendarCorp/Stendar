@@ -10,7 +10,7 @@ export interface DamagedLock {
 
 const boundSocket = 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])';
 
-export const damagedLocks: Readonly<Record<string, DamagedLock>> = {
+const damagedLocks: Readonly<Record<string, DamagedLock>> = {
   'holds text that is not a lock record': {
     place: (lockPath) => {
       writeFileSync(lockPath, 'not a lock\n');

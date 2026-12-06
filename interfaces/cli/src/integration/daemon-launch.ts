@@ -69,7 +69,7 @@ const unlockPassphraseDescriptorSlot = 4;
 const startupFailureDescriptorSlot = 5;
 const startupFailureDrainMs = 2_000;
 const startupExitGraceMs = 3_000;
-export const unlockPassphraseRejectedMessage = 'unlock passphrase rejected';
+const unlockPassphraseRejectedMessage = 'unlock passphrase rejected';
 
 const daemonExited = (reason: DaemonExitReason): string =>
   `The daemon exited before it became reachable: ${reason}.`;
@@ -118,7 +118,7 @@ const unsupportedProcessOwnership =
 const isDaemonProcessOwnershipSupported = (platform: NodeJS.Platform): boolean =>
   platform === 'linux' || platform === 'android';
 
-export interface UnlockRefused {
+interface UnlockRefused {
   readonly kind: 'unlock-refused';
   readonly message: string;
 }
@@ -496,7 +496,7 @@ export type StartLockAttempt =
   | { readonly kind: 'busy' }
   | StartLockUnavailable;
 
-export const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttempt> => {
+const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttempt> => {
   const attempt = await attemptComposedDaemonStartLock(stateDirectory);
   switch (attempt.kind) {
     case 'held': {
@@ -520,7 +520,7 @@ export interface RetainedStartLock {
   readonly release: Extract<StartLockAttempt, { readonly kind: 'held' }>['release'];
 }
 
-export interface StartLockRetained extends StartLockReleaseFailed {
+interface StartLockRetained extends StartLockReleaseFailed {
   readonly retainedStartLock: RetainedStartLock;
 }
 
@@ -799,7 +799,7 @@ export const stopRecordedDaemonUnderRetainedLock = (
     retakingStartLock(retained),
   );
 
-export const boundedLiveness = (endpoint: {
+const boundedLiveness = (endpoint: {
   readonly socketPath: string;
   readonly trustRecordPath: string;
 }) =>
@@ -1021,7 +1021,7 @@ const admissionSocketOf = (child: ChildProcess): Socket | undefined => {
   return stream instanceof Socket ? stream : undefined;
 };
 
-export interface DaemonRunning {
+interface DaemonRunning {
   readonly kind: 'daemon-running';
 }
 

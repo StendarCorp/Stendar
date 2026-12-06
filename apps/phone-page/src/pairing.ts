@@ -22,7 +22,7 @@ import {
 
 import { openChannelSocket, type ChannelEvent, type ChannelSocket } from './channel-socket.js';
 
-export const PAIRING_HANDSHAKE_MILLISECONDS = 20_000;
+const PAIRING_HANDSHAKE_MILLISECONDS = 20_000;
 
 export type CodeEntry = 'ready' | 'checking' | 'wrong';
 
@@ -41,7 +41,7 @@ export type PairingFailure =
   | 'connection-lost'
   | 'relay-refused';
 
-export type PairingOutcome =
+type PairingOutcome =
   | {
       readonly kind: 'paired';
       readonly deviceToken: RelayToken;

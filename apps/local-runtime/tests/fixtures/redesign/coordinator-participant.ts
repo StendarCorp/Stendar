@@ -1,7 +1,7 @@
 import type { TransactionContext } from '@stendar/control/resources';
 import type { SqliteProductDatabaseResource } from '../../../src/adapters/sqlite-product-database.js';
 
-export const COORDINATOR_FIXTURE_FACT_IDS = {
+const COORDINATOR_FIXTURE_FACT_IDS = {
   records: 'fixture.coordinator-records',
 } as const;
 

@@ -308,12 +308,7 @@ import {
   onAgentComputer,
 } from './agent-computer.js';
 
-export type {
-  ChallengeSignatureInput,
-  CuratedConnection,
-  CuratedRuntime,
-  CuratedSession,
-} from './curated-support.js';
+export type { CuratedConnection, CuratedRuntime } from './curated-support.js';
 
 export type CuratedCommand =
   | {
@@ -743,7 +738,7 @@ export const relayRuntime = (
   confirmSteps: (steps) => confirmedAtTerminal(runtime, consentSteps(steps)),
 });
 
-export const curatedRuntime = (
+const curatedRuntime = (
   runtime: IntegrationRuntime,
   connection: CuratedConnection | Promise<CuratedConnection>,
   gate: MarkerGate,

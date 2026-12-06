@@ -85,7 +85,7 @@ export const enrollmentRequest = (requestId: string, createdHere: boolean): Next
     `${createdHere ? `This command created enrollment request ${requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request. ` : ''}Check the request with: stendar connections requests. If request ${requestId} still waits for its key, finish it with: stendar connections fulfill ${requestId}. A request is fulfilled at most once.`,
   );
 
-export const recordedUnderKey = (operationId: string, idempotencyKey: string): string =>
+const recordedUnderKey = (operationId: string, idempotencyKey: string): string =>
   `Stendar also keeps a record of this change under its idempotency key: read it with: stendar operation-recover ${operationId} ${idempotencyKey} --login. An answer of record-unknown does not show that it failed.`;
 
 export const decideCreatedRequest = (requestId: string, also?: string): NextStep =>

@@ -149,7 +149,7 @@ export interface TypedAnswer {
   readonly immediately?: boolean;
 }
 
-export interface TypingOptions {
+interface TypingOptions {
   readonly now?: boolean;
   readonly releasesHarness?: boolean;
   readonly written?: () => void;
@@ -234,10 +234,10 @@ const processSnapshot = (pid: number): string => {
   return `${String(pid)} ${name} ${state} ${sleepingIn}`;
 };
 
-export const terminalProcessSnapshot = (terminalPid: number): string =>
+const terminalProcessSnapshot = (terminalPid: number): string =>
   [terminalPid, ...descendantProcesses(terminalPid)].map(processSnapshot).join('; ');
 
-export const terminalWaitsForInput = (terminalPid: number): boolean => {
+const terminalWaitsForInput = (terminalPid: number): boolean => {
   const descendants = descendantProcesses(terminalPid);
   return descendants.length > 0 && descendants.every((pid) => processWaitingOrGone(pid));
 };

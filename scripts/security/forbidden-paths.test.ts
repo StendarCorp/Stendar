@@ -262,7 +262,6 @@ describe('generated secret filename policy', () => {
     const [history] = policy.historyScannerFixtures;
     const [moved] = history?.paths ?? [];
     if (!history || moved === undefined) throw new Error('The policy names no history fixture');
-    const secret = history.matchParts.join('');
     const current = [...policy.credentialSecretFixtures, ...policy.scannerFixtures];
     const files = [
       ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
@@ -270,17 +269,21 @@ describe('generated secret filename policy', () => {
     ];
     const read = () => current.map((fixture) => fixture.matchParts.join('')).join('\n');
     const heldThere = (path: string, held: string) =>
-      history.paths.includes(path) && held === secret;
+      policy.historyScannerFixtures.some(
+        (fixture) => fixture.paths.includes(path) && fixture.matchParts.join('') === held,
+      );
 
     expect(findFixtureProblems({ files, read, inHistory: heldThere })).toEqual([]);
     expect(findFixtureProblems({ files: [...files, moved], read, inHistory: heldThere })).toEqual([
       `${moved} is a tracked file, but its fixture is a history scanner fixture, which only the git history scan reads. Build the secret at run time in that file, or move the fixture to scannerFixtures`,
     ]);
     expect(findFixtureProblems({ files, read, inHistory: () => false })).toEqual(
-      history.paths.map(
-        (path) =>
-          `${path} never held the secret its history scanner fixture names in the history of HEAD. Remove the fixture`,
-      ),
+      policy.historyScannerFixtures
+        .flatMap((fixture) => fixture.paths)
+        .map(
+          (path) =>
+            `${path} never held the secret its history scanner fixture names in the history of HEAD. Remove the fixture`,
+        ),
     );
   });
 

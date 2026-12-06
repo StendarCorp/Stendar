@@ -8,7 +8,7 @@ import {
   type TransactionContext,
 } from '@stendar/control/resources';
 
-export interface SqliteTestReadAccess {
+interface SqliteTestReadAccess {
   readonly queryValue: (sql: string, parameters?: readonly unknown[]) => unknown;
   readonly queryRows: (
     sql: string,
@@ -16,7 +16,7 @@ export interface SqliteTestReadAccess {
   ) => readonly Readonly<Record<string, unknown>>[];
 }
 
-export interface SqliteTestWriteAccess extends SqliteTestReadAccess {
+interface SqliteTestWriteAccess extends SqliteTestReadAccess {
   readonly execute: (sql: string, parameters?: readonly unknown[]) => void;
 }
 

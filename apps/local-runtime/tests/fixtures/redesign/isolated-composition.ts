@@ -89,7 +89,7 @@ interface FixtureAcceptanceWrite {
   readonly row: FixtureAcceptanceRow;
 }
 
-export const writeFixtureAcceptance = (
+const writeFixtureAcceptance = (
   context: TransactionContext,
   input: FixtureAcceptanceWrite,
 ): void => {

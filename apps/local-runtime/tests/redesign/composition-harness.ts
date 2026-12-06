@@ -230,7 +230,7 @@ export type EnrollmentAdmission =
 
 export type AdmissionTiming = EnrollmentAdmission['kind'];
 
-export const admissionClientOf = (socket: Socket): AdmissionClient => {
+const admissionClientOf = (socket: Socket): AdmissionClient => {
   admissionChannels.add(socket);
   socket.on('error', () => undefined);
   let requested = false;
@@ -258,7 +258,7 @@ export const enrollmentAdmission = (
   return { kind: 'requested', key, decision };
 };
 
-export const childAdmissionClient = (child: ChildProcess): AdmissionClient => {
+const childAdmissionClient = (child: ChildProcess): AdmissionClient => {
   const stream = child.stdio[admissionDescriptorSlot];
   if (!(stream instanceof Socket)) throw new Error('the daemon child has no admission descriptor');
   return admissionClientOf(stream);

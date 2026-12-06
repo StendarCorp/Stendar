@@ -205,7 +205,7 @@ const capabilitiesSchema = z.object({
   }),
 });
 
-export interface McpExchangeObservation {
+interface McpExchangeObservation {
   readonly plan: McpToolCallEvidence | undefined;
   readonly proposals: readonly McpToolCallEvidence[];
   readonly decision:
@@ -219,7 +219,7 @@ export interface McpExchangeObservation {
   readonly venueRequests: readonly VenueRequestView[];
 }
 
-export interface McpStandingObservation {
+interface McpStandingObservation {
   readonly requests: readonly McpToolCallEvidence[];
   readonly acceptance:
     | { readonly kind: 'not-run' }
@@ -238,7 +238,7 @@ export interface McpStandingObservation {
   readonly above: McpToolCallEvidence | undefined;
 }
 
-export interface McpEmergencyObservation {
+interface McpEmergencyObservation {
   readonly cancel: McpToolCallEvidence | undefined;
   readonly cancelledRead: McpToolCallEvidence | undefined;
   readonly stop: McpToolCallEvidence | undefined;
@@ -254,7 +254,7 @@ export interface McpEmergencyObservation {
   readonly routed: McpToolCallEvidence | undefined;
 }
 
-export interface McpConnectionObservation {
+interface McpConnectionObservation {
   readonly unscoped: McpToolCallEvidence | undefined;
   readonly requests: readonly McpToolCallEvidence[];
   readonly read: McpToolCallEvidence | undefined;

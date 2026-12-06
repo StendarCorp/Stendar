@@ -65,7 +65,7 @@ import {
 import { outputDescriptorWritable, readOpenedFile } from './secret-input.js';
 import type { AcceptanceProof } from './terms-confirmation.js';
 
-export interface CuratedSession {
+interface CuratedSession {
   readonly humanId: string;
   readonly sessionId: string;
   readonly runtimeInstanceId: string;
@@ -331,7 +331,7 @@ export type CuratedStateChangeBranches<A> = StateChangeBranches<
   Effect.Effect<A, unknown>
 >;
 
-export const commandReports = {
+const commandReports = {
   refused: (refusal: ClientProtocolError) => Effect.fail(refusal),
   outcomeUnknown: (unknown: InvocationOutcomeUnknown) => Effect.fail(unknown),
 };
@@ -675,11 +675,11 @@ const withdrawCreatedRequest = (
 
 export const SAME_TERMS_OPERATION = 'authority.control-change.same-terms';
 
-export type SameTermsPreview =
+type SameTermsPreview =
   | { readonly kind: 'previewed'; readonly sameTerms: SameTerms | null }
   | { readonly kind: 'malformed' };
 
-export const previewSameTerms = (
+const previewSameTerms = (
   connection: CuratedConnection,
   proposal: RecordValue,
 ): Effect.Effect<SameTermsPreview, unknown> =>

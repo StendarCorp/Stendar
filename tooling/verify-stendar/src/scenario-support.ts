@@ -3,7 +3,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 
-import { requestDaemonJson } from './daemon-http.js';
 import { inheritedProcessEnvironment } from './process-environment.js';
 import { runProductCommand } from './product-command.js';
 import { driveTerminal, type TerminalResult } from './terminal-driver.js';
@@ -54,26 +53,7 @@ export function verdict(id: string, failures: readonly string[]): InvariantResul
   return failures.length === 0 ? passed(id) : failed(id, failures.join('; '));
 }
 
-export async function runAuthenticatedDaemonJson(
-  context: Pick<ScenarioContext, 'baseUrl' | 'daemonToken' | 'signal'>,
-  path: string,
-  options: {
-    readonly method?: 'GET' | 'POST';
-    readonly query?: Readonly<Record<string, string | undefined>>;
-    readonly body?: unknown;
-  } = {},
-): Promise<string> {
-  const value = await requestDaemonJson({
-    baseUrl: context.baseUrl,
-    path,
-    token: context.daemonToken,
-    signal: context.signal,
-    ...options,
-  });
-  return JSON.stringify(value);
-}
-
-export function createEvidenceWriter(evidenceRoot: string): (name: string, body: string) => void {
+function createEvidenceWriter(evidenceRoot: string): (name: string, body: string) => void {
   return (name, body) => {
     if (!evidenceNamePattern.test(name)) {
       throw new Error('evidence file name rejected');

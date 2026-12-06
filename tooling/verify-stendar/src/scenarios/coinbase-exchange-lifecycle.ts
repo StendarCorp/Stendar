@@ -175,7 +175,7 @@ const lostResponseOccurrence = 2;
 const restartOccurrence = 3;
 const lostRequestOccurrence = 4;
 
-export const coinbaseExchangeConfiguration: CoinbaseFixtureConfigurationInput = {
+const coinbaseExchangeConfiguration: CoinbaseFixtureConfigurationInput = {
   keys: [{ keyName: generatedKey.keyName, publicKeyPem: generatedKey.publicKeyPem }],
   portfolio: { uuid: portfolioUuid, type: 'DEFAULT' },
   permissions: { canView: true, canTrade: true, canTransfer: false },

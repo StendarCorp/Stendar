@@ -27,7 +27,7 @@ type WithoutEnvelope<Request> = Request extends unknown
   ? Omit<Request, 'version' | 'requestId'>
   : never;
 
-export type PhoneQuestion = WithoutEnvelope<PhoneRequest>;
+type PhoneQuestion = WithoutEnvelope<PhoneRequest>;
 
 export type Answer =
   | { readonly kind: 'answered'; readonly message: RuntimeMessage }
@@ -47,7 +47,7 @@ export interface LinkTiming {
   readonly reconnectCapMilliseconds: number;
 }
 
-export const LINK_TIMING: LinkTiming = {
+const LINK_TIMING: LinkTiming = {
   answerMilliseconds: 20_000,
   handshakeMilliseconds: 20_000,
   reconnectBaseMilliseconds: 1_000,

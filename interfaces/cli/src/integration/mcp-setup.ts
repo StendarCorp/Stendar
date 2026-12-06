@@ -69,7 +69,7 @@ import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
 import { localWork } from './local-work.js';
 
-export const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
+const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
 
 export type McpClient = (typeof mcpClients)[number];
 
@@ -77,18 +77,18 @@ export type McpSetupHost =
   | { readonly kind: 'linux' }
   | { readonly kind: 'wsl'; readonly distribution: string; readonly linuxUser: string };
 
-export interface McpSetupAccountRequest {
+interface McpSetupAccountRequest {
   readonly name: string;
   readonly acceptPrivileged: boolean;
 }
 
 export type McpClientAttendance = 'watched' | 'unattended';
 
-export type McpAttendanceRequest =
+type McpAttendanceRequest =
   | { readonly kind: 'given'; readonly attendance: McpClientAttendance }
   | { readonly kind: 'ask' };
 
-export interface McpSshDestination {
+interface McpSshDestination {
   readonly user: string;
   readonly host: string;
 }
@@ -108,24 +108,24 @@ export interface McpSetupCommand {
   readonly target: McpSetupTarget;
 }
 
-export interface OwnAccountTarget {
+interface OwnAccountTarget {
   readonly kind: 'own-account';
 }
 
-export interface NamedAccountTarget {
+interface NamedAccountTarget {
   readonly kind: 'named-account';
   readonly request: McpSetupAccountRequest;
 }
 
-export interface AgentAccountTarget {
+interface AgentAccountTarget {
   readonly kind: 'agent-account';
   readonly request: McpSetupAccountRequest;
   readonly account: CredentialAccount;
 }
 
-export type McpSetupTarget = OwnAccountTarget | NamedAccountTarget | AgentAccountTarget;
+type McpSetupTarget = OwnAccountTarget | NamedAccountTarget | AgentAccountTarget;
 
-export type ResolvedMcpSetupCommand = Omit<McpSetupCommand, 'target' | 'attendance'> & {
+type ResolvedMcpSetupCommand = Omit<McpSetupCommand, 'target' | 'attendance'> & {
   readonly target: OwnAccountTarget | AgentAccountTarget;
   readonly attendance: McpClientAttendance;
 };
@@ -389,7 +389,7 @@ const sshServer = (command: McpEntrySource, ssh: McpSshDestination): ServerEntry
   args: ['-T', `${ssh.user}@${ssh.host}`, ...serverWords(linuxServer(command)).map(posixWord)],
 });
 
-export const authorizedKeysLine = (command: McpEntrySource): string =>
+const authorizedKeysLine = (command: McpEntrySource): string =>
   `restrict,command="${posixCommand(serverWords(linuxServer(command))).replaceAll('"', '\\"')}" <public key>`;
 
 const mcpServersJson = (server: ServerEntry): string =>

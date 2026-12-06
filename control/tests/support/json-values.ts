@@ -10,7 +10,7 @@ export type Json =
 
 const LARGEST_ARRAY_INDEX = 2 ** 32 - 2;
 
-export const isArrayIndex = (key: string): boolean =>
+const isArrayIndex = (key: string): boolean =>
   /^(0|[1-9][0-9]*)$/u.test(key) && Number(key) <= LARGEST_ARRAY_INDEX;
 
 const loneSurrogates = [
@@ -54,7 +54,7 @@ const arrayIndexKey = fc.oneof(
   fc.nat({ max: LARGEST_ARRAY_INDEX }).map(String),
 );
 
-export const nonIndexKey = fc
+const nonIndexKey = fc
   .oneof(
     jsonText,
     fc.constantFrom('01', '-1', '1.5', '1e3', '4294967295', '9007199254740993', ' 1', '1 '),
@@ -119,7 +119,7 @@ export const jsonValue = jsonValueWith(jsonKey);
 const byCodeUnit = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
-export const signedArtifactKeyOrder = (keys: readonly string[]): readonly string[] => [
+const signedArtifactKeyOrder = (keys: readonly string[]): readonly string[] => [
   ...keys.filter(isArrayIndex).sort((left, right) => Number(left) - Number(right)),
   ...keys.filter((key) => !isArrayIndex(key)).sort(byCodeUnit),
 ];

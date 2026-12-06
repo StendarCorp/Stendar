@@ -357,7 +357,7 @@ export function checkFeatureVerification({
   return { changes, featureMapChanged, scenarioChanged, exemptions, failures };
 }
 
-export function exemptionsIn({
+function exemptionsIn({
   cwd,
   commits,
 }: {

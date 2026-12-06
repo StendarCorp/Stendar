@@ -51,7 +51,7 @@ import {
   recoveryAdmissionWindowMilliseconds,
   recoveryReceiptSigningBytes,
   recoveryCodeSetInvalidationMaterial,
-  recoverySetId,
+  recoveryCodeSetId,
 } from '@stendar/control/identity/recovery/assembly';
 import {
   monotonicEpoch,
@@ -753,7 +753,7 @@ describe('recovery-code sets', () => {
   it('redeems one code from an enrollment-committed recovery-code set', async () => {
     await withRecovery(async ({ owner, identity, access, resource }) => {
       const material = generateRecoveryCodeMaterial();
-      const setId = recoverySetId(`rcs_${'ab'.repeat(16)}`);
+      const setId = recoveryCodeSetId(`rcs_${'ab'.repeat(16)}`);
       expect(new Set(material.codes).size).toBe(8);
       await Effect.runPromise(
         resource.write((context) =>

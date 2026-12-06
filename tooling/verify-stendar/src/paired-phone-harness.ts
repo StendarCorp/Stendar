@@ -34,10 +34,10 @@ import {
 
 import { delay } from './bounded-io.js';
 
-export const relayRegistrationMilliseconds = 10_000;
-export const relayHandshakeMilliseconds = 15_000;
-export const relayNoticeMilliseconds = 15_000;
-export const relayRequestMilliseconds = 15_000;
+const relayRegistrationMilliseconds = 10_000;
+const relayHandshakeMilliseconds = 15_000;
+const relayNoticeMilliseconds = 15_000;
+const relayRequestMilliseconds = 15_000;
 export const pairingAssignmentMilliseconds = 60_000;
 const relayRegistrationAttempts = 12;
 const relayRetryMilliseconds = 500;
@@ -231,12 +231,12 @@ export type DeviceRegistration =
   | { readonly kind: 'refused'; readonly closeCode: number }
   | { readonly kind: 'no-answer'; readonly detail: string };
 
-export interface MailboxTokens {
+interface MailboxTokens {
   readonly token: RelayToken;
   readonly peerTokenHash: RelayTokenHash;
 }
 
-export const registerDevice = async (
+const registerDevice = async (
   relayUrl: string,
   tokens: MailboxTokens,
   signal: AbortSignal,
@@ -307,7 +307,7 @@ export type PairingAttempt =
   | { readonly kind: 'handshaken'; readonly phone: PairingPhone }
   | { readonly kind: 'failed'; readonly detail: string };
 
-export const pairingCodeOf = (
+const pairingCodeOf = (
   link: string,
 ): { readonly kind: 'code'; readonly code: PairingCode } | { readonly kind: 'invalid' } => {
   const parsed = parsePairingLink(link);

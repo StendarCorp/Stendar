@@ -188,7 +188,6 @@ const ordersRecordSchema = z
 
 export type CoinbaseFixtureOrderRow = z.output<typeof orderRow>;
 export type CoinbaseFixtureFillRow = z.output<typeof fillRow>;
-export type CoinbaseFixtureFill = z.output<z.ZodObject<typeof fillFields>>;
 export type CoinbaseFixtureOrdersRecord = z.output<typeof ordersRecordSchema>;
 
 const counterRows = z
@@ -209,10 +208,9 @@ const recordSchema = z
   .object({ requests: z.array(requestRow).readonly(), counters: counterRows })
   .strict();
 
-export type CoinbaseFixtureRequest = z.output<typeof requestRow>;
 export type CoinbaseFixtureRecord = z.output<typeof recordSchema>;
 
-export interface CoinbaseFixtureLogEntry {
+interface CoinbaseFixtureLogEntry {
   readonly endpoint: CoinbaseFixtureEndpoint | null;
   readonly method: string;
   readonly path: string;

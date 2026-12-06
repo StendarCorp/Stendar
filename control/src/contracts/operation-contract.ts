@@ -79,7 +79,7 @@ export const OperationStateEffectSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('authority-change') }).strict(),
 ]);
 
-export const OperationAuthorityEffectSchema = z.discriminatedUnion('kind', [
+const OperationAuthorityEffectSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('grants') }).strict(),
   z.object({ kind: z.literal('uses') }).strict(),
   z.object({ kind: z.literal('reduces') }).strict(),

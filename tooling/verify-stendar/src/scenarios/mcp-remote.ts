@@ -55,7 +55,7 @@ const doctorEnvelopeSchema = z.object({ result: doctorPartsSchema });
 
 type CommandRun = Pick<ProductCommandResult, 'status' | 'stdout' | 'stderr'>;
 
-export type Probe = number | { readonly error: string } | undefined;
+type Probe = number | { readonly error: string } | undefined;
 
 const probeText = (probe: Probe): string =>
   typeof probe === 'object' ? probe.error : String(probe);

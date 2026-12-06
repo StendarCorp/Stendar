@@ -20,7 +20,7 @@ export type Size = TerminalSize;
 
 export const tooSmall = 'The terminal is too small to show';
 
-export type SiteAnswer = TypedAnswer & { readonly hidden?: true };
+type SiteAnswer = TypedAnswer & { readonly hidden?: true };
 
 export interface ConsentSiteCase {
   readonly site: string;

@@ -1143,11 +1143,9 @@
                   "invalidUnicodeSecretMessage",
                   "invalidUnlockDescriptorMessage",
                   "loginPassphraseRefusals",
-                  "mismatchedLoginPassphraseMessage",
                   "setupWhileDaemonRunsMessage",
                   "stillArrivingMessage",
                   "terminalRuleRefusals",
-                  "unlockPassphraseRejectedMessage",
                   "unreadableSecretDescriptorMessage",
                   "unshownAnswerMessage"
                 ],

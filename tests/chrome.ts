@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
 import { stopChild } from '../control/src/resources/process-signal.js';
 
-export const browserExecutables = [
+const browserExecutables = [
   'google-chrome',
   'google-chrome-stable',
   'chromium',
@@ -91,7 +91,7 @@ addEventListener('securitypolicyviolation', (event) => {
   globalThis.__stendarViolations.push(event.violatedDirective + ' ' + event.blockedURI);
 });`;
 
-export interface PageResponse {
+interface PageResponse {
   readonly url: string;
   readonly headers: Readonly<Record<string, unknown>>;
 }

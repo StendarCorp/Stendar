@@ -194,7 +194,7 @@ const readCbor = (bytes: Uint8Array, at: number, depth: number): CborRead | null
   return null;
 };
 
-export const decodeCbor = (bytes: Uint8Array): CborValue | null => {
+const decodeCbor = (bytes: Uint8Array): CborValue | null => {
   const read = readCbor(bytes, 0, 0);
   return read === null || read.end !== bytes.length ? null : read.value;
 };

@@ -144,7 +144,7 @@ export const CancelOrdersRequestSchema = jsonBody.pipe(
 export type CreateOrderRequest = z.output<typeof CreateOrderRequestSchema>;
 export type PreviewOrderRequest = z.output<typeof PreviewOrderRequestSchema>;
 
-export const wireOrderConfiguration = (
+const wireOrderConfiguration = (
   order: Pick<CoinbaseFixtureOrderRow, 'orderType' | 'baseSize' | 'limitPrice'>,
 ) => {
   if (order.orderType === 'MARKET' || order.limitPrice === null) {
