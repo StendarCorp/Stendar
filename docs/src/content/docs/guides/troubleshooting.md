@@ -350,6 +350,28 @@ When your agent's MCP server cannot reach the daemon, it returns the `runtime_un
 
 An agent relays your next steps. It never asks for your login passphrase, your unlock passphrase, or a key.
 
+## Check what the daemon answered an agent
+
+When an agent says that Stendar refused it, read the call record. The daemon writes one line to `calls.jsonl` in the state directory for each call that an authenticated client sends to describe an operation, invoke one, query, recover a record, or wait on a record. On a system service install the file is `/var/lib/stendar/calls.jsonl` and belongs to the `stendar` account, so read it with `sudo`.
+
+```bash
+tail ~/.local/state/stendar/calls.jsonl
+```
+
+Each line is a JSON object. Its `timestamp` is when the daemon answered, and its `context` holds:
+
+- `facility`: `describe`, `invoke`, `query`, `recover`, or `wait`.
+- `operation`: the operation the call named, or `recordType` and `recordId` for a wait. A request the daemon could not parse names neither.
+- `principalKind` and `principalId`: `human` with your human ID, or `agent` or `automation` with the agent's principal ID.
+- `outcome`: `ok` for an answered call, `accepted` when the daemon accepted a durable operation and went on with it, `described` for a describe, `changed` or `wait-ended` for a wait that saw the record change or reached its time limit, and `recovered` or `record-unknown` for a recovery. A refusal holds its code, such as `MISSING_SCOPE`, `OPERATION_UNAVAILABLE`, `INPUT_INVALID`, or `MALFORMED_FRAME`. `client-closed` means the client left before a wait ended, and `failed` means the daemon could not produce an answer.
+- `durationMs`: the milliseconds from the request to the answer.
+- `requestId` and `traceId`: the identifiers that the answer to the client carries, when the call has them.
+- `folded`: how many waits on the same record by the same principal the daemon left out since that principal's previous line for the record. A client that waits for a decision asks again each second, so the daemon writes at most one `wait-ended` line a minute for each principal and record.
+
+A line never holds the call's input, its output, or a secret. It goes through the same redaction as the daemon log. The record leaves out liveness checks, capability lists, login and enrollment, requests refused before login, and `RATE_LIMITED` answers, so a flood of refused requests cannot push the calls out of the file.
+
+Only your OS account can read the file. When the next line would take it past 1 MiB, the daemon moves it to `calls.previous.jsonl`, replacing the older one, and starts a new `calls.jsonl`. One line takes about 350 bytes, so the two files keep about 5,900 calls. A failed write to the file does not change or delay the answer the client receives, and the daemon log names the failure once. `stendar diagnostics clear` deletes both files. The support bundle does not include them, because a line names an agent by its principal ID. Read the lines yourself before you send any of them to support.
+
 ## Share the report with support
 
 1. Run `stendar doctor`.
