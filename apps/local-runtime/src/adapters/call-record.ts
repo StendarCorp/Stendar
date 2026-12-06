@@ -54,7 +54,7 @@ const lineContext = (call: ListenerCall, folded: number): LogContext => ({
   durationMs: call.durationMs,
   ...(call.requestId === null ? {} : { requestId: call.requestId }),
   ...(call.traceId === null ? {} : { traceId: call.traceId }),
-  ...(call.answeredByDeadline ? { answeredByDeadline: true } : {}),
+  ...(call.clientReceived === null ? {} : { clientReceived: call.clientReceived }),
   ...(folded === 0 ? {} : { folded }),
 });
 
@@ -81,9 +81,25 @@ const heldWaitCheckMilliseconds = 1_000;
 
 interface HeldWaits {
   readonly openedAt: number;
-  readonly held: number;
-  readonly latest: ListenerCall | undefined;
+  readonly held: { readonly count: number; readonly latest: ListenerCall } | undefined;
 }
+
+const lineEnd = 0x0a;
+
+const endsMidLine = async (current: string, size: number): Promise<boolean> => {
+  if (size === 0) return false;
+  const reader = await open(
+    current,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const last = Buffer.alloc(1);
+    const { bytesRead } = await reader.read(last, 0, 1, size - 1);
+    return bytesRead === 1 && last[0] !== lineEnd;
+  } finally {
+    await reader.close();
+  }
+};
 
 const appendLines = async (stateDirectory: string, lines: Buffer): Promise<void> => {
   const current = callRecordPath(stateDirectory);
@@ -101,10 +117,12 @@ const appendLines = async (stateDirectory: string, lines: Buffer): Promise<void>
     }
   };
   const size = await withOwnerOnlyFile((_handle, file) => file.size);
-  if (size > 0 && size + lines.byteLength > callRecordByteLimit) {
-    await rename(current, previousCallRecordPath(stateDirectory));
-  }
-  await withOwnerOnlyFile((handle) => handle.appendFile(lines));
+  const rotate = size > 0 && size + lines.byteLength > callRecordByteLimit;
+  if (rotate) await rename(current, previousCallRecordPath(stateDirectory));
+  const startNewLine = !rotate && (await endsMidLine(current, size));
+  await withOwnerOnlyFile((handle) =>
+    handle.appendFile(startNewLine ? Buffer.concat([Buffer.of(lineEnd), lines]) : lines),
+  );
 };
 
 export const createCallRecorder = (input: {
@@ -164,14 +182,13 @@ export const createCallRecorder = (input: {
   const windows = new Map<string, HeldWaits>();
   const close = (key: string, window: HeldWaits): void => {
     windows.delete(key);
-    if (window.latest !== undefined) write(window.latest, window.held - 1);
+    if (window.held !== undefined) write(window.held.latest, window.held.count - 1);
   };
   const closeEnded = (at: number): void => {
     for (const [key, window] of windows) {
       if (at - window.openedAt < heldWaitMilliseconds) continue;
       close(key, window);
-      if (window.latest !== undefined)
-        windows.set(key, { openedAt: at, held: 0, latest: undefined });
+      if (window.held !== undefined) windows.set(key, { openedAt: at, held: undefined });
     }
   };
   const closeOldestBeyondLimit = (): void => {
@@ -188,16 +205,19 @@ export const createCallRecorder = (input: {
       return;
     }
     const window = windows.get(key);
-    if (!waitEnded(call.outcome) || call.answeredByDeadline) {
+    if (!waitEnded(call.outcome) || call.clientReceived !== null) {
       if (window !== undefined) close(key, window);
       write(call, 0);
       return;
     }
     if (window !== undefined) {
-      windows.set(key, { openedAt: window.openedAt, held: window.held + 1, latest: call });
+      windows.set(key, {
+        openedAt: window.openedAt,
+        held: { count: (window.held?.count ?? 0) + 1, latest: call },
+      });
       return;
     }
-    windows.set(key, { openedAt: now(), held: 0, latest: undefined });
+    windows.set(key, { openedAt: now(), held: undefined });
     closeOldestBeyondLimit();
     write(call, 0);
   };

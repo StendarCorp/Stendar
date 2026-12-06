@@ -115,7 +115,7 @@ export type ListenerCall = CallSubject & {
   readonly durationMs: number;
   readonly requestId: string | null;
   readonly traceId: string | null;
-  readonly answeredByDeadline: boolean;
+  readonly clientReceived: 'MALFORMED_RESPONSE' | 'REQUEST_TIMEOUT' | null;
 };
 
 export interface ClientProtocolListenerOptions {
@@ -952,24 +952,27 @@ const callPrincipal = (principal: VerifiedPrincipalContext): ListenerCall['princ
 
 interface AnsweredCall {
   readonly outcome: CallOutcome;
-  readonly answeredByDeadline?: true;
+  readonly clientReceived?: NonNullable<ListenerCall['clientReceived']>;
   readonly trace?: TraceCorrelation;
 }
 
 const answered = (answer: CallAnswer): CallOutcome => ({ kind: 'answered', answer });
 const refused = (code: string): CallOutcome => ({ kind: 'refused', code });
 
+const failedAnswer = (response: ServerResponse): NonNullable<ListenerCall['clientReceived']> =>
+  response.writableEnded ? 'REQUEST_TIMEOUT' : 'MALFORMED_RESPONSE';
+
 const sentAnswer = (
   sent: SentAnswer,
   outcome: CallOutcome,
-): Pick<AnsweredCall, 'outcome' | 'answeredByDeadline'> => {
+): Pick<AnsweredCall, 'outcome' | 'clientReceived'> => {
   switch (sent) {
     case 'body':
       return { outcome };
     case 'response-limit-error':
-      return { outcome: refused('MALFORMED_RESPONSE') };
+      return { outcome, clientReceived: 'MALFORMED_RESPONSE' };
     case 'already-ended':
-      return { outcome, answeredByDeadline: true };
+      return { outcome, clientReceived: 'REQUEST_TIMEOUT' };
   }
 };
 
@@ -1171,8 +1174,8 @@ const answerRecordedCall = async (call: {
       durationMs: Math.round(performance.now() - call.startedAt),
       requestId: answer?.trace?.requestId ?? requestedId(frame),
       traceId: answer?.trace?.traceId ?? null,
-      answeredByDeadline:
-        answer === undefined ? call.response.writableEnded : (answer.answeredByDeadline ?? false),
+      clientReceived:
+        answer === undefined ? failedAnswer(call.response) : (answer.clientReceived ?? null),
     });
   }
 };

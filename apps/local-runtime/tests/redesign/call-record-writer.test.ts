@@ -78,7 +78,7 @@ const invocation = (requestId: string): ListenerCall => ({
   durationMs: 3,
   requestId,
   traceId: `trace-${requestId}`,
-  answeredByDeadline: false,
+  clientReceived: null,
 });
 
 const waitOn = (
@@ -96,7 +96,7 @@ const waitOn = (
   durationMs: input.durationMs ?? 1000,
   requestId: 'wait-request',
   traceId: null,
-  answeredByDeadline: false,
+  clientReceived: null,
 });
 
 const writtenWait = (
@@ -146,7 +146,7 @@ describe('the call record writer', () => {
       calls.record(waitOn({ durationMs: second }));
     }
     calls.at(59_999);
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(2001);
     await expect.poll(() => recordedLines(directory)).toEqual([writtenWait({ durationMs: 0 })]);
     calls.at(60_000);
     vi.advanceTimersByTime(1000);
@@ -155,6 +155,29 @@ describe('the call record writer', () => {
     expect(recordedLines(directory)).toEqual([
       writtenWait({ durationMs: 0 }),
       writtenWait({ durationMs: 10, folded: 9 }),
+    ]);
+  });
+
+  it('writes the first wait-ended line at once again for a principal and record whose last minute held no waits', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const directory = stateDirectory();
+    const calls = recorder(directory);
+    calls.record(waitOn({ durationMs: 0 }));
+    calls.at(1000);
+    calls.record(waitOn({ durationMs: 1 }));
+    calls.at(60_000);
+    vi.advanceTimersByTime(1000);
+    await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(2);
+    calls.at(120_000);
+    vi.advanceTimersByTime(1000);
+    calls.at(121_000);
+    calls.record(waitOn({ durationMs: 121 }));
+
+    await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(3);
+    expect(recordedLines(directory)).toEqual([
+      writtenWait({ durationMs: 0 }),
+      writtenWait({ durationMs: 1 }),
+      writtenWait({ durationMs: 121 }),
     ]);
   });
 
@@ -180,30 +203,39 @@ describe('the call record writer', () => {
     ]);
   });
 
-  it('never holds a wait that the handler deadline answered, so its line keeps the mark', async () => {
+  it('never holds a wait whose client received a protocol error instead of its answer, so its line keeps the mark', async () => {
     const directory = stateDirectory();
     const calls = recorder(directory);
     calls.record(waitOn({ durationMs: 0 }));
     calls.at(1000);
-    calls.record({ ...waitOn({ durationMs: 1 }), answeredByDeadline: true });
+    calls.record({ ...waitOn({ durationMs: 1 }), clientReceived: 'REQUEST_TIMEOUT' });
 
     await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(2);
     expect(recordedLines(directory)).toEqual([
       writtenWait({ durationMs: 0 }),
-      { ...writtenWait({ durationMs: 1 }), answeredByDeadline: true },
+      { ...writtenWait({ durationMs: 1 }), clientReceived: 'REQUEST_TIMEOUT' },
     ]);
   });
 
-  it('writes the held waits of the oldest principal and record instead of dropping them when more than 256 hold waits', async () => {
+  it('holds the waits of 256 principal and record pairs, and writes the held waits of the oldest pair when a 257th opens its minute', async () => {
     const directory = stateDirectory();
     const calls = recorder(directory);
     calls.record(waitOn({ recordId: 'record-first', durationMs: 0 }));
     calls.at(1);
     calls.record(waitOn({ recordId: 'record-first', durationMs: 1 }));
-    for (let index = 0; index < 256; index += 1) {
+    for (let index = 0; index < 255; index += 1) {
       calls.at(2 + index);
       calls.record(waitOn({ recordId: `record-${index}`, durationMs: 2 }));
     }
+    calls.record(invocation('request-after-256'));
+    await expect
+      .poll(() => recordedLines(directory).map((line) => line.requestId))
+      .toContain('request-after-256');
+    expect(recordedLines(directory).filter((line) => line.recordId === 'record-first')).toEqual([
+      writtenWait({ recordId: 'record-first', durationMs: 0 }),
+    ]);
+    calls.at(257);
+    calls.record(waitOn({ recordId: 'record-255', durationMs: 2 }));
 
     await expect
       .poll(() => recordedLines(directory).filter((line) => line.recordId === 'record-first'))
@@ -211,7 +243,11 @@ describe('the call record writer', () => {
         writtenWait({ recordId: 'record-first', durationMs: 0 }),
         writtenWait({ recordId: 'record-first', durationMs: 1 }),
       ]);
-    expect(recordedLines(directory).filter((line) => line.recordId !== 'record-first')).toEqual(
+    expect(
+      recordedLines(directory).filter(
+        (line) => line.recordId !== 'record-first' && line.facility === 'wait',
+      ),
+    ).toEqual(
       Array.from({ length: 256 }, (_, index) =>
         writtenWait({ recordId: `record-${index}`, durationMs: 2 }),
       ),
@@ -312,17 +348,33 @@ describe('the call record writer', () => {
       .toEqual(['request-kept']);
   });
 
-  it('marks the line of a call that the handler deadline answered first, and leaves the mark off every other line', async () => {
+  it('writes the protocol error a client received instead of its answer, and leaves the field off every other line', async () => {
     const directory = stateDirectory();
     const calls = recorder(directory);
-    calls.record({ ...invocation('request-late'), answeredByDeadline: true });
+    calls.record({ ...invocation('request-late'), clientReceived: 'REQUEST_TIMEOUT' });
+    calls.record({ ...invocation('request-too-large'), clientReceived: 'MALFORMED_RESPONSE' });
     calls.record(invocation('request-on-time'));
 
-    await expect.poll(() => recordedLines(directory).length).toBe(2);
-    expect(recordedLines(directory).map((line) => line.answeredByDeadline)).toEqual([
-      true,
+    await expect.poll(() => recordedLines(directory).length).toBe(3);
+    expect(recordedLines(directory).map((line) => line.clientReceived)).toEqual([
+      'REQUEST_TIMEOUT',
+      'MALFORMED_RESPONSE',
       undefined,
     ]);
+  });
+
+  it('starts the next line on a new line when the file ends partway through a line that a failed write or a stop cut short', async () => {
+    const directory = stateDirectory();
+    writeFileSync(callRecordPath(directory), '{"context":{"facility":"inv', { mode: 0o600 });
+    const calls = recorder(directory);
+    calls.record(invocation('request-after-cut'));
+
+    await expect
+      .poll(() => readFileSync(callRecordPath(directory), 'utf8').split('\n'))
+      .toHaveLength(3);
+    const [cut, line] = readFileSync(callRecordPath(directory), 'utf8').split('\n');
+    expect(cut).toBe('{"context":{"facility":"inv');
+    expect(LineSchema.parse(JSON.parse(line ?? '')).context.requestId).toBe('request-after-cut');
   });
 
   it('drops a batch it cannot write and writes the calls recorded after it', async () => {

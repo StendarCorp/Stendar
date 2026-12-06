@@ -186,7 +186,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: null,
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
       {
         facility: 'invoke',
@@ -196,7 +196,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-read',
         traceId: value.read,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
       {
         facility: 'invoke',
@@ -206,7 +206,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-intent-1',
         traceId: value.accepted,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
       {
         facility: 'query',
@@ -216,7 +216,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-query',
         traceId: value.query,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
       {
         facility: 'recover',
@@ -226,7 +226,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-recover',
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
       {
         facility: 'recover',
@@ -236,7 +236,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-recover-unknown',
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
       {
         facility: 'wait',
@@ -246,7 +246,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-wait',
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
       {
         facility: 'wait',
@@ -256,7 +256,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-changed',
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
     ]);
     expect(calls.map((call) => Number.isInteger(call.durationMs))).not.toContain(false);
@@ -405,7 +405,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-closed',
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: null,
       },
     ]);
   });
@@ -431,7 +431,7 @@ describe('the client protocol listener call record', () => {
       durationMs: anyDuration,
       requestId: null,
       traceId: null,
-      answeredByDeadline: false,
+      clientReceived: null,
     };
     expect(calls).toEqual([
       ...(['describe', 'invoke', 'query', 'recover'] as const).map((facility) => ({
@@ -444,7 +444,7 @@ describe('the client protocol listener call record', () => {
     expect(JSON.stringify(calls)).not.toContain(unparsed);
   });
 
-  it('records MALFORMED_RESPONSE, not the outcome of the answer, when the answer exceeds the negotiated limit', async () => {
+  it('records the outcome the facility reached and marks that the client received MALFORMED_RESPONSE when the answer exceeds the negotiated limit', async () => {
     const { calls } = await recordingListener(
       {
         responseBytes: 128,
@@ -465,16 +465,16 @@ describe('the client protocol listener call record', () => {
         facility: 'describe',
         operation: fixtureOperation.operationId,
         principal: fixtureAgent,
-        outcome: { kind: 'refused', code: 'MALFORMED_RESPONSE' },
+        outcome: { kind: 'answered', answer: 'described' },
         durationMs: anyDuration,
         requestId: null,
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: 'MALFORMED_RESPONSE',
       },
     ]);
   });
 
-  it('records failed when the facility throws', async () => {
+  it('records failed and marks that the client received MALFORMED_RESPONSE when the facility throws', async () => {
     const { calls } = await recordingListener(
       {
         invoke: async () => {
@@ -502,12 +502,12 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-failed',
         traceId: null,
-        answeredByDeadline: false,
+        clientReceived: 'MALFORMED_RESPONSE',
       },
     ]);
   });
 
-  it('records the outcome the facility reached and marks the line answered by the deadline when the handler deadline answered the client first', async () => {
+  it('records the outcome the facility reached and marks that the client received REQUEST_TIMEOUT when the handler deadline answered the client first', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
     const deadlineAnswered = signalled();
     const { calls } = await recordingListener(
@@ -541,12 +541,12 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-slow',
         traceId: matching.stringMatching(/^trace_/u),
-        answeredByDeadline: true,
+        clientReceived: 'REQUEST_TIMEOUT',
       },
     ]);
   });
 
-  it('marks a failed call answered by the deadline when the facility throws after the handler deadline answered the client', async () => {
+  it('marks that the client of a failed call received REQUEST_TIMEOUT when the facility throws after the handler deadline answered it', async () => {
     const deadlineAnswered = signalled();
     const { calls } = await recordingListener(
       {
@@ -579,7 +579,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-late',
         traceId: null,
-        answeredByDeadline: true,
+        clientReceived: 'REQUEST_TIMEOUT',
       },
     ]);
   });
