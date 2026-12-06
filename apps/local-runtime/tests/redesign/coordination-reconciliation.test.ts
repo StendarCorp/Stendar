@@ -73,7 +73,7 @@ import {
   seedAgentInWorkspace,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();

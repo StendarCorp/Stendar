@@ -17,6 +17,7 @@ import {
 } from '../src/integration/secret-input.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { trackSecretBuffers } from './passphrase-terminal-harness.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const builtCli = fileURLToPath(new URL('../dist/bin/stendar.js', import.meta.url));
 const harness = fileURLToPath(new URL('./unlock-descriptor-harness.ts', import.meta.url));
@@ -112,7 +113,7 @@ const throughShell = (script: string, values: readonly string[]): Promise<Bounde
       ['-c', script, 'unlock-descriptor', process.execPath, harness, ...values],
       {
         cwd: tsxDirectory,
-        env: { PATH: process.env.PATH },
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );

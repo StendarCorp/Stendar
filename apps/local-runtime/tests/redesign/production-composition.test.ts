@@ -350,8 +350,8 @@ describe('production composition root', () => {
     }
     expect(layout.trustRecordPath).toBe(located.trustRecordPath);
     expect(layout.socketPath).toBe(located.socketPath);
-    expect(layout.productDatabasePath).toBe('/xdg/state/stendar/product.sqlite');
-    expect(layout.ipcDirectory).toBe('/xdg/state/stendar/ipc');
+    expect(layout.productDatabasePath).toBe('/xdg/state/stendar-dev/product.sqlite');
+    expect(layout.ipcDirectory).toBe('/xdg/state/stendar-dev/ipc');
     expect(ignored).toEqual(layout);
     expect(JSON.stringify(layout)).not.toContain(ignoredToken);
   });

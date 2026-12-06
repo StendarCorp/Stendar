@@ -22,6 +22,7 @@ import { failureGuidance } from '../ci/verify-change-guidance.ts';
 import { recordProcess } from '../../control/src/resources/process-signal.ts';
 import { readStaticChecks } from '../ci/run-static-checks.ts';
 import { resolveTypeScriptImports } from '../ci/typescript-import-resolver.ts';
+import type { FixProof, ProveFixInput } from '../ci/prove-fix.ts';
 import {
   integrationSelection,
   runFormat,
@@ -31,6 +32,7 @@ import {
 } from '../ci/verify-change.ts';
 import { matching } from '../../tests/matchers.js';
 import { exitedProcess } from '../../tests/processes.js';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
 const scratch: string[] = [];
 
@@ -1170,6 +1172,7 @@ describe('change verification typechecks the merge of the base and the head', ()
     expect(readdirSync(dirname(evidencePath(result.evidence.summary))).sort()).toEqual([
       'advised-commands.log',
       'feature-verification-report.json',
+      'fix-proof-report.json',
       'summary.json',
     ]);
   });
@@ -2367,6 +2370,202 @@ describe('change verification runs the exchange integration files when a money p
   });
 });
 
+describe('change verification proves that the changed test of a fix commit fails without the fix', () => {
+  const commitAs = (repo: ReturnType<typeof repository>, message: string) => {
+    repo.git('add', '-A');
+    repo.git(
+      '-c',
+      'user.name=Stendar',
+      '-c',
+      'user.email=216351538+StendarCorp@users.noreply.github.com',
+      '-c',
+      'core.hooksPath=/dev/null',
+      'commit',
+      '-qm',
+      message,
+    );
+    return repo.git('rev-parse', 'HEAD');
+  };
+  const fixChange = (message = 'fix(runtime): count from two') => {
+    const repo = repository();
+    repo.write('runtime.ts', 'export const version = 2;\n');
+    repo.write('tests/runtime.test.ts', 'version\n');
+    return { ...repo, head: commitAs(repo, message) };
+  };
+  const proofRunner = (verdict: FixProof['verdict'], onRun: () => void = () => {}) => {
+    const calls: ProveFixInput[] = [];
+    const run = (input: ProveFixInput): FixProof => {
+      calls.push(input);
+      onRun();
+      return {
+        verdict,
+        detail: `${verdict} fixture`,
+        base: input.base,
+        head: input.head,
+        fixCommits: input.scope.fixCommits,
+        exemptions: [],
+        tests: [
+          {
+            file: 'tests/runtime.test.ts',
+            test: 'counts from two',
+            head: 'passed',
+            base: ['assertion-failed', 'assertion-failed'],
+            message: null,
+          },
+        ],
+        logs: [],
+      };
+    };
+    return Object.assign(run, { calls });
+  };
+
+  it('runs the proof in the merged checkout after the static checks and before the full verifier', () => {
+    const repo = fixChange();
+    const order: string[] = [];
+    const proof = proofRunner('proven', () => {
+      order.push('fix-proof');
+    });
+    const result = verifyChange({
+      ...repo,
+      staticChecksRunner: staticChecksRunner({
+        onRun: () => {
+          order.push('static-checks');
+        },
+      }),
+      fixProofRunner: proof,
+      runner: () => {
+        order.push('full-verifier');
+        return passingRunner(repo)();
+      },
+    });
+    expect(result.status).toBe('passed');
+    expect(order).toEqual(['static-checks', 'fix-proof', 'full-verifier']);
+    expect(proof.calls).toEqual([
+      matching.objectContaining({
+        base: repo.base,
+        head: repo.head,
+        merged: result.merged,
+        scope: matching.objectContaining({ tests: ['tests/runtime.test.ts'] }),
+      }),
+    ]);
+  });
+
+  it('records the proof in the structured result, the summary, and its own report', () => {
+    const repo = fixChange();
+    const result = verifyChange({
+      ...repo,
+      fixProofRunner: proofRunner('proven'),
+      runner: passingRunner(repo),
+    });
+    expect(result.fixProof).toMatchObject({
+      verdict: 'proven',
+      base: repo.base,
+      head: repo.head,
+      fixCommits: [repo.head],
+    });
+    expect(JSON.parse(readFileSync(evidencePath(result.evidence.fixProof), 'utf8'))).toMatchObject({
+      verdict: 'proven',
+    });
+    expect(readSummary(result.evidence.summary)).toMatchObject({
+      fixProof: matching.objectContaining({ verdict: 'proven' }),
+    });
+  });
+
+  it('fails with fix-proof-failed and runs no full verifier when the proof refuses the fix', () => {
+    for (const verdict of ['not-reproduced', 'base-cannot-run', 'head-fails'] as const) {
+      const repo = fixChange();
+      let verifierRuns = 0;
+      const result = verifyChange({
+        ...repo,
+        fixProofRunner: proofRunner(verdict),
+        runner: () => {
+          verifierRuns += 1;
+          return passingRunner(repo)();
+        },
+      });
+      expect(result, verdict).toMatchObject({
+        status: 'failed',
+        reason: 'fix-proof-failed',
+        fixProof: { verdict },
+      });
+      expect(verifierRuns, verdict).toBe(0);
+    }
+  });
+
+  it('fails a fix that changes source without a test before the merged tree is installed', () => {
+    const repo = repository();
+    repo.write('runtime.ts', 'export const version = 2;\n');
+    const head = commitAs(repo, 'fix(runtime): count from two');
+    const install = installRunner();
+    const result = verifyChange({
+      ...repo,
+      head,
+      installRunner: install,
+      runner: passingRunner(repo),
+    });
+    expect(result).toMatchObject({
+      status: 'failed',
+      reason: 'fix-proof-failed',
+      fixProof: { verdict: 'missing-test', tests: [] },
+    });
+    expect(install.calls).toEqual([]);
+  });
+
+  it('reports a documentation-only fix as not applicable and runs no proof', () => {
+    const repo = repository();
+    repo.write('docs/src/content/docs/guide.md', '# Guide\n');
+    const head = commitAs(repo, 'fix(docs): name the right command');
+    const proof = proofRunner('proven');
+    const result = verifyChange({ ...repo, head, fixProofRunner: proof });
+    expect(result).toMatchObject({
+      status: 'skipped',
+      reason: 'plain-documentation-only',
+      fixProof: { verdict: 'not-applicable', fixCommits: [head] },
+    });
+    expect(proof.calls).toEqual([]);
+  });
+
+  it('honours the exemption trailer, reports its reason, and runs no proof', () => {
+    const repo = fixChange(
+      'fix(runtime): count from two\n\nFix-Proof-Exemption: the base has no counter to call\n',
+    );
+    const proof = proofRunner('not-reproduced');
+    const result = verifyChange({ ...repo, fixProofRunner: proof, runner: passingRunner(repo) });
+    expect(result).toMatchObject({
+      status: 'passed',
+      fixProof: { verdict: 'exempt', exemptions: ['the base has no counter to call'] },
+    });
+    expect(proof.calls).toEqual([]);
+  });
+
+  it('reports a change without a fix commit as not applicable', () => {
+    const repo = fixChange('feat(runtime): count from two');
+    const proof = proofRunner('proven');
+    const result = verifyChange({ ...repo, fixProofRunner: proof, runner: passingRunner(repo) });
+    expect(result).toMatchObject({
+      status: 'passed',
+      fixProof: { verdict: 'not-applicable', fixCommits: [] },
+    });
+    expect(proof.calls).toEqual([]);
+  });
+
+  it('fails with fix-proof-unavailable when the proof cannot run', () => {
+    const repo = fixChange();
+    const result = verifyChange({
+      ...repo,
+      fixProofRunner: () => {
+        throw new Error('pnpm install --frozen-lockfile failed on the base tree');
+      },
+      runner: passingRunner(repo),
+    });
+    expect(result).toMatchObject({
+      status: 'failed',
+      reason: 'fix-proof-unavailable',
+      failure: 'pnpm install --frozen-lockfile failed on the base tree',
+    });
+  });
+});
+
 describe('change verification tells the developer what to do after each failure', () => {
   it('names a next step for every failure reason the verifier can report', () => {
     const source = readFileSync(new URL('../ci/verify-change.ts', import.meta.url), 'utf8');
@@ -2386,7 +2585,11 @@ describe('change verification tells the developer what to do after each failure'
       {
         cwd: repo.cwd,
         encoding: 'utf8',
-        env: { PATH: process.env.PATH, STENDAR_VERIFY_EVIDENCE_DIR: repo.evidenceParent },
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          STENDAR_VERIFY_EVIDENCE_DIR: repo.evidenceParent,
+        },
       },
     );
     expect(execution.status).toBe(1);

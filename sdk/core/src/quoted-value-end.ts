@@ -1,6 +1,5 @@
-import { QUOTE_CHARACTERS } from './keyed-value-probes.js';
-
-type QuoteText = Pick<string, 'length' | 'charAt' | 'lastIndexOf'>;
+import { QUOTE_CHARACTER_SET } from './keyed-value-probes.js';
+import type { StructuralBoundaries, StructuralBoundaryTable } from './structural-boundaries.js';
 
 export type QuotedValueEnd = (start: number, opening: string) => number;
 export type QuotedValueEndAtWidth = (start: number, width: number, delimiter: string) => number;
@@ -20,28 +19,26 @@ const recordMatchingWidths = (
 
 const ENDPOINT_BLOCK_WIDTH = 64;
 
-const indexQuotedEnds = (text: QuoteText): ReadonlyMap<number, Uint32Array> => {
+const indexQuotedEnds = (
+  length: number,
+  boundaries: StructuralBoundaryTable,
+): ReadonlyMap<number, Uint32Array> => {
   const ends = new Map<number, Uint32Array>();
-  const boundaries = [...QUOTE_CHARACTERS, '\n'].map((character) => ({
-    character,
-    offset: text.lastIndexOf(character),
-    byWidth: new Map<number, number>(),
-  }));
-  let line = text.length;
-  for (let remaining = text.length; remaining > 0; remaining -= 1) {
-    let latest = boundaries[0];
-    for (const boundary of boundaries) {
-      if (latest === undefined || boundary.offset > latest.offset) latest = boundary;
-    }
-    if (latest === undefined || latest.offset < 0) return ends;
-    const { character, offset, byWidth } = latest;
-    latest.offset = offset === 0 ? -1 : text.lastIndexOf(character, offset - 1);
-    let runStart = offset;
-    while (runStart > 0 && text.charAt(runStart - 1) === '\\') runStart -= 1;
-    const runWidth = offset - runStart + 1;
+  const closingsByCharacter = new Map<string, Map<number, number>>();
+  let line = length;
+  for (let index = boundaries.size - 1; index >= 0; index -= 1) {
+    const character = boundaries.characterAt(index);
+    if (character !== '\n' && !QUOTE_CHARACTER_SET.has(character)) continue;
+    const offset = boundaries.offsetAt(index);
+    const runWidth = offset - boundaries.escapeStartAt(index) + 1;
     if (character === '\n') {
       if (runWidth % 2 === 1) line = offset;
       continue;
+    }
+    let byWidth = closingsByCharacter.get(character);
+    if (byWidth === undefined) {
+      byWidth = new Map<number, number>();
+      closingsByCharacter.set(character, byWidth);
     }
 
     let blockIndex = -1;
@@ -55,7 +52,7 @@ const indexQuotedEnds = (text: QuoteText): ReadonlyMap<number, Uint32Array> => {
         if (block === undefined) {
           const blockSize = Math.min(
             ENDPOINT_BLOCK_WIDTH,
-            text.length - blockIndex * ENDPOINT_BLOCK_WIDTH,
+            length - blockIndex * ENDPOINT_BLOCK_WIDTH,
           );
           block = new Uint32Array(blockSize);
           ends.set(blockIndex, block);
@@ -97,14 +94,14 @@ export const quotedDelimiterLookup = (positions: readonly number[], length: numb
   };
 };
 
-export const quotedValueEndLookups = (text: QuoteText) => {
+export const quotedValueEndLookups = (length: number, boundaries: StructuralBoundaries) => {
   let ends: ReadonlyMap<number, Uint32Array> | undefined;
   const endAt = (openingStart: number): number => {
-    const block = (ends ??= indexQuotedEnds(text)).get(
+    const block = (ends ??= indexQuotedEnds(length, boundaries())).get(
       Math.floor(openingStart / ENDPOINT_BLOCK_WIDTH),
     );
     const end = block?.[openingStart % ENDPOINT_BLOCK_WIDTH];
-    return end === undefined || end === 0 ? text.length : end;
+    return end === undefined || end === 0 ? length : end;
   };
   const atWidth: QuotedValueEndAtWidth = endAt;
   const withOpening: QuotedValueEnd = endAt;

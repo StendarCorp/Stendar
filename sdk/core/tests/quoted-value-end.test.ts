@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { quotedDelimiterLookup, quotedValueEndLookups } from '../src/quoted-value-end.js';
+import { structuralBoundaries } from '../src/structural-boundaries.js';
 
 describe('holder delimiter lookup', () => {
   it('does not walk empty blocks when a note has one closing quote', () => {
@@ -66,7 +67,7 @@ describe('quoted value endpoints', () => {
         opening: opening.slice(skipped),
       })),
     );
-    const endpoints = quotedValueEndLookups(text);
+    const endpoints = quotedValueEndLookups(text.length, structuralBoundaries(text));
     for (const { start, opening } of openings.reverse()) {
       const delimiter = opening.at(-1) ?? '';
       let expected = text.length;
@@ -98,7 +99,7 @@ describe('quoted value endpoints', () => {
     const continued = '"title\\\n continues"';
     const unfinished = '"Paragraph\nNext item';
     const text = `${first} ${second} ${continued} ${unfinished}`;
-    const closeAt = quotedValueEndLookups(text).withOpening;
+    const closeAt = quotedValueEndLookups(text.length, structuralBoundaries(text)).withOpening;
     const secondAt = first.length + 1;
     const continuedAt = secondAt + second.length + 1;
     const unfinishedAt = continuedAt + continued.length + 1;
@@ -109,22 +110,22 @@ describe('quoted value endpoints', () => {
     expect(closeAt(unfinishedAt, '"')).toBe(unfinishedAt + '"Paragraph'.length);
   });
 
-  it('reuses one pass over the source for repeated endpoint lookups', () => {
+  it('does not repeat escape lookbehind across endpoint lookups', () => {
     const first = '"The trail starts beside the pond and passes the visitor center."';
     const second = "'Return by the orchard and the picnic shelter.'";
     const text = `${first}\n${second}`;
     let reads = 0;
-    const endAt = quotedValueEndLookups({
-      length: text.length,
-      lastIndexOf: (search, position) => text.lastIndexOf(search, position),
-      charAt: (index) => {
+    const counted = {
+      text,
+      charAt: (index: number) => {
         reads += 1;
         return text.charAt(index);
       },
-    }).withOpening;
+    };
+    const endAt = quotedValueEndLookups(text.length, structuralBoundaries(counted)).withOpening;
     const firstEnd = endAt(0, '"');
-    const secondEnd = endAt(first.length + 1, "'");
     const initialReads = reads;
+    const secondEnd = endAt(first.length + 1, "'");
 
     expect([firstEnd, secondEnd]).toEqual([first.length, text.length]);
     expect([endAt(first.length + 1, "'"), endAt(0, '"')]).toEqual([secondEnd, firstEnd]);
@@ -137,15 +138,14 @@ describe('quoted value endpoints', () => {
     const second = 'Follow the footpath to the visitor center.';
     const text = `${first} "Botanical garden".\n${second} 'Trail map'`;
     let reads = 0;
-    const bytes = {
-      length: text.length,
-      lastIndexOf: (search: string, position?: number) => text.lastIndexOf(search, position),
+    const counted = {
+      text,
       charAt: (index: number) => {
         reads += 1;
         return text.charAt(index);
       },
     };
-    const closeAt = quotedValueEndLookups(bytes).withOpening;
+    const closeAt = quotedValueEndLookups(text.length, structuralBoundaries(counted)).withOpening;
     const firstQuote = first.length + 1;
     const secondQuote = text.length - "'Trail map'".length;
 

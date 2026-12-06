@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { keyedValueProbes } from '../src/keyed-value-probes.js';
 import { quotedValueEndLookups } from '../src/quoted-value-end.js';
 import { quotedValueRecovery } from '../src/quoted-value-recovery.js';
+import { structuralBoundaries } from '../src/structural-boundaries.js';
 
 describe('quoted value recovery', () => {
   it('keeps closing and joined-key boundaries for ordinary continued values', () => {
@@ -16,7 +17,7 @@ describe('quoted value recovery', () => {
     const valueAt = quotedValueRecovery(
       text,
       keyedValueProbes(text),
-      quotedValueEndLookups(text).withOpening,
+      quotedValueEndLookups(text.length, structuralBoundaries(text)).withOpening,
     );
     expect(valueAt(0, '"')).toEqual({ end, opening: '"', closing: '"', joinedKeyStart: lastStart });
     expect(valueAt(middleStart, "'")).toEqual({
@@ -39,7 +40,7 @@ describe('quoted value recovery', () => {
     const starts = labels.map((label) => text.indexOf(label));
     const queries = [0, 2, 1, 0, 3, 1].map((index) => starts[index] ?? 0);
     const probes = keyedValueProbes(text);
-    const endAt = quotedValueEndLookups(text).withOpening;
+    const endAt = quotedValueEndLookups(text.length, structuralBoundaries(text)).withOpening;
     const visits: number[] = [];
     const valueAt = quotedValueRecovery(
       text,

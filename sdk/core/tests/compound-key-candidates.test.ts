@@ -9,6 +9,7 @@ import {
 import { sanitizeErrorText } from '../src/errors.js';
 import { keyedValueProbes } from '../src/keyed-value-probes.js';
 import { collectKeyedSpans } from '../src/keyed-value-scans.js';
+import { structuralBoundaries } from '../src/structural-boundaries.js';
 
 describe('compound key candidates', () => {
   it('skips prose before and between quoted candidates without discarding a rejected opening', () => {
@@ -23,7 +24,7 @@ describe('compound key candidates', () => {
         attempted.push(start);
         return candidate(start);
       },
-      quotedKeyStarts(text),
+      quotedKeyStarts(text.length, structuralBoundaries(text)),
     );
     expect(found?.key).toBe('X-Library-Floor');
     expect(attempted).toEqual([

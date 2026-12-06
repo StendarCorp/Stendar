@@ -63,7 +63,7 @@ import {
   createIdentityGovernanceSurface,
   identityGovernancePersistenceStatements,
 } from '../../src/composition/identity-governance-operations.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const directories: string[] = [];

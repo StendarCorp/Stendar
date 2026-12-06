@@ -6,6 +6,7 @@ import {
   startsComment,
   STRUCTURE_CLOSE_SET,
 } from './keyed-value-probes.js';
+import type { SanitizerWork } from './sanitizer-work.js';
 
 const BASELINE_KEY =
   /(?<![A-Za-z0-9_])(?:api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)/giu;
@@ -16,7 +17,11 @@ interface BaselineAssignment {
   readonly end: number;
 }
 
-export function* baselineAssignments(text: string): IterableIterator<BaselineAssignment> {
+export function* baselineAssignments(
+  text: string,
+  work?: SanitizerWork,
+): IterableIterator<BaselineAssignment> {
+  work?.('modeledDetectorUnits', text.length);
   const afterWhitespace = characterRunEndLookup(text, isWhitespace);
   const valueEndAt = characterRunEndLookup(
     text,
@@ -31,6 +36,7 @@ export function* baselineAssignments(text: string): IterableIterator<BaselineAss
     keys.lastIndex = index;
     const found = keys.exec(text);
     if (found === null) return;
+    work?.('candidateChecks', 1);
     const [key] = found;
     index = found.index;
     const operatorEnd = assignmentOperatorEndAt(

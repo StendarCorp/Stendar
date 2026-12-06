@@ -25,7 +25,7 @@ import {
   LIFECYCLE_PERSISTENCE_DEFINITIONS,
   makeLifecyclePersistence,
 } from '@stendar/control/lifecycle/assembly';
-import { type AuditReadResult, type AuditVerificationResult } from '@stendar/control/audit';
+import type { AuditReadResult, AuditVerificationResult } from '@stendar/control/audit';
 import {
   AUDIT_PERSISTENCE_DEFINITIONS,
   appendAuditRecord,
@@ -33,15 +33,15 @@ import {
   makeAuditService,
 } from '@stendar/control/audit/assembly';
 import { StorageTransactionError, type TransactionContext } from '@stendar/control/resources';
-import {
-  type InvocationRequest,
-  type InvocationResult,
-  type QueryRequest,
-  type QueryResult,
-  type RecoveryRequest,
-  type RecoveryResult,
-  type WaitRequest,
-  type WaitResult,
+import type {
+  InvocationRequest,
+  InvocationResult,
+  QueryRequest,
+  QueryResult,
+  RecoveryRequest,
+  RecoveryResult,
+  WaitRequest,
+  WaitResult,
 } from '@stendar/client-protocol';
 import {
   initializeFreshSqliteProductDatabase,

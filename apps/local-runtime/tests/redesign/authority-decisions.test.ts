@@ -26,9 +26,9 @@ import {
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
-import {
-  type ControlChangeProposalV2,
-  type ControlChangeRequest,
+import type {
+  ControlChangeProposalV2,
+  ControlChangeRequest,
 } from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
@@ -86,9 +86,9 @@ import {
   readHumanWorkspaceAuditView,
   type HumanWorkspaceAuditView,
 } from '../fixtures/redesign/audit-chain.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
-import { noActiveGrants } from './control-change-no-active-grants.js';
+import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';

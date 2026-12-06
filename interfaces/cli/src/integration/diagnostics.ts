@@ -1,28 +1,19 @@
 import type { Command } from 'commander';
 import { DiagnosticReferenceSchema } from '@stendar/control/contracts/domain-envelopes';
-import {
-  DISCLOSURE_DIAGNOSTICS_RETAINED_ENTRIES,
-  resolveInstallationLayout,
-} from '@stendar/control/lifecycle';
+import { DISCLOSURE_DIAGNOSTICS_RETAINED_ENTRIES } from '@stendar/control/lifecycle';
 import {
   clearDisclosureDiagnostics,
   findDisclosureDiagnostic,
 } from '@stendar/control/lifecycle/assembly';
 import {
   clearDaemonLog,
-  systemInstallationPresent,
-  readInstallationProfileRecord,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { reportInvalidInstallationPaths, reportResult } from './curated-support.js';
 import { integrationExitCodes, reportCommandFailure, type IntegrationRuntime } from './execute.js';
 
 const locatedStateDirectoryOrReport = (runtime: IntegrationRuntime): string | undefined => {
-  const layout = resolveInstallationLayout({
-    platform: runtime.platform,
-    env: runtime.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const layout = resolveRunningInstallationLayout({ platform: runtime.platform, env: runtime.env });
   if (layout.kind === 'located') return layout.stateDirectory;
   reportInvalidInstallationPaths(runtime, layout);
   return undefined;

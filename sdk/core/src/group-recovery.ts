@@ -1,57 +1,37 @@
-import { QUOTE_CHARACTER_SET, type KeyedValueProbes } from './keyed-value-probes.js';
+import {
+  ANGLE_MARKERS,
+  GROUP_BRACE_CHARACTERS,
+  GROUP_BRACE_OPENINGS,
+  QUOTE_CHARACTER_SET,
+  type KeyedValueProbes,
+} from './keyed-value-probes.js';
+import type { StructuralBoundaries, StructuralBoundaryTable } from './structural-boundaries.js';
 
-type GroupText = Pick<string, 'length' | 'charAt'>;
-
-interface GroupEvent {
-  readonly offset: number;
-  readonly character: string;
-  readonly escaped: boolean;
-}
-
-const openingBraces = new Set(['{', '[']);
-const closingBraces = new Set(['}', ']']);
-const groupCharacters = new Set([...openingBraces, ...closingBraces, '<', '>']);
-
-const collectGroupEvents = (text: GroupText): readonly GroupEvent[] => {
-  const events: GroupEvent[] = [];
-  let escaped = false;
-  for (let offset = 0; offset < text.length; offset += 1) {
-    const character = text.charAt(offset);
-    if (character === '\\') {
-      escaped = !escaped;
-      continue;
-    }
-    if (groupCharacters.has(character) || QUOTE_CHARACTER_SET.has(character)) {
-      events.push({ offset, character, escaped });
-    }
-    escaped = false;
-  }
-  return events;
-};
-
-const indexGroupEnds = (text: GroupText): ReadonlyMap<number, number> => {
-  const events = collectGroupEvents(text);
-  const noClose = events.length;
+const closingBraces: ReadonlySet<string> = new Set(GROUP_BRACE_CHARACTERS.close);
+const indexGroupEnds = (
+  length: number,
+  events: StructuralBoundaryTable,
+): ReadonlyMap<number, number> => {
+  const noClose = events.size;
   const outsideClose: number[] = [];
   const nextUnescapedQuote = new Map<string, number>();
   const ends = new Map<number, number>();
-  let angleEnd = text.length;
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index];
-    if (event === undefined) continue;
-    const { offset, character, escaped } = event;
+  let angleEnd = length;
+  for (let index = events.size - 1; index >= 0; index -= 1) {
+    const offset = events.offsetAt(index);
+    const character = events.characterAt(index);
     let close = outsideClose[index + 1] ?? noClose;
-    if (character === '>') angleEnd = offset + 1;
-    else if (character === '<') ends.set(offset, angleEnd);
+    if (character === ANGLE_MARKERS.close) angleEnd = offset + 1;
+    else if (character === ANGLE_MARKERS.open) ends.set(offset, angleEnd);
     else if (closingBraces.has(character)) close = index;
-    else if (openingBraces.has(character)) {
-      const closing = events[close];
-      ends.set(offset, closing === undefined ? text.length : closing.offset + 1);
+    else if (GROUP_BRACE_OPENINGS.has(character)) {
+      ends.set(offset, close === noClose ? length : events.offsetAt(close) + 1);
       close = outsideClose[close + 1] ?? noClose;
-    } else {
+    } else if (QUOTE_CHARACTER_SET.has(character)) {
       const closing = nextUnescapedQuote.get(character) ?? noClose;
       close = outsideClose[closing + 1] ?? noClose;
-      if (!escaped) nextUnescapedQuote.set(character, index);
+      if ((offset - events.escapeStartAt(index)) % 2 === 0)
+        nextUnescapedQuote.set(character, index);
     }
     outsideClose[index] = close;
   }
@@ -59,14 +39,15 @@ const indexGroupEnds = (text: GroupText): ReadonlyMap<number, number> => {
 };
 
 export const groupRecovery = (
-  text: GroupText,
+  length: number,
   followingGroupAt: KeyedValueProbes['followingGroupAt'],
+  boundaries: StructuralBoundaries,
 ) => {
   let ends: ReadonlyMap<number, number> | undefined;
   const followed = new Map<number, number>();
 
   const endAt = (start: number): number =>
-    (ends ??= indexGroupEnds(text)).get(start) ?? text.length;
+    (ends ??= indexGroupEnds(length, boundaries())).get(start) ?? length;
 
   const afterFollowing = (initialEnd: number): number => {
     const traversed: number[] = [];

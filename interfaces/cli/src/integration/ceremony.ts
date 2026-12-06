@@ -21,7 +21,7 @@ import {
 } from '@stendar/control/contracts/shell-words';
 import {
   agentComputerStateDirectory,
-  resolveInstallationLayout,
+  agentComputerStateLabel,
   unreadableProfileRecordText,
   type InstallationLayout,
   type InstallationProfileRecord,
@@ -50,8 +50,9 @@ import {
   writeEnrollmentClient,
   type EnrollmentClientFields,
   type EnrollmentClientRecord,
-  systemInstallationPresent,
+  resolveRunningInstallationLayout,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import {
   beginHumanAuthentication,
@@ -176,16 +177,9 @@ const endpointOf = (runtime: IntegrationRuntime): InstallationEndpoint =>
 
 const layoutOf = (
   runtime: IntegrationRuntime,
-  profileRecord: (
-    configDirectory: string,
-  ) => InstallationProfileRecord = readInstallationProfileRecord,
+  profileRecord?: (configDirectory: string) => InstallationProfileRecord,
 ) =>
-  resolveInstallationLayout({
-    platform: runtime.platform,
-    env: runtime.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord,
-  });
+  resolveRunningInstallationLayout({ platform: runtime.platform, env: runtime.env, profileRecord });
 
 const pathsRefusalDetail = (endpoint: InstallationEndpoint, layout: InstallationLayout): string =>
   installationPathsDetail(
@@ -1707,7 +1701,7 @@ const keptStateDirectoryNote = (input: {
   readonly home: string;
 }): string =>
   input.stateDirectory.startsWith(`${input.home}/.local/state/`)
-    ? `Stendar keeps its state in ${input.stateDirectory}, where it already is. Some agent computers, such as Grok Bot's, drop ~/.local/state when they update. Back up that directory, or set up again on a fresh install to use ~/stendar/state.`
+    ? `Stendar keeps its state in ${input.stateDirectory}, where it already is. Some agent computers, such as Grok Bot's, drop ~/.local/state when they update. Back up that directory, or set up again on a fresh install to use ${agentComputerStateLabel(runningBuild)}.`
     : `Stendar keeps its state in ${input.stateDirectory}, where it already is.`;
 
 type ProfileState =
@@ -1730,7 +1724,7 @@ const profileStateDirectory = (input: {
     return { kind: 'refused', message: current.message };
   }
   if (current.kind === 'tied') return { kind: 'existing', tied: current.tied };
-  const agentDirectory = agentComputerStateDirectory(input.home);
+  const agentDirectory = agentComputerStateDirectory({ home: input.home, build: runningBuild });
   if (input.wanted !== 'agent-computer') {
     return input.installed ? { kind: 'new', empty: current.empty } : { kind: 'default' };
   }

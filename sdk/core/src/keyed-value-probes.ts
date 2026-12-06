@@ -4,6 +4,9 @@ export const REDACTED_VALUE = '[REDACTED]';
 export const SEPARATOR_CHARACTER_CLASS = String.raw`[\p{Zs}\t]`;
 export const QUOTE_CHARACTERS = ['"', "'", '`'] as const;
 export const QUOTE_CHARACTER_SET: ReadonlySet<string> = new Set(QUOTE_CHARACTERS);
+export const GROUP_BRACE_CHARACTERS = { open: ['{', '['], close: ['}', ']'] } as const;
+export const GROUP_BRACE_OPENINGS: ReadonlySet<string> = new Set(GROUP_BRACE_CHARACTERS.open);
+export const ANGLE_MARKERS = { open: '<', close: '>' } as const;
 export const ASSIGNMENT_CHARACTERS: ReadonlySet<string> = new Set([':', '=', '\uff1a']);
 const STRUCTURE_CLOSERS = [')', ']', '}'] as const;
 export const STRUCTURE_CLOSE_SET: ReadonlySet<string> = new Set(STRUCTURE_CLOSERS);
@@ -102,9 +105,8 @@ export const keyedValueProbes = (text: ProbeText) => {
   const followingGroupAt = (start: number): number | undefined => {
     const group = afterHorizontalSpace(start);
     const character = text.charAt(group);
-    return character === '{' ||
-      character === '<' ||
-      (character === '[' && !text.startsWith(REDACTED_VALUE, group))
+    return (character === ANGLE_MARKERS.open || GROUP_BRACE_OPENINGS.has(character)) &&
+      (character !== '[' || !text.startsWith(REDACTED_VALUE, group))
       ? group
       : undefined;
   };

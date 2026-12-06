@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/StendarCorp/Stendar/main/.github/stendar-logo.png" alt="Stendar logo" width="120"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/StendarCorp/Stendar/main/docs/public/favicon.png" alt="Stendar logo" width="120" height="120"></p>
 
 # Stendar
 
@@ -32,6 +32,10 @@ The [documentation](https://docs.stendar.com) covers setup and daily use. During
 Stendar Corp. builds and maintains Stendar. See [Licence](#licence) for the licences. Your funds stay at Coinbase, and your key stays on your machine. The local daemon uses your key to send orders to Coinbase.
 
 The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Apart from that relay, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
+
+- [Privacy Notice](https://stendar.com/legal/privacy/)
+- [Terms](https://stendar.com/legal/terms)
+- [Risk](https://stendar.com/legal/risk)
 
 <a name="install-the-alpha"></a>
 

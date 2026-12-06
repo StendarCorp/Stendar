@@ -1,9 +1,5 @@
+import { resolveRunningInstallationLayout } from '@stendar/client-protocol/installation';
 import {
-  systemInstallationPresent,
-  readInstallationProfileRecord,
-} from '@stendar/client-protocol/installation';
-import {
-  resolveInstallationLayout,
   unreadableProfileRecordText,
   type InstallationLayoutRefusal,
 } from '@stendar/control/lifecycle';
@@ -25,11 +21,7 @@ export const locateInstallationEndpoint = (input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
 }): InstallationEndpoint => {
-  const located = resolveInstallationLayout({
-    ...input,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const located = resolveRunningInstallationLayout(input);
   if (located.kind !== 'located') return located;
   return {
     kind: 'located',

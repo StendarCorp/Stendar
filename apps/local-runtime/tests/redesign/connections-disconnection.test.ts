@@ -73,7 +73,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 
 const waitForCustody = { timeout: 10_000 };
 

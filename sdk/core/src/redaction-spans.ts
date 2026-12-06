@@ -1,4 +1,5 @@
 import type { Span } from './span-coverage.js';
+import type { SanitizerWork } from './sanitizer-work.js';
 
 export interface RenderedPiece {
   readonly at: number;
@@ -14,7 +15,9 @@ const offsetDigit = (offset: number, place: number): number =>
 const orderByOffset = <Item>(
   items: readonly Item[],
   offsetOf: (item: Item) => number,
+  work: SanitizerWork | undefined,
 ): readonly Item[] => {
+  work?.('modeledOrderVisits', items.length);
   let ordered = true;
   let previous = 0;
   let largest = 0;
@@ -29,7 +32,9 @@ const orderByOffset = <Item>(
   let source = [...items];
   let target = new Array<Item>(source.length);
   const nextPosition = new Uint32Array(OFFSET_RADIX);
+  work?.('selectedArraySlots', 2 * items.length + OFFSET_RADIX);
   for (let place = 1; place <= largest; place *= OFFSET_RADIX) {
+    work?.('modeledOrderVisits', 2 * items.length + 2 * OFFSET_RADIX);
     nextPosition.fill(0);
     for (const item of source) {
       const digit = offsetDigit(offsetOf(item), place);
@@ -52,9 +57,11 @@ const orderByOffset = <Item>(
   return source;
 };
 
-export const mergeSpans = (spans: readonly Span[]): readonly Span[] => {
+export const mergeSpans = (spans: readonly Span[], work?: SanitizerWork): readonly Span[] => {
+  work?.('mergeCalls', 1);
+  work?.('mergeVisits', spans.length);
   const merged: Span[] = [];
-  for (const span of orderByOffset(spans, ({ start }) => start)) {
+  for (const span of orderByOffset(spans, ({ start }) => start, work)) {
     const { start, end } = span;
     const last = merged.at(-1);
     if (last !== undefined && start <= last.end) {
@@ -63,30 +70,38 @@ export const mergeSpans = (spans: readonly Span[]): readonly Span[] => {
       merged.push(span);
     }
   }
+  work?.('selectedArraySlots', merged.length);
   return merged;
 };
 
 export const projectSpans = (
   spans: readonly Span[],
   pieces: readonly RenderedPiece[],
+  work?: SanitizerWork,
 ): readonly Span[] => {
   const first = pieces[0];
   if (first === undefined || spans.length === 0) return spans;
 
   const projected = spans.map(({ start, end }) => ({ start, end }));
+  work?.('selectedArraySlots', projected.length);
+  work?.('projectionVisits', projected.length);
   const projectBoundary = (boundary: keyof Span): void => {
     let piece = first;
     let nextIndex = 1;
-    for (const span of orderByOffset(projected, (entry) => entry[boundary])) {
+    for (const span of orderByOffset(projected, (entry) => entry[boundary], work)) {
       const offset = span[boundary];
       const lookup = boundary === 'start' ? offset : offset - 1;
       for (; nextIndex < pieces.length; nextIndex += 1) {
         const candidate = pieces[nextIndex];
-        if (candidate === undefined || candidate.at > lookup) break;
+        if (candidate === undefined || candidate.at > lookup) {
+          work?.('projectionVisits', 1);
+          break;
+        }
         piece = candidate;
       }
       span[boundary] = piece.redacted ? piece.raw[boundary] : piece.raw.start + (offset - piece.at);
     }
+    work?.('projectionVisits', projected.length + nextIndex - 1);
   };
   projectBoundary('start');
   projectBoundary('end');

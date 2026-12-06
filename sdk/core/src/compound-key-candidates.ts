@@ -2,10 +2,10 @@ import { characterRunEndLookup } from './character-run-end.js';
 import {
   assignmentOperatorEndAt,
   isKeyLeadCharacter,
-  QUOTE_CHARACTERS,
   QUOTE_CHARACTER_SET,
   type KeyedValueProbes,
 } from './keyed-value-probes.js';
+import type { StructuralBoundaries } from './structural-boundaries.js';
 
 const KEY_FIRST = /^[A-Za-z]$/u;
 const KEY_CHARACTER = /^[A-Za-z0-9_.-]$/u;
@@ -35,11 +35,23 @@ export type KeyCandidateStart = (from: number) => number;
 
 const sameStart: KeyCandidateStart = (from) => from;
 
-export const quotedKeyStarts = (text: string): KeyCandidateStart => {
-  const positions = new RegExp(String.raw`[\\${QUOTE_CHARACTERS.join('')}]`, 'g');
+export const quotedKeyStarts = (
+  length: number,
+  boundaries: StructuralBoundaries,
+): KeyCandidateStart => {
+  let index = 0;
+  let previousFrom = 0;
   return (from) => {
-    positions.lastIndex = from;
-    return positions.exec(text)?.index ?? text.length;
+    if (from < previousFrom) index = 0;
+    previousFrom = from;
+    const entries = boundaries();
+    for (; index < entries.size; index += 1) {
+      const offset = entries.offsetAt(index);
+      if (offset < from || !QUOTE_CHARACTER_SET.has(entries.characterAt(index))) continue;
+      const escapeStart = entries.escapeStartAt(index);
+      return escapeStart >= from ? escapeStart : offset;
+    }
+    return length;
   };
 };
 

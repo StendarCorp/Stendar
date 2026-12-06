@@ -15,6 +15,7 @@ import {
   StorageOpenError,
   StorageSettingError,
   StorageTransactionError,
+  storageTransactionError as transactionError,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
   type DamagedProductDatabaseResource,
@@ -253,15 +254,6 @@ const validateOptions = (options: ProductDatabaseOpenOptions): void => {
     });
   }
 };
-
-const transactionError = (cause: unknown): StorageTransactionError =>
-  new StorageTransactionError({
-    kind:
-      cause instanceof Error && /database is (?:busy|locked)/iu.test(cause.message)
-        ? 'busy'
-        : 'operation-failed',
-    cause,
-  });
 
 const runSqlite = <A>(operation: () => A): A => {
   try {

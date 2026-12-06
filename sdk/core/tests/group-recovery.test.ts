@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { groupRecovery } from '../src/group-recovery.js';
 import { keyedValueProbes } from '../src/keyed-value-probes.js';
+import { structuralBoundaries } from '../src/structural-boundaries.js';
 
 describe('grouped value recovery', () => {
   it('keeps group boundaries for mixed delimiters, quotes, angle groups and end of input', () => {
@@ -12,7 +13,11 @@ describe('grouped value recovery', () => {
       '[pending',
     ] as const;
     const text = fragments.join(' / ');
-    const { endAt } = groupRecovery(text, keyedValueProbes(text).followingGroupAt);
+    const { endAt } = groupRecovery(
+      text.length,
+      keyedValueProbes(text).followingGroupAt,
+      structuralBoundaries(text),
+    );
     const first = fragments[0].length;
     const second = first + 3;
     const third = second + fragments[1].length + 3;
@@ -26,34 +31,39 @@ describe('grouped value recovery', () => {
     ]);
 
     const label = '{name: "meet at [north] today"}';
-    const labelGroups = groupRecovery(label, keyedValueProbes(label).followingGroupAt);
+    const labelGroups = groupRecovery(
+      label.length,
+      keyedValueProbes(label).followingGroupAt,
+      structuralBoundaries(label),
+    );
     expect(labelGroups.endAt(0)).toBe(label.length);
     expect(labelGroups.endAt(label.indexOf('['))).toBe(label.indexOf(']') + 1);
   });
 
-  it('indexes each code unit once and reuses the results for following groups', () => {
+  it('bounds escape lookbehind and reuses the results for following groups', () => {
     const groups = ['[north]', '{room: "Library"}', '<map>', '[REDACTED]', '[south]'];
     const text = `route ${groups.join(' ')}`;
     const probes = keyedValueProbes(text);
-    let reads = 0;
+    let escapeReads = 0;
     let probeCalls = 0;
     const recovery = groupRecovery(
-      {
-        length: text.length,
-        charAt: (index) => {
-          reads += 1;
-          return text.charAt(index);
-        },
-      },
+      text.length,
       (index) => {
         probeCalls += 1;
         return probes.followingGroupAt(index);
       },
+      structuralBoundaries({
+        text,
+        charAt: (index) => {
+          escapeReads += 1;
+          return text.charAt(index);
+        },
+      }),
     );
     const angle = text.indexOf('<map>');
     const firstEnd = text.indexOf(' [REDACTED]');
     const starts = [5, text.indexOf(' {'), angle - 1, 5, text.indexOf(' [south]'), 5];
-    expect(reads).toBe(0);
+    expect(escapeReads).toBe(0);
     expect(starts.map(recovery.afterFollowing)).toEqual([
       firstEnd,
       firstEnd,
@@ -63,7 +73,7 @@ describe('grouped value recovery', () => {
       firstEnd,
     ]);
     expect(recovery.endAt(angle)).toBe(firstEnd);
-    expect(reads).toBe(text.length);
+    expect(escapeReads).toBeLessThanOrEqual(text.length);
     expect(probeCalls).toBe(starts.length + 4);
   });
 });

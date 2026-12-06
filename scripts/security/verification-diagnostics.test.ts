@@ -21,6 +21,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { load } from 'js-yaml';
 import { loadVerifierCatalog, sanitizeVerifierSummary } from '../ci/verification-diagnostics.ts';
 import { requireLane } from '../../tests/applicability.js';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
 const reportedEntry = Schema.Struct({ id: Schema.String, status: Schema.String });
 const diagnosticsOutput = Schema.Struct({
@@ -476,7 +477,10 @@ describe('CI verifier diagnostic publication', () => {
     const f = fixture();
     const input = join(f.evidence, 'summary.json');
     unlinkSync(input);
-    expect(spawnSync('mkfifo', [input], { env: { PATH: commandPath } }).status).toBe(0);
+    expect(
+      spawnSync('mkfifo', [input], { env: { ...isolatedChildEnvironment(), PATH: commandPath } })
+        .status,
+    ).toBe(0);
     const run = spawnSync(
       process.execPath,
       [new URL('../ci/verification-diagnostics.ts', import.meta.url).pathname],
@@ -679,7 +683,7 @@ const classify = (args: string[], input: string | Buffer) =>
       '--classify-helper-output',
       ...args,
     ],
-    { encoding: 'utf8', input, env: { PATH: commandPath } },
+    { encoding: 'utf8', input, env: { ...isolatedChildEnvironment(), PATH: commandPath } },
   );
 
 describe('CI helper refusal annotation', () => {
@@ -920,6 +924,7 @@ describe('CI diagnostic workflow boundary', () => {
       encoding: 'utf8',
       cwd: new URL('../../', import.meta.url).pathname,
       env: {
+        ...isolatedChildEnvironment(),
         RUNNER_TEMP: f.root,
         GITHUB_OUTPUT: githubOutput,
         PATH: `${bin}${delimiter}${commandPath}`,
@@ -980,7 +985,7 @@ describe('CI diagnostic workflow boundary', () => {
         '17',
         '1200',
       ],
-      { encoding: 'utf8', env: { RUNNER_TEMP: f.root } },
+      { encoding: 'utf8', env: { ...isolatedChildEnvironment(), RUNNER_TEMP: f.root } },
     );
     expect(run.status).toBe(2);
     expect(run.stderr).toBe('');

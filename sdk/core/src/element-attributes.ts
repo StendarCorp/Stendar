@@ -1,5 +1,5 @@
 import { characterRunEndLookup } from './character-run-end.js';
-import type { KeyedValueProbes } from './keyed-value-probes.js';
+import { ANGLE_MARKERS, type KeyedValueProbes } from './keyed-value-probes.js';
 import type { QuotedValueEndAtWidth } from './quoted-value-end.js';
 import type { Span } from './span-coverage.js';
 
@@ -28,10 +28,10 @@ const endOfAttributeRun = (text: AttributeText, start: number, part: 'name' | 'v
   while (index < text.length) {
     const character = codePointAt(text, index);
     if (
-      character === '<' ||
-      character === '>' ||
+      character === ANGLE_MARKERS.open ||
+      character === ANGLE_MARKERS.close ||
       (part === 'name' && character === '=') ||
-      (character === '/' && text.charAt(index + 1) === '>') ||
+      (character === '/' && text.charAt(index + 1) === ANGLE_MARKERS.close) ||
       ATTRIBUTE_SPACING.test(character)
     ) {
       break;
@@ -86,7 +86,10 @@ export const elementAttributeValueLookup =
   };
 
 export const unclosedElementEndLookup = (text: Pick<string, 'length' | 'charAt'>) => {
-  const endAt = characterRunEndLookup(text, (character) => character !== '\n' && character !== '<');
+  const endAt = characterRunEndLookup(
+    text,
+    (character) => character !== '\n' && character !== ANGLE_MARKERS.open,
+  );
   return (start: number): number =>
     UNCLOSED_VALUE_FIRST.test(text.charAt(start)) ? endAt(start) : start;
 };

@@ -4,6 +4,7 @@ import { holderRecovery } from '../src/holder-recovery.js';
 import { keyedValueProbes } from '../src/keyed-value-probes.js';
 import { lineEndLookup } from '../src/line-end.js';
 import { openingQuoteContextLookup } from '../src/quote-context.js';
+import { structuralBoundaries } from '../src/structural-boundaries.js';
 
 describe('holder recovery', () => {
   it('keeps holder opening coordinates and distinguishes an escaped quote', () => {
@@ -15,6 +16,7 @@ describe('holder recovery', () => {
         keyedValueProbes(text),
         openingQuoteContextLookup(text),
         lineEndLookup(text),
+        structuralBoundaries(text),
       );
       const keyStart = text.indexOf('token');
       return [recovery.quoteBefore(keyStart), recovery.openingBefore(keyStart)];
@@ -32,6 +34,7 @@ describe('holder recovery', () => {
       keyedValueProbes(text),
       openingQuoteContextLookup(text),
       lineEndLookup(text),
+      structuralBoundaries(text),
     );
     const firstQuoted = text.indexOf('"');
     const beforeMark = text.indexOf('";');
@@ -52,6 +55,7 @@ describe('holder recovery', () => {
     const notes = `${lines.join(' ')}" , next stop`;
     let reads = 0;
     const source = {
+      text: notes,
       length: notes.length,
       charAt: (index: number) => {
         reads += 1;
@@ -64,6 +68,7 @@ describe('holder recovery', () => {
       probes,
       openingQuoteContextLookup(notes),
       lineEndLookup(notes),
+      structuralBoundaries(source),
     );
     const queries = [3, 12, 37, 16, 54, 7, 1, 26];
     const expected = queries.map(() => notes.indexOf('"'));
@@ -71,6 +76,6 @@ describe('holder recovery', () => {
       expected,
     );
     expect(queries.map((start) => recovery.headerEndAt(start, '"'))).toEqual(expected);
-    expect(reads).toBeLessThanOrEqual(notes.length + 5 * queries.length);
+    expect(reads).toBeLessThanOrEqual(5 * queries.length);
   });
 });

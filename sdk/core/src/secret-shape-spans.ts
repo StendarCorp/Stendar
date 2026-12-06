@@ -1,5 +1,6 @@
 import { characterRunEndLookup } from './character-run-end.js';
 import { isWhitespace } from './keyed-value-probes.js';
+import type { SanitizerWork } from './sanitizer-work.js';
 import { SECRET_FORMS, type SecretFormName } from './secret-forms.js';
 import type { Span } from './span-coverage.js';
 
@@ -98,7 +99,12 @@ const matchEndAt = (text: string, pattern: RegExp, start: number): number | unde
   return pattern.test(text) ? pattern.lastIndex : undefined;
 };
 
-const shapeFinder = (text: string, candidateSource: string, endAt: ShapeEndAt): ShapeFinder => {
+const shapeFinder = (
+  text: string,
+  candidateSource: string,
+  endAt: ShapeEndAt,
+  work: SanitizerWork | undefined,
+): ShapeFinder => {
   const candidates = new RegExp(candidateSource, 'gi');
   return (from) => {
     candidates.lastIndex = from;
@@ -107,6 +113,7 @@ const shapeFinder = (text: string, candidateSource: string, endAt: ShapeEndAt): 
       candidate !== null;
       candidate = candidates.exec(text)
     ) {
+      work?.('candidateChecks', 1);
       const { index: start } = candidate;
       const end = endAt(start);
       if (end !== undefined) return { start, end };
@@ -142,7 +149,8 @@ const sharedShapeEnds = (text: string, baseline: boolean): ShapeEndAt => {
   };
 };
 
-export const baselinePlainShapeFinder = (text: string) => {
+export const baselinePlainShapeFinder = (text: string, work?: SanitizerWork) => {
+  work?.('modeledDetectorUnits', text.length);
   const shared = sharedShapeEnds(text, true);
   const afterWhitespace = characterRunEndLookup(text, isWhitespace);
   const afterBearer = characterRunEndLookup(text, (character) => BEARER_CHARACTER.test(character));
@@ -159,10 +167,11 @@ export const baselinePlainShapeFinder = (text: string) => {
     return end - body >= 16 ? end : undefined;
   };
 
-  return shapeFinder(text, baselineStarts, endAt);
+  return shapeFinder(text, baselineStarts, endAt, work);
 };
 
-export const sensitiveValueSpans = (text: string): readonly Span[] => {
+export const sensitiveValueSpans = (text: string, work?: SanitizerWork): readonly Span[] => {
+  work?.('modeledDetectorUnits', text.length);
   const shared = sharedShapeEnds(text, false);
   const afterToken = characterRunEndLookup(text, (character) =>
     SECRET_TOKEN_CHARACTER.test(character),
@@ -202,19 +211,25 @@ export const sensitiveValueSpans = (text: string): readonly Span[] => {
   };
 
   return collectShapes(
-    shapeFinder(text, sensitiveStarts, (start) => {
-      const common = shared(start);
-      if (common !== undefined) return common;
-      for (const detector of detectors) {
-        const end = detector(start);
-        if (end !== undefined) return end;
-      }
-      return urlPasswordEndAt(start);
-    }),
+    shapeFinder(
+      text,
+      sensitiveStarts,
+      (start) => {
+        const common = shared(start);
+        if (common !== undefined) return common;
+        for (const detector of detectors) {
+          const end = detector(start);
+          if (end !== undefined) return end;
+        }
+        return urlPasswordEndAt(start);
+      },
+      work,
+    ),
   );
 };
 
-export const privateKeyBlockSpans = (text: string): readonly Span[] => {
+export const privateKeyBlockSpans = (text: string, work?: SanitizerWork): readonly Span[] => {
+  work?.('modeledDetectorUnits', 2 * text.length);
   const { opening, closing, label } = PRIVATE_KEY_BLOCK;
   const afterLabel = characterRunEndLookup(text, (character) => label.test(character));
 
@@ -231,14 +246,22 @@ export const privateKeyBlockSpans = (text: string): readonly Span[] => {
     return suffix.test(labelTail) ? labelEnd + fence.length : undefined;
   };
 
-  const findClosing = shapeFinder(text, closing.marker.source, (start) =>
-    boundaryEnd(closing, start),
+  const findClosing = shapeFinder(
+    text,
+    closing.marker.source,
+    (start) => boundaryEnd(closing, start),
+    work,
   );
   return collectShapes(
-    shapeFinder(text, opening.marker.source, (start) => {
-      const openEnd = boundaryEnd(opening, start);
-      if (openEnd === undefined) return undefined;
-      return findClosing(openEnd)?.end ?? text.length;
-    }),
+    shapeFinder(
+      text,
+      opening.marker.source,
+      (start) => {
+        const openEnd = boundaryEnd(opening, start);
+        if (openEnd === undefined) return undefined;
+        return findClosing(openEnd)?.end ?? text.length;
+      },
+      work,
+    ),
   );
 };

@@ -19,6 +19,8 @@ import { groupRecovery, type GroupRecovery } from './group-recovery.js';
 import { holderRecovery, type HolderOpening, type HolderRecovery } from './holder-recovery.js';
 import { jsonWebKeyMemberPositions } from './json-web-key-members.js';
 import {
+  ANGLE_MARKERS,
+  GROUP_BRACE_OPENINGS,
   keyedValueProbes,
   QUOTE_CHARACTER_SET,
   REDACTED_VALUE,
@@ -39,12 +41,21 @@ import { openingQuoteContextLookup } from './quote-context.js';
 import { quotedValueEndLookups } from './quoted-value-end.js';
 import { quotedValueRecovery, type QuotedValueRecovery } from './quoted-value-recovery.js';
 import { mergeSpans, projectSpans, type RenderedPiece } from './redaction-spans.js';
+import type { SanitizerWork } from './sanitizer-work.js';
 import {
   baselinePlainShapeFinder,
   privateKeyBlockSpans,
   sensitiveValueSpans,
 } from './secret-shape-spans.js';
 import { appendEndOrderedSpan, forwardSpanCoverage, type Span } from './span-coverage.js';
+import {
+  forwardBoundaryWindows,
+  observeStructuralReads,
+  scanStructuralBoundaries,
+  structuralBoundaries,
+  type StructuralBoundaries,
+  type StructuralScan,
+} from './structural-boundaries.js';
 import { AUTHORIZATION_SCHEME_SOURCE } from './value-token-classifiers.js';
 
 const SENSITIVE_CONTEXT_KEY_EXACT = new Set([
@@ -190,9 +201,10 @@ const matchesAt = (sticky: RegExp, text: string, index: number): boolean => {
 
 interface KeyedSource {
   readonly text: string;
+  readonly work: SanitizerWork | undefined;
   readonly probes: KeyedValueProbes;
   readonly candidates: ReturnType<typeof compoundKeyCandidates>;
-  readonly quotedStartAtOrAfter: KeyCandidateStart;
+  readonly quotedKeyStarts: () => KeyCandidateStart;
   readonly sensitiveKeyEndAt: (start: number, holder: ContextKeyHolder) => number;
   readonly groups: GroupRecovery;
   readonly attributeValueAt: ElementAttributeValueAt;
@@ -266,7 +278,7 @@ const valueShape = (source: KeyedSource, found: KeyedValueStart): AssignedValue 
   const { text, groups } = source;
   const { start, quote } = found;
   const first = text.charAt(start);
-  if (first === '{' || first === '[' || first === '<') {
+  if (GROUP_BRACE_OPENINGS.has(first) || first === ANGLE_MARKERS.open) {
     return { end: groups.afterFollowing(groups.endAt(start)), opening: '', closing: '' };
   }
   if (quote !== '') return source.quotedValueAt(start, quote);
@@ -301,17 +313,24 @@ const holdsNoValue = (value: AssignedValue, start: number): boolean =>
 const jsonWebKeyObjects = ({
   text,
   probes,
-}: Pick<KeyedSource, 'text' | 'probes'>): readonly Span[] => {
+  work,
+}: Pick<KeyedSource, 'text' | 'probes' | 'work'>): readonly Span[] => {
+  work?.('modeledDetectorUnits', text.length);
   const keyMembers = jsonWebKeyMemberPositions(text, probes);
+  work?.('selectedArraySlots', keyMembers.length);
   const objects: Span[] = [];
   const opened: { readonly start: number; holdsKey: boolean }[] = [];
   let quote = '';
   let member = 0;
   if (keyMembers.length === 0) return objects;
+  work?.('modeledDetectorUnits', text.length);
   for (let index = 0; index < text.length; index += 1) {
     for (; (keyMembers[member] ?? text.length) <= index; member += 1) {
       const holder = opened.at(-1);
-      if (holder === undefined) return [{ start: 0, end: text.length }];
+      if (holder === undefined) {
+        work?.('selectedArraySlots', 1);
+        return [{ start: 0, end: text.length }];
+      }
       holder.holdsKey = true;
     }
     const character = text.charAt(index);
@@ -322,6 +341,7 @@ const jsonWebKeyObjects = ({
       quote = character;
     } else if (character === '{') {
       opened.push({ start: index, holdsKey: false });
+      work?.('selectedArraySlots', 1);
     } else if (character === '}') {
       const closed = opened.pop();
       if (closed?.holdsKey === true) {
@@ -332,6 +352,7 @@ const jsonWebKeyObjects = ({
   for (const left of opened) {
     if (left.holdsKey) appendEndOrderedSpan(objects, { start: left.start, end: text.length });
   }
+  work?.('selectedArraySlots', objects.length);
   return objects;
 };
 
@@ -406,6 +427,7 @@ const keyedValue = (
   found: KeyedValue,
   { holder, holderOpening, redactedUpTo }: KeyedValueContext,
 ): KeyedSpan | null => {
+  source.work?.('recoveryCalls', 1);
   const { text } = source;
   const { start } = found;
   const quote = source.probes.openingQuoteAt(start);
@@ -462,9 +484,18 @@ const keyedValueSpans = (
     readonly startAtOrAfter?: KeyCandidateStart;
   } = {},
 ): readonly Span[] => {
+  const { text, work } = source;
+  work?.('modeledDetectorUnits', text.length);
+  const probe: KeyCandidateAt =
+    work === undefined
+      ? candidateAt
+      : (start) => {
+          work('candidateChecks', 1);
+          return candidateAt(start);
+        };
   return collectKeyedSpans(
-    source.text.length,
-    candidateAt,
+    text.length,
+    probe,
     (found, redactedUpTo) => {
       const { keyStart, valueStart, holderClosed } = found;
       const { key, holder } = keyOf(found);
@@ -518,7 +549,7 @@ const sensitiveAssignmentSpans = (source: KeyedSource): readonly Span[] => {
 const sensitiveQuotedSpacedKeySpans = (source: KeyedSource): readonly Span[] =>
   keyedValueSpans(source, source.candidates.spacedAssignmentAt, {
     keyOf: (found) => ({ key: isSpacedSecretName(found.key) ? found.key : '', holder: 'plain' }),
-    startAtOrAfter: source.quotedStartAtOrAfter,
+    startAtOrAfter: source.quotedKeyStarts(),
   });
 
 type ElementValueEnd = (name: string, valueStart: number) => number;
@@ -543,12 +574,22 @@ const withoutPrefix = (name: string): string => name.slice(name.lastIndexOf(':')
 
 const namesSecretElement = (name: string): boolean => isSensitiveContextKey(withoutPrefix(name));
 
-const sensitiveElementSpans = (source: KeyedSource, tags: ElementTags): readonly Span[] => {
+const sensitiveElementSpans = (
+  source: KeyedSource,
+  tags: ElementTags,
+  boundaries: StructuralBoundaries,
+): readonly Span[] => {
   const { text } = source;
   const spans: Span[] = [];
   const endOfValue = elementValueEnds(source, tags);
+  const tagBoundaries = forwardBoundaryWindows(boundaries);
   for (const { name, start, end } of tags.completeOpenings) {
-    if (!namesSecretElement(name) && !tagNamesSecret(text.slice(start, end), name)) continue;
+    source.work?.('candidateChecks', 1);
+    if (
+      !namesSecretElement(name) &&
+      !tagNamesSecret(text.slice(start, end), name, tagBoundaries(start, end), source.work)
+    )
+      continue;
     spans.push({ start: end, end: endOfValue(name, end) });
   }
   return spans;
@@ -563,6 +604,7 @@ const elementAttributes = (
   text: string,
   start: number,
   attributeValueAt: ElementAttributeValueAt,
+  work: SanitizerWork | undefined,
 ): { attributes: readonly ElementAttribute[]; end: number } => {
   const attributes: ElementAttribute[] = [];
   let index = start;
@@ -571,13 +613,16 @@ const elementAttributes = (
     prefix.end > index;
     prefix = scanAttributePrefix(text, index)
   ) {
+    work?.('candidateChecks', 1);
     index = prefix.end;
     if (prefix.assignedName === undefined) continue;
+    work?.('recoveryCalls', 1);
     const assigned = attributeValueAt(index);
     attributes.push({ name: prefix.assignedName, value: assigned.value });
     index = Math.max(assigned.end, index);
     if (!assigned.closed) break;
   }
+  work?.('selectedArraySlots', attributes.length);
   return { attributes, end: index };
 };
 
@@ -585,21 +630,28 @@ const namesSecret = ({ name, value }: ElementAttribute, text: string): boolean =
   ATTRIBUTE_NAMING_KEY_PATTERN.test(withoutPrefix(name)) &&
   isSensitiveContextKey(text.slice(value.start, value.end));
 
-const tagNamesSecret = (tag: string, name: string): boolean => {
+const tagNamesSecret = (
+  tag: string,
+  name: string,
+  boundaries: StructuralBoundaries,
+  work: SanitizerWork | undefined,
+): boolean => {
+  work?.('modeledDetectorUnits', tag.length);
   const { quoteEndAt } = keyedValueProbes(tag);
-  const quotedEnds = quotedValueEndLookups(tag);
+  const quotedEnds = quotedValueEndLookups(tag.length, boundaries);
   const attributeValueAt = elementAttributeValueLookup(tag, quoteEndAt, quotedEnds.atWidth);
-  return elementAttributes(tag, name.length + 1, attributeValueAt).attributes.some((attribute) =>
-    namesSecret(attribute, tag),
+  return elementAttributes(tag, name.length + 1, attributeValueAt, work).attributes.some(
+    (attribute) => namesSecret(attribute, tag),
   );
 };
 
 const secretTagSpans = (
-  { text, attributeValueAt }: KeyedSource,
+  { text, attributeValueAt, work }: KeyedSource,
   { name, nameEnd }: ElementTagStart,
   endOfValue: ElementValueEnd,
 ): { readonly spans: readonly Span[]; readonly end: number } => {
-  const { attributes, end } = elementAttributes(text, nameEnd, attributeValueAt);
+  const { attributes, end } = elementAttributes(text, nameEnd, attributeValueAt, work);
+  work?.('modeledDetectorUnits', end - nameEnd);
   const namedAttributes = new Set(attributes.filter((attribute) => namesSecret(attribute, text)));
   if (namedAttributes.size === 0 && !namesSecretElement(name)) return { spans: [], end };
   const spans = attributes
@@ -609,7 +661,7 @@ const secretTagSpans = (
         !DESCRIPTIVE_ATTRIBUTE_NAMES.has(attribute.name.toLowerCase()),
     )
     .map((attribute) => attribute.value);
-  if (text.charAt(end) === '>') {
+  if (text.charAt(end) === ANGLE_MARKERS.close) {
     spans.push({ start: end + 1, end: endOfValue(name, end + 1) });
   }
   return { spans, end };
@@ -623,6 +675,7 @@ const sensitiveElementTagSpans = (source: KeyedSource, tags: ElementTags): reado
     const inside: ElementTagStart[] = [];
     let scannedUpTo = 0;
     for (const tag of starts) {
+      source.work?.('candidateChecks', 1);
       if (tag.start < scannedUpTo) {
         inside.push(tag);
         continue;
@@ -631,6 +684,7 @@ const sensitiveElementTagSpans = (source: KeyedSource, tags: ElementTags): reado
       for (const span of scanned.spans) spans.push(span);
       scannedUpTo = scanned.end;
     }
+    source.work?.('selectedArraySlots', inside.length);
     starts = inside;
   }
   return spans;
@@ -638,7 +692,7 @@ const sensitiveElementTagSpans = (source: KeyedSource, tags: ElementTags): reado
 
 const sensitiveHeaderPairSpans = (source: KeyedSource): readonly Span[] =>
   keyedValueSpans(source, source.candidates.headerAt, {
-    startAtOrAfter: source.quotedStartAtOrAfter,
+    startAtOrAfter: source.quotedKeyStarts(),
   });
 
 const sensitiveCallPairSpans = (source: KeyedSource): readonly Span[] =>
@@ -649,7 +703,8 @@ const sensitiveFlagSpans = (source: KeyedSource): readonly Span[] =>
 
 type WebTokenRun = { start: number; headerEnd: number; signatureEnd: number | null };
 
-const webTokenFinder = (text: string) => {
+const webTokenFinder = (text: string, work: SanitizerWork | undefined) => {
+  work?.('modeledDetectorUnits', text.length);
   const tokenRunEnd = characterRunEndLookup(text, (character) =>
     WEB_TOKEN_CHARACTER.test(character),
   );
@@ -672,6 +727,7 @@ const webTokenFinder = (text: string) => {
   return (from: number): Span | null => {
     starts.lastIndex = from;
     for (let found = starts.exec(text); found !== null; found = starts.exec(text)) {
+      work?.('candidateChecks', 1);
       const run = runFrom(found.index);
       if (run.headerEnd - found.index >= 13 && run.signatureEnd !== null) {
         return { start: found.index, end: run.signatureEnd };
@@ -682,8 +738,8 @@ const webTokenFinder = (text: string) => {
   };
 };
 
-const baselineShapeSpans = (text: string): readonly Span[] => {
-  const finders = [baselinePlainShapeFinder(text), webTokenFinder(text)];
+const baselineShapeSpans = (text: string, work: SanitizerWork | undefined): readonly Span[] => {
+  const finders = [baselinePlainShapeFinder(text, work), webTokenFinder(text, work)];
   const pending: (Span | null | undefined)[] = [undefined, undefined];
   const spans: Span[] = [];
   let resumeAt = 0;
@@ -702,9 +758,12 @@ const baselineShapeSpans = (text: string): readonly Span[] => {
   }
 };
 
-const baselineAssignmentSpans = (text: string): readonly Span[] => {
+const baselineAssignmentSpans = (
+  text: string,
+  work: SanitizerWork | undefined,
+): readonly Span[] => {
   const spans: Span[] = [];
-  for (const { key, start, end } of baselineAssignments(text)) {
+  for (const { key, start, end } of baselineAssignments(text, work)) {
     if (isSensitiveContextKey(key)) spans.push({ start, end });
   }
   return spans;
@@ -715,70 +774,106 @@ interface Rendering {
   readonly pieces: readonly RenderedPiece[];
 }
 
-const rendered = (raw: string, removed: readonly Span[]): Rendering => {
-  if (removed.length === 0) return { text: raw, pieces: [] };
-  const pieces: RenderedPiece[] = [];
+const renderText = (
+  raw: string,
+  removed: readonly Span[],
+  work: SanitizerWork | undefined,
+  pieces?: RenderedPiece[],
+): string => {
+  work?.('renderCalls', 1);
+  if (removed.length === 0) return raw;
+  work?.('renderSpanVisits', removed.length);
   const chunks: string[] = [];
   let length = 0;
   let rawAt = 0;
   for (const span of removed) {
     if (span.start > rawAt) {
-      pieces.push({ at: length, raw: { start: rawAt, end: span.start }, redacted: false });
+      pieces?.push({ at: length, raw: { start: rawAt, end: span.start }, redacted: false });
       const part = raw.slice(rawAt, span.start);
       chunks.push(part);
       length += part.length;
     }
-    pieces.push({ at: length, raw: span, redacted: true });
+    pieces?.push({ at: length, raw: span, redacted: true });
     chunks.push(REDACTED_VALUE);
     length += REDACTED_VALUE.length;
     rawAt = span.end;
   }
   if (rawAt < raw.length) {
-    pieces.push({ at: length, raw: { start: rawAt, end: raw.length }, redacted: false });
+    pieces?.push({ at: length, raw: { start: rawAt, end: raw.length }, redacted: false });
     chunks.push(raw.slice(rawAt));
   }
-  return { text: chunks.join(''), pieces };
+  const text = chunks.join('');
+  work?.('renderedUnits', text.length);
+  const coordinateSlots = pieces?.length ?? 0;
+  work?.('coordinateSlots', coordinateSlots);
+  work?.('selectedArraySlots', coordinateSlots + chunks.length);
+  return text;
 };
 
 const removedBy = (
   raw: string,
   passes: readonly ((text: string) => readonly Span[])[],
+  work: SanitizerWork | undefined,
 ): readonly Span[] => {
   let removed: readonly Span[] = [];
+  let rendering: Rendering | undefined;
   for (const pass of passes) {
-    const current = rendered(raw, removed);
-    removed = mergeSpans(removed.concat(projectSpans(pass(current.text), current.pieces)));
+    if (rendering === undefined) {
+      const pieces: RenderedPiece[] = [];
+      rendering = { text: renderText(raw, removed, work, pieces), pieces };
+    }
+    work?.('detectorStages', 1);
+    work?.('detectorInputUnits', rendering.text.length);
+    const spans = pass(rendering.text);
+    work?.('discoveredSpans', spans.length);
+    if (spans.length === 0) continue;
+    const projected = projectSpans(spans, rendering.pieces, work);
+    work?.('selectedArraySlots', removed.length + projected.length);
+    removed = mergeSpans(removed.concat(projected), work);
+    rendering = undefined;
   }
   return removed;
 };
 
-const baselinePasses = [baselineShapeSpans, baselineAssignmentSpans];
-const sensitiveKeyedSpans = (text: string): readonly Span[] => {
+const sensitiveKeyedSpans = (
+  text: string,
+  scan: StructuralScan,
+  work: SanitizerWork | undefined,
+): readonly Span[] => {
   const probes = keyedValueProbes(text);
   const candidates = compoundKeyCandidates(text, probes);
   const sensitiveKeyEndAt = sensitiveKeyEndLookup(candidates);
-  const quotedEnds = quotedValueEndLookups(text);
+  const boundaries = structuralBoundaries(text, scan);
+  const quotedEnds = quotedValueEndLookups(text.length, boundaries);
   const lineEndAt = lineEndLookup(text);
   const source = {
     text,
+    work,
     probes,
     candidates,
-    quotedStartAtOrAfter: quotedKeyStarts(text),
+    quotedKeyStarts: () => quotedKeyStarts(text.length, boundaries),
     sensitiveKeyEndAt,
     scans: keyedValueScans(text, probes, (start) => sensitiveKeyEndAt(start, 'plain')),
     wordKeySensitivity: new Map<number, boolean>(),
-    groups: groupRecovery(text, probes.followingGroupAt),
+    groups: groupRecovery(text.length, probes.followingGroupAt, boundaries),
     attributeValueAt: elementAttributeValueLookup(text, probes.quoteEndAt, quotedEnds.atWidth),
     unclosedElementEndAt: unclosedElementEndLookup(text),
     quotedValueAt: quotedValueRecovery(text, probes, quotedEnds.withOpening),
-    holders: holderRecovery(text, probes, openingQuoteContextLookup(text), lineEndAt),
+    holders: holderRecovery(text, probes, openingQuoteContextLookup(text), lineEndAt, boundaries),
     lineEndAt,
   };
-  const tags = scanElementTags(text);
+  work?.('modeledDetectorUnits', text.length);
+  const tags = scanElementTags(text, boundaries);
+  if (work !== undefined) {
+    let positions = 0;
+    for (const offsets of tags.openings.values()) positions += offsets.length;
+    for (const offsets of tags.closings.values()) positions += offsets.length;
+    work('selectedArraySlots', tags.starts.length + tags.completeOpenings.length + positions);
+  }
   return [
     ...sensitiveAssignmentSpans(source),
     ...sensitiveQuotedSpacedKeySpans(source),
-    ...sensitiveElementSpans(source, tags),
+    ...sensitiveElementSpans(source, tags, boundaries),
     ...sensitiveElementTagSpans(source, tags),
     ...sensitiveCallPairSpans(source),
     ...sensitiveHeaderPairSpans(source),
@@ -786,7 +881,34 @@ const sensitiveKeyedSpans = (text: string): readonly Span[] => {
   ];
 };
 
-const passes = [privateKeyBlockSpans, sensitiveKeyedSpans, sensitiveValueSpans];
+export const createErrorTextSanitizer = (scan: StructuralScan, work?: SanitizerWork) => {
+  const recordScan: StructuralScan =
+    work === undefined
+      ? scan
+      : (source) => {
+          work(
+            'structureInputUnits',
+            typeof source === 'string' ? source.length : source.text.length,
+          );
+          const table = scan(source);
+          work('selectedArraySlots', table.retainedSlots);
+          return observeStructuralReads(table, work);
+        };
+  const baselinePasses = [
+    (text: string) => baselineShapeSpans(text, work),
+    (text: string) => baselineAssignmentSpans(text, work),
+  ];
+  const passes = [
+    (text: string) => privateKeyBlockSpans(text, work),
+    (text: string) => sensitiveKeyedSpans(text, recordScan, work),
+    (text: string) => sensitiveValueSpans(text, work),
+  ];
+  return (text: string): string => {
+    const baseline = removedBy(text, baselinePasses, work);
+    const enhanced = removedBy(text, passes, work);
+    work?.('selectedArraySlots', baseline.length + enhanced.length);
+    return renderText(text, mergeSpans([...baseline, ...enhanced], work), work);
+  };
+};
 
-export const sanitizeErrorText = (text: string): string =>
-  rendered(text, mergeSpans([...removedBy(text, baselinePasses), ...removedBy(text, passes)])).text;
+export const sanitizeErrorText = createErrorTextSanitizer(scanStructuralBoundaries);

@@ -1,3 +1,6 @@
 name = "stendar-docs"
 compatibility_date = "2026-05-02"
 pages_build_output_dir = "./dist"
+
+[env.production.vars]
+DOCS_PUBLIC_LAUNCH = "true"

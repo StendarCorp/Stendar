@@ -127,7 +127,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'profile_record_unreadable',
     needsAction: true,
     step: plainStep(
-      "Repair `install-profile.json` in the config directory, or remove it. On the agent's own computer profile, run `stendar setup --profile agent-computer` after you remove it, so Stendar finds its state in `~/stendar/state` again. Then run `stendar doctor` again.",
+      "Repair `install-profile.json` in the config directory, or remove it. On the agent's own computer profile, run `stendar setup --profile agent-computer` after you remove it, so Stendar finds the state folder of that profile again. Then run `stendar doctor` again.",
     ),
   }),
   hostRow({

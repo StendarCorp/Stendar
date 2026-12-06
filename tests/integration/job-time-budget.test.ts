@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { jobTimeVerdict, startVariable } from '../../scripts/ci/job-time-budget.ts';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const script = resolve(process.cwd(), 'scripts/ci/job-time-budget.ts');
 const startedAtSeconds = 1_700_000_000;
@@ -53,7 +54,11 @@ describe('CI job time budget', () => {
     expect(
       execFileSync(process.execPath, [script, '30'], {
         encoding: 'utf8',
-        env: { PATH: process.env.PATH, [startVariable]: String(Math.floor(Date.now() / 1000)) },
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          [startVariable]: String(Math.floor(Date.now() / 1000)),
+        },
       }),
     ).toMatch(/^This job used 0\.\d of its 30-minute limit\.\n$/u);
   });

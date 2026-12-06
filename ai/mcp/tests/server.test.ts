@@ -18,6 +18,7 @@ import {
 } from '@stendar/client-protocol';
 import { POST_HANDLER_INVOCATION_REJECTION_CODES } from '@stendar/control/contracts';
 import { resolveInstallationLayout } from '@stendar/control/lifecycle';
+import { runningBuild } from '@stendar/client-protocol/installation';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -2420,6 +2421,7 @@ describe('stendar_capabilities runtime_unreachable run record parsing', () => {
   it('reads the run record only from the state directory of the layout whose socket it used', async () => {
     const ready = readyServer({ connect: refusingConnector() });
     const defaultLayout = resolveInstallationLayout({
+      build: runningBuild,
       platform: 'linux',
       env: { HOME: ready.world.root },
       systemInstallation: () => false,
@@ -3404,8 +3406,11 @@ class PageNode {
   disabled = false;
   children: PageNode[] = [];
   private readonly clicks: (() => void)[] = [];
+  readonly tag: string;
 
-  constructor(readonly tag: string) {}
+  constructor(tag: string) {
+    this.tag = tag;
+  }
 
   append(...nodes: PageNode[]) {
     this.children.push(...nodes);

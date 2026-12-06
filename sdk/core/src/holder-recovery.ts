@@ -8,6 +8,7 @@ import {
 import { isLineBreak, type LineEndLookup } from './line-end.js';
 import type { OpeningQuoteContext } from './quote-context.js';
 import { quotedDelimiterLookup } from './quoted-value-end.js';
+import type { StructuralBoundaries } from './structural-boundaries.js';
 
 type HolderText = Pick<string, 'length' | 'charAt'>;
 type HolderProbes = Pick<KeyedValueProbes, 'afterEscapes' | 'afterHorizontalSpace'>;
@@ -17,21 +18,19 @@ export interface HolderOpening {
   readonly width: number;
 }
 
-const collectUnescapedQuotes = (text: HolderText): ReadonlyMap<string, readonly number[]> => {
+const collectUnescapedQuotes = (
+  boundaries: StructuralBoundaries,
+): ReadonlyMap<string, readonly number[]> => {
   const byQuote = new Map<string, number[]>();
-  let escaped = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text.charAt(index);
-    if (character === '\\') {
-      escaped = !escaped;
-      continue;
-    }
-    if (!escaped && QUOTE_CHARACTER_SET.has(character)) {
+  const rows = boundaries();
+  for (let index = 0; index < rows.size; index += 1) {
+    const character = rows.characterAt(index);
+    const offset = rows.offsetAt(index);
+    if (QUOTE_CHARACTER_SET.has(character) && (offset - rows.escapeStartAt(index)) % 2 === 0) {
       const known = byQuote.get(character);
-      if (known === undefined) byQuote.set(character, [index]);
-      else known.push(index);
+      if (known === undefined) byQuote.set(character, [offset]);
+      else known.push(offset);
     }
-    escaped = false;
   }
   return byQuote;
 };
@@ -41,6 +40,7 @@ export const holderRecovery = (
   { afterEscapes, afterHorizontalSpace }: HolderProbes,
   opensAt: OpeningQuoteContext,
   lineEndAt: LineEndLookup,
+  boundaries: StructuralBoundaries,
 ) => {
   const beforeHolderSpacing = characterRunStartLookup(
     text,
@@ -65,7 +65,7 @@ export const holderRecovery = (
     const lookups = header ? headerQuotes : regularQuotes;
     const known = lookups.get(quote);
     if (known !== undefined) return known;
-    const positions = (unescaped ??= collectUnescapedQuotes(text)).get(quote) ?? [];
+    const positions = (unescaped ??= collectUnescapedQuotes(boundaries)).get(quote) ?? [];
     const find = quotedDelimiterLookup(
       header ? positions.filter(headerClosesAt) : positions,
       text.length,

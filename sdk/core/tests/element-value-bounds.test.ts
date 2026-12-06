@@ -6,6 +6,7 @@ import {
 } from '../src/element-attributes.js';
 import { keyedValueProbes } from '../src/keyed-value-probes.js';
 import { quotedValueEndLookups } from '../src/quoted-value-end.js';
+import { structuralBoundaries } from '../src/structural-boundaries.js';
 
 describe('element value bounds', () => {
   it('keeps quoted, escaped and incomplete attribute boundaries', () => {
@@ -17,7 +18,7 @@ describe('element value bounds', () => {
       ['north-hall ', 0, 1, true],
     ] as const;
     for (const [text, opening, trailing, closed] of values) {
-      const quoteEnds = quotedValueEndLookups(text);
+      const quoteEnds = quotedValueEndLookups(text.length, structuralBoundaries(text));
       const at = elementAttributeValueLookup(
         text,
         keyedValueProbes(text).quoteEndAt,
@@ -38,8 +39,8 @@ describe('element value bounds', () => {
     let reads = 0;
     let slices = 0;
     const counted = {
+      text,
       length: text.length,
-      lastIndexOf: text.lastIndexOf.bind(text),
       charAt: (index: number) => {
         reads += 1;
         return text.charAt(index);
@@ -54,7 +55,7 @@ describe('element value bounds', () => {
     const at = elementAttributeValueLookup(
       counted,
       keyedValueProbes(counted).quoteEndAt,
-      quotedValueEndLookups(counted).atWidth,
+      quotedValueEndLookups(text.length, structuralBoundaries(counted)).atWidth,
     );
     expect(queries.map((start) => at(start).closed)).toEqual(queries.map(() => true));
     expect(slices).toBe(0);

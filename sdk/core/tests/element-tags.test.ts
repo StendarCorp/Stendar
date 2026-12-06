@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { scanElementTags } from '../src/element-tags.js';
+import { structuralBoundaries } from '../src/structural-boundaries.js';
 
 describe('element tag scanner', () => {
   it('indexes complete tags and retains start records for other tag forms in source order', () => {
@@ -21,7 +22,7 @@ describe('element tag scanner', () => {
       nameEnd: labelStart + '<ui:label'.length,
     };
 
-    expect(scanElementTags(text)).toEqual({
+    expect(scanElementTags(text, structuralBoundaries(text))).toEqual({
       openings: new Map([
         ['section', [0]],
         ['ui:label', [labelStart]],
@@ -45,21 +46,29 @@ describe('element tag scanner', () => {
 
   it('bounds text reads across complete open tags, closed tags, and start records', () => {
     const text = '<section><h2>Topics</h2><p id="one">Trees<br/> and rivers</p></section>';
+    const attribute = 'id="one"';
+    const attributeStart = text.indexOf(attribute);
     let reads = 0;
-    const tags = scanElementTags({
+    let attributeReads = 0;
+    const source = {
+      text,
       length: text.length,
-      charAt: (index) => {
+      charAt: (index: number) => {
         reads += 1;
+        if (index >= attributeStart && index < attributeStart + attribute.length)
+          attributeReads += 1;
         return text.charAt(index);
       },
-      slice: (start, end) => {
+      slice: (start: number, end?: number) => {
         const value = text.slice(start, end);
         reads += value.length;
         return value;
       },
-    });
+    };
+    const tags = scanElementTags(source, structuralBoundaries(source));
 
     expect(tags.starts.map(({ name }) => name)).toEqual(['section', 'h2', 'p', 'br']);
     expect(reads).toBeLessThanOrEqual(text.length * 5);
+    expect(attributeReads).toBeLessThanOrEqual(3);
   });
 });
