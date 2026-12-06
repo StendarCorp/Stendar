@@ -100,12 +100,11 @@ const proofFor = (input: {
   readonly session: HumanSession;
   readonly payload: Uint8Array;
   readonly requestId: string;
-  readonly methodId?: string;
 }): SessionProof => {
   const fields = {
     runtimeInstanceId: input.session.runtimeInstanceId,
     sessionId: input.session.sessionId,
-    use: { kind: 'method' as const, methodId: input.methodId ?? CHALLENGE_BEGIN_METHOD },
+    use: { kind: 'method' as const, methodId: CHALLENGE_BEGIN_METHOD },
     payloadDigest: payloadDigest(input.payload),
     requestId: input.requestId,
     clientTimestamp: '2026-09-23T00:00:00.000Z',
@@ -366,14 +365,13 @@ const issueBody = (idempotencyKey: string) => ({
 const acceptRequest = async (
   owner: Harness['owner'],
   body: unknown,
-  principal: typeof agent = agent,
 ): Promise<ControlChangeRequest<ControlChangeProposalV2>> => {
-  const result = await Effect.runPromise(owner.create({ principal, body }));
+  const result = await Effect.runPromise(owner.create({ principal: agent, body }));
   if (result.kind !== 'accepted') throw new Error(`expected acceptance ${JSON.stringify(result)}`);
   return result.request;
 };
 
-const prepared = async (harness: Harness, body: unknown = issueBody('idem-decision')) => {
+const prepared = async (harness: Harness, body: unknown) => {
   await harness.installRoute({ kind: 'global' });
   return acceptRequest(harness.owner, body);
 };

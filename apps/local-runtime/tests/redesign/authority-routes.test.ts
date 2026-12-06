@@ -14,7 +14,6 @@ import {
   ROUTE_REPLACE_OPERATION,
   grantId,
   routeMutationMaterial,
-  type RouteFallback,
   type RouteMutation,
 } from '@stendar/control/authority';
 import {
@@ -88,16 +87,12 @@ const proofFor = (input: {
   return { ...fields, signature: signBytes(sessionProofSigningBytes(fields), input.privateKey) };
 };
 
-const replaceGlobal = (
-  expectedRevision: number | null,
-  fallback: RouteFallback = { kind: 'none' },
-  primaryHumanId = 'human-1',
-): RouteMutation => ({
+const replaceGlobal = (expectedRevision: number | null): RouteMutation => ({
   operation: ROUTE_REPLACE_OPERATION,
   selector: { kind: 'global' },
   expectedRevision,
-  primaryHumanId,
-  fallback,
+  primaryHumanId: 'human-1',
+  fallback: { kind: 'none' },
 });
 
 interface AuthorityContext {
@@ -111,21 +106,20 @@ const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>):
   const directory = mkdtempSync(join(tmpdir(), 'stendar-authority-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  const wallClockMilliseconds = start;
   const clock: TrustedClockResource = {
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-test-epoch')),
-    monotonicNow: () => Effect.succeed(wallClockMilliseconds),
-    wallClockNow: () => Effect.succeed(wallClockMilliseconds),
+    monotonicNow: () => Effect.succeed(start),
+    wallClockNow: () => Effect.succeed(start),
     withCheckpoint(observe) {
       return observe(() => this.readCheckpoint());
     },
     readCheckpoint: () =>
       Effect.succeed({
-        wallClockMilliseconds,
-        monotonicMilliseconds: wallClockMilliseconds,
+        wallClockMilliseconds: start,
+        monotonicMilliseconds: start,
         monotonicEpoch: monotonicEpoch('authority-test-epoch'),
         status: 'trusted',
-        lastTrustedWallClockMilliseconds: wallClockMilliseconds,
+        lastTrustedWallClockMilliseconds: start,
       }),
   };
   const derivation: PassphraseDerivationResource = {
@@ -232,7 +226,6 @@ const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>):
           throw new Error(`expected session ${JSON.stringify(authenticated)}`);
         }
         const session = authenticated.session;
-        const signingKey = privateKey;
         yield* resource.write((context) =>
           Effect.sync(() => {
             commitInitialRoutingGrant(context, {
@@ -251,21 +244,22 @@ const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>):
         );
         const persistence = makeAuditPersistence({ resource, access });
         let requestNumber = 0;
-        const materialOf = (mutation: RouteMutation) => {
-          const material = routeMutationMaterial(mutation);
-          return material !== null && typeof material === 'object' && 'digest0' in material
-            ? material
-            : { digest0: 0 };
-        };
         const apply = async (mutation: RouteMutation) => {
-          const materialVersions = materialOf(mutation);
+          const materialVersions = routeMutationMaterial(mutation);
+          if (
+            materialVersions === null ||
+            typeof materialVersions !== 'object' ||
+            !('digest0' in materialVersions)
+          ) {
+            throw new Error('expected route material');
+          }
           requestNumber += 1;
           const payload = canonicalJsonBytes({
             materialVersions,
             operation: mutation.operation,
           });
           const proof = proofFor({
-            privateKey: signingKey,
+            privateKey,
             session,
             payload,
             requestId: `route-${requestNumber}`,
@@ -290,7 +284,7 @@ const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>):
               admissionEpoch: session.admissionEpoch,
               runtimeInstanceId: session.runtimeInstanceId,
             }),
-            signingKey,
+            privateKey,
           );
           return Effect.runPromise(
             runRouteChange({
@@ -342,7 +336,6 @@ const readClosed = async (databasePath: string) =>
           },
         });
         return {
-          grants: yield* owner.readGrants(enrolledHuman),
           routes: yield* owner.listRoutes(),
           history: yield* owner.readRouteHistory({ kind: 'global' }),
         };

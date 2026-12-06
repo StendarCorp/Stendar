@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +11,6 @@ import {
 } from '@stendar/control/audit/assembly';
 import {
   AUTHORITY_PERSISTENCE_DEFINITIONS,
-  commitInitialRoutingGrant,
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
@@ -21,28 +19,19 @@ import {
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
-import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import { AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION } from '@stendar/control/identity/sessions/assembly';
-import {
-  monotonicEpoch,
-  type PassphraseDerivationResource,
-  type TrustedClockResource,
-} from '@stendar/control/resources';
-import { grantId } from '@stendar/control/authority';
+import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
-import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
 const directories: string[] = [];
-const secret = 'abcdefghijklmno';
 const start = Date.UTC(2026, 8, 23);
 const runtime = 'runtime-control-change';
 const digest = 'ab'.repeat(32);
-const enrolledHuman = humanId('human-1');
 
 const agent = NonHumanCredentialPrincipalContextSchema.parse({
   kind: 'non-human-credential',
@@ -55,7 +44,7 @@ const agent = NonHumanCredentialPrincipalContextSchema.parse({
   scopes: ['credentials.issue'],
 });
 
-const issueInput = (idempotencyKey: string, displayName = 'Agent', scopes = ['books.read']) => ({
+const issueInput = (idempotencyKey: string, displayName: string) => ({
   idempotencyKey,
   callerRequestId: `caller-${idempotencyKey}`,
   operationId: 'authority.control-change.create',
@@ -64,7 +53,7 @@ const issueInput = (idempotencyKey: string, displayName = 'Agent', scopes = ['bo
     kind: 'issue_credential' as const,
     principalKind: 'agent' as const,
     displayName,
-    scopes,
+    scopes: ['books.read'],
     expiresAt: '2027-01-01T00:00:00.000Z',
   },
 });
@@ -91,15 +80,6 @@ const withControlChanges = async <A>(run: (harness: Harness) => Promise<A>): Pro
   const directory = mkdtempSync(join(tmpdir(), 'stendar-control-change-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  const derivation: PassphraseDerivationResource = {
-    derive: ({ normalizedSecret, salt }) =>
-      Effect.succeed({
-        kind: 'derived',
-        verifier: new Uint8Array(
-          createHash('sha256').update(normalizedSecret).update(salt).digest(),
-        ),
-      }),
-  };
   await Effect.runPromise(
     initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 }),
   );
@@ -126,37 +106,6 @@ const withControlChanges = async <A>(run: (harness: Harness) => Promise<A>): Pro
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
             }
-            resource
-              .writeTransaction(context)
-              .execute(
-                "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('human-1', 'Avery', 'active', 1, '2026-09-23T00:00:00.000Z')",
-              );
-            resource
-              .writeTransaction(context)
-              .execute(
-                "INSERT INTO stendar_identity_workspaces (id, state) VALUES ('default', 'open')",
-              );
-            resource
-              .writeTransaction(context)
-              .execute(
-                "INSERT INTO stendar_identity_memberships (workspace_id, human_id) VALUES ('default', 'human-1')",
-              );
-          }),
-        );
-        yield* commitEnrolledPassphrase({
-          resource,
-          access,
-          derivation,
-          humanId: enrolledHuman,
-          secret,
-        });
-        yield* resource.write((context) =>
-          Effect.sync(() => {
-            commitInitialRoutingGrant(context, {
-              access,
-              grantId: grantId('grant-initial'),
-              humanId: enrolledHuman,
-            });
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -176,8 +125,8 @@ const withControlChanges = async <A>(run: (harness: Harness) => Promise<A>): Pro
   );
 };
 
-const accept = async (owner: Harness['owner'], principal: unknown, body: unknown) => {
-  const result = await Effect.runPromise(owner.create({ principal, body }));
+const accept = async (owner: Harness['owner'], body: unknown) => {
+  const result = await Effect.runPromise(owner.create({ principal: agent, body }));
   if (result.kind !== 'accepted') throw new Error(`expected acceptance ${JSON.stringify(result)}`);
   return result.request;
 };
@@ -232,7 +181,7 @@ afterEach(() => {
 describe('control-change requests', () => {
   it('discards an uncommitted create when the writing process is killed', async () => {
     const databasePath = await withControlChanges(async ({ databasePath: path, owner }) => {
-      await accept(owner, agent, issueInput('idem-durable', 'Durable'));
+      await accept(owner, issueInput('idem-durable', 'Durable'));
       return path;
     });
     const child = spawn(
