@@ -476,7 +476,6 @@ export const makeEnrollmentRequests = (dependencies: {
   const create: EnrollmentRequests['create'] = (input) =>
     resource.write((context) =>
       Effect.map(trustedTime(context), (now): CreateEnrollmentRequestResult => {
-        if (now.kind === 'clock_uncertain') return { kind: 'rejected', reason: 'clock_uncertain' };
         const requester = requesterOf(input.principal);
         const label = input.label ?? null;
         const validityMilliseconds =
@@ -499,6 +498,7 @@ export const makeEnrollmentRequests = (dependencies: {
           return { ...prior, setupGuideUrl: setupGuideUrlFor(prior.request.connectorId) };
         }
         if (prior !== null) return prior;
+        if (now.kind === 'clock_uncertain') return { kind: 'rejected', reason: 'clock_uncertain' };
         const rejection = creationRejection(input, validityMilliseconds);
         if (rejection !== null) return { kind: 'rejected', reason: rejection };
         const target = replacementTarget(context, input);
