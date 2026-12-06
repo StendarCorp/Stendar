@@ -884,10 +884,6 @@
         "harness/connections/vitest.config.ts",
         "harness/connections/README.md",
         "harness/connections/tests/contract-entrypoints.test.ts",
-        "harness/connections/tests/connections-claims.test.ts",
-        "harness/connections/tests/connections-persistence.test.ts",
-        "harness/connections/tests/connections-request-operations.test.ts",
-        "harness/connections/tests/connections-requests.test.ts",
         "harness/connections/tests/disconnect-proof.test.ts"
       ]
     },
@@ -895,6 +891,10 @@
       "id": "connections",
       "roots": [
         "harness/connections/src",
+        "harness/connections/tests/connections-claims.test.ts",
+        "harness/connections/tests/connections-persistence.test.ts",
+        "harness/connections/tests/connections-request-operations.test.ts",
+        "harness/connections/tests/connections-requests.test.ts",
         "harness/connections/tests/fixtures/disconnect-compile-fail"
       ],
       "moneyPath": true,
