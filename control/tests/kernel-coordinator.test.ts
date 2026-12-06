@@ -17,19 +17,15 @@ import {
   makeLifecyclePersistence,
   prepareMigrationHistory,
 } from '@stendar/control/lifecycle/assembly';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import {
   COORDINATOR_FIXTURE_PERSISTENCE_DEFINITIONS,
   writeCoordinatorFixtureFirst,
   writeCoordinatorFixtureSecond,
-} from '../../../../control/tests/support/coordinator-participant.js';
+} from './support/coordinator-participant.js';
 
 const tempDirectories: string[] = [];
-let migrationResource: SqliteProductDatabaseResource;
+let migrationResource: SqliteTestDatabase;
 
 const createDatabasePath = (): string => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-coordinator-'));
@@ -63,7 +59,7 @@ const authorization = (sequence: DefinedMigrationSequence): MigrationHistoryAuth
   })),
 });
 
-const makeSqliteLifecyclePersistence = (resource: SqliteProductDatabaseResource) =>
+const makeSqliteLifecyclePersistence = (resource: SqliteTestDatabase) =>
   makeLifecyclePersistence({
     read: resource.read,
     access: {
@@ -78,25 +74,9 @@ const makeSqliteLifecyclePersistence = (resource: SqliteProductDatabaseResource)
 
 const withResource = <A>(
   databasePath: string,
-  operation: (resource: SqliteProductDatabaseResource) => Effect.Effect<A, unknown>,
+  operation: (resource: SqliteTestDatabase) => Effect.Effect<A, unknown>,
 ) =>
-  Effect.runPromise(
-    Effect.scoped(
-      Effect.flatMap(
-        fs.existsSync(databasePath)
-          ? Effect.void
-          : initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-        () =>
-          Effect.flatMap(
-            openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-            (resource) =>
-              resource.kind === 'healthy'
-                ? operation(resource)
-                : Effect.fail(new Error('expected a healthy fixture database')),
-          ),
-      ),
-    ),
-  );
+  Effect.runPromise(Effect.scoped(Effect.flatMap(openSqliteTestDatabase(databasePath), operation)));
 
 const prepareFixture = async (databasePath: string): Promise<void> => {
   const sequence = defineMigrationSequence(fixtureMigrations);
@@ -113,7 +93,7 @@ const prepareFixture = async (databasePath: string): Promise<void> => {
   });
 };
 
-const readFixtureValues = (resource: SqliteProductDatabaseResource) =>
+const readFixtureValues = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() => ({
       first: resource
@@ -125,7 +105,7 @@ const readFixtureValues = (resource: SqliteProductDatabaseResource) =>
     })),
   );
 
-const injectStorageFault = (resource: SqliteProductDatabaseResource, triggerTiming: string) =>
+const injectStorageFault = (resource: SqliteTestDatabase, triggerTiming: string) =>
   resource.write((context) =>
     Effect.sync(() => {
       resource

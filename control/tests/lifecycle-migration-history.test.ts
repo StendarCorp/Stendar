@@ -17,14 +17,10 @@ import {
   parseMigrationHistoryRow,
 } from '@stendar/control/lifecycle/assembly';
 import { StorageTransactionError } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 
 const tempDirectories: string[] = [];
-let migrationResource: SqliteProductDatabaseResource;
+let migrationResource: SqliteTestDatabase;
 
 const createDatabasePath = (): string => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-lifecycle-'));
@@ -34,25 +30,9 @@ const createDatabasePath = (): string => {
 
 const withResource = <A>(
   databasePath: string,
-  operation: (resource: SqliteProductDatabaseResource) => Effect.Effect<A, unknown>,
+  operation: (resource: SqliteTestDatabase) => Effect.Effect<A, unknown>,
 ) =>
-  Effect.runPromise(
-    Effect.scoped(
-      Effect.flatMap(
-        fs.existsSync(databasePath)
-          ? Effect.void
-          : initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-        () =>
-          Effect.flatMap(
-            openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
-            (resource) =>
-              resource.kind === 'healthy'
-                ? operation(resource)
-                : Effect.fail(new Error('expected a healthy fixture database')),
-          ),
-      ),
-    ),
-  );
+  Effect.runPromise(Effect.scoped(Effect.flatMap(openSqliteTestDatabase(databasePath), operation)));
 
 const migration = (
   id: string,
@@ -88,7 +68,7 @@ const authorization = (sequence: DefinedMigrationSequence): MigrationHistoryAuth
 };
 
 const makeSqliteLifecyclePersistence = (
-  resource: SqliteProductDatabaseResource,
+  resource: SqliteTestDatabase,
   failBeforeAppendUnitId?: string,
 ) =>
   makeLifecyclePersistence({
@@ -113,7 +93,7 @@ const makeSqliteLifecyclePersistence = (
     },
   });
 
-const readMigrationHistoryRows = (resource: SqliteProductDatabaseResource) =>
+const readMigrationHistoryRows = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() =>
       resource

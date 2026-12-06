@@ -1,0 +1,13 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "audit-append-without-context.ts",
+    "coordinator-async-operation.ts",
+    "coordinator-write-without-context.ts",
+    "protected-secret-private-export.ts"
+  ]
+}
