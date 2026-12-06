@@ -195,7 +195,7 @@ export interface TelegramFixtureMessageKey {
   readonly messageId: number;
 }
 
-export interface TelegramFixtureButton {
+interface TelegramFixtureButton {
   readonly text: string;
   readonly callbackData: string;
 }
@@ -244,7 +244,7 @@ const recordSchema = z
 
 export type TelegramFixtureRecord = z.output<typeof recordSchema>;
 
-export interface TelegramFixtureLogEntry {
+interface TelegramFixtureLogEntry {
   readonly method: TelegramFixtureMethod | null;
   readonly httpMethod: string;
   readonly path: string;

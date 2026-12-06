@@ -84,7 +84,7 @@ import {
 import { releaseBetaNumber } from './release-stamp.js';
 import { readUnlockPassphrase } from './unlock-passphrase.js';
 
-export const SYSTEMD_MINIMUM_VERSION = 251;
+const SYSTEMD_MINIMUM_VERSION = 251;
 const credentialsExitStatus = 243;
 
 const commandTimeoutMs = 60_000;
@@ -108,7 +108,7 @@ export type SystemPaths = Readonly<Record<SystemPathKey, string>>;
 
 export const systemPaths: SystemPaths = SYSTEM_INSTALLATION;
 
-export interface CommandOutcome {
+interface CommandOutcome {
   readonly code: number;
   readonly stdout: string;
 }
@@ -159,7 +159,7 @@ const runtimeHasGlibc = (): boolean => {
   );
 };
 
-export const defaultSystemHost = (): SystemHost => ({
+const defaultSystemHost = (): SystemHost => ({
   installed: systemInstallationPresent,
   uid: () => process.getuid?.() ?? -1,
   superuser: 0,
@@ -271,7 +271,7 @@ const hostRefusal = async (
   return undefined;
 };
 
-export const systemReleaseLayout = (paths: SystemPaths): ReleaseLayout => ({
+const systemReleaseLayout = (paths: SystemPaths): ReleaseLayout => ({
   data: paths.programDirectory,
   releases: path.join(paths.programDirectory, 'releases'),
   current: path.join(paths.programDirectory, 'current'),
@@ -371,7 +371,7 @@ const writeRootFile = (target: string, contents: string): void => {
   requireReplaced(replaceStateFileSync({ path: target, contents, mode: 0o644 }));
 };
 
-export const systemUnit = (input: {
+const systemUnit = (input: {
   readonly paths: SystemPaths;
   readonly daemonEntry: string;
 }): string => {
@@ -856,12 +856,12 @@ export const unlockKeySealing = async (host: SystemHost): Promise<'tpm2' | 'host
 export const systemRuntimeLockedOn = (paths: SystemPaths): boolean =>
   existsSync(paths.lockMarkerPath);
 
-export type SystemStartOutcome =
+type SystemStartOutcome =
   | { readonly kind: 'started' }
   | { readonly kind: 'locked' }
   | { readonly kind: 'start-failed'; readonly state: ServiceState };
 
-export const startSystemService = async (
+const startSystemService = async (
   host: SystemHost,
   passphrase: Buffer | undefined,
   verb: 'start' | 'restart' = 'start',
@@ -888,7 +888,7 @@ export const startSystemService = async (
   }
 };
 
-export const stopSystemService = async (host: SystemHost): Promise<ServiceState> => {
+const stopSystemService = async (host: SystemHost): Promise<ServiceState> => {
   await host.run('systemctl', ['stop', SYSTEM_INSTALLATION.unitName]);
   return systemServiceState(host);
 };

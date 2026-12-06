@@ -9,7 +9,7 @@ export const healthSchema = z.object({
   startupNonce: z.string(),
 });
 
-export type DaemonHealth = z.infer<typeof healthSchema>;
+type DaemonHealth = z.infer<typeof healthSchema>;
 
 export type DaemonHealthRead =
   | { readonly kind: 'health'; readonly health: DaemonHealth }
@@ -45,34 +45,6 @@ export async function readDaemonHealth(
   }
   return healthOf(text);
 }
-
-export async function readUnauthenticatedStatus(
-  baseUrl: string,
-  signal: AbortSignal,
-): Promise<number> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2_000);
-  const onAbort = () => controller.abort();
-  signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    const response = await fetch(`${baseUrl}/local/capabilities`, { signal: controller.signal });
-    await readBoundedResponse(response, maximumBodyBytes);
-    return response.status;
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', onAbort);
-  }
-}
-
-const tokenResponseSchema = z.object({
-  token: z.string(),
-  tokenId: z.string(),
-});
-
-const healthCheckSchema = z.object({
-  ready: z.boolean(),
-  diagnostics: z.unknown().optional(),
-});
 
 export async function requestDaemonJson(input: {
   readonly baseUrl: string;
@@ -115,53 +87,4 @@ export async function requestDaemonJson(input: {
     clearTimeout(timer);
     input.signal.removeEventListener('abort', onAbort);
   }
-}
-
-export async function postDaemonJson(input: {
-  readonly baseUrl: string;
-  readonly path: string;
-  readonly token: string;
-  readonly body: unknown;
-  readonly signal: AbortSignal;
-}): Promise<unknown> {
-  return requestDaemonJson({ ...input, method: 'POST' });
-}
-
-export async function deleteDaemonPath(input: {
-  readonly baseUrl: string;
-  readonly path: string;
-  readonly token: string;
-  readonly signal: AbortSignal;
-}): Promise<void> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
-  const onAbort = () => controller.abort();
-  input.signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    await fetch(`${input.baseUrl}${input.path}`, {
-      method: 'DELETE',
-      headers: {
-        accept: 'application/json',
-        authorization: `Bearer ${input.token}`,
-      },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-    input.signal.removeEventListener('abort', onAbort);
-  }
-}
-
-export function parseMintedToken(value: unknown): {
-  readonly token: string;
-  readonly tokenId: string;
-} {
-  return tokenResponseSchema.parse(value);
-}
-
-export function parseMcpHealth(value: unknown): {
-  readonly ready: boolean;
-  readonly diagnostics?: unknown;
-} {
-  return healthCheckSchema.parse(value);
 }

@@ -13,6 +13,7 @@ catalog:
   '@stryker-mutator/core': 10.1.1
   '@stryker-mutator/vitest-runner': 10.1.1
   '@vitest/coverage-v8': 4.1.12
+  knip: 6.50.0
   oxlint: 1.71.0
   oxlint-tsgolint: 0.23.0
   oxfmt: 0.56.0
@@ -61,6 +62,7 @@ blockExoticSubdeps: true
 ignoredOptionalDependencies:
   - '@astrojs/compiler-binding-wasm32-wasi'
   - '@bruits/satteri-wasm32-wasi'
+  - '@oxc-resolver/binding-wasm32-wasi'
   - '@rolldown/binding-wasm32-wasi'
 
 allowBuilds:
@@ -91,6 +93,8 @@ allowBuilds:
   domutils: false
   entities: false
   eventsource: false
+  fd-package-json: false
+  formatly: false
   i18next: false
   inline-style-parser: false
   istanbul-reports: false
@@ -99,6 +103,7 @@ allowBuilds:
   lru-cache: false
   minimatch: false
   nth-check: false
+  parse-standard-args: false
   postcss-selector-parser: false
   regex-utilities: false
   rollup: false
@@ -109,6 +114,7 @@ allowBuilds:
   terser: false
   tinyexec: false
   undici: false
+  walk-up-path: false
   whatwg-url: false
   zod: false
 

@@ -100,7 +100,7 @@ export type InstallationConnector = (
   input: Parameters<typeof createInstallationClient>[0],
 ) => ClientProtocolClient;
 
-export interface MCPServerHost extends DaemonRunHost {
+interface MCPServerHost extends DaemonRunHost {
   readonly kernelRelease: () => string;
 }
 

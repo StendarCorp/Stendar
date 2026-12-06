@@ -46,7 +46,7 @@ import { markerGate } from '../src/integration/login-passphrase.js';
 
 export const digest = 'a'.repeat(64);
 export const token = 'fixture-token';
-export const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
+const ed25519Prefix = Buffer.from('302a300506032b6570032100', 'hex');
 
 export const streams = () => {
   let out = '';
@@ -70,7 +70,7 @@ export const streams = () => {
   };
 };
 
-export const pemCertificate = (der: Uint8Array): string => {
+const pemCertificate = (der: Uint8Array): string => {
   const base64 = Buffer.from(der).toString('base64');
   return `-----BEGIN CERTIFICATE-----\n${base64.match(/.{1,64}/gu)!.join('\n')}\n-----END CERTIFICATE-----\n`;
 };

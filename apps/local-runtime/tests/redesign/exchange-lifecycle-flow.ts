@@ -31,7 +31,7 @@ export const M3_AGENT_SCOPES = [
 
 export const venueBindingId = 'verification-venue';
 
-export const limitBuy = {
+const limitBuy = {
   accountId: 'acct_1',
   baseAsset: 'VTK',
   quoteAsset: 'USD',
@@ -130,7 +130,7 @@ export const planAndPropose = async (
   };
 };
 
-export const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 
 export const numberField = (value: unknown, field: string): number => {
   const fieldValue = recordOf(value)?.[field];

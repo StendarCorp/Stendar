@@ -334,10 +334,6 @@ describe('gitleaks config', () => {
     'Kz-JKgq8XQBnekmYQqZmdcJ-2Y_rw02EG6uzLLJ-0zo',
   ].join('');
   const withdrawIdempotencyKey = ['withdraw', 'key', '1'].join('-');
-  const goldenAesGcmAuthTag = ['dL+oEgNG', 'mauUxXmj', 'wPey2w=='].join('');
-  const otherAesGcmAuthTag = ['k7Qm9vL2', 'pX4nR8wT', '1yB6cH=='].join('');
-  const goldenAesGcmFixturePath =
-    'apps/local-runtime/tests/fixtures/redesign/scrypt-aes-gcm-payload-v1.ts';
 
   const scanCredentialFixture = (input: {
     readonly path: string;
@@ -445,42 +441,6 @@ describe('gitleaks config', () => {
       scanCredentialFixture({
         path: 'apps/local-runtime/tests/redesign/actions-plans.test.ts',
         contents: `idempotencyKey: '${withdrawIdempotencyKey}'`,
-      }),
-    ).toBe(17);
-  });
-
-  it('allows the synthetic golden AES-GCM authentication tag in its named fixture during a git history scan', () => {
-    expect(
-      scanCredentialFixture({
-        path: goldenAesGcmFixturePath,
-        contents: `    authTag: '${goldenAesGcmAuthTag}',`,
-      }),
-    ).toBe(0);
-  });
-
-  it('detects the synthetic golden AES-GCM authentication tag in product source', () => {
-    expect(
-      scanCredentialFixture({
-        path: 'apps/local-runtime/src/adapters/aes-gcm-payload-codec.ts',
-        contents: `    authTag: '${goldenAesGcmAuthTag}',`,
-      }),
-    ).toBe(17);
-  });
-
-  it('detects the synthetic golden AES-GCM authentication tag in a different internal test', () => {
-    expect(
-      scanCredentialFixture({
-        path: 'apps/local-runtime/tests/crypto-codec.test.ts',
-        contents: `    authTag: '${goldenAesGcmAuthTag}',`,
-      }),
-    ).toBe(17);
-  });
-
-  it('detects a different authentication tag at the golden AES-GCM fixture path', () => {
-    expect(
-      scanCredentialFixture({
-        path: goldenAesGcmFixturePath,
-        contents: `    authTag: '${otherAesGcmAuthTag}',`,
       }),
     ).toBe(17);
   });

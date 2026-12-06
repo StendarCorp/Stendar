@@ -23,11 +23,11 @@ import {
   type RunningRelay,
 } from '../src/index.js';
 
-export interface ManualClock extends RelayClock {
+interface ManualClock extends RelayClock {
   readonly advance: (milliseconds: number) => void;
 }
 
-export const manualClock = (): ManualClock => {
+const manualClock = (): ManualClock => {
   let now = 0;
   const timers = new Set<{ readonly at: number; readonly run: () => void }>();
   return {
@@ -75,7 +75,7 @@ const queue = <Item>() => {
   };
 };
 
-export interface Closed {
+interface Closed {
   readonly code: number;
   readonly reason: string;
 }

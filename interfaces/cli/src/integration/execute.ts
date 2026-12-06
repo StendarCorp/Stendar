@@ -198,7 +198,7 @@ const notSentText: Readonly<
     `Stendar could not encode the request, so it was not sent, and ${changed}.`,
 };
 
-export interface ConnectionFailureReport {
+interface ConnectionFailureReport {
   readonly code: string;
   readonly text: string;
 }
@@ -590,7 +590,7 @@ const settleDispatch = (
 
 type HumanAuthenticationChallenge = NonNullable<ReturnType<typeof parseChallenge>>;
 
-export class DaemonClockUncertain extends Error {
+class DaemonClockUncertain extends Error {
   public readonly clock: ClockUncertaintyReport;
 
   public constructor(clock: ClockUncertaintyReport) {

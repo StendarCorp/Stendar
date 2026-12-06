@@ -1,16 +1,8 @@
 import type { Command } from 'commander';
 
-export type RetiredCommandRestoringUnit =
-  | 'M5'
-  | 'M6'
-  | 'M7'
-  | 'M11'
-  | 'M12'
-  | 'M13'
-  | 'M14'
-  | 'M15';
+type RetiredCommandRestoringUnit = 'M5' | 'M6' | 'M7' | 'M11' | 'M12' | 'M13' | 'M14' | 'M15';
 
-export type RetiredCommandReplacement =
+type RetiredCommandReplacement =
   | 'stendar actions'
   | 'stendar audit'
   | 'stendar capabilities'

@@ -23,7 +23,7 @@ export const withoutRejectedHumanId = <F extends EnrollmentClientFields>(
   return kept;
 };
 
-export const readValidatedEnrollmentClient = (configDirectory: string): ReadEnrollmentClient => {
+const readValidatedEnrollmentClient = (configDirectory: string): ReadEnrollmentClient => {
   const stored = readEnrollmentClient(configDirectory);
   switch (stored.kind) {
     case 'absent':

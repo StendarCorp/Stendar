@@ -46,7 +46,7 @@ const privilegedAccountGroups: readonly string[] = Object.freeze([
   'lxd',
 ]);
 
-export const privilegedGroupsOf = (groups: readonly string[]): readonly string[] =>
+const privilegedGroupsOf = (groups: readonly string[]): readonly string[] =>
   groups.filter((group) => privilegedAccountGroups.includes(group));
 
 export interface AgentAccountRequest {
@@ -178,13 +178,13 @@ export const systemAgentAccounts = (host: SystemHost): AgentAccounts => ({
     (await host.run('usermod', ['-a', '-G', SYSTEM_INSTALLATION.clientGroup, name])).code === 0,
 });
 
-export interface EntryOwnership {
+interface EntryOwnership {
   readonly uid: number;
   readonly gid: number;
   readonly mode: number;
 }
 
-export interface ProtectedEntry {
+interface ProtectedEntry {
   readonly ownership: EntryOwnership;
   readonly ancestors: readonly EntryOwnership[];
 }
@@ -336,10 +336,10 @@ const spawnWriterAs = (
     stdio: [stdin, 'pipe', 'ignore', 'pipe'],
   });
 
-export const spawnCredentialWriter: SpawnCredentialWriter = (target) =>
+const spawnCredentialWriter: SpawnCredentialWriter = (target) =>
   spawnWriterAs(target, [], 'ignore');
 
-export const spawnRemoteWriter: SpawnRemoteWriter = (target) =>
+const spawnRemoteWriter: SpawnRemoteWriter = (target) =>
   spawnWriterAs(target, [remoteTokenArgument, target.tokenPath], 'pipe');
 
 const ownField = (value: unknown, key: string): unknown =>

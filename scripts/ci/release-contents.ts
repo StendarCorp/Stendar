@@ -19,7 +19,7 @@ import { fieldOf } from './unknown-fields.ts';
 
 type EntryKind = 'file' | 'hardlink' | 'symlink' | 'directory' | 'other';
 
-export interface TarEntry {
+interface TarEntry {
   readonly path: string;
   readonly kind: EntryKind;
   readonly mode: number;
@@ -99,7 +99,7 @@ const paxRecords = (data: Buffer): Record<string, string> => {
 const normalizedMember = (name: string): string =>
   name.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
 
-export function tarEntries(archive: Buffer): TarEntry[] {
+function tarEntries(archive: Buffer): TarEntry[] {
   const entries: TarEntry[] = [];
   let pending: Record<string, string> = {};
   let offset = 0;

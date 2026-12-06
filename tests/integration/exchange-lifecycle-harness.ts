@@ -66,10 +66,7 @@ export { readCoinbaseFixtureRecord } from '../../tooling/verification-venue/src/
 
 export const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const packageRoot = path.join(repositoryRoot, 'apps/local-runtime');
-export const verificationEntry = path.join(
-  repositoryRoot,
-  'tooling/verification-venue/src/entrypoint.ts',
-);
+const verificationEntry = path.join(repositoryRoot, 'tooling/verification-venue/src/entrypoint.ts');
 const secret = 'correct horse battery enrollment';
 const ignoredToken = 'daemon-token-must-be-ignored';
 export const custodyPassphrase = 'composition-test-secret-store-passphrase';
@@ -101,7 +98,7 @@ export const removeTemporaryLayouts = (): void => {
   }
 };
 
-export const layoutEnv = (input: {
+const layoutEnv = (input: {
   readonly home: string;
   readonly stateDirectory: string;
   readonly configDirectory: string;
@@ -492,18 +489,6 @@ export const writeVenueConfiguration = (
   const configurationPath = path.join(layout.root, venueConfigurationFile);
   writeFileSync(configurationPath, JSON.stringify(venueConfiguration));
   return configurationPath;
-};
-
-export const restartDaemon = async (
-  daemon: VerificationDaemon & { readonly entry: 'source' | 'built' },
-  venueConfiguration: VerificationVenueConfigurationInput = daemon.venueConfiguration,
-): ReturnType<typeof startVerificationDaemon> => {
-  await stopDaemon(daemon);
-  return startVerificationDaemon({
-    layout: daemon.layout,
-    venueConfiguration,
-    entry: daemon.entry,
-  });
 };
 
 const rawPublicKey = (publicKey: KeyObject): Uint8Array => {

@@ -110,7 +110,7 @@ import {
   type RemoteServiceInput,
 } from './remote-service.js';
 
-export type RemoteHolder =
+type RemoteHolder =
   | { readonly kind: 'own-account'; readonly configDirectory: string }
   | { readonly kind: 'named-account'; readonly request: AgentAccountRequest };
 
@@ -119,7 +119,7 @@ interface RemoteRequest {
   readonly holder: RemoteHolder;
 }
 
-export type RemoteServicePlatform = 'systemd' | 'launchd';
+type RemoteServicePlatform = 'systemd' | 'launchd';
 
 export type McpRemoteCommand =
   | (RemoteRequest & {
@@ -141,7 +141,7 @@ export type McpRemoteCommand =
   | (RemoteRequest & { readonly kind: 'mcp-remote-revoke' })
   | { readonly kind: 'mcp-remote-list'; readonly holder: RemoteHolder };
 
-export type ResolvedHolder =
+type ResolvedHolder =
   | { readonly kind: 'own-account'; readonly configDirectory: string }
   | {
       readonly kind: 'agent-account';
@@ -150,7 +150,7 @@ export type ResolvedHolder =
       readonly configDirectory: string;
     };
 
-export interface ResolvedRemote {
+interface ResolvedRemote {
   readonly name: AgentCredentialName;
   readonly holder: ResolvedHolder;
   readonly credentialFile: AgentCredentialFile;
@@ -672,7 +672,7 @@ const serviceHostOf = (
   return platform === 'launchd' ? { kind: 'launchd', home } : { kind: 'systemd-user', home };
 };
 
-export type ServiceWrite =
+type ServiceWrite =
   | {
       readonly kind: 'written';
       readonly path: string;

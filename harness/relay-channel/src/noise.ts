@@ -82,7 +82,7 @@ const hmac =
   async (input: { readonly key: Bytes; readonly data: Bytes }): Promise<Bytes> =>
     new Uint8Array(await subtle().sign('HMAC', await hmacKey(hash, input.key, 'sign'), input.data));
 
-export const hmacSha256 = hmac('SHA-256');
+const hmacSha256 = hmac('SHA-256');
 export const hmacSha512 = hmac('SHA-512');
 
 export const verifyHmacSha512 = async (input: {
@@ -311,7 +311,7 @@ export interface TransportCiphers {
   readonly receive: CipherState;
 }
 
-export interface FinishedHandshake {
+interface FinishedHandshake {
   readonly handshakeHash: Bytes;
   readonly ciphers: TransportCiphers;
 }
@@ -321,7 +321,7 @@ export interface InitiatorAwaitingResponse {
   readonly readResponse: (message: Bytes) => Promise<InitiatorReadResponse>;
 }
 
-export interface InitiatorReadResponse {
+interface InitiatorReadResponse {
   readonly payload: Bytes;
   readonly remoteStaticKey: Bytes;
   readonly writeCompletion: (
@@ -370,7 +370,7 @@ export interface ResponderReadInitiation {
   readonly writeResponse: (payload: Bytes) => Promise<ResponderAwaitingCompletion>;
 }
 
-export interface ResponderAwaitingCompletion {
+interface ResponderAwaitingCompletion {
   readonly message: Bytes;
   readonly readCompletion: (message: Bytes) => Promise<
     FinishedHandshake & {

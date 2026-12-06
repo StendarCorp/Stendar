@@ -145,7 +145,7 @@ export const setupReleaseRecordText = (record: {
     stateDirectory: record.stateDirectory,
   })}\n`;
 
-export const setupReleaseRecordMaximumBytes = installationProfileRecordMaximumBytes;
+export const setupReleaseRecordMaximumBytes = 4096;
 
 export const parseSetupReleaseRecord = (
   text: string,

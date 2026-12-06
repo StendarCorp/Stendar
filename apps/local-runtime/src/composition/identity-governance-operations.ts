@@ -290,7 +290,7 @@ export interface IdentityGovernanceSurfaceInput {
 
 const passThrough = (output: unknown) => output;
 
-export const enrollmentCeremonyResult = (error: unknown) => {
+const enrollmentCeremonyResult = (error: unknown) => {
   if (error instanceof EnrollmentRejected) {
     if (error.reason === 'clock-uncertain') {
       if (error.clock === undefined) {

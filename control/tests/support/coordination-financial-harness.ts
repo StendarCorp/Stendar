@@ -32,7 +32,7 @@ export const financialStart = Date.UTC(2026, 9, 8, 12);
 export const financialEpoch = 'financial-coordination-epoch';
 export const enrolledHuman = humanId('human-1');
 
-export interface ClockReadings {
+interface ClockReadings {
   wallClockMilliseconds: number;
   monotonicMilliseconds: number;
 }

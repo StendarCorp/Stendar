@@ -18,7 +18,7 @@ import {
 } from '../../resources/index.js';
 import {
   recoverAuthenticator,
-  passphraseStrengthReasons,
+  passphraseStrengthFindings,
   type IdentityPersistenceAccess,
 } from '../assembly.js';
 import {
@@ -121,9 +121,6 @@ export const recoveryCodeSetId = (value: string): RecoveryCodeSetId => {
     throw new TypeError('recovery-code set ID is not a generated set ID');
   return value;
 };
-
-export type RecoverySetId = RecoveryCodeSetId;
-export const recoverySetId = recoveryCodeSetId;
 
 export interface RecoveryCodeRecord {
   readonly salt: Uint8Array;
@@ -681,7 +678,7 @@ export const commitEnrollmentRecoverySet = (
     readonly access: IdentityPersistenceAccess;
     readonly choice: 'create' | 'decline';
     readonly humanId: HumanId;
-    readonly setId: RecoverySetId;
+    readonly setId: RecoveryCodeSetId;
     readonly createdAt: string;
     readonly records: readonly RecoveryCodeRecord[];
   },
@@ -1016,14 +1013,14 @@ export interface PassphraseStrengthOverrideAcknowledgment {
   readonly recordedAt: string;
   readonly subject: {
     readonly kind: 'passphrase_strength_override';
-    readonly warningKinds: ReturnType<typeof passphraseStrengthReasons>;
+    readonly warningKinds: ReturnType<typeof passphraseStrengthFindings>;
   };
 }
 
 export const passphraseStrengthOverrideAcknowledgment = (input: {
   readonly humanId: HumanId;
   readonly recordedAt: string;
-  readonly reasons: ReturnType<typeof passphraseStrengthReasons>;
+  readonly reasons: ReturnType<typeof passphraseStrengthFindings>;
 }): PassphraseStrengthOverrideAcknowledgment => ({
   id: `ack_${randomBytes(16).toString('hex')}`,
   humanId: input.humanId,
@@ -1317,7 +1314,7 @@ export const createRecoveryCodeOwner = (input: {
         const encoding = encodePassphrase(request.replacementPassphrase);
         if (encoding.kind !== 'encoded') return encoding;
         secretBytes = encoding.bytes;
-        const reasons = passphraseStrengthReasons(encoding.normalizedSecret);
+        const reasons = passphraseStrengthFindings(encoding.normalizedSecret);
         if (reasons.length > 0 && request.overrideStrengthWarning !== true) {
           return { kind: 'strength-warning' as const, reasons };
         }
@@ -1482,7 +1479,7 @@ export const createRecoveryCodeOwner = (input: {
         ) {
           return { kind: 'rejected' as const, reason: 'invalid-signature' as const };
         }
-        const reasons = passphraseStrengthReasons(encoding.normalizedSecret);
+        const reasons = passphraseStrengthFindings(encoding.normalizedSecret);
         if (reasons.length > 0 && request.overrideStrengthWarning !== true) {
           return { kind: 'strength-warning' as const, reasons };
         }

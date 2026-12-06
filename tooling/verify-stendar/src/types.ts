@@ -24,7 +24,7 @@ export interface InvariantResult {
   readonly detail?: string;
 }
 
-export interface ScenarioApplicability {
+interface ScenarioApplicability {
   readonly local: boolean;
   readonly ci: readonly string[];
   readonly build: 'any' | 'workspace' | 'installed';
@@ -41,7 +41,7 @@ export type ScenarioDaemon =
       readonly coinbaseConfiguration?: CoinbaseFixtureConfigurationInput;
     };
 
-export interface ScenarioTelegram {
+interface ScenarioTelegram {
   sendStart(input: {
     readonly user: string;
     readonly payload?: string;
@@ -57,7 +57,7 @@ export interface ScenarioTelegram {
   readRecord(): Promise<TelegramFixtureRecord>;
 }
 
-export interface RunningProductCommand {
+interface RunningProductCommand {
   stdout(): string;
   readonly result: Promise<ProductCommandResult>;
 }
@@ -72,7 +72,7 @@ export interface InstalledRelease {
   readonly root: string;
 }
 
-export interface DaemonRestart {
+interface DaemonRestart {
   readonly launchToReadyMilliseconds: number;
 }
 export interface ScenarioContext {
@@ -141,7 +141,7 @@ export interface ScenarioContext {
   readonly telegram?: ScenarioTelegram;
 }
 
-export interface ScenarioPhases {
+interface ScenarioPhases {
   readonly beforeMutation?: (context: ScenarioContext) => Promise<readonly InvariantResult[]>;
   readonly mutation?: (context: ScenarioContext) => Promise<readonly InvariantResult[]>;
   readonly afterMutation?: (context: ScenarioContext) => Promise<readonly InvariantResult[]>;
@@ -160,7 +160,7 @@ export interface ScenarioModule {
   readonly phases: ScenarioPhases;
 }
 
-export const invariantResultSchema = z.object({
+const invariantResultSchema = z.object({
   id: z.string().min(1),
   status: z.enum(['passed', 'failed']),
   detail: z.string().optional(),

@@ -31,7 +31,7 @@ export const trustedClockDeadlineMilliseconds = TRUSTED_TIME_STABILITY_WINDOW_MI
 
 const randomHex = (): string => randomBytes(8).toString('hex');
 
-export const kindSchema = z.object({ kind: z.string() }).loose();
+const kindSchema = z.object({ kind: z.string() }).loose();
 const issueSchema = z.object({
   kind: z.literal('credential-issued'),
   credentialId: z.string().min(1),
@@ -218,8 +218,8 @@ export const runHuman = async (
   return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
-export const proposalApprovalPrompt = 'Approve this proposal? Type yes to continue: ';
-export const proposalPagePrompt = 'Press Enter to see more of the proposal, or type no to stop: ';
+const proposalApprovalPrompt = 'Approve this proposal? Type yes to continue: ';
+const proposalPagePrompt = 'Press Enter to see more of the proposal, or type no to stop: ';
 
 export const approveAtTerminal = async (
   context: Pick<
@@ -237,7 +237,7 @@ export const approveAtTerminal = async (
   return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
-export const proposalReviewPrompt =
+const proposalReviewPrompt =
   'Type yes to approve, reject to reject, changes to request changes, or press Enter to skip: ';
 
 export const reviewAtTerminal = async (

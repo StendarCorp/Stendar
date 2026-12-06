@@ -83,7 +83,7 @@ export interface CardAskObservation {
   readonly proposal: McpToolCallEvidence | undefined;
 }
 
-export interface AppCardObservation {
+interface AppCardObservation {
   readonly protocol: string | undefined;
   readonly answerToolUi: unknown;
   readonly elicitations: readonly unknown[];

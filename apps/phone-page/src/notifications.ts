@@ -24,7 +24,7 @@ export const notificationsSupport = (): NotificationsSupport => {
     : 'unsupported';
 };
 
-export const prepareNotifications = async (): Promise<void> => {
+const prepareNotifications = async (): Promise<void> => {
   await navigator.serviceWorker.register(PHONE_PAGE_FILES.serviceWorker);
 };
 

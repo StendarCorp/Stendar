@@ -229,6 +229,9 @@ jobs:
       - name: Scan the repository for supply-chain IOCs
         run: corepack pnpm security:ioc
 
+      - name: Check for unused files, exports and dependencies
+        run: corepack pnpm check:unused-code
+
       - name: Lint workspace
         run: node scripts/ci/select-scope.ts --check lint
 

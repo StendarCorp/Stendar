@@ -63,9 +63,9 @@ import type { SecretRead } from './secret-input.js';
 import { integrationExitCodes } from './execute.js';
 import { literal } from './terminal-terms.js';
 
-export type RelayAdmissionKind = 'shared-secret' | 'admission-token';
+type RelayAdmissionKind = 'shared-secret' | 'admission-token';
 
-export type RelayAdmissionInput =
+type RelayAdmissionInput =
   | { readonly kind: 'none' }
   | { readonly kind: 'read'; readonly fd: number | undefined };
 
@@ -367,7 +367,7 @@ const admissionKind = (
 ): RelayAdmissionKind =>
   command.relay.kind === 'stendar-operated' ? 'admission-token' : 'shared-secret';
 
-export const STENDAR_OPERATED_RELAY_NOTICE = [
+const STENDAR_OPERATED_RELAY_NOTICE = [
   'Stendar Corp. operates the Stendar-operated Relay.',
   'It sees connection metadata, such as IP addresses and connection times, but it cannot decrypt the traffic it forwards between this computer and your phone.',
   'Using the Stendar-operated Relay accepts the Terms: https://stendar.com/legal/terms',

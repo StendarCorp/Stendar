@@ -141,7 +141,7 @@ const retryWhileClockUncertain = async (
   return outcome;
 };
 
-export const quickStartInvariants = [
+const quickStartInvariants = [
   'quick-start-install',
   'quick-start-path',
   'quick-start-setup',

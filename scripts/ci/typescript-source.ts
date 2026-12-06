@@ -11,7 +11,7 @@ const scriptKinds: Readonly<Record<string, ts.ScriptKind>> = {
   '.jsx': ts.ScriptKind.JSX,
 };
 
-export function scriptKindOf(path: string): ts.ScriptKind | undefined {
+function scriptKindOf(path: string): ts.ScriptKind | undefined {
   const extension = /\.[cm]?[jt]sx?$/u.exec(path)?.[0];
   return extension === undefined ? undefined : scriptKinds[extension];
 }

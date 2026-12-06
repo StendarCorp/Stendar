@@ -10,8 +10,8 @@ export interface SecondLock {
   readonly retryAfterSeconds: number;
 }
 
-export const CLOUDFLARE_ACCESS_HEADER = 'cf-access-jwt-assertion';
-export const TAILSCALE_LOGIN_HEADER = 'tailscale-user-login';
+const CLOUDFLARE_ACCESS_HEADER = 'cf-access-jwt-assertion';
+const TAILSCALE_LOGIN_HEADER = 'tailscale-user-login';
 export const KEY_CACHE_MS = 3_600_000;
 export const KEY_REFETCH_GAP_MS = 30_000;
 export const NOT_BEFORE_TOLERANCE_SECONDS = 60;
@@ -21,8 +21,7 @@ const MAXIMUM_ASSERTION_BYTES = 8_192;
 
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
 
-export const cloudflareTeamDomain = (team: string): string =>
-  `https://${team}.cloudflareaccess.com`;
+const cloudflareTeamDomain = (team: string): string => `https://${team}.cloudflareaccess.com`;
 
 export const cloudflareCertsUrl = (team: string): string =>
   `${cloudflareTeamDomain(team)}/cdn-cgi/access/certs`;
@@ -110,7 +109,7 @@ const claimsHold = (
   );
 };
 
-export const parseSigningKeys = (document: unknown): ReadonlyMap<string, KeyObject> => {
+const parseSigningKeys = (document: unknown): ReadonlyMap<string, KeyObject> => {
   const keys = new Map<string, KeyObject>();
   if (!isRecord(document) || !Array.isArray(document.keys)) return keys;
   for (const entry of document.keys) {
@@ -127,7 +126,7 @@ export const parseSigningKeys = (document: unknown): ReadonlyMap<string, KeyObje
   return keys;
 };
 
-export const fetchSigningKeysDocument = async (url: string): Promise<unknown> => {
+const fetchSigningKeysDocument = async (url: string): Promise<unknown> => {
   const response = await fetch(url, {
     redirect: 'error',
     headers: { accept: 'application/json' },

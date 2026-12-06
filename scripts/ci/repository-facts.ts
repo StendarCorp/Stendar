@@ -7,7 +7,7 @@ import { manifestDependencySections } from '../security/ioc-rules.ts';
 
 export type JsonRecord = Readonly<Record<string, unknown>>;
 
-export interface PackageManifest extends JsonRecord {
+interface PackageManifest extends JsonRecord {
   readonly name: string;
   readonly scripts: Readonly<Record<string, string>>;
 }
@@ -23,14 +23,14 @@ export interface PackageExportMap {
   readonly exports: unknown;
 }
 
-export interface CiWorkflowStep {
+interface CiWorkflowStep {
   readonly name: string | null;
   readonly uses: string | null;
   readonly run: string | null;
   readonly workingDirectory: string | null;
 }
 
-export interface CiWorkflowJob {
+interface CiWorkflowJob {
   readonly id: string;
   readonly name: string | null;
   readonly runsOn: unknown;

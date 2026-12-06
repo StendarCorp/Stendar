@@ -4,7 +4,7 @@ export const terminalReadPrompt = 'answer: ';
 export const drainedMarker = '<<DRAINED>>';
 export const readEndedMarker = '<<READ-ENDED>>';
 
-export type ReadEnding =
+type ReadEnding =
   | 'settled'
   | 'abandoned'
   | 'cancelled'

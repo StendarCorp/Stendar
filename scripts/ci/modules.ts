@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 export const modulesPath = 'scripts/ci/modules.json';
 
-export interface Registration {
+interface Registration {
   readonly namespace: string;
   readonly sourcePath: string;
   readonly targetInterface: string;

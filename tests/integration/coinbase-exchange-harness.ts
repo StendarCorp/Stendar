@@ -215,7 +215,7 @@ interface DurableIdentity {
   readonly callerRequestId: string;
 }
 
-export const newDurableIdentity = (label: string): DurableIdentity => ({
+const newDurableIdentity = (label: string): DurableIdentity => ({
   idempotencyKey: `idem-${label}-${randomUUID()}`,
   callerRequestId: `caller-${label}-${randomUUID()}`,
 });
@@ -369,7 +369,7 @@ export const planCoinbaseLimitBuy = (
     executionPosture: input.executionPosture,
   });
 
-export const proposeWithIdentity = async (
+const proposeWithIdentity = async (
   daemon: CoinbaseExchangeDaemon,
   planned: OutputRecord,
   identity: DurableIdentity,
@@ -561,7 +561,7 @@ export const planCoinbaseMarketBuy = (
     executionPosture,
   });
 
-export const permittingMarketControls = () => ({
+const permittingMarketControls = () => ({
   ...permittingControls(),
   liveOrderTypes: ['limit', 'market'],
 });
@@ -658,14 +658,14 @@ const blockerCodeOf = (action: OutputRecord): unknown => recordOf(action.blocker
 const filledQuantityOf = (action: OutputRecord): unknown =>
   recordOf(action.financialResult)?.filledQuantity;
 
-export const readParitySetting = async (daemon: CoinbaseExchangeDaemon): Promise<OutputRecord> => {
+const readParitySetting = async (daemon: CoinbaseExchangeDaemon): Promise<OutputRecord> => {
   const read = await humanInvoke(daemon, 'authority.valuation-settings.read', {});
   if (read.kind !== 'setting')
     throw new Error(`expected the parity setting ${JSON.stringify(read)}`);
   return requiredRecord(read.setting, 'the parity setting');
 };
 
-export const turnParityOff = async (daemon: CoinbaseExchangeDaemon): Promise<OutputRecord> =>
+const turnParityOff = async (daemon: CoinbaseExchangeDaemon): Promise<OutputRecord> =>
   requiredOutput(
     'authority.valuation-settings.disable-parity',
     await invokeAsHuman(
@@ -676,14 +676,14 @@ export const turnParityOff = async (daemon: CoinbaseExchangeDaemon): Promise<Out
     ),
   );
 
-export const turnParityOn = async (daemon: CoinbaseExchangeDaemon): Promise<OutputRecord> =>
+const turnParityOn = async (daemon: CoinbaseExchangeDaemon): Promise<OutputRecord> =>
   acceptControlChange(daemon, {
     kind: 'change_valuation_settings',
     setting: { asset: settlementAsset, connectorId: 'coinbase-advanced-trade', enabled: true },
     expectedVersion: numberField(await readParitySetting(daemon), 'version'),
   });
 
-export const disconnectConnection = async (
+const disconnectConnection = async (
   daemon: CoinbaseExchangeDaemon,
   acknowledgeOutstanding?: string,
 ): Promise<OutputRecord> =>

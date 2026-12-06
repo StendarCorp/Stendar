@@ -275,7 +275,7 @@ const within = <A, E, R>(
       }),
   );
 
-export class FailedAfterChange extends Error {
+class FailedAfterChange extends Error {
   public readonly failure: unknown;
   public readonly made: LostAnswerReport;
 
@@ -425,15 +425,15 @@ export const lostAmong = (failures: readonly unknown[]): InvocationOutcomeUnknow
   return unknowns.find((unknown) => unknown.code !== 'CONNECTION_LOST') ?? unknowns[0];
 };
 
-export const challengeLifetimeText = `${String(challengeLifetimeMilliseconds / 60_000)} minutes`;
+const challengeLifetimeText = `${String(challengeLifetimeMilliseconds / 60_000)} minutes`;
 
-export type RepeatedByDesign =
+type RepeatedByDesign =
   | 'recovery-codes-replace'
   | 'recovery-codes-invalidate'
   | 'audit-export'
   | 'emergency-self-stop';
 
-export type AgentCredentialStage =
+type AgentCredentialStage =
   | { readonly kind: 'lost-create' }
   | { readonly kind: 'created'; readonly requestId: string }
   | { readonly kind: 'failed-after-create'; readonly requestId: string }
@@ -483,10 +483,10 @@ const createdRequestCheck = (input: {
 }): string =>
   `This command created request ${input.requestId}. Do not run the command again: that creates a second request, and accepting both makes the change twice.${input.accepting ? ` The change can still complete for up to ${challengeLifetimeText}, while the decision challenge for this request lives.` : ''} Check the request with: stendar requests show ${posixWord(input.requestId)}. If it is still pending, accept it with: stendar requests decide ${posixWord(input.requestId)} --accept. A request is accepted at most once.`;
 
-export const credentialReceiptSteps = (requestId: string): string =>
+const credentialReceiptSteps = (requestId: string): string =>
   `Read the exact ID of that credential with: stendar requests receipt ${posixWord(requestId)}. If it says issued, revoke that credential with: stendar credential revoke <credential-id>. While it says pending, revoke nothing.`;
 
-export const credentialReceiptCheck = (requestId: string): string =>
+const credentialReceiptCheck = (requestId: string): string =>
   `If request ${requestId} issued a credential, this command did not print its secret, and that secret cannot be shown again. ${credentialReceiptSteps(requestId)}`;
 
 const repeatedByDesignSteps = {

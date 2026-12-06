@@ -75,7 +75,7 @@ export type DeclinedConfirmation = Exclude<TermsConfirmation, 'confirmed'>;
 
 export type DeclinedAcceptance = DeclinedConfirmation | 'kind-not-shown' | 'not-assignee';
 
-export interface TermsPage {
+interface TermsPage {
   readonly terms: readonly TermsText[];
   readonly next: TermsText;
 }

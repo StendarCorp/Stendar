@@ -158,7 +158,7 @@ const secretFor = (secret: string | undefined, credentialId: string): string | u
     ? secret
     : undefined;
 
-export type PreviousCredential =
+type PreviousCredential =
   | { readonly kind: 'none' }
   | { readonly kind: 'unreadable'; readonly reason: UnreadableReason }
   | {
@@ -222,7 +222,7 @@ export const notBoundNotice = (
 ): string =>
   `${path} named the credential ${credentialId}, which Stendar could not confirm is bound to the account ${account} (${bindingReasons[binding]}), so it revoked none. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${posixWord(credentialId)} if no other agent uses it.`;
 
-export const previousCredentialNotice = (
+const previousCredentialNotice = (
   path: string,
   previous: PreviousCredential,
 ): string | undefined => {

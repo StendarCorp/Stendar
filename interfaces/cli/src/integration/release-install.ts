@@ -456,7 +456,7 @@ const isWithin = (inner: string, outer: string): boolean => {
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
 };
 
-export type ReleaseCommand = 'install' | 'uninstall';
+type ReleaseCommand = 'install' | 'uninstall';
 
 type LocatedInstallation = Extract<InstallationLayout, { readonly kind: 'located' }>;
 

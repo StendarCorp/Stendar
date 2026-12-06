@@ -24,7 +24,6 @@ import {
   LivenessSchema,
   ProtocolErrorSchema,
   QueryRequestSchema,
-  QueryResultSchema,
   RecoveryRequestSchema,
   RecoveryResultSchema,
   WaitRequestSchema,
@@ -135,7 +134,7 @@ export interface ClientProtocolAuthenticationRequest {
   readonly peer?: PeerAccount;
 }
 
-export type LocalIpcSocketAccess = 'owner' | 'owner-and-group';
+type LocalIpcSocketAccess = 'owner' | 'owner-and-group';
 
 export interface TlsLocalIpcClientProtocolListenerOptions extends Omit<
   ClientProtocolListenerOptions,
@@ -1176,7 +1175,7 @@ const handleRequest = async (
     sendJson(
       response,
       200,
-      QueryResultSchema.parse(await options.query(query.data, principal)),
+      InvocationResultSchema.parse(await options.query(query.data, principal)),
       options.responseBytes,
     );
     return;
