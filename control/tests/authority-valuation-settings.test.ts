@@ -33,7 +33,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from './support/coordination-financial-harness.js';
 
 const recordedAt = '2026-11-12T12:00:00.000Z';
 

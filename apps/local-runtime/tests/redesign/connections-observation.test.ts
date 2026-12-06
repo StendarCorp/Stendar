@@ -47,7 +47,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type ReaderInput = Parameters<ConnectionObservationReader['read']>[0];

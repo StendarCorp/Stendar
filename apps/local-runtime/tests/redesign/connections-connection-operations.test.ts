@@ -77,7 +77,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 import { Secret } from '@stendar/control/resources';
 import { matching } from '../../../../tests/matchers.js';
 

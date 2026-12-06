@@ -26,11 +26,7 @@ import {
   type TransactionContext,
   type TrustedClockResource,
 } from '@stendar/control/resources';
-import {
-  initializeFreshSqliteProductDatabase,
-  openSqliteProductDatabase,
-  type SqliteProductDatabaseResource,
-} from '../../src/adapters/sqlite-product-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './sqlite-test-database.js';
 
 export const financialStart = Date.UTC(2026, 9, 8, 12);
 export const financialEpoch = 'financial-coordination-epoch';
@@ -42,7 +38,7 @@ export interface ClockReadings {
 }
 
 export interface FinancialHarness {
-  readonly resource: SqliteProductDatabaseResource;
+  readonly resource: SqliteTestDatabase;
   readonly access: FinancialCoordinationAccess;
   readonly clock: TrustedClockResource;
   readonly readings: ClockReadings;
@@ -107,14 +103,10 @@ export const withFinancialDatabase = async <A>(
     },
     readCheckpoint: () => Effect.succeed(null),
   };
-  await Effect.runPromise(
-    initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 }),
-  );
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
-        if (resource.kind !== 'healthy') throw new Error('expected a healthy database');
+        const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
         const access: FinancialCoordinationAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
