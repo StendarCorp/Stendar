@@ -948,7 +948,7 @@ describe('the phone page in headless Chrome', () => {
 
     expect(harness.stendar.stops()).toBe(1);
     expect(await harness.page.text()).toContain('stendar emergency resume');
-    expect(await harness.page.text()).toContain('No proposal waits for your decision.');
+    await harness.page.waitForText('No proposal waits for your decision.');
   }, 60_000);
 
   it('keeps going when the person turns the emergency stop down', async (context) => {
