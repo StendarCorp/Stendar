@@ -358,7 +358,7 @@ When an agent says that Stendar refused it, read the call record. The daemon wri
 tail ~/.local/state/stendar/calls.jsonl
 ```
 
-Each line is a JSON object. Its `timestamp` is when the daemon wrote the line. That is when the call ended, except for a line of held waits, which the daemon writes up to a minute later. Its `context` holds:
+Each line is a JSON object. Its `timestamp` is when the daemon wrote the line. That is when the call ended, except for a line of held waits, which the daemon writes up to about a minute after the latest of those waits ended. Its `context` holds:
 
 - `facility`: `describe`, `invoke`, `query`, `recover`, or `wait`.
 - `operation`: the operation the call named, or `recordType` and `recordId` for a wait. A request whose body is JSON but not a valid request names neither.
@@ -367,7 +367,7 @@ Each line is a JSON object. Its `timestamp` is when the daemon wrote the line. T
 - `durationMs`: the milliseconds from the request to the end of the call.
 - `answeredByDeadline`: `true` when the daemon answered the client with `REQUEST_TIMEOUT` before the call ended, because the call passed the handler deadline or the connection stalled. The `outcome` still says how the call ended, so an order the client saw time out can show `accepted`.
 - `requestId` and `traceId`: the call's request ID and trace ID, when the request or the daemon's result has them.
-- `folded`: how many other waits on the same record by the same principal this line stands for. A client that waits for a decision asks again each second. So the daemon writes the first `wait-ended` line for a principal and record at once, holds the `wait-ended` answers that follow for a minute, and then writes the latest of them with the count of the others. Any other outcome for that record, and an answer by the deadline, ends the minute early and gets its own line.
+- `folded`: how many other waits on the same record by the same principal this line stands for. A client that waits for a decision asks again each second. So the daemon writes the first `wait-ended` line for a principal and record at once, holds the `wait-ended` answers that follow for a minute, and then writes the latest of them with the count of the others. A client that keeps waiting gets one such line a minute. Any other outcome for that principal and record, and an answer by the deadline, ends the minute early: the daemon writes the held line first, then the new call on its own line. When more than 256 principal and record pairs are held at once, the daemon writes the oldest early.
 
 A line never holds the call's input, its output, or a secret. Every value in it is an identifier, a code, a number, or `true`, and the daemon log's redaction of secret-shaped values runs over each line. The record leaves out liveness checks, capability lists, login and enrollment, and `RATE_LIMITED` answers. It also leaves out requests that the credential check refuses and requests refused before it, such as a body that is too large or is not JSON, because the daemon does not know who sent them. So a flood of refused requests cannot push the calls out of the file.
 

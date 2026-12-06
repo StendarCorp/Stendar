@@ -73,10 +73,11 @@ const waitEnded = (outcome: CallOutcome): boolean =>
 
 export interface CallRecorder {
   readonly record: (call: ListenerCall) => void;
-  readonly closeEndedWaits: () => void;
+  readonly close: () => void;
 }
 
-export const heldWaitMilliseconds = 60_000;
+const heldWaitMilliseconds = 60_000;
+const heldWaitCheckMilliseconds = 1_000;
 
 interface HeldWaits {
   readonly openedAt: number;
@@ -167,7 +168,10 @@ export const createCallRecorder = (input: {
   };
   const closeEnded = (at: number): void => {
     for (const [key, window] of windows) {
-      if (at - window.openedAt >= heldWaitMilliseconds) close(key, window);
+      if (at - window.openedAt < heldWaitMilliseconds) continue;
+      close(key, window);
+      if (window.latest !== undefined)
+        windows.set(key, { openedAt: at, held: 0, latest: undefined });
     }
   };
   const closeOldestBeyondLimit = (): void => {
@@ -198,10 +202,14 @@ export const createCallRecorder = (input: {
     write(call, 0);
   };
 
+  const check = setInterval(() => {
+    closeEnded(now());
+  }, heldWaitCheckMilliseconds);
+
   return {
     record,
-    closeEndedWaits: () => {
-      closeEnded(now());
+    close: () => {
+      clearInterval(check);
     },
   };
 };

@@ -377,6 +377,10 @@
             "context": "source",
             "owners": [
               {
+                "path": "apps/local-runtime/src/adapters/call-record.ts",
+                "reason": "checks each second for held wait answers whose minute has ended and writes them to the call record"
+              },
+              {
                 "path": "apps/local-runtime/src/adapters/client-protocol-listener.ts",
                 "reason": "bounds each client request and closes a stalled socket on its deadline"
               },

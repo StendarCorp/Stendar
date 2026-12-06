@@ -179,7 +179,7 @@ import {
   type ClientProtocolListenerOptions,
 } from '../adapters/client-protocol-listener.js';
 import { loadPeerUidReader } from '../adapters/peer-uid.js';
-import { createCallRecorder, heldWaitMilliseconds } from '../adapters/call-record.js';
+import { createCallRecorder } from '../adapters/call-record.js';
 import {
   admitOnceClockStabilizes,
   serveInheritedEnrollmentAdmission,
@@ -1840,12 +1840,11 @@ export const productionDaemon = (
     });
     const daemonStartupNonce = startupNonce(input.env ?? process.env);
     const peerUidReader = layout.profile === 'system' ? loadPeerUidReader() : undefined;
-    const callRecord = callRecorderWarningOncePerCode(input.logger, layout.stateDirectory);
-    yield* Effect.acquireRelease(
-      Effect.sync(() => setInterval(callRecord.closeEndedWaits, heldWaitMilliseconds)),
-      (timer) =>
+    const callRecord = yield* Effect.acquireRelease(
+      Effect.sync(() => callRecorderWarningOncePerCode(input.logger, layout.stateDirectory)),
+      (recorder) =>
         Effect.sync(() => {
-          clearInterval(timer);
+          recorder.close();
         }),
     );
     const openListener = () =>

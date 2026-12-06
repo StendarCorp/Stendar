@@ -15,16 +15,19 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { callRecordPath } from '@stendar/client-protocol/installation';
-import { createCallRecorder } from '../../src/adapters/call-record.js';
+import { createCallRecorder, type CallRecorder } from '../../src/adapters/call-record.js';
 import type { ListenerCall } from '../../src/adapters/client-protocol-listener.js';
 
 const roots: string[] = [];
 const descriptors: number[] = [];
+const recorders: CallRecorder[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
+  for (const recorder of recorders.splice(0)) recorder.close();
   for (const descriptor of descriptors.splice(0)) closeSync(descriptor);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -57,10 +60,10 @@ const recorder = (directory: string) => {
     },
     now: () => clock,
   });
+  recorders.push(recorder);
   return {
     record: recorder.record,
     failures,
-    minuteEnded: recorder.closeEndedWaits,
     at: (milliseconds: number) => {
       clock = milliseconds;
     },
@@ -117,10 +120,10 @@ const writtenWait = (
 });
 
 describe('the call record writer', () => {
-  it('writes the first wait-ended line of a principal and record at once, holds the next ones for 60 seconds, then writes the latest with the count of the others', async () => {
+  it('writes the first wait-ended line of a principal and record at once, then one line a minute for a client that keeps waiting, each the latest wait with the count of the others', async () => {
     const directory = stateDirectory();
     const calls = recorder(directory);
-    for (let second = 0; second <= 60; second += 1) {
+    for (let second = 0; second <= 120; second += 1) {
       calls.at(second * 1000);
       calls.record(waitOn({ durationMs: second }));
     }
@@ -129,11 +132,12 @@ describe('the call record writer', () => {
     expect(recordedLines(directory)).toEqual([
       writtenWait({ durationMs: 0 }),
       writtenWait({ durationMs: 59, folded: 58 }),
-      writtenWait({ durationMs: 60 }),
+      writtenWait({ durationMs: 119, folded: 59 }),
     ]);
   });
 
-  it('writes the held waits of a principal and record when their minute ends with no later call', async () => {
+  it('writes the held waits of a principal and record within a second of the end of their minute when no call follows', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const directory = stateDirectory();
     const calls = recorder(directory);
     calls.record(waitOn({ durationMs: 0 }));
@@ -141,8 +145,11 @@ describe('the call record writer', () => {
       calls.at(second * 1000);
       calls.record(waitOn({ durationMs: second }));
     }
+    calls.at(59_999);
+    vi.advanceTimersByTime(1000);
+    await expect.poll(() => recordedLines(directory)).toEqual([writtenWait({ durationMs: 0 })]);
     calls.at(60_000);
-    calls.minuteEnded();
+    vi.advanceTimersByTime(1000);
 
     await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(2);
     expect(recordedLines(directory)).toEqual([
@@ -204,6 +211,11 @@ describe('the call record writer', () => {
         writtenWait({ recordId: 'record-first', durationMs: 0 }),
         writtenWait({ recordId: 'record-first', durationMs: 1 }),
       ]);
+    expect(recordedLines(directory).filter((line) => line.recordId !== 'record-first')).toEqual(
+      Array.from({ length: 256 }, (_, index) =>
+        writtenWait({ recordId: `record-${index}`, durationMs: 2 }),
+      ),
+    );
   });
 
   it('folds the waits of each principal and record apart from every other', async () => {
