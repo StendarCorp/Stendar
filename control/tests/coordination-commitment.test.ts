@@ -59,7 +59,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from './support/coordination-financial-harness.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();

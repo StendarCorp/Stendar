@@ -73,8 +73,8 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
-import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+} from './support/coordination-financial-harness.js';
+import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();

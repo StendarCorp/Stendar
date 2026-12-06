@@ -76,10 +76,11 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
-import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+} from './support/coordination-financial-harness.js';
+import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+const withdrawalKey = ['withdraw', 'key', '1'].join('-');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;
 const workerInstance = 'worker-instance-1';
@@ -771,7 +772,7 @@ describe('creator withdrawal transition', () => {
       const { action } = await executingAction(harness);
       const before = await durableState(harness, action.record.id);
 
-      const result = await withdraw(harness, stopInput(agent, action, 'withdraw-key-1'));
+      const result = await withdraw(harness, stopInput(agent, action, withdrawalKey));
 
       expect(result).toMatchObject({
         kind: 'not_withdrawable',
@@ -786,7 +787,7 @@ describe('creator withdrawal transition', () => {
       const action = await pendingAction(harness);
       const before = await durableState(harness, action.record.id);
 
-      const result = await withdraw(harness, stopInput(human, action, 'withdraw-key-1'));
+      const result = await withdraw(harness, stopInput(human, action, withdrawalKey));
 
       expect(result).toStrictEqual({ kind: 'unknown' });
       expect(await durableState(harness, action.record.id)).toStrictEqual(before);
@@ -796,7 +797,7 @@ describe('creator withdrawal transition', () => {
   it('replays a repeated withdrawal key as withdrawn with replayed true and writes no binding or audit record', async () => {
     await withFinancialDatabase(async (harness) => {
       const action = await pendingAction(harness);
-      const input = stopInput(agent, action, 'withdraw-key-1');
+      const input = stopInput(agent, action, withdrawalKey);
       await withdraw(harness, input);
       const written = await durableState(harness, action.record.id);
 
@@ -1128,7 +1129,7 @@ describe('creator withdrawal of a routed proposal', () => {
 
       const result = await withdraw(
         harness.financial,
-        stopInput(harness.agent, action, 'withdraw-key-1'),
+        stopInput(harness.agent, action, withdrawalKey),
       );
 
       expect(result).toMatchObject({
@@ -1153,11 +1154,11 @@ describe('creator withdrawal of a routed proposal', () => {
           workspace_id: 'default',
           operation_id: 'action.withdraw',
           operation_contract_digest: operationContractDigest,
-          idempotency_key: 'withdraw-key-1',
+          idempotency_key: withdrawalKey,
           intent_digest: intentDigestFor(action.record.id),
           target_kind: 'action',
           target_id: action.record.id,
-          caller_request_id: 'caller-withdraw-key-1',
+          caller_request_id: `caller-${withdrawalKey}`,
         },
       ]);
       const audits = await stopAudits(harness.financial);
@@ -1182,7 +1183,7 @@ describe('creator withdrawal of a routed proposal', () => {
 
       const result = await withdraw(
         harness.financial,
-        stopInput(otherAgent, action, 'withdraw-key-1'),
+        stopInput(otherAgent, action, withdrawalKey),
       );
 
       expect(result).toStrictEqual({ kind: 'unknown' });
@@ -1197,7 +1198,7 @@ describe('creator withdrawal of a routed proposal', () => {
     await withDecisions(async (harness) => {
       const action = await routedProposal(harness);
       const signed = await challengeFor(harness, action);
-      await withdraw(harness.financial, stopInput(harness.agent, action, 'withdraw-key-1'));
+      await withdraw(harness.financial, stopInput(harness.agent, action, withdrawalKey));
 
       const result = await approve(harness, action, signed);
 
@@ -1220,7 +1221,7 @@ describe('creator withdrawal of a routed proposal', () => {
 
       const result = await withdraw(
         harness.financial,
-        stopInput(harness.agent, action, 'withdraw-key-1'),
+        stopInput(harness.agent, action, withdrawalKey),
       );
 
       expect(result).toMatchObject({

@@ -269,15 +269,19 @@ describe('generated secret filename policy', () => {
       ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
     ];
     const read = () => current.map((fixture) => fixture.matchParts.join('')).join('\n');
-    const heldThere = (path: string, held: string) => path === moved && held === secret;
+    const heldThere = (path: string, held: string) =>
+      history.paths.includes(path) && held === secret;
 
     expect(findFixtureProblems({ files, read, inHistory: heldThere })).toEqual([]);
     expect(findFixtureProblems({ files: [...files, moved], read, inHistory: heldThere })).toEqual([
       `${moved} is a tracked file, but its fixture is a history scanner fixture, which only the git history scan reads. Build the secret at run time in that file, or move the fixture to scannerFixtures`,
     ]);
-    expect(findFixtureProblems({ files, read, inHistory: () => false })).toEqual([
-      `${moved} never held the secret its history scanner fixture names in the history of HEAD. Remove the fixture`,
-    ]);
+    expect(findFixtureProblems({ files, read, inHistory: () => false })).toEqual(
+      history.paths.map(
+        (path) =>
+          `${path} never held the secret its history scanner fixture names in the history of HEAD. Remove the fixture`,
+      ),
+    );
   });
 
   it('lets the git history scan pass a history fixture secret at its old path while the working-tree configuration still reports it', () => {

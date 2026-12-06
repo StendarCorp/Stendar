@@ -56,7 +56,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const noOpenActions = (context: TransactionContext): Unchanged<'connection_open_actions'> => {
