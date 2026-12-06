@@ -1,11 +1,37 @@
 import { describe, expect, it } from 'vitest';
 
+import { baselineAssignments } from '../src/baseline-assignments.js';
 import { compoundKeyCandidates, nextKeyCandidate } from '../src/compound-key-candidates.js';
 import { sanitizeErrorText } from '../src/errors.js';
 import { keyedValueProbes } from '../src/keyed-value-probes.js';
 import { collectKeyedSpans } from '../src/keyed-value-scans.js';
 
 describe('compound key candidates', () => {
+  it('keeps the baseline and nested restrictions on assignment operators', () => {
+    const operators = [
+      [':', 1, true, true],
+      ['=', 1, true, true],
+      ['=>', 2, false, true],
+      [':>', 1, false, true],
+      ['：', 1, false, true],
+      ['+=', 2, false, false],
+      ['||=', 3, false, false],
+      ['??=', 3, false, false],
+    ] as const;
+    const key = 'token';
+    for (const [operator, width, baseline, nested] of operators) {
+      const text = `${key}${operator} west`;
+      const candidates = compoundKeyCandidates(text, keyedValueProbes(text));
+      expect(
+        [...baselineAssignments(text)].map(({ key, start, end }) => [key, text.slice(start, end)]),
+      ).toEqual(baseline ? [[key, 'west']] : []);
+      expect(candidates.assignmentAt(0)?.resumeAt).toBe(key.length + width);
+      expect(candidates.nestedAssignmentAt(0)?.valueStart).toBe(
+        nested ? key.length + width : undefined,
+      );
+    }
+  });
+
   it('uses the same leading key characters for a capture and word-list recovery', () => {
     const text = 'seed: maple 2d = north; room: west';
     const probes = keyedValueProbes(text);
@@ -114,5 +140,23 @@ describe('compound key candidates', () => {
     ]);
     expect(capturedUnits).toBe('roompasswordroute'.length);
     expect(sanitizeErrorText(fixture)).toBe('room=west, password="[REDACTED]", route=east');
+  });
+
+  it('preserves assignment lookahead from every code-unit boundary in ordinary text', () => {
+    const samples = [
+      'route\u200d\u{e0001}\u{e007f}\t： east',
+      'color\u{1f7e9} = green',
+      'area\n => west',
+      'entry\u200e notes',
+      `${'Library floor plan'.padEnd(63)}\u{e0001}： north`,
+    ];
+    const originalAhead = /^[\s\p{Cf}]*(?:=>|[:=\uff1a])/u;
+    for (const text of samples) {
+      const { assignmentAheadAt } = keyedValueProbes(text);
+      const positions = Array.from({ length: text.length + 1 }, (_, index) => index);
+      expect(positions.map(assignmentAheadAt)).toEqual(
+        positions.map((index) => originalAhead.test(text.slice(index))),
+      );
+    }
   });
 });

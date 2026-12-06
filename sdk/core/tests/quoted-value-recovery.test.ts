@@ -62,22 +62,4 @@ describe('quoted value recovery', () => {
     );
     expect(visits).toEqual(starts.slice(1));
   });
-
-  it('preserves assignment lookahead from every code-unit boundary in ordinary text', () => {
-    const samples = [
-      'route\u200d\u{e0001}\u{e007f}\t： east',
-      'color\u{1f7e9} = green',
-      'area\n => west',
-      'entry\u200e notes',
-      `${'Library floor plan'.padEnd(63)}\u{e0001}： north`,
-    ];
-    const originalAhead = /^[\s\p{Cf}]*(?:=>|[:=\uff1a])/u;
-    for (const text of samples) {
-      const { assignmentAheadAt } = keyedValueProbes(text);
-      const positions = Array.from({ length: text.length + 1 }, (_, index) => index);
-      expect(positions.map(assignmentAheadAt)).toEqual(
-        positions.map((index) => originalAhead.test(text.slice(index))),
-      );
-    }
-  });
 });

@@ -1,5 +1,6 @@
 import { characterRunEndLookup } from './character-run-end.js';
 import {
+  assignmentOperatorEndAt,
   isUnquotedValueDelimiter,
   isWhitespace,
   startsComment,
@@ -33,13 +34,16 @@ export function* baselineAssignments(text: string): IterableIterator<BaselineAss
       index += 1;
       continue;
     }
-    const operator = afterWhitespace(index + key.length);
-    const delimiter = text.charAt(operator);
-    if ((delimiter !== ':' && delimiter !== '=') || text.charAt(operator + 1) === '>') {
+    const operatorEnd = assignmentOperatorEndAt(
+      text,
+      afterWhitespace(index + key.length),
+      'baseline',
+    );
+    if (operatorEnd === undefined) {
       index += 1;
       continue;
     }
-    const start = afterWhitespace(operator + 1);
+    const start = afterWhitespace(operatorEnd);
     if (startsComment(text, start)) {
       index += 1;
       continue;

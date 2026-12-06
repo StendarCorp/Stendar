@@ -25,6 +25,25 @@ export const isKeyLeadCharacter = (character: string): boolean =>
 export const isUnquotedValueDelimiter = (character: string): boolean =>
   UNQUOTED_VALUE_DELIMITERS.has(character) || isWhitespace(character);
 
+export const assignmentOperatorEndAt = (
+  text: Pick<string, 'charAt'>,
+  start: number,
+  form: 'baseline' | 'nested' | 'compound',
+): number | undefined => {
+  const first = text.charAt(start);
+  if (ASSIGNMENT_CHARACTERS.has(first)) {
+    const second = text.charAt(start + 1);
+    if (form === 'baseline' && (first === '\uff1a' || second === '>')) return undefined;
+    return start + (first === '=' && second === '>' ? 2 : 1);
+  }
+  if (form !== 'compound') return undefined;
+  const second = text.charAt(start + 1);
+  if (first === '+' && second === '=') return start + 2;
+  if ((first === '|' || first === '?') && second === first && text.charAt(start + 2) === '=')
+    return start + 3;
+  return undefined;
+};
+
 export const startsComment = (text: Pick<string, 'charAt'>, start: number): boolean => {
   if (text.charAt(start) !== '/' || text.charAt(start + 1) !== '/') return false;
   const following = text.charAt(start + 2);

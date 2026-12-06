@@ -1,5 +1,6 @@
 import { characterRunEndLookup } from './character-run-end.js';
 import {
+  assignmentOperatorEndAt,
   isKeyLeadCharacter,
   QUOTE_CHARACTER_SET,
   type KeyedValueProbes,
@@ -113,22 +114,10 @@ export const compoundKeyCandidates = (text: CandidateText, probes: KeyedValuePro
     return text.charAt(end - 1) === text.charAt(openingEnd - 1) ? end : undefined;
   };
 
-  const assignmentEndAt = (operator: number, allowAugmented: boolean): number | undefined => {
-    const first = text.charAt(operator);
-    const second = text.charAt(operator + 1);
-    if (first === '=') return operator + (second === '>' ? 2 : 1);
-    if (first === ':' || first === '\uff1a') return operator + 1;
-    if (!allowAugmented) return undefined;
-    if (first === '+' && second === '=') return operator + 2;
-    if ((first === '|' || first === '?') && second === first && text.charAt(operator + 2) === '=')
-      return operator + 3;
-    return undefined;
-  };
-
   const assignmentOperatorEnd = (start: number): number | undefined => {
     const bracket = afterWhitespace(start);
     const operator = afterAssignmentSpacing(text.charAt(bracket) === ']' ? bracket + 1 : start);
-    return assignmentEndAt(operator, true);
+    return assignmentOperatorEndAt(text, operator, 'compound');
   };
 
   const nestedAssignmentAt: KeyCandidateAt = (start) => {
@@ -138,7 +127,7 @@ export const compoundKeyCandidates = (text: CandidateText, probes: KeyedValuePro
     if (!KEY_FIRST.test(text.charAt(nameStart))) return undefined;
     const nameEnd = afterKey(nameStart);
     const operator = afterAssignmentSpacing(quoteEndAt(nameEnd) ?? nameEnd);
-    const end = assignmentEndAt(operator, false);
+    const end = assignmentOperatorEndAt(text, operator, 'nested');
     if (end === undefined) return undefined;
     return record(start, nameStart, nameEnd, end, end, false, quoted);
   };
