@@ -983,9 +983,17 @@ const describedContract = async (
   const description = await session.client.describe(operationId);
   if (description.kind !== 'operation-described') return { kind: 'undescribed' };
   const artifact = DescribedRecoverySchema.safeParse(description.artifact);
+  if (!artifact.success) {
+    throw new ClientProtocolError({
+      status: 200,
+      code: 'MALFORMED_RESPONSE',
+      message: 'described contract has no lifecycle recovery',
+      cause: artifact.error,
+    });
+  }
   const operation = {
     contract: description.contract,
-    recoverable: artifact.success && recoversByIdempotencyKey(artifact.data.lifecycle),
+    recoverable: recoversByIdempotencyKey(artifact.data.lifecycle),
   };
   if (cacheMatchesSession()) described.contracts.set(operationId, operation);
   return { kind: 'described', ...operation };

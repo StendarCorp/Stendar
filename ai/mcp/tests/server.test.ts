@@ -121,6 +121,7 @@ const registration = makeOperationRegistry(
     proposalCardAnswerContract,
   ].map((contract) => ({ contract, handler: neverRun })),
 );
+const READ_ARTIFACT = { lifecycle: { recovery: { kind: 'not-applicable' } } } as const;
 const principal = {
   revision: 'safe-principal-summary.v1',
   kind: 'safe-principal-summary',
@@ -190,7 +191,7 @@ const readyDaemon =
       return ok({
         kind: 'operation-described',
         contract: reference(request.operationId, state.character),
-        artifact: registration.describe(request.operationId)?.artifact ?? {},
+        artifact: registration.describe(request.operationId)?.artifact ?? READ_ARTIFACT,
       });
     }
     if (request.kind === 'invoke') {
@@ -1931,6 +1932,31 @@ describe('stendar_query recover', () => {
             },
       ),
     );
+  });
+
+  it('rejects the check as a malformed runtime answer, never as an operation without a key lookup, and sends no recovery when the described lifecycle does not parse', async () => {
+    const ready = queryServer((request) => {
+      if (request.kind === 'describe' && request.operationId === 'action.propose') {
+        return ok({
+          kind: 'operation-described',
+          contract: reference('action.propose', 'a'),
+          artifact: { lifecycle: { recovery: { kind: 'unknown-recovery' } } },
+        });
+      }
+      return request.kind === 'recover' ? ok({ kind: 'record-unknown' }) : undefined;
+    });
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, RECOVER_PROPOSAL);
+
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_query',
+      operation: 'action.propose',
+      outcome: 'rejected',
+      error: { code: 'MALFORMED_RESPONSE', retryable: true, fieldIssues: [] },
+      next: null,
+    });
+    expect(recoveriesOf(ready.daemon.requests)).toEqual([]);
   });
 
   it('refuses recover of an emergency stop with a field issue that names authority.emergency.list as the check', async () => {
