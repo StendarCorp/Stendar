@@ -65,6 +65,7 @@ export {
   reversedBySelf,
 } from './operation-contract.js';
 export type {
+  KeyRecoveryLifecycle,
   OperationContract,
   OperationDefinition,
   OperationHandler,
