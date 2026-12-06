@@ -15,8 +15,8 @@
   content: '';
   flex: none;
   height: calc(var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));
-  aspect-ratio: 240 / 314;
-  background: url('/stendar-logo.png') center / contain no-repeat;
+  aspect-ratio: 1;
+  background: url('/favicon.png') center / contain no-repeat;
 }
 
 .social-icons a {
