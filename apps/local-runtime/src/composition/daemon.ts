@@ -179,7 +179,7 @@ import {
   type ClientProtocolListenerOptions,
 } from '../adapters/client-protocol-listener.js';
 import { loadPeerUidReader } from '../adapters/peer-uid.js';
-import { createCallRecorder } from '../adapters/call-record.js';
+import { createCallRecorder, heldWaitMilliseconds } from '../adapters/call-record.js';
 import {
   admitOnceClockStabilizes,
   serveInheritedEnrollmentAdmission,
@@ -1840,7 +1840,14 @@ export const productionDaemon = (
     });
     const daemonStartupNonce = startupNonce(input.env ?? process.env);
     const peerUidReader = layout.profile === 'system' ? loadPeerUidReader() : undefined;
-    const recordCall = callRecorderWarningOncePerCode(input.logger, layout.stateDirectory);
+    const callRecord = callRecorderWarningOncePerCode(input.logger, layout.stateDirectory);
+    yield* Effect.acquireRelease(
+      Effect.sync(() => setInterval(callRecord.closeEndedWaits, heldWaitMilliseconds)),
+      (timer) =>
+        Effect.sync(() => {
+          clearInterval(timer);
+        }),
+    );
     const openListener = () =>
       createTlsLocalIpcClientProtocolListener({
         authenticate: async (credential, request) => {
@@ -1920,7 +1927,7 @@ export const productionDaemon = (
           },
           connections: connectionOperations,
         }),
-        recordCall,
+        recordCall: callRecord.record,
         shutdownBoundMs: input.shutdownBoundMs ?? PRODUCTION_SHUTDOWN_BOUND_MS,
         ...(daemonStartupNonce === undefined ? {} : { startupNonce: daemonStartupNonce }),
         socketPath: layout.socketPath,

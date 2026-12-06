@@ -50,7 +50,7 @@ const recordedLines = (directory: string) =>
 const recorder = (directory: string) => {
   let clock = 0;
   const failures: string[] = [];
-  const record = createCallRecorder({
+  const recorder = createCallRecorder({
     stateDirectory: directory,
     onWriteFailure: (code) => {
       failures.push(code);
@@ -58,8 +58,9 @@ const recorder = (directory: string) => {
     now: () => clock,
   });
   return {
-    record,
+    record: recorder.record,
     failures,
+    minuteEnded: recorder.closeEndedWaits,
     at: (milliseconds: number) => {
       clock = milliseconds;
     },
@@ -82,13 +83,14 @@ const waitOn = (
     readonly principalId?: string;
     readonly recordId?: string;
     readonly answer?: 'wait-ended' | 'changed';
+    readonly durationMs?: number;
   } = {},
 ): ListenerCall => ({
   facility: 'wait',
   record: { recordType: 'control-change', recordId: input.recordId ?? 'record-1' },
   principal: { kind: 'agent', id: input.principalId ?? 'agent-1' },
   outcome: { kind: 'answered', answer: input.answer ?? 'wait-ended' },
-  durationMs: 1000,
+  durationMs: input.durationMs ?? 1000,
   requestId: 'wait-request',
   traceId: null,
   answeredByDeadline: false,
@@ -100,6 +102,7 @@ const writtenWait = (
     readonly recordId?: string;
     readonly outcome?: string;
     readonly folded?: number;
+    readonly durationMs?: number;
   } = {},
 ) => ({
   facility: 'wait',
@@ -108,41 +111,99 @@ const writtenWait = (
   principalKind: 'agent',
   principalId: input.principalId ?? 'agent-1',
   outcome: input.outcome ?? 'wait-ended',
-  durationMs: 1000,
+  durationMs: input.durationMs ?? 1000,
   requestId: 'wait-request',
   ...(input.folded === undefined ? {} : { folded: input.folded }),
 });
 
 describe('the call record writer', () => {
-  it('writes one wait-ended line per principal and record each 60 seconds and puts the count of the waits it folded on the next line it writes for them', async () => {
+  it('writes the first wait-ended line of a principal and record at once, holds the next ones for 60 seconds, then writes the latest with the count of the others', async () => {
     const directory = stateDirectory();
     const calls = recorder(directory);
     for (let second = 0; second <= 60; second += 1) {
       calls.at(second * 1000);
-      calls.record(waitOn());
+      calls.record(waitOn({ durationMs: second }));
     }
-
-    await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(2);
-    expect(recordedLines(directory)).toEqual([writtenWait(), writtenWait({ folded: 59 })]);
-  });
-
-  it('writes the next other wait outcome with the folded count, then writes the following wait-ended at once', async () => {
-    const directory = stateDirectory();
-    const calls = recorder(directory);
-    calls.record(waitOn());
-    calls.at(1000);
-    calls.record(waitOn());
-    calls.at(2000);
-    calls.record(waitOn({ answer: 'changed' }));
-    calls.at(3000);
-    calls.record(waitOn());
 
     await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(3);
     expect(recordedLines(directory)).toEqual([
-      writtenWait(),
-      writtenWait({ outcome: 'changed', folded: 1 }),
-      writtenWait(),
+      writtenWait({ durationMs: 0 }),
+      writtenWait({ durationMs: 59, folded: 58 }),
+      writtenWait({ durationMs: 60 }),
     ]);
+  });
+
+  it('writes the held waits of a principal and record when their minute ends with no later call', async () => {
+    const directory = stateDirectory();
+    const calls = recorder(directory);
+    calls.record(waitOn({ durationMs: 0 }));
+    for (let second = 1; second <= 10; second += 1) {
+      calls.at(second * 1000);
+      calls.record(waitOn({ durationMs: second }));
+    }
+    calls.at(60_000);
+    calls.minuteEnded();
+
+    await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(2);
+    expect(recordedLines(directory)).toEqual([
+      writtenWait({ durationMs: 0 }),
+      writtenWait({ durationMs: 10, folded: 9 }),
+    ]);
+  });
+
+  it('writes the held waits before any other wait outcome on the same record, and writes that outcome on its own line', async () => {
+    const directory = stateDirectory();
+    const calls = recorder(directory);
+    calls.record(waitOn({ durationMs: 0 }));
+    calls.at(1000);
+    calls.record(waitOn({ durationMs: 1 }));
+    calls.at(2000);
+    calls.record(waitOn({ durationMs: 2 }));
+    calls.at(3000);
+    calls.record(waitOn({ answer: 'changed', durationMs: 3 }));
+    calls.at(4000);
+    calls.record(waitOn({ durationMs: 4 }));
+
+    await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(4);
+    expect(recordedLines(directory)).toEqual([
+      writtenWait({ durationMs: 0 }),
+      writtenWait({ durationMs: 2, folded: 1 }),
+      writtenWait({ outcome: 'changed', durationMs: 3 }),
+      writtenWait({ durationMs: 4 }),
+    ]);
+  });
+
+  it('never holds a wait that the handler deadline answered, so its line keeps the mark', async () => {
+    const directory = stateDirectory();
+    const calls = recorder(directory);
+    calls.record(waitOn({ durationMs: 0 }));
+    calls.at(1000);
+    calls.record({ ...waitOn({ durationMs: 1 }), answeredByDeadline: true });
+
+    await expect.poll(() => recordedLines(directory).length).toBeGreaterThanOrEqual(2);
+    expect(recordedLines(directory)).toEqual([
+      writtenWait({ durationMs: 0 }),
+      { ...writtenWait({ durationMs: 1 }), answeredByDeadline: true },
+    ]);
+  });
+
+  it('writes the held waits of the oldest principal and record instead of dropping them when more than 256 hold waits', async () => {
+    const directory = stateDirectory();
+    const calls = recorder(directory);
+    calls.record(waitOn({ recordId: 'record-first', durationMs: 0 }));
+    calls.at(1);
+    calls.record(waitOn({ recordId: 'record-first', durationMs: 1 }));
+    for (let index = 0; index < 256; index += 1) {
+      calls.at(2 + index);
+      calls.record(waitOn({ recordId: `record-${index}`, durationMs: 2 }));
+    }
+
+    await expect
+      .poll(() => recordedLines(directory).filter((line) => line.recordId === 'record-first'))
+      .toEqual([
+        writtenWait({ recordId: 'record-first', durationMs: 0 }),
+        writtenWait({ recordId: 'record-first', durationMs: 1 }),
+      ]);
   });
 
   it('folds the waits of each principal and record apart from every other', async () => {

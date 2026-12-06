@@ -12,7 +12,6 @@ import type { CallOutcome, ListenerCall } from './client-protocol-listener.js';
 const callRecordByteLimit = 1_048_576;
 
 const pendingLineLimit = 1_000;
-const waitFoldMilliseconds = 60_000;
 const foldedWaitKeyLimit = 256;
 const ownerOnlyMode = 0o600;
 const callRecordOpenFlags =
@@ -72,9 +71,17 @@ const waitKey = (call: ListenerCall): string | undefined =>
 const waitEnded = (outcome: CallOutcome): boolean =>
   outcome.kind === 'answered' && outcome.answer === 'wait-ended';
 
-interface FoldedWaits {
-  readonly writtenAt: number;
-  readonly folded: number;
+export interface CallRecorder {
+  readonly record: (call: ListenerCall) => void;
+  readonly closeEndedWaits: () => void;
+}
+
+export const heldWaitMilliseconds = 60_000;
+
+interface HeldWaits {
+  readonly openedAt: number;
+  readonly held: number;
+  readonly latest: ListenerCall | undefined;
 }
 
 const appendLines = async (stateDirectory: string, lines: Buffer): Promise<void> => {
@@ -103,7 +110,7 @@ export const createCallRecorder = (input: {
   readonly stateDirectory: string;
   readonly onWriteFailure: (code: string) => void;
   readonly now?: () => number;
-}): ((call: ListenerCall) => void) => {
+}): CallRecorder => {
   const now = input.now ?? (() => performance.now());
   const pending: Buffer[] = [];
   let draining = false;
@@ -149,39 +156,52 @@ export const createCallRecorder = (input: {
     },
   );
 
-  const folds = new Map<string, FoldedWaits>();
-  const forgetOldFolds = (at: number): void => {
-    if (folds.size <= foldedWaitKeyLimit) return;
-    for (const [key, fold] of folds) {
-      if (folds.size <= foldedWaitKeyLimit && at - fold.writtenAt < waitFoldMilliseconds) return;
-      folds.delete(key);
-    }
-  };
   const write = (call: ListenerCall, folded: number): void => {
     logger.info('call', lineContext(call, folded));
   };
 
-  return (call) => {
+  const windows = new Map<string, HeldWaits>();
+  const close = (key: string, window: HeldWaits): void => {
+    windows.delete(key);
+    if (window.latest !== undefined) write(window.latest, window.held - 1);
+  };
+  const closeEnded = (at: number): void => {
+    for (const [key, window] of windows) {
+      if (at - window.openedAt >= heldWaitMilliseconds) close(key, window);
+    }
+  };
+  const closeOldestBeyondLimit = (): void => {
+    for (const [key, window] of windows) {
+      if (windows.size <= foldedWaitKeyLimit) return;
+      close(key, window);
+    }
+  };
+  const record = (call: ListenerCall): void => {
+    closeEnded(now());
     const key = waitKey(call);
     if (key === undefined) {
       write(call, 0);
       return;
     }
-    const fold = folds.get(key);
-    const folded = fold?.folded ?? 0;
-    if (!waitEnded(call.outcome)) {
-      folds.delete(key);
-      write(call, folded);
+    const window = windows.get(key);
+    if (!waitEnded(call.outcome) || call.answeredByDeadline) {
+      if (window !== undefined) close(key, window);
+      write(call, 0);
       return;
     }
-    const at = now();
-    if (fold !== undefined && at - fold.writtenAt < waitFoldMilliseconds) {
-      folds.set(key, { writtenAt: fold.writtenAt, folded: folded + 1 });
+    if (window !== undefined) {
+      windows.set(key, { openedAt: window.openedAt, held: window.held + 1, latest: call });
       return;
     }
-    folds.delete(key);
-    folds.set(key, { writtenAt: at, folded: 0 });
-    forgetOldFolds(at);
-    write(call, folded);
+    windows.set(key, { openedAt: now(), held: 0, latest: undefined });
+    closeOldestBeyondLimit();
+    write(call, 0);
+  };
+
+  return {
+    record,
+    closeEndedWaits: () => {
+      closeEnded(now());
+    },
   };
 };
