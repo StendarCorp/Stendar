@@ -7,6 +7,7 @@ import {
   nextKeyCandidate,
   type CompoundKeyCandidate,
   type KeyCandidateAt,
+  type KeyCandidateStart,
 } from './compound-key-candidates.js';
 import {
   ASSIGNMENT_CHARACTERS,
@@ -50,14 +51,15 @@ export const collectKeyedSpans = (
   length: number,
   candidateAt: KeyCandidateAt,
   recover: (candidate: CompoundKeyCandidate, redactedUpTo: number) => KeyedSpan | null,
+  startAtOrAfter?: KeyCandidateStart,
 ): readonly Span[] => {
   const spans: Span[] = [];
   let from = 0;
   let redactedUpTo = 0;
   for (
-    let found = nextKeyCandidate(length, from, candidateAt);
+    let found = nextKeyCandidate(length, from, candidateAt, startAtOrAfter);
     found !== null;
-    found = nextKeyCandidate(length, from, candidateAt)
+    found = nextKeyCandidate(length, from, candidateAt, startAtOrAfter)
   ) {
     const value = recover(found, redactedUpTo);
     if (value === null) {

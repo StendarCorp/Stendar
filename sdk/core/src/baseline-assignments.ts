@@ -8,7 +8,7 @@ import {
 } from './keyed-value-probes.js';
 
 const BASELINE_KEY =
-  /(?<![A-Za-z0-9_])(?:api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)/iuy;
+  /(?<![A-Za-z0-9_])(?:api[_-]?private[_-]?key|private[_-]?key|secret[_-]?key|api[_-]?key|authorization|credentials?|mnemonic|password|token|secret|seed|auth)/giu;
 
 interface BaselineAssignment {
   readonly key: string;
@@ -29,11 +29,10 @@ export function* baselineAssignments(text: string): IterableIterator<BaselineAss
   let index = 0;
   while (index < text.length) {
     keys.lastIndex = index;
-    const key = keys.exec(text)?.[0];
-    if (key === undefined) {
-      index += 1;
-      continue;
-    }
+    const found = keys.exec(text);
+    if (found === null) return;
+    const [key] = found;
+    index = found.index;
     const operatorEnd = assignmentOperatorEndAt(
       text,
       afterWhitespace(index + key.length),

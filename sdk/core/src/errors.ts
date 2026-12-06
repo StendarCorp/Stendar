@@ -2,8 +2,10 @@ import { baselineAssignments } from './baseline-assignments.js';
 import { characterRunEndLookup } from './character-run-end.js';
 import {
   compoundKeyCandidates,
+  quotedKeyStarts,
   type CompoundKeyCandidate,
   type KeyCandidateAt,
+  type KeyCandidateStart,
 } from './compound-key-candidates.js';
 import {
   elementAttributeValueLookup,
@@ -190,6 +192,7 @@ interface KeyedSource {
   readonly text: string;
   readonly probes: KeyedValueProbes;
   readonly candidates: ReturnType<typeof compoundKeyCandidates>;
+  readonly quotedStartAtOrAfter: KeyCandidateStart;
   readonly sensitiveKeyEndAt: (start: number, holder: ContextKeyHolder) => number;
   readonly groups: GroupRecovery;
   readonly attributeValueAt: ElementAttributeValueAt;
@@ -451,25 +454,33 @@ const keyedValue = (
 const keyedValueSpans = (
   source: KeyedSource,
   candidateAt: KeyCandidateAt,
-  keyOf: (found: CompoundKeyCandidate) => CandidateKey = (found) => ({
-    key: found.key,
-    holder: 'plain',
-  }),
+  {
+    keyOf = (found) => ({ key: found.key, holder: 'plain' }),
+    startAtOrAfter,
+  }: {
+    readonly keyOf?: (found: CompoundKeyCandidate) => CandidateKey;
+    readonly startAtOrAfter?: KeyCandidateStart;
+  } = {},
 ): readonly Span[] => {
-  return collectKeyedSpans(source.text.length, candidateAt, (found, redactedUpTo) => {
-    const { keyStart, valueStart, holderClosed } = found;
-    const { key, holder } = keyOf(found);
-    if (!isSensitiveContextKey(key, holder)) return null;
-    return keyedValue(
-      source,
-      { keyStart, start: source.probes.operatorTailEnd(valueStart), key },
-      {
-        holder,
-        holderOpening: holderClosed ? undefined : source.holders.openingBefore(keyStart),
-        redactedUpTo,
-      },
-    );
-  });
+  return collectKeyedSpans(
+    source.text.length,
+    candidateAt,
+    (found, redactedUpTo) => {
+      const { keyStart, valueStart, holderClosed } = found;
+      const { key, holder } = keyOf(found);
+      if (!isSensitiveContextKey(key, holder)) return null;
+      return keyedValue(
+        source,
+        { keyStart, start: source.probes.operatorTailEnd(valueStart), key },
+        {
+          holder,
+          holderOpening: holderClosed ? undefined : source.holders.openingBefore(keyStart),
+          redactedUpTo,
+        },
+      );
+    },
+    startAtOrAfter,
+  );
 };
 
 const LONGEST_PRECEDING_WORD = 40;
@@ -496,17 +507,19 @@ const withPrecedingWord = (text: string, keyStart: number, key: string): string 
 const sensitiveAssignmentSpans = (source: KeyedSource): readonly Span[] => {
   const { text } = source;
   const holderAt = keyHolderAt(source);
-  return keyedValueSpans(source, source.candidates.assignmentAt, (found) => ({
-    key: found.quotedKey ? found.key : withPrecedingWord(text, found.keyStart, found.key),
-    holder: holderAt(found.keyStart),
-  }));
+  return keyedValueSpans(source, source.candidates.assignmentAt, {
+    keyOf: (found) => ({
+      key: found.quotedKey ? found.key : withPrecedingWord(text, found.keyStart, found.key),
+      holder: holderAt(found.keyStart),
+    }),
+  });
 };
 
 const sensitiveQuotedSpacedKeySpans = (source: KeyedSource): readonly Span[] =>
-  keyedValueSpans(source, source.candidates.spacedAssignmentAt, (found) => ({
-    key: isSpacedSecretName(found.key) ? found.key : '',
-    holder: 'plain',
-  }));
+  keyedValueSpans(source, source.candidates.spacedAssignmentAt, {
+    keyOf: (found) => ({ key: isSpacedSecretName(found.key) ? found.key : '', holder: 'plain' }),
+    startAtOrAfter: source.quotedStartAtOrAfter,
+  });
 
 type ElementValueEnd = (name: string, valueStart: number) => number;
 
@@ -624,7 +637,9 @@ const sensitiveElementTagSpans = (source: KeyedSource, tags: ElementTags): reado
 };
 
 const sensitiveHeaderPairSpans = (source: KeyedSource): readonly Span[] =>
-  keyedValueSpans(source, source.candidates.headerAt);
+  keyedValueSpans(source, source.candidates.headerAt, {
+    startAtOrAfter: source.quotedStartAtOrAfter,
+  });
 
 const sensitiveCallPairSpans = (source: KeyedSource): readonly Span[] =>
   keyedValueSpans(source, source.candidates.callAt);
@@ -748,6 +763,7 @@ const sensitiveKeyedSpans = (text: string): readonly Span[] => {
     text,
     probes,
     candidates,
+    quotedStartAtOrAfter: quotedKeyStarts(text),
     sensitiveKeyEndAt,
     scans: keyedValueScans(text, probes, (start) => sensitiveKeyEndAt(start, 'plain')),
     wordKeySensitivity: new Map<number, boolean>(),

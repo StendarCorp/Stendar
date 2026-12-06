@@ -3,9 +3,14 @@ import { isWhitespace } from './keyed-value-probes.js';
 import { SECRET_FORMS, type SecretFormName } from './secret-forms.js';
 import type { Span } from './span-coverage.js';
 
-const BASE58_CHARACTER = /^[1-9A-HJ-NP-Za-km-z]$/i;
+const BASE58_CHARACTER_CLASS = '[1-9A-HJ-NP-Za-km-z]';
+const BASE58_CHARACTER = new RegExp(`^${BASE58_CHARACTER_CLASS}$`, 'i');
+const BASE58_MINIMUM = 86;
 const HEX_CHARACTER = /^[0-9a-f]$/i;
+const HEX_PREFIX = '0x';
+const BEARER_PREFIX = 'bearer';
 const BEARER_CHARACTER = /^[A-Za-z0-9._~+/=-]$/i;
+const URL_AUTHORITY_PREFIX = '://';
 const URL_USER_CHARACTER = /^[^\s/?#@:]/;
 const URL_PASSWORD_CHARACTER = /^[^\s/?#@]/;
 
@@ -66,35 +71,55 @@ const SECRET_TOKEN_CHARACTER = new RegExp(`^${STENDAR_TOKEN.characterClass}$`, '
 const PRIVATE_KEY_BLOCK = blockSyntax(SECRET_FORMS.privateKey);
 
 type ShapeEndAt = (start: number) => number | undefined;
+type ShapeFinder = (from: number) => Span | null;
 type TokenFormName = Exclude<SecretFormName, 'privateKey'>;
 
 const tokenFormNames = Object.keys(SECRET_FORMS).filter(
   (name): name is TokenFormName => name !== 'privateKey' && Object.hasOwn(SECRET_FORMS, name),
 );
 
+type TokenProbe = { readonly prefix: string } | ReturnType<typeof tokenSyntax>;
+const tokenProbeByForm = {
+  stendarSecret: STENDAR_TOKEN,
+  recoveryCode: { prefix: SECRET_FORMS.recoveryCode.source },
+  compactRecoveryCode: { prefix: SECRET_FORMS.compactRecoveryCode.source },
+  telegramBotToken: TELEGRAM_TOKEN,
+} satisfies Record<TokenFormName, TokenProbe>;
+const sharedStarts = [`${BASE58_CHARACTER_CLASS}{${BASE58_MINIMUM}}`, HEX_PREFIX];
+const baselineStarts = [...sharedStarts, BEARER_PREFIX].join('|');
+const sensitiveStarts = [
+  ...sharedStarts,
+  ...tokenFormNames.map((name) => tokenProbeByForm[name].prefix),
+  String.raw`(?<=${URL_AUTHORITY_PREFIX})[\s\S]`,
+].join('|');
+
 const matchEndAt = (text: string, pattern: RegExp, start: number): number | undefined => {
   pattern.lastIndex = start;
   return pattern.test(text) ? pattern.lastIndex : undefined;
 };
 
-const nextShape = (length: number, endAt: ShapeEndAt, from: number): Span | null => {
-  for (let start = from; start < length; start += 1) {
-    const end = endAt(start);
-    if (end !== undefined) return { start, end };
-  }
-  return null;
+const shapeFinder = (text: string, candidateSource: string, endAt: ShapeEndAt): ShapeFinder => {
+  const candidates = new RegExp(candidateSource, 'gi');
+  return (from) => {
+    candidates.lastIndex = from;
+    for (
+      let candidate = candidates.exec(text);
+      candidate !== null;
+      candidate = candidates.exec(text)
+    ) {
+      const { index: start } = candidate;
+      const end = endAt(start);
+      if (end !== undefined) return { start, end };
+      candidates.lastIndex = start + 1;
+    }
+    return null;
+  };
 };
 
-const collectShapes = (length: number, endAt: ShapeEndAt): readonly Span[] => {
+const collectShapes = (find: ShapeFinder): readonly Span[] => {
   const spans: Span[] = [];
-  let from = 0;
-  for (
-    let span = nextShape(length, endAt, from);
-    span !== null;
-    span = nextShape(length, endAt, from)
-  ) {
+  for (let span = find(0); span !== null; span = find(span.end)) {
     spans.push(span);
-    from = span.end;
   }
   return spans;
 };
@@ -102,12 +127,12 @@ const collectShapes = (length: number, endAt: ShapeEndAt): readonly Span[] => {
 const sharedShapeEnds = (text: string, baseline: boolean): ShapeEndAt => {
   const base58End = characterRunEndLookup(text, (character) => BASE58_CHARACTER.test(character));
   const hexEnd = characterRunEndLookup(text, (character) => HEX_CHARACTER.test(character));
-  const hexPrefix = /0x/iy;
+  const hexPrefix = new RegExp(HEX_PREFIX, 'iy');
   return (start) => {
     const first = text.charAt(start);
     if (BASE58_CHARACTER.test(first)) {
       const end = base58End(start);
-      if (end - start >= 86) return baseline ? Math.min(start + 88, end) : end;
+      if (end - start >= BASE58_MINIMUM) return baseline ? Math.min(start + 88, end) : end;
     }
     const prefixEnd = first === '0' ? matchEndAt(text, hexPrefix, start) : undefined;
     if (prefixEnd === undefined) return undefined;
@@ -121,7 +146,7 @@ export const baselinePlainShapeFinder = (text: string) => {
   const shared = sharedShapeEnds(text, true);
   const afterWhitespace = characterRunEndLookup(text, isWhitespace);
   const afterBearer = characterRunEndLookup(text, (character) => BEARER_CHARACTER.test(character));
-  const bearer = /bearer/iy;
+  const bearer = new RegExp(BEARER_PREFIX, 'iy');
 
   const endAt: ShapeEndAt = (start) => {
     const common = shared(start);
@@ -134,7 +159,7 @@ export const baselinePlainShapeFinder = (text: string) => {
     return end - body >= 16 ? end : undefined;
   };
 
-  return (from: number): Span | null => nextShape(text.length, endAt, from);
+  return shapeFinder(text, baselineStarts, endAt);
 };
 
 export const sensitiveValueSpans = (text: string): readonly Span[] => {
@@ -157,41 +182,36 @@ export const sensitiveValueSpans = (text: string): readonly Span[] => {
     };
   };
 
-  const fixedToken = (form: RegExp): ShapeEndAt => {
-    const pattern = new RegExp(form.source, 'iy');
+  const fixedToken = (source: string): ShapeEndAt => {
+    const pattern = new RegExp(source, 'iy');
     return (start) => matchEndAt(text, pattern, start);
   };
 
-  const detectorByForm = {
-    stendarSecret: variableToken(STENDAR_TOKEN),
-    recoveryCode: fixedToken(SECRET_FORMS.recoveryCode),
-    compactRecoveryCode: fixedToken(SECRET_FORMS.compactRecoveryCode),
-    telegramBotToken: variableToken(TELEGRAM_TOKEN),
-  } satisfies Record<TokenFormName, ShapeEndAt>;
-  const detectors = tokenFormNames.map((name) => detectorByForm[name]);
+  const detectors = tokenFormNames.map((name) => {
+    const form = tokenProbeByForm[name];
+    return 'minimum' in form ? variableToken(form) : fixedToken(form.prefix);
+  });
 
   const urlPasswordEndAt: ShapeEndAt = (start) => {
-    if (
-      text.charAt(start - 1) !== '/' ||
-      text.charAt(start - 2) !== '/' ||
-      text.charAt(start - 3) !== ':'
-    )
-      return undefined;
+    const prefixStart = start - URL_AUTHORITY_PREFIX.length;
+    if (prefixStart < 0 || !text.startsWith(URL_AUTHORITY_PREFIX, prefixStart)) return undefined;
     const colon = afterUser(start);
     if (text.charAt(colon) !== ':') return undefined;
     const end = afterPassword(colon + 1);
     return end > colon + 1 && text.charAt(end) === '@' ? end : undefined;
   };
 
-  return collectShapes(text.length, (start) => {
-    const common = shared(start);
-    if (common !== undefined) return common;
-    for (const detector of detectors) {
-      const end = detector(start);
-      if (end !== undefined) return end;
-    }
-    return urlPasswordEndAt(start);
-  });
+  return collectShapes(
+    shapeFinder(text, sensitiveStarts, (start) => {
+      const common = shared(start);
+      if (common !== undefined) return common;
+      for (const detector of detectors) {
+        const end = detector(start);
+        if (end !== undefined) return end;
+      }
+      return urlPasswordEndAt(start);
+    }),
+  );
 };
 
 export const privateKeyBlockSpans = (text: string): readonly Span[] => {
@@ -211,9 +231,14 @@ export const privateKeyBlockSpans = (text: string): readonly Span[] => {
     return suffix.test(labelTail) ? labelEnd + fence.length : undefined;
   };
 
-  return collectShapes(text.length, (start) => {
-    const openEnd = boundaryEnd(opening, start);
-    if (openEnd === undefined) return undefined;
-    return nextShape(text.length, (at) => boundaryEnd(closing, at), openEnd)?.end ?? text.length;
-  });
+  const findClosing = shapeFinder(text, closing.marker.source, (start) =>
+    boundaryEnd(closing, start),
+  );
+  return collectShapes(
+    shapeFinder(text, opening.marker.source, (start) => {
+      const openEnd = boundaryEnd(opening, start);
+      if (openEnd === undefined) return undefined;
+      return findClosing(openEnd)?.end ?? text.length;
+    }),
+  );
 };

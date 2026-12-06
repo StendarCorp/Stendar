@@ -7,6 +7,8 @@ export const characterRunEndLookup = (
   accepts: (character: string, index: number) => boolean,
 ) => {
   let blockEnds: Map<number, number> | undefined;
+  let lastStart = Number.POSITIVE_INFINITY;
+  let lastEnd = -1;
   const firstOutsideRun = (start: number, end: number): number | undefined => {
     for (let index = start; index < end; index += 1) {
       if (!accepts(text.charAt(index), index)) return index;
@@ -14,7 +16,7 @@ export const characterRunEndLookup = (
     return undefined;
   };
 
-  return (start: number): number => {
+  const scanEnd = (start: number): number => {
     const firstFullBlock = Math.min(text.length, start - (start % BLOCK_LENGTH) + BLOCK_LENGTH);
     const withinFirstBlock = firstOutsideRun(start, firstFullBlock);
     if (withinFirstBlock !== undefined) return withinFirstBlock;
@@ -42,6 +44,13 @@ export const characterRunEndLookup = (
       }
     }
     return end;
+  };
+
+  return (start: number): number => {
+    if (start >= lastStart && start <= lastEnd) return lastEnd;
+    lastStart = start;
+    lastEnd = scanEnd(start);
+    return lastEnd;
   };
 };
 

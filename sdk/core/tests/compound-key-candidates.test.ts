@@ -1,12 +1,38 @@
 import { describe, expect, it } from 'vitest';
 
 import { baselineAssignments } from '../src/baseline-assignments.js';
-import { compoundKeyCandidates, nextKeyCandidate } from '../src/compound-key-candidates.js';
+import {
+  compoundKeyCandidates,
+  nextKeyCandidate,
+  quotedKeyStarts,
+} from '../src/compound-key-candidates.js';
 import { sanitizeErrorText } from '../src/errors.js';
 import { keyedValueProbes } from '../src/keyed-value-probes.js';
 import { collectKeyedSpans } from '../src/keyed-value-scans.js';
 
 describe('compound key candidates', () => {
+  it('skips prose before and between quoted candidates without discarding a rejected opening', () => {
+    const text =
+      'Find the visitor desk by the sign marked "Map". Then read "X-Library-Floor", "Second".';
+    const candidate = compoundKeyCandidates(text, keyedValueProbes(text)).headerAt;
+    const attempted: number[] = [];
+    const found = nextKeyCandidate(
+      text.length,
+      0,
+      (start) => {
+        attempted.push(start);
+        return candidate(start);
+      },
+      quotedKeyStarts(text),
+    );
+    expect(found?.key).toBe('X-Library-Floor');
+    expect(attempted).toEqual([
+      text.indexOf('"Map"'),
+      text.indexOf('". Then'),
+      text.indexOf('"X-Library-Floor"'),
+    ]);
+  });
+
   it('keeps the baseline and nested restrictions on assignment operators', () => {
     const operators = [
       [':', 1, true, true],

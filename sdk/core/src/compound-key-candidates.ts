@@ -2,6 +2,7 @@ import { characterRunEndLookup } from './character-run-end.js';
 import {
   assignmentOperatorEndAt,
   isKeyLeadCharacter,
+  QUOTE_CHARACTERS,
   QUOTE_CHARACTER_SET,
   type KeyedValueProbes,
 } from './keyed-value-probes.js';
@@ -30,13 +31,25 @@ export interface CompoundKeyCandidate {
 }
 
 export type KeyCandidateAt = (start: number) => CompoundKeyCandidate | undefined;
+export type KeyCandidateStart = (from: number) => number;
+
+const sameStart: KeyCandidateStart = (from) => from;
+
+export const quotedKeyStarts = (text: string): KeyCandidateStart => {
+  const positions = new RegExp(String.raw`[\\${QUOTE_CHARACTERS.join('')}]`, 'g');
+  return (from) => {
+    positions.lastIndex = from;
+    return positions.exec(text)?.index ?? text.length;
+  };
+};
 
 export const nextKeyCandidate = (
   length: number,
   from: number,
   at: KeyCandidateAt,
+  startAtOrAfter: KeyCandidateStart = sameStart,
 ): CompoundKeyCandidate | null => {
-  for (let start = from; start < length; start += 1) {
+  for (let start = startAtOrAfter(from); start < length; start = startAtOrAfter(start + 1)) {
     const found = at(start);
     if (found !== undefined) return found;
   }

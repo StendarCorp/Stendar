@@ -3,6 +3,30 @@ import { describe, expect, it } from 'vitest';
 import { quotedDelimiterLookup, quotedValueEndLookups } from '../src/quoted-value-end.js';
 
 describe('holder delimiter lookup', () => {
+  it('does not walk empty blocks when a note has one closing quote', () => {
+    const text = [
+      'The west entrance is beside the garden and the visitor desk.',
+      'Go to the information board near the stairs, and pick up a map.',
+      'Return to the main hall at noon." The reading room is on the left.',
+    ].join(' ');
+    const closing = text.indexOf('"');
+    let indexedReads = 0;
+    const positions = new Proxy([closing], {
+      get: (values, property) => {
+        if (property === '0' || property === '1') indexedReads += 1;
+        return Reflect.get(values, property) as unknown;
+      },
+    });
+    const nextAt = quotedDelimiterLookup(positions, text.length);
+    expect(indexedReads).toBeLessThanOrEqual(1);
+    expect([nextAt(closing + 1), nextAt(0), nextAt(closing), nextAt(text.length)]).toEqual([
+      undefined,
+      closing,
+      closing,
+      undefined,
+    ]);
+  });
+
   it('finds delimiters in any query order with at most two indexed reads per query on ordinary labels', () => {
     const label = 'Library corridor and information desk"';
     const text = label.repeat(18);
@@ -92,6 +116,7 @@ describe('quoted value endpoints', () => {
     let reads = 0;
     const endAt = quotedValueEndLookups({
       length: text.length,
+      lastIndexOf: (search, position) => text.lastIndexOf(search, position),
       charAt: (index) => {
         reads += 1;
         return text.charAt(index);
@@ -105,5 +130,29 @@ describe('quoted value endpoints', () => {
     expect([endAt(first.length + 1, "'"), endAt(0, '"')]).toEqual([secondEnd, firstEnd]);
     expect(reads).toBe(initialReads);
     expect(reads).toBeLessThanOrEqual(text.length);
+  });
+
+  it('checks only the escape runs of delimiters in ordinary prose', () => {
+    const first = 'The entrance is beside the statue.';
+    const second = 'Follow the footpath to the visitor center.';
+    const text = `${first} "Botanical garden".\n${second} 'Trail map'`;
+    let reads = 0;
+    const bytes = {
+      length: text.length,
+      lastIndexOf: (search: string, position?: number) => text.lastIndexOf(search, position),
+      charAt: (index: number) => {
+        reads += 1;
+        return text.charAt(index);
+      },
+    };
+    const closeAt = quotedValueEndLookups(bytes).withOpening;
+    const firstQuote = first.length + 1;
+    const secondQuote = text.length - "'Trail map'".length;
+
+    expect([closeAt(firstQuote, '"'), closeAt(secondQuote, "'")]).toEqual([
+      firstQuote + '"Botanical garden"'.length,
+      text.length,
+    ]);
+    expect(reads).toBeLessThanOrEqual(5);
   });
 });

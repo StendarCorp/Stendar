@@ -39,6 +39,7 @@ describe('element value bounds', () => {
     let slices = 0;
     const counted = {
       length: text.length,
+      lastIndexOf: text.lastIndexOf.bind(text),
       charAt: (index: number) => {
         reads += 1;
         return text.charAt(index);
