@@ -521,7 +521,7 @@ describe('stendar MCP server tool list', () => {
     expect(description).toMatch(/propose only a planId .*received/i);
   });
 
-  it('warns that a proposed plan may execute at once when policy or a standing authorization allows it, under the live trading controls, asks for a new idempotencyKey per new change, and names a stendar_query check after a lost call, a repeat with the same key that returns the first record, and a new key as able to make the change twice', async () => {
+  it('warns that a proposed plan may execute at once when policy or a standing authorization allows it, under the live trading controls', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -531,13 +531,6 @@ describe('stendar MCP server tool list', () => {
       /may execute at once if policy allows it or a standing authorization covers it/i,
     );
     expect(description).toContain('Live trading controls still apply.');
-    expect(description).toMatch(/new idempotencyKey/i);
-    expect(description).toMatch(/lost.*stendar_query check/i);
-    expect(description).toContain(
-      "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
-    );
-    expect(description).toMatch(/new idempotencyKey, which can make the change twice/i);
-    expect(description).toContain('stendar_query');
   });
 
   it('takes the action.propose contract input without callerRequestId as the stendar_plan_propose input', async () => {
@@ -558,7 +551,7 @@ describe('stendar MCP server tool list', () => {
     expect(input.additionalProperties).toBe(false);
   });
 
-  it('says that a control-change request is inert and grants nothing until a human accepts it, to give each new change a new idempotencyKey, to check a lost call with stendar_query, that a repeat with the same key returns the first record and a new key can make the change twice, and to follow with stendar_query', async () => {
+  it('says that a control-change request is inert and grants nothing until a human accepts it', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -568,13 +561,6 @@ describe('stendar MCP server tool list', () => {
     )?.description;
     expect(description).toMatch(/inert control-change request/i);
     expect(description).toMatch(/grants nothing until a human accepts/i);
-    expect(description).toMatch(/new idempotencyKey/i);
-    expect(description).toMatch(/lost.*stendar_query check/i);
-    expect(description).toContain(
-      "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
-    );
-    expect(description).toMatch(/new idempotencyKey, which can make the change twice/i);
-    expect(description).toContain('stendar_query');
   });
 
   it('takes the authority.control-change.create contract input without callerRequestId, including a standing authorization proposal, as the stendar_control_request_create input', async () => {
@@ -594,7 +580,7 @@ describe('stendar MCP server tool list', () => {
     );
   });
 
-  it('says that a connection request is inert, holds no secret, and grants nothing, that the agent never receives or relays the key, to give each new change a new idempotencyKey, to check a lost call with stendar_query, that a repeat with the same key returns the first record and a new key can make the change twice, and to follow with stendar_query', async () => {
+  it('says that a connection request is an inert enrollment request that holds no secret and grants nothing', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -604,14 +590,17 @@ describe('stendar MCP server tool list', () => {
     )?.description;
     expect(description).toMatch(/inert enrollment request/i);
     expect(description).toMatch(/holds no secret and grants nothing/i);
+  });
+
+  it('says that the agent never asks for, receives, or relays the key of a connection it requests', async () => {
+    const { client } = await connect(readyServer().config);
+
+    const { tools } = await client.listTools();
+
+    const description = tools.find(
+      (tool) => tool.name === 'stendar_connection_request_create',
+    )?.description;
     expect(description).toMatch(/never ask for, receive, or relay the key/i);
-    expect(description).toMatch(/new idempotencyKey/i);
-    expect(description).toMatch(/lost.*stendar_query check/i);
-    expect(description).toContain(
-      "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
-    );
-    expect(description).toMatch(/new idempotencyKey, which can make the change twice/i);
-    expect(description).toContain('stendar_query');
   });
 
   it('takes the connections.enrollment-request.create contract input without callerRequestId, for a new connection or a credential replacement, as the stendar_connection_request_create input', async () => {
@@ -686,7 +675,7 @@ describe('stendar MCP server tool list', () => {
     ]);
   });
 
-  it('says that cancellation is requested for an action, including one that waits for approval, to give each new change a new idempotencyKey, to check a lost call with stendar_query, that a repeat with the same key returns the first record and a new key can make the change twice, and to follow with stendar_query', async () => {
+  it('says that cancellation is requested for an action, including one that waits for approval', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -694,16 +683,9 @@ describe('stendar MCP server tool list', () => {
     const description = tools.find((tool) => tool.name === 'stendar_action_cancel')?.description;
     expect(description).toMatch(/request cancellation/i);
     expect(description).toMatch(/waits for approval/i);
-    expect(description).toMatch(/new idempotencyKey/i);
-    expect(description).toMatch(/lost.*stendar_query check/i);
-    expect(description).toContain(
-      "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
-    );
-    expect(description).toMatch(/new idempotencyKey, which can make the change twice/i);
-    expect(description).toContain('stendar_query');
   });
 
-  it('says that an emergency stop can cover the self scope from stendar_capabilities, that only a human lifts it in the CLI, to give each new change a new idempotencyKey, to check a lost call with stendar_query, that a repeat with the same key returns the first stop and stops the scope again after a human lifts it, that a new key can record a second stop, and to follow with stendar_query', async () => {
+  it('says that an emergency stop can cover the self scope that stendar_capabilities reports', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -711,16 +693,15 @@ describe('stendar MCP server tool list', () => {
     const description = tools.find((tool) => tool.name === 'stendar_emergency_stop')?.description;
     expect(description).toMatch(/self scope/i);
     expect(description).toContain('stendar_capabilities');
+  });
+
+  it('says that only a human lifts an emergency stop', async () => {
+    const { client } = await connect(readyServer().config);
+
+    const { tools } = await client.listTools();
+
+    const description = tools.find((tool) => tool.name === 'stendar_emergency_stop')?.description;
     expect(description).toMatch(/only a human lifts/i);
-    expect(description).toMatch(/new idempotencyKey/i);
-    expect(description).toMatch(/lost.*stendar_query check/i);
-    expect(description).toMatch(/same idempotencyKey returns the first stop/i);
-    expect(description).toMatch(
-      /after a human lifts that stop, a repeat with that idempotencyKey stops the scope again/i,
-    );
-    expect(description).toMatch(/new idempotencyKey, which can record a second stop/i);
-    expect(description).not.toContain('makes no second change');
-    expect(description).toContain('stendar_query');
   });
 
   it('takes the exchange.plan contract input, a limit or a market order sized by quantity or quote notional with a required execution posture, as the stendar_exchange_plan input', async () => {
@@ -1868,7 +1849,7 @@ describe('stendar_query recover', () => {
       result: {
         kind: 'not-found-yet',
         guidance:
-          "No record for this idempotencyKey is found yet. The call may still be running, so this does not show that it never took effect. A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change. Never repeat the call under a new idempotencyKey, which can make the change twice.",
+          "No record for this idempotencyKey is found yet. The call may still be running, so this does not show that it never took effect. A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change. A repeat under a new idempotencyKey starts a new call.",
       },
       wait: null,
       continuation: null,
@@ -3917,10 +3898,10 @@ describe('stendar_plan_propose approval card app', () => {
 });
 
 const LOST_CHECK_GUIDANCE =
-  "The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else. A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change. Never repeat the call under a new idempotencyKey, which can make the change twice.";
+  "The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else. A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change. A repeat under a new idempotencyKey starts a new call.";
 
 const STOP_LOST_CHECK_GUIDANCE =
-  'The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else. A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect. After a human lifts that stop, a repeat with that idempotencyKey stops the scope again. Never repeat the call under a new idempotencyKey, which can record a second stop.';
+  'The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else. A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect. After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again. A repeat under a new idempotencyKey starts a new call.';
 
 const lostCheck = (operation: string, idempotencyKey: string) =>
   operation === 'authority.emergency.stop'
@@ -5598,6 +5579,15 @@ const postHandlerProtocolErrors = rowForEveryCode(
   'outcome-unknown protocol',
 );
 
+const SAME_KEY_REPEAT = [
+  "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
+] as const;
+
+const STOP_SAME_KEY_REPEAT = [
+  'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
+  'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+] as const;
+
 const stateChangingTools = [
   {
     tool: 'stendar_plan_propose',
@@ -5605,6 +5595,7 @@ const stateChangingTools = [
     key: IDEMPOTENCY_KEY,
     keyLimit: 128,
     input: PROPOSE_INPUT,
+    repeat: SAME_KEY_REPEAT,
     call: (client: Client) => callPropose(client),
   },
   {
@@ -5613,6 +5604,7 @@ const stateChangingTools = [
     key: CONTROL_KEY,
     keyLimit: 256,
     input: CONTROL_INPUT,
+    repeat: SAME_KEY_REPEAT,
     call: (client: Client) => callControlRequest(client),
   },
   {
@@ -5621,6 +5613,7 @@ const stateChangingTools = [
     key: CONNECTION_KEY,
     keyLimit: 128,
     input: CONNECTION_INPUT,
+    repeat: SAME_KEY_REPEAT,
     call: (client: Client) => callConnectionRequest(client),
   },
   {
@@ -5629,6 +5622,7 @@ const stateChangingTools = [
     key: CANCEL_KEY,
     keyLimit: 128,
     input: CANCEL_INPUT,
+    repeat: SAME_KEY_REPEAT,
     call: (client: Client) => callCancel(client),
   },
   {
@@ -5637,6 +5631,7 @@ const stateChangingTools = [
     key: STOP_KEY,
     keyLimit: 256,
     input: STOP_INPUT,
+    repeat: STOP_SAME_KEY_REPEAT,
     call: (client: Client) => callStop(client),
   },
 ] as const;
@@ -5682,6 +5677,50 @@ describe('registered tools that take an idempotencyKey', () => {
       .map((tool) => tool.name)
       .sort();
     expect(keyed).toEqual(stateChangingTools.map(({ tool }) => tool).sort());
+  });
+});
+
+const descriptionSentences = async (tool: string) => {
+  const { client } = await connect(readyServer().config);
+
+  const { tools } = await client.listTools();
+
+  return (tools.find((listed) => listed.name === tool)?.description ?? '').split(/(?<=\.)\s+/u);
+};
+
+describe.each(stateChangingTools)('$tool description of a keyed call', ({ tool, repeat }) => {
+  it('asks the agent for a new idempotencyKey of its own for each new change', async () => {
+    expect(await descriptionSentences(tool)).toContain(
+      'Give each new change a new idempotencyKey of your own.',
+    );
+  });
+
+  it('says that a lost answer returns outcome lost with next naming the stendar_query check to run', async () => {
+    expect(await descriptionSentences(tool)).toContain(
+      'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
+    );
+  });
+
+  it('says exactly what a repeat with the same arguments and the same idempotencyKey returns', async () => {
+    const sentences = await descriptionSentences(tool);
+
+    expect(sentences.filter((sentence) => /\brepeat with the same\b/iu.test(sentence))).toEqual(
+      repeat,
+    );
+  });
+
+  it('says that a repeat under a new idempotencyKey starts a new call', async () => {
+    expect(await descriptionSentences(tool)).toContain(
+      'A repeat under a new idempotencyKey starts a new call.',
+    );
+  });
+
+  it('names stendar_query to follow the result', async () => {
+    const sentences = await descriptionSentences(tool);
+
+    expect(
+      sentences.filter((sentence) => /^Follow the \w+ with stendar_query\b/u.test(sentence)),
+    ).toHaveLength(1);
   });
 });
 

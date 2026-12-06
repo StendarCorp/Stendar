@@ -325,15 +325,17 @@ const QueryInputSchema = z
     message: 'recover names its record by key and takes no arguments',
   });
 
+const NEW_KEY_SENTENCE = 'A repeat under a new idempotencyKey starts a new call.';
+
 const SAME_KEY_ADVICE = [
   "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
-  'Never repeat the call under a new idempotencyKey, which can make the change twice.',
+  NEW_KEY_SENTENCE,
 ];
 
 const STOP_KEY_ADVICE = [
   'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-  'After a human lifts that stop, a repeat with that idempotencyKey stops the scope again.',
-  'Never repeat the call under a new idempotencyKey, which can record a second stop.',
+  'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+  NEW_KEY_SENTENCE,
 ];
 
 const LOST_CHECK_SENTENCES = [
@@ -353,7 +355,7 @@ const EMERGENCY_STOP_LOST_CHECK = {
   guidance: [...LOST_CHECK_SENTENCES, ...STOP_KEY_ADVICE].join(' '),
 };
 
-const lostSchema = (guidance: string) =>
+const keyedLostSchema = (guidance: string) =>
   z
     .object({
       outcome: z.literal('lost'),
@@ -376,7 +378,7 @@ const lostSchema = (guidance: string) =>
     })
     .strict();
 
-const LostSchema = lostSchema(LOST_CHECK_GUIDANCE);
+const LostSchema = keyedLostSchema(LOST_CHECK_GUIDANCE);
 
 const UnkeyedLostSchema = z
   .object({
@@ -617,7 +619,7 @@ const emergencyStopIdentity = operationIdentity(
 
 const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
   ...operationVariants(emergencyStopIdentity, emergencyStopContract, EMERGENCY_STOP_OUTCOMES),
-  lostSchema(EMERGENCY_STOP_LOST_CHECK.guidance).extend(emergencyStopIdentity),
+  keyedLostSchema(EMERGENCY_STOP_LOST_CHECK.guidance).extend(emergencyStopIdentity),
 ]);
 
 const recoverableKey = (operationId: OperationReference['operationId'], input: z.ZodObject) => {
@@ -673,6 +675,8 @@ const KEYED_CALL_SENTENCES = [
   'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
 ];
 
+const KEYED_CALL_ADVICE = [...KEYED_CALL_SENTENCES, ...SAME_KEY_ADVICE];
+
 const EXCHANGE_PLAN_DESCRIPTION = [
   'Plan an exchange order on an execution binding.',
   'Returns an inert plan with its planId, planDigest, preview, validity, and the informative policy expectation.',
@@ -704,8 +708,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
   'Creates an action that may execute at once if policy allows it or a standing authorization covers it. Live trading controls still apply.',
   'One plan makes one action: proposing the same plan again under a new idempotencyKey returns that action with replayed true and places no second order.',
   'To trade again, store a new plan with stendar_exchange_plan.',
-  ...KEYED_CALL_SENTENCES,
-  ...SAME_KEY_ADVICE,
+  ...KEYED_CALL_ADVICE,
   'When the action waits for a human and this app shows approval cards, the human may be asked on a card here, and card reports the answer.',
   'Otherwise next names where the human decides.',
   'Follow the action with stendar_query.',
@@ -714,8 +717,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
 const CONTROL_REQUEST_DESCRIPTION = [
   'Ask a human for a control change, such as a standing authorization or a policy change.',
   'Creates an inert control-change request, which grants nothing until a human accepts it.',
-  ...KEYED_CALL_SENTENCES,
-  ...SAME_KEY_ADVICE,
+  ...KEYED_CALL_ADVICE,
   'While the request is pending, next names where the human decides.',
   'Follow the request with stendar_query.',
 ].join(' ');
@@ -724,8 +726,7 @@ const CONNECTION_REQUEST_DESCRIPTION = [
   'Ask a human to connect a provider account, such as Coinbase, for a connector and rail.',
   'Creates an inert enrollment request, which holds no secret and grants nothing.',
   'A human enters the key in the Stendar CLI. Never ask for, receive, or relay the key.',
-  ...KEYED_CALL_SENTENCES,
-  ...SAME_KEY_ADVICE,
+  ...KEYED_CALL_ADVICE,
   'While the request is pending, next names the CLI command the human runs and the setup guide when the connector has one.',
   'Follow the request with stendar_query of connections.enrollment-request.read.',
 ].join(' ');
@@ -733,8 +734,7 @@ const CONNECTION_REQUEST_DESCRIPTION = [
 const ACTION_CANCEL_DESCRIPTION = [
   'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
   'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
-  ...KEYED_CALL_SENTENCES,
-  ...SAME_KEY_ADVICE,
+  ...KEYED_CALL_ADVICE,
   'Follow the action with stendar_query.',
 ].join(' ');
 
