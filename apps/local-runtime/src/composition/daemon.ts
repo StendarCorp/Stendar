@@ -179,6 +179,7 @@ import {
   type ClientProtocolListenerOptions,
 } from '../adapters/client-protocol-listener.js';
 import { loadPeerUidReader } from '../adapters/peer-uid.js';
+import { createCallRecorder } from '../adapters/call-record.js';
 import {
   admitOnceClockStabilizes,
   serveInheritedEnrollmentAdmission,
@@ -1276,6 +1277,18 @@ const diagnosticRecorder =
     }
   };
 
+const callRecorder = (logger: RuntimeLogger | undefined, stateDirectory: string) => {
+  const reportedCodes = new Set<string>();
+  return createCallRecorder({
+    stateDirectory,
+    onWriteFailure: (code) => {
+      if (reportedCodes.has(code)) return;
+      reportedCodes.add(code);
+      logger?.warn('the call record was not written', { code });
+    },
+  });
+};
+
 export const productionDaemon = (
   input: ProductionDaemonInput = {},
 ): Effect.Effect<void, unknown, Scope> =>
@@ -1824,6 +1837,7 @@ export const productionDaemon = (
     });
     const daemonStartupNonce = startupNonce(input.env ?? process.env);
     const peerUidReader = layout.profile === 'system' ? loadPeerUidReader() : undefined;
+    const recordCall = callRecorder(input.logger, layout.stateDirectory);
     const openListener = () =>
       createTlsLocalIpcClientProtocolListener({
         authenticate: async (credential, request) => {
@@ -1903,6 +1917,7 @@ export const productionDaemon = (
           },
           connections: connectionOperations,
         }),
+        recordCall,
         shutdownBoundMs: input.shutdownBoundMs ?? PRODUCTION_SHUTDOWN_BOUND_MS,
         ...(daemonStartupNonce === undefined ? {} : { startupNonce: daemonStartupNonce }),
         socketPath: layout.socketPath,
