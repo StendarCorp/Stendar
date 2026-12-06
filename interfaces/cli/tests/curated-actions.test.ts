@@ -363,13 +363,17 @@ const stateChangingActionsCommands = [
   },
 ];
 
-outcomeUnknownCases(stateChangingActionsCommands, async (row, failWrite) => {
-  const daemon = failingAt(row.write, row.answers, failWrite);
-  const result = await run(row.argv, connection(daemon.invoke));
-  return {
-    exitCode: result.exitCode,
-    stdout: result.stdout.value(),
-    stderr: result.stderr.value(),
-    writeKeys: daemon.writeKeys,
-  };
-});
+outcomeUnknownCases(
+  stateChangingActionsCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = await run(row.argv, connection(daemon.invoke));
+    return {
+      exitCode: result.exitCode,
+      stdout: result.stdout.value(),
+      stderr: result.stderr.value(),
+      writeKeys: daemon.writeKeys,
+    };
+  },
+  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+);
