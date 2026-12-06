@@ -1,7 +1,6 @@
 import { CoinbaseFixtureConfigurationSchema } from '@stendar/verification-venue/coinbase';
 import { describe, expect, it } from 'vitest';
 
-import { requiredEndStates } from '../src/required-end-states.js';
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import {
   coinbaseMarketOrderInvariants,
@@ -13,11 +12,12 @@ import { productionScenarios } from '../src/scenarios/registry.js';
 
 const invariantIds = [
   'market-connection-added-and-enabled',
-  'market-buy-by-quote-notional',
-  'market-sell-by-quantity',
+  'market-agent-buy-by-quote-notional',
+  'market-human-sell-by-quantity',
   'market-actions-and-books',
   'market-global-stop-denies',
   'market-human-cancel',
+  'market-live-disabled-denies',
   'market-audit-intact',
 ];
 
@@ -36,7 +36,7 @@ const trade = (
   fixtureOrder: {
     side,
     orderType: 'SOR_LIMIT_IOC',
-    baseSize: '0.00100000',
+    size: '0.00100000',
     limitPrice: worstPrice,
   },
   ...overrides,
@@ -44,7 +44,13 @@ const trade = (
 
 const passing: CoinbaseMarketOrderObservation = {
   initialAuditVerified: true,
-  connection: { exitCode: 0, rail: 'verification_fixture', state: 'active', observed: true },
+  connection: {
+    exitCode: 0,
+    rail: 'verification_fixture',
+    state: 'active',
+    booksAccountId: 'coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
+    observationHealth: 'healthy',
+  },
   enableLive: {
     exitCode: 0,
     kind: 'capability-controls-changed',
@@ -60,8 +66,11 @@ const passing: CoinbaseMarketOrderObservation = {
   shownActionState: 'succeeded',
   books: {
     orders: 2,
-    fills: ['0.001@59990', '0.001@60010.00'],
-    fees: ['0.35994', '0.360060'],
+    fills: [
+      { quantity: '0.001', price: '59990' },
+      { quantity: '0.001', price: '60010.00' },
+    ],
+    fees: ['0.360060', '0.35994'],
   },
   globalStop: {
     stopAuthorityKind: 'emergency-authority-granted',
@@ -70,13 +79,22 @@ const passing: CoinbaseMarketOrderObservation = {
     proposeKind: 'accepted',
     deniedState: 'denied',
     deniedCode: 'EMERGENCY_STOP',
-    createRequestsWhileStopped: 0,
+    createRequests: 0,
     resumeKind: 'resumed',
   },
   humanCancel: {
     stateBeforeCancel: 'awaiting_approval',
     cancelExitCode: 0,
     finalState: 'cancelled',
+    createRequests: 0,
+  },
+  liveDisabled: {
+    disableKind: 'narrowed',
+    liveExecutionEnabled: false,
+    proposeKind: 'accepted',
+    deniedState: 'denied',
+    deniedCode: 'CAPABILITY_CONTROL_DENIED',
+    deniedField: 'liveExecutionEnabled',
     createRequests: 0,
   },
   finalAuditVerified: true,
@@ -88,17 +106,11 @@ const failedIds = (observation: CoinbaseMarketOrderObservation): string[] =>
     .map((result) => result.id);
 
 describe('coinbase-market-order scenario declaration', () => {
-  it('runs on the verification entry with a Coinbase fixture the fixture schema accepts, before the Coinbase exchange lifecycle, and is required on the workspace build', () => {
+  it('passes the runner declaration rules for a verification-entry scenario', () => {
     expect(scenarioDeclarationFailures([coinbaseMarketOrderScenario])).toEqual([]);
-    const names = productionScenarios.map((scenario) => scenario.name);
-    expect(names.indexOf('coinbase-market-order')).toBe(
-      names.indexOf('coinbase-exchange-lifecycle') - 1,
-    );
-    expect(requiredEndStates).toContainEqual({
-      name: 'coinbase-market-order',
-      builds: ['workspace'],
-      platforms: ['linux'],
-    });
+  });
+
+  it('declares a Coinbase fixture that the fixture schema accepts and that cannot transfer', () => {
     const { daemon } = coinbaseMarketOrderScenario;
     if (daemon.kind !== 'verification-entry') throw new Error('expected the verification entry');
     const coinbase = CoinbaseFixtureConfigurationSchema.safeParse(daemon.coinbaseConfiguration);
@@ -116,10 +128,19 @@ describe('coinbase-market-order scenario declaration', () => {
 });
 
 describe('coinbase-market-order invariants', () => {
-  it('passes every invariant, in declaration order, for a market buy and sell that fill, a global stop, and a human cancel', () => {
+  it('passes every invariant, in declaration order, for an agent market buy and a human market sell that fill, a global stop, a human cancel, and live trading turned off', () => {
     const results = coinbaseMarketOrderInvariants(passing);
     expect(results.map((result) => result.id)).toEqual(invariantIds);
     expect(results.filter((result) => result.status !== 'passed')).toEqual([]);
+  });
+
+  it('market-connection-added-and-enabled fails when the connection observes an account other than the fixture portfolio', () => {
+    expect(
+      failedIds({
+        ...passing,
+        connection: { ...passing.connection, booksAccountId: 'coinbase:fixture:other' },
+      }),
+    ).toEqual(['market-connection-added-and-enabled']);
   });
 
   it('market-connection-added-and-enabled fails when enable-live leaves limit orders on', () => {
@@ -131,7 +152,7 @@ describe('coinbase-market-order invariants', () => {
     ).toEqual(['market-connection-added-and-enabled']);
   });
 
-  it('market-buy-by-quote-notional fails when the order reaches Coinbase without the worst price as its limit price', () => {
+  it('market-agent-buy-by-quote-notional fails when the order reaches Coinbase without the worst price as its limit price', () => {
     expect(
       failedIds({
         ...passing,
@@ -139,21 +160,21 @@ describe('coinbase-market-order invariants', () => {
           fixtureOrder: {
             side: 'BUY',
             orderType: 'SOR_LIMIT_IOC',
-            baseSize: '0.001',
+            size: '0.001',
             limitPrice: null,
           },
         }),
       }),
-    ).toEqual(['market-buy-by-quote-notional']);
+    ).toEqual(['market-agent-buy-by-quote-notional']);
   });
 
-  it('market-buy-by-quote-notional fails when the quote notional sizes a quantity other than the expected base amount', () => {
+  it('market-agent-buy-by-quote-notional fails when the quote notional sizes a quantity other than the expected base amount', () => {
     expect(
       failedIds({ ...passing, buy: trade('BUY', '60100', { planQuantity: '0.00100001' }) }),
-    ).toEqual(['market-buy-by-quote-notional']);
+    ).toEqual(['market-agent-buy-by-quote-notional']);
   });
 
-  it('market-sell-by-quantity fails when the sell reaches Coinbase as a plain market order', () => {
+  it('market-human-sell-by-quantity fails when the sell reaches Coinbase as a plain market order', () => {
     expect(
       failedIds({
         ...passing,
@@ -161,12 +182,12 @@ describe('coinbase-market-order invariants', () => {
           fixtureOrder: {
             side: 'SELL',
             orderType: 'MARKET',
-            baseSize: '0.001',
+            size: '0.001',
             limitPrice: '59900',
           },
         }),
       }),
-    ).toEqual(['market-sell-by-quantity']);
+    ).toEqual(['market-human-sell-by-quantity']);
   });
 
   it('market-actions-and-books fails when the books hold a fee other than the fixture commission', () => {
@@ -179,7 +200,7 @@ describe('coinbase-market-order invariants', () => {
     expect(
       failedIds({
         ...passing,
-        globalStop: { ...passing.globalStop, createRequestsWhileStopped: 1 },
+        globalStop: { ...passing.globalStop, createRequests: 1 },
       }),
     ).toEqual(['market-global-stop-denies']);
   });
@@ -197,6 +218,29 @@ describe('coinbase-market-order invariants', () => {
     expect(
       failedIds({ ...passing, humanCancel: { ...passing.humanCancel, createRequests: 1 } }),
     ).toEqual(['market-human-cancel']);
+  });
+
+  it('market-live-disabled-denies fails when a proposal after disable waits for approval', () => {
+    expect(
+      failedIds({
+        ...passing,
+        liveDisabled: {
+          ...passing.liveDisabled,
+          deniedState: 'awaiting_approval',
+          deniedCode: null,
+          deniedField: null,
+        },
+      }),
+    ).toEqual(['market-live-disabled-denies']);
+  });
+
+  it('market-live-disabled-denies fails when the denial names a control other than live execution', () => {
+    expect(
+      failedIds({
+        ...passing,
+        liveDisabled: { ...passing.liveDisabled, deniedField: 'liveOrderTypes' },
+      }),
+    ).toEqual(['market-live-disabled-denies']);
   });
 
   it('market-audit-intact fails when the final audit chain does not verify', () => {

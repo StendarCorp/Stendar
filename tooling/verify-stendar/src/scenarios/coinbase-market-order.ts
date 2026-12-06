@@ -1,67 +1,68 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 
 import type {
   CoinbaseFixtureConfigurationInput,
   CoinbaseFixtureOrdersRecord,
-  CoinbaseFixtureRecord,
 } from '@stendar/verification-venue/coinbase';
 import { z } from 'zod';
 
 import {
+  coinbaseFixtureProductId as productId,
+  coinbaseFixtureReader,
+  enableLiveArguments,
+  enableLiveAtTerminal,
+  generateCoinbaseFixtureKey,
+  rememberCoinbaseFixtureKey,
+} from '../coinbase-fixture-support.js';
+import {
   approveAtTerminal,
   auditVerified,
   baseVenueConfiguration,
+  booksItems,
   commandEvidence,
   createAgentSession,
   enroll,
+  freshIdentity,
   issueAgent,
   observedStdout,
   outputKind,
   runHuman,
   trustedClockDeadlineMilliseconds,
+  waitFor,
   waitForTrustedClock,
-  actionPollMilliseconds,
 } from '../financial-support.js';
-import { delay } from '../bounded-io.js';
-import { recordOf, runCliAtTerminal, verdict } from '../scenario-support.js';
+import { openMcpStdioSession, type McpToolCallEvidence } from '../mcp-stdio-client.js';
+import { inheritedProcessEnvironment } from '../process-environment.js';
+import { recordOf, sameAmount, serialized, textOf, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
+import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
+import { exchangeProtocol, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const portfolioUuid = '4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56';
 const accountId = `coinbase:fixture:${portfolioUuid}`;
 const rail = 'verification_fixture';
-const productId = 'BTC-USD';
 const connectionLabel = 'Verifier market orders';
-const enablePrompt = 'Type enable to continue: ';
+const agentCredentialName = 'verifier-market-agent';
+const agentMcpStderrArtifact = 'market-05-agent-mcp-stderr.log';
 
-export const marketBuy = {
+const marketBuy = {
   quoteNotional: '60.1',
   worstPrice: '60100',
   quantity: '0.001',
   fill: { size: '0.001', price: '60010', commission: '0.36006' },
 } as const;
 
-export const marketSell = {
+const marketSell = {
   quantity: '0.001',
   worstPrice: '59900',
   fill: { size: '0.001', price: '59990', commission: '0.35994' },
 } as const;
 
-const generatedKey = (() => {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  return {
-    keyName: `organizations/${randomUUID()}/apiKeys/${randomUUID()}`,
-    privateKeyPem: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
-    publicKeyPem: publicKey.export({ format: 'pem', type: 'spki' }).toString(),
-  };
-})();
-
-const keyFingerprint = createHash('sha256')
-  .update(createPublicKey(generatedKey.publicKeyPem).export({ type: 'spki', format: 'der' }))
-  .digest('hex');
+const fixtureKey = generateCoinbaseFixtureKey();
+const fixture = coinbaseFixtureReader('coinbase-market-order');
 
 const coinbaseMarketConfiguration: CoinbaseFixtureConfigurationInput = {
-  keys: [{ keyName: generatedKey.keyName, publicKeyPem: generatedKey.publicKeyPem }],
+  keys: [{ keyName: fixtureKey.keyName, publicKeyPem: fixtureKey.publicKeyPem }],
   portfolio: { uuid: portfolioUuid, type: 'DEFAULT' },
   permissions: { canView: true, canTrade: true, canTransfer: false },
   balances: [
@@ -88,18 +89,11 @@ const coinbaseMarketConfiguration: CoinbaseFixtureConfigurationInput = {
   cancellation: 'confirm',
 };
 
-const missingFixtureMessage =
-  'coinbase-market-order needs the Coinbase fixture: its verification-entry daemon declares no coinbaseConfiguration';
-
 const observationWaitMilliseconds = 30_000;
 const fillWaitMilliseconds = 60_000;
 
-export interface FixtureOrderView {
-  readonly side: string;
-  readonly orderType: string;
-  readonly baseSize: string;
-  readonly limitPrice: string | null;
-}
+type FixtureOrder = CoinbaseFixtureOrdersRecord['orders'][number];
+type FixtureOrderView = Pick<FixtureOrder, 'side' | 'orderType' | 'size' | 'limitPrice'>;
 
 export interface MarketTradeObservation {
   readonly actionId: string | null;
@@ -112,13 +106,21 @@ export interface MarketTradeObservation {
   readonly fixtureOrder: FixtureOrderView | null;
 }
 
+interface ControlDenial {
+  readonly proposeKind: string;
+  readonly deniedState: string | null;
+  readonly deniedCode: string | null;
+  readonly createRequests: number;
+}
+
 export interface CoinbaseMarketOrderObservation {
   readonly initialAuditVerified: boolean;
   readonly connection: {
     readonly exitCode: number | null;
     readonly rail: string | null;
     readonly state: string | null;
-    readonly observed: boolean;
+    readonly booksAccountId: string | null;
+    readonly observationHealth: string | null;
   };
   readonly enableLive: {
     readonly exitCode: number | null;
@@ -131,18 +133,14 @@ export interface CoinbaseMarketOrderObservation {
   readonly listedActions: readonly { readonly actionId: string; readonly state: string }[];
   readonly shownActionState: string | null;
   readonly books: {
-    readonly fills: readonly string[];
+    readonly fills: readonly { readonly quantity: string; readonly price: string }[];
     readonly fees: readonly string[];
     readonly orders: number;
   };
-  readonly globalStop: {
+  readonly globalStop: ControlDenial & {
     readonly stopAuthorityKind: string;
     readonly resumeAuthorityKind: string;
     readonly stopKind: string;
-    readonly proposeKind: string;
-    readonly deniedState: string | null;
-    readonly deniedCode: string | null;
-    readonly createRequestsWhileStopped: number;
     readonly resumeKind: string;
   };
   readonly humanCancel: {
@@ -151,25 +149,19 @@ export interface CoinbaseMarketOrderObservation {
     readonly finalState: string | null;
     readonly createRequests: number;
   };
+  readonly liveDisabled: ControlDenial & {
+    readonly disableKind: string;
+    readonly liveExecutionEnabled: boolean | null;
+    readonly deniedField: string | null;
+  };
   readonly finalAuditVerified: boolean;
 }
-
-const canonicalDecimal = (text: string): string | null => {
-  const match = /^(0|[1-9][0-9]*)(?:\.([0-9]*[1-9])?0*)?$/u.exec(text);
-  if (match?.[1] === undefined) return null;
-  return match[2] === undefined ? match[1] : `${match[1]}.${match[2]}`;
-};
-
-const sameAmount = (actual: string | null, expected: string): boolean =>
-  actual !== null &&
-  canonicalDecimal(actual) !== null &&
-  canonicalDecimal(actual) === canonicalDecimal(expected);
 
 const tradeFailures = (
   label: string,
   trade: MarketTradeObservation,
   expected: {
-    readonly side: string;
+    readonly side: FixtureOrder['side'];
     readonly quantity: string;
     readonly worstPrice: string;
   },
@@ -196,8 +188,7 @@ const tradeFailures = (
     order === null ||
     order.side !== expected.side ||
     order.orderType !== 'SOR_LIMIT_IOC' ||
-    !sameAmount(order.baseSize, expected.quantity) ||
-    order.limitPrice === null ||
+    !sameAmount(order.size, expected.quantity) ||
     !sameAmount(order.limitPrice, expected.worstPrice)
   ) {
     failures.push(
@@ -216,7 +207,16 @@ const connectionFailures = (observed: CoinbaseMarketOrderObservation): string[] 
   if (connection.state !== 'active') {
     failures.push(`the connection was ${String(connection.state)}, expected active`);
   }
-  if (!connection.observed) failures.push('the connection never observed the fixture portfolio');
+  if (connection.booksAccountId !== accountId) {
+    failures.push(
+      `the connection books account was ${String(connection.booksAccountId)}, expected the fixture portfolio ${accountId}`,
+    );
+  }
+  if (connection.observationHealth !== 'healthy') {
+    failures.push(
+      `the connection observation was ${String(connection.observationHealth)}, expected healthy`,
+    );
+  }
   if (enableLive.exitCode !== 0 || enableLive.kind !== 'capability-controls-changed') {
     failures.push(
       `enable-live exited ${String(enableLive.exitCode)} with ${enableLive.kind}, expected 0 with capability-controls-changed`,
@@ -231,6 +231,19 @@ const connectionFailures = (observed: CoinbaseMarketOrderObservation): string[] 
   return failures;
 };
 
+const sameAmounts = (actual: readonly string[], expected: readonly string[]): boolean => {
+  const unmatched = [...expected];
+  return (
+    actual.length === expected.length &&
+    actual.every((amount) => {
+      const index = unmatched.findIndex((candidate) => sameAmount(amount, candidate));
+      if (index < 0) return false;
+      unmatched.splice(index, 1);
+      return true;
+    })
+  );
+};
+
 const actionsFailures = (observed: CoinbaseMarketOrderObservation): string[] => {
   const failures: string[] = [];
   const succeeded = observed.listedActions.filter((action) => action.state === 'succeeded');
@@ -242,28 +255,22 @@ const actionsFailures = (observed: CoinbaseMarketOrderObservation): string[] => 
       `stendar actions show read ${String(observed.shownActionState)}, expected succeeded`,
     );
   }
-  const expectedFills = [marketBuy.fill, marketSell.fill]
-    .map((fill) => `${fill.size}@${fill.price}`)
-    .sort();
-  const fills = [...observed.books.fills].sort();
-  if (
-    fills.length !== expectedFills.length ||
-    fills.some((fill, index) => {
-      const [size, price] = fill.split('@');
-      const [expectedSize, expectedPrice] = (expectedFills[index] ?? '').split('@');
-      return (
-        !sameAmount(size ?? null, expectedSize ?? '') ||
-        !sameAmount(price ?? null, expectedPrice ?? '')
-      );
-    })
-  ) {
-    failures.push(`the books fills were ${fills.join(', ')}, expected ${expectedFills.join(', ')}`);
+  const expectedFills = [marketBuy.fill, marketSell.fill];
+  const fillsMatch =
+    observed.books.fills.length === expectedFills.length &&
+    expectedFills.every((expected) =>
+      observed.books.fills.some(
+        (fill) =>
+          sameAmount(fill.quantity, expected.size) && sameAmount(fill.price, expected.price),
+      ),
+    );
+  if (!fillsMatch) {
+    failures.push(
+      `the books fills were ${JSON.stringify(observed.books.fills)}, expected ${JSON.stringify(expectedFills.map(({ size, price }) => ({ quantity: size, price })))}`,
+    );
   }
-  const fees = observed.books.fees.map((fee) => canonicalDecimal(fee) ?? fee).sort();
-  const expectedFees = [marketBuy.fill.commission, marketSell.fill.commission]
-    .map((fee) => canonicalDecimal(fee) ?? fee)
-    .sort();
-  if (fees.length !== 2 || fees.some((fee, index) => fee !== expectedFees[index])) {
+  const expectedFees = [marketBuy.fill.commission, marketSell.fill.commission];
+  if (!sameAmounts(observed.books.fees, expectedFees)) {
     failures.push(
       `the books fees were ${observed.books.fees.join(', ')}, expected ${expectedFees.join(', ')}`,
     );
@@ -272,6 +279,23 @@ const actionsFailures = (observed: CoinbaseMarketOrderObservation): string[] => 
     failures.push(`the books held ${observed.books.orders} orders, expected 2`);
   return failures;
 };
+
+const denialFailures = (
+  label: string,
+  denial: ControlDenial,
+  expectedCode: string,
+): readonly string[] => [
+  ...(denial.proposeKind === 'accepted' &&
+  denial.deniedState === 'denied' &&
+  denial.deniedCode === expectedCode
+    ? []
+    : [
+        `the proposal ${label} was ${denial.proposeKind} and ${String(denial.deniedState)} with ${String(denial.deniedCode)}, expected an accepted proposal denied with ${expectedCode}`,
+      ]),
+  ...(denial.createRequests === 0
+    ? []
+    : [`the fixture received ${denial.createRequests} create requests ${label}`]),
+];
 
 const globalStopFailures = (observed: CoinbaseMarketOrderObservation): string[] => {
   const stop = observed.globalStop;
@@ -288,20 +312,7 @@ const globalStopFailures = (observed: CoinbaseMarketOrderObservation): string[] 
   }
   if (stop.stopKind !== 'stopped')
     failures.push(`emergency stop printed ${stop.stopKind}, expected stopped`);
-  if (
-    stop.proposeKind !== 'accepted' ||
-    stop.deniedState !== 'denied' ||
-    stop.deniedCode !== 'EMERGENCY_STOP'
-  ) {
-    failures.push(
-      `the proposal under the global stop was ${stop.proposeKind} and ${String(stop.deniedState)} with ${String(stop.deniedCode)}, expected an accepted proposal denied with EMERGENCY_STOP`,
-    );
-  }
-  if (stop.createRequestsWhileStopped !== 0) {
-    failures.push(
-      `the fixture received ${stop.createRequestsWhileStopped} create requests during the stop`,
-    );
-  }
+  failures.push(...denialFailures('during the global stop', stop, 'EMERGENCY_STOP'));
   if (stop.resumeKind !== 'resumed')
     failures.push(`emergency resume printed ${stop.resumeKind}, expected resumed`);
   return failures;
@@ -328,21 +339,43 @@ const humanCancelFailures = (observed: CoinbaseMarketOrderObservation): string[]
   return failures;
 };
 
+const liveDisabledFailures = (observed: CoinbaseMarketOrderObservation): string[] => {
+  const disabled = observed.liveDisabled;
+  const failures: string[] = [];
+  if (disabled.disableKind !== 'narrowed') {
+    failures.push(`capability-controls disable printed ${disabled.disableKind}, expected narrowed`);
+  }
+  if (disabled.liveExecutionEnabled !== false) {
+    failures.push(
+      `capability-controls show read liveExecutionEnabled ${String(disabled.liveExecutionEnabled)} after disable, expected false`,
+    );
+  }
+  failures.push(
+    ...denialFailures('after live trading was disabled', disabled, 'CAPABILITY_CONTROL_DENIED'),
+  );
+  if (disabled.deniedField !== 'liveExecutionEnabled') {
+    failures.push(
+      `the denial named the control ${String(disabled.deniedField)}, expected liveExecutionEnabled`,
+    );
+  }
+  return failures;
+};
+
 export const coinbaseMarketOrderInvariants = (
   observed: CoinbaseMarketOrderObservation,
 ): InvariantResult[] => [
   verdict('market-connection-added-and-enabled', connectionFailures(observed)),
   verdict(
-    'market-buy-by-quote-notional',
-    tradeFailures('the market buy', observed.buy, {
+    'market-agent-buy-by-quote-notional',
+    tradeFailures('the agent market buy', observed.buy, {
       side: 'BUY',
       quantity: marketBuy.quantity,
       worstPrice: marketBuy.worstPrice,
     }),
   ),
   verdict(
-    'market-sell-by-quantity',
-    tradeFailures('the market sell', observed.sell, {
+    'market-human-sell-by-quantity',
+    tradeFailures('the human market sell', observed.sell, {
       side: 'SELL',
       quantity: marketSell.quantity,
       worstPrice: marketSell.worstPrice,
@@ -351,52 +384,23 @@ export const coinbaseMarketOrderInvariants = (
   verdict('market-actions-and-books', actionsFailures(observed)),
   verdict('market-global-stop-denies', globalStopFailures(observed)),
   verdict('market-human-cancel', humanCancelFailures(observed)),
+  verdict('market-live-disabled-denies', liveDisabledFailures(observed)),
   verdict('market-audit-intact', [
     ...(observed.initialAuditVerified ? [] : ['initial audit chain did not verify']),
     ...(observed.finalAuditVerified ? [] : ['final audit chain did not verify']),
   ]),
 ];
 
-const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
-const serialized = (value: unknown): string => JSON.stringify(value);
-
-const fixtureRecord = async (context: ScenarioContext): Promise<CoinbaseFixtureRecord> => {
-  if (context.readCoinbaseRecord === undefined) throw new Error(missingFixtureMessage);
-  return context.readCoinbaseRecord();
-};
-
-const fixtureOrders = async (context: ScenarioContext): Promise<CoinbaseFixtureOrdersRecord> => {
-  if (context.readCoinbaseOrders === undefined) throw new Error(missingFixtureMessage);
-  return context.readCoinbaseOrders();
-};
-
-const createRequests = async (context: ScenarioContext): Promise<number> =>
-  (await fixtureRecord(context)).requests.filter((request) => request.endpoint === 'create_order')
-    .length;
-
-const waitFor = async <Value>(
-  label: string,
-  read: () => Promise<Value>,
-  done: (value: Value) => boolean,
-  timeoutMilliseconds: number,
-): Promise<Value> => {
-  const deadline = Date.now() + timeoutMilliseconds;
-  for (;;) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() >= deadline) throw new Error(`${label} after ${timeoutMilliseconds} ms`);
-    await delay(actionPollMilliseconds);
-  }
-};
-
 const showAction = async (context: ScenarioContext, actionId: string) => {
   const shown = await runHuman(context, ['actions', 'show', actionId]);
   const action = recordOf(recordOf(shown.output)?.action);
+  const blocker = recordOf(action?.blocker);
   return {
     result: shown.result,
     state: textOf(action?.state),
     filledQuantity: textOf(recordOf(action?.financialResult)?.filledQuantity),
-    blockerCode: textOf(recordOf(action?.blocker)?.code),
+    blockerCode: textOf(blocker?.code),
+    blockerField: textOf(recordOf(recordOf(blocker?.details)?.control)?.field),
   };
 };
 
@@ -413,12 +417,28 @@ const waitForState = (
     timeoutMilliseconds,
   );
 
-const planArguments = (
-  connectionId: string,
-  terms:
-    | { readonly side: 'buy'; readonly quoteNotional: string; readonly worstPrice: string }
-    | { readonly side: 'sell'; readonly quantity: string; readonly worstPrice: string },
-): readonly string[] => [
+type ProposalAttempt =
+  | {
+      readonly kind: 'proposed';
+      readonly planKind: string;
+      readonly planQuantity: string | null;
+      readonly proposeKind: string;
+      readonly actionId: string;
+      readonly evidence: unknown;
+    }
+  | {
+      readonly kind: 'not-proposed';
+      readonly planKind: string;
+      readonly planQuantity: string | null;
+      readonly proposeKind: string;
+      readonly evidence: unknown;
+    };
+
+type HumanPlanTerms =
+  | { readonly side: 'buy'; readonly quoteNotional: string; readonly worstPrice: string }
+  | { readonly side: 'sell'; readonly quantity: string; readonly worstPrice: string };
+
+const humanPlanArguments = (connectionId: string, terms: HumanPlanTerms): readonly string[] => [
   'exchange',
   'plan',
   '--binding',
@@ -431,7 +451,7 @@ const planArguments = (
   'BTC',
   '--quote',
   'USD',
-  ...('quoteNotional' in terms
+  ...(terms.side === 'buy'
     ? ['--quote-notional', terms.quoteNotional]
     : ['--quantity', terms.quantity]),
   '--order-type',
@@ -444,26 +464,25 @@ const planArguments = (
   rail,
 ];
 
-const planAndPropose = async (
+const humanPlanAndPropose = async (
   context: ScenarioContext,
   connectionId: string,
-  terms: Parameters<typeof planArguments>[1],
+  terms: HumanPlanTerms,
   explanation: string,
-) => {
-  const planned = await runHuman(context, planArguments(connectionId, terms));
+): Promise<ProposalAttempt> => {
+  const planned = await runHuman(context, humanPlanArguments(connectionId, terms));
   const plan = recordOf(planned.output);
   const planId = textOf(plan?.planId);
   const planDigest = textOf(plan?.planDigest);
+  const planKind = outputKind(planned.output, `exit ${String(planned.result.status)}`);
   const planQuantity = textOf(recordOf(plan?.preview)?.quantity);
   if (planId === null || planDigest === null) {
     return {
-      planned,
-      planKind: outputKind(planned.output, `exit ${String(planned.result.status)}`),
+      kind: 'not-proposed',
+      planKind,
       planQuantity,
-      proposed: undefined,
       proposeKind: 'not-proposed',
-      actionId: null,
-      action: null,
+      evidence: { plan: commandEvidence(planned.result) },
     };
   }
   const proposed = await runHuman(context, [
@@ -475,55 +494,110 @@ const planAndPropose = async (
     '--explanation',
     explanation,
   ]);
-  const proposal = recordOf(proposed.output);
-  const action = recordOf(proposal?.action);
-  return {
-    planned,
-    planKind: outputKind(planned.output, 'unparsed'),
-    planQuantity,
-    proposed,
-    proposeKind: outputKind(proposed.output, `exit ${String(proposed.result.status)}`),
-    actionId: textOf(action?.id),
-    action,
+  const proposeKind = outputKind(proposed.output, `exit ${String(proposed.result.status)}`);
+  const actionId = textOf(recordOf(recordOf(proposed.output)?.action)?.id);
+  const evidence = {
+    plan: commandEvidence(planned.result),
+    propose: commandEvidence(proposed.result),
   };
+  return actionId === null
+    ? { kind: 'not-proposed', planKind, planQuantity, proposeKind, evidence }
+    : { kind: 'proposed', planKind, planQuantity, proposeKind, actionId, evidence };
+};
+
+const toolResult = (call: McpToolCallEvidence): Readonly<Record<string, unknown>> | undefined =>
+  recordOf(recordOf(call.structuredContent)?.result);
+
+const agentPlanAndPropose = async (
+  context: ScenarioContext,
+  connectionId: string,
+): Promise<ProposalAttempt> => {
+  const session = await openMcpStdioSession({
+    command: context.mcp.command,
+    args: [...context.mcp.args, '--credential', agentCredentialName],
+    cwd: context.root,
+    env: {
+      ...inheritedProcessEnvironment(),
+      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(context.scratchRoot, 'config'),
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: join(context.scratchRoot, 'state'),
+    },
+    protocol: exchangeProtocol,
+    stderrPath: join(context.evidenceRoot, agentMcpStderrArtifact),
+    signal: context.signal,
+  });
+  try {
+    const planned = await session.callTool({
+      name: 'stendar_exchange_plan',
+      arguments: {
+        bindingId: connectionId,
+        accountId,
+        baseAsset: 'BTC',
+        quoteAsset: 'USD',
+        side: 'buy',
+        orderType: 'market',
+        timeInForce: 'immediate_or_cancel',
+        executionPosture: rail,
+        quoteNotional: marketBuy.quoteNotional,
+        worstPrice: marketBuy.worstPrice,
+      },
+    });
+    const plan = toolResult(planned);
+    const planKind = planned.isError ? 'tool-error' : (textOf(plan?.kind) ?? 'unparsed');
+    const planQuantity = textOf(recordOf(plan?.preview)?.quantity);
+    const planId = textOf(plan?.planId);
+    const planDigest = textOf(plan?.planDigest);
+    if (planId === null || planDigest === null) {
+      return {
+        kind: 'not-proposed',
+        planKind,
+        planQuantity,
+        proposeKind: 'not-proposed',
+        evidence: { plan: planned },
+      };
+    }
+    const proposed = await session.callTool({
+      name: 'stendar_plan_propose',
+      arguments: {
+        idempotencyKey: freshIdentity('market-agent-buy').idempotencyKey,
+        planId,
+        planDigest,
+      },
+    });
+    const proposal = toolResult(proposed);
+    const proposeKind = proposed.isError ? 'tool-error' : (textOf(proposal?.kind) ?? 'unparsed');
+    const actionId = textOf(recordOf(proposal?.action)?.id);
+    const evidence = { plan: planned, propose: proposed };
+    return actionId === null
+      ? { kind: 'not-proposed', planKind, planQuantity, proposeKind, evidence }
+      : { kind: 'proposed', planKind, planQuantity, proposeKind, actionId, evidence };
+  } finally {
+    await session.close();
+  }
 };
 
 const lastFixtureOrder = async (context: ScenarioContext): Promise<FixtureOrderView | null> => {
-  const order = (await fixtureOrders(context)).orders.at(-1);
+  const order = (await fixture.orders(context)).orders.at(-1);
   if (order === undefined) return null;
-  return {
-    side: order.side,
-    orderType: order.orderType,
-    baseSize: order.size,
-    limitPrice: order.limitPrice,
-  };
+  const { side, orderType, size, limitPrice } = order;
+  return { side, orderType, size, limitPrice };
 };
 
-const trade = async (
+const approveAndSettle = async (
   context: ScenarioContext,
-  connectionId: string,
-  terms: Parameters<typeof planArguments>[1],
-  evidencePrefix: string,
+  attempt: ProposalAttempt,
+  artifacts: { readonly proposal: string; readonly settlement: string },
 ): Promise<MarketTradeObservation> => {
-  const proposed = await planAndPropose(
-    context,
-    connectionId,
-    terms,
-    `Verifier market ${terms.side}`,
-  );
-  context.writeEvidence(
-    `${evidencePrefix}-plan-propose.json`,
-    serialized({
-      plan: commandEvidence(proposed.planned.result),
-      propose: proposed.proposed === undefined ? null : commandEvidence(proposed.proposed.result),
-    }),
-  );
-  if (proposed.actionId === null) {
+  context.writeEvidence(artifacts.proposal, serialized(attempt.evidence));
+  const proposal = {
+    planKind: attempt.planKind,
+    planQuantity: attempt.planQuantity,
+    proposeKind: attempt.proposeKind,
+  };
+  if (attempt.kind === 'not-proposed') {
+    context.writeEvidence(artifacts.settlement, serialized({ settled: null }));
     return {
+      ...proposal,
       actionId: null,
-      planKind: proposed.planKind,
-      planQuantity: proposed.planQuantity,
-      proposeKind: proposed.proposeKind,
       decisionOutcome: null,
       finalState: 'not-proposed',
       filledQuantity: null,
@@ -533,18 +607,18 @@ const trade = async (
   const decided = await approveAtTerminal(context, [
     'proposals',
     'decide',
-    proposed.actionId,
+    attempt.actionId,
     '--approve',
   ]);
   const final = await waitForState(
     context,
-    proposed.actionId,
+    attempt.actionId,
     ['succeeded', 'failed', 'denied', 'partially_succeeded', 'reconciliation_required'],
     fillWaitMilliseconds,
   );
   const fixtureOrder = await lastFixtureOrder(context);
   context.writeEvidence(
-    `${evidencePrefix}-decide-final.json`,
+    artifacts.settlement,
     serialized({
       decide: commandEvidence(decided.result),
       final: commandEvidence(final.result),
@@ -552,10 +626,8 @@ const trade = async (
     }),
   );
   return {
-    actionId: proposed.actionId,
-    planKind: proposed.planKind,
-    planQuantity: proposed.planQuantity,
-    proposeKind: proposed.proposeKind,
+    ...proposal,
+    actionId: attempt.actionId,
     decisionOutcome: textOf(recordOf(decided.output)?.outcome),
     finalState: final.state ?? 'unparsed',
     filledQuantity: final.filledQuantity,
@@ -574,30 +646,27 @@ const addConnection = async (context: ScenarioContext) => {
       '--label',
       connectionLabel,
       '--key-name',
-      generatedKey.keyName,
+      fixtureKey.keyName,
       '--settlement-asset',
       'USD',
       '--key-fd',
       '3',
       '--automation',
     ],
-    { input: `${context.passphrase}\n`, inputDescriptor: generatedKey.privateKeyPem },
+    { input: `${context.passphrase}\n`, inputDescriptor: fixtureKey.privateKeyPem },
   ).result;
   context.writeEvidence('market-03-connection-add.json', commandEvidence(added));
-  const connection = recordOf(recordOf(observedStdout(added))?.connection);
-  const connectionId = textOf(connection?.connectionId);
+  const connectionId = textOf(recordOf(recordOf(observedStdout(added))?.connection)?.connectionId);
   if (added.status !== 0 || connectionId === null) {
-    return {
-      connectionId: null,
-      observation: { exitCode: added.status, rail: null, state: null, observed: false },
-    };
+    throw new Error(`stendar connections add coinbase exited ${String(added.status)}`);
   }
   const shown = await waitFor(
     'the connection never observed the fixture portfolio',
-    async () => {
-      const read = await runHuman(context, ['connections', 'show', connectionId]);
-      return recordOf(recordOf(read.output)?.connection);
-    },
+    async () =>
+      recordOf(
+        recordOf((await runHuman(context, ['connections', 'show', connectionId])).output)
+          ?.connection,
+      ),
     (read) => textOf(recordOf(read?.observation)?.lastSuccessAt) !== null,
     observationWaitMilliseconds,
   );
@@ -607,123 +676,119 @@ const addConnection = async (context: ScenarioContext) => {
       exitCode: added.status,
       rail: textOf(shown?.rail),
       state: textOf(shown?.state),
-      observed: true,
+      booksAccountId: textOf(recordOf(shown?.accountBinding)?.booksAccountId),
+      observationHealth: textOf(recordOf(shown?.observation)?.health),
     },
   };
 };
 
-const enableLive = async (context: ScenarioContext, connectionId: string) => {
-  const run = await runCliAtTerminal(context, {
-    args: [
-      'capability-controls',
-      'enable-live',
-      connectionId,
-      '--order-types',
-      'market',
-      '--instruments',
-      productId,
-      '--per-order',
-      '5000',
-      '--rolling-notional',
-      '100000/1d',
-      '--rolling-orders',
-      '20/1d',
-      '--accept-weak-recovery',
-    ],
-    confirmations: [{ prompt: enablePrompt, input: 'enable' }],
-  });
-  const lastLine = run.stdout.trim().split('\n').at(-1) ?? '';
-  let output: unknown;
-  try {
-    output = JSON.parse(lastLine);
-  } catch {
-    output = undefined;
-  }
+const controlsDocument = async (context: ScenarioContext, connectionId: string) => {
   const shown = await runHuman(context, ['capability-controls', 'show', connectionId]);
+  return { result: shown.result, document: recordOf(recordOf(shown.output)?.document) };
+};
+
+const enableLive = async (context: ScenarioContext, connectionId: string) => {
+  const enabled = await enableLiveAtTerminal(
+    context,
+    enableLiveArguments({ connectionId, orderTypes: ['market'] }),
+  );
+  const shown = await controlsDocument(context, connectionId);
   context.writeEvidence(
     'market-04-enable-live.json',
-    serialized({ status: run.status, stdout: run.stdout, controls: commandEvidence(shown.result) }),
+    serialized({
+      status: enabled.status,
+      stdout: enabled.stdout,
+      controls: commandEvidence(shown.result),
+    }),
   );
-  const liveOrderTypes = z
-    .array(z.string())
-    .safeParse(recordOf(recordOf(shown.output)?.document)?.liveOrderTypes);
+  const liveOrderTypes = z.array(z.string()).safeParse(shown.document?.liveOrderTypes);
   if (!liveOrderTypes.success) {
     throw new Error('stendar capability-controls show printed no live order types');
   }
   return {
-    exitCode: run.status,
-    kind: outputKind(output, `exit ${String(run.status)}`),
-    confirmed: run.transcript.includes(enablePrompt),
+    exitCode: enabled.status,
+    kind: outputKind(enabled.output, `exit ${String(enabled.status)}`),
+    confirmed: enabled.confirmed,
     liveOrderTypes: liveOrderTypes.data,
   };
 };
 
-const booksList = async (context: ScenarioContext, name: string) => {
-  const { result, output } = await runHuman(context, ['books', name]);
-  const items = z
-    .object({ items: z.array(z.record(z.string(), z.unknown())) })
-    .loose()
-    .safeParse(output);
-  if (result.status !== 0 || !items.success)
-    throw new Error(`stendar books ${name} listed no items`);
-  return { evidence: commandEvidence(result), items: items.data.items };
-};
+const listedActionsSchema = z.array(z.object({ id: z.string(), state: z.string() }).loose());
+const listedFillsSchema = z.array(z.object({ quantity: z.string(), price: z.string() }).loose());
+const listedFeesSchema = z.array(z.object({ amount: z.string() }).loose());
 
-const actionsAndBooks = async (context: ScenarioContext, shownActionId: string) => {
+const actionsAndBooks = async (context: ScenarioContext, shownActionId: string | null) => {
   const listed = await runHuman(context, ['actions', 'list']);
-  const actions = z
-    .array(z.record(z.string(), z.unknown()))
-    .safeParse(recordOf(listed.output)?.actions);
+  const actions = listedActionsSchema.safeParse(recordOf(listed.output)?.actions);
   if (listed.result.status !== 0 || !actions.success) {
     throw new Error('stendar actions list listed no actions');
   }
-  const shown = await showAction(context, shownActionId);
-  const orders = await booksList(context, 'orders');
-  const fills = await booksList(context, 'fills');
-  const fees = await booksList(context, 'fees');
+  const shown = shownActionId === null ? null : await showAction(context, shownActionId);
+  const orders = await booksItems(context, 'orders');
+  const fills = await booksItems(context, 'fills');
+  const fees = await booksItems(context, 'fees');
   context.writeEvidence(
     'market-09-actions-books.json',
     serialized({
       list: commandEvidence(listed.result),
-      show: commandEvidence(shown.result),
+      show: shown === null ? null : commandEvidence(shown.result),
       orders: orders.evidence,
       fills: fills.evidence,
       fees: fees.evidence,
     }),
   );
+  const fillItems = listedFillsSchema.safeParse(fills.items);
+  const feeItems = listedFeesSchema.safeParse(fees.items);
+  if (!fillItems.success || !feeItems.success) {
+    throw new Error('stendar books listed fills or fees without their amounts');
+  }
   return {
-    listedActions: actions.data.map((action) => ({
-      actionId: textOf(action.id) ?? '',
-      state: textOf(action.state) ?? '',
-    })),
-    shownActionState: shown.state,
+    listedActions: actions.data.map(({ id, state }) => ({ actionId: id, state })),
+    shownActionState: shown?.state ?? null,
     books: {
       orders: orders.items.length,
-      fills: fills.items.map(
-        (item) => `${String(textOf(item.quantity))}@${String(textOf(item.price))}`,
-      ),
-      fees: fees.items.map((item) => textOf(item.amount) ?? ''),
+      fills: fillItems.data.map(({ quantity, price }) => ({ quantity, price })),
+      fees: feeItems.data.map(({ amount }) => amount),
     },
   };
 };
 
+const deniedProposal = async (
+  context: ScenarioContext,
+  connectionId: string,
+  explanation: string,
+  artifact: string,
+) => {
+  const createsBefore = await fixture.createRequests(context);
+  const attempt = await humanPlanAndPropose(
+    context,
+    connectionId,
+    { side: 'buy', quoteNotional: marketBuy.quoteNotional, worstPrice: marketBuy.worstPrice },
+    explanation,
+  );
+  const denied = attempt.kind === 'proposed' ? await showAction(context, attempt.actionId) : null;
+  const createsAfter = await fixture.createRequests(context);
+  context.writeEvidence(
+    artifact,
+    serialized({
+      attempt: attempt.evidence,
+      action: denied === null ? null : commandEvidence(denied.result),
+    }),
+  );
+  return {
+    proposeKind: attempt.proposeKind,
+    deniedState: denied?.state ?? null,
+    deniedCode: denied?.blockerCode ?? null,
+    deniedField: denied?.blockerField ?? null,
+    createRequests: createsAfter - createsBefore,
+  };
+};
+
 const globalStopFlow = async (context: ScenarioContext, connectionId: string) => {
-  const stopAuthority = await runHuman(context, [
-    'emergency',
-    'authority',
-    '--capability',
-    'stop',
-    '--scope',
-    'global',
-  ]);
-  const resumeAuthority = await runHuman(context, [
-    'emergency',
-    'authority',
-    '--capability',
-    'resume',
-    '--scope',
-    'global',
-  ]);
+  const authority = (capability: 'stop' | 'resume') =>
+    runHuman(context, ['emergency', 'authority', '--capability', capability, '--scope', 'global']);
+  const stopAuthority = await authority('stop');
+  const resumeAuthority = await authority('resume');
   const stopped = await runHuman(context, ['emergency', 'stop', '--scope', 'global']);
   context.writeEvidence(
     'market-10-global-stop.json',
@@ -733,65 +798,51 @@ const globalStopFlow = async (context: ScenarioContext, connectionId: string) =>
       stop: commandEvidence(stopped.result),
     }),
   );
-  const createsBefore = await createRequests(context);
-  const proposed = await planAndPropose(
+  const denial = await deniedProposal(
     context,
     connectionId,
-    { side: 'buy', quoteNotional: marketBuy.quoteNotional, worstPrice: marketBuy.worstPrice },
     'Verifier market buy during a global stop',
-  );
-  const denied = proposed.actionId === null ? null : await showAction(context, proposed.actionId);
-  const createsAfter = await createRequests(context);
-  context.writeEvidence(
     'market-11-stopped-proposal.json',
-    serialized({
-      plan: commandEvidence(proposed.planned.result),
-      propose: proposed.proposed === undefined ? null : commandEvidence(proposed.proposed.result),
-      action: denied === null ? null : commandEvidence(denied.result),
-    }),
   );
   const resumed = await runHuman(context, ['emergency', 'resume', '--scope', 'global']);
   context.writeEvidence('market-12-global-resume.json', commandEvidence(resumed.result));
   return {
+    proposeKind: denial.proposeKind,
+    deniedState: denial.deniedState,
+    deniedCode: denial.deniedCode,
+    createRequests: denial.createRequests,
     stopAuthorityKind: outputKind(stopAuthority.output, 'unparsed'),
     resumeAuthorityKind: outputKind(resumeAuthority.output, 'unparsed'),
     stopKind: outputKind(stopped.output, `exit ${String(stopped.result.status)}`),
-    proposeKind: proposed.proposeKind,
-    deniedState: denied?.state ?? null,
-    deniedCode: denied?.blockerCode ?? null,
-    createRequestsWhileStopped: createsAfter - createsBefore,
     resumeKind: outputKind(resumed.output, `exit ${String(resumed.result.status)}`),
   };
 };
 
 const humanCancelFlow = async (context: ScenarioContext, connectionId: string) => {
-  const createsBefore = await createRequests(context);
-  const proposed = await planAndPropose(
+  const createsBefore = await fixture.createRequests(context);
+  const attempt = await humanPlanAndPropose(
     context,
     connectionId,
     { side: 'buy', quoteNotional: marketBuy.quoteNotional, worstPrice: marketBuy.worstPrice },
     'Verifier market buy the human cancels',
   );
-  if (proposed.actionId === null) {
-    context.writeEvidence(
-      'market-13-human-cancel.json',
-      serialized({ plan: commandEvidence(proposed.planned.result) }),
-    );
+  if (attempt.kind === 'not-proposed') {
+    context.writeEvidence('market-13-human-cancel.json', serialized(attempt.evidence));
     return { stateBeforeCancel: null, cancelExitCode: null, finalState: null, createRequests: 0 };
   }
-  const waiting = await showAction(context, proposed.actionId);
-  const cancelled = await runHuman(context, ['actions', 'cancel', proposed.actionId]);
+  const waiting = await showAction(context, attempt.actionId);
+  const cancelled = await runHuman(context, ['actions', 'cancel', attempt.actionId]);
   const final = await waitForState(
     context,
-    proposed.actionId,
+    attempt.actionId,
     ['cancelled', 'succeeded', 'failed', 'denied'],
     fillWaitMilliseconds,
   );
-  const createsAfter = await createRequests(context);
+  const createsAfter = await fixture.createRequests(context);
   context.writeEvidence(
     'market-13-human-cancel.json',
     serialized({
-      propose: proposed.proposed === undefined ? null : commandEvidence(proposed.proposed.result),
+      attempt: attempt.evidence,
       waiting: commandEvidence(waiting.result),
       cancel: commandEvidence(cancelled.result),
       final: commandEvidence(final.result),
@@ -805,13 +856,33 @@ const humanCancelFlow = async (context: ScenarioContext, connectionId: string) =
   };
 };
 
+const liveDisabledFlow = async (context: ScenarioContext, connectionId: string) => {
+  const disabled = await runHuman(context, ['capability-controls', 'disable', connectionId]);
+  const shown = await controlsDocument(context, connectionId);
+  context.writeEvidence(
+    'market-14-live-disabled.json',
+    serialized({
+      disable: commandEvidence(disabled.result),
+      controls: commandEvidence(shown.result),
+    }),
+  );
+  const denial = await deniedProposal(
+    context,
+    connectionId,
+    'Verifier market buy after live trading was disabled',
+    'market-15-disabled-proposal.json',
+  );
+  const liveExecutionEnabled = shown.document?.liveExecutionEnabled;
+  return {
+    ...denial,
+    disableKind: outputKind(disabled.output, `exit ${String(disabled.result.status)}`),
+    liveExecutionEnabled: typeof liveExecutionEnabled === 'boolean' ? liveExecutionEnabled : null,
+  };
+};
+
 const runCoinbaseMarketOrder = async (context: ScenarioContext): Promise<InvariantResult[]> => {
-  if (context.readCoinbaseRecord === undefined || context.readCoinbaseOrders === undefined) {
-    throw new Error(missingFixtureMessage);
-  }
-  context.rememberSecret(generatedKey.privateKeyPem);
-  context.rememberSecret(generatedKey.keyName);
-  context.rememberSecret(keyFingerprint);
+  fixture.requireFixture(context);
+  rememberCoinbaseFixtureKey(context, fixtureKey);
 
   context.writeEvidence('market-01-enrollment.json', await enroll(context));
   const initialAuditVerified = await auditVerified(context);
@@ -819,35 +890,40 @@ const runCoinbaseMarketOrder = async (context: ScenarioContext): Promise<Invaria
     'market-02-audit-initial.json',
     serialized({ verified: initialAuditVerified }),
   );
-  const reader = await issueAgent(context, 'Verifier clock reader', ['actions:read']);
+  const agent = await issueAgent(context, 'Verifier market agent');
+  writeCredentialFile(context, agent.secret, agentCredentialName);
   await waitForTrustedClock(
-    createAgentSession(context, reader.secret),
+    createAgentSession(context, agent.secret),
     trustedClockDeadlineMilliseconds,
   );
 
   const added = await addConnection(context);
-  if (added.connectionId === null)
-    throw new Error('stendar connections add coinbase connected nothing');
-  const connectionId = added.connectionId;
+  const { connectionId } = added;
   const enabled = await enableLive(context, connectionId);
-  const buy = await trade(
+  const buy = await approveAndSettle(context, await agentPlanAndPropose(context, connectionId), {
+    proposal: 'market-05-agent-buy-plan-propose.json',
+    settlement: 'market-06-buy-decide-final.json',
+  });
+  const sell = await approveAndSettle(
     context,
-    connectionId,
-    { side: 'buy', quoteNotional: marketBuy.quoteNotional, worstPrice: marketBuy.worstPrice },
-    'market-05-buy',
+    await humanPlanAndPropose(
+      context,
+      connectionId,
+      { side: 'sell', quantity: marketSell.quantity, worstPrice: marketSell.worstPrice },
+      'Verifier market sell',
+    ),
+    {
+      proposal: 'market-07-human-sell-plan-propose.json',
+      settlement: 'market-08-sell-decide-final.json',
+    },
   );
-  const sell = await trade(
-    context,
-    connectionId,
-    { side: 'sell', quantity: marketSell.quantity, worstPrice: marketSell.worstPrice },
-    'market-07-sell',
-  );
-  const listed = await actionsAndBooks(context, buy.actionId ?? '');
+  const listed = await actionsAndBooks(context, buy.actionId);
   const globalStop = await globalStopFlow(context, connectionId);
   const humanCancel = await humanCancelFlow(context, connectionId);
+  const liveDisabled = await liveDisabledFlow(context, connectionId);
 
   const finalAuditVerified = await auditVerified(context);
-  context.writeEvidence('market-14-audit-final.json', serialized({ verified: finalAuditVerified }));
+  context.writeEvidence('market-16-audit-final.json', serialized({ verified: finalAuditVerified }));
 
   return coinbaseMarketOrderInvariants({
     initialAuditVerified,
@@ -858,6 +934,7 @@ const runCoinbaseMarketOrder = async (context: ScenarioContext): Promise<Invaria
     ...listed,
     globalStop,
     humanCancel,
+    liveDisabled,
     finalAuditVerified,
   });
 };
@@ -866,15 +943,16 @@ export const coinbaseMarketOrderScenario: ScenarioModule = {
   name: 'coinbase-market-order',
   invariantIds: [
     'market-connection-added-and-enabled',
-    'market-buy-by-quote-notional',
-    'market-sell-by-quantity',
+    'market-agent-buy-by-quote-notional',
+    'market-human-sell-by-quantity',
     'market-actions-and-books',
     'market-global-stop-denies',
     'market-human-cancel',
+    'market-live-disabled-denies',
     'market-audit-intact',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
+  entrypoints: [builtVerificationDaemonEntry, builtCliEntry, builtMcpEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],
@@ -887,16 +965,19 @@ export const coinbaseMarketOrderScenario: ScenarioModule = {
     'market-02-audit-initial.json',
     'market-03-connection-add.json',
     'market-04-enable-live.json',
-    'market-05-buy-plan-propose.json',
-    'market-05-buy-decide-final.json',
-    'market-07-sell-plan-propose.json',
-    'market-07-sell-decide-final.json',
+    'market-05-agent-buy-plan-propose.json',
+    agentMcpStderrArtifact,
+    'market-06-buy-decide-final.json',
+    'market-07-human-sell-plan-propose.json',
+    'market-08-sell-decide-final.json',
     'market-09-actions-books.json',
     'market-10-global-stop.json',
     'market-11-stopped-proposal.json',
     'market-12-global-resume.json',
     'market-13-human-cancel.json',
-    'market-14-audit-final.json',
+    'market-14-live-disabled.json',
+    'market-15-disabled-proposal.json',
+    'market-16-audit-final.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: {

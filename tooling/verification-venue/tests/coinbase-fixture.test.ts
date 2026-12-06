@@ -1661,7 +1661,7 @@ describe('Coinbase fixture order behavior', () => {
     );
   });
 
-  it('records the order type and the limit price that each create request sent, with the worst price of a smart order routed IOC as its limit price', async () => {
+  it('records the order type and the limit price that each create request sent, with no limit price for a plain market order', async () => {
     const { fixture, key, stateDirectory } = await orderFixture({
       overrides: { orders: [filledMarket, filledMarket] },
     });

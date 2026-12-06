@@ -28,6 +28,32 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 export const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   isRecord(value) ? value : undefined;
 
+export const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+export const serialized = (value: unknown): string => JSON.stringify(value);
+
+const decimalScale = 18;
+export const decimalUnit = 10n ** BigInt(decimalScale);
+
+export const decimalUnits = (text: string): bigint | undefined => {
+  const match = /^(0|[1-9][0-9]*)(?:\.([0-9]+))?$/u.exec(text);
+  const fraction = match?.[2] ?? '';
+  if (match?.[1] === undefined || fraction.length > decimalScale) return undefined;
+  return BigInt(match[1]) * decimalUnit + BigInt(fraction.padEnd(decimalScale, '0'));
+};
+
+export const decimalText = (units: bigint): string => {
+  const whole = units / decimalUnit;
+  const fraction = (units % decimalUnit).toString().padStart(decimalScale, '0').replace(/0+$/u, '');
+  return fraction.length === 0 ? whole.toString() : `${whole.toString()}.${fraction}`;
+};
+
+export const sameAmount = (actual: string | null | undefined, expected: string): boolean => {
+  if (actual === null || actual === undefined) return false;
+  const units = decimalUnits(actual);
+  return units !== undefined && units === decimalUnits(expected);
+};
+
 const evidenceNamePattern = /^[A-Za-z0-9._-]{1,128}$/;
 export const verifierUnlockPassphrase = 'verify-stendar scratch installation custody';
 export const verifierUnlockDescriptor = 3;
