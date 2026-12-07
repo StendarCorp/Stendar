@@ -438,7 +438,8 @@ const parameterLineField = {
 
 const sharedLineTerms = (field: CapabilityControlField, document: ChangeDocument): TermsText[] =>
   CAPABILITY_CONTROL_PARAMETERS.filter((parameter) => parameterLineField[parameter] === field).map(
-    (parameter) => joined(literal('; '), literal(parameter), literal(': '), parameterTerms[parameter](document)),
+    (parameter) =>
+      joined(literal('; '), literal(parameter), literal(': '), parameterTerms[parameter](document)),
   );
 
 const inlineInstrumentLimit = 8;

@@ -36,12 +36,9 @@ describe('schemas that parse a stored row whose stored digest is checked against
     ['policy revision documents', PolicyRevisionDocumentSchema],
     ['stored standing authorization documents', StandingAuthorizationStoredDocumentSchema],
     ['decision material', DecisionMaterialSchema],
-  ])(
-    'the schema for %s holds no default, prefault, or catch at any depth',
-    (_name, schema) => {
-      expect(defaultingPaths(schema)).toStrictEqual([]);
-    },
-  );
+  ])('the schema for %s holds no default, prefault, or catch at any depth', (_name, schema) => {
+    expect(defaultingPaths(schema)).toStrictEqual([]);
+  });
 
   it('the default, prefault, and catch finder reports a default nested in an object inside a union', () => {
     const nested = z.discriminatedUnion('kind', [
