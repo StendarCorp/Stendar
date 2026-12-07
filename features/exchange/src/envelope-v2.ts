@@ -170,7 +170,7 @@ export const worstPriceFromQuote = (input: {
   readonly ask: Decimal;
   readonly margin: Decimal;
   readonly quoteIncrement: Decimal;
-}): Decimal => {
+}): Decimal | null => {
   if (input.side === 'buy') {
     const bound = multiplyDecimal(input.ask, addDecimal(ONE_DECIMAL, input.margin), 'floor');
     return maxDecimal(
@@ -181,7 +181,8 @@ export const worstPriceFromQuote = (input: {
   const bound = multiplyDecimal(input.bid, subtractDecimal(ONE_DECIMAL, input.margin), 'ceiling');
   const ceiling = roundedToIncrement(input.bid, input.quoteIncrement, 'floor');
   const rounded = roundedToIncrement(bound, input.quoteIncrement, 'ceiling');
-  return compareDecimal(rounded, ceiling) > 0 ? ceiling : rounded;
+  const worstPrice = compareDecimal(rounded, ceiling) > 0 ? ceiling : rounded;
+  return decimalToScaled(worstPrice) > 0n ? worstPrice : null;
 };
 
 export const quantityFromQuoteNotional = (input: {

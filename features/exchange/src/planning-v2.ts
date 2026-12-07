@@ -11,6 +11,7 @@ import {
   WorstPriceMarginSchema,
   capabilityControlReference,
   evaluateCapabilityControls,
+  worstPriceMarginPercent,
   type CapabilityControlField,
   type CapabilityControlsDocument,
 } from '@stendar/control/authority/capability-controls';
@@ -23,8 +24,6 @@ import {
   addDecimal,
   decimalToScaled,
   maxDecimal,
-  multiplyDecimal,
-  parseDecimal,
   scaledToDecimal,
   secretMaterialPaths,
   type Decimal,
@@ -37,6 +36,7 @@ import {
   ExchangeQuoteSchema,
   exchangeFeeAssetFor,
   exchangeOrderShapeSupported,
+  readInstrumentQuote,
   type ExchangeExecutionBinding,
   type ExchangeOrderRequest,
   type ExchangePlanningContext,
@@ -150,8 +150,6 @@ export const ExchangePriceBoundSourceSchema = z.discriminatedUnion('kind', [
 
 export type ExchangePriceBoundSource = z.infer<typeof ExchangePriceBoundSourceSchema>;
 
-const HUNDRED = parseDecimal('100');
-
 const quoteSideName = { buy: 'ask', sell: 'bid' } as const;
 
 const marginDirection = { buy: 'plus', sell: 'minus' } as const;
@@ -162,7 +160,7 @@ export const exchangePriceBoundSourceText = (input: {
   readonly source: ExchangePriceBoundSource;
 }): string | null => {
   if (input.source.kind === 'requested') return null;
-  const percent = multiplyDecimal(input.source.margin, HUNDRED, 'floor');
+  const percent = worstPriceMarginPercent(input.source.margin);
   return `Stendar, from the ${quoteSideName[input.side]} of ${input.source.quotePrice} ${input.quoteAsset} ${marginDirection[input.side]} a ${percent}% margin`;
 };
 
@@ -280,6 +278,8 @@ const SELL_QUOTE_UNAVAILABLE =
   'the venue quote could not be read, and a sell is valued at no less than the venue bid; retry planning';
 const WORST_PRICE_QUOTE_UNAVAILABLE =
   'the venue quote could not be read, and Stendar sets the worst price from it; retry planning or give a worstPrice';
+const WORST_PRICE_BELOW_INCREMENT =
+  "the venue bid is below the product's quote increment, so Stendar cannot set a worst price above zero from it; give a worstPrice";
 
 type PriceBoundResolution =
   | {
@@ -288,7 +288,11 @@ type PriceBoundResolution =
       readonly priceBoundSource: ExchangePriceBoundSource;
       readonly venueQuote: ExchangeQuote | null;
     }
-  | { readonly kind: 'blocked'; readonly code: string; readonly message: string };
+  | {
+      readonly kind: 'blocked';
+      readonly code: 'QUOTE_UNAVAILABLE' | 'PLAN_INPUT_INVALID';
+      readonly message: string;
+    };
 
 const resolvePriceBound = ({
   input,
@@ -306,15 +310,9 @@ const resolvePriceBound = ({
   readonly quoteRequest: { readonly accountId: string; readonly instrumentId: string };
 }): Effect.Effect<PriceBoundResolution> =>
   Effect.gen(function* () {
-    const readQuote = binding
-      .quote(access, quoteRequest)
-      .pipe(
-        Effect.map((read) =>
-          read.kind === 'quote' && read.quote.instrumentId === quoteRequest.instrumentId
-            ? read.quote
-            : null,
-        ),
-      );
+    const readQuote = readInstrumentQuote(binding, access, quoteRequest).pipe(
+      Effect.map((read) => (read.kind === 'quote' ? read.quote : null)),
+    );
     const requested = requestedPriceBoundOf(input);
     if (requested !== null) {
       const sellQuote = input.side === 'sell' ? yield* readQuote : null;
@@ -345,16 +343,20 @@ const resolvePriceBound = ({
         message: input.side === 'sell' ? SELL_QUOTE_UNAVAILABLE : WORST_PRICE_QUOTE_UNAVAILABLE,
       };
     }
+    const priceBound = worstPriceFromQuote({
+      side: input.side,
+      bid: quote.bid,
+      ask: quote.ask,
+      margin: controls.worstPriceMargin,
+      quoteIncrement: context.quoteIncrement,
+    });
+    if (priceBound === null) {
+      return { kind: 'blocked', code: 'QUOTE_UNAVAILABLE', message: WORST_PRICE_BELOW_INCREMENT };
+    }
     const quotePrice = input.side === 'buy' ? quote.ask : quote.bid;
     return {
       kind: 'resolved',
-      priceBound: worstPriceFromQuote({
-        side: input.side,
-        bid: quote.bid,
-        ask: quote.ask,
-        margin: controls.worstPriceMargin,
-        quoteIncrement: context.quoteIncrement,
-      }),
+      priceBound,
       priceBoundSource: { kind: 'quote_and_margin', quotePrice, margin: controls.worstPriceMargin },
       venueQuote: quote,
     };
@@ -603,7 +605,7 @@ export const planExchangeV2 = ({
     }
     const quoteRead: ExchangeQuoteRead =
       venueQuote === null
-        ? yield* binding.quote(access, quoteRequest)
+        ? yield* readInstrumentQuote(binding, access, quoteRequest)
         : { kind: 'quote', quote: venueQuote };
     if (quoteRead.kind === 'malformed') {
       return block(
@@ -680,10 +682,7 @@ export const planExchangeV2 = ({
         ...(sellQuote === null ? {} : { sellValuationBid: sellQuote.bid }),
       });
       const effectFacts = exchangeEffectFactsV2(envelope);
-      const observed =
-        quoteRead.kind === 'quote' && quoteRead.quote.instrumentId === instrumentId
-          ? quoteRead.quote
-          : null;
+      const observed = quoteRead.kind === 'quote' ? quoteRead.quote : null;
       const preview = ExchangePreviewV2Schema.parse({
         revision: 'exchange-preview.v2',
         instrumentId,

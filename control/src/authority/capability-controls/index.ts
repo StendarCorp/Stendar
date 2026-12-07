@@ -3,6 +3,9 @@ import type { StoredPlan } from '../../actions/index.js';
 import {
   DecimalSchema,
   compareDecimal,
+  divideDecimal,
+  multiplyDecimal,
+  parseDecimal,
   type Decimal,
   type ValuationBasis,
 } from '../../contracts/index.js';
@@ -36,6 +39,16 @@ export const WorstPriceMarginSchema = DecimalSchema.regex(/^0\./u, {
 });
 
 export const DEFAULT_WORST_PRICE_MARGIN = WorstPriceMarginSchema.parse('0.01');
+
+const HUNDRED = parseDecimal('100');
+
+export const worstPriceMarginPercent = (margin: Decimal): Decimal =>
+  multiplyDecimal(margin, HUNDRED, 'floor');
+
+export const worstPriceMarginFromPercent = (percent: Decimal): Decimal | null => {
+  const margin = divideDecimal(percent, HUNDRED, 'floor');
+  return worstPriceMarginPercent(margin) === percent ? margin : null;
+};
 
 export const ConnectionBindingIdSchema = z.string().regex(/^con_[0-9a-f]{32}$/u);
 

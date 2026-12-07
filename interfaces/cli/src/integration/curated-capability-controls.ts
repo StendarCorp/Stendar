@@ -8,6 +8,7 @@ import {
   ConnectionBindingIdSchema,
   WorstPriceMarginSchema,
   capabilityControlsDecisionNotes,
+  worstPriceMarginFromPercent,
   type CapabilityControlDocumentField,
   type CapabilityControlsChangeDocument,
   type CapabilityControlsDocument,
@@ -21,12 +22,7 @@ import {
   capabilityControlsNarrowContract,
   capabilityControlsReadContract,
 } from '@stendar/control/authority/provider-operations';
-import {
-  DecimalSchema,
-  divideDecimal,
-  multiplyDecimal,
-  parseDecimal,
-} from '@stendar/control/contracts';
+import { DecimalSchema } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { Effect } from 'effect';
 import {
@@ -216,8 +212,6 @@ const rollingOrderCountFrom = (value: unknown): Limits['rollingOrderCount'] => {
   return { kind: 'value', count, windowMilliseconds: limit.windowMilliseconds };
 };
 
-const HUNDRED = parseDecimal('100');
-
 const marginMessage =
   '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.';
 
@@ -229,10 +223,9 @@ const marginFrom = (
   const percent = raw.endsWith('%');
   const amount = DecimalSchema.safeParse(percent ? raw.slice(0, -1) : raw);
   if (!amount.success) throw new Error(marginMessage);
-  const decimal = percent ? divideDecimal(amount.data, HUNDRED, 'floor') : amount.data;
-  const exact = !percent || multiplyDecimal(decimal, HUNDRED, 'floor') === amount.data;
+  const decimal = percent ? worstPriceMarginFromPercent(amount.data) : amount.data;
   const margin = WorstPriceMarginSchema.safeParse(decimal);
-  if (!exact || !margin.success) throw new Error(marginMessage);
+  if (!margin.success) throw new Error(marginMessage);
   return { worstPriceMargin: margin.data };
 };
 

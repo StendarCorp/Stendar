@@ -18,7 +18,11 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { ExchangeQuoteSchema, type ExchangeExecutionBinding } from './binding.js';
+import {
+  ExchangeQuoteSchema,
+  readInstrumentQuote,
+  type ExchangeExecutionBinding,
+} from './binding.js';
 import { ExchangePlanInputV2Schema, type ExchangePlanInputV2 } from './envelope-v2.js';
 import { EXCHANGE_EFFECT_TYPE, exchangeInstrumentId } from './envelope.js';
 import {
@@ -328,14 +332,12 @@ export const createExchangeOperations = (dependencies: ExchangeOperationsDepende
     }
     const instrumentId = exchangeInstrumentId(input);
     const read = await Effect.runPromise(
-      binding.quote(dependencies.readOnlyAccess(binding.bindingId), {
+      readInstrumentQuote(binding, dependencies.readOnlyAccess(binding.bindingId), {
         accountId: input.accountId,
         instrumentId,
       }),
     );
-    if (read.kind !== 'quote' || read.quote.instrumentId !== instrumentId) {
-      return { kind: 'blocked', blocker: QUOTE_UNAVAILABLE };
-    }
+    if (read.kind !== 'quote') return { kind: 'blocked', blocker: QUOTE_UNAVAILABLE };
     const { bid, ask, observedAt } = read.quote;
     return { kind: 'quote', instrumentId, bid, ask, observedAt };
   };

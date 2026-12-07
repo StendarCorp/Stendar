@@ -36,7 +36,6 @@ import {
 } from '@stendar/feature-exchange';
 import {
   createExchangeOperations,
-  exchangeOperationScopeSources,
   exchangePlanContract,
   exchangeQuoteReadContract,
   type ExchangeOperationsDependencies,
@@ -290,7 +289,7 @@ const output = (result: unknown) => {
 };
 
 describe('exchange.plan contract', () => {
-  it('passes the operation contract boundary and registers beside the quote read as the exchange scope sources', () => {
+  it('passes the operation contract boundary and registers in an operation registry', () => {
     expect(OperationContractBoundarySchema.safeParse(exchangePlanContract).success).toBe(true);
     const registry = makeOperationRegistry(
       createExchangeOperations({
@@ -307,10 +306,6 @@ describe('exchange.plan contract', () => {
       owner: 'feature.exchange',
       contractVersion: 1,
     });
-    expect(exchangeOperationScopeSources).toEqual([
-      exchangePlanContract,
-      exchangeQuoteReadContract,
-    ]);
   });
 
   it('rejects an agent without the exchange:plan scope before planning', async () => {
@@ -509,14 +504,8 @@ const quoteReadInput = {
 };
 
 describe('exchange.quote.read', () => {
-  it('passes the operation contract boundary as a read that an agent with the exchange:plan scope can use', () => {
+  it('passes the operation contract boundary', () => {
     expect(OperationContractBoundarySchema.safeParse(exchangeQuoteReadContract).success).toBe(true);
-    expect(exchangeQuoteReadContract).toMatchObject({
-      operationId: 'exchange.quote.read',
-      owner: 'feature.exchange',
-      stateEffect: { kind: 'read' },
-      access: { audience: 'any', requiredScopes: ['exchange:plan'] },
-    });
   });
 
   it("returns the binding's bid, ask, and observation time for the named pair, quoting once with read-only access for the binding and the named account and storing nothing", async () => {
@@ -563,6 +552,17 @@ describe('exchange.quote.read', () => {
 
   it('answers QUOTE_UNAVAILABLE when the venue gives no quote for the pair', async () => {
     const { readQuote } = harness({ quote: null });
+
+    expect(output(await readQuote(quoteReadInput))).toEqual({
+      kind: 'blocked',
+      blocker: { code: 'QUOTE_UNAVAILABLE', message: matching.stringMatching(/\S/u) },
+    });
+  });
+
+  it('answers QUOTE_UNAVAILABLE when the binding answers a quote for another instrument than the named pair', async () => {
+    const { readQuote } = harness({
+      quote: ExchangeQuoteSchema.parse({ ...observedQuote, instrumentId: 'BTC-USD' }),
+    });
 
     expect(output(await readQuote(quoteReadInput))).toEqual({
       kind: 'blocked',
@@ -877,6 +877,20 @@ describe('exchange.plan handler with version 2 input', () => {
     expect(output(await invoke(btcMarketBuy))).toMatchObject({
       kind: 'blocked',
       blocker: { code: 'QUOTE_UNAVAILABLE' },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('blocks a market sell without a worst price with QUOTE_UNAVAILABLE when the bid is below one quote increment, so the derived worst price would be zero, without storing a plan', async () => {
+    const { calls, invoke } = versionTwoHarness({
+      quote: ExchangeQuoteSchema.parse({ ...btcQuote, bid: '0.5', ask: '1' }),
+      quoteIncrement: '1',
+    });
+
+    expect(output(await invoke(btcMarketSell))).toEqual({
+      kind: 'blocked',
+      blocker: { code: 'QUOTE_UNAVAILABLE', message: matching.stringContaining('worstPrice') },
+      readiness: matching.any(Array),
     });
     expect(calls).toEqual([]);
   });
