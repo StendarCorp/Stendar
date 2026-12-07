@@ -5,7 +5,7 @@ import { PolicyRevisionDocumentSchema } from '@stendar/control/authority/policy'
 import { StandingAuthorizationStoredDocumentSchema } from '@stendar/control/authority/standing-authorizations';
 import { DecisionMaterialSchema } from '@stendar/control/contracts/decision-material';
 
-const FILL_IN_KINDS: ReadonlySet<string> = new Set(['default', 'prefault', 'catch']);
+const DEFAULTING_KINDS: ReadonlySet<string> = new Set(['default', 'prefault', 'catch']);
 
 const childSchemas = (value: unknown): readonly (readonly [string, z.ZodType])[] => {
   if (value instanceof z.ZodType) return [['', value]];
@@ -15,13 +15,13 @@ const childSchemas = (value: unknown): readonly (readonly [string, z.ZodType])[]
   );
 };
 
-const fillInPaths = (root: z.ZodType): readonly string[] => {
+const defaultingPaths = (root: z.ZodType): readonly string[] => {
   const found: string[] = [];
   const seen = new Set<z.ZodType>();
   const visit = (schema: z.ZodType, path: string): void => {
     if (seen.has(schema)) return;
     seen.add(schema);
-    if (FILL_IN_KINDS.has(schema.def.type)) found.push(path);
+    if (DEFAULTING_KINDS.has(schema.def.type)) found.push(path);
     for (const [key, value] of Object.entries(schema.def)) {
       for (const [step, child] of childSchemas(value)) visit(child, `${path}.${key}${step}`);
     }
@@ -37,13 +37,13 @@ describe('schemas that parse a stored row whose stored digest is checked against
     ['stored standing authorization documents', StandingAuthorizationStoredDocumentSchema],
     ['decision material', DecisionMaterialSchema],
   ])(
-    'the schema for %s fills no missing field with a default, so a row written by an earlier build parses to the value its digest covers',
+    'the schema for %s holds no default, prefault, or catch at any depth',
     (_name, schema) => {
-      expect(fillInPaths(schema)).toStrictEqual([]);
+      expect(defaultingPaths(schema)).toStrictEqual([]);
     },
   );
 
-  it('the default finder reports a default nested in an object inside a union, so the rows above would catch one', () => {
+  it('the default, prefault, and catch finder reports a default nested in an object inside a union', () => {
     const nested = z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('plain') }),
       z.object({
@@ -52,6 +52,6 @@ describe('schemas that parse a stored row whose stored digest is checked against
       }),
     ]);
 
-    expect(fillInPaths(nested)).toStrictEqual(['$.options.1.shape.document.shape.margin']);
+    expect(defaultingPaths(nested)).toStrictEqual(['$.options.1.shape.document.shape.margin']);
   });
 });
