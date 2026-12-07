@@ -6,7 +6,6 @@ import {
   sign,
   verify,
   type KeyObject,
-  type webcrypto,
 } from 'node:crypto';
 import { createSecureContext, type SecureContext } from 'node:tls';
 import { ExecutionPostureSchema, parseJsonAnySpelling } from '../contracts/index.js';
@@ -56,11 +55,11 @@ type ParsedProtectedKey =
     };
 
 export interface RelayStaticKeyCustody {
-  readonly relayStaticKey: () => Effect.Effect<webcrypto.CryptoKey, ResourceUnavailable>;
+  readonly relayStaticKey: () => Effect.Effect<CryptoKey, ResourceUnavailable>;
 }
 
 export interface WebPushKey {
-  readonly signingKey: webcrypto.CryptoKey;
+  readonly signingKey: CryptoKey;
   readonly publicKey: Uint8Array<ArrayBuffer>;
 }
 
@@ -356,8 +355,27 @@ const detectedKeyAlgorithm = (privateKey: KeyObject): UnsupportedKeyAlgorithm['d
     case 'ec':
       return 'ec-other-curve';
     case undefined:
+    case 'dh':
     case 'dsa':
     case 'ed448':
+    case 'ml-dsa-44':
+    case 'ml-dsa-65':
+    case 'ml-dsa-87':
+    case 'ml-kem-1024':
+    case 'ml-kem-512':
+    case 'ml-kem-768':
+    case 'slh-dsa-sha2-128f':
+    case 'slh-dsa-sha2-128s':
+    case 'slh-dsa-sha2-192f':
+    case 'slh-dsa-sha2-192s':
+    case 'slh-dsa-sha2-256f':
+    case 'slh-dsa-sha2-256s':
+    case 'slh-dsa-shake-128f':
+    case 'slh-dsa-shake-128s':
+    case 'slh-dsa-shake-192f':
+    case 'slh-dsa-shake-192s':
+    case 'slh-dsa-shake-256f':
+    case 'slh-dsa-shake-256s':
     case 'x25519':
     case 'x448':
     default:
@@ -405,7 +423,7 @@ const newRelayStaticKeyRecord = (): string => {
   });
 };
 
-const importRelayStaticKey = async (privateKeyPem: string): Promise<webcrypto.CryptoKey> => {
+const importRelayStaticKey = async (privateKeyPem: string): Promise<CryptoKey> => {
   const privateKey = createPrivateKey(privateKeyPem);
   if (privateKey.asymmetricKeyType !== 'x25519') {
     throw new Error('the relay static key is not an X25519 key');
@@ -419,9 +437,7 @@ const importRelayStaticKey = async (privateKeyPem: string): Promise<webcrypto.Cr
   );
 };
 
-const relayStaticPrivateKey = (
-  record: string,
-): Effect.Effect<webcrypto.CryptoKey, ResourceUnavailable> =>
+const relayStaticPrivateKey = (record: string): Effect.Effect<CryptoKey, ResourceUnavailable> =>
   Effect.flatMap(parseJson(record), (parsed) => {
     if (
       typeof parsed !== 'object' ||

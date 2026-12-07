@@ -1848,7 +1848,7 @@ describe('draining typed-ahead input from a terminal', () => {
   });
 
   const settledState = async (terminal: TypedTerminal) => {
-    for (let turn = 0; turn < 100 && !terminal.isPaused(); turn += 1) {
+    for (let turn = 0; turn < 100 && !terminal.isPaused() && !terminal.destroyed; turn += 1) {
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -1859,10 +1859,11 @@ describe('draining typed-ahead input from a terminal', () => {
       end: terminal.listenerCount('end'),
       error: terminal.listenerCount('error'),
       paused: terminal.isPaused(),
+      destroyed: terminal.destroyed,
     };
   };
 
-  const quietState = { timers: 0, readable: 0, end: 0, error: 0, paused: true };
+  const listenersGone = { timers: 0, readable: 0, end: 0, error: 0 };
 
   it('settles once the terminal is quiet, then leaves no timer running and stops listening', async () => {
     fakeStreamingTimers();
@@ -1874,7 +1875,7 @@ describe('draining typed-ahead input from a terminal', () => {
 
     expect({ drained: await draining, state: await settledState(terminal) }).toEqual({
       drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
-      state: quietState,
+      state: { ...listenersGone, paused: true, destroyed: false },
     });
   });
 
@@ -1889,7 +1890,7 @@ describe('draining typed-ahead input from a terminal', () => {
 
     expect({ drained, state: await settledState(terminal) }).toEqual({
       drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
-      state: quietState,
+      state: matching.objectContaining({ ...listenersGone, destroyed: true }),
     });
   });
 

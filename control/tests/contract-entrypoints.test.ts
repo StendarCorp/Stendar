@@ -1,18 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { matching } from '../../tests/matchers.js';
+import { traceModuleResolution } from '../../tests/module-trace.js';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const traceDirectory = mkdtempSync(resolve(tmpdir(), 'stendar-control-entrypoints-'));
-const loaderPath = resolve(traceDirectory, 'trace-loader.mjs');
-writeFileSync(
-  loaderPath,
-  'export async function resolve(specifier, context, nextResolve) { const result = await nextResolve(specifier, context); process.stderr.write(`STENDAR_RESOLVE ${specifier} ${result.url}\\n`); return result; }\n',
-);
+const distUrl = pathToFileURL(resolve(packageRoot, 'dist')).href;
 const browserSafeEntrypoints = [
   '@stendar/control/contracts/decision-material',
   '@stendar/control/contracts/paired-phone',
@@ -209,67 +204,39 @@ const runInFreshProcess = (script: string) =>
   });
 
 describe('control contract entrypoints', () => {
-  afterAll(() => {
-    rmSync(traceDirectory, { recursive: true, force: true });
-  });
-
   it('load without assembly, SQLite, secret storage, process management, or HTTP servers', () => {
-    for (const entrypoint of contractEntrypoints) {
-      const child = spawnSync(
-        process.execPath,
-        [
-          '--experimental-loader',
-          loaderPath,
-          '--input-type=module',
-          '--eval',
-          `await import(${JSON.stringify(entrypoint)}); process.stdout.write(JSON.stringify(process.moduleLoadList));`,
-        ],
-        {
-          cwd: packageRoot,
-          encoding: 'utf8',
-          timeout: 15_000,
-        },
-      );
-      expect(child.status, child.stderr).toBe(0);
-      const loadedModules = JSON.parse(child.stdout) as string[];
-      const resolvedModules = child.stderr
-        .split('\n')
-        .filter((line) => line.startsWith('STENDAR_RESOLVE '));
-      for (const pattern of forbiddenModulePatterns) {
-        expect(
-          [...loadedModules, ...resolvedModules].some((moduleName) => moduleName.includes(pattern)),
-          entrypoint,
-        ).toBe(false);
-      }
+    const { stdout, resolutions } = traceModuleResolution({
+      cwd: packageRoot,
+      script: [
+        ...contractEntrypoints.map((entrypoint) => `await import(${JSON.stringify(entrypoint)});`),
+        'process.stdout.write(JSON.stringify(process.moduleLoadList));',
+      ].join('\n'),
+    });
+    const loadedModules = JSON.parse(stdout) as string[];
+    const traced = resolutions.flatMap(({ specifier, url }) => [specifier, url]);
+    expect(resolutions.map(({ url }) => url)).toContain(`${distUrl}/contracts/canonical-json.js`);
+    for (const pattern of forbiddenModulePatterns) {
+      expect(
+        [...loadedModules, ...traced].filter((moduleName) => moduleName.includes(pattern)),
+        pattern,
+      ).toEqual([]);
     }
   }, 90_000);
 
   it.each(browserSafeEntrypoints)(
     'resolve %s to its own zod-only contract files and zod alone, with no Node builtin, so a browser page can import it',
     (entrypoint) => {
-      const child = spawnSync(
-        process.execPath,
-        [
-          '--experimental-loader',
-          loaderPath,
-          '--input-type=module',
-          '--eval',
-          `await import(${JSON.stringify(entrypoint)});`,
-        ],
-        { cwd: packageRoot, encoding: 'utf8', timeout: 15_000 },
-      );
-      expect(child.status, child.stderr).toBe(0);
-      const contractsUrl = pathToFileURL(resolve(packageRoot, 'dist/contracts')).href;
+      const { resolutions } = traceModuleResolution({
+        cwd: packageRoot,
+        script: `await import(${JSON.stringify(entrypoint)});`,
+      });
+      const contractsUrl = `${distUrl}/contracts`;
       const zodOnlyFiles = ['decision-material', 'paired-phone', 'relay-wire'].map(
         (name) => `${contractsUrl}/${name}.js`,
       );
       const outsideZod = [
         ...new Set(
-          child.stderr
-            .split('\n')
-            .filter((line) => line.startsWith('STENDAR_RESOLVE '))
-            .map((line) => line.split(' ').at(-1) ?? '')
-            .filter((url) => !url.includes('/node_modules/zod/')),
+          resolutions.map(({ url }) => url).filter((url) => !url.includes('/node_modules/zod/')),
         ),
       ];
       expect(outsideZod).toContain(`${contractsUrl}/${entrypoint.split('/').at(-1) ?? ''}.js`);

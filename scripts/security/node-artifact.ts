@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs';
 
+export type CorepackArtifact = {
+  readonly version: string;
+  readonly integrity: string;
+};
+
 export type NodeArtifactManifest = {
   readonly version: string;
+  readonly corepack: CorepackArtifact;
   readonly checksums: { readonly [platform: string]: string };
 };
 
@@ -13,11 +19,23 @@ export type NodeArtifact = {
   readonly url: string;
 };
 
+const isCorepackArtifact = (value: unknown): value is CorepackArtifact =>
+  typeof value === 'object' &&
+  value !== null &&
+  'version' in value &&
+  typeof value.version === 'string' &&
+  /^[0-9]+\.[0-9]+\.[0-9]+$/.test(value.version) &&
+  'integrity' in value &&
+  typeof value.integrity === 'string' &&
+  /^sha512-[A-Za-z0-9+/]{86}==$/.test(value.integrity);
+
 const isNodeArtifactManifest = (value: unknown): value is NodeArtifactManifest =>
   typeof value === 'object' &&
   value !== null &&
   'version' in value &&
   typeof value.version === 'string' &&
+  'corepack' in value &&
+  isCorepackArtifact(value.corepack) &&
   'checksums' in value &&
   typeof value.checksums === 'object' &&
   value.checksums !== null &&
@@ -29,7 +47,7 @@ const committedManifest = (): NodeArtifactManifest => {
   );
   if (!isNodeArtifactManifest(manifest)) {
     throw new Error(
-      'scripts/security/node-artifacts.json must hold a version string and a checksums object of SHA-256 strings',
+      'scripts/security/node-artifacts.json must hold a version string, a corepack object with an exact version and its npm sha512 integrity, and a checksums object of SHA-256 strings',
     );
   }
   return manifest;
@@ -71,3 +89,7 @@ export function nodeArtifact(
     url: `https://nodejs.org/dist/v${manifest.version}/${archive}`,
   };
 }
+
+export const corepackArtifact = (
+  manifest: NodeArtifactManifest = committedManifest(),
+): CorepackArtifact => manifest.corepack;

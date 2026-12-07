@@ -407,7 +407,11 @@ const helperRefusals: readonly (readonly [string, RegExp])[] = [
   ['nvmrc-version-invalid', /^verify-stendar: .*\/\.nvmrc must name an exact MAJOR\.MINOR\.PATCH /],
   ['pinned-node-unavailable', /^verify-stendar: neither nvm nor PATH provides Node /],
   ['pnpm-unavailable', /^verify-stendar: pnpm is not on PATH /],
-  ['node-runtime-rejected', /^Error: verify-stendar requires Node 22 with ABI 127, received /],
+  ['corepack-unavailable', /^verify-stendar: corepack is not on PATH\. /],
+  [
+    'node-runtime-rejected',
+    /^Error: verify-stendar requires Node \d+, the major version in \.nvmrc, received /,
+  ],
   ['scratch-cleanup-refused', /^Refusing to remove unverified scratch path: /],
   [genericPreflightRefusal, /^verify-stendar: /],
 ];

@@ -1,12 +1,6 @@
 import type { RelayTransport } from '../../src/adapters/relay-websocket.js';
 import { spawn, type ChildProcess } from 'node:child_process';
-import {
-  createHash,
-  generateKeyPairSync,
-  sign,
-  type KeyObject,
-  type KeyPairKeyObjectResult,
-} from 'node:crypto';
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import {
   closeSync,
   mkdirSync,
@@ -69,6 +63,8 @@ import type { ExecutionBindingAssembly } from '../../src/exchange-lifecycle/asse
 import type { LineagePosture } from '@stendar/control/lifecycle';
 import type { ProviderHttpTransport } from '@stendar/control/resources';
 import { verificationLineageSnapshotEntries } from './exchange-lifecycle-binding.js';
+
+type SigningKeyPair = { readonly publicKey: KeyObject; readonly privateKey: KeyObject };
 
 export const repositoryRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 export const executableEntry = path.join(
@@ -223,7 +219,7 @@ export interface AdmissionClient {
 export type EnrollmentAdmission =
   | {
       readonly kind: 'requested';
-      readonly key: KeyPairKeyObjectResult;
+      readonly key: SigningKeyPair;
       readonly decision: Promise<AdmissionDecision | AdmissionFailure>;
     }
   | { readonly kind: 'deferred'; readonly client: AdmissionClient };
@@ -381,7 +377,7 @@ export const completionSignature = (
 export const requestedAdmission = (
   admission: EnrollmentAdmission,
 ): {
-  readonly key: KeyPairKeyObjectResult;
+  readonly key: SigningKeyPair;
   readonly decision: Promise<AdmissionDecision | AdmissionFailure>;
 } => {
   if (admission.kind === 'requested') return admission;

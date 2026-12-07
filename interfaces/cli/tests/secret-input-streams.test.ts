@@ -61,6 +61,42 @@ describe('reading one owned chunk from an input stream', () => {
     });
   });
 
+  it('returns every chunk that was waiting as one copy and wipes each chunk it read', async () => {
+    const stream = new HeldInput();
+    const first = Buffer.from('hunter');
+    const second = Buffer.from('2pass');
+    stream.push(first);
+    stream.push(second);
+
+    const read = await readOwnedChunk({ stream, signal: unaborted() });
+
+    expect({ read, wiped: [zeroed(first), zeroed(second)], unread: stream.readableLength }).toEqual(
+      {
+        read: { kind: 'chunk', bytes: Buffer.from('hunter2pass') },
+        wiped: [true, true],
+        unread: 0,
+      },
+    );
+  });
+
+  it('wipes the chunks it already took when a later read of the stream throws', async () => {
+    const failure = new Error('read failed');
+    const first = Buffer.from('hunter');
+    let sizedReads = 0;
+    const stream = new (class extends HeldInput {
+      override read(size?: number): unknown {
+        if (size !== 0) sizedReads += 1;
+        if (sizedReads === 2) throw failure;
+        return super.read(size);
+      }
+    })();
+    stream.push(first);
+    stream.push(Buffer.from('2pass'));
+
+    await expect(readOwnedChunk({ stream, signal: unaborted() })).rejects.toBe(failure);
+    expect(zeroed(first)).toBe(true);
+  });
+
   it('leaves a stream flowing to another data listener once its read is done', async () => {
     const stream = new HeldInput();
     const elsewhere: string[] = [];
@@ -239,7 +275,7 @@ describe('reading one owned chunk from an input stream', () => {
     const failure = new Error('read failed');
     const stream = new (class extends HeldInput {
       override read(size?: number): unknown {
-        if (size === undefined) throw failure;
+        if (size !== 0) throw failure;
         return super.read(size);
       }
     })();

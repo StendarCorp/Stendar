@@ -690,7 +690,7 @@ describe('CI helper refusal annotation', () => {
   it.each([
     [
       'a Node runtime rejection',
-      'Error: verify-stendar requires Node 22 with ABI 127, received v20.1.0 /PRIVATE_CANARY modules=115',
+      'Error: verify-stendar requires Node 26, the major version in .nvmrc, received v20.1.0 /PRIVATE_CANARY modules=115',
       'node-runtime-rejected',
     ],
     [
@@ -717,6 +717,11 @@ describe('CI helper refusal annotation', () => {
       'a missing pnpm',
       'verify-stendar: pnpm is not on PATH or next to the chosen Node in /PRIVATE_CANARY. Put pnpm on PATH, then rerun the helper.',
       'pnpm-unavailable',
+    ],
+    [
+      'a missing Corepack',
+      'verify-stendar: corepack is not on PATH. Node 25 and later do not ship it; run node scripts/ci/install-corepack.ts to install the pinned version.',
+      'corepack-unavailable',
     ],
     [
       'any other helper preflight refusal',
@@ -746,6 +751,7 @@ describe('CI helper refusal annotation', () => {
       `#!/bin/sh\nif [ "$1" = -p ]; then printf 'v20.1.0 /PRIVATE_CANARY modules=115\\n'; exit 0; fi\nexec '${process.execPath}' "$@"\n`,
       { mode: 0o700 },
     );
+    writeFileSync(join(f.root, '.nvmrc'), readFileSync(new URL('../../.nvmrc', import.meta.url)));
     spawnSync('git', ['init', '-q', f.root]);
     const execution = runVerifierStep({
       root: f.root,
@@ -839,7 +845,7 @@ describe('CI helper refusal annotation', () => {
       [
         'Refusing to remove unverified scratch path: /a',
         'verify-stendar: one',
-        'Error: verify-stendar requires Node 22 with ABI 127, received v20',
+        'Error: verify-stendar requires Node 26, the major version in .nvmrc, received v20',
         'verify-stendar: PATH entry "" is empty or relative.',
         'verify-stendar: two',
         'Refusing to remove unverified scratch path: /b',
@@ -870,7 +876,7 @@ describe('CI helper refusal annotation', () => {
     ['indented', ' verify-stendar: indented'],
     [
       'quoted in echoed source',
-      '  throw new Error(`verify-stendar requires Node 22 with ABI 127, received ${value}`);',
+      '  throw new Error(`verify-stendar requires Node ${major}, the major version in .nvmrc, received ${value}`);',
     ],
     ['after other text', 'note Refusing to remove unverified scratch path: /PRIVATE_CANARY'],
     ['after a carriage return', 'PRIVATE_CANARY\rverify-stendar: hidden'],
@@ -881,7 +887,10 @@ describe('CI helper refusal annotation', () => {
   });
 
   it('does not recognise a Node runtime rejection without its full fixed prefix', () => {
-    const run = classify(['9'], 'Error: verify-stendar requires Node 22 with ABI 127\n');
+    const run = classify(
+      ['9'],
+      'Error: verify-stendar requires Node 26, the major version in .nvmrc\n',
+    );
     expect(run.status).toBe(0);
     expect(run.stdout).toBe(annotation(9, 'none'));
   });

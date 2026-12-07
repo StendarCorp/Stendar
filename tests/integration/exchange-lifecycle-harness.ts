@@ -1,12 +1,5 @@
 import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process';
-import {
-  createHash,
-  generateKeyPairSync,
-  randomUUID,
-  sign,
-  type KeyObject,
-  type KeyPairKeyObjectResult,
-} from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -61,6 +54,8 @@ import {
   readVenueExternalRecord,
   type VenueExternalRecord,
 } from '../../tooling/verification-venue/src/store.ts';
+
+type SigningKeyPair = { readonly publicKey: KeyObject; readonly privateKey: KeyObject };
 
 export { readCoinbaseFixtureRecord } from '../../tooling/verification-venue/src/coinbase/index.ts';
 
@@ -138,7 +133,7 @@ export const temporaryLayout = () => {
 export type TemporaryLayout = ReturnType<typeof temporaryLayout>;
 
 export interface EnrollmentAdmission {
-  readonly key: KeyPairKeyObjectResult;
+  readonly key: SigningKeyPair;
   readonly decision: Promise<AdmissionDecision | AdmissionFailure>;
 }
 

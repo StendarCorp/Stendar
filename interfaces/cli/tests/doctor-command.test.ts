@@ -141,7 +141,7 @@ const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   kernelRelease: () => '6.8.0-45-generic',
   mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid 0 0\n',
   linuxUser: () => 'ada',
-  nodeVersion: () => 'v22.22.2',
+  nodeVersion: () => 'v26.14.0',
   windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'interop is disabled' }),
   wslVersion: async () => ({ kind: 'unavailable', reason: 'interop is disabled' }),
   bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
@@ -249,12 +249,12 @@ const partsOf = (report: unknown): readonly Record<string, unknown>[] => {
 };
 
 describe('stendar doctor host checks', () => {
-  it('reports the Node version in use against the CLI package engines range of >=22.12.0, with the install step below it', async () => {
+  it('reports the Node version in use against the CLI package engines range of >=26.14.0, with the install step below it', async () => {
     const installed = installation();
     await writeValidTrustRecord(installed.trustRecordPath);
 
     const observed = await Promise.all(
-      ['v22.12.0', 'v23.0.0', 'v22.11.9', 'v21.99.0'].map(async (version) => {
+      ['v26.14.0', 'v27.0.0', 'v26.13.9', 'v25.99.0'].map(async (version) => {
         const { out } = await run(['doctor'], {
           env: installed.env,
           host: host({ nodeVersion: () => version }),
@@ -275,20 +275,20 @@ describe('stendar doctor host checks', () => {
     expect(observed).toEqual([
       {
         kind: 'node',
-        subjectLabel: 'v22.12.0',
+        subjectLabel: 'v26.14.0',
         state: 'supported',
         cause: 'node_supported',
         needsAction: false,
       },
       {
         kind: 'node',
-        subjectLabel: 'v23.0.0',
+        subjectLabel: 'v27.0.0',
         state: 'supported',
         cause: 'node_supported',
         needsAction: false,
       },
-      unsupported('v22.11.9'),
-      unsupported('v21.99.0'),
+      unsupported('v26.13.9'),
+      unsupported('v25.99.0'),
     ]);
   });
 

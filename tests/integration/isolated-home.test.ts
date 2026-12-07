@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, expect, inject, it } from 'vitest';
 import { isolatedChildEnvironment, isolateHome, type IsolatedHome } from '../isolated-home.ts';
 
-const inside = (pathApi: path.PlatformPath, parent: string, child: string): boolean => {
+const inside = (pathApi: typeof path, parent: string, child: string): boolean => {
   const relative = pathApi.relative(pathApi.resolve(parent), pathApi.resolve(child));
   return relative !== '' && !relative.startsWith('..') && !pathApi.isAbsolute(relative);
 };

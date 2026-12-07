@@ -1142,6 +1142,12 @@
       }
     },
     {
+      "files": ["interfaces/cli/src/integration/**/secret-input.ts"],
+      "rules": {
+        "input-policy/whole-buffer-reads": "error"
+      }
+    },
+    {
       "files": ["interfaces/cli/tests/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "no-restricted-imports": [
