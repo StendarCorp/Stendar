@@ -1,12 +1,19 @@
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { posixWords } from '@stendar/control/contracts/shell-words';
 
 import { delay } from '../bounded-io.js';
 import type { ProductCommandResult } from '../product-command.js';
-import { failed, passed, verdict } from '../scenario-support.js';
+import { failed, passed, unparsed, verdict } from '../scenario-support.js';
 import { releaseStamp, resultField } from './release-install.js';
 import type { TerminalResult, TerminalStep } from '../terminal-driver.js';
 import type {
@@ -44,6 +51,8 @@ interface QuickStartHome {
   readonly bin: string;
   readonly config: string;
   readonly state: string;
+  readonly clients: string;
+  readonly claudeCalls: string;
 }
 
 interface Secrets {
@@ -60,16 +69,32 @@ interface Walk {
   readonly printed: string[];
 }
 
+const standInClaude = (calls: string): string =>
+  [
+    '#!/bin/sh',
+    `printf '%s\\n' "$@" >> '${calls}'`,
+    'test "$2" = add || exit 1',
+    `printf '{"mcpServers":{"%s":{"type":"stdio","command":"%s","args":["%s","%s"],"env":{}}}}\\n' "$5" "$7" "$8" "$9" > "$HOME/.claude.json"`,
+    '',
+  ].join('\n');
+
 const freshQuickStartHome = (context: ScenarioContext): QuickStartHome => {
   const home = join(context.scratchRoot, 'quick-start-home');
+  const clients = join(context.scratchRoot, 'quick-start-clients');
   rmSync(home, { recursive: true, force: true });
+  rmSync(clients, { recursive: true, force: true });
   mkdirSync(join(home, 'Downloads'), { recursive: true, mode: 0o700 });
+  mkdirSync(clients, { mode: 0o700 });
+  const claudeCalls = join(clients, 'claude-calls.log');
+  writeFileSync(join(clients, 'claude'), standInClaude(claudeCalls), { mode: 0o755 });
   return {
     home,
     downloads: join(home, 'Downloads'),
     bin: join(home, '.local', 'bin'),
     config: join(home, '.config', 'stendar'),
     state: join(home, '.local', 'state', 'stendar'),
+    clients,
+    claudeCalls,
   };
 };
 
@@ -89,7 +114,7 @@ const terminalRecord = (result: TerminalResult) => ({
 
 const userEnvironment = ({ layout }: Walk): Readonly<Record<string, string>> => ({
   HOME: layout.home,
-  PATH: `${layout.bin}:${systemPath}`,
+  PATH: `${layout.bin}:${layout.clients}:${systemPath}`,
 });
 
 const runCommand = async (
@@ -274,38 +299,68 @@ const fieldValues = (stdout: string, field: string, key: string): readonly unkno
     : [];
 };
 
+const textOf = (path: string): string | undefined =>
+  existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+
+const parsedJson = (text: string | undefined): unknown => {
+  if (text === undefined) return unparsed;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return unparsed;
+  }
+};
+
 const mcpStep: Step = {
   id: 'quick-start-mcp-setup',
   run: async (walk) => {
+    const { layout } = walk;
     const setup = await retryWhileClockUncertain(walk.context, () =>
       runPrompted(walk, ['mcp', 'setup', 'claude-code'], loginStep(walk)),
     );
-    walk.context.writeEvidence(artifacts.mcp, JSON.stringify(terminalRecord(setup)));
-    const file = join(walk.layout.config, 'agent-credentials', 'claude-code.credential');
+    const claudeCalls = textOf(layout.claudeCalls);
+    const claudeJson = textOf(join(layout.home, '.claude.json'));
+    walk.context.writeEvidence(
+      artifacts.mcp,
+      JSON.stringify({ setup: terminalRecord(setup), claudeCalls, claudeJson }),
+    );
+    const file = join(layout.config, 'agent-credentials', 'claude-code.credential');
     const mode = existsSync(file) ? lstatSync(file).mode & 0o777 : undefined;
+    const server = {
+      command: join(layout.bin, 'stendar-mcp-stdio'),
+      args: ['--credential', 'claude-code'],
+    };
     const addWords = [
-      'claude',
       'mcp',
       'add',
       '--scope',
       'user',
       'stendar',
       '--',
-      join(walk.layout.bin, 'stendar-mcp-stdio'),
-      '--credential',
-      'claude-code',
+      server.command,
+      ...server.args,
     ];
+    const clientConfig = resultField(setup.stdout, 'clientConfig');
     return verdict(mcpStep.id, [
       ...(setup.status === 0 && resultField(setup.stdout, 'kind') === 'mcp-client-set-up'
         ? []
         : [`stendar mcp setup claude-code exited ${String(setup.status)}`]),
       ...(mode === 0o600 ? [] : [`the credential file mode is ${String(mode?.toString(8))}`]),
-      ...(fieldValues(setup.stdout, 'entries', 'text').some((text) => {
-        const split = typeof text === 'string' ? posixWords(text) : undefined;
-        return split?.kind === 'words' && isDeepStrictEqual(split.words, addWords);
+      ...(isDeepStrictEqual(clientConfig, {
+        kind: 'written',
+        change: 'added',
+        via: { kind: 'client-command', program: join(layout.clients, 'claude') },
       })
         ? []
-        : ['the printed claude mcp add command does not start the linked server']),
+        : [`setup reported clientConfig ${JSON.stringify(clientConfig)}`]),
+      ...(claudeCalls === `${addWords.join('\n')}\n`
+        ? []
+        : [`setup ran claude with ${JSON.stringify(claudeCalls)}, not one claude mcp add`]),
+      ...(isDeepStrictEqual(parsedJson(claudeJson), {
+        mcpServers: { stendar: { type: 'stdio', ...server, env: {} } },
+      })
+        ? []
+        : [`~/.claude.json holds ${String(claudeJson)}, not the stendar entry`]),
     ]);
   },
 };
@@ -394,6 +449,7 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     ];
   } finally {
     rmSync(layout.home, { recursive: true, force: true });
+    rmSync(layout.clients, { recursive: true, force: true });
   }
 };
 
