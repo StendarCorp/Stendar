@@ -32,9 +32,9 @@ import {
   AGENT_CARD_APPROVALS_SET_OPERATION,
   AgentCardApprovalsListedSchema,
   AgentCardApprovalsListInputSchema,
-  AgentCardApprovalsRequestSchema,
+  AgentCardApprovalsSetInputSchema,
   AgentCardApprovalsSetResultSchema,
-  AgentCardCredentialIdSchema,
+  type AgentCardApprovalsCarriedFrom,
   type AgentCardApprovalsEntry,
   type AgentCardApprovalsListed,
   type AgentCardApprovalsListInput,
@@ -967,14 +967,8 @@ export const agentCardApprovalsListContract = {
 export const agentCardApprovalsSetContract = {
   ...contractBase(
     AGENT_CARD_APPROVALS_SET_OPERATION,
-    'Turn card approvals on or off for one agent credential at its expected version. On takes an optional cap per card and an optional duration or end time; the daemon sets or checks the end time against trusted time and refuses an end time that has passed or lies beyond the longest duration',
-    z
-      .object({
-        credentialId: AgentCardCredentialIdSchema,
-        approvals: AgentCardApprovalsRequestSchema,
-        expectedVersion: version,
-      })
-      .strict(),
+    'Turn card approvals on or off for one agent credential at its expected version. On takes an optional cap per card and an optional duration or end time; the daemon sets or checks the end time against trusted time and refuses an end time that has passed or lies beyond the longest duration. Carried from names the credentials a caller read a setting from, each with the version it read, and the daemon refuses the change when one of those settings has moved since, so that a setting carried to a new credential cannot outlive the setting it came from',
+    AgentCardApprovalsSetInputSchema,
     AgentCardApprovalsSetResultSchema,
     ['operation-reference.v1'],
   ),
@@ -1469,6 +1463,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly credentialId: string;
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
+    readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
   }) => ProgramResult<AgentCardApprovalsSetResult>;
   readonly now: () => number;
 }
@@ -1863,6 +1858,7 @@ export const createFinancialAuthorityOperations = (
           credentialId: input.credentialId,
           request: input.approvals,
           expectedVersion: input.expectedVersion,
+          ...(input.carriedFrom === undefined ? {} : { carriedFrom: input.carriedFrom }),
         }),
       );
       switch (result.kind) {
@@ -1876,6 +1872,7 @@ export const createFinancialAuthorityOperations = (
         case 'unknown_credential':
         case 'not_eligible':
         case 'end_time_out_of_range':
+        case 'replaced_changed':
           return { kind: result.kind };
         case 'clock_uncertain':
           return { kind: result.kind, clock: clockView(result.clock) };

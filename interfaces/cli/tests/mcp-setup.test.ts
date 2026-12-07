@@ -1006,7 +1006,7 @@ describe('stendar mcp setup card approvals', () => {
     );
   });
 
-  it('carries the agent cap and the same end time over from the credential a re-run replaces', async () => {
+  it('carries the agent cap, the same end time and the version it read over from the credential a re-run replaces', async () => {
     const endsAt = '2026-11-20T12:00:00.000Z';
     const setup = await setUp(
       commandFor('codex'),
@@ -1025,10 +1025,30 @@ describe('stendar mcp setup card approvals', () => {
           duration: { kind: 'until', endsAt },
         },
         expectedVersion: 0,
+        carriedFrom: [{ credentialId: oldId, version: 3 }],
       },
     ]);
     expect(setup.stderr).toContain(
       `Card approvals for codex: card approvals on, agent cap 100 per card, until ${endsAt}, carried over from the credential this one replaces.`,
+    );
+  });
+
+  it('keeps card approvals off and exits 3 when the daemon refuses the carried setting because the setting of the credential it replaces changed', async () => {
+    writeOldCredentialFile();
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        previousCards: {
+          agents: [listedCard({ kind: 'on', cap: { kind: 'none' }, endsAt: null }, 'on')],
+        },
+        cardSet: () => ({ kind: 'replaced_changed' }),
+      }),
+    );
+
+    expect(setup.exitCode).toBe(3);
+    expect(setup.stderr).toContain(
+      'Stendar did not turn card approvals on for codex, because the card setting of a credential this one replaces changed while this command ran.',
     );
   });
 
@@ -1151,6 +1171,7 @@ describe('stendar mcp setup card approvals', () => {
           duration: { kind: 'until', endsAt },
         },
         expectedVersion: 0,
+        carriedFrom: [{ credentialId: oldId, version: 3 }],
       },
     ]);
     expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
@@ -1164,6 +1185,7 @@ describe('stendar mcp setup card approvals', () => {
       duration: { kind: 'until', endsAt },
     },
     expectedVersion: 0,
+    carriedFrom: [{ credentialId: oldId, version: 3 }],
   });
 
   it('reads the card settings of only the credentials it replaces, so it still carries the setting when the daemon rejects the whole card list as too large', async () => {
@@ -1265,6 +1287,10 @@ describe('stendar mcp setup card approvals', () => {
           duration: { kind: 'until', endsAt: earlier },
         },
         expectedVersion: 0,
+        carriedFrom: [
+          { credentialId: oldId, version: 3 },
+          { credentialId: laterId, version: 3 },
+        ],
       },
     ]);
     expect(revokeInputs(setup.daemon)).toEqual([

@@ -14,6 +14,7 @@ import {
   setCardApprovalCap,
 } from '../authority/approval-settings/assembly.js';
 import type {
+  AgentCardApprovalsCarriedFrom,
   AgentCardApprovalsListInput,
   AgentCardApprovalsRequest,
   ApprovalSettingValue,
@@ -207,6 +208,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly credentialId: string;
       readonly request: AgentCardApprovalsRequest;
       readonly expectedVersion: number;
+      readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
     }) =>
       runSingleOwnerWrite({
         requireTrustedTime: false,

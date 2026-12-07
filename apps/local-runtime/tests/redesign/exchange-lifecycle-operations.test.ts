@@ -54,12 +54,10 @@ const cardsOnWithoutLimits = {
   duration: { kind: 'no_end' },
 } as const;
 
-const setAgentCards = async (
+const invokeAgentCardsSet = async (
   daemon: DaemonEndpoints,
   human: Human,
-  credentialId: string,
-  approvals: unknown,
-  expectedVersion: number,
+  input: Readonly<Record<string, unknown>>,
   label: string,
 ) =>
   recordOf(
@@ -69,11 +67,20 @@ const setAgentCards = async (
         human.privateKey,
         human.session,
         'authority.agent-card-approvals.set',
-        { credentialId, approvals, expectedVersion },
+        input,
         `agent-cards-${label}`,
       ),
     )?.output,
   );
+
+const setAgentCards = (
+  daemon: DaemonEndpoints,
+  human: Human,
+  credentialId: string,
+  approvals: unknown,
+  expectedVersion: number,
+  label: string,
+) => invokeAgentCardsSet(daemon, human, { credentialId, approvals, expectedVersion }, label);
 
 const listAgentCards = async (
   daemon: DaemonEndpoints,
@@ -825,6 +832,48 @@ describe('exchange lifecycle operations', () => {
         only: { kind: 'credential-ids', credentialIds: [other.credentialId] },
       }),
     ).resolves.toMatchObject([{ id: other.credentialId, revoked: false }]);
+  }, 120_000);
+
+  it('refuses to carry a card setting to a new credential when the setting of a credential it replaces moved past the version the caller read', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const replaced = await issueAgent(daemon, human, 'cards-replaced', cardScoped);
+    const issued = await issueAgent(daemon, human, 'cards-issued', cardScoped);
+    await setAgentCards(
+      daemon,
+      human,
+      replaced.credentialId,
+      cardsOnWithoutLimits,
+      0,
+      'replaced-on',
+    );
+
+    const carrying = (version: number, label: string) =>
+      invokeAgentCardsSet(
+        daemon,
+        human,
+        {
+          credentialId: issued.credentialId,
+          approvals: cardsOnWithoutLimits,
+          expectedVersion: 0,
+          carriedFrom: [{ credentialId: replaced.credentialId, version }],
+        },
+        label,
+      );
+
+    await expect(carrying(0, 'carried-stale')).resolves.toMatchObject({
+      kind: 'replaced_changed',
+    });
+    await expect(
+      listAgentCards(daemon, human, 'issued-still-off', { credentialIds: [issued.credentialId] }),
+    ).resolves.toMatchObject([{ credentialId: issued.credentialId, version: 0, state: 'off' }]);
+    await expect(carrying(1, 'carried-read')).resolves.toMatchObject({
+      kind: 'set',
+      setting: { version: 1 },
+    });
   }, 120_000);
 
   it('records each card approval setting the human sets in the audit log, under that human, with its cap, end time and version', async () => {

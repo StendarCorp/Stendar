@@ -411,6 +411,7 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
           duration: { kind: 'until', endsAt },
         },
         expectedVersion: 0,
+        carriedFrom: [{ credentialId: oldId, version: 3 }],
       },
     ]);
     expect(added.stderr).toContain(
@@ -454,6 +455,7 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
           duration: { kind: 'until', endsAt },
         },
         expectedVersion: 0,
+        carriedFrom: [{ credentialId: oldId, version: 3 }],
       },
     ]);
     expect(revokeInputs(added.daemon)).toEqual([{ credentialId: oldId }]);

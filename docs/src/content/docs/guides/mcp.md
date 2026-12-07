@@ -256,6 +256,7 @@ Setup uses the watched default only when the daemon lists no credential with tha
 - Otherwise they turn on with the lowest agent cap and the earliest end time.
 - If that end time has passed, card approvals stay off, setup says that the setting ended, and it still exits `0`.
 - If Stendar cannot read a replaced credential's setting from the daemon, card approvals stay off and setup exits `3`.
+- If one of those settings changes while setup runs, the daemon refuses the carry. Card approvals stay off, setup exits `3`, and it asks you to run the command again.
 
 Card approvals also stay off when every credential that the daemon lists under the name is revoked, so an agent that revokes its own credential does not get the watched default back. When setup cannot read the credentials under the name from the daemon, card approvals stay off and setup exits `3`. Setup prints the setting and the reason either way. When card approvals stay off, it also prints the `stendar credential card-approvals <credentialId> --on` command that turns them on.
 

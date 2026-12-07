@@ -16,6 +16,7 @@ import {
   AgentCardApprovalsSchema,
   agentCardApprovalsState,
   type AgentCardApprovals,
+  type AgentCardApprovalsCarriedFrom,
   type AgentCardApprovalsListed,
   type AgentCardApprovalsListInput,
   type AgentCardApprovalsRequest,
@@ -665,6 +666,7 @@ export const setAgentCardApprovals = (
     readonly credentialId: string;
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
+    readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
     readonly clock: CardApprovalClock;
     readonly recordedAt: string;
     readonly appendAudit: AgentCardAuditAppend;
@@ -684,6 +686,12 @@ export const setAgentCardApprovals = (
   ) {
     return { kind: 'unknown_credential' };
   }
+  const moved = (input.carriedFrom ?? []).some(
+    (carried) =>
+      readAgentCardApprovals(context, { access: input.access, credentialId: carried.credentialId })
+        .version !== carried.version,
+  );
+  if (moved) return { kind: 'replaced_changed' };
   const current = readAgentCardApprovals(context, input);
   if (input.request.kind === 'off' && current.approvals.kind === 'off') {
     return { kind: 'set', credentialId: input.credentialId, setting: current };

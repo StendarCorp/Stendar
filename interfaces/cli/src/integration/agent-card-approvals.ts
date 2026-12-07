@@ -9,6 +9,7 @@ import {
   type AgentCardApprovalsEntry,
   type AgentCardApprovalsListed,
   AgentCardApprovalsListedSchema,
+  type AgentCardApprovalsCarriedFrom,
   type AgentCardApprovalsListInput,
   type AgentCardApprovalsRequest,
   type AgentCardApprovalsSetResult,
@@ -179,7 +180,7 @@ const sharedCapOf = (value: unknown): Answer<CardApprovalCapSetting> => {
 
 export type ListedAgents = AgentCardApprovalsListed['agents'];
 
-export type CardSettings = ReadonlyMap<string, AgentCardApprovalsEntry>;
+type CardSettings = ReadonlyMap<string, AgentCardApprovalsEntry>;
 
 export type CardSettingsRead =
   | { readonly kind: 'read'; readonly settings: CardSettings }
@@ -319,6 +320,7 @@ const warnThenSet = (
     readonly credentialId: string;
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
+    readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
   },
 ): Effect.Effect<SetAnswer, unknown> =>
   Effect.gen(function* () {
@@ -347,6 +349,7 @@ const warnThenSet = (
         credentialId: input.credentialId,
         approvals: input.request,
         expectedVersion: input.expectedVersion,
+        ...(input.carriedFrom === undefined ? {} : { carriedFrom: input.carriedFrom }),
       },
     );
     const result = readable(answer, setReadOf);
@@ -361,7 +364,7 @@ export type CardApprovalsFlags =
 
 type CardSettingSource =
   | { readonly kind: 'flags' | 'default' }
-  | { readonly kind: 'carried'; readonly replacedCount: number };
+  | { readonly kind: 'carried'; readonly carriedFrom: AgentCardApprovalsCarriedFrom };
 
 type LeftOffReason =
   | { readonly kind: 'default' | 'all-revoked' }
@@ -380,6 +383,7 @@ type ReplacedSetting =
       readonly cap: AgentCardCap;
       readonly endsAt: string | null;
       readonly ended: boolean;
+      readonly version: number;
     };
 
 const replacedSettingOf = (
@@ -398,6 +402,7 @@ const replacedSettingOf = (
         cap: entry.approvals.cap,
         endsAt: entry.approvals.endsAt,
         ended: entry.state === 'ended',
+        version: entry.version,
       };
 };
 
@@ -412,24 +417,27 @@ const carriedChoice = (
   now: number,
 ): NewCredentialChoice => {
   const replacedCount = lookup.credentials.length;
-  const settings = lookup.credentials.map((credential) =>
-    replacedSettingOf(credential, lookup.cardSettings),
-  );
-  if (settings.some((setting) => setting.kind === 'unread')) {
+  const settings = lookup.credentials.map((credential) => ({
+    credentialId: credential.credentialId,
+    setting: replacedSettingOf(credential, lookup.cardSettings),
+  }));
+  if (settings.some(({ setting }) => setting.kind === 'unread')) {
     return { kind: 'keep-off', reason: { kind: 'settings-unread', replacedCount } };
   }
-  if (settings.some((setting) => setting.kind === 'off')) {
+  if (settings.some(({ setting }) => setting.kind === 'off')) {
     return { kind: 'keep-off', reason: { kind: 'carried', replacedCount } };
   }
   let cap: AgentCardCap = { kind: 'none' };
   let endsAt: string | null = null;
   let ended = false;
-  for (const setting of settings) {
+  const carriedFrom: { readonly credentialId: string; readonly version: number }[] = [];
+  for (const { credentialId, setting } of settings) {
     if (setting.kind !== 'on')
       return { kind: 'keep-off', reason: { kind: 'unseen', replacedCount } };
     cap = lowerAgentCardCap(cap, setting.cap);
     endsAt = earlierEnd(endsAt, setting.endsAt);
     ended ||= setting.ended;
+    carriedFrom.push({ credentialId, version: setting.version });
   }
   if (endsAt !== null && (ended || Date.parse(endsAt) <= now)) {
     return { kind: 'keep-off', reason: { kind: 'ended', replacedCount, endsAt } };
@@ -441,7 +449,7 @@ const carriedChoice = (
       cap,
       duration: endsAt === null ? { kind: 'no_end' } : { kind: 'until', endsAt },
     },
-    source: { kind: 'carried', replacedCount },
+    source: { kind: 'carried', carriedFrom },
   };
 };
 
@@ -530,6 +538,7 @@ const newCredentialCardApprovals = (
     credentialId: input.credentialId,
     request,
     expectedVersion: 0,
+    ...(source.kind === 'carried' ? { carriedFrom: source.carriedFrom } : {}),
   }).pipe(
     Effect.flatMap((sent) => {
       if (sent.kind === 'cap-failed') return notSet('Stendar could not read the shared card cap');
@@ -550,9 +559,14 @@ const newCredentialCardApprovals = (
       ) {
         return leftOff(connection, input.credentialId, {
           kind: 'ended',
-          replacedCount: source.replacedCount,
+          replacedCount: source.carriedFrom.length,
           endsAt: request.duration.endsAt,
         });
+      }
+      if (sent.result.kind === 'replaced_changed') {
+        return notSet(
+          'the card setting of a credential this one replaces changed while this command ran',
+        );
       }
       return notSet(`the daemon answered ${sent.result.kind}`);
     }),
@@ -576,9 +590,10 @@ const someReplacedText = (replacedCount: number): string =>
 
 const carriedOverText = (source: CardSettingSource): string => {
   if (source.kind !== 'carried') return '';
-  return source.replacedCount === 1
-    ? `, carried over from ${replacedText(source.replacedCount)}`
-    : `, carried over from ${replacedText(source.replacedCount)} with the lowest cap and the earliest end time among them`;
+  const replacedCount = source.carriedFrom.length;
+  return replacedCount === 1
+    ? `, carried over from ${replacedText(replacedCount)}`
+    : `, carried over from ${replacedText(replacedCount)} with the lowest cap and the earliest end time among them`;
 };
 
 const leftOffText = (subject: string, credentialId: string, reason: LeftOffReason): string => {
@@ -740,6 +755,8 @@ const setOutcomeLine = (
       })}.`;
     case 'version_conflict':
       return `The card approval setting for ${subject} changed while this command ran, so nothing changed. Run the command again.`;
+    case 'replaced_changed':
+      return `The card setting of a credential this request carries from changed while this command ran, so nothing changed. Run the command again.`;
     case 'unknown_credential':
       return `${credentialId} is not an unrevoked, unexpired credential, so nothing changed. Run stendar credential list to see your credentials.`;
     case 'not_eligible':

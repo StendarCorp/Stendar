@@ -208,6 +208,24 @@ export const AgentCardApprovalsListInputSchema = z
 
 export type AgentCardApprovalsListInput = z.infer<typeof AgentCardApprovalsListInputSchema>;
 
+export const AgentCardApprovalsCarriedFromSchema = z
+  .array(z.object({ credentialId: AgentCardCredentialIdSchema, version: storedVersion }).strict())
+  .min(1)
+  .max(agentCardApprovalsListMaximumCredentials);
+
+export type AgentCardApprovalsCarriedFrom = z.infer<typeof AgentCardApprovalsCarriedFromSchema>;
+
+export const AgentCardApprovalsSetInputSchema = z
+  .object({
+    credentialId: AgentCardCredentialIdSchema,
+    approvals: AgentCardApprovalsRequestSchema,
+    expectedVersion: storedVersion,
+    carriedFrom: AgentCardApprovalsCarriedFromSchema.optional(),
+  })
+  .strict();
+
+export type AgentCardApprovalsSetInput = z.infer<typeof AgentCardApprovalsSetInputSchema>;
+
 export const AgentCardApprovalsSettingSchema = z
   .object({ approvals: AgentCardApprovalsSchema, version: storedVersion })
   .strict();
@@ -249,7 +267,14 @@ export const AgentCardApprovalsSetResultSchema = z.union([
     })
     .strict(),
   z
-    .object({ kind: z.enum(['unknown_credential', 'not_eligible', 'end_time_out_of_range']) })
+    .object({
+      kind: z.enum([
+        'unknown_credential',
+        'not_eligible',
+        'end_time_out_of_range',
+        'replaced_changed',
+      ]),
+    })
     .strict(),
   z.object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema }).strict(),
 ]);
