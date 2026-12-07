@@ -1,4 +1,21 @@
 export { OS_ACCOUNT_NAME_PATTERN, OsAccountSchema, type OsAccount } from './os-account.js';
+
+export const IDENTITY_SELF_READ_OPERATION = 'identity.self.read' as const;
+export const IDENTITY_CREDENTIALS_LIST_OPERATION = 'identity.credentials.list' as const;
+export const IDENTITY_CREDENTIAL_REVOKE_OPERATION = 'identity.credential.revoke' as const;
+export const IDENTITY_RECOVERY_CODES_REPLACE_OPERATION = 'identity.recovery-codes.replace' as const;
+export const IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION =
+  'identity.recovery-codes.invalidate' as const;
+export const ENROLLMENT_BEGIN_METHOD = 'identity.enrollment.begin' as const;
+export const ENROLLMENT_COMPLETE_METHOD = 'identity.enrollment.complete' as const;
+export const ENROLLMENT_RECEIPT_METHOD = 'identity.enrollment.receipt' as const;
+export const ENROLLMENT_CANCEL_METHOD = 'identity.enrollment.cancel' as const;
+export const AUTHENTICATION_BEGIN_METHOD = 'identity.authentication.begin' as const;
+export const AUTHENTICATION_COMPLETE_METHOD = 'identity.authentication.complete' as const;
+export const DECISION_CHALLENGE_BEGIN_METHOD = 'authority.decision-challenge.begin' as const;
+export const AUTHENTICATOR_RECOVERY_BEGIN_METHOD = 'identity.authenticator.recovery.begin' as const;
+export const AUTHENTICATOR_RECOVERY_RECEIPT_METHOD =
+  'identity.authenticator.recovery.receipt' as const;
 export const PASSPHRASE_ENCODING_VERSION = 'passphrase-encoding.v1' as const;
 const maximumPassphraseBytes = 1024;
 export const IDENTITY_ID_MAXIMUM_CHARACTERS = 128;

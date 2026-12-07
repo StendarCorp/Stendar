@@ -1,7 +1,10 @@
 import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { ClientProtocolError } from '@stendar/client-protocol';
-import { CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE } from '@stendar/control/authority/control-changes';
+import {
+  CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE,
+  CONTROL_CHANGE_SAME_TERMS_OPERATION,
+} from '@stendar/control/authority/control-changes';
 import {
   executeCuratedCommand,
   type CuratedCommand,
@@ -10,7 +13,6 @@ import {
 } from '../src/integration/curated.js';
 import { isGrantKind } from '../src/integration/curated-same-terms.js';
 import { standingRequestCommand } from '../src/integration/curated-standing-authorizations.js';
-import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { matching } from '../../../tests/matchers.js';
 
 const requestId = `ccr_${'c'.repeat(32)}`;
@@ -117,7 +119,7 @@ const stepOf = (event: string): readonly string[] => {
     return event.includes('with the same terms') ? ['notice'] : [];
   }
   switch (event) {
-    case SAME_TERMS_OPERATION:
+    case CONTROL_CHANGE_SAME_TERMS_OPERATION:
       return ['preview'];
     case 'authority.control-change.create':
       return ['create'];
@@ -154,7 +156,7 @@ const run = async (command: CuratedCommand, answers: Answers) => {
   const invoke = vi.fn(async (operationId: string) => {
     events.push(operationId);
     switch (operationId) {
-      case SAME_TERMS_OPERATION:
+      case CONTROL_CHANGE_SAME_TERMS_OPERATION:
         return answers.preview ?? previewed(null);
       case 'authority.control-change.create':
         return answers.created ?? createdRequest(null);

@@ -1,7 +1,11 @@
 import { MESSAGING_READ_SCOPE } from '@stendar/control/authority/messaging';
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
-import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS } from '@stendar/control/identity';
+import {
+  DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
+  IDENTITY_CREDENTIALS_LIST_OPERATION,
+  IDENTITY_CREDENTIAL_REVOKE_OPERATION,
+} from '@stendar/control/identity';
 import type { AgentCredentialFile, AgentCredentialName } from '@stendar/control/lifecycle';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { Effect } from 'effect';
@@ -122,7 +126,7 @@ export const revoke = (
       outcomeUnknown: (unknown) =>
         Effect.succeed<RevokeOutcome>({ kind: 'revoke-unknown', unknown }),
     },
-    'identity.credential.revoke',
+    IDENTITY_CREDENTIAL_REVOKE_OPERATION,
     { credentialId },
   ).pipe(
     Effect.catch((cause) => {
@@ -172,7 +176,7 @@ type PreviousCredential =
 export const listAgentCredentials = (
   connection: CuratedConnection,
 ): Effect.Effect<readonly ListedCredential[] | undefined, unknown> =>
-  changeState(connection, succeededOrReported, 'identity.credentials.list', {}).pipe(
+  changeState(connection, succeededOrReported, IDENTITY_CREDENTIALS_LIST_OPERATION, {}).pipe(
     Effect.map(listedCredentials),
   );
 

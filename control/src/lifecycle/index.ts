@@ -29,6 +29,8 @@ export {
   type RecordedInstallationProfile,
   type SetupReleaseRecord,
 } from './installation-layout.js';
+
+export const LIFECYCLE_STATUS_OPERATION = 'lifecycle.status' as const;
 export {
   AGENT_CREDENTIAL_FILE_MAXIMUM_BYTES,
   agentConfigDirectory,

@@ -4,8 +4,25 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
-import { encodePassphrase } from '@stendar/control/identity';
-import { routeMutationMaterial } from '@stendar/control/authority';
+import {
+  encodePassphrase,
+  IDENTITY_CREDENTIALS_LIST_OPERATION,
+  IDENTITY_CREDENTIAL_REVOKE_OPERATION,
+  IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
+  IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
+  IDENTITY_SELF_READ_OPERATION,
+  AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
+  DECISION_CHALLENGE_BEGIN_METHOD,
+} from '@stendar/control/identity';
+import {
+  ROUTE_REPLACE_OPERATION,
+  routeMutationMaterial,
+  ROUTES_HISTORY_OPERATION,
+  ROUTES_LIST_OPERATION,
+  ROUTES_REPLACE_OPERATION,
+  ROUTING_RETRY_OPERATION,
+} from '@stendar/control/authority';
 import { Secret } from '@stendar/control/resources';
 import {
   nodeStateFileSystem,
@@ -22,10 +39,16 @@ import {
   type ControlChangeCredentialReceipt,
   type ControlChangeKindV2,
   type ControlChangeRequestState,
+  CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
+  CONTROL_CHANGE_LIST_OPERATION,
+  CONTROL_CHANGE_READ_OPERATION,
 } from '@stendar/control/authority/control-changes';
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
 import {
+  AUTHENTICATOR_RECOVERY_OPERATION,
+  RECOVERY_CODE_SET_INVALIDATE_OPERATION,
+  RECOVERY_CODE_SET_REPLACE_OPERATION,
   authenticatorRecoveryCommitment,
   authenticatorRecoveryCompletionSigningBytes,
   authenticatorRecoverySigningBytes,
@@ -316,6 +339,11 @@ import {
   agentComputerCardScopeWarning,
   onAgentComputer,
 } from './agent-computer.js';
+import {
+  AUDIT_EXPORT_OPERATION,
+  AUDIT_READ_OPERATION,
+  AUDIT_VERIFY_OPERATION,
+} from '@stendar/control/audit';
 
 export type { CuratedConnection, CuratedRuntime } from './curated-support.js';
 
@@ -547,7 +575,7 @@ export const connectCuratedRuntime = (
         `challenge-proof-${randomBytes(12).toString('hex')}`,
       );
       const ceremony = {
-        method: 'authority.decision-challenge.begin' as const,
+        method: DECISION_CHALLENGE_BEGIN_METHOD,
         payload: {
           operation,
           materialVersions,
@@ -1250,7 +1278,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                         try: async () =>
                           (
                             await openInstallationClient(endpoint).ceremony({
-                              method: 'identity.authenticator.recovery.receipt',
+                              method: AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
                               payload: {
                                 humanId: human,
                                 attemptId,
@@ -1265,7 +1293,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                     const begin = yield* Effect.tryPromise({
                       try: () =>
                         openInstallationClient(endpoint).ceremony({
-                          method: 'identity.authenticator.recovery.begin',
+                          method: AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
                           payload: {
                             humanId: human,
                             replacementPassphrase,
@@ -1318,7 +1346,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                     );
                     return yield* Effect.tryPromise({
                       try: async () => {
-                        const recovering = { operationId: 'identity.authenticator.recover' };
+                        const recovering = { operationId: AUTHENTICATOR_RECOVERY_OPERATION };
                         const sent = beginChange(recovering, ({ unknown }) => {
                           reportOutcomeUnknownFailure(runtime, {
                             requestId: generatedRequestId(),
@@ -1334,7 +1362,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                         return (
                           await openInstallationClient(endpoint)
                             .ceremony({
-                              method: 'identity.authenticator.recover',
+                              method: AUTHENTICATOR_RECOVERY_OPERATION,
                               payload: {
                                 humanId: human,
                                 code,
@@ -1733,7 +1761,7 @@ const listCredentialsWithCardApprovals = (
     const result = yield* changeState(
       connection,
       succeededOrReported,
-      'identity.credentials.list',
+      IDENTITY_CREDENTIALS_LIST_OPERATION,
       {},
     );
     const listed = record(result);
@@ -1898,7 +1926,7 @@ const requestsDecide = (
     const opened = yield* changeState(
       connection,
       succeededOrReported,
-      'authority.control-change.read',
+      CONTROL_CHANGE_READ_OPERATION,
       {
         requestId: command.requestId,
       },
@@ -1961,16 +1989,11 @@ const requestsDecide = (
       if (expectedRecordVersion === undefined || expectedRevisionDigest === undefined) {
         return malformed(runtime);
       }
-      const retried = yield* changeState(
-        connection,
-        succeededOrReported,
-        'authority.routing.retry',
-        {
-          requestId: command.requestId,
-          expectedRecordVersion,
-          expectedRevisionDigest,
-        },
-      );
+      const retried = yield* changeState(connection, succeededOrReported, ROUTING_RETRY_OPERATION, {
+        requestId: command.requestId,
+        expectedRecordVersion,
+        expectedRevisionDigest,
+      });
       const retry = record(retried);
       if (retry === undefined || containsSecretField(retried)) return malformed(runtime);
       if (retry.kind !== 'assigned' && retry.kind !== 'assignment-exists') {
@@ -1981,7 +2004,7 @@ const requestsDecide = (
     const refreshed = yield* changeState(
       connection,
       succeededOrReported,
-      'authority.control-change.read',
+      CONTROL_CHANGE_READ_OPERATION,
       {
         requestId: command.requestId,
       },
@@ -2092,7 +2115,7 @@ const setGlobalRoute = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const listed = record(
-      yield* changeState(connection, succeededOrReported, 'authority.routes.list', {}),
+      yield* changeState(connection, succeededOrReported, ROUTES_LIST_OPERATION, {}),
     );
     const routes = Array.isArray(listed?.routes) ? listed.routes : [];
     const current = routes.map(record).find((route) => record(route?.selector)?.kind === 'global');
@@ -2100,7 +2123,7 @@ const setGlobalRoute = (
     if (current !== undefined && parsedRevision === undefined) return malformed(runtime);
     const expectedRevision = parsedRevision ?? null;
     const mutation = {
-      operation: 'authority.route.replace' as const,
+      operation: ROUTE_REPLACE_OPERATION,
       selector: { kind: 'global' as const },
       expectedRevision,
       primaryHumanId: connection.session.humanId,
@@ -2112,7 +2135,7 @@ const setGlobalRoute = (
     return yield* simple(
       runtime,
       connection,
-      'authority.routes.replace',
+      ROUTES_REPLACE_OPERATION,
       {
         selector: mutation.selector,
         expectedRevision,
@@ -2132,15 +2155,15 @@ const recoveryCodeChange = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const self = record(
-      yield* changeState(connection, succeededOrReported, 'identity.self.read', {}),
+      yield* changeState(connection, succeededOrReported, IDENTITY_SELF_READ_OPERATION, {}),
     );
     const active = self?.recoveryCodeSet === null ? null : record(self?.recoveryCodeSet);
     const expectedVersion = active === null ? 0 : integer(active?.version);
     if (expectedVersion === undefined) return malformed(runtime);
     const operation =
       kind === 'replace'
-        ? 'identity.recovery-code-set.replace'
-        : 'identity.recovery-code-set.invalidate';
+        ? RECOVERY_CODE_SET_REPLACE_OPERATION
+        : RECOVERY_CODE_SET_INVALIDATE_OPERATION;
     const material: Readonly<Record<string, number>> =
       kind === 'replace'
         ? { expectedVersion }
@@ -2154,7 +2177,9 @@ const recoveryCodeChange = (
     }
     const challenge = yield* freshChallenge(connection, operation, material);
     const operationId =
-      kind === 'replace' ? 'identity.recovery-codes.replace' : 'identity.recovery-codes.invalidate';
+      kind === 'replace'
+        ? IDENTITY_RECOVERY_CODES_REPLACE_OPERATION
+        : IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION;
     const input =
       kind === 'replace'
         ? {
@@ -2226,23 +2251,17 @@ const run = (
       return simple(
         runtime,
         connection,
-        'identity.credential.revoke',
+        IDENTITY_CREDENTIAL_REVOKE_OPERATION,
         { credentialId: command.credentialId },
         successfulResultKinds,
       );
     case 'requests-list':
-      return simple(
-        runtime,
-        connection,
-        'authority.control-change.list',
-        {},
-        successfulResultKinds,
-      );
+      return simple(runtime, connection, CONTROL_CHANGE_LIST_OPERATION, {}, successfulResultKinds);
     case 'requests-show':
       return simple(
         runtime,
         connection,
-        'authority.control-change.read',
+        CONTROL_CHANGE_READ_OPERATION,
         { requestId: command.requestId },
         successfulResultKinds,
       );
@@ -2250,19 +2269,19 @@ const run = (
       return simple(
         runtime,
         connection,
-        'authority.control-change.credential-receipt',
+        CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
         { requestId: command.requestId },
         receiptResultKinds,
       );
     case 'requests-decide':
       return requestsDecide(command, runtime, connection);
     case 'routes-list':
-      return simple(runtime, connection, 'authority.routes.list', {}, successfulResultKinds);
+      return simple(runtime, connection, ROUTES_LIST_OPERATION, {}, successfulResultKinds);
     case 'routes-history':
       return simple(
         runtime,
         connection,
-        'authority.routes.history',
+        ROUTES_HISTORY_OPERATION,
         { selector: routeSelector(command.selector) },
         successfulResultKinds,
       );
@@ -2276,7 +2295,7 @@ const run = (
       return simple(
         runtime,
         connection,
-        'audit.read',
+        AUDIT_READ_OPERATION,
         {
           limit: command.limit ?? 50,
           ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
@@ -2284,9 +2303,9 @@ const run = (
         successfulResultKinds,
       );
     case 'audit-verify':
-      return simple(runtime, connection, 'audit.verify', {}, successfulResultKinds);
+      return simple(runtime, connection, AUDIT_VERIFY_OPERATION, {}, successfulResultKinds);
     case 'audit-export':
-      return simple(runtime, connection, 'audit.export', {}, successfulResultKinds);
+      return simple(runtime, connection, AUDIT_EXPORT_OPERATION, {}, successfulResultKinds);
     case 'daemon-start':
     case 'daemon-stop':
     case 'daemon-status':

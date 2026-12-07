@@ -6,7 +6,7 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
 } from '../contracts/operation-contract.js';
-import type { EnrollmentState } from './index.js';
+import { LIFECYCLE_STATUS_OPERATION, type EnrollmentState } from './index.js';
 
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 const restoringUnit = z.string().regex(/^M[1-9][0-9]?$/);
@@ -117,7 +117,7 @@ const statusOutput = z
   .strict();
 
 export const lifecycleStatusContract = readContract(
-  'lifecycle.status',
+  LIFECYCLE_STATUS_OPERATION,
   'Report enrollment, clock, occupancy, and capability activation',
   'any',
   'verified',

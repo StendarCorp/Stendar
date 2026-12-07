@@ -7,6 +7,9 @@ import {
 } from '../../contracts/index.js';
 import type { ClockUncertaintyReport } from '../../lifecycle/index.js';
 
+export const APPROVAL_SETTINGS_READ_OPERATION = 'authority.approval-settings.read' as const;
+export const APPROVAL_SETTINGS_SET_OPERATION = 'authority.approval-settings.set' as const;
+
 export const EXCHANGE_APPROVAL_VALIDITY_DEFAULT_MILLISECONDS = 900_000;
 
 const millisecondsValiditySchema = z
@@ -183,6 +186,8 @@ export type AgentCardApprovalsState = (typeof AGENT_CARD_APPROVALS_STATES)[numbe
 
 export const AGENT_CARD_APPROVALS_LIST_OPERATION = 'authority.agent-card-approvals.list' as const;
 export const AGENT_CARD_APPROVALS_SET_OPERATION = 'authority.agent-card-approvals.set' as const;
+export const CARD_APPROVAL_CAP_READ_OPERATION = 'authority.card-approval-cap.read' as const;
+export const CARD_APPROVAL_CAP_SET_OPERATION = 'authority.card-approval-cap.set' as const;
 
 export const AgentCardCredentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
 

@@ -8,7 +8,9 @@ const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cliSrcRoot = join(packageRoot, 'src');
 
 const allowedIntegrationImports = new Set([
+  '@stendar/control/actions',
   '@stendar/control/actions/operations',
+  '@stendar/control/audit',
   '@stendar/control/authority',
   '@stendar/control/authority/approval-settings',
   '@stendar/control/authority/capability-controls',
@@ -18,6 +20,7 @@ const allowedIntegrationImports = new Set([
   '@stendar/control/authority/proposals',
   '@stendar/control/authority/provider-operations',
   '@stendar/control/authority/standing-authorizations',
+  '@stendar/control/books',
   '@stendar/control/contracts',
   '@stendar/control/contracts/decision-material',
   '@stendar/control/contracts/domain-envelopes',

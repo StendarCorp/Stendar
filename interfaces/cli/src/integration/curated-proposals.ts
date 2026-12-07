@@ -13,6 +13,9 @@ import {
   type DecisionMaterial,
   type PROPOSAL_DECISION_OUTCOMES,
   type ProposalDecisionPrompt,
+  PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+  PROPOSAL_DECISION_APPROVE_OPERATION,
+  PROPOSAL_DECISION_DECLINE_OPERATION,
 } from '@stendar/control/authority/proposals';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
@@ -72,6 +75,7 @@ import {
   type ApprovalProof,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
+import { ACTION_READ_OPERATION } from '@stendar/control/actions/operations';
 
 type ProposalOutcome = (typeof PROPOSAL_DECISION_OUTCOMES)[number];
 
@@ -116,7 +120,6 @@ const proposalsSuccessKinds: ReadonlySet<string> = new Set([
   'assignment-exists',
 ]);
 
-const PROPOSAL_ASSIGNMENTS_LIST_OPERATION = 'authority.proposal-assignments.list';
 const decisionListPageLimit = 100;
 
 const decisionFromOptions = (options: unknown): ProposalDecision => {
@@ -346,7 +349,7 @@ const decisionResult = (
   const answered = (result: unknown): DecisionResult => ({ kind: 'result', result });
   if (verdict.outcome !== 'approved_once') {
     return Effect.map(
-      invoke(connection, 'authority.proposal-decision.decline', {
+      invoke(connection, PROPOSAL_DECISION_DECLINE_OPERATION, {
         ...challenge.expectations,
         outcome: verdict.outcome,
         ...challenge.signed,
@@ -363,7 +366,7 @@ const decisionResult = (
     return Effect.succeed({ kind: 'malformed' });
   }
   return Effect.map(
-    invoke(connection, 'authority.proposal-decision.approve', {
+    invoke(connection, PROPOSAL_DECISION_APPROVE_OPERATION, {
       ...challenge.expectations,
       pinPolicyRevision: verdict.pinPolicyRevision,
       approvalValidity: verdict.approvalValidity,
@@ -935,7 +938,7 @@ const retryRouting = (
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const read = yield* invoke(connection, 'action.read', { actionId });
+    const read = yield* invoke(connection, ACTION_READ_OPERATION, { actionId });
     const visible = record(read);
     if (visible === undefined || containsSecretField(read)) return malformed(runtime);
     if (visible.kind !== 'visible') return report(runtime, read);

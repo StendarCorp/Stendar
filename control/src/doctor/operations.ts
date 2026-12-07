@@ -12,6 +12,7 @@ import {
   DOCTOR_AGENT_FINAL_LINE,
   DOCTOR_PART_STATE_PATTERN,
   DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH,
+  DOCTOR_READ_OPERATION,
   doctorRowsByCause,
   renderDoctorPart,
   type DoctorCauseRow,
@@ -97,7 +98,7 @@ const reportSchema = (rows: readonly DoctorCauseRow[]) =>
   ]);
 
 const doctorReadContract = <Output extends z.ZodType>(output: Output) => ({
-  operationId: OperationIdSchema.parse('doctor.read'),
+  operationId: OperationIdSchema.parse(DOCTOR_READ_OPERATION),
   owner: 'control.doctor',
   contractVersion: 1,
   description: 'Report each part of the installation that can stop work, with its cause and step',

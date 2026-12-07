@@ -5,6 +5,7 @@ import {
 import path from 'node:path';
 import type { Command } from 'commander';
 import {
+  MESSAGING_CHANNELS_READ_OPERATION,
   RELAY_STATUS_READ_OPERATION,
   RelayStatusViewSchema,
 } from '@stendar/control/authority/messaging';
@@ -752,7 +753,7 @@ const offHostRouteOf = (
     if (command.target.kind !== 'agent-account') return 'not-checked';
     const agents = yield* readAgentCardApprovals(runtime.connection);
     const channels = everyParsed(
-      yield* readList(runtime.connection, 'messaging.channels.read', 'channels'),
+      yield* readList(runtime.connection, MESSAGING_CHANNELS_READ_OPERATION, 'channels'),
       routeChannel,
     );
     if (agents === undefined || channels === undefined) return 'unknown';

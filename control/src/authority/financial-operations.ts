@@ -39,6 +39,8 @@ import {
   type AgentCardApprovalsRequest,
   ApprovalSettingValueSchema,
   ApprovalValiditySchema,
+  CARD_APPROVAL_CAP_READ_OPERATION,
+  CARD_APPROVAL_CAP_SET_OPERATION,
   CardApprovalCapSchema,
   CardApprovalCapSettingSchema,
   type CardApprovalCap,
@@ -46,6 +48,8 @@ import {
   EXCHANGE_APPROVAL_VALIDITY_DEFAULT_MILLISECONDS,
   type ApprovalSettingValue,
   type ApprovalValidity,
+  APPROVAL_SETTINGS_READ_OPERATION,
+  APPROVAL_SETTINGS_SET_OPERATION,
 } from './approval-settings/index.js';
 import {
   EmergencyCapabilitySchema,
@@ -79,6 +83,9 @@ import {
   ProposalDecisionPromptSchema,
   type ProposalDecisionOutcome,
   type ProposalDecisionPrompt,
+  PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+  PROPOSAL_DECISION_APPROVE_OPERATION,
+  PROPOSAL_DECISION_DECLINE_OPERATION,
 } from './proposals/index.js';
 import {
   decisionChallengeFromHex,
@@ -94,11 +101,16 @@ import {
   StandingAuthorizationDocumentWireSchema,
   standingAuthorizationId,
   type StandingAuthorizationId,
+  STANDING_AUTHORIZATION_LIST_OPERATION,
+  STANDING_AUTHORIZATION_REVOKE_OPERATION,
 } from './standing-authorizations/index.js';
-
-export const PROPOSAL_ASSIGNMENTS_LIST_OPERATION = 'authority.proposal-assignments.list' as const;
-export const PROPOSAL_DECISION_APPROVE_OPERATION = 'authority.proposal-decision.approve' as const;
-export const PROPOSAL_DECISION_DECLINE_OPERATION = 'authority.proposal-decision.decline' as const;
+import {
+  EMERGENCY_LIST_OPERATION,
+  EMERGENCY_SELF_STOP_ENABLE_OPERATION,
+  EMERGENCY_SELF_STOP_DISABLE_OPERATION,
+  EMERGENCY_GRANT_REVOKE_OPERATION,
+  POLICY_READ_OPERATION,
+} from './index.js';
 
 const PROPOSAL_DECISION_DECLINE_OUTCOMES = [
   'changes_requested',
@@ -442,23 +454,9 @@ export const proposalOperationScopeSources = [
 
 export const EMERGENCY_STOP_OPERATION = 'authority.emergency.stop' as const;
 export const EMERGENCY_RESUME_OPERATION = 'authority.emergency.resume' as const;
-export const EMERGENCY_LIST_OPERATION = 'authority.emergency.list' as const;
-export const EMERGENCY_SELF_STOP_ENABLE_OPERATION = 'authority.emergency.self-stop.enable' as const;
-export const EMERGENCY_SELF_STOP_DISABLE_OPERATION =
-  'authority.emergency.self-stop.disable' as const;
-export const APPROVAL_SETTINGS_READ_OPERATION = 'authority.approval-settings.read' as const;
-export const APPROVAL_SETTINGS_SET_OPERATION = 'authority.approval-settings.set' as const;
-export const POLICY_READ_OPERATION = 'authority.policy.read' as const;
-export const STANDING_AUTHORIZATION_LIST_OPERATION =
-  'authority.standing-authorization.list' as const;
-export const STANDING_AUTHORIZATION_REVOKE_OPERATION =
-  'authority.standing-authorization.revoke' as const;
-export const EMERGENCY_GRANT_REVOKE_OPERATION = 'authority.emergency.grant.revoke' as const;
 export const STANDING_AUTHORIZATIONS_READ_SCOPE = 'standing-authorizations:read' as const;
 export const PROPOSAL_CARD_READ_OPERATION = 'authority.proposal-card.read' as const;
 export const PROPOSAL_CARD_ANSWER_OPERATION = 'authority.proposal-card.answer' as const;
-export const CARD_APPROVAL_CAP_READ_OPERATION = 'authority.card-approval-cap.read' as const;
-export const CARD_APPROVAL_CAP_SET_OPERATION = 'authority.card-approval-cap.set' as const;
 
 export type FinancialAuthorityDurableOperation =
   | typeof EMERGENCY_STOP_OPERATION

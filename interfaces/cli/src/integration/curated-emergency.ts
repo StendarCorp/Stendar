@@ -21,6 +21,12 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import {
+  EMERGENCY_GRANT_REVOKE_OPERATION,
+  EMERGENCY_LIST_OPERATION,
+  EMERGENCY_SELF_STOP_DISABLE_OPERATION,
+  EMERGENCY_SELF_STOP_ENABLE_OPERATION,
+} from '@stendar/control/authority';
 
 type SelfStopPrincipalKind = 'agent' | 'automation';
 
@@ -282,7 +288,7 @@ const configureSelfStop = (
       changeState(
         connection,
         succeededOrReported,
-        enabled ? 'authority.emergency.self-stop.enable' : 'authority.emergency.self-stop.disable',
+        enabled ? EMERGENCY_SELF_STOP_ENABLE_OPERATION : EMERGENCY_SELF_STOP_DISABLE_OPERATION,
         { principalKind, principalId, expectedVersion },
       );
     const first = yield* configure(command.expectedVersion ?? 0);
@@ -302,7 +308,7 @@ export const runEmergencyCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'emergency-list':
-      return simple(runtime, connection, 'authority.emergency.list', {}, emergencySuccessKinds);
+      return simple(runtime, connection, EMERGENCY_LIST_OPERATION, {}, emergencySuccessKinds);
     case 'emergency-stop':
       return durableScopeChange(runtime, connection, 'stop', command.scope);
     case 'emergency-resume':
@@ -313,7 +319,7 @@ export const runEmergencyCommand = (
       return simple(
         runtime,
         connection,
-        'authority.emergency.grant.revoke',
+        EMERGENCY_GRANT_REVOKE_OPERATION,
         {
           capability: command.capability,
           scope: command.scope,

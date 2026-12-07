@@ -1,21 +1,36 @@
 import { Effect } from 'effect';
 import type { EnrollmentState } from './enrollment/assembly.js';
-import type { AuthenticatorRecoveryResult } from './recovery/assembly.js';
+import {
+  AUTHENTICATOR_RECOVERY_OPERATION,
+  type AuthenticatorRecoveryResult,
+} from './recovery/assembly.js';
 import type { HumanSession, HumanSessionService, SessionProof } from './sessions/assembly.js';
-import { humanId, type HumanId } from './index.js';
+import {
+  humanId,
+  type HumanId,
+  ENROLLMENT_BEGIN_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+  ENROLLMENT_RECEIPT_METHOD,
+  ENROLLMENT_CANCEL_METHOD,
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
+  DECISION_CHALLENGE_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
+} from './index.js';
 
 export const identityCeremonyMethods = [
-  'identity.enrollment.begin',
-  'identity.enrollment.complete',
-  'identity.enrollment.receipt',
-  'identity.enrollment.cancel',
-  'identity.authentication.begin',
-  'identity.authentication.complete',
+  ENROLLMENT_BEGIN_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+  ENROLLMENT_RECEIPT_METHOD,
+  ENROLLMENT_CANCEL_METHOD,
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
   'identity.session.end',
-  'authority.decision-challenge.begin',
-  'identity.authenticator.recovery.begin',
-  'identity.authenticator.recover',
-  'identity.authenticator.recovery.receipt',
+  DECISION_CHALLENGE_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_OPERATION,
+  AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
 ] as const;
 
 export type IdentityCeremonyMethod = (typeof identityCeremonyMethods)[number];

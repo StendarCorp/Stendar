@@ -10,12 +10,13 @@ import {
   type ReadDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
-  doctorRowsByCause,
-  renderDoctorPart,
+  DOCTOR_READ_OPERATION,
   type DoctorCauseRow,
   type DoctorPart,
   type DoctorPartObservation,
   type DoctorStep,
+  doctorRowsByCause,
+  renderDoctorPart,
 } from '@stendar/control/doctor';
 import {
   RELAY_STATUS_READ_OPERATION,
@@ -63,6 +64,7 @@ import {
   type ClientAccountReport,
   type ClientAccountsReport,
 } from './agent-account.js';
+import { IDENTITY_CREDENTIALS_LIST_OPERATION } from '@stendar/control/identity';
 
 const hostRow = (row: Omit<DoctorCauseRow, 'agent'>): DoctorCauseRow => ({
   ...row,
@@ -850,7 +852,7 @@ const readCredentials = (connection: DoctorConnection) =>
       refused: () => Effect.succeed(undefined),
       outcomeUnknown: () => Effect.succeed(undefined),
     },
-    'identity.credentials.list',
+    IDENTITY_CREDENTIALS_LIST_OPERATION,
     {},
   ).pipe(Effect.orElseSucceed(() => undefined));
 
@@ -862,7 +864,7 @@ export const readDoctorDaemonParts = (connection: DoctorConnection): Effect.Effe
       refused: () => Effect.succeed<DaemonParts>({ kind: 'unread' }),
       outcomeUnknown: () => Effect.succeed<DaemonParts>({ kind: 'unread' }),
     },
-    'doctor.read',
+    DOCTOR_READ_OPERATION,
     {},
   ).pipe(Effect.orElseSucceed((): DaemonParts => ({ kind: 'unread' })));
 

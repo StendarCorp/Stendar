@@ -5,19 +5,20 @@ import {
   AGENT_CARD_APPROVALS_LIST_OPERATION,
   AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS,
   AGENT_CARD_APPROVALS_SET_OPERATION,
+  type AgentCardApprovals,
+  type AgentCardApprovalsEntry,
   AgentCardApprovalsEntrySchema,
+  type AgentCardApprovalsRequest,
+  type AgentCardApprovalsSetting,
   AgentCardApprovalsSettingSchema,
+  type AgentCardApprovalsState,
+  type AgentCardCap,
   AgentCardCapSchema,
+  CARD_APPROVAL_CAP_READ_OPERATION,
+  type CardApprovalCapSetting,
   CardApprovalCapSettingSchema,
   agentCardApprovalsText,
   lowerCardApprovalCap,
-  type AgentCardApprovals,
-  type AgentCardApprovalsEntry,
-  type AgentCardApprovalsRequest,
-  type AgentCardApprovalsSetting,
-  type AgentCardApprovalsState,
-  type AgentCardCap,
-  type CardApprovalCapSetting,
 } from '@stendar/control/authority/approval-settings';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
 import { Effect } from 'effect';
@@ -142,8 +143,6 @@ export const registerAgentCardApprovalsCommands = (
     },
   );
 };
-
-const CARD_APPROVAL_CAP_READ_OPERATION = 'authority.card-approval-cap.read';
 
 type SharedCap = CardApprovalCapSetting;
 

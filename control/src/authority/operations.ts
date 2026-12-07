@@ -47,10 +47,6 @@ import {
 } from '../contracts/operation-contract.js';
 import { identityCredentialRevokeContract } from '../identity/operations.js';
 import {
-  EMERGENCY_GRANT_REVOKE_OPERATION,
-  STANDING_AUTHORIZATION_REVOKE_OPERATION,
-} from './financial-operations.js';
-import {
   CAPABILITY_CONTROLS_NARROW_OPERATION,
   VALUATION_PARITY_DISABLE_OPERATION,
 } from './provider-operations.js';
@@ -70,6 +66,11 @@ import {
   routeMutationMaterial,
   type RouteFallback,
   type RouteMutation,
+  EMERGENCY_GRANT_REVOKE_OPERATION,
+  ROUTING_RETRY_OPERATION,
+  ROUTES_LIST_OPERATION,
+  ROUTES_HISTORY_OPERATION,
+  ROUTES_REPLACE_OPERATION,
 } from './index.js';
 import {
   routeAuditRecord,
@@ -88,6 +89,12 @@ import {
   controlChangeRequestId,
   type ControlChangeKindV2,
   type ControlChangeRequestV2,
+  CONTROL_CHANGE_READ_OPERATION,
+  CONTROL_CHANGE_LIST_OPERATION,
+  CONTROL_CHANGE_WITHDRAW_OPERATION,
+  CONTROL_CHANGE_SAME_TERMS_OPERATION,
+  CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
+  ISSUANCE_SECRET_REVEAL_OPERATION,
 } from './control-changes/index.js';
 import type { ControlChangeOwner } from './control-changes/assembly.js';
 import {
@@ -95,15 +102,17 @@ import {
   decisionChallengeFromHex,
   HexDecisionChallengeSchema,
   hexDecisionChallenge,
+  DECISION_BEGIN_OPERATION,
+  DECISION_DECLINE_OPERATION,
 } from './decisions/index.js';
 import {
   DECISION_BEGIN_SHAPES,
   discardSecret,
   type createDecisionOwner,
 } from './decisions/assembly.js';
+import { STANDING_AUTHORIZATION_REVOKE_OPERATION } from './standing-authorizations/index.js';
 
 export const AUTHORITY_CONTROL_CHANGE_RECORD_TYPE = 'authority.control-change-request';
-export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal';
 export const ISSUANCE_SECRET_REVEALED_EVENT = 'authority.issuance-secret.revealed';
 export const ISSUANCE_SECRET_REVEAL_WINDOW_MILLISECONDS = 120_000;
 
@@ -472,7 +481,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
   return {
     read: {
       ...contractBase(
-        'authority.control-change.read',
+        CONTROL_CHANGE_READ_OPERATION,
         'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null. For a pending standing authorization, emergency grant or credential, the assignee also gets sameTerms: the active grants and the other pending requests with the same terms, and whether Stendar refuses to accept the request while one of those grants is active.',
         requestIdSchema,
         z.union([
@@ -497,7 +506,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     list: {
       ...contractBase(
-        'authority.control-change.list',
+        CONTROL_CHANGE_LIST_OPERATION,
         'List control-change requests visible to the requester or assignee',
         z
           .object({
@@ -535,7 +544,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     withdraw: {
       ...contractBase(
-        'authority.control-change.withdraw',
+        CONTROL_CHANGE_WITHDRAW_OPERATION,
         'Withdraw a pending control-change request for its requester',
         requestIdSchema,
         z.union([
@@ -558,7 +567,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     begin: {
       ...contractBase(
-        'authority.decision.begin',
+        DECISION_BEGIN_OPERATION,
         'Begin a human decision challenge for the assigned control-change request',
         z
           .object({
@@ -608,14 +617,14 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       ),
     ),
     decline: decisionContract(
-      'authority.decision.decline',
+      DECISION_DECLINE_OPERATION,
       'Reject a control-change request or request changes to it as its assigned human',
       z.object({ ...decisionInput, outcome: z.enum(['rejected', 'changes_requested']) }).strict(),
       { kind: 'reduces' },
     ),
     retry: {
       ...contractBase(
-        'authority.routing.retry',
+        ROUTING_RETRY_OPERATION,
         'Retry routing for an unassigned control-change request',
         z
           .object({
@@ -662,7 +671,7 @@ const issuanceSecretSchema = z.string().regex(FORMATTED_CREDENTIAL_SECRET_PATTER
 
 export const routesHistoryContract = {
   ...contractBase(
-    'authority.routes.history',
+    ROUTES_HISTORY_OPERATION,
     'Read approval route revision history',
     z.object({ selector: RouteSelectorSchema }).strict(),
     z.union([
@@ -773,7 +782,7 @@ export const issuanceSecretRevealContract = {
 
 export const controlChangeCredentialReceiptContract = {
   ...contractBase(
-    'authority.control-change.credential-receipt',
+    CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
     'Name the exact credential that an accepted credential request issued, for a human who can read the request. A pending request is reported as pending, so no credential is named while the decision can still change.',
     requestIdSchema,
     z.discriminatedUnion('kind', [
@@ -808,7 +817,7 @@ export const controlChangeCredentialReceiptContract = {
 
 export const routesListContract = {
   ...contractBase(
-    'authority.routes.list',
+    ROUTES_LIST_OPERATION,
     'List active approval routes',
     z.object({}).strict(),
     z
@@ -841,7 +850,7 @@ export const routesListContract = {
 
 export const routesReplaceContract = {
   ...contractBase(
-    'authority.routes.replace',
+    ROUTES_REPLACE_OPERATION,
     'Replace an approval route with a fresh human challenge',
     z
       .object({
@@ -979,7 +988,7 @@ export const controlChangeCreateContract = {
 
 export const controlChangeSameTermsContract = {
   ...contractBase(
-    'authority.control-change.same-terms',
+    CONTROL_CHANGE_SAME_TERMS_OPERATION,
     'Report the active grants and the pending requests that already have the terms of a proposed standing authorization, emergency grant or credential, for the human session that would create the request. The answer creates nothing and writes nothing. A proposal with no grant terms, and every caller that is not a human session, get sameTerms: null.',
     z.object({ proposal: ControlChangeCreateProposalWireSchema }).strict(),
     z.union([

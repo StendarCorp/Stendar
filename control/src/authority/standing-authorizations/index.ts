@@ -13,6 +13,11 @@ import {
   type EffectFacts,
 } from '../../contracts/index.js';
 
+export const STANDING_AUTHORIZATION_LIST_OPERATION =
+  'authority.standing-authorization.list' as const;
+export const STANDING_AUTHORIZATION_REVOKE_OPERATION =
+  'authority.standing-authorization.revoke' as const;
+
 declare const StandingAuthorizationIdTypeId: unique symbol;
 
 export const STANDING_AUTHORIZATION_DEFAULT_ROLLING_WINDOW_MILLISECONDS = 86_400_000;

@@ -18,7 +18,14 @@ import {
   type OperationContract,
 } from '../contracts/operation-contract.js';
 import type { TransactionContext } from '../resources/index.js';
-import { humanId } from './index.js';
+import {
+  humanId,
+  IDENTITY_SELF_READ_OPERATION,
+  IDENTITY_CREDENTIALS_LIST_OPERATION,
+  IDENTITY_CREDENTIAL_REVOKE_OPERATION,
+  IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
+  IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
+} from './index.js';
 import {
   ListedCredentialsSchema,
   ListedPrincipalsSchema,
@@ -102,7 +109,7 @@ const rejectedOutput = z
   .strict();
 
 export const identitySelfReadContract = contractFor(
-  'identity.self.read',
+  IDENTITY_SELF_READ_OPERATION,
   'Read the caller safe principal summary',
   emptyInput,
   z
@@ -146,7 +153,7 @@ export const identityPrincipalsListContract = contractFor(
 );
 
 export const identityCredentialsListContract = contractFor(
-  'identity.credentials.list',
+  IDENTITY_CREDENTIALS_LIST_OPERATION,
   'List credentials for the human',
   emptyInput,
   ListedCredentialsSchema,
@@ -157,7 +164,7 @@ export const identityCredentialsListContract = contractFor(
 );
 
 export const identityCredentialRevokeContract = contractFor(
-  'identity.credential.revoke',
+  IDENTITY_CREDENTIAL_REVOKE_OPERATION,
   'Revoke one credential directly',
   z.object({ credentialId: z.string().regex(credentialIdPattern) }).strict(),
   z.discriminatedUnion('kind', [
@@ -186,10 +193,8 @@ const challengeFields = {
   signature: z.string().min(1).max(256).optional(),
 };
 
-const recoveryCodesInvalidateOperation = 'identity.recovery-codes.invalidate';
-
 export const identityRecoveryCodesReplaceContract = contractFor(
-  'identity.recovery-codes.replace',
+  IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
   'Replace the human recovery-code set',
   z
     .object({
@@ -213,13 +218,13 @@ export const identityRecoveryCodesReplaceContract = contractFor(
     rejectedOutput,
   ]),
   'authority-change',
-  grantsReversedBy(reversedBy(recoveryCodesInvalidateOperation)),
+  grantsReversedBy(reversedBy(IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION)),
   accessFor('human', 'human-session', 'identity.recovery-codes.replaced', 'fresh-human-presence'),
   ['operation-reference.v1'],
 );
 
 export const identityRecoveryCodesInvalidateContract = contractFor(
-  recoveryCodesInvalidateOperation,
+  IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
   'Invalidate the human recovery-code set',
   z
     .object({

@@ -1,11 +1,7 @@
 import { Writable } from 'node:stream';
-import {
-  record,
-  SAME_TERMS_OPERATION,
-  text,
-  type CuratedConnection,
-} from '../src/integration/curated-support.js';
+import { record, text, type CuratedConnection } from '../src/integration/curated-support.js';
 import type { WriteFailure } from './outcome-unknown.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 export const credentialId = (digit: string) => `ncr_${digit.repeat(32)}`;
 export const secretFor = (id: string) => `stendar_credential_${id}_${'S'.repeat(43)}`;
@@ -99,7 +95,7 @@ export const fakeDaemon = (
     if (operationId === options.failAt?.operationId) {
       throw options.failAt.failure(operationId, identity);
     }
-    if (operationId === SAME_TERMS_OPERATION) {
+    if (operationId === CONTROL_CHANGE_SAME_TERMS_OPERATION) {
       return { kind: 'previewed', sameTerms: options.sameTerms ?? null };
     }
     if (operationId === 'authority.control-change.create') {

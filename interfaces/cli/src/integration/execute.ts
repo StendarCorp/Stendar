@@ -24,14 +24,22 @@ import { createInstallationClient } from '@stendar/client-protocol/installation'
 import type { SpawnDaemon } from './daemon-launch.js';
 import type { SystemHost } from './system-install.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
-import { encodePassphrase } from '@stendar/control/identity';
 import {
-  DisclosureFailureSchema,
+  encodePassphrase,
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+} from '@stendar/control/identity';
+import {
   DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION,
+  DisclosureFailureSchema,
+  FIELD_ISSUE_ENVELOPE_REVISION,
+  INVOCATION_REJECTED_ENVELOPE_REVISION,
   InvocationRejectedSchema,
   OPERATION_REFERENCE_ENVELOPE_REVISION,
   OperationIdSchema,
   RECORD_VERSION_ENVELOPE_REVISION,
+  TRACE_CORRELATION_ENVELOPE_REVISION,
 } from '@stendar/control/contracts/domain-envelopes';
 import {
   authenticationChallengeSigningBytes,
@@ -43,6 +51,7 @@ import {
   type ClockUncertaintyReport,
   type RecordedInstallationProfile,
   type TrustedTimeUncertainty,
+  LIFECYCLE_STATUS_OPERATION,
 } from '@stendar/control/lifecycle';
 import { OperationLifecycleSchema, OperationStateEffectSchema } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
@@ -379,9 +388,9 @@ const methodFor = (command: IntegrationCommand): string => {
     case 'recover':
       return command.operationId;
     case 'setup':
-      return 'identity.enrollment.complete';
+      return ENROLLMENT_COMPLETE_METHOD;
     case 'status':
-      return 'lifecycle.status';
+      return LIFECYCLE_STATUS_OPERATION;
   }
 };
 
@@ -646,7 +655,7 @@ export const beginHumanAuthentication = (input: {
       ...(input.humanId === undefined ? {} : { humanId: input.humanId }),
     };
     const beginBody = {
-      method: 'identity.authentication.begin' as const,
+      method: AUTHENTICATION_BEGIN_METHOD,
       payload: beginPayload,
     };
     const beginResult = yield* Effect.tryPromise({
@@ -692,7 +701,7 @@ export const completeHumanAuthentication = (input: {
       ).toString('base64url'),
     };
     const completeBody = {
-      method: 'identity.authentication.complete' as const,
+      method: AUTHENTICATION_COMPLETE_METHOD,
       payload: completePayload,
     };
     const completeResult = yield* Effect.tryPromise({
@@ -873,13 +882,13 @@ const takesSecretInput = (described: unknown): boolean => {
 
 const unknownOperationRejection = (requestId: string) =>
   InvocationRejectedSchema.parse({
-    revision: 'invocation-rejected.v1',
+    revision: INVOCATION_REJECTED_ENVELOPE_REVISION,
     kind: 'invocation-rejected',
     code: 'OPERATION_UNKNOWN',
     retryable: false,
     fieldIssues: [
       {
-        revision: 'field-issue.v1',
+        revision: FIELD_ISSUE_ENVELOPE_REVISION,
         kind: 'field-issue',
         path: ['operation'],
         code: 'OPERATION_UNKNOWN',
@@ -888,7 +897,7 @@ const unknownOperationRejection = (requestId: string) =>
     ],
     nextActions: [],
     trace: {
-      revision: 'trace-correlation.v1',
+      revision: TRACE_CORRELATION_ENVELOPE_REVISION,
       kind: 'trace-correlation',
       traceId: `trace_${createHash('sha256').update(requestId).digest('hex')}`,
       requestId,

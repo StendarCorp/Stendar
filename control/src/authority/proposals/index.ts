@@ -18,6 +18,10 @@ import type {
 } from '../messaging/index.js';
 import type { RouteFallback } from '../index.js';
 
+export const PROPOSAL_ASSIGNMENTS_LIST_OPERATION = 'authority.proposal-assignments.list' as const;
+export const PROPOSAL_DECISION_APPROVE_OPERATION = 'authority.proposal-decision.approve' as const;
+export const PROPOSAL_DECISION_DECLINE_OPERATION = 'authority.proposal-decision.decline' as const;
+
 export const PROPOSAL_DECISION_BEGIN_OPERATION = 'authority.proposal-decision.begin' as const;
 export const PROPOSAL_DECISION_DECIDE_OPERATION = 'authority.proposal-decision.decide' as const;
 export const PROPOSAL_ROUTING_RETRY_OPERATION = 'authority.proposal-routing.retry' as const;

@@ -26,6 +26,12 @@ import {
   type BooksPagePosition,
   type BooksPageRead,
   type BooksReader,
+  BOOKS_BALANCES_LIST_OPERATION,
+  BOOKS_ORDERS_LIST_OPERATION,
+  BOOKS_FILLS_LIST_OPERATION,
+  BOOKS_ACQUISITIONS_LIST_OPERATION,
+  BOOKS_FEES_LIST_OPERATION,
+  BOOKS_OBSERVATIONS_LIST_OPERATION,
 } from './index.js';
 import type { BooksBalanceReader } from './assembly.js';
 
@@ -93,31 +99,31 @@ const listContract = <Item extends z.ZodType>(
 });
 
 export const booksOrdersListContract = listContract(
-  'books.orders.list',
+  BOOKS_ORDERS_LIST_OPERATION,
   'List books orders visible to the verified principal',
   BooksOrderItemSchema,
 );
 
 export const booksFillsListContract = listContract(
-  'books.fills.list',
+  BOOKS_FILLS_LIST_OPERATION,
   'List books fills visible to the verified principal',
   BooksFillItemSchema,
 );
 
 export const booksAcquisitionsListContract = listContract(
-  'books.acquisitions.list',
+  BOOKS_ACQUISITIONS_LIST_OPERATION,
   'List books acquisitions visible to the verified principal',
   BooksAcquisitionItemSchema,
 );
 
 export const booksFeesListContract = listContract(
-  'books.fees.list',
+  BOOKS_FEES_LIST_OPERATION,
   'List books incurred fees visible to the verified principal',
   BooksFeeItemSchema,
 );
 
 export const booksObservationsListContract = listContract(
-  'books.observations.list',
+  BOOKS_OBSERVATIONS_LIST_OPERATION,
   'List observed cash and holdings visible to the verified principal',
   BooksObservationItemSchema,
 );
@@ -241,7 +247,7 @@ export const createBooksOperations = (dependencies: {
 };
 
 const balancesListBase = listContract(
-  'books.balances.list',
+  BOOKS_BALANCES_LIST_OPERATION,
   'List the accepted balance per binding, account, and asset for the enrolled human',
   BooksBalanceItemSchema,
 );

@@ -28,14 +28,16 @@ import {
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
-import type { ControlChangeRequest } from '@stendar/control/authority/control-changes';
+import {
+  ISSUANCE_SECRET_REVEAL_OPERATION,
+  type ControlChangeRequest,
+} from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
   decisionChallengeMaterial,
 } from '@stendar/control/authority/decisions';
 import { createDecisionOwner, discardSecret } from '@stendar/control/authority/decisions/assembly';
 import {
-  ISSUANCE_SECRET_REVEAL_OPERATION,
   ISSUANCE_SECRET_REVEALED_EVENT,
   ISSUANCE_SECRET_REVEAL_WINDOW_MILLISECONDS,
   makeAuthorityOperationComposition,

@@ -39,6 +39,10 @@ import {
   type StandingDocument,
 } from './standing-authorization-interrupt.js';
 import { literal, type TermsText } from './terminal-terms.js';
+import {
+  STANDING_AUTHORIZATION_LIST_OPERATION,
+  STANDING_AUTHORIZATION_REVOKE_OPERATION,
+} from '@stendar/control/authority/standing-authorizations';
 
 export type StandingAuthorizationsCommand =
   | {
@@ -216,7 +220,6 @@ const requestStandingAuthorization = (
     });
   });
 
-const STANDING_AUTHORIZATION_LIST_OPERATION = 'authority.standing-authorization.list';
 const revokeListPageLimit = 100;
 
 const findListedGrant = (
@@ -269,7 +272,7 @@ const revokeStandingAuthorization = (
     return yield* simple(
       runtime,
       connection,
-      'authority.standing-authorization.revoke',
+      STANDING_AUTHORIZATION_REVOKE_OPERATION,
       { id: command.id, expectedVersion },
       standingAuthorizationsSuccessKinds,
     );

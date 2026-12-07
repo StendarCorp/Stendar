@@ -6,9 +6,9 @@ import {
 } from '@stendar/client-protocol';
 import { describe, expect, it } from 'vitest';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
-import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { InvocationOutcomeUnknown } from '../src/integration/outcome-unknown.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const listenerStatus = {
   MALFORMED_RESPONSE: 500,
@@ -103,7 +103,7 @@ export const credentialReceiptCheck = (requestId: string): string =>
 export const createdRequestId = `ccr_${'d'.repeat(32)}`;
 
 const noSameTermsAnswer: Readonly<Record<string, unknown>> = {
-  [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
+  [CONTROL_CHANGE_SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
 };
 
 export const createdRequestAnswers: Readonly<Record<string, unknown>> = {

@@ -18,6 +18,14 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import {
+  ACTION_LIST_OPERATION,
+  ACTION_READ_OPERATION,
+  ACTION_RESTART_HOLD_CLEAR_OPERATION,
+  ACTION_RESTART_HOLD_READ_OPERATION,
+  ACTION_RESTART_HOLD_SET_OPERATION,
+} from '@stendar/control/actions/operations';
+import { ACTION_CANCEL_OPERATION } from '@stendar/control/actions';
 
 export type ActionsCommand =
   | {
@@ -116,7 +124,7 @@ const setRestartHold = (
     const read = yield* changeState(
       connection,
       succeededOrReported,
-      'action.restart-hold.read',
+      ACTION_RESTART_HOLD_READ_OPERATION,
       {},
     );
     const current = record(read);
@@ -130,7 +138,7 @@ const setRestartHold = (
     return yield* simple(
       runtime,
       connection,
-      held ? 'action.restart-hold.set' : 'action.restart-hold.clear',
+      held ? ACTION_RESTART_HOLD_SET_OPERATION : ACTION_RESTART_HOLD_CLEAR_OPERATION,
       { expectedVersion },
       actionsSuccessKinds,
     );
@@ -146,7 +154,7 @@ export const runActionsCommand = (
       return simple(
         runtime,
         connection,
-        'action.list',
+        ACTION_LIST_OPERATION,
         {
           ...(command.states === undefined ? {} : { states: command.states }),
           ...(command.limit === undefined ? {} : { limit: command.limit }),
@@ -158,7 +166,7 @@ export const runActionsCommand = (
       return simple(
         runtime,
         connection,
-        'action.read',
+        ACTION_READ_OPERATION,
         { actionId: command.actionId },
         actionsSuccessKinds,
       );
@@ -167,14 +175,20 @@ export const runActionsCommand = (
       return simple(
         runtime,
         connection,
-        'action.cancel',
+        ACTION_CANCEL_OPERATION,
         { ...identity, actionId: command.actionId },
         actionsSuccessKinds,
         identity,
       );
     }
     case 'restart-hold-show':
-      return simple(runtime, connection, 'action.restart-hold.read', {}, actionsSuccessKinds);
+      return simple(
+        runtime,
+        connection,
+        ACTION_RESTART_HOLD_READ_OPERATION,
+        {},
+        actionsSuccessKinds,
+      );
     case 'restart-hold-set':
       return setRestartHold(command.held, runtime, connection);
   }
