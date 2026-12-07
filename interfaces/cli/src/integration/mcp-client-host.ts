@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
 import { stopChild } from '@stendar/control/resources/process-signal';
-import { holdTermination } from '@stendar/control/resources/termination';
+import { holdTermination, receivedSignal } from '@stendar/control/resources/termination';
 import type { WindowsMounts } from './host-platform.js';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
 
@@ -63,6 +63,11 @@ const spawnClient =
   (env: NodeJS.ProcessEnv, timeoutMs: number) =>
   (file: string, args: readonly string[]): Promise<ClientRun> =>
     new Promise((resolve) => {
+      const signal = receivedSignal();
+      if (signal !== undefined) {
+        resolve({ kind: 'failed', message: `Stendar did not start it after ${signal}` });
+        return;
+      }
       const child = spawn(file, args, {
         env,
         shell: false,

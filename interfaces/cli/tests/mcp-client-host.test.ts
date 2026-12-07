@@ -379,4 +379,78 @@ describe('a client that runs when setup gets a termination signal', () => {
     expect(await run).toEqual({ kind: 'failed', message: 'Stendar stopped it on SIGINT' });
     expect(await exited).toEqual({ code: 130, running: [false, false] });
   });
+
+  it('starts no claude mcp add-json after SIGINT stops claude mcp add, leaves no client running when setup exits with 130, and holds the removed entry as previous', async () => {
+    const home = join(root, 'home');
+    const log = join(root, 'claude.calls');
+    const old = { type: 'stdio', command: '/old/stendar-mcp-stdio', args: [], env: {} };
+    mkdirSync(home);
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { stendar: old } }));
+    script(
+      join(root, 'bin'),
+      'claude',
+      [
+        `echo "$$ $2" >> '${log}'`,
+        'case "$2" in',
+        `  remove) printf '{"mcpServers":{}}' > "$HOME/.claude.json" ;;`,
+        '  add) exec /bin/sleep 30 ;;',
+        `  add-json) printf '{"mcpServers":{"stendar":%s}}' "$6" > "$HOME/.claude.json" ;;`,
+        'esac',
+      ].join('\n'),
+    );
+    const calls = (): readonly (readonly [string, boolean])[] =>
+      readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => {
+          const [pid = '', verb = ''] = line.split(' ');
+          return [verb, processRunning(Number(pid))] as const;
+        });
+    const exited = new Promise<{ readonly code: unknown; readonly calls: unknown }>((resolve) => {
+      vi.spyOn(process, 'exit').mockImplementation((code) => {
+        resolve({ code, calls: calls() });
+        return undefined as never;
+      });
+    });
+    vi.resetModules();
+    const termination = await import('@stendar/control/resources/termination');
+    const fresh = await import('../src/integration/mcp-client-host.js');
+    const host = fresh.nodeMcpClientHost({
+      env: { ...isolatedChildEnvironment(), HOME: home, PATH: join(root, 'bin') },
+      windowsMounts: noWindowsMounts,
+    });
+    const command = termination.holdTermination(() => undefined);
+    const plan = planClientConfig({
+      client: 'claude-code',
+      printOnly: false,
+      ssh: false,
+      ownAccount: true,
+      host: 'linux',
+      server: { command: '/opt/stendar/stendar-mcp-stdio', args: ['--credential', 'claude-code'] },
+    });
+
+    const outcome = applyClientConfig(plan, host);
+    await vi.waitFor(() => {
+      expect(calls().map(([verb]) => verb)).toEqual(['remove', 'add']);
+    });
+    process.emit('SIGINT', 'SIGINT');
+    const result = await outcome;
+    command.release();
+
+    expect({ result, exit: await exited }).toEqual({
+      result: {
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('Stendar did not start it after SIGINT'),
+        previous: old,
+      },
+      exit: {
+        code: 130,
+        calls: [
+          ['remove', false],
+          ['add', false],
+        ],
+      },
+    });
+  });
 });
