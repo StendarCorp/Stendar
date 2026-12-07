@@ -2,6 +2,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   statSync,
@@ -12,6 +13,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { nodeStateFileSystem, type StateFileSystem } from '@stendar/control/resources/state-file';
 import {
   applyClientConfig,
   checkClientConfig,
@@ -216,6 +218,87 @@ describe('the stendar entry in Cursor', () => {
 
     expect(checked).toMatchObject({ kind: 'refused', reason: 'config-unreadable' });
     expect(lstatSync(cursorFile()).isSymbolicLink()).toBe(true);
+  });
+});
+
+describe('a Cursor change that cannot be written', () => {
+  const cursorFile = () => fakeClients(root).host.cursorConfig;
+  const before = { mcpServers: { github: { command: '/usr/bin/gh-mcp', args: [] } } };
+  const folderHolds = () => readdirSync(dirname(cursorFile())).sort();
+
+  it('reports config-unwritable when the .cursor folder cannot be created', async () => {
+    const home = dirname(dirname(cursorFile()));
+    mkdirSync(home, { recursive: true });
+    symlinkSync(join(root, 'unmounted', 'dotfiles'), join(home, '.cursor'));
+
+    const outcome = await applyClientConfig(writePlan('cursor'), fakeClients(root).host);
+
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'config-unwritable',
+      message: matching.stringContaining('could not be created'),
+    });
+    expect(existsSync(join(root, 'unmounted'))).toBe(false);
+  });
+
+  it('leaves the file as it was when the backup cannot be written', async () => {
+    writeJson(cursorFile(), before);
+    const original = readFileSync(cursorFile());
+    mkdirSync(`${cursorFile()}.stendar-backup`);
+
+    const outcome = await applyClientConfig(writePlan('cursor'), fakeClients(root).host);
+
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'config-unwritable',
+      message: matching.stringContaining('left it unchanged'),
+    });
+    expect(readFileSync(cursorFile())).toEqual(original);
+    expect(folderHolds()).toEqual(['mcp.json', 'mcp.json.stendar-backup']);
+  });
+
+  it('keeps the file as it was, and its backup, when writing the file fails', async () => {
+    writeJson(cursorFile(), before);
+    const original = readFileSync(cursorFile());
+    const files: StateFileSystem = {
+      ...nodeStateFileSystem,
+      renameSync: (from, to) => {
+        if (to === cursorFile()) {
+          throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        }
+        nodeStateFileSystem.renameSync(from, to);
+      },
+    };
+
+    const outcome = await applyClientConfig(writePlan('cursor'), fakeClients(root, { files }).host);
+
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'config-unwritable',
+      message: matching.stringContaining('ENOSPC'),
+    });
+    expect(readFileSync(cursorFile())).toEqual(original);
+    expect(readFileSync(`${cursorFile()}.stendar-backup`)).toEqual(original);
+    expect(folderHolds()).toEqual(['mcp.json', 'mcp.json.stendar-backup']);
+  });
+
+  it('reports not-confirmed when the file lacks the entry once written, as when Cursor rewrites it at the same moment', async () => {
+    writeJson(cursorFile(), before);
+    const files: StateFileSystem = {
+      ...nodeStateFileSystem,
+      renameSync: (from, to) => {
+        nodeStateFileSystem.renameSync(from, to);
+        if (to === cursorFile()) writeFileSync(to, JSON.stringify(before));
+      },
+    };
+
+    const outcome = await applyClientConfig(writePlan('cursor'), fakeClients(root, { files }).host);
+
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: matching.stringContaining(cursorFile()),
+    });
   });
 });
 
@@ -449,6 +532,45 @@ describe('the stendar entry in Codex', () => {
     expect(checked).toMatchObject({ kind: 'refused', reason: 'config-unreadable' });
     expect(checked.kind === 'refused' ? checked.message : '').toContain('TOML parse error');
     expect(clients.calls.map((call) => call.args)).toEqual([codexGet]);
+  });
+
+  it("reports the entry as not written, with codex's message, when codex mcp add fails", async () => {
+    const clients = fakeClients(root, {
+      answer: (call) =>
+        call.args[1] === 'add'
+          ? {
+              kind: 'exited',
+              code: 1,
+              stdout: '',
+              stderr: 'Error: Permission denied (os error 13)',
+            }
+          : undefined,
+    });
+
+    const outcome = await applyClientConfig(writePlan('codex'), clients.host);
+
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'client-command-failed',
+      message: matching.stringContaining('Permission denied'),
+    });
+    expect(clients.codexEntry()).toBeUndefined();
+  });
+
+  it('reports the entry as not written when codex mcp add exits 0 but codex mcp get does not show it', async () => {
+    const clients = fakeClients(root, {
+      answer: (call) =>
+        call.args[1] === 'add' ? { kind: 'exited', code: 0, stdout: '', stderr: '' } : undefined,
+    });
+
+    const outcome = await applyClientConfig(writePlan('codex'), clients.host);
+
+    expect(clients.calls.map((call) => call.args)).toEqual([codexGet, codexAdd('codex'), codexGet]);
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: matching.stringContaining('codex mcp get did not show'),
+    });
   });
 
   it('reports a codex mcp get that fails for a reason other than its configuration as a failed command', async () => {
