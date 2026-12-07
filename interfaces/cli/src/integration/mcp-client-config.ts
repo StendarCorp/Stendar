@@ -309,11 +309,14 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
     return unwritable(`${file} could not be written (${causeText(written.cause)}).`);
   }
   const confirmed = readServersFile(file);
-  if (
-    confirmed.kind === 'refused' ||
-    confirmed.current.kind !== 'present' ||
-    !cursorStarts(confirmed.current.entry, server)
-  ) {
+  if (confirmed.kind === 'refused') {
+    return {
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: `Stendar wrote ${file}, but could not read the entry back: ${sentence(confirmed.message)}`,
+    };
+  }
+  if (confirmed.current.kind !== 'present' || !cursorStarts(confirmed.current.entry, server)) {
     return {
       kind: 'not-written',
       reason: 'not-confirmed',
@@ -460,7 +463,7 @@ const restoreClaudeEntry = async (
   });
   if (after.kind === 'refused') {
     return kept(
-      `${gone}, and Stendar ran claude mcp add-json to put it back${tried}. Stendar could not read the entry back: ${sentence(after.message)} ${heldPrevious}`,
+      `${gone}, and Stendar ${restored.kind === 'ran' ? 'ran' : 'tried'} claude mcp add-json to put it back${tried}. Stendar could not read the entry back: ${sentence(after.message)} ${heldPrevious}`,
     );
   }
   return kept(
@@ -684,7 +687,7 @@ export const clientConfigSummary = (
       return [printReasons(client)[outcome.reason], 'Add the stendar entry yourself:'];
     case 'not-written':
       return [
-        `Stendar could not add the stendar entry to ${mcpClientNames[client]}. ${outcome.message}`,
+        `Stendar could not ${outcome.reason === 'not-confirmed' ? 'confirm' : 'add'} the stendar entry ${outcome.reason === 'not-confirmed' ? 'in' : 'to'} ${mcpClientNames[client]}. ${outcome.message}`,
         'The credential is in place. Add the stendar entry yourself:',
       ];
   }

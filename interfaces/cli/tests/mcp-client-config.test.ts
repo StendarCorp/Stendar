@@ -17,6 +17,7 @@ import { nodeStateFileSystem, type StateFileSystem } from '@stendar/control/reso
 import {
   applyClientConfig,
   checkClientConfig,
+  clientConfigSummary,
   planClientConfig,
   type ClientConfigPlan,
   type ClientRun,
@@ -303,6 +304,27 @@ describe('a Cursor change that cannot be written', () => {
       message: matching.stringContaining(cursorFile()),
     });
   });
+  it('names the read failure, not a missing entry, when the written file cannot be read back', async () => {
+    writeJson(cursorFile(), before);
+    const files: StateFileSystem = {
+      ...nodeStateFileSystem,
+      renameSync: (from, to) => {
+        nodeStateFileSystem.renameSync(from, to);
+        if (to === cursorFile()) writeFileSync(to, '{ "mcpServers": ');
+      },
+    };
+
+    const outcome = await applyClientConfig(writePlan('cursor'), fakeClients(root, { files }).host);
+
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: matching.stringContaining('could not read the entry back'),
+    });
+    expect(clientConfigSummary('cursor', outcome)[0]).toMatch(
+      /^Stendar could not confirm the stendar entry in Cursor\. /u,
+    );
+  });
 });
 
 describe('the stendar entry in Claude Code', () => {
@@ -561,6 +583,29 @@ describe('the stendar entry in Claude Code', () => {
         kind: 'not-written',
         reason: 'client-command-failed',
         message: matching.stringContaining('is not valid JSON'),
+        previous: old,
+      });
+    });
+    it('says Stendar tried, not ran, claude mcp add-json when it did not finish and the file cannot be read back', async () => {
+      const clients = fakeClients(root, {
+        answer: (call) =>
+          call.args[1] === 'add'
+            ? { kind: 'exited', code: 1, stdout: '', stderr: 'Claude Code config is locked\n' }
+            : undefined,
+        finish: (call, ran) => {
+          if (call.args[1] !== 'add-json') return ran;
+          writeFileSync(clients.host.claudeCodeConfig, '{ "mcpServers": ');
+          return { kind: 'failed', message: 'Stendar did not start it after SIGINT' };
+        },
+      });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('Stendar tried claude mcp add-json to put it back'),
         previous: old,
       });
     });
