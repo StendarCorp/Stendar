@@ -37,7 +37,7 @@ Setup looks in each PATH folder for a regular file it may run, and runs `claude`
 
 After it issues the credential, setup adds the entry. The entry names the server `stendar` and starts `~/.local/bin/stendar-mcp-stdio --credential <name>` by its absolute path:
 
-- For Claude Code, setup runs `claude mcp remove --scope user stendar` when an entry exists, then `claude mcp add --scope user stendar -- <path> --credential <name>`.
+- For Claude Code, setup runs `claude mcp remove --scope user stendar` when an entry exists, then `claude mcp add --scope user stendar -- <path> --credential <name>`. When the add fails after the remove, setup puts the old entry back with `claude mcp add-json --scope user stendar '<old entry>'`.
 - For Codex, setup runs `codex mcp add stendar -- <path> --credential <name>`, which replaces an existing entry.
 - For Cursor, setup sets `mcpServers.stendar` to the `command` and `args` and keeps every other key in the file. It writes the file with two-space indents through a temporary file and a rename, and keeps the file's permissions. It writes through a symbolic link to the file the link names. It creates `~/.cursor` and the file, with mode 0600, when they are missing. Before it changes an existing file, it copies the file to `~/.cursor/mcp.json.stendar-backup`.
 
@@ -45,7 +45,7 @@ The client has one `stendar` entry, so a setup with `--name` points that entry a
 
 - `{"kind":"written","change":"added"}`, `"updated"` or `"unchanged"`, with `via`. `via` is `{"kind":"client-command","program":<path>}` for Claude Code and Codex, or `{"kind":"file","file":<path>}` for Cursor, with `backup` when setup kept a copy. An `updated` result holds the old entry as `previous`.
 - `{"kind":"printed","reason":...}` when setup changed nothing and printed the entry, as [Print the entry instead](#print-the-entry-instead) describes.
-- `{"kind":"not-written","reason":...,"message":...}` when the change failed after setup issued the credential.
+- `{"kind":"not-written","reason":...,"message":...}` when the change failed after setup issued the credential. When setup removed an old Claude Code entry before the failure, the result also holds that entry as `previous`, and the message says whether setup put it back.
 
 ### When setup cannot add the entry
 

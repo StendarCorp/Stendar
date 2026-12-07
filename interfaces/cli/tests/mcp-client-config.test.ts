@@ -314,6 +314,54 @@ describe('the stendar entry in Claude Code', () => {
     });
   });
 
+  describe('when claude mcp add fails after setup removed a different entry', () => {
+    const old = { type: 'stdio', command: '/old/stendar-mcp-stdio', args: [], env: {} };
+    const addFails = (call: { readonly args: readonly string[] }) =>
+      call.args[1] === 'add'
+        ? { kind: 'exited' as const, code: 1, stdout: '', stderr: 'Claude Code config is locked\n' }
+        : undefined;
+
+    it('puts the old entry back with claude mcp add-json and says so', async () => {
+      const clients = fakeClients(root, { answer: addFails });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(clients.calls.map((call) => call.args)).toEqual([
+        ['mcp', 'remove', '--scope', 'user', 'stendar'],
+        claudeAdd('claude-code'),
+        ['mcp', 'add-json', '--scope', 'user', 'stendar', JSON.stringify(old)],
+      ]);
+      expect(readJson(clients.host.claudeCodeConfig)).toEqual({ mcpServers: { stendar: old } });
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('put the old stendar entry back as it was'),
+        previous: old,
+      });
+    });
+
+    it('reports the old entry as removed, and holds it, when putting it back fails too', async () => {
+      const clients = fakeClients(root, {
+        answer: (call) =>
+          call.args[1] === 'add-json'
+            ? { kind: 'exited', code: 1, stdout: '', stderr: 'config is read-only\n' }
+            : addFails(call),
+      });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(readJson(clients.host.claudeCodeConfig)).toEqual({ mcpServers: {} });
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('could not put it back'),
+        previous: old,
+      });
+    });
+  });
+
   it('reports the entry as not written when claude mcp add exits 0 but .claude.json lacks the entry', async () => {
     const clients = fakeClients(root, {
       answer: () => ({ kind: 'exited', code: 0, stdout: '', stderr: '' }),

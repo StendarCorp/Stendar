@@ -58,16 +58,22 @@ const fakeClaude = (file: string, args: readonly string[]): ClientRun => {
     writeFileSync(file, JSON.stringify({ ...document, mcpServers: kept }, null, 2));
     return exited(0, `Removed MCP server ${name} from user config`, '');
   }
-  if (verb === 'add' && name !== undefined && command !== undefined) {
+  const added = (entry: unknown): ClientRun => {
+    if (name === undefined) return exited(1, '', 'missing server name');
     if (Object.hasOwn(servers, name)) {
       return exited(1, '', `MCP server ${name} already exists in user config`);
     }
-    const entry = { type: 'stdio', command, args: rest, env: {} };
     writeFileSync(
       file,
       JSON.stringify({ ...document, mcpServers: { ...servers, [name]: entry } }, null, 2),
     );
     return exited(0, `Added stdio MCP server ${name} to user config`, '');
+  };
+  if (verb === 'add' && command !== undefined) {
+    return added({ type: 'stdio', command, args: rest, env: {} });
+  }
+  if (verb === 'add-json' && args[5] !== undefined) {
+    return added(JSON.parse(args[5]));
   }
   return exited(1, '', `unexpected claude arguments: ${args.join(' ')}`);
 };

@@ -100,6 +100,7 @@ type NotWritten = {
   readonly kind: 'not-written';
   readonly reason: ClientConfigFailure;
   readonly message: string;
+  readonly previous?: unknown;
 };
 
 export type ClientConfigOutcome =
@@ -357,7 +358,69 @@ const located = (
     : { kind: 'located', path: found };
 };
 
+type Ran = { readonly kind: 'ran' } | Refusal;
+
+const ranCleanly = async (
+  host: McpClientHost,
+  program: string,
+  args: readonly string[],
+): Promise<Ran> => {
+  const run = await runClient(host, program, args);
+  if (run.kind === 'refused') return run;
+  return run.code === 0 ? { kind: 'ran' } : exitFailure(program, args, run);
+};
+
 const claudeRemove = ['mcp', 'remove', '--scope', 'user', mcpServerName];
+
+const claudeAddJsonArgs = (entry: unknown): readonly string[] => [
+  'mcp',
+  'add-json',
+  '--scope',
+  'user',
+  mcpServerName,
+  JSON.stringify(entry),
+];
+
+const claudeHolds = (host: McpClientHost, matches: (entry: unknown) => boolean): boolean => {
+  const read = readServersFile(host.claudeCodeConfig);
+  return read.kind === 'file' && read.current.kind === 'present' && matches(read.current.entry);
+};
+
+const addClaudeEntry = async (
+  host: McpClientHost,
+  program: string,
+  server: ServerEntry,
+): Promise<Ran> => {
+  const added = await ranCleanly(host, program, claudeAddArgs(server));
+  if (added.kind === 'refused') return added;
+  return claudeHolds(host, (entry) => sameServer(entry, server))
+    ? added
+    : refused(
+        'not-confirmed',
+        `claude mcp add exited 0, but ${host.claudeCodeConfig} did not hold the new stendar entry when Stendar read it back.`,
+      );
+};
+
+const restoreClaudeEntry = async (
+  host: McpClientHost,
+  program: string,
+  previous: unknown,
+  failure: Refusal,
+): Promise<NotWritten> => {
+  const restored = await ranCleanly(host, program, claudeAddJsonArgs(previous));
+  const back =
+    restored.kind === 'ran' && claudeHolds(host, (entry) => isDeepStrictEqual(entry, previous));
+  const failed = /[.!?]$/u.test(failure.message) ? failure.message : `${failure.message}.`;
+  const removedFirst = `${failed} Stendar removed the old stendar entry before it ran claude mcp add`;
+  return {
+    kind: 'not-written',
+    reason: failure.reason,
+    message: back
+      ? `${removedFirst}, then put the old stendar entry back as it was.`
+      : `${removedFirst}, and could not put it back${restored.kind === 'refused' ? ` (${restored.message})` : ''}. The result holds the old entry as clientConfig.previous.`,
+    previous,
+  };
+};
 
 const writeClaudeCode = async (
   host: McpClientHost,
@@ -368,29 +431,18 @@ const writeClaudeCode = async (
   const read = readServersFile(host.claudeCodeConfig);
   if (read.kind === 'refused') return notWritten(read);
   const via: WriteRoute = { kind: 'client-command', program: program.path };
-  if (read.current.kind === 'present' && sameServer(read.current.entry, server)) {
-    return { kind: 'written', via, change: 'unchanged' };
+  if (read.current.kind === 'absent') {
+    const added = await addClaudeEntry(host, program.path, server);
+    return added.kind === 'refused' ? notWritten(added) : { kind: 'written', via, change: 'added' };
   }
-  for (const args of read.current.kind === 'present'
-    ? [claudeRemove, claudeAddArgs(server)]
-    : [claudeAddArgs(server)]) {
-    const run = await runClient(host, program.path, args);
-    if (run.kind === 'refused') return notWritten(run);
-    if (run.code !== 0) return notWritten(exitFailure(program.path, args, run));
-  }
-  const confirmed = readServersFile(host.claudeCodeConfig);
-  if (
-    confirmed.kind === 'refused' ||
-    confirmed.current.kind !== 'present' ||
-    !sameServer(confirmed.current.entry, server)
-  ) {
-    return {
-      kind: 'not-written',
-      reason: 'not-confirmed',
-      message: `claude mcp add exited 0, but ${host.claudeCodeConfig} did not hold the new stendar entry when Stendar read it back.`,
-    };
-  }
-  return { kind: 'written', via, ...changeFrom(read.current) };
+  const previous = read.current.entry;
+  if (sameServer(previous, server)) return { kind: 'written', via, change: 'unchanged' };
+  const removed = await ranCleanly(host, program.path, claudeRemove);
+  if (removed.kind === 'refused') return notWritten(removed);
+  const added = await addClaudeEntry(host, program.path, server);
+  return added.kind === 'refused'
+    ? restoreClaudeEntry(host, program.path, previous, added)
+    : { kind: 'written', via, change: 'updated', previous };
 };
 
 const codexGet = ['mcp', 'get', mcpServerName, '--json'];
@@ -432,10 +484,8 @@ const writeCodex = async (
   if (sameServer(codexServer(read.current), server)) {
     return { kind: 'written', via, change: 'unchanged' };
   }
-  const args = codexAddArgs(server);
-  const run = await runClient(host, program.path, args);
-  if (run.kind === 'refused') return notWritten(run);
-  if (run.code !== 0) return notWritten(exitFailure(program.path, args, run));
+  const added = await ranCleanly(host, program.path, codexAddArgs(server));
+  if (added.kind === 'refused') return notWritten(added);
   const confirmed = await readCodex(host, program.path);
   if (confirmed.kind === 'refused' || !sameServer(codexServer(confirmed.current), server)) {
     return {
