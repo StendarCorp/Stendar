@@ -519,6 +519,53 @@ describe('the stendar entry in Claude Code', () => {
     });
   });
 
+  describe('when .claude.json cannot be read back', () => {
+    const old = { type: 'stdio', command: '/old/stendar-mcp-stdio', args: [], env: {} };
+    const breaksAfter =
+      (verb: string, file: () => string) =>
+      (call: { readonly args: readonly string[] }, ran: ClientRun): ClientRun => {
+        if (call.args[1] === verb) writeFileSync(file(), '{ "mcpServers": ');
+        return ran;
+      };
+
+    it('runs no claude mcp add-json, names the read failure, and holds the old entry after claude mcp add', async () => {
+      const clients = fakeClients(root, {
+        finish: breaksAfter('add', () => clients.host.claudeCodeConfig),
+      });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(clients.calls.map((call) => call.args[1])).toEqual(['remove', 'add']);
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'not-confirmed',
+        message: matching.stringContaining('is not valid JSON'),
+        previous: old,
+      });
+    });
+
+    it('names the read failure, and holds the old entry, after claude mcp add-json', async () => {
+      const clients = fakeClients(root, {
+        answer: (call) =>
+          call.args[1] === 'add'
+            ? { kind: 'exited', code: 1, stdout: '', stderr: 'Claude Code config is locked\n' }
+            : undefined,
+        finish: breaksAfter('add-json', () => clients.host.claudeCodeConfig),
+      });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('is not valid JSON'),
+        previous: old,
+      });
+    });
+  });
+
   it('reports the entry as not written when claude mcp add exits 0 but .claude.json lacks the entry', async () => {
     const clients = fakeClients(root, {
       answer: () => ({ kind: 'exited', code: 0, stdout: '', stderr: '' }),
@@ -670,6 +717,31 @@ describe('the stendar entry in Codex', () => {
       kind: 'not-written',
       reason: 'not-confirmed',
       message: matching.stringContaining('codex mcp get did not show'),
+    });
+  });
+
+  it("carries codex's message, and holds the old entry, when the codex mcp get that reads the entry back fails", async () => {
+    const old = codexGetJson('/old/stendar-mcp-stdio', ['--credential', 'codex']);
+    const clients = fakeClients(root, {
+      codexEntry: old,
+      answer: (call) =>
+        call.args[1] === 'get' && clients.calls.some((earlier) => earlier.args[1] === 'add')
+          ? {
+              kind: 'exited',
+              code: 1,
+              stdout: '',
+              stderr: 'Error: Permission denied (os error 13)',
+            }
+          : undefined,
+    });
+
+    const outcome = await applyClientConfig(writePlan('codex'), clients.host);
+
+    expect(outcome).toEqual({
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: matching.stringContaining('Permission denied'),
+      previous: old,
     });
   });
 

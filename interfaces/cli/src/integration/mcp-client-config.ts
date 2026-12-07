@@ -402,10 +402,33 @@ const claudeAddJsonArgs = (entry: unknown): readonly string[] => [
   JSON.stringify(entry),
 ];
 
-const claudeHolds = (host: McpClientHost, matches: (entry: unknown) => boolean): boolean => {
-  const read = readServersFile(host.claudeCodeConfig);
-  return read.kind === 'file' && read.current.kind === 'present' && matches(read.current.entry);
-};
+const holds = (current: CurrentEntry, matches: (entry: unknown) => boolean): boolean =>
+  current.kind === 'present' && matches(current.entry);
+
+const heldPrevious = 'The result holds the old entry as clientConfig.previous.';
+
+const keepingPrevious = (failure: Refusal, current: CurrentEntry): NotWritten =>
+  current.kind === 'present'
+    ? {
+        ...notWritten(failure),
+        message: `${sentence(failure.message)} ${heldPrevious}`,
+        previous: current.entry,
+      }
+    : notWritten(failure);
+
+const unreadBack = (
+  ran: Ran,
+  command: string,
+  unread: Refusal,
+  current: CurrentEntry,
+): NotWritten =>
+  keepingPrevious(
+    refused(
+      ran.kind === 'refused' ? ran.reason : 'not-confirmed',
+      `${ran.kind === 'refused' ? sentence(ran.message) : `${command} exited 0.`} Stendar could not read the entry back: ${unread.message}`,
+    ),
+    current,
+  );
 
 const ranInOrder = async (
   host: McpClientHost,
@@ -426,16 +449,25 @@ const restoreClaudeEntry = async (
   failure: Refusal,
 ): Promise<NotWritten> => {
   const restored = await ranCleanly(host, program, claudeAddJsonArgs(previous));
-  const back = claudeHolds(host, (entry) => isDeepStrictEqual(entry, previous));
+  const after = readServersFile(host.claudeCodeConfig);
   const gone = `${sentence(failure.message)} When Stendar read ${host.claudeCodeConfig} again, the old stendar entry was gone`;
-  return {
+  const tried = restored.kind === 'refused' ? ` (${restored.message})` : '';
+  const kept = (message: string): NotWritten => ({
     kind: 'not-written',
     reason: failure.reason,
-    message: back
-      ? `${gone}, so Stendar put it back as it was.`
-      : `${gone}, and Stendar could not put it back${restored.kind === 'refused' ? ` (${restored.message})` : ''}. The result holds the old entry as clientConfig.previous.`,
+    message,
     previous,
-  };
+  });
+  if (after.kind === 'refused') {
+    return kept(
+      `${gone}, and Stendar ran claude mcp add-json to put it back${tried}. Stendar could not read the entry back: ${sentence(after.message)} ${heldPrevious}`,
+    );
+  }
+  return kept(
+    holds(after.current, (entry) => isDeepStrictEqual(entry, previous))
+      ? `${gone}, so Stendar put it back as it was.`
+      : `${gone}, and Stendar could not put it back${tried}. ${heldPrevious}`,
+  );
 };
 
 const writeClaudeCode = async (
@@ -457,7 +489,9 @@ const writeClaudeCode = async (
     program.path,
     current.kind === 'present' ? [claudeRemove, add] : [add],
   );
-  if (claudeHolds(host, (entry) => sameServer(entry, server))) {
+  const after = readServersFile(host.claudeCodeConfig);
+  if (after.kind === 'refused') return unreadBack(ran, 'claude mcp add', after, current);
+  if (holds(after.current, (entry) => sameServer(entry, server))) {
     return { kind: 'written', via, ...changeFrom(current) };
   }
   const failure =
@@ -469,7 +503,7 @@ const writeClaudeCode = async (
         );
   if (
     current.kind === 'absent' ||
-    claudeHolds(host, (entry) => isDeepStrictEqual(entry, current.entry))
+    holds(after.current, (entry) => isDeepStrictEqual(entry, current.entry))
   ) {
     return notWritten(failure);
   }
@@ -525,7 +559,10 @@ const writeCodex = async (
   }
   const added = await ranCleanly(host, program.path, codexAddArgs(server));
   const confirmed = await readCodex(host, program.path);
-  if (confirmed.kind === 'read' && codexStarts(confirmed.current, server)) {
+  if (confirmed.kind === 'refused') {
+    return unreadBack(added, 'codex mcp add', confirmed, read.current);
+  }
+  if (codexStarts(confirmed.current, server)) {
     return { kind: 'written', via, ...changeFrom(read.current) };
   }
   const failure =
@@ -535,13 +572,7 @@ const writeCodex = async (
           'not-confirmed',
           'codex mcp add exited 0, but codex mcp get did not show the new stendar entry.',
         );
-  return read.current.kind === 'present'
-    ? {
-        ...notWritten(failure),
-        message: `${sentence(failure.message)} The result holds the old entry as clientConfig.previous.`,
-        previous: read.current.entry,
-      }
-    : notWritten(failure);
+  return keepingPrevious(failure, read.current);
 };
 
 interface ClientWriter {
