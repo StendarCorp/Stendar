@@ -379,6 +379,34 @@ const nameText = (issuance: AgentIssuance): string =>
     ? `the name ${issuance.name}`
     : `the name ${issuance.name} and the account ${issuance.osAccount.name}`;
 
+const unreadableFileNotice = (
+  issuance: AgentIssuance,
+  issued: IssuedAgentCredential,
+  reason: UnreadableReason,
+): string => {
+  const { path } = issuance.credentialFile;
+  const lead = `Stendar could not read a credential from what ${path} held before (${reason})`;
+  const elsewhere = `If ${path} held a credential that the daemon does not list under ${nameText(issuance)}, find it with: stendar credential list, and revoke it with: stendar credential revoke <credential id>`;
+  const lookup = issued.replacedLookup;
+  switch (lookup.kind) {
+    case 'lookup-failed':
+      return `${lead}.`;
+    case 'never-issued':
+    case 'all-revoked':
+      return `${lead}, and the daemon lists no unrevoked credential under ${nameText(issuance)}, so it revoked none. ${elsewhere}`;
+    case 'unrevoked': {
+      const revoked = issued.revocations
+        .filter((revocation) => revocation.kind === 'revoked')
+        .map((revocation) => revocation.credentialId);
+      return `${lead}. ${
+        revoked.length === 0
+          ? `It revoked none of the credentials the daemon lists under ${nameText(issuance)}.`
+          : `It revoked ${revoked.join(', ')}, which the daemon lists under ${nameText(issuance)}.`
+      } ${elsewhere}`;
+    }
+  }
+};
+
 const fileCredentialNotice = (
   issuance: AgentIssuance,
   issued: IssuedAgentCredential,
@@ -387,7 +415,7 @@ const fileCredentialNotice = (
   const file = issued.fileCredential;
   switch (file.kind) {
     case 'unreadable':
-      return `Stendar could not read a credential from what ${path} held before (${file.reason}), so it could not revoke that credential. Find a credential you no longer use with: stendar credential list, and revoke it with: stendar credential revoke <credential id>`;
+      return unreadableFileNotice(issuance, issued, file.reason);
     case 'not-bound':
       return file.binding === 'list-unavailable'
         ? undefined

@@ -825,6 +825,27 @@ describe('stendar mcp setup credential file', () => {
     },
   );
 
+  it('names the credential it revoked under the name when it cannot read the previous file, and points to the list only for a credential not listed there', async () => {
+    mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
+    writeFileSync(credentialPath('codex'), 'not a credential\n', { mode: 0o600 });
+
+    const { exitCode, result, stderr, daemon } = await setUp(
+      commandFor('codex'),
+      listing('codex'),
+    );
+
+    expect(exitCode).toBe(0);
+    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId }]);
+    expect(result).toMatchObject({
+      previousCredential: { kind: 'unreadable', reason: 'unrecognized' },
+      replacedCredentials: [{ kind: 'revoked', credentialId: oldId }],
+    });
+    expect(stderr).toContain(
+      `Stendar could not read a credential from what ${credentialPath('codex')} held before (unrecognized). It revoked ${oldId}, which the daemon lists under the name codex. If ${credentialPath('codex')} held a credential that the daemon does not list under the name codex, find it with: stendar credential list, and revoke it with: stendar credential revoke <credential id>`,
+    );
+    expect(stderr).not.toContain('could not revoke');
+  });
+
   it('reports a listed credential that the daemon no longer finds when it revokes it as not found, and still succeeds', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
