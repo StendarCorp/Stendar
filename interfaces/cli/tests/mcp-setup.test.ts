@@ -829,10 +829,7 @@ describe('stendar mcp setup credential file', () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('codex'), 'not a credential\n', { mode: 0o600 });
 
-    const { exitCode, result, stderr, daemon } = await setUp(
-      commandFor('codex'),
-      listing('codex'),
-    );
+    const { exitCode, result, stderr, daemon } = await setUp(commandFor('codex'), listing('codex'));
 
     expect(exitCode).toBe(0);
     expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId }]);
