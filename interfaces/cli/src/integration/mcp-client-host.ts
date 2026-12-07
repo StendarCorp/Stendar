@@ -1,9 +1,9 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
-import { errnoCodeOf } from './errno.js';
+import { stopChild } from '@stendar/control/resources/process-signal';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
 
 const childEnvironmentNames = [
@@ -57,17 +57,6 @@ const childEnvironment = (
   PATH: directories.join(':'),
 });
 
-const stopGroup = (child: ChildProcess): string => {
-  if (child.pid === undefined) return '';
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-    return '';
-  } catch (cause) {
-    const code = errnoCodeOf(cause);
-    return code === 'ESRCH' ? '' : `, and Stendar could not stop it (${code ?? String(cause)})`;
-  }
-};
-
 const spawnClient =
   (env: NodeJS.ProcessEnv, timeoutMs: number) =>
   (file: string, args: readonly string[]): Promise<ClientRun> =>
@@ -79,6 +68,9 @@ const spawnClient =
         detached: true,
         windowsHide: true,
       });
+      let stdout = '';
+      let stderr = '';
+      let deadlinePassed = false;
       let settled = false;
       const settle = (run: ClientRun): void => {
         if (settled) return;
@@ -86,17 +78,27 @@ const spawnClient =
         clearTimeout(timer);
         resolve(run);
       };
+      const overdue = `it did not finish within ${String(timeoutMs / 1000)} seconds`;
       const timer = setTimeout(() => {
-        const unstopped = stopGroup(child);
+        deadlinePassed = true;
         child.stdout.destroy();
         child.stderr.destroy();
-        settle({
-          kind: 'failed',
-          message: `it did not finish within ${String(timeoutMs / 1000)} seconds${unstopped}`,
-        });
+        stopChild(child, { group: true, signal: 'SIGKILL' }).then(
+          (exit) => {
+            settle(
+              exit.code === null
+                ? { kind: 'failed', message: overdue }
+                : { kind: 'exited', code: exit.code, stdout, stderr },
+            );
+          },
+          (cause: unknown) => {
+            settle({
+              kind: 'failed',
+              message: `${overdue}, and Stendar could not stop it: ${cause instanceof Error ? cause.message : String(cause)}`,
+            });
+          },
+        );
       }, timeoutMs);
-      let stdout = '';
-      let stderr = '';
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         if (stdout.length < outputLimit) stdout += chunk;
       });
@@ -107,6 +109,7 @@ const spawnClient =
         settle({ kind: 'failed', message: cause.message });
       });
       child.on('close', (code, signal) => {
+        if (deadlinePassed) return;
         settle(
           code === null
             ? { kind: 'failed', message: `it was stopped by ${signal ?? 'a signal'}` }

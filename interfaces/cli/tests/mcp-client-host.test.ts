@@ -11,7 +11,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { processStat } from '@stendar/control/resources/process-signal';
+import { processRunning } from '@stendar/control/resources/process-signal';
 import { applyClientConfig, planClientConfig } from '../src/integration/mcp-client-config.js';
 import { nodeMcpClientHost } from '../src/integration/mcp-client-host.js';
 import { defaultHostFacts, windowsMountedLocations } from '../src/integration/host-platform.js';
@@ -48,11 +48,6 @@ const wslWithDriveAt = (mountPoint: string) =>
         ].join('\n'),
     },
   });
-
-const stillRunning = (pid: number): boolean => {
-  const state = processStat(pid)?.state;
-  return state !== undefined && state !== 'Z' && state !== 'X';
-};
 
 const exportedNames = (file: string): readonly string[] =>
   [...readFileSync(file, 'utf8').matchAll(/^export (\w+)/gmu)].map((match) => match[1] ?? '');
@@ -204,7 +199,7 @@ describe('the node host that runs AI client commands', () => {
     const fake = script(
       join(root, 'bin'),
       'claude',
-      `/bin/sleep 5 &\necho $! > '${pidFile}'\nexec /bin/sleep 5`,
+      `/bin/sleep 30 &\necho $! > '${pidFile}'\nexec /bin/sleep 30`,
     );
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
@@ -212,17 +207,36 @@ describe('the node host that runs AI client commands', () => {
       timeoutMs: 200,
     });
 
-    const started = performance.now();
     const run = await host.run(fake, []);
-    const elapsed = performance.now() - started;
 
     expect(run).toEqual({ kind: 'failed', message: 'it did not finish within 0.2 seconds' });
-    expect(elapsed).toBeLessThan(2_000);
     const background = Number(readFileSync(pidFile, 'utf8'));
     await vi.waitFor(() => {
-      expect(stillRunning(background)).toBe(false);
+      expect(processRunning(background)).toBe(false);
     });
-  }, 15_000);
+  });
+
+  it('returns the exit code of a client that exits while a background process keeps the output open, and stops that process at the time limit', async () => {
+    const pidFile = join(root, 'background.pid');
+    const fake = script(
+      join(root, 'bin'),
+      'claude',
+      `/bin/sleep 30 &\necho $! > '${pidFile}'\necho added\nexit 0`,
+    );
+    const host = nodeMcpClientHost({
+      env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
+      onWindowsMount: () => false,
+      timeoutMs: 200,
+    });
+
+    const run = await host.run(fake, []);
+
+    expect(run).toEqual({ kind: 'exited', code: 0, stdout: 'added\n', stderr: '' });
+    const background = Number(readFileSync(pidFile, 'utf8'));
+    await vi.waitFor(() => {
+      expect(processRunning(background)).toBe(false);
+    });
+  });
 
   it('reports a program that cannot start as a failed run', async () => {
     const host = nodeMcpClientHost({
