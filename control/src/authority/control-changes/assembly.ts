@@ -1219,7 +1219,7 @@ interface ControlChangeOwnerInput {
   readonly runtimeInstanceId: string;
   readonly appendAudit: (context: TransactionContext, record: ControlChangeAuditRecord) => void;
   readonly activeGrants: ControlChangeActiveGrantReaders;
-  readonly proposalCompleters?: ControlChangeProposalCompleters;
+  readonly proposalCompleters: ControlChangeProposalCompleters;
 }
 
 const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
@@ -1236,7 +1236,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
     runtimeInstanceId: instanceId,
     tables,
     proposals,
-    completers: input.proposalCompleters ?? {},
+    completers: input.proposalCompleters,
   });
   const sameTermsOf = (
     context: TransactionContext,

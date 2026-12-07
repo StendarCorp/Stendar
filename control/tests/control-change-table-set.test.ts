@@ -242,6 +242,7 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         };
         const owner = createControlChangeOwner({
           activeGrants: noActiveGrants,
+          proposalCompleters: {},
           resource,
           access,
           clock,

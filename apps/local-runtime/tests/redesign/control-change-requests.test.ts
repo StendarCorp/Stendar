@@ -111,6 +111,7 @@ const withControlChanges = async <A>(run: (harness: Harness) => Promise<A>): Pro
         const persistence = makeAuditPersistence({ resource, access });
         const owner = createControlChangeOwner({
           activeGrants: noActiveGrants,
+          proposalCompleters: {},
           resource,
           access,
           clock: fixedClock('control-change-epoch'),
@@ -139,6 +140,7 @@ const reopen = async (databasePath: string) =>
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
         const owner = createControlChangeOwner({
           activeGrants: noActiveGrants,
+          proposalCompleters: {},
           resource,
           access: {
             queryRows: (context, sql, parameters) =>
