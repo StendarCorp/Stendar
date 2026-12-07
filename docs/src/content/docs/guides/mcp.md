@@ -53,13 +53,13 @@ When setup cannot read the client's entry, it exits `2` and issues nothing. The 
 
 When the change fails after setup issued the credential, setup keeps the credential and its file, prints the entry to add yourself, and exits `2`. `clientConfig` then has `kind` `not-written`, a `reason`, and the `message`.
 
-| Code before issuing            | `clientConfig.reason` after issuing | Cause                                                                                                                                                                          |
-| ------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `MCP_CLIENT_NOT_FOUND`         | `client-not-found`                  | No `claude` or `codex` program on PATH                                                                                                                                         |
-| `MCP_CLIENT_CONFIG_UNREADABLE` | `config-unreadable`                 | The file is not valid JSON, its top level or its `mcpServers` is not a JSON object, a symbolic link names no readable file, or `codex mcp get` failed, such as on a TOML error |
-| `MCP_CLIENT_COMMAND_FAILED`    | `client-command-failed`             | `claude` or `codex` did not start, exited non-zero, did not finish within 30 seconds, or was stopped by a signal                                                               |
-| None                           | `config-unwritable`                 | Stendar could not create `~/.cursor`, copy the file to its backup, or write the file. A failed backup leaves the file unchanged.                                               |
-| None                           | `not-confirmed`                     | The change finished, but the entry did not read back as the one setup added                                                                                                    |
+| Code before issuing            | `clientConfig.reason` after issuing | Cause                                                                                                                                                                                                    |
+| ------------------------------ | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_CLIENT_NOT_FOUND`         | `client-not-found`                  | No `claude` or `codex` program on PATH                                                                                                                                                                   |
+| `MCP_CLIENT_CONFIG_UNREADABLE` | `config-unreadable`                 | The file is not valid JSON, its top level or its `mcpServers` is not a JSON object, a symbolic link names no readable file, or `codex mcp get` could not load its configuration, such as on a TOML error |
+| `MCP_CLIENT_COMMAND_FAILED`    | `client-command-failed`             | `claude` or `codex` did not start, exited non-zero, did not finish within 30 seconds, or was stopped by a signal                                                                                         |
+| None                           | `config-unwritable`                 | Stendar could not create `~/.cursor`, copy the file to its backup, or write the file. A failed backup leaves the file unchanged.                                                                         |
+| None                           | `not-confirmed`                     | The change finished, but the entry did not read back as the one setup added                                                                                                                              |
 
 `client-not-found` and `config-unreadable` appear after issuing only when the program or the file changed between the read and the write.
 

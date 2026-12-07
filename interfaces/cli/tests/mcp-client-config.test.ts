@@ -430,6 +430,28 @@ describe('the stendar entry in Codex', () => {
     expect(clients.calls.map((call) => call.args)).toEqual([codexGet]);
   });
 
+  it('reports a codex mcp get that fails for a reason other than its configuration as a failed command', async () => {
+    const clients = fakeClients(root, {
+      answer: (call) =>
+        call.args[1] === 'get'
+          ? {
+              kind: 'exited',
+              code: 1,
+              stdout: '',
+              stderr: 'Error: permission denied (os error 13)',
+            }
+          : undefined,
+    });
+
+    const checked = await checkClientConfig(writePlan('codex'), clients.host);
+
+    expect(checked).toEqual({
+      kind: 'refused',
+      reason: 'client-command-failed',
+      message: matching.stringContaining('permission denied'),
+    });
+  });
+
   it('refuses before anything runs when no codex program is on PATH', async () => {
     const clients = fakeClients(root, { missing: ['codex'] });
 

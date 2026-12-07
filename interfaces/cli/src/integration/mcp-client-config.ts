@@ -447,15 +447,21 @@ const writeClaudeCode = async (
 
 const codexGet = ['mcp', 'get', mcpServerName, '--json'];
 
+const codexConfigError = /failed to load|TOML parse error/u;
+
 type CodexRead = { readonly kind: 'read'; readonly current: CurrentEntry } | Refusal;
 
 const readCodex = async (host: McpClientHost, program: string): Promise<CodexRead> => {
   const run = await runClient(host, program, codexGet);
   if (run.kind === 'refused') return run;
   if (run.code !== 0) {
-    return run.stderr.includes(`No MCP server named '${mcpServerName}'`)
-      ? { kind: 'read', current: { kind: 'absent' } }
-      : { ...exitFailure(program, codexGet, run), reason: 'config-unreadable' };
+    if (run.stderr.includes(`No MCP server named '${mcpServerName}'`)) {
+      return { kind: 'read', current: { kind: 'absent' } };
+    }
+    const failure = exitFailure(program, codexGet, run);
+    return codexConfigError.test(`${run.stderr}\n${run.stdout}`)
+      ? { ...failure, reason: 'config-unreadable' }
+      : failure;
   }
   let parsed: unknown;
   try {
