@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
 import { errnoCodeOf } from './errno.js';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
 
@@ -124,6 +125,7 @@ export const nodeMcpClientHost = (input: {
   return {
     claudeCodeConfig: path.join(configured(input.env.CLAUDE_CONFIG_DIR) ?? home, '.claude.json'),
     cursorConfig: path.join(home, ...cursorConfigInHome),
+    files: nodeStateFileSystem,
     locate: (program) =>
       directories
         .map((directory) => path.join(directory, program))

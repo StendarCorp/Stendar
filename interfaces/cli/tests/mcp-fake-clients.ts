@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { nodeStateFileSystem, type StateFileSystem } from '@stendar/control/resources/state-file';
 import { record } from '../src/integration/curated-support.js';
 import type {
   ClientProgram,
@@ -19,6 +20,7 @@ export interface FakeClientOptions {
   readonly codexConfigBroken?: boolean;
   readonly answer?: (call: ClientCall) => ClientRun | undefined;
   readonly onRun?: (call: ClientCall) => void;
+  readonly files?: StateFileSystem;
 }
 
 export interface FakeClients {
@@ -112,6 +114,7 @@ export const fakeClients = (root: string, options: FakeClientOptions = {}): Fake
   const host: McpClientHost = {
     claudeCodeConfig,
     cursorConfig: join(root, 'cursor-home', '.cursor', 'mcp.json'),
+    files: options.files ?? nodeStateFileSystem,
     locate: (program) =>
       options.missing?.includes(program) === true ? undefined : join(bin, program),
     run: async (file, args) => {

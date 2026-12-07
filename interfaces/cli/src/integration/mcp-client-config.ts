@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
-import { replaceStateFileSync } from '@stendar/control/resources/state-file';
+import { replaceStateFileSync, type StateFileSystem } from '@stendar/control/resources/state-file';
 import { record, type RecordValue } from './curated-support.js';
 import { errnoCodeOf } from './errno.js';
 
@@ -60,6 +60,7 @@ export type ClientRun =
 export interface McpClientHost {
   readonly claudeCodeConfig: string;
   readonly cursorConfig: string;
+  readonly files: StateFileSystem;
   readonly locate: (program: ClientProgram) => string | undefined;
   readonly run: (file: string, args: readonly string[]) => Promise<ClientRun>;
 }
@@ -278,7 +279,10 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
     }
   } else {
     backup = `${file}.stendar-backup`;
-    const copied = replaceStateFileSync({ path: backup, contents: read.bytes, mode: read.mode });
+    const copied = replaceStateFileSync(
+      { path: backup, contents: read.bytes, mode: read.mode },
+      host.files,
+    );
     if (copied.kind === 'not-replaced') {
       return unwritable(
         `${file} could not be copied to ${backup} (${causeText(copied.cause)}), so Stendar left it unchanged.`,
@@ -292,11 +296,10 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
       [mcpServerName]: { command: server.command, args: [...server.args] },
     },
   };
-  const written = replaceStateFileSync({
-    path: file,
-    contents: `${JSON.stringify(next, null, 2)}\n`,
-    mode: read.mode,
-  });
+  const written = replaceStateFileSync(
+    { path: file, contents: `${JSON.stringify(next, null, 2)}\n`, mode: read.mode },
+    host.files,
+  );
   if (written.kind === 'not-replaced') {
     return unwritable(`${file} could not be written (${causeText(written.cause)}).`);
   }
