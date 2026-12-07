@@ -147,7 +147,7 @@ If the daemon stops, run `stendar daemon start` and enter your unlock passphrase
 stendar mcp setup claude-code
 ```
 
-Use `claude-code`, `codex`, `claude-desktop`, or `cursor`. The `codex` entry also serves the ChatGPT desktop app. The command asks for your login passphrase, writes the client's credential to an owner-only file, and prints the command or configuration entry to add to that client. Stendar edits no client file.
+Use `claude-code`, `codex`, `claude-desktop`, or `cursor`. The `codex` entry also serves the ChatGPT desktop app. The command asks for your login passphrase, writes the client's credential to an owner-only file, and adds the `stendar` entry to the client. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, and writes `~/.cursor/mcp.json` for Cursor. Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor. For Claude Desktop, or with `--print-only`, the command prints the entry for you to add and changes no client file.
 
 ### Keep WSL running
 

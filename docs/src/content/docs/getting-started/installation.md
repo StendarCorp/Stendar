@@ -49,6 +49,8 @@ GitHub Actions builds and publishes nightly prereleases. The stable release work
 
 A `stendar` command or daemon that you run from a source checkout, rather than from an installed release, uses `~/.local/state/stendar-dev` and `~/.config/stendar-dev` instead, so it keeps apart from the data of the installed release. A build is an installed release when it holds the `lib/cli/release.json` stamp. The two variables above still set the directories of either build, and a system install, which every `stendar` command on the computer uses, comes before both. From a source checkout, `stendar mcp setup` and `stendar mcp remote` refuse unless both builds resolve the same config directory, state directory and socket, such as when you set both `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` and `STENDAR_LOCAL_RUNTIME_STATE_DIR`, because the entries and services they write start the installed release. `stendar uninstall` removes the installed release from either build, so it checks that release's daemon first.
 
+`stendar mcp setup <client>` also adds the `stendar` entry to the AI client's own configuration. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, which write `~/.claude.json` and `~/.codex/config.toml`. For Cursor it writes `~/.cursor/mcp.json` and keeps the old file as `~/.cursor/mcp.json.stendar-backup`. [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) gives the details.
+
 The release sends nothing to Stendar Corp. unless you turn on the Stendar-operated relay for a [paired phone](/guides/paired-phones/), which forwards end-to-end encrypted traffic that it cannot read and sees connection metadata such as IP addresses. It has no telemetry, crash upload, update check, or diagnostic submission. When you want help, run `stendar support-bundle <file>`, read the file it writes, and email it to support@stendar.com if you choose to. [Troubleshooting](/guides/troubleshooting/#share-the-report-with-support) describes what the file holds.
 
 ## A headless Linux server
@@ -87,6 +89,7 @@ Run each agent as its own OS account, outside `sudo`, `wheel`, `adm`, `docker` a
 - It refuses root and the `stendar` account.
 - It refuses an account in one of those groups, since an agent running as it can become root, unless you add `--accept-privileged-account`.
 - It asks whether a person watches the client. `--ssh <agent-user>@<host>` prints entries for a client on another computer, as [Connect an AI client](/guides/mcp/#on-a-system-service) explains.
+- It prints the entry for the agent's client and changes no AI client file, because the client belongs to another account.
 
 Start the MCP server as the agent's account, never with `sudo -u stendar`, which would give the agent the service's files. For an agent that runs on another platform, such as a hosted bot, `sudo stendar mcp remote add <name> --for-user <account>` gives the account a token for `stendar-mcp-http`, as the [remote agents guide](/guides/remote-agents/) explains.
 

@@ -156,11 +156,19 @@ A daemon that starts again on the same boot keeps its confirmed clock and answer
 stendar mcp setup claude-code
 ```
 
-Name your client: `claude-code`, `codex`, `claude-desktop`, or `cursor`. Use `codex` for Codex CLI and for the ChatGPT desktop app, which reads Codex's configuration. The command asks for your login passphrase, writes the client's credential to an owner-only file, and prints the command or configuration entry for that client. Run the printed command, or paste the printed entry into the client's configuration file. Stendar edits no client file.
+Name your client: `claude-code`, `codex`, `claude-desktop`, or `cursor`. Use `codex` for Codex CLI and for the ChatGPT desktop app, which reads Codex's configuration. The command asks for your login passphrase, writes the client's credential to an owner-only file, and adds the `stendar` entry to the client. For Claude Code it runs `claude mcp add`, for Codex it runs `codex mcp add`, and for Cursor it writes `~/.cursor/mcp.json`. Check the entry:
 
-**Under WSL.** For Claude Desktop and Cursor, the command prints the Windows form, which starts the server through `wsl.exe`. For Claude Code and Codex it prints the Windows form and the Linux form, because those clients run on either side. Use the form for the side where the client runs.
+```sh
+claude mcp list
+```
 
-[Connect an AI client](/guides/mcp/#choose-an-ai-client) lists where each client keeps its configuration on Linux and on Windows.
+For Codex, run `codex mcp list`. For Cursor, restart Cursor or reload its MCP servers. For Claude Desktop, the command prints the entry, because Anthropic documents no Claude Desktop configuration file on Linux. Add `--print-only` to print the entry for any client and change no client file.
+
+If the command cannot read the client's configuration, or finds no `claude` or `codex` program on PATH, it issues nothing, exits `2`, and says what to fix.
+
+**Under WSL.** For Claude Code and Codex, the command adds the Linux entry and prints the Windows form, which starts the server through `wsl.exe`, for the client on the Windows side. For Claude Desktop and Cursor, which run on Windows, it prints only the Windows form.
+
+[Connect an AI client](/guides/mcp/#choose-an-ai-client) lists where each client keeps its configuration on Linux and on Windows, and what the command changes.
 
 ## 7) Check the installation
 

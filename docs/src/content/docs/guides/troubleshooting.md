@@ -13,9 +13,21 @@ This page starts with the problems people hit most often and how to fix each one
 
 `stendar-mcp-stdio` starts without a running daemon, a trust record, or a credential, so a missing tool list points at the client's configuration.
 
-1. Run `stendar mcp setup <client>` and add the entry it prints in the place that [Choose an AI client](/guides/mcp/#choose-an-ai-client) names for your client. For Claude Code and Codex, run the printed `claude mcp add` or `codex mcp add` command.
-2. For Claude Code, check that `claude mcp list` lists `stendar`.
+1. Run `stendar mcp setup <client>`. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For Claude Desktop, or when you ran it with `--print-only`, add the entry it prints in the place that [Choose an AI client](/guides/mcp/#choose-an-ai-client) names for your client.
+2. Check that the client lists `stendar`: run `claude mcp list` or `codex mcp list`, or restart Cursor or reload its MCP servers.
 3. On Windows, the client starts the server inside your WSL distribution through `wsl.exe`, and the server must run as the same Linux user as the daemon. Cursor 3.x's Agents Window does not run MCP servers from WSL, so use Cursor's Editor Window.
+
+### Setup cannot add the entry to the client
+
+`stendar mcp setup <client>` reads the client's configuration before it issues a credential. When it cannot, it exits `2`, issues nothing, and says what to fix:
+
+- `MCP_CLIENT_NOT_FOUND` means no `claude` or `codex` program is on PATH. Install the client, or add the folder that holds the program to PATH, then run setup again.
+- `MCP_CLIENT_CONFIG_UNREADABLE` means the client's file could not be read. For Claude Code and Cursor, the message names `~/.claude.json` or `~/.cursor/mcp.json` and the JSON error. For Codex, it holds what `codex mcp get stendar --json` printed, such as a TOML error in `~/.codex/config.toml`. Stendar never rewrites a file it cannot parse. Fix the file, or move it aside, then run setup again.
+- `MCP_CLIENT_COMMAND_FAILED` means `claude` or `codex` did not start, did not finish within 30 seconds, or was stopped by a signal.
+
+To connect the client now without fixing its configuration, run the `--print-only` command that the message gives and add the printed entry yourself.
+
+When setup issued the credential but the change then failed, it keeps the credential, prints the entry to add yourself, and exits `2`. The result's `clientConfig` has `kind` `not-written` and a `reason`. [When setup cannot add the entry](/guides/mcp/#when-setup-cannot-add-the-entry) lists the reasons. When `~/.cursor/mcp.json` existed, setup copied it to `~/.cursor/mcp.json.stendar-backup` before the change.
 
 When the tools are listed but a call fails, the call returns a blocker with one next step. [Fix an adapter blocker](/guides/mcp/#fix-an-adapter-blocker) lists them.
 
