@@ -3751,7 +3751,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
     {
       command: 'mcp setup claude-code',
       write: 'authority.decision.accept',
-      argv: async () => ['mcp', 'setup', 'claude-code'],
+      argv: async () => ['mcp', 'setup', 'claude-code', '--print-only'],
       readFor: undefined,
       requestId: createdRequest,
       check: `Check the request with: stendar requests show ${createdRequest}. If it is still pending, reject it with: stendar requests decide ${createdRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(createdRequest)}`,
@@ -4373,7 +4373,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     'connections show': read,
     'connections refresh': fixed('connections', 'refresh', connectionId),
     'connections disconnect': fixed('connections', 'disconnect', connectionId),
-    'mcp setup': fixed('mcp', 'setup', 'claude-code'),
+    'mcp setup': fixed('mcp', 'setup', 'claude-code', '--print-only'),
     'mcp remote add': {
       kind: 'change',
       argv: async (root, descriptors) => [

@@ -482,6 +482,10 @@
                 "reason": "bounds human session cleanup with a deadline"
               },
               {
+                "path": "interfaces/cli/src/integration/mcp-client-host.ts",
+                "reason": "bounds each AI client command, and the output pipes its background processes hold, with a deadline"
+              },
+              {
                 "path": "interfaces/cli/src/integration/process-lock.ts",
                 "reason": "waits between process lock attempts"
               },

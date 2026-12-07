@@ -58,11 +58,12 @@ import {
 import {
   registerMcpCommands,
   runMcpSetupCommand,
-  type McpClient,
   type McpSetupCommand,
   type McpSetupHost,
 } from '../src/integration/mcp-setup.js';
+import type { McpClient } from '../src/integration/mcp-client-config.js';
 import { localCredentialStore } from '../src/integration/credential-store.js';
+import { codexGetJson, fakeClients, type FakeClients } from './mcp-fake-clients.js';
 import { failedAfterChange } from '../src/integration/outcome-unknown.js';
 import type { AgentAccounts } from '../src/integration/agent-account.js';
 import { matching } from '../../../tests/matchers.js';
@@ -121,6 +122,7 @@ const commandFor = (
     launcher,
     host: linux,
     target: { kind: 'own-account' },
+    printOnly: false,
     ...overrides,
   };
 };
@@ -130,6 +132,7 @@ const setUp = async (
   daemon: FakeDaemon = fakeDaemon(),
   fileSystem: StateFileSystem = nodeStateFileSystem,
   accounts?: AgentAccounts,
+  clients: FakeClients = fakeClients(configDirectory),
 ) => {
   const stdout = capture();
   const stderr = capture();
@@ -140,6 +143,7 @@ const setUp = async (
       connection: daemon.connection,
       now: () => now,
       credentialStore: (setup) => localCredentialStore(setup.credentialFile, fileSystem),
+      clientConfig: clients.host,
       ...(accounts === undefined ? {} : { accounts }),
     }),
   );
@@ -148,7 +152,7 @@ const setUp = async (
     .split('\n')
     .filter((line) => line.length > 0);
   const result: unknown = lines.length === 1 ? JSON.parse(lines[0] ?? '') : undefined;
-  return { exitCode, result, stdout: stdout.value(), stderr: stderr.value(), daemon };
+  return { exitCode, result, stdout: stdout.value(), stderr: stderr.value(), daemon, clients };
 };
 
 const revokeInputs = (daemon: FakeDaemon): readonly unknown[] =>
@@ -403,6 +407,176 @@ describe('stendar mcp setup client entries', () => {
     for (const printed of entriesOf(result)) {
       expect(printed.text).not.toMatch(/\benv\b|WSLENV|STENDAR_/u);
     }
+  });
+});
+
+describe('stendar mcp setup adds the stendar entry to the AI client', () => {
+  const credentialPath = (name: string) =>
+    join(configDirectory, 'agent-credentials', `${name}.credential`);
+  const clientConfigOf = (result: unknown): unknown => record(result)?.clientConfig;
+
+  it('adds the entry to Claude Code once the credential file exists, and names the client check instead of a manual step', async () => {
+    let credentialAtAdd: boolean | undefined;
+    const clients = fakeClients(configDirectory, {
+      onRun: () => {
+        credentialAtAdd = existsSync(credentialPath('claude-code'));
+      },
+    });
+
+    const { exitCode, result, stderr } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      clients,
+    );
+
+    expect(exitCode).toBe(0);
+    expect(credentialAtAdd).toBe(true);
+    expect(clientConfigOf(result)).toEqual({
+      kind: 'written',
+      change: 'added',
+      via: { kind: 'client-command', program: join(clients.bin, 'claude') },
+    });
+    expect(stderr).toContain('Check it with: claude mcp list');
+    expect(stderr).not.toContain('Add the stendar entry yourself');
+  });
+
+  it('refuses before it issues a credential when the client command is not on PATH, and names --print-only', async () => {
+    const { exitCode, result, stderr, daemon } = await setUp(
+      commandFor('codex'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      fakeClients(configDirectory, { missing: ['codex'] }),
+    );
+
+    expect(exitCode).toBe(2);
+    expect(result).toEqual({ kind: 'command-failed', code: 'MCP_CLIENT_NOT_FOUND' });
+    expect(daemon.invoked).toEqual([]);
+    expect(existsSync(credentialPath('codex'))).toBe(false);
+    expect(stderr).toContain('No credential was issued.');
+    expect(stderr).toContain('run stendar mcp setup codex --print-only to print the entry instead');
+  });
+
+  it('refuses a client file it cannot parse before it issues a credential, and leaves the file as it was', async () => {
+    const clients = fakeClients(configDirectory);
+    mkdirSync(join(clients.host.cursorConfig, '..'), { recursive: true });
+    writeFileSync(clients.host.cursorConfig, '{"mcpServers": {"github": ');
+
+    const { exitCode, result, stderr, daemon } = await setUp(
+      commandFor('cursor'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      clients,
+    );
+
+    expect(exitCode).toBe(2);
+    expect(result).toEqual({ kind: 'command-failed', code: 'MCP_CLIENT_CONFIG_UNREADABLE' });
+    expect(stderr).toContain(`${clients.host.cursorConfig} is not valid JSON`);
+    expect(daemon.invoked).toEqual([]);
+    expect(readFileSync(clients.host.cursorConfig, 'utf8')).toBe('{"mcpServers": {"github": ');
+  });
+
+  it("keeps the credential, prints the entry with the client's message, and exits 2 when the client does not add the entry", async () => {
+    const clients = fakeClients(configDirectory, {
+      answer: () => ({ kind: 'exited', code: 1, stdout: '', stderr: 'permission denied\n' }),
+    });
+
+    const { exitCode, result, stderr } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      clients,
+    );
+
+    expect(exitCode).toBe(2);
+    expect(readFileSync(credentialPath('claude-code'), 'utf8')).toBe(`${newSecret}\n`);
+    expect(clientConfigOf(result)).toEqual({
+      kind: 'not-written',
+      reason: 'client-command-failed',
+      message: matching.stringContaining('permission denied'),
+    });
+    expect(stderr).toContain('permission denied');
+    expect(stderr).toContain(entry(result, 'linux', 'command').text);
+  });
+
+  it('changes no client file with --print-only, says why, and keeps --print-only in its setup advice', async () => {
+    const clients = fakeClients(configDirectory);
+
+    const { exitCode, result, stderr } = await setUp(
+      commandFor('cursor', { printOnly: true }),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      clients,
+    );
+
+    expect(exitCode).toBe(0);
+    expect(clientConfigOf(result)).toEqual({ kind: 'printed', reason: 'print-only' });
+    expect(existsSync(clients.host.cursorConfig)).toBe(false);
+    expect(stderr).toContain('--print-only was given, so Stendar changed no AI client file.');
+    expect(stderr).toContain(entry(result, 'linux', 'json').text);
+    expect(stderr).toContain('Run stendar mcp setup cursor --print-only again before then.');
+  });
+
+  it.each([
+    ['Claude Desktop on Linux', 'claude-desktop', linux, 'config-path-unknown'],
+    ['Cursor under WSL', 'cursor', wsl, 'windows-app'],
+    ['Claude Desktop under WSL', 'claude-desktop', wsl, 'windows-app'],
+  ] as const)('prints the entry for %s and reports why', async (_label, client, host, reason) => {
+    const { result, stderr, clients } = await setUp(commandFor(client, { host }));
+
+    expect(clientConfigOf(result)).toEqual({ kind: 'printed', reason });
+    expect(stderr).toContain('Add the stendar entry yourself:');
+    expect(clients.calls).toEqual([]);
+    expect(existsSync(clients.host.cursorConfig)).toBe(false);
+  });
+
+  it('under WSL adds the Linux entry to Codex and prints the Windows command for Codex on Windows', async () => {
+    const { result, stderr, clients } = await setUp(commandFor('codex', { host: wsl }));
+
+    expect(clientConfigOf(result)).toMatchObject({ kind: 'written', change: 'added' });
+    expect(clients.codexEntry()).toEqual(codexGetJson(launcher, ['--credential', 'codex']));
+    expect(stderr).toContain(entry(result, 'windows', 'command').text);
+    expect(stderr).not.toContain(entry(result, 'linux', 'command').text);
+  });
+
+  it('converges: a second setup for Cursor keeps the other entries and leaves the file as the first run wrote it', async () => {
+    const clients = fakeClients(configDirectory);
+    mkdirSync(join(clients.host.cursorConfig, '..'), { recursive: true });
+    writeFileSync(
+      clients.host.cursorConfig,
+      JSON.stringify({ mcpServers: { github: { command: '/usr/bin/gh-mcp' } } }),
+    );
+
+    const first = await setUp(
+      commandFor('cursor'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      clients,
+    );
+    const written = readFileSync(clients.host.cursorConfig, 'utf8');
+    const second = await setUp(
+      commandFor('cursor'),
+      fakeDaemon({ issued: [laterId] }),
+      nodeStateFileSystem,
+      undefined,
+      clients,
+    );
+
+    expect(clientConfigOf(first.result)).toMatchObject({ kind: 'written', change: 'added' });
+    expect(clientConfigOf(second.result)).toMatchObject({ kind: 'written', change: 'unchanged' });
+    expect(readFileSync(clients.host.cursorConfig, 'utf8')).toBe(written);
+    expect(JSON.parse(written)).toEqual({
+      mcpServers: {
+        github: { command: '/usr/bin/gh-mcp' },
+        stendar: { command: launcher, args: ['--credential', 'cursor'] },
+      },
+    });
   });
 });
 
@@ -1634,8 +1808,13 @@ describe('stendar mcp setup options', () => {
       launcher: '/home/ada/.local/bin/stendar-mcp-stdio',
       host: { kind: 'linux' },
       target: { kind: 'own-account' },
+      printOnly: false,
     });
     expect(secretFd).toBe(4);
+  });
+
+  it('takes --print-only to print the entry instead of adding it to the client', async () => {
+    expect((await parse(['codex', '--print-only'])).command?.printOnly).toBe(true);
   });
 
   it('names the credential and file after --name', async () => {
@@ -1786,6 +1965,7 @@ describe('stendar mcp setup options', () => {
       ['cursor', '--expires-in', '36h'],
       ['claude-code', '--scope', 'exchange:plan', 'audit:read', '--expires-in', '90m'],
       ['claude-desktop', '--name', 'desktop-two', '--expires-in', '90d'],
+      ['claude-code', '--print-only', '--expires-in', '2d'],
     ]) {
       const { command } = await parse(argv, atConfigDirectory());
       if (command === undefined) throw new Error(`fixture ${argv.join(' ')} did not parse`);
@@ -2322,6 +2502,36 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
     });
     expect(setup.stderr).toContain('On the computer you use the client on: run this command:');
     expect(setup.stderr).toContain('It lets that key run only the Stendar MCP server:');
+  });
+
+  it('changes no AI client file for another account or for a client on another computer, and says why', async () => {
+    const home = join(configDirectory, 'grok');
+    const local = await setUp(
+      systemCommand('cursor', { attendance: { kind: 'given', attendance: 'watched' } }),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      accountsAt(home),
+    );
+    const remote = await setUp(
+      systemCommand('codex', { ssh: { user: 'grok', host: sshHost } }),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      accountsAt(home),
+    );
+
+    expect(record(local.result)?.clientConfig).toEqual({
+      kind: 'printed',
+      reason: 'other-account',
+    });
+    expect(local.stderr).toContain(
+      'The credential is for another account, and Stendar changes no AI client file in another account.',
+    );
+    expect(record(remote.result)?.clientConfig).toEqual({ kind: 'printed', reason: 'ssh' });
+    expect(remote.stderr).toContain(
+      'The client runs on another computer, so Stendar changed no AI client file and no SSH file.',
+    );
+    expect([...local.clients.calls, ...remote.clients.calls]).toEqual([]);
+    expect(existsSync(local.clients.host.cursorConfig)).toBe(false);
   });
 
   it('prints ssh -T entries that Codex, Claude Desktop and Cursor parse back to the same server', async () => {

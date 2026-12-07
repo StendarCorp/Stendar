@@ -3,19 +3,34 @@ import { newAgentRemoteToken } from '@stendar/control/lifecycle';
 
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
+import { unparsed } from '../src/scenario-support.js';
 import {
+  cursorSeed,
   mcpSetupInvariants,
   mcpSetupResults,
   mcpSetupScenario,
-  printedLinuxLaunch,
+  writtenLaunch,
   type McpSetupObservation,
 } from '../src/scenarios/mcp-setup.js';
 
-const launcher = '/tmp/release-home/.local/bin/stendar-mcp-stdio';
-const credentialFile = '/tmp/scratch/config/agent-credentials/claude-code.credential';
+const launcher = '/tmp/scratch/mcp-setup-home/.local/bin/stendar-mcp-stdio';
+const cursorFile = '/tmp/scratch/mcp-setup-home/.cursor/mcp.json';
+const credentialFile = '/tmp/scratch/config/agent-credentials/cursor.credential';
 const secret = `stendar_credential_ncr_${'1'.repeat(32)}_${'S'.repeat(43)}`;
 
-const setupStdout = (command: string, attendance = 'watched') =>
+const writtenCursor = (
+  command: string = launcher,
+  args: readonly string[] = ['--credential', 'cursor'],
+) =>
+  `${JSON.stringify(
+    { mcpServers: { ...cursorSeed.mcpServers, stendar: { command, args } } },
+    null,
+    2,
+  )}\n`;
+
+const seededCursor = `${JSON.stringify(cursorSeed, null, 2)}\n`;
+
+const setupStdout = (clientConfig: unknown, attendance = 'watched') =>
   JSON.stringify({
     kind: 'mcp-client-set-up',
     credentialFile,
@@ -33,12 +48,21 @@ const setupStdout = (command: string, attendance = 'watched') =>
           }
         : { state: 'not_eligible' },
     offHostRoute: 'not-checked',
-    entries: [{ form: 'linux', format: 'command', text: command }],
+    clientConfig,
+    entries: [],
   });
 
 const cardsWarning =
-  "Warning: card approvals turn on for claude-code. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes, because no card cap applies, with no end time, until you turn card approvals off. Stendar records that answer as your approval.";
-const cardsResult = 'Card approvals for claude-code: card approvals on, no agent cap, no end time.';
+  "Warning: card approvals turn on for cursor. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes, because no card cap applies, with no end time, until you turn card approvals off. Stendar records that answer as your approval.";
+const cardsResult = 'Card approvals for cursor: card approvals on, no agent cap, no end time.';
+
+const added = {
+  kind: 'written',
+  change: 'added',
+  via: { kind: 'file', file: cursorFile, backup: `${cursorFile}.stendar-backup` },
+};
+
+const unchanged = { kind: 'written', change: 'unchanged', via: { kind: 'file', file: cursorFile } };
 
 const presentCredentialFile = {
   kind: 'present',
@@ -51,13 +75,20 @@ const presentCredentialFile = {
 const passing: McpSetupObservation = {
   setup: {
     status: 0,
-    stdout: setupStdout(
-      `claude mcp add --scope user stendar -- ${launcher} --credential claude-code`,
-    ),
-    stderr: `${cardsWarning}\nWrote the credential for claude-code to ${credentialFile}.\n${cardsResult}\n`,
+    stdout: setupStdout(added),
+    stderr: `${cardsWarning}\nWrote the credential for cursor to ${credentialFile}.\n${cardsResult}\n`,
   },
+  secondSetup: { status: 0, stdout: setupStdout(unchanged), stderr: '' },
   expectedCredentialFile: credentialFile,
   expectedLauncher: launcher,
+  cursor: {
+    file: cursorFile,
+    seeded: seededCursor,
+    afterSetup: writtenCursor(),
+    backup: seededCursor,
+    afterSecondSetup: writtenCursor(),
+    afterPrintOnly: writtenCursor(),
+  },
   credentialFile: presentCredentialFile,
   firstCall: {
     name: 'stendar_capabilities',
@@ -74,10 +105,14 @@ const passing: McpSetupObservation = {
     unscopedStatus: {
       status: 2,
       stdout:
-        'The agent credential claude-code lacks the scope messaging:read. Run stendar mcp setup to write it again.\n',
+        'The agent credential cursor lacks the scope messaging:read. Run stendar mcp setup to write it again.\n',
       stderr: '',
     },
-    scopedSetup: { status: 0, stdout: '{}', stderr: '' },
+    scopedSetup: {
+      status: 0,
+      stdout: setupStdout({ kind: 'printed', reason: 'print-only' }),
+      stderr: '',
+    },
     relayStatus: {
       status: 0,
       stdout: JSON.stringify({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
@@ -106,7 +141,7 @@ describe('mcp-setup verifier scenario', () => {
     expect(mcpSetupScenario.invariantIds).toEqual([...mcpSetupInvariants]);
   });
 
-  it('passes every invariant when setup writes an owner-only file and the printed Linux command reaches the daemon as the agent', () => {
+  it('passes every invariant when setup writes an owner-only credential, adds the Cursor entry that reaches the daemon, and a second run changes nothing', () => {
     expect(failedIds(passing)).toEqual([]);
   });
 
@@ -134,17 +169,20 @@ describe('mcp-setup verifier scenario', () => {
     ).toEqual(['mcp-setup-owner-only-credential-file']);
   });
 
-  it('fails the file, launch and card scope invariants when setup wrote no file and printed nothing', () => {
+  it('fails every invariant that needs the first write when setup wrote nothing', () => {
     expect(
       failedIds({
         ...passing,
         setup: { status: 2, stdout: '', stderr: '' },
+        cursor: { ...passing.cursor, afterSetup: seededCursor, backup: undefined },
         credentialFile: { kind: 'absent' },
         firstCall: undefined,
       }),
     ).toEqual([
       'mcp-setup-owner-only-credential-file',
-      'mcp-setup-printed-command-reaches-daemon',
+      'mcp-setup-cursor-entry-written',
+      'mcp-setup-written-entry-reaches-daemon',
+      'mcp-setup-second-run-unchanged',
       'mcp-setup-watched-card-scope',
       'mcp-setup-card-approvals-on-after-warning',
     ]);
@@ -171,33 +209,58 @@ describe('mcp-setup verifier scenario', () => {
     ).toEqual(['mcp-setup-card-approvals-on-after-warning']);
   });
 
+  it('fails the Cursor entry invariant when the write drops another server or keeps no copy of the old file', () => {
+    const dropped = `${JSON.stringify(
+      { mcpServers: { stendar: { command: launcher, args: ['--credential', 'cursor'] } } },
+      null,
+      2,
+    )}\n`;
+    expect(
+      failedIds({
+        ...passing,
+        cursor: {
+          ...passing.cursor,
+          afterSetup: dropped,
+          afterSecondSetup: dropped,
+          afterPrintOnly: dropped,
+        },
+      }),
+    ).toEqual(['mcp-setup-cursor-entry-written']);
+    expect(failedIds({ ...passing, cursor: { ...passing.cursor, backup: undefined } })).toEqual([
+      'mcp-setup-cursor-entry-written',
+    ]);
+  });
+
+  it('fails the second run invariant when a second setup or a --print-only setup changes the file', () => {
+    const moved = writtenCursor('/elsewhere/stendar-mcp-stdio');
+    expect(
+      failedIds({
+        ...passing,
+        secondSetup: { ...passing.secondSetup, stdout: setupStdout(added) },
+        cursor: { ...passing.cursor, afterSecondSetup: moved },
+      }),
+    ).toEqual(['mcp-setup-second-run-unchanged']);
+    expect(failedIds({ ...passing, cursor: { ...passing.cursor, afterPrintOnly: moved } })).toEqual(
+      ['mcp-setup-second-run-unchanged'],
+    );
+  });
+
   it('fails the card scope and card approvals invariants when setup on a same-user install reports an unattended client without the card scope', () => {
     expect(
       failedIds({
         ...passing,
-        setup: {
-          ...passing.setup,
-          stdout: setupStdout(
-            `claude mcp add --scope user stendar -- ${launcher} --credential claude-code`,
-            'unattended',
-          ),
-        },
+        setup: { ...passing.setup, stdout: setupStdout(added, 'unattended') },
       }),
     ).toEqual(['mcp-setup-watched-card-scope', 'mcp-setup-card-approvals-on-after-warning']);
   });
 
-  it('fails the launch invariant when the printed command starts another path or the first call does not authenticate as the agent', () => {
+  it('fails the launch invariant when the written entry starts another path or the first call does not authenticate as the agent', () => {
     expect(
       failedIds({
         ...passing,
-        setup: {
-          ...passing.setup,
-          stdout: setupStdout(
-            'claude mcp add --scope user stendar -- /usr/bin/stendar-mcp-stdio --credential claude-code',
-          ),
-        },
+        expectedLauncher: '/usr/bin/stendar-mcp-stdio',
       }),
-    ).toEqual(['mcp-setup-printed-command-reaches-daemon']);
+    ).toEqual(['mcp-setup-cursor-entry-written', 'mcp-setup-written-entry-reaches-daemon']);
     expect(
       failedIds({
         ...passing,
@@ -207,57 +270,17 @@ describe('mcp-setup verifier scenario', () => {
           structuredContent: { outcome: 'blocked' },
         },
       }),
-    ).toEqual(['mcp-setup-printed-command-reaches-daemon']);
+    ).toEqual(['mcp-setup-written-entry-reaches-daemon']);
   });
 
-  it('reads the printed Linux command as shell words when the launcher path needs quoting', () => {
-    const quotedHome = "/home/ada's work/$literal/.local/bin/stendar-mcp-stdio";
-    expect(
-      printedLinuxLaunch(
-        setupStdout(
-          `claude mcp add --scope user stendar -- '/home/ada'\\''s work/$literal/.local/bin/stendar-mcp-stdio' --credential claude-code`,
-        ),
-      ),
-    ).toEqual({ command: quotedHome, args: ['--credential', 'claude-code'] });
-    expect(
-      printedLinuxLaunch(
-        setupStdout(
-          'claude mcp add --scope user stendar -- "/opt/a b/stendar-mcp-stdio" --credential\\ name claude-code',
-        ),
-      ),
-    ).toEqual({
+  it('reads the launch from the stendar entry of the written file and nothing from a file without one', () => {
+    expect(writtenLaunch(writtenCursor('/opt/a b/stendar-mcp-stdio'))).toEqual({
       command: '/opt/a b/stendar-mcp-stdio',
-      args: ['--credential name', 'claude-code'],
+      args: ['--credential', 'cursor'],
     });
-    expect(
-      failedIds({
-        ...passing,
-        expectedLauncher: quotedHome,
-        setup: {
-          ...passing.setup,
-          stdout: setupStdout(
-            `claude mcp add --scope user stendar -- '/home/ada'\\''s work/$literal/.local/bin/stendar-mcp-stdio' --credential claude-code`,
-          ),
-        },
-      }),
-    ).toEqual([]);
-  });
-
-  it.each([
-    [
-      'an unterminated quote',
-      "claude mcp add --scope user stendar -- '/opt/stendar-mcp-stdio --credential claude-code",
-    ],
-    [
-      'an unquoted expansion',
-      'claude mcp add --scope user stendar -- $HOME/stendar-mcp-stdio --credential claude-code',
-    ],
-    [
-      'a command separator',
-      'claude mcp add --scope user stendar -- /opt/stendar-mcp-stdio; --credential claude-code',
-    ],
-  ])('reads no launch from a printed command with %s', (_case, command) => {
-    expect(printedLinuxLaunch(setupStdout(command))).toBeUndefined();
+    expect(writtenLaunch(seededCursor)).toBe(unparsed);
+    expect(writtenLaunch('{"mcpServers": ')).toBe(unparsed);
+    expect(writtenLaunch(undefined)).toBe(unparsed);
   });
 
   it.each([

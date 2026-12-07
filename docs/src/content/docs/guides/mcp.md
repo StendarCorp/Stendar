@@ -11,32 +11,77 @@ Before you start, [install Stendar and run setup](/getting-started/) so that the
 
 ## Choose an AI client
 
-The beta supports five AI clients: Claude Code, Codex CLI, Cursor, Claude Desktop, and the ChatGPT desktop app. Each one starts `stendar-mcp-stdio --credential <name>` with absolute paths. To connect one:
-
-1. Run `stendar mcp setup <client>` at a terminal, with the client's setup name from the table below. The command asks for your login passphrase.
-2. Add the entry it prints in the place the table names for your client.
+The beta supports five AI clients: Claude Code, Codex CLI, Cursor, Claude Desktop, and the ChatGPT desktop app. Each one starts `stendar-mcp-stdio --credential <name>` with absolute paths. To connect one, run `stendar mcp setup <client>` at a terminal, with the client's setup name from the table below. The command asks for your login passphrase, issues the credential, and adds the `stendar` entry to the client.
 
 Use `codex` for both Codex CLI and the ChatGPT desktop app, which reads Codex's configuration, so one entry serves both.
 
-| Client              | Setup name       | Linux                                                          | Windows                                                   |
-| ------------------- | ---------------- | -------------------------------------------------------------- | --------------------------------------------------------- |
-| Claude Code         | `claude-code`    | `~/.claude.json`, written by `claude mcp add`                  | `%USERPROFILE%\.claude.json`, written by `claude mcp add` |
-| Codex CLI           | `codex`          | `~/.codex/config.toml`                                         | `%USERPROFILE%\.codex\config.toml`                        |
-| ChatGPT desktop app | `codex`          | No Linux app                                                   | Shares Codex's `config.toml`                              |
-| Claude Desktop      | `claude-desktop` | `claude_desktop_config.json` in the app's configuration folder | `%APPDATA%\Claude\claude_desktop_config.json`             |
-| Cursor              | `cursor`         | `~/.cursor/mcp.json`                                           | `%USERPROFILE%\.cursor\mcp.json`                          |
+| Client              | Setup name       | On Linux, setup                                                   | Windows file                                  |
+| ------------------- | ---------------- | ----------------------------------------------------------------- | --------------------------------------------- |
+| Claude Code         | `claude-code`    | Runs `claude mcp add --scope user`, which writes `~/.claude.json` | `%USERPROFILE%\.claude.json`                  |
+| Codex CLI           | `codex`          | Runs `codex mcp add`, which writes `~/.codex/config.toml`         | `%USERPROFILE%\.codex\config.toml`            |
+| ChatGPT desktop app | `codex`          | Has no Linux app to set up                                        | Shares Codex's `config.toml`                  |
+| Claude Desktop      | `claude-desktop` | Prints the entry for `claude_desktop_config.json`                 | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Cursor              | `cursor`         | Writes `~/.cursor/mcp.json`                                       | `%USERPROFILE%\.cursor\mcp.json`              |
 
-Claude Code and Codex take the printed `claude mcp add` or `codex mcp add` command, so you do not edit their files by hand. `CODEX_HOME` moves Codex's configuration directory when you set it. Anthropic's Claude Desktop documentation names no Linux folder for this file, so `stendar mcp setup` names only the file on Linux. The Microsoft Store build of Claude Desktop on Windows reads `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\claude_desktop_config.json` instead, so check which file your build reads.
+Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor or reload its MCP servers. `CLAUDE_CONFIG_DIR` moves Claude Code's `.claude.json`, and `CODEX_HOME` moves Codex's configuration directory, when you set them. Anthropic's Claude Desktop documentation names no Linux folder for its file, so setup prints the entry for Claude Desktop and changes no file. The Microsoft Store build of Claude Desktop on Windows reads `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\claude_desktop_config.json` instead, so check which file your build reads.
 
-### What the setup command prints
+### What the setup command changes
 
-The command prints the file path, the expiry, and the entry for the client. Each entry names the server `stendar` and starts `~/.local/bin/stendar-mcp-stdio --credential <name>` by its absolute path. The entry depends on the client:
+Before it issues a credential, setup reads the client's current `stendar` entry:
+
+- For Claude Code, it finds `claude` on PATH and reads `~/.claude.json`.
+- For Codex, it finds `codex` on PATH and runs `codex mcp get stendar --json`.
+- For Cursor, it reads `~/.cursor/mcp.json`. A missing file counts as an empty one.
+
+Setup looks in each PATH folder for a regular file it may run, and runs `claude` and `codex` by that absolute path with no shell and a 30-second limit. At the limit it stops the program and the processes the program started in its process group. The program runs in its own process group, so Ctrl-C reaches setup, not the program. When setup gets `SIGINT`, `SIGTERM`, or `SIGHUP` while the program runs, it stops that process group the same way. After the signal it starts no other `claude` or `codex` command, not even `claude mcp add-json` to put back an entry that `claude mcp remove` took out. It prints its result, with that entry as `clientConfig.previous`, before it exits. The program gets only these variables from your environment: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`. A variable set to an empty value counts as unset, both for the program and for the file setup reads.
+
+Under WSL, setup reads the mount table and skips a PATH folder on a Windows drive mount, such as `/mnt/c`, and a program that is a symbolic link to a file on such a mount, so it never runs a Windows program. A Windows drive mount is a `drvfs`, `9p`, or `virtiofs` mount, or one whose source or options name a Windows drive or share. When it cannot read the mount table, it runs no client program and refuses with `MCP_CLIENT_NOT_FOUND` before it issues a credential.
+
+After it issues the credential, setup adds the entry. The entry names the server `stendar` and starts `~/.local/bin/stendar-mcp-stdio --credential <name>` by its absolute path:
+
+- For Claude Code, setup runs `claude mcp remove --scope user stendar` when an entry exists, then `claude mcp add --scope user stendar -- <path> --credential <name>`. When either command fails, setup reads `~/.claude.json` again and goes by what the file holds, since a command can change the file before it fails. When the file holds the new entry, the change counts as written. When the old entry is gone, setup puts it back with `claude mcp add-json --scope user stendar '<old entry>'` and reads the file again to check. When setup cannot read the file again, it runs no `claude mcp add-json`, and the message gives the read error.
+- For Codex, setup runs `codex mcp add stendar -- <path> --credential <name>`, which replaces an existing entry. Then it runs `codex mcp get stendar --json` again, even when the add failed, and counts the change as written when the entry starts the new server. When that `codex mcp get` fails, the message gives its error.
+- For Cursor, setup sets `mcpServers.stendar` to the `command` and `args` and keeps every other key in the file. It writes the file with two-space indents through a temporary file and a rename, and keeps the file's permissions. It writes through a symbolic link to the file the link names. When they are missing, it creates `~/.cursor` with mode 0700 and the file with mode 0600. Before it changes an existing file, it copies the file, with the same permissions, to a backup beside it whose name adds `.stendar-backup`, such as `~/.cursor/mcp.json.stendar-backup`. When `mcp.json` is a symbolic link, the backup sits beside the file the link names.
+
+The client has one `stendar` entry, so a setup with `--name` points that entry at the new credential. Add `--print-only` to issue another credential and leave the entry as it is. When the entry already starts the same command with the same arguments and is turned on, setup changes nothing. Setup rewrites a Codex entry with `enabled = false` or a Cursor entry with `"disabled": true`, which turns it back on. After a change, setup reads the entry again to check it. The result's `clientConfig` says what happened:
+
+- `{"kind":"written","change":"added"}`, `"updated"` or `"unchanged"`, with `via`. `via` is `{"kind":"client-command","program":<path>}` for Claude Code and Codex, or `{"kind":"file","file":<path>}` for Cursor, with `backup` when setup kept a copy. An `updated` result holds the old entry as `previous`.
+- `{"kind":"printed","reason":...}` when setup changed nothing and printed the entry, as [Print the entry instead](#print-the-entry-instead) describes.
+- `{"kind":"not-written","reason":...,"message":...}` when the change failed after setup issued the credential. When the old Claude Code entry was gone after the failure, or setup could not read `.claude.json` again, the result also holds that entry as `previous`, and the message says whether setup put it back. A Codex result holds the old entry as `previous` whenever one existed.
+
+### When setup cannot add the entry
+
+When setup cannot read the client's entry, it exits `2` and issues nothing. The message says what to fix and gives the `--print-only` form of the command. Stendar never rewrites a file it cannot parse, so fix the file or move it aside, then run setup again.
+
+When the change fails after setup issued the credential, setup keeps the credential and its file, prints the entry to add yourself, and exits `2`. `clientConfig` then has `kind` `not-written`, a `reason`, and the `message`.
+
+| Code before issuing            | `clientConfig.reason` after issuing | Cause                                                                                                                                                                                                      |
+| ------------------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_CLIENT_NOT_FOUND`         | `client-not-found`                  | No `claude` or `codex` program on PATH, or under WSL a mount table that setup cannot read                                                                                                                  |
+| `MCP_CLIENT_CONFIG_UNREADABLE` | `config-unreadable`                 | The file is not valid JSON, its top level or its `mcpServers` is not a JSON object, a symbolic link names no readable file, or `codex mcp get` could not load its configuration, such as on a TOML error   |
+| `MCP_CLIENT_COMMAND_FAILED`    | `client-command-failed`             | `claude` or `codex` did not start, exited non-zero, printed no JSON for `codex mcp get`, did not finish within 30 seconds, was stopped by a signal, or was not started because setup had received a signal |
+| None                           | `config-unwritable`                 | Stendar could not create `~/.cursor`, copy the file to its backup, or write the file. A failed backup leaves the file unchanged.                                                                           |
+| None                           | `not-confirmed`                     | The change finished, but the entry did not read back as the one setup added, or setup could not read it back                                                                                               |
+
+`client-not-found` and `config-unreadable` appear after issuing only when the program or the file changed between the read and the write.
+
+### Print the entry instead
+
+Setup prints the entry and changes no client file in these cases. `clientConfig.reason` names the case:
+
+- `print-only` when you add `--print-only`. Use it to connect another app, or to add the entry yourself.
+- `other-account` when `--for-user` names another account on a [system service](#on-a-system-service).
+- `ssh` when `--ssh` sets up a client on another computer.
+- `windows-app` for Cursor and Claude Desktop under WSL, because those apps run on Windows.
+- `config-path-unknown` for Claude Desktop on Linux.
+
+The printed entry depends on the client:
 
 - Claude Code gets a `claude mcp add --scope user` command.
 - Codex gets a `codex mcp add` command and the `[mcp_servers.stendar]` table for `~/.codex/config.toml`.
 - Claude Desktop and Cursor get the `mcpServers` entry, with an install link for Cursor.
 
-Under WSL, the Windows form starts `wsl.exe -d <distribution> -u <linux user> --cd ~ --exec <path> --credential <name>` with no environment variable. The Windows commands are for PowerShell, and they put any word that needs quoting in single quotes, including `~`, so `$`, backticks, and `~` stay literal. Claude Desktop and Cursor get only that form, and Claude Code and Codex get both forms. Stendar edits no client file.
+Under WSL, the Windows form starts `wsl.exe -d <distribution> -u <linux user> --cd ~ --exec <path> --credential <name>` with no environment variable. The Windows commands are for PowerShell, and they put any word that needs quoting in single quotes, including `~`, so `$`, backticks, and `~` stay literal. Claude Desktop and Cursor get only that form. For Claude Code and Codex, setup adds the Linux entry in WSL and prints the Windows form, so you can add it to the Windows app too.
 
 On Windows, the client starts the server inside your WSL distribution through `wsl.exe`. The server then uses the Linux installation, socket, and credential file, and it must run as the same Linux user as the daemon. Cursor 3.x's Agents Window does not run MCP servers from WSL. Use Cursor's Editor Window, which does.
 
@@ -224,7 +269,7 @@ It writes the file through a temporary file and a rename, then revokes every unr
 
 When one of the credentials it replaces cannot be revoked, setup exits `3` and names it, and when it cannot tell whether one was revoked, it exits `6`. When setup cannot read the credentials under the name from the daemon, it revokes nothing, exits `3`, says that it may have left credentials under the name unrevoked, and names `stendar credential list`. It checks the credential directory and takes a lock file beside the credential file before it issues anything. Only one setup for a name runs at a time: a second one exits 2 and issues nothing, and if the lock file is unreadable or cannot be taken, setup exits 3 and names it.
 
-If the file is in place but its directory cannot be synced to disk, the command keeps the new credential, revokes the old one, exits 3, and names the new credential. If the system restarts before the disk catches up, revoke that credential, then run the setup command it prints, which keeps your `--name`, `--scope`, and `--expires-in`. The expiry reminder and the message about a missing route print that same command. It carries no environment variable, so set `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` again if you used it. If setup cannot read a credential from the old file, it still revokes the credentials that the daemon lists under the name, and stderr names each one it revoked. For a credential the old file held that the daemon does not list under the name, stderr tells you to find it with `stendar credential list`.
+If the file is in place but its directory cannot be synced to disk, the command keeps the new credential, revokes the old one, exits 3, and names the new credential. If the system restarts before the disk catches up, revoke that credential, then run the setup command it prints, which keeps your `--name`, `--scope`, `--expires-in`, and `--print-only`. The expiry reminder and the message about a missing route print that same command. It carries no environment variable, so set `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` again if you used it. If setup cannot read a credential from the old file, it still revokes the credentials that the daemon lists under the name, and stderr names each one it revoked. For a credential the old file held that the daemon does not list under the name, stderr tells you to find it with `stendar credential list`.
 
 If the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` after it may have started issuing the credential, setup writes no file, prints `outcome-unknown` and exits `6`. When the lost answer came after setup created its request, stderr names the request. Check it with `stendar requests show <request-id>`. While it is still pending, reject it with `stendar requests decide <request-id> --reject`. Within that case:
 
@@ -239,7 +284,7 @@ When setup cannot tell whether it revoked the credential the file held before, i
 
 On a [system service](/getting-started/installation/) install, run `sudo stendar mcp setup <client> --for-user <account>`, naming the OS account the agent runs as. Setup needs `--for-user` there, and refuses it on any other install. It adds the account to `stendar-clients`, binds the credential to the account, and writes the file as that account to `~/.config/stendar/agent-credentials/<name>.credential` in the account's home.
 
-It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. The entry it prints starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
+It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. Setup changes no AI client file in another account, so it prints the entry for you to add to the agent's client. The entry starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
 
 The account can change the file, so setup revokes the credential the file names only when the daemon lists it with the same name for that account. Otherwise it leaves that credential, exits `3`, and names it to check with `stendar credential list`. The credentials that the daemon lists with the same name for that account are revoked either way. Never start the server with `sudo -u stendar`. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the whole setup.
 
