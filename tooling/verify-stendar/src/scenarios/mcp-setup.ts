@@ -116,7 +116,7 @@ interface AgentStatusReads {
   readonly relayDisable: CommandOutcome;
 }
 
-export interface CursorFiles {
+interface CursorFiles {
   readonly file: string;
   readonly seeded: string;
   readonly afterSetup: string | undefined;
@@ -442,15 +442,22 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     stdout: result.stdout,
     stderr: result.stderr,
   });
-  const statusOutputs = Object.values(statusReads).flatMap((result) => [
-    result.stdout,
-    result.stderr,
-  ]);
+  const statusOutputs = [
+    statusReads.unscopedStatus,
+    statusReads.scopedSetup,
+    statusReads.relayStatus,
+    statusReads.messagingStatus,
+    statusReads.relayDisable,
+  ].flatMap((result) => [result.stdout, result.stderr]);
   context.writeEvidence(
     artifacts.statusReads,
-    JSON.stringify(
-      Object.fromEntries(Object.entries(statusReads).map(([key, value]) => [key, outcome(value)])),
-    ),
+    JSON.stringify({
+      unscopedStatus: outcome(statusReads.unscopedStatus),
+      scopedSetup: outcome(statusReads.scopedSetup),
+      relayStatus: outcome(statusReads.relayStatus),
+      messagingStatus: outcome(statusReads.messagingStatus),
+      relayDisable: outcome(statusReads.relayDisable),
+    }),
   );
   const cursor: CursorFiles = {
     file: sandbox.cursorFile,
