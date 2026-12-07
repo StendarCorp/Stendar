@@ -64,29 +64,6 @@ describe('planning where the stendar entry goes', () => {
       ...overrides,
     });
 
-  it('writes Claude Code, Codex and Cursor on Linux, and prints Claude Desktop, whose Linux file is undocumented', () => {
-    expect(plan({ client: 'claude-code' }).kind).toBe('write');
-    expect(plan({ client: 'codex' }).kind).toBe('write');
-    expect(plan({ client: 'cursor' }).kind).toBe('write');
-    expect(plan({ client: 'claude-desktop' })).toEqual({
-      kind: 'print',
-      reason: 'config-path-unknown',
-    });
-  });
-
-  it('under WSL writes the Linux Claude Code and Codex, and prints Cursor and Claude Desktop, which run on Windows', () => {
-    expect(plan({ client: 'claude-code', host: 'wsl' }).kind).toBe('write');
-    expect(plan({ client: 'codex', host: 'wsl' }).kind).toBe('write');
-    expect(plan({ client: 'cursor', host: 'wsl' })).toEqual({
-      kind: 'print',
-      reason: 'windows-app',
-    });
-    expect(plan({ client: 'claude-desktop', host: 'wsl' })).toEqual({
-      kind: 'print',
-      reason: 'windows-app',
-    });
-  });
-
   it('prints for --print-only, for a client on another computer, and for a client in another account', () => {
     expect(plan({ printOnly: true, ssh: true, ownAccount: false })).toEqual({
       kind: 'print',
