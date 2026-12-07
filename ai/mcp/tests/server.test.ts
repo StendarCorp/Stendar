@@ -2690,6 +2690,7 @@ const PLANNED = {
     quantity: '10',
     orderType: 'limit',
     priceBound: '1.05',
+    priceBoundSource: { kind: 'requested' },
     estimatedPrice: '1.03',
     feeBound: '0.25',
     worstCaseNotional: '10.75',
@@ -2770,6 +2771,7 @@ describe('stendar_exchange_plan', () => {
 
     const {
       completion: _completion,
+      priceBoundSource: _priceBoundSource,
       readiness: _previewReadiness,
       warnings: _warnings,
       display: _display,

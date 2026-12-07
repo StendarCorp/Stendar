@@ -221,6 +221,71 @@ describe('exchange decision material', () => {
   });
 });
 
+describe('exchange decision material for a worst price Stendar set', () => {
+  const marketBuyEnvelope = {
+    ...limitBuyEnvelope,
+    orderType: 'market',
+    limitPrice: null,
+    worstPrice: '1.05',
+    timeInForce: 'immediate_or_cancel',
+  };
+  const derivedSource = (
+    envelope: Readonly<Record<string, unknown>> & { readonly validUntil: string },
+    priceBoundSource: unknown,
+  ): DecisionMaterialSource => ({
+    ...sourceWith(envelope),
+    preview: { ...limitBuyPreview, priceBoundSource },
+  });
+
+  it.each([
+    [
+      'a buy from the ask plus the margin',
+      marketBuyEnvelope,
+      { quotePrice: '1', margin: '0.05' },
+      '1.05 USD',
+      'Stendar, from the ask of 1 USD plus a 5% margin',
+    ],
+    [
+      'a sell from the bid minus the margin',
+      marketSellEnvelope,
+      { quotePrice: '1', margin: '0.05' },
+      '0.95 USD',
+      'Stendar, from the bid of 1 USD minus a 5% margin',
+    ],
+    [
+      'a fractional percent margin',
+      marketSellEnvelope,
+      { quotePrice: '0.9525', margin: '0.0025' },
+      '0.95 USD',
+      'Stendar, from the bid of 0.9525 USD minus a 0.25% margin',
+    ],
+  ])(
+    'follows the worst price with a line saying Stendar set it from the quote and margin, for %s',
+    (_case, envelope, source, worstPrice, explanation) => {
+      const material = exchangeDecisionMaterial(
+        derivedSource(envelope, { kind: 'quote_and_margin', ...source }),
+      );
+      const at = material.lines.findIndex((line) => line.label === 'Worst price');
+
+      expect(material.lines.slice(at, at + 2)).toEqual([
+        { label: 'Worst price', value: worstPrice, disclosureClass: 'terms' },
+        { label: 'Worst price set by', value: explanation, disclosureClass: 'terms' },
+      ]);
+    },
+  );
+
+  it('adds no line about the worst price when the caller gave it, keeping the material digest of a plan whose preview names no source', () => {
+    const requested = exchangeDecisionMaterial(
+      derivedSource(marketSellEnvelope, { kind: 'requested' }),
+    );
+
+    expect(requested).toEqual(exchangeDecisionMaterial(sourceWith(marketSellEnvelope)));
+    expect(decisionMaterialDigest(requested)).toBe(
+      decisionMaterialDigest(exchangeDecisionMaterial(sourceWith(marketSellEnvelope))),
+    );
+  });
+});
+
 describe('exchange decision material bounds', () => {
   const longestDecimal = '999999999999999999.999999999999999999';
   const longestBase = 'B'.repeat(16);
@@ -408,6 +473,15 @@ describe('exchange decision material source', () => {
     expect(() => exchangeDecisionMaterial({ ...limitBuySource, effectType: 'transfer' })).toThrow(
       TypeError,
     );
+  });
+
+  it('rejects a preview whose price bound source the preview schema refuses', () => {
+    expect(() =>
+      exchangeDecisionMaterial({
+        ...limitBuySource,
+        preview: { ...limitBuyPreview, priceBoundSource: { kind: 'quote_and_margin' } },
+      }),
+    ).toThrow(ZodError);
   });
 
   it('rejects an envelope the exchange envelope schema refuses', () => {

@@ -1,7 +1,11 @@
 import type { Command } from 'commander';
 import { actionProposeContract } from '@stendar/control/actions/operations';
 import { EXECUTION_POSTURES } from '@stendar/control/contracts';
-import type { ExchangePlanBlockerControl, ExchangeReadinessEntry } from '@stendar/feature-exchange';
+import {
+  exchangePriceBoundSourceText,
+  type ExchangePlanBlockerControl,
+  type ExchangeReadinessEntry,
+} from '@stendar/feature-exchange';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
 import { Effect } from 'effect';
 import {
@@ -29,7 +33,7 @@ type Sizing = { readonly quantity: string } | { readonly quoteNotional: string }
 
 type OrderShape =
   | { readonly orderType: 'limit'; readonly limitPrice: string }
-  | { readonly orderType: 'market'; readonly worstPrice: string };
+  | { readonly orderType: 'market'; readonly worstPrice?: string };
 
 type PlanInput = (typeof exchangePlanContract.input)['_zod']['input'];
 
@@ -81,10 +85,14 @@ const orderShapeFrom = (source: RecordValue): OrderShape => {
       }
       return { orderType: 'limit', limitPrice };
     case 'market':
-      if (worstPrice === undefined || limitPrice !== undefined) {
-        throw new Error('A market order takes --worst-price and no --limit-price.');
+      if (limitPrice !== undefined) {
+        throw new Error(
+          'A market order takes no --limit-price. Give --worst-price, or leave it out and Stendar sets it from the live price.',
+        );
       }
-      return { orderType: 'market', worstPrice };
+      return worstPrice === undefined
+        ? { orderType: 'market' }
+        : { orderType: 'market', worstPrice };
     default:
       throw new Error('--order-type must be market or limit.');
   }
@@ -309,7 +317,22 @@ const readinessLines = (readiness: readonly ExchangeReadinessEntry[] | undefined
         ...readiness.map((entry) => `  ${entry.result} ${referenceText(entry.control)}`),
       ];
 
-const plannedLines = (planned: Extract<PlanOutput, { readonly kind: 'planned' }>): string[] => {
+const priceBoundSourceLines = (
+  preview: Extract<PlanOutput, { readonly kind: 'planned' }>['preview'],
+  quoteAsset: string,
+): string[] => {
+  const source = exchangePriceBoundSourceText({
+    side: preview.side,
+    quoteAsset,
+    source: preview.priceBoundSource,
+  });
+  return source === null ? [] : [`Price bound set by: ${source}`];
+};
+
+const plannedLines = (
+  planned: Extract<PlanOutput, { readonly kind: 'planned' }>,
+  quoteAsset: string,
+): string[] => {
   const { preview } = planned;
   const estimates = preview.providerEstimates;
   return [
@@ -317,6 +340,7 @@ const plannedLines = (planned: Extract<PlanOutput, { readonly kind: 'planned' }>
     `Digest: ${planned.planDigest}`,
     `Quantity: ${preview.quantity}`,
     `Price bound: ${preview.priceBound}`,
+    ...priceBoundSourceLines(preview, quoteAsset),
     `Fee asset: ${preview.feeAsset}`,
     `Fee rate: ${preview.feeRate ?? 'none'}`,
     `Fee bound: ${preview.feeBound}`,
@@ -337,10 +361,10 @@ const plannedLines = (planned: Extract<PlanOutput, { readonly kind: 'planned' }>
   ];
 };
 
-const presentationLines = (result: PlanOutput): string[] => {
+const presentationLines = (result: PlanOutput, quoteAsset: string): string[] => {
   switch (result.kind) {
     case 'planned':
-      return plannedLines(result);
+      return plannedLines(result, quoteAsset);
     case 'blocked':
       return [
         `Blocked: ${result.blocker.code}: ${result.blocker.message}`,
@@ -369,7 +393,9 @@ const plan = (
     const answer = contractResponse<PlanOutput>(runtime, response, exchangePlanContract);
     if (answer.kind === 'reported') return answer.exitCode;
     output(runtime, answer.output);
-    for (const line of presentationLines(answer.output)) runtime.afterOutput(`${line}\n`);
+    for (const line of presentationLines(answer.output, input.quoteAsset)) {
+      runtime.afterOutput(`${line}\n`);
+    }
     return answer.output.kind === 'planned' ? 0 : 2;
   });
 

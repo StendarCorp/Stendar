@@ -134,6 +134,7 @@ const defaults = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 } as const;
 
 const widened = {
@@ -147,6 +148,7 @@ const widened = {
     rollingOrderCount: { kind: 'value', count: 10, windowMilliseconds: 86_400_000 },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 } as const;
 
 const widenedWithWeakRecovery = { ...widened, weakRecovery: 'accepted' } as const;

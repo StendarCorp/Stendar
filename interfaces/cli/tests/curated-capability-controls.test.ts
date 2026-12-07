@@ -55,6 +55,7 @@ const defaultDocument = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const enabledDocument = {
@@ -68,6 +69,7 @@ const enabledDocument = {
     rollingOrderCount: { kind: 'value', count: 20, windowMilliseconds: 3_600_000 },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 };
 
 const capture = (observe?: (written: string) => void) => {
@@ -505,6 +507,7 @@ describe('stendar capability-controls show', () => {
         'limits.rollingNotional: 500/1d',
         'limits.rollingOrderCount: 20/1h',
         'weakRecovery: accepted',
+        'worstPriceMargin: 0.01',
         '',
       ].join('\n'),
     );
@@ -716,6 +719,33 @@ describe('stendar capability-controls enable-live', () => {
     });
   });
 
+  it('keeps the current worst-price margin when --worst-price-margin is not given', async () => {
+    const enabling = enableWorld({ current: { ...defaultDocument, worstPriceMargin: '0.02' } });
+
+    const result = await run(enableLive(), enabling.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(proposalOf(enabling.calls[1])?.document).toMatchObject({ worstPriceMargin: '0.02' });
+  });
+
+  it.each([
+    ['1%', '0.01'],
+    ['0.25%', '0.0025'],
+    ['99.5%', '0.995'],
+    ['0.02', '0.02'],
+  ])('proposes the worst-price margin %s as %s', async (given, margin) => {
+    const enabling = enableWorld();
+
+    const result = await run(
+      enableLive('--worst-price-margin', given),
+      enabling.client,
+      'enable\n',
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(proposalOf(enabling.calls[1])?.document).toMatchObject({ worstPriceMargin: margin });
+  });
+
   it('turns unbounded into the unbounded variant and amount/duration into a value with its window in milliseconds', async () => {
     const enabling = enableWorld();
 
@@ -750,6 +780,7 @@ describe('stendar capability-controls enable-live', () => {
         rollingOrderCount: { kind: 'unbounded' },
       },
       weakRecovery: 'refused',
+      worstPriceMargin: '0.01',
     });
   });
 
@@ -844,6 +875,36 @@ describe('stendar capability-controls enable-live', () => {
       'a zero rolling order count',
       ['--rolling-orders', '0/1d'],
       '--rolling-orders must use a positive whole count',
+    ],
+    [
+      'a zero worst-price margin',
+      ['--worst-price-margin', '0%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin of 100%',
+      ['--worst-price-margin', '100%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin of 1',
+      ['--worst-price-margin', '1'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin in exponent form',
+      ['--worst-price-margin', '1e-2'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a negative worst-price margin',
+      ['--worst-price-margin', '-1%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin finer than the decimal scale',
+      ['--worst-price-margin', '0.00000000000000001%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
     ],
   ])('rejects %s before connecting', async (_name, override, message) => {
     const argv = enableLive();
@@ -1280,6 +1341,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
         'limits.rollingNotional: unbounded',
         'limits.rollingOrderCount: unset',
         'weakRecovery: refused',
+        'worstPriceMargin: 0.01',
         `Binding: ${bindingId}`,
         '',
         liveDisclosureText,
@@ -1379,15 +1441,15 @@ describe('stendar requests decide --accept of a capability controls change', () 
     expect(result.stderr).toContain('The terminal is too small to show the complete terms');
   });
 
-  it('keeps the binding and every other control on one 80x25 screen when eight of the longest instruments and the largest limits are proposed', async () => {
+  it('keeps the binding and every other control on one 80x26 screen when eight of the longest instruments and the largest limits are proposed', async () => {
     const { deciding, instrumentIds } = longestControls();
 
-    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 25);
+    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 26);
 
     expect(result.stderr).toContain(`\ninstruments: ${instrumentIds.join(',')}\n`);
     const screen = result.stderr.slice(result.stderr.indexOf('\nliveExecutionEnabled: ') + 1);
     expect(screen).toContain(`\nBinding: ${bindingId}\n`);
-    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(25);
+    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(26);
     expect(decisionCalls(deciding.calls)).toEqual([
       'authority.decision.begin',
       'authority.decision.accept',

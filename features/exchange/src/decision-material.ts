@@ -4,12 +4,17 @@ import {
   type DecisionMaterialBuilder,
 } from '@stendar/control/authority/proposals';
 import { CONTROL_CURRENCY } from '@stendar/control/contracts';
+import { z } from 'zod';
 import {
   ExchangeEnvelopeV2Schema,
   exchangeWorstCaseNotionalV2,
   type ExchangeEnvelopeV2,
 } from './envelope-v2.js';
-import { STABLECOIN_PARITY_TURN_OFF_COMMAND } from './planning-v2.js';
+import {
+  ExchangePriceBoundSourceSchema,
+  STABLECOIN_PARITY_TURN_OFF_COMMAND,
+  exchangePriceBoundSourceText,
+} from './planning-v2.js';
 import { EXCHANGE_EFFECT_TYPE, exchangeInstrumentId, exchangePriceBound } from './envelope.js';
 
 const sideTitle: Readonly<Record<ExchangeEnvelopeV2['side'], string>> = {
@@ -31,6 +36,23 @@ const verificationVenueConsequence =
 const parityDisclosure = `Stendar values USDC at one US dollar for this order. Turn this off with ${STABLECOIN_PARITY_TURN_OFF_COMMAND}.`;
 
 type MaterialLine = DecisionMaterial['lines'][number];
+
+const PreviewPriceBoundSourceSchema = z.object({
+  priceBoundSource: ExchangePriceBoundSourceSchema.optional(),
+});
+
+const priceBoundSourceLines = (envelope: ExchangeEnvelopeV2, preview: unknown): MaterialLine[] => {
+  const { priceBoundSource } = PreviewPriceBoundSourceSchema.parse(preview);
+  const value =
+    priceBoundSource === undefined
+      ? null
+      : exchangePriceBoundSourceText({
+          side: envelope.side,
+          quoteAsset: envelope.quoteAsset,
+          source: priceBoundSource,
+        });
+  return value === null ? [] : [{ label: 'Worst price set by', value, disclosureClass: 'terms' }];
+};
 
 const usesParity = (envelope: ExchangeEnvelopeV2): boolean =>
   envelope.valuation.quote.kind === 'stablecoin_parity' ||
@@ -84,6 +106,7 @@ export const exchangeDecisionMaterial: DecisionMaterialBuilder = (source): Decis
         value: `${exchangePriceBound(envelope)} ${envelope.quoteAsset}`,
         disclosureClass: 'terms',
       },
+      ...priceBoundSourceLines(envelope, source.preview),
       { label: 'Time in force', value: envelope.timeInForce, disclosureClass: 'terms' },
       {
         label: 'Completion',

@@ -74,6 +74,7 @@ const usdcSettlementContext = {
   feeRate: parseDecimal('0.006'),
   baseIncrement: parseDecimal('0.00000001'),
   baseMinimumSize: parseDecimal('0.00000001'),
+  quoteIncrement: parseDecimal('0.01'),
 } as const satisfies ExchangePlanningContext;
 
 const openControls: CapabilityControlsDocument = {
@@ -87,6 +88,7 @@ const openControls: CapabilityControlsDocument = {
     rollingOrderCount: { kind: 'unbounded' },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: parseDecimal('0.01'),
 };
 
 const parity: ValuationBasis = {

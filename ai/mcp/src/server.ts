@@ -489,7 +489,7 @@ const QUERY_DESCRIPTION = [
   'Read any Stendar state this agent can see.',
   'Pass a read operation ID as kind and its arguments.',
   "To read the next page, call stendar_query again with the same kind and arguments and pass the result's nextCursor as arguments.cursor.",
-  'Common kinds: action.read, action.list, authority.control-change.read, connections.enrollment-request.read, authority.standing-authorization.list, authority.policy.read, authority.emergency.list, books.orders.list, books.fills.list, audit.read, audit.verify, and doctor.read.',
+  'Common kinds: action.read, action.list, connections.list, exchange.quote.read, authority.control-change.read, connections.enrollment-request.read, authority.standing-authorization.list, authority.policy.read, authority.emergency.list, books.orders.list, books.fills.list, audit.read, audit.verify, and doctor.read.',
   'With wait, it first waits up to the runtime maximum for one durable record to change after lastObservedVersion, then reads.',
   "With recover, it checks a call whose answer was lost: pass that call's operation ID as kind and its idempotencyKey, and the result is record-recovered with the record to follow, or not-found-yet.",
   'Creates no state.',
@@ -740,6 +740,8 @@ const keyedCallAdvice = (advice: KeyAdvice): readonly string[] => [
 
 const EXCHANGE_PLAN_DESCRIPTION = [
   'Plan an exchange order on an execution binding.',
+  'Take bindingId and accountId from a connections.list query: the connectionId is the bindingId.',
+  "A market order may leave out worstPrice, and Stendar sets it from the live quote plus the owner's margin; the preview says so.",
   'Returns an inert plan with its planId, planDigest, preview, validity, and the informative policy expectation.',
   'Creates an inert plan and moves no money.',
   'Show the user the preview, then call stendar_plan_propose with the planId and planDigest.',

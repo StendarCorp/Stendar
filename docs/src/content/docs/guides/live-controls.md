@@ -25,8 +25,11 @@ Each Coinbase connection has one capability controls document. Its binding ID is
 | `limits.rollingNotional`   | an amount over a window, or `unbounded`           | unset         |
 | `limits.rollingOrderCount` | a count over a window, or `unbounded`             | unset         |
 | `weakRecovery`             | `refused` or `accepted`                           | `refused`     |
+| `worstPriceMargin`         | a decimal above 0 and below 1, such as `0.01`     | `0.01`        |
 
 The defaults permit no live order. An unset limit denies every live proposal. There is no default amount for any limit. To have no limit, you set `unbounded` yourself.
+
+`worstPriceMargin` permits and denies nothing. Stendar uses it for a market plan that gives no worst price. It reads the live quote from Coinbase and sets the worst price to the ask plus the margin for a buy, or the bid minus the margin for a sell. It rounds that price to the product's price increment toward the quote, but a buy's worst price stays at or above the ask and a sell's stays at or below the bid. With the default `0.01` and an ask of 60010 USD, a buy's worst price is 60610.1 USD. A plan that gives its own worst price keeps it.
 
 Amounts are in US dollars, the control currency. The per-order limit compares against the plan's worst-case notional, which includes the fee bound. Each rolling limit has a window, a whole number followed by `m`, `h`, or `d`, such as `1d`. The rolling limits count the orders on the same connection like this:
 
@@ -51,7 +54,7 @@ stendar capability-controls enable-live <connection-id> \
   --accept-weak-recovery
 ```
 
-`enable-live` turns on `liveExecutionEnabled` and `allowLiveTrading` and sets the other fields from its flags in one session. Every flag except `--accept-weak-recovery` is required:
+`enable-live` turns on `liveExecutionEnabled` and `allowLiveTrading` and sets the other fields from its flags in one session. Every flag except `--accept-weak-recovery` and `--worst-price-margin` is required:
 
 - `--order-types` lists `limit`, `market`, or both, separated by commas. The beta trades market orders only, so pass `--order-types market`. Listing `limit` does not unpause limit orders.
 - `--instruments` lists product IDs separated by commas. Pass `--any-instrument` instead to allow every product. Pass exactly one of the two.
@@ -59,6 +62,7 @@ stendar capability-controls enable-live <connection-id> \
 - `--rolling-notional` takes an amount and a window such as `1000/1d`, or `unbounded`.
 - `--rolling-orders` takes a count and a window such as `10/1d`, or `unbounded`.
 - `--accept-weak-recovery` sets `weakRecovery` to `accepted`. Without it, the controls refuse weak recovery and every Coinbase plan stays blocked.
+- `--worst-price-margin` sets `worstPriceMargin` from a percent such as `1%` or a decimal such as `0.01`, above 0 and below 100%. Without it, the current margin stays.
 
 The command asks for your login passphrase, then prints the live-execution disclosure:
 
@@ -114,17 +118,19 @@ stendar capability-controls narrow <connection-id> --document controls.json
     "rollingNotional": { "kind": "value", "notional": "500", "windowMilliseconds": 86400000 },
     "rollingOrderCount": { "kind": "value", "count": 5, "windowMilliseconds": 86400000 }
   },
-  "weakRecovery": "accepted"
+  "weakRecovery": "accepted",
+  "worstPriceMargin": "0.01"
 }
 ```
 
-In the file, a list of instruments is `{ "kind": "list", "instrumentIds": [...] }` and every product is `{ "kind": "any" }`. A limit is `{ "kind": "value", ... }`, `{ "kind": "unbounded" }`, or `{ "kind": "unset" }`, and windows are in milliseconds.
+In the file, a list of instruments is `{ "kind": "list", "instrumentIds": [...] }` and every product is `{ "kind": "any" }`. A limit is `{ "kind": "value", ... }`, `{ "kind": "unbounded" }`, or `{ "kind": "unset" }`, and windows are in milliseconds. A file without `worstPriceMargin` keeps the current margin.
 
 Every field in the new document must be narrower than or equal to the current one:
 
 - `false` is narrower than `true`, and `refused` is narrower than `accepted`.
 - A list is narrower when every entry is already in the current list. Any list is narrower than `any`.
 - For a limit, unset is narrower than an amount, and an amount is narrower than `unbounded`. A smaller amount or a longer window is narrower.
+- A smaller `worstPriceMargin` is narrower.
 
 Otherwise the command prints `not_narrower`, changes nothing, and exits `2`. On success it prints `narrowed` and the new controls.
 
@@ -253,11 +259,11 @@ stendar exchange plan \
 
 - `--account` is the books account that `stendar books balances` shows for the connection.
 - Size the order with exactly one of `--quantity`, in the base asset, or `--quote-notional`, in the quote asset.
-- A market order takes `--worst-price` and `immediate_or_cancel`. A limit order takes `--limit-price` and `good_til_cancelled`, but live limit orders are paused in the beta, so planning one with `--posture live_rail` returns `ORDER_TYPE_PAUSED`.
+- A market order takes `immediate_or_cancel`, and `--worst-price` when you choose the worst price yourself. Without `--worst-price`, Stendar sets it from the live quote and the connection's [`worstPriceMargin`](#capability-controls). When Coinbase gives no quote, the plan is blocked with `QUOTE_UNAVAILABLE`. A limit order takes `--limit-price` and `good_til_cancelled`, but live limit orders are paused in the beta, so planning one with `--posture live_rail` returns `ORDER_TYPE_PAUSED`.
 - `--posture` must be `live_rail` for a live connection.
 - `--validity` takes a duration such as `15m`, `2h`, or `1d`.
 
-A planned result prints the plan ID, the digest, the quantity, the price bound, the fee asset, rate, and bound, the worst-case notional, the expiry, the posture, the readiness checks, and the USDC warning when it applies. A blocked result prints the code, the message, and the control that failed.
+A planned result prints the plan ID, the digest, the quantity, the price bound, the quote and margin Stendar set the price bound from when the plan gave none, the fee asset, rate, and bound, the worst-case notional, the expiry, the posture, the readiness checks, and the USDC warning when it applies. A blocked result prints the code, the message, and the control that failed.
 
 When you intend to submit the plan for possible execution, propose it with the ID and digest the CLI printed.
 
@@ -267,4 +273,4 @@ stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Buy BTC
 
 The proposal goes through your policy and your standing authorizations. When it needs your approval, decide it at a terminal with `stendar proposals decide <action-id> --approve`, which shows the order's terms and asks you to type `yes`, or with `--reject`. Follow the order with `stendar actions show <action-id>`, and read its fills and fees with `stendar books orders`, `stendar books fills`, and `stendar books fees`.
 
-Agents plan and propose through the `exchange.plan` and `action.propose` operations, with the `exchange:plan` and `actions:propose` scopes. Only a human can turn on, narrow, or accept a change to the capability controls or the USDC rule, and you decide a proposal that still needs your decision in one of the [places to decide](/guides/financial-controls/#how-approvals-work).
+Agents plan and propose through the `exchange.plan` and `action.propose` operations, with the `exchange:plan` and `actions:propose` scopes. With `exchange:plan`, an agent also reads the bid and ask through `exchange.quote.read`. Only a human can turn on, narrow, or accept a change to the capability controls or the USDC rule, and you decide a proposal that still needs your decision in one of the [places to decide](/guides/financial-controls/#how-approvals-work).

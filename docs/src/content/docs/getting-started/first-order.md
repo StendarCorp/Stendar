@@ -51,17 +51,13 @@ If it prints `capability-controls-pending` instead, the request went to another 
 
 ## 3) Ask your agent for a plan
 
-Find the current BTC price on Coinbase and choose a worst price a little above it. The worst price is the highest price for one BTC that this buy accepts. Stendar divides your 10 USD by the worst price to set the quantity of BTC, so the order buys a little less than 10 USD of BTC at today's price.
-
 In your AI client, ask the agent in your own words, for example:
 
 ```text
-Use Stendar to plan a market buy of 10 USD of BTC on connection <connection-id>,
-account coinbase:live:<portfolio-uuid>, with a worst price of <price> USD.
-Show me the plan. Do not propose it yet.
+Use Stendar to plan a market buy of 10 USD of BTC. Show me the plan. Do not propose it yet.
 ```
 
-The agent calls `stendar_exchange_plan` with arguments like these:
+The agent finds your Coinbase connection and its account with a `connections.list` query, then calls `stendar_exchange_plan` with arguments like these:
 
 ```json
 {
@@ -73,12 +69,13 @@ The agent calls `stendar_exchange_plan` with arguments like these:
   "orderType": "market",
   "timeInForce": "immediate_or_cancel",
   "executionPosture": "live_rail",
-  "quoteNotional": "10",
-  "worstPrice": "<price>"
+  "quoteNotional": "10"
 }
 ```
 
-A plan places no order. When the result's `kind` is `planned`, the agent shows you the preview: the quantity of BTC, the price bound, the fee asset and the fee bound, the worst-case notional, and when the plan expires. A plan is valid for 15 minutes unless the agent asks for another validity.
+The worst price is the highest price for one BTC that this buy accepts. The agent gave none, so Stendar reads the live price from Coinbase and sets the worst price to the ask plus 1%, the default [worst-price margin](/guides/live-controls/#capability-controls). Stendar divides your 10 USD by the worst price to set the quantity of BTC, so the order buys a little less than 10 USD of BTC at today's price. To choose the worst price yourself, give the agent a price and it adds `worstPrice`.
+
+A plan places no order. When the result's `kind` is `planned`, the agent shows you the preview: the quantity of BTC, the price bound and the quote and margin Stendar set it from, the fee asset and the fee bound, the worst-case notional, and when the plan expires. A plan is valid for 15 minutes unless the agent asks for another validity.
 
 Check the readiness list in the result. Each check reads `pass`, `fail`, or `informative`. The policy and standing authorization checks read `informative` until the agent proposes. Every other check should read `pass`. A `fail` names the control that will deny the proposal, and [What every live order must pass](/guides/live-controls/#what-every-live-order-must-pass) says what changes it.
 
@@ -112,7 +109,7 @@ stendar proposals decide <action-id> --approve
 The command asks `Login passphrase: `. It then shows the proposed action:
 
 - The action ID, and the title, such as `Buy <quantity> BTC-USD`.
-- One row for each term: the account, the instrument, the side, the quantity, the order type, the worst price, the time in force, the completion, the fee bound, the valuation, the worst-case notional, the execution binding, the execution posture, and when the plan expires.
+- One row for each term: the account, the instrument, the side, the quantity, the order type, the worst price, the quote and margin Stendar set the worst price from when the agent gave none, the time in force, the completion, the fee bound, the valuation, the worst-case notional, the execution binding, the execution posture, and when the plan expires.
 - The consequences of approving, the fees, and when the request expires.
 
 When the terms do not fit on one screen, the command asks `Press Enter to see more of the proposal, or type no to stop: `. Press Enter to read on. Check that the quantity, the worst price, and the worst-case notional match the plan you saw. The command then asks `Approve this proposal? Type yes to continue: `. Type `yes`.

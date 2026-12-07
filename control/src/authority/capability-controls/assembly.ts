@@ -13,8 +13,9 @@ import {
   DEFAULT_CAPABILITY_CONTROLS,
   capabilityControlsChangedFields,
   isNarrowerOrEqual,
-  type CapabilityControlField,
+  type CapabilityControlDocumentField,
   type CapabilityControlsDocument,
+  type CapabilityControlsDocumentWire,
 } from './index.js';
 
 export const CAPABILITY_CONTROLS_NARROWED_EVENT_TYPE =
@@ -81,7 +82,7 @@ export interface CapabilityControlsNarrowedAuditRecord {
   readonly evidence: {
     readonly bindingId: string;
     readonly version: number;
-    readonly fields: readonly CapabilityControlField[];
+    readonly fields: readonly CapabilityControlDocumentField[];
     readonly document: CapabilityControlsDocument;
   };
 }
@@ -209,7 +210,7 @@ export const narrowCapabilityControls = (
     readonly access: CapabilityControlsPersistenceAccess;
     readonly bindingId: string;
     readonly workspaceId: string;
-    readonly document: CapabilityControlsDocument;
+    readonly document: CapabilityControlsDocumentWire;
     readonly expectedVersion: number;
     readonly humanId: HumanId;
     readonly recordedAt: string;

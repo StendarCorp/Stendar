@@ -22,6 +22,24 @@ export const CAPABILITY_CONTROL_FIELDS = [
 
 export type CapabilityControlField = (typeof CAPABILITY_CONTROL_FIELDS)[number];
 
+export const CAPABILITY_CONTROL_PARAMETERS = ['worstPriceMargin'] as const;
+
+export const CAPABILITY_CONTROL_DOCUMENT_FIELDS = [
+  ...CAPABILITY_CONTROL_FIELDS,
+  ...CAPABILITY_CONTROL_PARAMETERS,
+] as const;
+
+export type CapabilityControlDocumentField = (typeof CAPABILITY_CONTROL_DOCUMENT_FIELDS)[number];
+
+export const WorstPriceMarginSchema = z
+  .string()
+  .regex(/^0\.[0-9]{0,17}[1-9]$/u, {
+    message: 'the worst-price margin must be a decimal greater than 0 and less than 1',
+  })
+  .brand<'Decimal'>();
+
+export const DEFAULT_WORST_PRICE_MARGIN = WorstPriceMarginSchema.parse('0.01');
+
 export const ConnectionBindingIdSchema = z.string().regex(/^con_[0-9a-f]{32}$/u);
 
 export const LIVE_EXECUTION_DISCLOSURE = {
@@ -125,11 +143,21 @@ const documentSchema = (order: ListOrder) =>
     })
     .strict();
 
-export const CapabilityControlsDocumentSchema = documentSchema('canonical');
+export const CapabilityControlsDocumentSchema = documentSchema('canonical').extend({
+  worstPriceMargin: WorstPriceMarginSchema.default(DEFAULT_WORST_PRICE_MARGIN),
+});
 
-export const CapabilityControlsDocumentWireSchema = documentSchema('wire');
+export const CapabilityControlsDocumentWireSchema = documentSchema('wire').extend({
+  worstPriceMargin: WorstPriceMarginSchema.optional(),
+});
+
+export const CapabilityControlsStoredDocumentWireSchema = documentSchema('wire').extend({
+  worstPriceMargin: WorstPriceMarginSchema,
+});
 
 export type CapabilityControlsDocument = z.infer<typeof CapabilityControlsDocumentSchema>;
+
+export type CapabilityControlsDocumentWire = z.infer<typeof CapabilityControlsDocumentWireSchema>;
 
 export const DEFAULT_CAPABILITY_CONTROLS: CapabilityControlsDocument = {
   liveExecutionEnabled: false,
@@ -142,6 +170,7 @@ export const DEFAULT_CAPABILITY_CONTROLS: CapabilityControlsDocument = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: DEFAULT_WORST_PRICE_MARGIN,
 };
 
 type CapabilityControlLimits = CapabilityControlsDocument['limits'];
@@ -252,9 +281,13 @@ export const isNarrowerOrEqual = (
   perOrderNarrower(next.limits.perOrderNotional, current.limits.perOrderNotional) &&
   rollingNotionalNarrower(next.limits.rollingNotional, current.limits.rollingNotional) &&
   rollingOrderCountNarrower(next.limits.rollingOrderCount, current.limits.rollingOrderCount) &&
-  (next.weakRecovery === 'refused' || current.weakRecovery === 'accepted');
+  (next.weakRecovery === 'refused' || current.weakRecovery === 'accepted') &&
+  compareDecimal(next.worstPriceMargin, current.worstPriceMargin) <= 0;
 
-const fieldValue = (document: CapabilityControlsDocument, field: CapabilityControlField) => {
+const fieldValue = (
+  document: CapabilityControlsDocument,
+  field: CapabilityControlDocumentField,
+) => {
   switch (field) {
     case 'limits.perOrderNotional':
       return document.limits.perOrderNotional;
@@ -267,6 +300,7 @@ const fieldValue = (document: CapabilityControlsDocument, field: CapabilityContr
     case 'liveExecutionEnabled':
     case 'liveOrderTypes':
     case 'weakRecovery':
+    case 'worstPriceMargin':
     default:
       return document[field];
   }
@@ -275,8 +309,8 @@ const fieldValue = (document: CapabilityControlsDocument, field: CapabilityContr
 export const capabilityControlsChangedFields = (
   next: CapabilityControlsDocument,
   current: CapabilityControlsDocument,
-): readonly CapabilityControlField[] =>
-  CAPABILITY_CONTROL_FIELDS.filter(
+): readonly CapabilityControlDocumentField[] =>
+  CAPABILITY_CONTROL_DOCUMENT_FIELDS.filter(
     (field) =>
       JSON.stringify(fieldValue(next, field)) !== JSON.stringify(fieldValue(current, field)),
   );
@@ -308,7 +342,9 @@ export const CapabilityControlsDecisionNotesShape = {
     z
       .object({
         kind: z.literal('compared'),
-        fields: z.array(z.enum(CAPABILITY_CONTROL_FIELDS)).max(CAPABILITY_CONTROL_FIELDS.length),
+        fields: z
+          .array(z.enum(CAPABILITY_CONTROL_DOCUMENT_FIELDS))
+          .max(CAPABILITY_CONTROL_DOCUMENT_FIELDS.length),
       })
       .strict(),
     z.object({ kind: z.literal('not_compared') }).strict(),

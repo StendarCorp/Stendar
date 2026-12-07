@@ -86,13 +86,14 @@ Your agent can follow these steps once your client is connected. They check the 
        "orderType": "market",
        "timeInForce": "immediate_or_cancel",
        "executionPosture": "live_rail",
-       "quoteNotional": "50",
-       "worstPrice": "62000"
+       "quoteNotional": "50"
      }
    }
    ```
 
-   This example sizes a BTC buy from 50 USD at a worst price of 62,000 USD per BTC. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
+   This example sizes a BTC buy from 50 USD. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
+
+   The example gives no `worstPrice`, so Stendar sets it from Coinbase's live ask plus the connection's [`worstPriceMargin`](/guides/live-controls/#capability-controls), 1% by default, and sizes the order from it. The preview's `priceBound` is that worst price, and its `priceBoundSource` names the quote and the margin. The approval terms show the same source in a `Worst price set by` row. To choose the worst price yourself, add `worstPrice`. To answer a question such as "what is BTC at?", call `stendar_query` with `kind` set to `exchange.quote.read` and the `bindingId`, `accountId`, `baseAsset`, and `quoteAsset` arguments. It returns the bid, the ask, and when Coinbase gave them, and stores nothing.
 
 4. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
 

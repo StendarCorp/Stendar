@@ -20,6 +20,7 @@ import {
   commandEvidence,
   createAgentSession,
   enroll,
+  financialAgentScopes,
   freshIdentity,
   issueAgent,
   observedStdout,
@@ -42,12 +43,20 @@ const connectionLabel = 'Verifier market orders';
 const agentCredentialName = 'verifier-market-agent';
 const agentMcpStderrArtifact = 'market-05-agent-mcp-stderr.log';
 
+const fixtureQuote = { bid: '59990', ask: '60010' } as const;
+
+const defaultWorstPriceMargin = '0.01';
+
 const marketBuy = {
-  quoteNotional: '60.1',
-  worstPrice: '60100',
+  quoteNotional: '60.6101',
+  worstPrice: '60610.1',
   quantity: '0.001',
   fill: { size: '0.001', price: '60010', commission: '0.36006' },
 } as const;
+
+const daemonSetWorstPrice = `Worst price set by: "Stendar, from the ask of ${fixtureQuote.ask} USD plus a 1% margin"`;
+
+const humanBuy = { quoteNotional: '60.1', worstPrice: '60100' } as const;
 
 const marketSell = {
   quantity: '0.001',
@@ -77,7 +86,7 @@ const coinbaseMarketConfiguration: CoinbaseFixtureConfigurationInput = {
     },
   ],
   feeRates: { maker: '0.004', taker: '0.006' },
-  tickers: { [productId]: { bid: '59990', ask: '60010' } },
+  tickers: { [productId]: fixtureQuote },
   orders: [
     { fills: [marketBuy.fill], finalStatus: 'FILLED' },
     { fills: [marketSell.fill], finalStatus: 'FILLED' },
@@ -104,6 +113,18 @@ export interface MarketTradeObservation {
   readonly fixtureOrder: FixtureOrderView | null;
 }
 
+export interface AgentPricingObservation {
+  readonly listedAccountId: string | null;
+  readonly quote: { readonly bid: string | null; readonly ask: string | null };
+  readonly priceBound: string | null;
+  readonly priceBoundSource: {
+    readonly kind: string | null;
+    readonly quotePrice: string | null;
+    readonly margin: string | null;
+  };
+  readonly approvalNamesSource: boolean;
+}
+
 interface ControlDenial {
   readonly proposeKind: string;
   readonly deniedState: string | null;
@@ -127,6 +148,7 @@ export interface CoinbaseMarketOrderObservation {
     readonly liveOrderTypes: readonly string[];
   };
   readonly buy: MarketTradeObservation;
+  readonly agentPricing: AgentPricingObservation;
   readonly sell: MarketTradeObservation;
   readonly listedActions: readonly { readonly actionId: string; readonly state: string }[];
   readonly shownActionState: string | null;
@@ -230,6 +252,38 @@ const connectionFailures = (observed: CoinbaseMarketOrderObservation): string[] 
     failures.push(
       `the live order types were ${enableLive.liveOrderTypes.join(',')}, expected market`,
     );
+  }
+  return failures;
+};
+
+const agentPricingFailures = ({ agentPricing }: CoinbaseMarketOrderObservation): string[] => {
+  const failures: string[] = [];
+  if (agentPricing.listedAccountId !== accountId) {
+    failures.push(
+      `the agent's connections.list query gave the account ${String(agentPricing.listedAccountId)}, expected ${accountId}`,
+    );
+  }
+  if (
+    !sameAmount(agentPricing.quote.bid, fixtureQuote.bid) ||
+    !sameAmount(agentPricing.quote.ask, fixtureQuote.ask)
+  ) {
+    failures.push(
+      `the agent's exchange.quote.read query gave bid ${String(agentPricing.quote.bid)} and ask ${String(agentPricing.quote.ask)}, expected ${fixtureQuote.bid} and ${fixtureQuote.ask}`,
+    );
+  }
+  const source = agentPricing.priceBoundSource;
+  if (
+    !sameAmount(agentPricing.priceBound, marketBuy.worstPrice) ||
+    source.kind !== 'quote_and_margin' ||
+    !sameAmount(source.quotePrice, fixtureQuote.ask) ||
+    !sameAmount(source.margin, defaultWorstPriceMargin)
+  ) {
+    failures.push(
+      `the plan the agent gave no worst price had the price bound ${String(agentPricing.priceBound)} from ${JSON.stringify(source)}, expected ${marketBuy.worstPrice} from the ask ${fixtureQuote.ask} and the margin ${defaultWorstPriceMargin}`,
+    );
+  }
+  if (!agentPricing.approvalNamesSource) {
+    failures.push(`the approval terms did not show ${daemonSetWorstPrice}`);
   }
   return failures;
 };
@@ -376,6 +430,7 @@ export const coinbaseMarketOrderInvariants = (
       worstPrice: marketBuy.worstPrice,
     }),
   ),
+  verdict('market-agent-finds-account-and-worst-price', agentPricingFailures(observed)),
   verdict(
     'market-human-sell-by-quantity',
     tradeFailures('the human market sell', observed.sell, {
@@ -511,10 +566,56 @@ const humanPlanAndPropose = async (
 const toolResult = (call: McpToolCallEvidence): Readonly<Record<string, unknown>> | undefined =>
   recordOf(recordOf(call.structuredContent)?.result);
 
+const listedConnectionSchema = z.object({
+  items: z.array(z.object({ connectionId: z.string(), accountId: z.string() }).loose()),
+});
+
+const quoteSchema = z.object({ kind: z.literal('quote'), bid: z.string(), ask: z.string() });
+
+const previewSourceSchema = z.object({
+  preview: z.object({
+    priceBound: z.string(),
+    priceBoundSource: z.object({
+      kind: z.string(),
+      quotePrice: z.string().optional(),
+      margin: z.string().optional(),
+    }),
+  }),
+});
+
+type AgentPricing = Omit<AgentPricingObservation, 'approvalNamesSource'>;
+
+const answerOf = <T>(schema: z.ZodType<T>, call: McpToolCallEvidence, query: string): T => {
+  const parsed = schema.safeParse(toolResult(call));
+  if (!parsed.success) {
+    throw new Error(
+      `the agent's ${query} returned ${JSON.stringify(call.structuredContent ?? null)}`,
+    );
+  }
+  return parsed.data;
+};
+
+const unplannedBound = {
+  priceBound: null,
+  priceBoundSource: { kind: null, quotePrice: null, margin: null },
+} as const;
+
+const plannedBound = (planned: McpToolCallEvidence) => {
+  const { preview } = answerOf(previewSourceSchema, planned, 'planned exchange.plan');
+  return {
+    priceBound: preview.priceBound,
+    priceBoundSource: {
+      kind: preview.priceBoundSource.kind,
+      quotePrice: preview.priceBoundSource.quotePrice ?? null,
+      margin: preview.priceBoundSource.margin ?? null,
+    },
+  };
+};
+
 const agentPlanAndPropose = async (
   context: ScenarioContext,
   connectionId: string,
-): Promise<ProposalAttempt> => {
+): Promise<{ readonly attempt: ProposalAttempt; readonly pricing: AgentPricing }> => {
   const session = await openMcpStdioSession(
     scratchMcpLaunch(context, {
       credential: agentCredentialName,
@@ -523,33 +624,59 @@ const agentPlanAndPropose = async (
     }),
   );
   try {
+    const listed = await session.callTool({
+      name: 'stendar_query',
+      arguments: { kind: 'connections.list' },
+    });
+    const connection = answerOf(
+      listedConnectionSchema,
+      listed,
+      'connections.list query',
+    ).items.find((item) => item.connectionId === connectionId);
+    const listedAccountId = connection?.accountId ?? null;
+    const terms = {
+      bindingId: connection?.connectionId ?? connectionId,
+      accountId: listedAccountId ?? accountId,
+      baseAsset: 'BTC',
+      quoteAsset: 'USD',
+    };
+    const quoted = await session.callTool({
+      name: 'stendar_query',
+      arguments: { kind: 'exchange.quote.read', arguments: terms },
+    });
     const planned = await session.callTool({
       name: 'stendar_exchange_plan',
       arguments: {
-        bindingId: connectionId,
-        accountId,
-        baseAsset: 'BTC',
-        quoteAsset: 'USD',
+        ...terms,
         side: 'buy',
         orderType: 'market',
         timeInForce: 'immediate_or_cancel',
         executionPosture: rail,
         quoteNotional: marketBuy.quoteNotional,
-        worstPrice: marketBuy.worstPrice,
       },
     });
+    const quote = answerOf(quoteSchema, quoted, 'exchange.quote.read query');
     const plan = toolResult(planned);
     const planKind = planned.isError ? 'tool-error' : (textOf(plan?.kind) ?? 'unparsed');
+    const pricing: AgentPricing = {
+      listedAccountId,
+      quote: { bid: quote.bid, ask: quote.ask },
+      ...(planKind === 'planned' ? plannedBound(planned) : unplannedBound),
+    };
     const planQuantity = textOf(recordOf(plan?.preview)?.quantity);
     const planId = textOf(plan?.planId);
     const planDigest = textOf(plan?.planDigest);
+    const found = { list: listed, quote: quoted, plan: planned };
     if (planId === null || planDigest === null) {
       return {
-        kind: 'not-proposed',
-        planKind,
-        planQuantity,
-        proposeKind: 'not-proposed',
-        evidence: { plan: planned },
+        pricing,
+        attempt: {
+          kind: 'not-proposed',
+          planKind,
+          planQuantity,
+          proposeKind: 'not-proposed',
+          evidence: found,
+        },
       };
     }
     const proposed = await session.callTool({
@@ -563,10 +690,14 @@ const agentPlanAndPropose = async (
     const proposal = toolResult(proposed);
     const proposeKind = proposed.isError ? 'tool-error' : (textOf(proposal?.kind) ?? 'unparsed');
     const actionId = textOf(recordOf(proposal?.action)?.id);
-    const evidence = { plan: planned, propose: proposed };
-    return actionId === null
-      ? { kind: 'not-proposed', planKind, planQuantity, proposeKind, evidence }
-      : { kind: 'proposed', planKind, planQuantity, proposeKind, actionId, evidence };
+    const evidence = { ...found, propose: proposed };
+    return {
+      pricing,
+      attempt:
+        actionId === null
+          ? { kind: 'not-proposed', planKind, planQuantity, proposeKind, evidence }
+          : { kind: 'proposed', planKind, planQuantity, proposeKind, actionId, evidence },
+    };
   } finally {
     await session.close();
   }
@@ -583,7 +714,7 @@ const approveAndSettle = async (
   context: ScenarioContext,
   attempt: ProposalAttempt,
   artifacts: { readonly proposal: string; readonly settlement: string },
-): Promise<MarketTradeObservation> => {
+): Promise<{ readonly trade: MarketTradeObservation; readonly approvalTranscript: string }> => {
   context.writeEvidence(artifacts.proposal, serialized(attempt.evidence));
   const proposal = {
     planKind: attempt.planKind,
@@ -593,13 +724,16 @@ const approveAndSettle = async (
   if (attempt.kind === 'not-proposed') {
     context.writeEvidence(artifacts.settlement, serialized({ settled: null }));
     return {
-      ...proposal,
-      actionId: null,
-      decisionOutcome: null,
-      finalState: 'not-proposed',
-      filledQuantity: null,
-      createRequests: 0,
-      fixtureOrder: null,
+      approvalTranscript: '',
+      trade: {
+        ...proposal,
+        actionId: null,
+        decisionOutcome: null,
+        finalState: 'not-proposed',
+        filledQuantity: null,
+        createRequests: 0,
+        fixtureOrder: null,
+      },
     };
   }
   const createsBefore = await fixture.createRequests(context);
@@ -626,13 +760,16 @@ const approveAndSettle = async (
     }),
   );
   return {
-    ...proposal,
-    actionId: attempt.actionId,
-    decisionOutcome: textOf(recordOf(decided.output)?.outcome),
-    finalState: final.state ?? 'unparsed',
-    filledQuantity: final.filledQuantity,
-    createRequests: createsAfter - createsBefore,
-    fixtureOrder,
+    approvalTranscript: decided.result.stderr,
+    trade: {
+      ...proposal,
+      actionId: attempt.actionId,
+      decisionOutcome: textOf(recordOf(decided.output)?.outcome),
+      finalState: final.state ?? 'unparsed',
+      filledQuantity: final.filledQuantity,
+      createRequests: createsAfter - createsBefore,
+      fixtureOrder,
+    },
   };
 };
 
@@ -764,7 +901,7 @@ const deniedProposal = async (
   const attempt = await humanPlanAndPropose(
     context,
     connectionId,
-    { side: 'buy', quoteNotional: marketBuy.quoteNotional, worstPrice: marketBuy.worstPrice },
+    { side: 'buy', ...humanBuy },
     explanation,
   );
   const denied = attempt.kind === 'proposed' ? await showAction(context, attempt.actionId) : null;
@@ -824,7 +961,7 @@ const humanCancelFlow = async (context: ScenarioContext, connectionId: string) =
   const attempt = await humanPlanAndPropose(
     context,
     connectionId,
-    { side: 'buy', quoteNotional: marketBuy.quoteNotional, worstPrice: marketBuy.worstPrice },
+    { side: 'buy', ...humanBuy },
     'Verifier market buy the human cancels',
   );
   if (attempt.kind === 'not-proposed') {
@@ -896,7 +1033,10 @@ const runCoinbaseMarketOrder = async (context: ScenarioContext): Promise<Invaria
     'market-02-audit-initial.json',
     serialized({ verified: initialAuditVerified }),
   );
-  const agent = await issueAgent(context, 'Verifier market agent');
+  const agent = await issueAgent(context, 'Verifier market agent', [
+    ...financialAgentScopes,
+    'connections:read',
+  ]);
   writeCredentialFile(context, agent.secret, agentCredentialName);
   await waitForTrustedClock(
     createAgentSession(context, agent.secret),
@@ -906,11 +1046,20 @@ const runCoinbaseMarketOrder = async (context: ScenarioContext): Promise<Invaria
   const added = await addConnection(context);
   const { connectionId } = added;
   const enabled = await enableLive(context, connectionId);
-  const buy = await approveAndSettle(context, await agentPlanAndPropose(context, connectionId), {
+  const agentBuy = await agentPlanAndPropose(context, connectionId);
+  const { trade: buy, approvalTranscript } = await approveAndSettle(context, agentBuy.attempt, {
     proposal: 'market-05-agent-buy-plan-propose.json',
     settlement: 'market-06-buy-decide-final.json',
   });
-  const sell = await approveAndSettle(
+  const agentPricing = {
+    ...agentBuy.pricing,
+    approvalNamesSource: approvalTranscript.includes(daemonSetWorstPrice),
+  };
+  context.writeEvidence(
+    'market-06-buy-worst-price.json',
+    serialized({ agentPricing, expectedApprovalTerm: daemonSetWorstPrice }),
+  );
+  const { trade: sell } = await approveAndSettle(
     context,
     await humanPlanAndPropose(
       context,
@@ -936,6 +1085,7 @@ const runCoinbaseMarketOrder = async (context: ScenarioContext): Promise<Invaria
     connection: added.observation,
     enableLive: enabled,
     buy,
+    agentPricing,
     sell,
     ...listed,
     globalStop,
@@ -950,6 +1100,7 @@ export const coinbaseMarketOrderScenario: ScenarioModule = {
   invariantIds: [
     'market-connection-added-and-enabled',
     'market-agent-buy-by-quote-notional',
+    'market-agent-finds-account-and-worst-price',
     'market-human-sell-by-quantity',
     'market-actions-and-books',
     'market-global-stop-denies',
@@ -974,6 +1125,7 @@ export const coinbaseMarketOrderScenario: ScenarioModule = {
     'market-05-agent-buy-plan-propose.json',
     agentMcpStderrArtifact,
     'market-06-buy-decide-final.json',
+    'market-06-buy-worst-price.json',
     'market-07-human-sell-plan-propose.json',
     'market-08-sell-decide-final.json',
     'market-09-actions-books.json',

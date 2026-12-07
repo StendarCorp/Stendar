@@ -11,6 +11,7 @@ import {
   multiplyDecimal,
   parseDecimal,
   scaledToDecimal,
+  subtractDecimal,
   type Decimal,
   type EffectFacts,
 } from '@stendar/control/contracts';
@@ -102,7 +103,7 @@ const sizedInputs = (
         ...sharedInputFields,
         ...sizing,
         orderType: z.literal('market'),
-        worstPrice: positiveDecimal,
+        worstPrice: positiveDecimal.optional(),
       })
       .strict(),
   ]);
@@ -148,6 +149,40 @@ export const exchangeEffectFactsV2 = (envelope: ExchangeEnvelopeV2): EffectFacts
   worstCaseNotional: exchangeWorstCaseNotionalV2(envelope),
   count: 1,
 });
+
+const roundedToIncrement = (
+  value: Decimal,
+  increment: Decimal,
+  rounding: 'ceiling' | 'floor',
+): Decimal => {
+  const scaledIncrement = decimalToScaled(increment);
+  if (scaledIncrement <= 0n) throw new RangeError('the quote increment must be positive');
+  const scaled = decimalToScaled(value);
+  const whole = scaled / scaledIncrement;
+  const remainder = scaled % scaledIncrement;
+  const increments = rounding === 'ceiling' && remainder > 0n ? whole + 1n : whole;
+  return scaledToDecimal(increments * scaledIncrement);
+};
+
+export const worstPriceFromQuote = (input: {
+  readonly side: ExchangeEnvelopeV2['side'];
+  readonly bid: Decimal;
+  readonly ask: Decimal;
+  readonly margin: Decimal;
+  readonly quoteIncrement: Decimal;
+}): Decimal => {
+  if (input.side === 'buy') {
+    const bound = multiplyDecimal(input.ask, addDecimal(ONE_DECIMAL, input.margin), 'floor');
+    return maxDecimal(
+      roundedToIncrement(bound, input.quoteIncrement, 'floor'),
+      roundedToIncrement(input.ask, input.quoteIncrement, 'ceiling'),
+    );
+  }
+  const bound = multiplyDecimal(input.bid, subtractDecimal(ONE_DECIMAL, input.margin), 'ceiling');
+  const ceiling = roundedToIncrement(input.bid, input.quoteIncrement, 'floor');
+  const rounded = roundedToIncrement(bound, input.quoteIncrement, 'ceiling');
+  return compareDecimal(rounded, ceiling) > 0 ? ceiling : rounded;
+};
 
 export const quantityFromQuoteNotional = (input: {
   readonly quoteNotional: Decimal;

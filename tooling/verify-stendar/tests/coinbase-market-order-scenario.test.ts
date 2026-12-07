@@ -47,7 +47,14 @@ const passing: CoinbaseMarketOrderObservation = {
     confirmed: true,
     liveOrderTypes: ['market'],
   },
-  buy: trade('BUY', '60100.00'),
+  buy: trade('BUY', '60610.10'),
+  agentPricing: {
+    listedAccountId: 'coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
+    quote: { bid: '59990', ask: '60010.00' },
+    priceBound: '60610.1',
+    priceBoundSource: { kind: 'quote_and_margin', quotePrice: '60010', margin: '0.01' },
+    approvalNamesSource: true,
+  },
   sell: trade('SELL', '59900'),
   listedActions: [
     { actionId: 'act_buy', state: 'succeeded' },
@@ -147,7 +154,7 @@ describe('coinbase-market-order invariants', () => {
     expect(
       failedIds({
         ...passing,
-        buy: trade('BUY', '60100', {
+        buy: trade('BUY', '60610.1', {
           fixtureOrder: {
             side: 'BUY',
             orderType: 'SOR_LIMIT_IOC',
@@ -161,13 +168,53 @@ describe('coinbase-market-order invariants', () => {
 
   it('market-agent-buy-by-quote-notional fails when the quote notional sizes a quantity other than the expected base amount', () => {
     expect(
-      failedIds({ ...passing, buy: trade('BUY', '60100', { planQuantity: '0.00100001' }) }),
+      failedIds({ ...passing, buy: trade('BUY', '60610.1', { planQuantity: '0.00100001' }) }),
     ).toEqual(['market-agent-buy-by-quote-notional']);
   });
 
   it('market-agent-buy-by-quote-notional fails when one approval sends two create requests to Coinbase', () => {
-    expect(failedIds({ ...passing, buy: trade('BUY', '60100', { createRequests: 2 }) })).toEqual([
+    expect(failedIds({ ...passing, buy: trade('BUY', '60610.1', { createRequests: 2 }) })).toEqual([
       'market-agent-buy-by-quote-notional',
+    ]);
+  });
+
+  it('market-agent-buy-by-quote-notional fails when the order reaches Coinbase limited at a worst price other than the one Stendar set from the ask', () => {
+    expect(failedIds({ ...passing, buy: trade('BUY', '60100') })).toEqual([
+      'market-agent-buy-by-quote-notional',
+    ]);
+  });
+
+  it.each([
+    [
+      'the connection list gives the agent no account',
+      { ...passing.agentPricing, listedAccountId: null },
+    ],
+    [
+      'the quote read gives a bid other than the fixture bid',
+      { ...passing.agentPricing, quote: { bid: '59000', ask: '60010' } },
+    ],
+    [
+      'the plan carries the worst price as if the agent had given it',
+      {
+        ...passing.agentPricing,
+        priceBoundSource: { kind: 'requested', quotePrice: null, margin: null },
+      },
+    ],
+    [
+      'Stendar sets the worst price with a margin other than the 1% default',
+      {
+        ...passing.agentPricing,
+        priceBound: '61210.2',
+        priceBoundSource: { kind: 'quote_and_margin', quotePrice: '60010', margin: '0.02' },
+      },
+    ],
+    [
+      'the approval terms do not say Stendar set the worst price',
+      { ...passing.agentPricing, approvalNamesSource: false },
+    ],
+  ])('market-agent-finds-account-and-worst-price fails when %s', (_case, agentPricing) => {
+    expect(failedIds({ ...passing, agentPricing })).toEqual([
+      'market-agent-finds-account-and-worst-price',
     ]);
   });
 

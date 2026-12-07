@@ -37,6 +37,7 @@ import {
 } from './coinbase-exchange-fixture.js';
 import {
   approveProposal,
+  beginProposalDecision,
   issueAgent,
   M3_AGENT_SCOPES,
   type Human,
@@ -491,6 +492,31 @@ describe('M5 operations in the production composition', () => {
       observedAt: matching.any(String),
     });
     expect(storedPlanCount(layout)).toBe(before);
+  }, 240_000);
+
+  it('sets the worst price of a market buy the agent gave none to 101.5, the Coinbase ask of 100.5 plus the default 1% margin, and tells the deciding human that Stendar set it', async () => {
+    const { daemon, human, secret, connectionId } = await permittedConnection();
+    const { worstPrice: _agentBound, ...withoutWorstPrice } = buyInput(connectionId);
+
+    const planned = await plannedFor(daemon, secret, withoutWorstPrice);
+    expect(planned.preview).toMatchObject({
+      orderType: 'market',
+      priceBound: '101.5',
+      priceBoundSource: { kind: 'quote_and_margin', quotePrice: '100.5', margin: '0.01' },
+    });
+    const actionId = await propose(daemon, secret, planned);
+    const { challenge } = await beginProposalDecision(daemon, human, actionId);
+
+    expect(recordOf(recordOf(challenge.prompt)?.material)?.lines).toEqual(
+      matching.arrayContaining([
+        { label: 'Worst price', value: '101.5 USD', disclosureClass: 'terms' },
+        {
+          label: 'Worst price set by',
+          value: 'Stendar, from the ask of 100.5 USD plus a 1% margin',
+          disclosureClass: 'terms',
+        },
+      ]),
+    );
   }, 240_000);
 
   it('searches Coinbase by client order ID for an order whose submission response was lost, in reconciliation and again when the agent cancels it, and never sends the order twice', async () => {

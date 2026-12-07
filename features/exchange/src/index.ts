@@ -44,6 +44,8 @@ export {
   ExchangePlanBlockerControlSchema,
   ExchangePlanBlockerSchema,
   ExchangePreviewV2Schema,
+  ExchangePriceBoundSourceSchema,
+  exchangePriceBoundSourceText,
   ExchangeReadinessEntrySchema,
   ExchangeReadinessSchema,
   STABLECOIN_PARITY_TURN_OFF_COMMAND,
@@ -55,6 +57,7 @@ export type {
   ExchangePlanV2Preparation,
   ExchangePlanV2Result,
   ExchangePreviewV2,
+  ExchangePriceBoundSource,
   ExchangeReadinessControl,
   ExchangeReadinessEntry,
 } from './planning-v2.js';
