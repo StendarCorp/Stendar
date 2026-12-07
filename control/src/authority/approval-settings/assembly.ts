@@ -8,7 +8,7 @@ import {
 } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
 import type { TransactionContext } from '../../resources/index.js';
-import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '../proposals/index.js';
+import { ACTIONS_APPROVE_ON_CARD_SCOPE, holdsCardScope } from '../proposals/index.js';
 import {
   AGENT_CARD_APPROVALS_KINDS,
   AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS,
@@ -16,7 +16,7 @@ import {
   AgentCardApprovalsSchema,
   agentCardApprovalsState,
   type AgentCardApprovals,
-  type AgentCardApprovalsEntry,
+  type AgentCardApprovalsListed,
   type AgentCardApprovalsRequest,
   type AgentCardApprovalsSetResult,
   type AgentCardApprovalsSetting,
@@ -458,10 +458,10 @@ const agentCardSettingFromRow = (row: Row): AgentCardApprovalsSetting => {
 
 const agentCardColumns = 'a.state, a.cap_kind, a.amount, a.ends_at, a.version';
 
-const holdsCardScope = (scopesJson: unknown): boolean => {
+const storedScopesHoldCardScope = (scopesJson: unknown): boolean => {
   if (typeof scopesJson !== 'string') return false;
   const scopes = z.array(z.string()).safeParse(parseJsonAnySpelling(scopesJson));
-  return scopes.success && scopes.data.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+  return scopes.success && holdsCardScope(scopes.data);
 };
 
 export const readAgentCardApprovals = (
@@ -483,31 +483,43 @@ export const listAgentCardApprovals = (
     readonly recordedAt: string;
     readonly clock: CardApprovalClock;
   },
-): readonly AgentCardApprovalsEntry[] =>
-  input.access
+): Omit<AgentCardApprovalsListed, 'kind'> => {
+  const now = Date.parse(input.recordedAt);
+  const listed = input.access
     .queryRows(
       context,
-      `SELECT c.id, c.scopes_json, p.display_name, ${agentCardColumns}
+      `SELECT c.id, c.scopes_json, c.expires_at, p.display_name, ${agentCardColumns}
        FROM stendar_identity_credentials c
        JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
        LEFT JOIN ${agentCardTable} a ON a.credential_id = c.id
-       WHERE c.revoked_at IS NULL AND c.expires_at > ?
+       WHERE c.revoked_at IS NULL
        ORDER BY c.issued_at, c.id`,
-      [new Date(Date.parse(input.recordedAt)).toISOString()],
     )
-    .filter((row) => holdsCardScope(row.scopes_json))
+    .filter((row) => storedScopesHoldCardScope(row.scopes_json))
     .map((row) => {
       const setting = agentCardSettingFromRow(row);
-      if (typeof row.id !== 'string' || typeof row.display_name !== 'string') {
+      if (
+        typeof row.id !== 'string' ||
+        typeof row.display_name !== 'string' ||
+        typeof row.expires_at !== 'string'
+      ) {
         throw new ApprovalSettingsStoredFactError({ settingKey: 'agent_card_approvals' });
       }
       return {
-        credentialId: row.id,
-        displayName: row.display_name,
-        ...setting,
-        state: agentCardApprovalsState({ approvals: setting.approvals, clock: input.clock }),
+        expired: Date.parse(row.expires_at) <= now,
+        entry: {
+          credentialId: row.id,
+          displayName: row.display_name,
+          ...setting,
+          state: agentCardApprovalsState({ approvals: setting.approvals, clock: input.clock }),
+        },
       };
     });
+  return {
+    agents: listed.filter((row) => !row.expired).map((row) => row.entry),
+    expired: listed.filter((row) => row.expired).map((row) => row.entry),
+  };
+};
 
 type RequestedEnd =
   | { readonly kind: 'end'; readonly endsAt: string | null }
@@ -626,7 +638,7 @@ export const turnAgentCardApprovalsOffOnCardScopeChange = (
   )[0];
   if (
     credential === undefined ||
-    holdsCardScope(credential.scopes_json) === input.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
+    storedScopesHoldCardScope(credential.scopes_json) === holdsCardScope(input.scopes)
   ) {
     return;
   }
@@ -669,7 +681,7 @@ export const setAgentCardApprovals = (
   if (input.request.kind === 'off' && current.approvals.kind === 'off') {
     return { kind: 'set', credentialId: input.credentialId, setting: current };
   }
-  if (input.request.kind === 'on' && !holdsCardScope(credential.scopes_json)) {
+  if (input.request.kind === 'on' && !storedScopesHoldCardScope(credential.scopes_json)) {
     return { kind: 'not_eligible' };
   }
   if (current.version !== input.expectedVersion) {

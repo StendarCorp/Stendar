@@ -193,7 +193,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       resource.read((context) =>
         Effect.map(financialNow(context, { clock, access }), (now) => ({
           kind: 'listed' as const,
-          agents: listAgentCardApprovals(context, {
+          ...listAgentCardApprovals(context, {
             access,
             recordedAt: now.recordedAt,
             clock: now,

@@ -11,7 +11,10 @@ import {
 } from '@stendar/control/doctor';
 import { Effect } from 'effect';
 
-export type AgentCardApprovalsReader = () => Effect.Effect<AgentCardApprovalsListed, unknown>;
+export type AgentCardApprovalsReader = () => Effect.Effect<
+  Pick<AgentCardApprovalsListed, 'kind' | 'agents'>,
+  unknown
+>;
 
 const causes = {
   on: 'agent_card_approvals_on',

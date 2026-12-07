@@ -67,6 +67,9 @@ export type ProposalDecisionProof =
 
 export const ACTIONS_APPROVE_ON_CARD_SCOPE = 'actions:approve-on-card' as const;
 
+export const holdsCardScope = (scopes: readonly string[]): boolean =>
+  scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+
 export type ApprovalRouteChannelKind =
   | { readonly channelKind: 'telegram' }
   | { readonly channelKind: 'paired-phone'; readonly passkeyRegistered: boolean };

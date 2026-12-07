@@ -212,6 +212,7 @@ export type AgentCardApprovalsEntry = z.infer<typeof AgentCardApprovalsEntrySche
 export interface AgentCardApprovalsListed {
   readonly kind: 'listed';
   readonly agents: readonly AgentCardApprovalsEntry[];
+  readonly expired: readonly AgentCardApprovalsEntry[];
 }
 
 export type CardApprovalClock =

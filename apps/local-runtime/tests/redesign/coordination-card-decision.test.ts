@@ -732,6 +732,37 @@ describe('agent card approval settings', () => {
     });
   });
 
+  it('lists an unrevoked credential that has expired under expired, with its stored setting, and leaves it out of the agents', async () => {
+    await withCards(async (harness) => {
+      harness.financial.readings.wallClockMilliseconds += day;
+      harness.financial.readings.monotonicMilliseconds += day;
+
+      const listed = await Effect.runPromise(authorityPrograms(harness).listAgentCardApprovals());
+
+      expect(listed.agents).toStrictEqual([]);
+      expect(
+        [...listed.expired].sort((left, right) =>
+          left.displayName.localeCompare(right.displayName),
+        ),
+      ).toStrictEqual([
+        {
+          credentialId: harness.agentNeverSet.credentialId,
+          displayName: 'Remote agent',
+          approvals: { kind: 'off' },
+          version: 0,
+          state: 'off',
+        },
+        {
+          credentialId: harness.agent.credentialId,
+          displayName: 'Trading agent',
+          approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null },
+          version: 1,
+          state: 'on',
+        },
+      ]);
+    });
+  });
+
   it('answers unknown_credential when the human sets card approvals for an expired credential', async () => {
     await withCards(async (harness) => {
       harness.financial.readings.wallClockMilliseconds += day;

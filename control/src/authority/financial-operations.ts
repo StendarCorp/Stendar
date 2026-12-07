@@ -34,6 +34,7 @@ import {
   AgentCardApprovalsRequestSchema,
   AgentCardApprovalsSettingSchema,
   AgentCardCredentialIdSchema,
+  type AgentCardApprovalsEntry,
   type AgentCardApprovalsListed,
   type AgentCardApprovalsRequest,
   type AgentCardApprovalsSetResult,
@@ -953,12 +954,13 @@ export const cardApprovalCapSetContract = {
 export const agentCardApprovalsListContract = {
   ...contractBase(
     AGENT_CARD_APPROVALS_LIST_OPERATION,
-    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time. While the daemon's clock is untrusted, a setting that is on has the state unknown",
+    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time. While the daemon's clock is untrusted, a setting that is on has the state unknown. Expired lists each unrevoked credential with the card scope that has expired, with the setting it held, so that a credential that replaces it can keep that setting; no card from an expired credential approves anything",
     emptyInput,
     z
       .object({
         kind: z.literal('listed'),
         agents: z.array(AgentCardApprovalsEntrySchema),
+        expired: z.array(AgentCardApprovalsEntrySchema),
       })
       .strict(),
     ['operation-reference.v1'],
@@ -1853,15 +1855,17 @@ export const createFinancialAuthorityOperations = (
     handler: async (_input, context) => {
       humanCallerId(context);
       const result = await Effect.runPromise(dependencies.listAgentCardApprovals());
+      const entryView = (agent: AgentCardApprovalsEntry) => ({
+        credentialId: agent.credentialId,
+        displayName: agent.displayName,
+        approvals: agent.approvals,
+        version: agent.version,
+        state: agent.state,
+      });
       return {
         kind: result.kind,
-        agents: result.agents.map((agent) => ({
-          credentialId: agent.credentialId,
-          displayName: agent.displayName,
-          approvals: agent.approvals,
-          version: agent.version,
-          state: agent.state,
-        })),
+        agents: result.agents.map(entryView),
+        expired: result.expired.map(entryView),
       };
     },
   }),
