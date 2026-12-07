@@ -1042,6 +1042,26 @@ describe('stendar mcp setup card approvals', () => {
     );
   });
 
+  it('leaves card approvals off and exits 3 when the daemon does not answer about the card setting of the credential a re-run replaces', async () => {
+    writeOldCredentialFile();
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        agentCards: (input) => {
+          const wanted = record(input)?.credentialIds;
+          return Array.isArray(wanted) && wanted.includes(oldId) ? { kind: 'refused' } : undefined;
+        },
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(3);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, because Stendar could not read from the daemon the card setting of the credential this one replaces, so it carried none over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
   it('finds the credential it replaces from the daemon when the credential file is gone, keeps card approvals off as that credential had them, and revokes it', async () => {
     const setup = await setUp(
       commandFor('codex'),

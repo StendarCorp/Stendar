@@ -181,6 +181,10 @@ export type ListedAgents = AgentCardApprovalsListed['agents'];
 
 export type CardSettings = ReadonlyMap<string, AgentCardApprovalsEntry>;
 
+export type CardSettingsRead =
+  | { readonly kind: 'read'; readonly settings: CardSettings }
+  | { readonly kind: 'unread' };
+
 const cardListOf = parsedBy(AgentCardApprovalsListedSchema);
 
 const setReadOf = parsedBy(AgentCardApprovalsSetResultSchema);
@@ -222,34 +226,43 @@ export type CardApprovalsView =
 const readCardList = (
   connection: CardApprovalsConnection,
   input: AgentCardApprovalsListInput,
-): Effect.Effect<AgentCardApprovalsListed | undefined> =>
+): Effect.Effect<Answer<AgentCardApprovalsListed>> =>
   changeState(
     connection,
     {
-      succeeded: (result: unknown) => {
-        const listed = readable(result, cardListOf);
-        return Effect.succeed(listed.kind === 'read' ? listed.value : undefined);
-      },
-      refused: () => Effect.succeed(undefined),
-      outcomeUnknown: () => Effect.succeed(undefined),
+      succeeded: (result: unknown) => Effect.succeed(readable(result, cardListOf)),
+      refused: () => Effect.succeed<Answer<AgentCardApprovalsListed>>(unreadable),
+      outcomeUnknown: () => Effect.succeed<Answer<AgentCardApprovalsListed>>(unreadable),
     },
     AGENT_CARD_APPROVALS_LIST_OPERATION,
     input,
-  ).pipe(Effect.orElseSucceed(() => undefined));
+  ).pipe(Effect.orElseSucceed((): Answer<AgentCardApprovalsListed> => unreadable));
 
 export const readAgentCardApprovals = (
   connection: CardApprovalsConnection,
 ): Effect.Effect<ListedAgents | undefined> =>
-  Effect.map(readCardList(connection, {}), (listed) => listed?.agents);
+  Effect.map(readCardList(connection, {}), (listed) =>
+    listed.kind === 'read' ? listed.value.agents : undefined,
+  );
 
 export const readCardSettings = (
   connection: CardApprovalsConnection,
   credentialIds: readonly string[],
-): Effect.Effect<CardSettings | undefined> =>
-  Effect.map(readCardList(connection, { credentialIds: [...credentialIds] }), (listed) =>
-    listed === undefined
-      ? undefined
-      : new Map([...listed.agents, ...listed.expired].map((entry) => [entry.credentialId, entry])),
+): Effect.Effect<CardSettingsRead> =>
+  Effect.map(
+    readCardList(connection, { credentialIds: [...credentialIds] }),
+    (listed): CardSettingsRead =>
+      listed.kind === 'read'
+        ? {
+            kind: 'read',
+            settings: new Map(
+              [...listed.value.agents, ...listed.value.expired].map((entry) => [
+                entry.credentialId,
+                entry,
+              ]),
+            ),
+          }
+        : { kind: 'unread' },
   );
 
 const listedView = (
@@ -353,7 +366,7 @@ type CardSettingSource =
 type LeftOffReason =
   | { readonly kind: 'default' | 'all-revoked' }
   | { readonly kind: 'lookup-failed'; readonly flags: CardApprovalsFlags }
-  | { readonly kind: 'carried' | 'unseen'; readonly replacedCount: number }
+  | { readonly kind: 'carried' | 'unseen' | 'settings-unread'; readonly replacedCount: number }
   | { readonly kind: 'ended'; readonly replacedCount: number; readonly endsAt: string };
 
 type NewCredentialChoice =
@@ -361,7 +374,7 @@ type NewCredentialChoice =
   | { readonly kind: 'keep-off'; readonly reason: LeftOffReason };
 
 type ReplacedSetting =
-  | { readonly kind: 'off' | 'unread' }
+  | { readonly kind: 'off' | 'unseen' | 'unread' }
   | {
       readonly kind: 'on';
       readonly cap: AgentCardCap;
@@ -371,11 +384,12 @@ type ReplacedSetting =
 
 const replacedSettingOf = (
   credential: ReplacedCredential,
-  settings: CardSettings | undefined,
+  read: CardSettingsRead | undefined,
 ): ReplacedSetting => {
-  const entry = settings?.get(credential.credentialId);
+  if (read?.kind === 'unread') return { kind: 'unread' };
+  const entry = read?.settings.get(credential.credentialId);
   if (entry === undefined) {
-    return holdsCardScope(credential.scopes) ? { kind: 'unread' } : { kind: 'off' };
+    return holdsCardScope(credential.scopes) ? { kind: 'unseen' } : { kind: 'off' };
   }
   return entry.approvals.kind === 'off'
     ? { kind: 'off' }
@@ -401,6 +415,9 @@ const carriedChoice = (
   const settings = lookup.credentials.map((credential) =>
     replacedSettingOf(credential, lookup.cardSettings),
   );
+  if (settings.some((setting) => setting.kind === 'unread')) {
+    return { kind: 'keep-off', reason: { kind: 'settings-unread', replacedCount } };
+  }
   if (settings.some((setting) => setting.kind === 'off')) {
     return { kind: 'keep-off', reason: { kind: 'carried', replacedCount } };
   }
@@ -475,7 +492,9 @@ const storedView = (
   Effect.map(
     readCardList(connection, { credentialIds: [credentialId] }),
     (listed): CardApprovalsView =>
-      listedView(credentialId, listed?.agents) ?? { state: 'not_checked' },
+      listedView(credentialId, listed.kind === 'read' ? listed.value.agents : undefined) ?? {
+        state: 'not_checked',
+      },
   );
 
 const leftOff = (
@@ -576,6 +595,8 @@ const leftOffText = (subject: string, credentialId: string, reason: LeftOffReaso
       return `Card approvals stay off for ${subject}, as they were for ${someReplacedText(reason.replacedCount)}. ${run}`;
     case 'unseen':
       return `Card approvals stay off for ${subject}, because Stendar found no card setting for ${someReplacedText(reason.replacedCount)}, so it carried none over. ${run}`;
+    case 'settings-unread':
+      return `Card approvals stay off for ${subject}, because Stendar could not read from the daemon the card setting of ${someReplacedText(reason.replacedCount)}, so it carried none over. ${run}`;
     case 'ended':
       return `Card approvals stay off for ${subject}, because the setting carried over from ${replacedText(reason.replacedCount)} ended at ${reason.endsAt}. ${run}`;
     case 'lookup-failed':
@@ -658,8 +679,11 @@ const newCredentialCardApprovalsView = (cards: NewCredentialCardApprovals): Card
 const newCredentialCardApprovalsExitCode = (cards: NewCredentialCardApprovals): number => {
   switch (cards.kind) {
     case 'set':
-    case 'left-off':
       return integrationExitCodes.success;
+    case 'left-off':
+      return cards.reason.kind === 'settings-unread'
+        ? integrationExitCodes.protocolError
+        : integrationExitCodes.success;
     case 'not-set':
       return integrationExitCodes.protocolError;
     case 'outcome-unknown':

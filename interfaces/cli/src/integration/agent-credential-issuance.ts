@@ -27,7 +27,7 @@ import {
   text,
 } from './curated-support.js';
 import { sameTermsDeclined } from './curated-same-terms.js';
-import { readCardSettings, type CardSettings } from './agent-card-approvals.js';
+import { readCardSettings, type CardSettingsRead } from './agent-card-approvals.js';
 import {
   bindingTo,
   listedCredentials,
@@ -205,7 +205,7 @@ export type ReplacedLookup =
   | {
       readonly kind: 'unrevoked';
       readonly credentials: readonly [ReplacedCredential, ...ReplacedCredential[]];
-      readonly cardSettings: CardSettings | undefined;
+      readonly cardSettings: CardSettingsRead | undefined;
     };
 
 type FileBinding = 'other-agent' | 'unlisted' | 'unread' | 'lookup-failed';
