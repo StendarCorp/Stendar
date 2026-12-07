@@ -392,6 +392,30 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
     ]);
   });
 
+  it('reads a test that failed by throwing a value other than an error as an error, not as an assertion failure', () => {
+    const { root } = report([]);
+    const written = report([
+      {
+        name: join(root, 'tests/a.test.ts'),
+        message: '',
+        assertionResults: [
+          { fullName: 'tests/a.test.ts', status: 'failed', failureMessages: [null] },
+        ],
+      },
+    ]);
+    const read = () =>
+      readTestReport({ tree: root, files: ['tests/a.test.ts'], report: written.path, status: 1 });
+    expect(read).not.toThrow();
+    expect(read()).toEqual([
+      {
+        file: 'tests/a.test.ts',
+        test: 'tests/a.test.ts',
+        outcome: 'error',
+        message: 'the test threw a value that is not an Error',
+      },
+    ]);
+  });
+
   it('marks every file as an error when Vitest fails without any failing test', () => {
     const { root } = report([]);
     const written = report([file(root, 'tests/a.test.ts', 'passed')]);

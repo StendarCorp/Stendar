@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
-  CAPABILITY_CONTROL_FIELDS,
+  CAPABILITY_CONTROL_DOCUMENT_FIELDS,
   CapabilityControlsDecisionNotesShape,
   CapabilityControlsDocumentSchema,
   DEFAULT_CAPABILITY_CONTROLS,
@@ -27,6 +27,7 @@ const permissive: CapabilityControlsDocument = CapabilityControlsDocumentSchema.
     rollingOrderCount: { kind: 'value', count: 10, windowMilliseconds: 86_400_000 },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 });
 
 const document = (changes: Record<string, unknown>): CapabilityControlsDocument =>
@@ -43,7 +44,7 @@ const order = {
 };
 
 describe('capability controls document', () => {
-  it('the default document denies live execution: both flags off, no order types, an empty instrument list, every limit unset, and weak recovery refused', () => {
+  it('the default document denies live execution: both flags off, no order types, an empty instrument list, every limit unset, and weak recovery refused, with a worst-price margin of 0.01', () => {
     expect(DEFAULT_CAPABILITY_CONTROLS).toStrictEqual({
       liveExecutionEnabled: false,
       allowLiveTrading: false,
@@ -55,10 +56,24 @@ describe('capability controls document', () => {
         rollingOrderCount: { kind: 'unset' },
       },
       weakRecovery: 'refused',
+      worstPriceMargin: '0.01',
     });
     expect(CapabilityControlsDocumentSchema.safeParse(DEFAULT_CAPABILITY_CONTROLS).success).toBe(
       true,
     );
+  });
+
+  it.each([
+    ['a zero margin', '0'],
+    ['a margin of one', '1'],
+    ['a margin above one', '1.5'],
+    ['a negative margin', '-0.01'],
+    ['a non-canonical margin', '0.010'],
+    ['a numeric margin', 0.01],
+  ])('the document schema rejects %s', (_case, worstPriceMargin) => {
+    expect(
+      CapabilityControlsDocumentSchema.safeParse({ ...permissive, worstPriceMargin }).success,
+    ).toBe(false);
   });
 
   it.each([
@@ -301,6 +316,7 @@ describe('capability controls narrowness', () => {
         permissive,
       ],
       ['refused narrower than accepted', document({ weakRecovery: 'refused' }), permissive],
+      ['a smaller worst-price margin', document({ worstPriceMargin: '0.005' }), permissive],
       ['an identical document', permissive, permissive],
       ['the defaults under any document', DEFAULT_CAPABILITY_CONTROLS, permissive],
     ];
@@ -414,6 +430,16 @@ describe('capability controls decision notes', () => {
     expect(notes.changes).toStrictEqual({ kind: 'compared', fields: [field] });
   });
 
+  it('a change to the worst-price margin alone is the only field the notes name', () => {
+    const notes = capabilityControlsDecisionNotes({
+      document: document({ worstPriceMargin: '0.02' }),
+      baseline: permissive,
+    });
+
+    expect(notes.changes).toStrictEqual({ kind: 'compared', fields: ['worstPriceMargin'] });
+    expect(notesSchema.safeParse(notes).success).toBe(true);
+  });
+
   it('the notes shape accepts the notes the module produces with and without a baseline and with one or two disclosures', () => {
     const produced = [
       capabilityControlsDecisionNotes({ document: permissive, baseline: null }),
@@ -440,7 +466,10 @@ describe('capability controls decision notes', () => {
     [
       'more fields than the document has',
       {
-        changes: { kind: 'compared', fields: [...CAPABILITY_CONTROL_FIELDS, 'weakRecovery'] },
+        changes: {
+          kind: 'compared',
+          fields: [...CAPABILITY_CONTROL_DOCUMENT_FIELDS, 'weakRecovery'],
+        },
         disclosures: [LIVE_EXECUTION_DISCLOSURE],
       },
     ],

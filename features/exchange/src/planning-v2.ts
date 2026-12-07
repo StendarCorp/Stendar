@@ -8,8 +8,10 @@ import { SECRET_MATERIAL_SHAPED_CODE } from '@stendar/control/authority/control-
 import {
   CAPABILITY_CONTROL_FIELDS,
   ConnectionBindingIdSchema,
+  WorstPriceMarginSchema,
   capabilityControlReference,
   evaluateCapabilityControls,
+  worstPriceMarginPercent,
   type CapabilityControlField,
   type CapabilityControlsDocument,
 } from '@stendar/control/authority/capability-controls';
@@ -34,6 +36,7 @@ import {
   ExchangeQuoteSchema,
   exchangeFeeAssetFor,
   exchangeOrderShapeSupported,
+  readInstrumentQuote,
   type ExchangeExecutionBinding,
   type ExchangeOrderRequest,
   type ExchangePlanningContext,
@@ -48,6 +51,7 @@ import {
   exchangePlanDigestV2,
   exchangeRateFeeBound,
   quantityFromQuoteNotional,
+  worstPriceFromQuote,
   type ExchangeEnvelopeV2,
   type ExchangePlanInputV2,
 } from './envelope-v2.js';
@@ -133,7 +137,57 @@ export type ExchangePlanBlockerControl = z.infer<typeof ExchangePlanBlockerContr
 
 export const STABLECOIN_PARITY_TURN_OFF_COMMAND = 'stendar valuation parity off';
 
-export const ExchangePreviewV2Schema = z
+export const ExchangePriceBoundSourceSchema = z.discriminatedUnion('priceBoundSetBy', [
+  z.object({
+    priceBoundSetBy: z.literal('caller'),
+    priceBoundQuote: z.null(),
+    priceBoundMargin: z.null(),
+  }),
+  z.object({
+    priceBoundSetBy: z.literal('stendar'),
+    priceBoundQuote: positiveDecimal,
+    priceBoundMargin: WorstPriceMarginSchema,
+  }),
+]);
+
+export type ExchangePriceBoundSource = z.infer<typeof ExchangePriceBoundSourceSchema>;
+
+const CALLER_SET_PRICE_BOUND = {
+  priceBoundSetBy: 'caller',
+  priceBoundQuote: null,
+  priceBoundMargin: null,
+} as const satisfies ExchangePriceBoundSource;
+
+const absentPriceBoundSourceField = z.never().optional();
+
+export const StoredExchangePriceBoundSourceSchema = z.union([
+  ExchangePriceBoundSourceSchema,
+  z
+    .object({
+      priceBoundSetBy: absentPriceBoundSourceField,
+      priceBoundQuote: absentPriceBoundSourceField,
+      priceBoundMargin: absentPriceBoundSourceField,
+    })
+    .transform((): ExchangePriceBoundSource => CALLER_SET_PRICE_BOUND),
+]);
+
+const quoteSideName = { buy: 'ask', sell: 'bid' } as const;
+
+const marginDirection = { buy: 'plus', sell: 'minus' } as const;
+
+export const WORST_PRICE_SET_BY = 'Worst price set by';
+
+export const exchangePriceBoundSourceText = (input: {
+  readonly side: 'buy' | 'sell';
+  readonly quoteAsset: string;
+  readonly source: ExchangePriceBoundSource;
+}): string | null => {
+  if (input.source.priceBoundSetBy === 'caller') return null;
+  const percent = worstPriceMarginPercent(input.source.priceBoundMargin);
+  return `Stendar, from the ${quoteSideName[input.side]} of ${input.source.priceBoundQuote} ${input.quoteAsset} ${marginDirection[input.side]} a ${percent}% margin`;
+};
+
+const exchangePreviewFields = z
   .object({
     revision: z.literal('exchange-preview.v2'),
     instrumentId: ExchangeQuoteSchema.shape.instrumentId,
@@ -173,6 +227,15 @@ export const ExchangePreviewV2Schema = z
     display: z.object({ requestedQuoteNotional: positiveDecimal.nullable() }).strict(),
   })
   .strict();
+
+const [callerSetPriceBound, stendarSetPriceBound] = ExchangePriceBoundSourceSchema.options;
+
+export const ExchangePreviewV2Schema = z.discriminatedUnion('priceBoundSetBy', [
+  exchangePreviewFields.extend(callerSetPriceBound.shape),
+  exchangePreviewFields.extend(stendarSetPriceBound.shape),
+]);
+
+export const exchangePreviewValidUntil = exchangePreviewFields.shape.validUntil;
 
 export type ExchangePreviewV2 = z.infer<typeof ExchangePreviewV2Schema>;
 
@@ -234,17 +297,127 @@ type FeeTerms =
       readonly context: ExchangePlanningContext;
     };
 
-const priceBoundOf = (input: ExchangePlanInputV2): Decimal =>
-  input.orderType === 'limit' ? input.limitPrice : input.worstPrice;
+const requestedPriceBoundOf = (input: ExchangePlanInputV2): Decimal | null =>
+  input.orderType === 'limit' ? input.limitPrice : (input.worstPrice ?? null);
+
+const missingControls = (binding: ExchangeExecutionBinding) =>
+  Effect.die(new TypeError(`binding ${binding.bindingId} carries no capability controls`));
+
+const SELL_QUOTE_UNAVAILABLE =
+  'the venue quote could not be read, and a sell is valued at no less than the venue bid; retry planning';
+const WORST_PRICE_QUOTE_UNAVAILABLE =
+  'the venue quote could not be read, and Stendar sets the worst price from it; retry planning or give a worstPrice';
+
+type PriceBoundResolution =
+  | {
+      readonly kind: 'resolved';
+      readonly priceBound: Decimal;
+      readonly priceBoundSource: ExchangePriceBoundSource;
+      readonly venueQuote: ExchangeQuote | null;
+    }
+  | {
+      readonly kind: 'blocked';
+      readonly code:
+        | 'QUOTE_UNAVAILABLE'
+        | 'BID_BELOW_PRICE_INCREMENT'
+        | 'PRICE_INCREMENT_UNKNOWN'
+        | 'PLAN_INPUT_INVALID';
+      readonly message: string;
+    };
+
+const resolvePriceBound = ({
+  input,
+  binding,
+  access,
+  context,
+  controls,
+  quoteRequest,
+}: {
+  readonly input: ExchangePlanInputV2;
+  readonly binding: ExchangeExecutionBinding;
+  readonly access: ReadOnlyAccess;
+  readonly context: ExchangePlanningContext | null;
+  readonly controls: CapabilityControlsDocument | null;
+  readonly quoteRequest: { readonly accountId: string; readonly instrumentId: string };
+}): Effect.Effect<PriceBoundResolution> =>
+  Effect.gen(function* () {
+    const readQuote = readInstrumentQuote(binding, access, quoteRequest).pipe(
+      Effect.map((read) => (read.kind === 'quote' ? read.quote : null)),
+    );
+    const requested = requestedPriceBoundOf(input);
+    if (requested !== null) {
+      const sellQuote = input.side === 'sell' ? yield* readQuote : null;
+      if (input.side === 'sell' && sellQuote === null) {
+        return { kind: 'blocked', code: 'QUOTE_UNAVAILABLE', message: SELL_QUOTE_UNAVAILABLE };
+      }
+      return {
+        kind: 'resolved',
+        priceBound: requested,
+        priceBoundSource: CALLER_SET_PRICE_BOUND,
+        venueQuote: sellQuote,
+      };
+    }
+    if (context === null) {
+      return {
+        kind: 'blocked',
+        code: 'PLAN_INPUT_INVALID',
+        message:
+          'this execution binding declares no price increment, so give a worstPrice for a market order',
+      };
+    }
+    const { priceIncrement } = context;
+    if (priceIncrement === null) {
+      return {
+        kind: 'blocked',
+        code: 'PRICE_INCREMENT_UNKNOWN',
+        message:
+          'the venue gives no price increment for this product, so Stendar cannot round a worst price for it; give an explicit worstPrice',
+      };
+    }
+    if (controls === null) return yield* missingControls(binding);
+    const quote = yield* readQuote;
+    if (quote === null) {
+      return {
+        kind: 'blocked',
+        code: 'QUOTE_UNAVAILABLE',
+        message: input.side === 'sell' ? SELL_QUOTE_UNAVAILABLE : WORST_PRICE_QUOTE_UNAVAILABLE,
+      };
+    }
+    const quoted = worstPriceFromQuote({
+      side: input.side,
+      bid: quote.bid,
+      ask: quote.ask,
+      margin: controls.worstPriceMargin,
+      priceIncrement,
+    });
+    if (quoted.kind === 'bid_below_price_increment') {
+      return {
+        kind: 'blocked',
+        code: 'BID_BELOW_PRICE_INCREMENT',
+        message: `the venue bid of ${quote.bid} ${input.quoteAsset} is below one price increment of ${priceIncrement}, so Stendar cannot set a worst price above zero from it; give an explicit worstPrice`,
+      };
+    }
+    return {
+      kind: 'resolved',
+      priceBound: quoted.worstPrice,
+      priceBoundSource: {
+        priceBoundSetBy: 'stendar',
+        priceBoundQuote: input.side === 'buy' ? quote.ask : quote.bid,
+        priceBoundMargin: controls.worstPriceMargin,
+      },
+      venueQuote: quote,
+    };
+  });
 
 const contextSizing = (
   input: ExchangePlanInputV2,
   context: ExchangePlanningContext,
+  priceBound: Decimal,
 ): Exclude<Sizing, { readonly kind: 'notional_unsupported' }> => {
   if ('quantity' in input) return { kind: 'quantity', quantity: input.quantity };
   const converted = quantityFromQuoteNotional({
     quoteNotional: input.quoteNotional,
-    priceBound: priceBoundOf(input),
+    priceBound,
     baseIncrement: context.baseIncrement,
     baseMinimumSize: context.baseMinimumSize,
   });
@@ -320,7 +493,11 @@ const shapeBlocked = (
   return connectionBacked || orderCapabilityBlocker(input, facts) !== null;
 };
 
-const orderRequestFor = (input: ExchangePlanInputV2, quantity: Decimal): ExchangeOrderRequest => {
+const orderRequestFor = (
+  input: ExchangePlanInputV2,
+  quantity: Decimal,
+  priceBound: Decimal,
+): ExchangeOrderRequest => {
   const shared = {
     accountId: input.accountId,
     instrumentId: exchangeInstrumentId(input),
@@ -329,8 +506,8 @@ const orderRequestFor = (input: ExchangePlanInputV2, quantity: Decimal): Exchang
     timeInForce: input.timeInForce,
   };
   return input.orderType === 'limit'
-    ? { ...shared, orderType: 'limit', limitPrice: input.limitPrice, worstPrice: null }
-    : { ...shared, orderType: 'market', limitPrice: null, worstPrice: input.worstPrice };
+    ? { ...shared, orderType: 'limit', limitPrice: priceBound, worstPrice: null }
+    : { ...shared, orderType: 'market', limitPrice: null, worstPrice: priceBound };
 };
 
 const capabilityReadiness = (input: {
@@ -429,29 +606,24 @@ export const planExchangeV2 = ({
         { kind: 'valuation_rule', asset: assetSymbol.parse(fee.feeAsset) },
       );
     }
-    const priceBound = priceBoundOf(input);
     const quoteRequest = { accountId: input.accountId, instrumentId };
-    let sellQuote: ExchangeQuote | null = null;
-    if (input.side === 'sell') {
-      const read = yield* binding.quote(access, quoteRequest);
-      if (read.kind !== 'quote' || read.quote.instrumentId !== instrumentId) {
-        return block(
-          'QUOTE_UNAVAILABLE',
-          'the venue quote could not be read, and a sell is valued at no less than the venue bid; retry planning',
-        );
-      }
-      sellQuote = read.quote;
-    }
+    const resolution = yield* resolvePriceBound({
+      input,
+      binding,
+      access,
+      context,
+      controls,
+      quoteRequest,
+    });
+    if (resolution.kind === 'blocked') return block(resolution.code, resolution.message);
+    const { priceBound, priceBoundSource, venueQuote } = resolution;
+    const sellQuote = input.side === 'sell' ? venueQuote : null;
     const valuationPrice = sellQuote === null ? priceBound : maxDecimal(priceBound, sellQuote.bid);
     const recoveryStrength = binding.capabilityFacts.recoveryStrength;
     let sizing: Sizing = staticSizing(input);
     if (context !== null) {
-      if (controls === null) {
-        return yield* Effect.die(
-          new TypeError(`binding ${binding.bindingId} carries no capability controls`),
-        );
-      }
-      const contextual = contextSizing(input, context);
+      if (controls === null) return yield* missingControls(binding);
+      const contextual = contextSizing(input, context, priceBound);
       sizing = contextual;
       const notionalBound = notionalBoundOf(contextual, valuationPrice);
       const failing = evaluateCapabilityControls({
@@ -479,9 +651,9 @@ export const planExchangeV2 = ({
       }
     }
     const quoteRead: ExchangeQuoteRead =
-      sellQuote === null
-        ? yield* binding.quote(access, quoteRequest)
-        : { kind: 'quote', quote: sellQuote };
+      venueQuote === null
+        ? yield* readInstrumentQuote(binding, access, quoteRequest)
+        : { kind: 'quote', quote: venueQuote };
     if (quoteRead.kind === 'malformed') {
       return block(
         'QUOTE_UNAVAILABLE',
@@ -490,7 +662,10 @@ export const planExchangeV2 = ({
     }
     const providerPreview: ExchangeProviderPreview | null =
       sizing.kind === 'quantity' && binding.providerPreview !== undefined
-        ? yield* binding.providerPreview(access, orderRequestFor(input, sizing.quantity))
+        ? yield* binding.providerPreview(
+            access,
+            orderRequestFor(input, sizing.quantity, priceBound),
+          )
         : null;
     const prepared = [...readiness];
     const blockedInBuild = (code: string, message: string): ExchangePlanV2Blocked => ({
@@ -529,8 +704,8 @@ export const planExchangeV2 = ({
         side: input.side,
         quantity,
         orderType: input.orderType,
-        limitPrice: input.orderType === 'limit' ? input.limitPrice : null,
-        worstPrice: input.orderType === 'market' ? input.worstPrice : null,
+        limitPrice: input.orderType === 'limit' ? priceBound : null,
+        worstPrice: input.orderType === 'market' ? priceBound : null,
         timeInForce: input.timeInForce,
         feeAsset: fee.feeAsset,
         feeSource: 'binding_schedule',
@@ -554,10 +729,7 @@ export const planExchangeV2 = ({
         ...(sellQuote === null ? {} : { sellValuationBid: sellQuote.bid }),
       });
       const effectFacts = exchangeEffectFactsV2(envelope);
-      const observed =
-        quoteRead.kind === 'quote' && quoteRead.quote.instrumentId === instrumentId
-          ? quoteRead.quote
-          : null;
+      const observed = quoteRead.kind === 'quote' ? quoteRead.quote : null;
       const preview = ExchangePreviewV2Schema.parse({
         revision: 'exchange-preview.v2',
         instrumentId,
@@ -565,6 +737,7 @@ export const planExchangeV2 = ({
         quantity: envelope.quantity,
         orderType: envelope.orderType,
         priceBound,
+        ...priceBoundSource,
         estimatedPrice:
           observed === null ? null : envelope.side === 'buy' ? observed.ask : observed.bid,
         feeBound: envelope.feeBound,

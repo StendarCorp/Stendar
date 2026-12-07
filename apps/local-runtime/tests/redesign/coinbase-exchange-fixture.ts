@@ -97,6 +97,7 @@ const coinbaseFixture = (): CoinbaseFixture => {
           base_increment: '0.00000001',
           base_min_size: '0.00000001',
           quote_increment: '0.01',
+          price_increment: '0.01',
           status: 'online',
         });
       case `${brokerage}/orders/preview`:

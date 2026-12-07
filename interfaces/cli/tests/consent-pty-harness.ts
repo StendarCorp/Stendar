@@ -144,6 +144,7 @@ const capabilityControlsDocument = {
     rollingOrderCount: { kind: 'value', count: 20, windowMilliseconds: 3_600_000 },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const defaultControlsDocument = {
@@ -157,6 +158,7 @@ const defaultControlsDocument = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const matchesAll = {

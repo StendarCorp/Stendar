@@ -299,6 +299,7 @@ const withControlChanges = async <A>(
         const failAudit = { current: false };
         const owner = createControlChangeOwner({
           activeGrants: noActiveGrants,
+          proposalCompleters: {},
           resource,
           access,
           clock,
@@ -449,6 +450,7 @@ const reopen = async (databasePath: string) =>
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
         const owner = createControlChangeOwner({
           activeGrants: noActiveGrants,
+          proposalCompleters: {},
           resource,
           access: {
             queryRows: (context, sql, parameters) =>

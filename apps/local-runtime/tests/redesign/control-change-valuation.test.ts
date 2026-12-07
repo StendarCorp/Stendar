@@ -346,6 +346,7 @@ const ownerClock = {
 const controlChangeOwner = (harness: Harness) =>
   createControlChangeOwner({
     activeGrants: noActiveGrants,
+    proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,

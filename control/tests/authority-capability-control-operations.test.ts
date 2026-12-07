@@ -5,6 +5,7 @@ import {
   CapabilityControlsDocumentSchema,
   DEFAULT_CAPABILITY_CONTROLS,
   type CapabilityControlsDocument,
+  type CapabilityControlsChangeDocument,
 } from '@stendar/control/authority/capability-controls';
 import {
   CAPABILITY_CONTROLS_PERSISTENCE_DEFINITIONS,
@@ -59,6 +60,7 @@ const widened = CapabilityControlsDocumentSchema.parse({
     rollingOrderCount: { kind: 'unbounded' },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 });
 
 const narrowed = CapabilityControlsDocumentSchema.parse({
@@ -117,7 +119,7 @@ const read = (
 const narrow = (
   financial: FinancialHarness,
   input: {
-    readonly document: CapabilityControlsDocument;
+    readonly document: CapabilityControlsChangeDocument;
     readonly expectedVersion: number;
     readonly bindingId?: string;
     readonly workspaceId?: string;
@@ -212,6 +214,27 @@ describe('capability controls reads', () => {
           bindingId: binding,
           document: DEFAULT_CAPABILITY_CONTROLS,
           version: 0,
+        },
+      ]);
+    });
+  });
+
+  it('a stored row written before the worst-price margin existed reads with the margin of 0.01', async () => {
+    await withControlsDatabase(async (financial) => {
+      const { worstPriceMargin: _margin, ...written } = widened;
+      await seedStoredDocument(financial, {
+        bindingId: binding,
+        workspaceId: 'default',
+        document: written,
+        version: 2,
+      });
+
+      expect(await read(financial, [binding])).toStrictEqual([
+        {
+          kind: 'controls',
+          bindingId: binding,
+          document: { ...written, worstPriceMargin: '0.01' },
+          version: 2,
         },
       ]);
     });
@@ -361,6 +384,26 @@ describe('capability controls narrowing', () => {
       expect(await auditRows(financial)).toMatchObject([
         { scope: 'default', evidence: { bindingId: binding, version: 1, fields: [] } },
         { scope: 'default', evidence: { bindingId: binding, version: 2, fields: [] } },
+      ]);
+    });
+  });
+
+  it("a narrowing document that leaves out the worst-price margin keeps the binding's stored margin of 0.005", async () => {
+    await withControlsDatabase(async (financial) => {
+      await seedStoredDocument(financial, {
+        bindingId: binding,
+        workspaceId: 'default',
+        document: { ...widened, worstPriceMargin: '0.005' },
+        version: 1,
+      });
+      const { worstPriceMargin: _margin, ...withoutMargin } = narrowed;
+      const kept = { ...narrowed, worstPriceMargin: '0.005' };
+
+      expect(
+        await narrow(financial, { document: withoutMargin, expectedVersion: 1 }),
+      ).toStrictEqual({ kind: 'narrowed', document: kept, version: 2 });
+      expect(await read(financial, [binding])).toStrictEqual([
+        { kind: 'controls', bindingId: binding, document: kept, version: 2 },
       ]);
     });
   });

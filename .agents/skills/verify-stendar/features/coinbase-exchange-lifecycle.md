@@ -56,7 +56,7 @@ The human approves at a pseudo-terminal through util-linux `script`. It types th
 
 The scenario launches the built verification entrypoint on a fresh verification lineage with the base venue and a Coinbase fixture configuration. The runner writes that configuration to `coinbase.json` in the scenario scratch directory and names it in `STENDAR_VERIFICATION_COINBASE_CONFIG`. The scenario sets no exchange gate variable, because the exchange path no longer has one.
 
-The fixture serves portfolio `9b2e4c71-3a5d-4f08-8c6e-1d7a0b5f2e94` of type `DEFAULT` with view and trade permissions and no transfer permission. It holds 10000 USDC and no BTC, so the account settles in USDC. `BTC-USD` has base increment and minimum 0.00000001, quote increment 0.01, a 59990 bid and a 60010 ask. The taker fee rate is 0.006.
+The fixture serves portfolio `9b2e4c71-3a5d-4f08-8c6e-1d7a0b5f2e94` of type `DEFAULT` with view and trade permissions and no transfer permission. It holds 10000 USDC and no BTC, so the account settles in USDC. `BTC-USD` has base increment and minimum 0.00000001, quote and price increments 0.01, a 59990 bid and a 60010 ask. The taker fee rate is 0.006.
 
 Created orders take their outcomes in order:
 

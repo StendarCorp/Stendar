@@ -155,6 +155,7 @@ const coinbaseExchangeConfiguration: CoinbaseFixtureConfigurationInput = {
       baseIncrement: '0.00000001',
       baseMinimumSize: '0.00000001',
       quoteIncrement: '0.01',
+      priceIncrement: '0.01',
     },
   ],
   feeRates: { maker: '0.004', taker: takerFeeRate },

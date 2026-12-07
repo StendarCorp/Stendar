@@ -372,6 +372,7 @@ const createRequest = async (
 ): Promise<ControlChangeRequestV2> => {
   const ownerInput = {
     activeGrants: noActiveGrants,
+    proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,

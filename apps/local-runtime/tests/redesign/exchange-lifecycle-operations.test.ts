@@ -218,6 +218,7 @@ const REPLACED_PLACEHOLDERS = ['action.proposal', 'policy.evaluation', 'connecto
 
 const M3_AGENT_OPERATION_IDS = [
   'exchange.plan',
+  'exchange.quote.read',
   'action.propose',
   'action.read',
   'action.list',

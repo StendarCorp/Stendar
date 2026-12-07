@@ -12,9 +12,9 @@ import {
 } from '../../contracts/domain-envelopes.js';
 import { humanId, OsAccountSchema, type HumanId, type OsAccount } from '../../identity/index.js';
 import {
+  CapabilityControlsChangeDocumentSchema,
+  CapabilityControlsChangeDocumentWireSchema,
   CapabilityControlsDecisionNotesShape,
-  CapabilityControlsDocumentSchema,
-  CapabilityControlsDocumentWireSchema,
   ConnectionBindingIdSchema,
 } from '../capability-controls/index.js';
 import { EmergencyAuthorityProposalSchema } from '../emergency/index.js';
@@ -156,13 +156,13 @@ const changeCapabilityControlsWire = z
   .object({
     kind: z.literal('change_capability_controls'),
     bindingId: ConnectionBindingIdSchema,
-    document: CapabilityControlsDocumentWireSchema,
+    document: CapabilityControlsChangeDocumentWireSchema,
     expectedVersion: z.number().int().nonnegative(),
   })
   .strict();
 
 const changeCapabilityControls = changeCapabilityControlsWire.extend({
-  document: CapabilityControlsDocumentSchema,
+  document: CapabilityControlsChangeDocumentSchema,
 });
 
 const createStandingAuthorization = createStandingAuthorizationWire.extend({

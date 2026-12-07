@@ -1311,6 +1311,7 @@ const permittingControls = CapabilityControlsDocumentSchema.parse({
     rollingOrderCount: { kind: 'value', count: 10, windowMilliseconds: 86_400_000 },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 });
 
 const disabledControls: CapabilityControlsDocument = {

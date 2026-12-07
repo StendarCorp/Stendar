@@ -263,6 +263,7 @@ import {
   controlChangeActiveGrantReaders,
   m5AcceptanceAppliers,
   m5DecisionBaselines,
+  m5ProposalCompleters,
   type ExchangeLifecycleInput,
   type ExecutionBindingAssembly,
 } from '../exchange-lifecycle/assembly.js';
@@ -1478,6 +1479,7 @@ export const productionDaemon = (
       runtimeInstanceId: activated.admissionEpoch.instanceId,
       appendAudit: append,
       activeGrants: controlChangeActiveGrantReaders,
+      proposalCompleters: m5ProposalCompleters,
     };
     const controlChanges = createControlChangeOwner(controlChangeInput);
     const sessionsForAuthority = yield* createIdentityGovernanceSurface({

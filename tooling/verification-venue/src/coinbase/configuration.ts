@@ -102,7 +102,13 @@ const snapshot = z
 const occurrence = z.number().int().positive();
 
 const productEntry = z
-  .object({ productId, baseIncrement: amount, baseMinimumSize: amount, quoteIncrement: amount })
+  .object({
+    productId,
+    baseIncrement: amount,
+    baseMinimumSize: amount,
+    quoteIncrement: amount,
+    priceIncrement: amount,
+  })
   .strict();
 
 const fillEntry = z
