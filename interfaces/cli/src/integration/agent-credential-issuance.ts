@@ -225,7 +225,7 @@ export interface ReplacedCredential {
   readonly scopes: readonly string[] | undefined;
 }
 
-export type ReplacedCredentials =
+type ReplacedCredentials =
   | { readonly kind: 'unlisted' }
   | {
       readonly kind: 'listed';
