@@ -7,8 +7,10 @@ import {
   AGENT_CARD_APPROVALS_SET_OPERATION,
   type AgentCardApprovals,
   type AgentCardApprovalsEntry,
+  type AgentCardApprovalsListed,
   AgentCardApprovalsListedSchema,
   type AgentCardApprovalsRequest,
+  type AgentCardApprovalsSetResult,
   AgentCardApprovalsSetResultSchema,
   type AgentCardApprovalsSetting,
   type AgentCardApprovalsState,
@@ -174,13 +176,9 @@ const sharedCapOf = (value: unknown): Answer<CardApprovalCapSetting> => {
   return setting.success ? answered(setting.data) : unreadable;
 };
 
-type CardList = ReturnType<typeof AgentCardApprovalsListedSchema.parse>;
-
-export type ListedAgents = CardList['agents'];
+export type ListedAgents = AgentCardApprovalsListed['agents'];
 
 export type CardSettings = ReadonlyMap<string, AgentCardApprovalsEntry>;
-
-type SetRead = ReturnType<typeof AgentCardApprovalsSetResultSchema.parse>;
 
 const cardListOf = parsedBy(AgentCardApprovalsListedSchema);
 
@@ -220,7 +218,9 @@ export type CardApprovalsView =
   | { readonly state: 'not_eligible' }
   | { readonly state: 'not_checked' };
 
-const readCardList = (connection: CardApprovalsConnection): Effect.Effect<CardList | undefined> =>
+const readCardList = (
+  connection: CardApprovalsConnection,
+): Effect.Effect<AgentCardApprovalsListed | undefined> =>
   changeState(
     connection,
     {
@@ -281,7 +281,11 @@ const cardApprovalsViewText = (view: CardApprovalsView): string => {
 };
 
 type SetAnswer =
-  | { readonly kind: 'answered'; readonly answer: unknown; readonly result: SetRead }
+  | {
+      readonly kind: 'answered';
+      readonly answer: unknown;
+      readonly result: AgentCardApprovalsSetResult;
+    }
   | { readonly kind: 'unreadable' }
   | { readonly kind: 'cap-failed'; readonly cause: unknown };
 
@@ -654,7 +658,11 @@ export const newCredentialCardApprovalsExitCode = (cards: NewCredentialCardAppro
   }
 };
 
-const setOutcomeLine = (credentialId: string, subject: string, result: SetRead): string => {
+const setOutcomeLine = (
+  credentialId: string,
+  subject: string,
+  result: AgentCardApprovalsSetResult,
+): string => {
   switch (result.kind) {
     case 'set':
       return `Card approvals for ${subject}: ${agentCardApprovalsText({

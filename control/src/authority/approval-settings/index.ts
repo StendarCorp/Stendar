@@ -220,24 +220,11 @@ export const AgentCardApprovalsListedSchema = z
   })
   .strict();
 
-export interface AgentCardApprovalsListed {
-  readonly kind: 'listed';
-  readonly agents: readonly AgentCardApprovalsEntry[];
-  readonly expired: readonly AgentCardApprovalsEntry[];
-}
+export type AgentCardApprovalsListed = z.infer<typeof AgentCardApprovalsListedSchema>;
 
 export type CardApprovalClock =
   | { readonly kind: 'trusted'; readonly nowMilliseconds: number }
   | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
-
-export type AgentCardApprovalsSetResult =
-  | {
-      readonly kind: 'set' | 'version_conflict';
-      readonly credentialId: string;
-      readonly setting: AgentCardApprovalsSetting;
-    }
-  | { readonly kind: 'unknown_credential' | 'not_eligible' | 'end_time_out_of_range' }
-  | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>;
 
 export const AgentCardApprovalsSetResultSchema = z.union([
   z
@@ -252,6 +239,8 @@ export const AgentCardApprovalsSetResultSchema = z.union([
     .strict(),
   z.object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema }).strict(),
 ]);
+
+export type AgentCardApprovalsSetResult = z.infer<typeof AgentCardApprovalsSetResultSchema>;
 
 export const agentCardApprovalsState = (input: {
   readonly approvals: AgentCardApprovals;
