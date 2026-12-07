@@ -40,13 +40,16 @@ const runsAsProgram = (file: string): boolean => {
   }
 };
 
+const configured = (value: string | undefined): string | undefined =>
+  value === undefined || value.length === 0 ? undefined : value;
+
 const childEnvironment = (
   env: NodeJS.ProcessEnv,
   directories: readonly string[],
 ): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(
     childEnvironmentNames.flatMap((name) => {
-      const value = env[name];
+      const value = configured(env[name]);
       return value === undefined ? [] : [[name, value]];
     }),
   ),
@@ -89,9 +92,6 @@ const spawnClient =
         });
       });
     });
-
-const configured = (value: string | undefined): string | undefined =>
-  value === undefined || value.length === 0 ? undefined : value;
 
 export const nodeMcpClientHost = (input: {
   readonly env: NodeJS.ProcessEnv;

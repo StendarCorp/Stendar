@@ -33,7 +33,7 @@ Before it issues a credential, setup reads the client's current `stendar` entry:
 - For Codex, it finds `codex` on PATH and runs `codex mcp get stendar --json`.
 - For Cursor, it reads `~/.cursor/mcp.json`. A missing file counts as an empty one.
 
-Setup looks in each PATH folder for a regular file it may run, and runs `claude` and `codex` by that absolute path with no shell and a 30-second limit. Under WSL it skips PATH folders under `/mnt/`, so it never runs a Windows program. The program gets only these variables from your environment: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`.
+Setup looks in each PATH folder for a regular file it may run, and runs `claude` and `codex` by that absolute path with no shell and a 30-second limit. Under WSL it skips PATH folders under `/mnt/`, so it never runs a Windows program. The program gets only these variables from your environment: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`. A variable set to an empty value counts as unset, both for the program and for the file setup reads.
 
 After it issues the credential, setup adds the entry. The entry names the server `stendar` and starts `~/.local/bin/stendar-mcp-stdio --credential <name>` by its absolute path:
 

@@ -80,6 +80,30 @@ describe('the node host that runs AI client commands', () => {
     expect(names).not.toContain('STENDAR_LOCAL_RUNTIME_CONFIG_DIR');
   });
 
+  it('leaves an empty CLAUDE_CONFIG_DIR or CODEX_HOME out of the child environment, as it does for the file it reads', async () => {
+    const record = join(root, 'record.env');
+    const home = join(root, 'home');
+    const fake = script(join(root, 'bin'), 'claude', `export -p > '${record}'`);
+    const host = nodeMcpClientHost({
+      env: {
+        ...isolatedChildEnvironment(),
+        HOME: home,
+        PATH: join(root, 'bin'),
+        CLAUDE_CONFIG_DIR: '',
+        CODEX_HOME: '',
+      },
+      wsl: false,
+    });
+
+    await host.run(fake, []);
+
+    expect(host.claudeCodeConfig).toBe(join(home, '.claude.json'));
+    const names = exportedNames(record);
+    expect(names).not.toContain('CLAUDE_CONFIG_DIR');
+    expect(names).not.toContain('CODEX_HOME');
+    expect(exportedValue(record, 'HOME')).toBe(home);
+  });
+
   it('under WSL leaves the Windows folders under /mnt out of the search and out of the child PATH', async () => {
     const record = join(root, 'record.env');
     const fake = script(join(root, 'bin'), 'claude', `export -p > '${record}'`);
