@@ -126,6 +126,7 @@ import {
   LegacyStateLayout,
   LineagePostureMismatch,
   MigrationHistoryBlocker,
+  LIFECYCLE_STATUS_OPERATION,
   OccupancyHeld,
   readTrustedTime,
   SYSTEM_INSTALLATION,
@@ -1735,7 +1736,9 @@ export const productionDaemon = (
       );
     }
     const registeredDefinitions = [
-      ...definitions.filter((definition) => definition.contract.operationId !== 'lifecycle.status'),
+      ...definitions.filter(
+        (definition) => definition.contract.operationId !== LIFECYCLE_STATUS_OPERATION,
+      ),
       status,
       doctor,
     ];

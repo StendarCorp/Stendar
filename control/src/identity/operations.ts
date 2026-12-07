@@ -21,10 +21,12 @@ import type { TransactionContext } from '../resources/index.js';
 import {
   humanId,
   IDENTITY_SELF_READ_OPERATION,
+  IDENTITY_PRINCIPALS_LIST_OPERATION,
   IDENTITY_CREDENTIALS_LIST_OPERATION,
   IDENTITY_CREDENTIAL_REVOKE_OPERATION,
   IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
   IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
+  IDENTITY_SESSION_LIFETIME_READ_OPERATION,
 } from './index.js';
 import {
   ListedCredentialsSchema,
@@ -142,7 +144,7 @@ export const identitySelfReadContract = contractFor(
 );
 
 export const identityPrincipalsListContract = contractFor(
-  'identity.principals.list',
+  IDENTITY_PRINCIPALS_LIST_OPERATION,
   'List non-human principals for the human',
   emptyInput,
   ListedPrincipalsSchema,
@@ -256,7 +258,7 @@ export const identityRecoveryCodesInvalidateContract = contractFor(
 );
 
 export const identitySessionLifetimeReadContract = contractFor(
-  'identity.session-lifetime.read',
+  IDENTITY_SESSION_LIFETIME_READ_OPERATION,
   'Read the session lifetime setting',
   emptyInput,
   z.discriminatedUnion('kind', [
@@ -280,7 +282,7 @@ export const identitySessionLifetimeReadContract = contractFor(
 );
 
 export const identitySessionLifetimeChangeContract = contractFor(
-  'identity.session-lifetime.change',
+  SESSION_LIFETIME_OPERATION,
   'Change the session lifetime for newly issued sessions',
   z
     .object({

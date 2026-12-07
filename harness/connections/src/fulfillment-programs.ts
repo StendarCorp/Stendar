@@ -20,19 +20,20 @@ import {
 import { generateConnectionId, randomHex } from './identifiers.js';
 import {
   CONNECTION_CREDENTIAL_ALGORITHM,
-  CONNECTIONS_AUDIT_EVENTS,
-  ConnectionRecordSchema,
-  EnrollmentRequestIdSchema,
   type CONNECTION_RAILS,
   type ConnectionEnrollmentVerifier,
   type ConnectionRecord,
+  ConnectionRecordSchema,
+  CONNECTIONS_AUDIT_EVENTS,
   type ConnectionsAuditAppend,
   type ConnectionsIdempotencyTarget,
   type ConnectionsPrincipal,
   type ConnectionsTrustedTime,
   type CredentialHandle,
+  ENROLLMENT_REQUEST_FULFILL_OPERATION,
   type EnrollmentClaim,
   type EnrollmentRequest,
+  EnrollmentRequestIdSchema,
   type EnrollmentVerification,
   type FULFILLMENT_FAILURES,
   type SecretEffectId,
@@ -124,7 +125,6 @@ interface ImportIntent {
   readonly handle: CredentialHandle;
 }
 
-export const fulfillOperationId = 'connections.enrollment-request.fulfill';
 const providerCredentialPurpose = 'provider-credential';
 const sharedKeyRisk = 'shared_key_risk';
 const removalFailureMessage = 'connections fulfill handle removal failed';
@@ -210,7 +210,7 @@ export const makeFulfillment = (dependencies: {
         access,
         principal: requesterOf(input.principal),
         workspaceId: input.principal.workspaceId,
-        operationId: fulfillOperationId,
+        operationId: ENROLLMENT_REQUEST_FULFILL_OPERATION,
         idempotencyKey: input.idempotencyKey,
       }),
       { operationContractDigest: input.operationContractDigest, intentDigest },
@@ -300,7 +300,7 @@ export const makeFulfillment = (dependencies: {
   ) => ({
     principal: requesterOf(subject.principal),
     workspaceId: subject.principal.workspaceId,
-    operationId: fulfillOperationId,
+    operationId: ENROLLMENT_REQUEST_FULFILL_OPERATION,
     operationContractDigest: subject.input.operationContractDigest,
     idempotencyKey: subject.input.idempotencyKey,
     intentDigest: subject.intentDigest,

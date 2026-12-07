@@ -71,6 +71,7 @@ import {
   ROUTES_LIST_OPERATION,
   ROUTES_HISTORY_OPERATION,
   ROUTES_REPLACE_OPERATION,
+  GRANTS_READ_OPERATION,
 } from './index.js';
 import {
   routeAuditRecord,
@@ -714,7 +715,7 @@ export const routesHistoryContract = {
 
 export const grantsReadContract = {
   ...contractBase(
-    'authority.grants.read',
+    GRANTS_READ_OPERATION,
     'Read approval-routing grants for the human principal',
     z.object({}).strict(),
     z

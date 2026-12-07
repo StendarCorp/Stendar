@@ -31,6 +31,9 @@ export {
 } from './installation-layout.js';
 
 export const LIFECYCLE_STATUS_OPERATION = 'lifecycle.status' as const;
+export const WORKFLOW_RUN_OPERATION = 'workflow.run' as const;
+export const WALLET_CUSTODY_OPERATION = 'wallet.custody' as const;
+export const GOVERNANCE_REVIEW_OPERATION = 'governance.review' as const;
 export {
   AGENT_CREDENTIAL_FILE_MAXIMUM_BYTES,
   agentConfigDirectory,

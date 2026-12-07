@@ -7,6 +7,7 @@ export const ROUTING_RETRY_OPERATION = 'authority.routing.retry' as const;
 export const ROUTES_LIST_OPERATION = 'authority.routes.list' as const;
 export const ROUTES_HISTORY_OPERATION = 'authority.routes.history' as const;
 export const ROUTES_REPLACE_OPERATION = 'authority.routes.replace' as const;
+export const GRANTS_READ_OPERATION = 'authority.grants.read' as const;
 
 export const EMERGENCY_LIST_OPERATION = 'authority.emergency.list' as const;
 export const EMERGENCY_SELF_STOP_ENABLE_OPERATION = 'authority.emergency.self-stop.enable' as const;

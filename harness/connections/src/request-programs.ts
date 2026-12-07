@@ -14,21 +14,24 @@ import {
 } from './idempotency.js';
 import { generateEnrollmentRequestId } from './identifiers.js';
 import {
-  ConnectionIdSchema,
-  ENROLLMENT_REQUEST_PENDING_LIMIT,
-  ENROLLMENT_REQUEST_STATES,
-  EnrollmentRequestIdSchema,
-  ENROLLMENT_REQUEST_VALIDITY_DEFAULT_MILLISECONDS,
-  ENROLLMENT_REQUEST_VALIDITY_MAXIMUM_MILLISECONDS,
-  ENROLLMENT_REQUEST_VALIDITY_MINIMUM_MILLISECONDS,
   type CONNECTION_RAILS,
   type ConnectionId,
+  ConnectionIdSchema,
   type ConnectionsAuditAppend,
   type ConnectionsPrincipal,
   type ConnectionsTrustedNow,
   type ConnectionsTrustedTime,
+  ENROLLMENT_REQUEST_CREATE_OPERATION,
+  ENROLLMENT_REQUEST_DECLINE_OPERATION,
+  ENROLLMENT_REQUEST_WITHDRAW_OPERATION,
+  ENROLLMENT_REQUEST_PENDING_LIMIT,
+  ENROLLMENT_REQUEST_STATES,
+  ENROLLMENT_REQUEST_VALIDITY_DEFAULT_MILLISECONDS,
+  ENROLLMENT_REQUEST_VALIDITY_MAXIMUM_MILLISECONDS,
+  ENROLLMENT_REQUEST_VALIDITY_MINIMUM_MILLISECONDS,
   type EnrollmentClaim,
   type EnrollmentRequest,
+  EnrollmentRequestIdSchema,
 } from './index.js';
 import type { ConnectionsPersistenceAccess } from './persistence.js';
 import { releaseEnrollmentClaim, type EnrollmentClaimRelease } from './claims.js';
@@ -128,8 +131,6 @@ export interface EnrollmentRequests {
   readonly expireDue: () => Effect.Effect<{ readonly expired: number }, StorageTransactionError>;
 }
 
-const createOperationId = 'connections.enrollment-request.create';
-
 export const requesterOf = (principal: ConnectionsPrincipal): EnrollmentRequestRequester =>
   principal.kind === 'human'
     ? { kind: 'human', id: principal.humanId }
@@ -220,13 +221,13 @@ const storedStatesFor = (
 
 const requestDecisions = {
   withdraw: {
-    operationId: 'connections.enrollment-request.withdraw',
+    operationId: ENROLLMENT_REQUEST_WITHDRAW_OPERATION,
     result: 'withdrawn',
     transition: withdrawEnrollmentRequest,
     allowed: createdBy,
   },
   decline: {
-    operationId: 'connections.enrollment-request.decline',
+    operationId: ENROLLMENT_REQUEST_DECLINE_OPERATION,
     result: 'declined',
     transition: declineEnrollmentRequest,
     allowed: (principal: ConnectionsPrincipal, request: EnrollmentRequest): boolean =>
@@ -235,7 +236,7 @@ const requestDecisions = {
 } as const;
 
 export const enrollmentRequestOperationIds = [
-  createOperationId,
+  ENROLLMENT_REQUEST_CREATE_OPERATION,
   requestDecisions.withdraw.operationId,
   requestDecisions.decline.operationId,
 ] as const;
@@ -492,7 +493,7 @@ export const makeEnrollmentRequests = (dependencies: {
         const prior = priorOutcome(
           context,
           input,
-          { operationId: createOperationId, intentDigest },
+          { operationId: ENROLLMENT_REQUEST_CREATE_OPERATION, intentDigest },
           now,
         );
         if (prior?.kind === 'replayed') {
@@ -527,7 +528,7 @@ export const makeEnrollmentRequests = (dependencies: {
         });
         insertRequestBinding(context, {
           input,
-          operationId: createOperationId,
+          operationId: ENROLLMENT_REQUEST_CREATE_OPERATION,
           intentDigest,
           request,
         });

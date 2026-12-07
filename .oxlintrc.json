@@ -734,7 +734,15 @@
     {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
-        "exit-policy/shared-exit-codes": "error",
+        "exit-policy/shared-exit-codes": "error"
+      }
+    },
+    {
+      "files": [
+        "interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
         "operation-id-policy/one-writer": "error"
       }
     },
