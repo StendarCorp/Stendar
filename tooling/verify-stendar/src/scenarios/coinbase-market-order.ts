@@ -114,7 +114,7 @@ export interface MarketTradeObservation {
   readonly fixtureOrder: FixtureOrderView | null;
 }
 
-export interface AgentPricingObservation {
+interface AgentPricingObservation {
   readonly listedAccountId: string | null;
   readonly quote: { readonly bid: string | null; readonly ask: string | null };
   readonly priceBound: string | null;
