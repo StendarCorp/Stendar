@@ -289,7 +289,7 @@ const SELL_QUOTE_UNAVAILABLE =
 const WORST_PRICE_QUOTE_UNAVAILABLE =
   'the venue quote could not be read, and Stendar sets the worst price from it; retry planning or give a worstPrice';
 const WORST_PRICE_BELOW_INCREMENT =
-  "the venue bid is below the product's quote increment, so Stendar cannot set a worst price above zero from it; give a worstPrice";
+  "the venue bid is below the product's price increment, so Stendar cannot set a worst price above zero from it; give a worstPrice";
 
 type PriceBoundResolution =
   | {
@@ -341,7 +341,7 @@ const resolvePriceBound = ({
         kind: 'blocked',
         code: 'PLAN_INPUT_INVALID',
         message:
-          'this execution binding declares no quote increment, so give a worstPrice for a market order',
+          'this execution binding declares no price increment, so give a worstPrice for a market order',
       };
     }
     if (controls === null) return yield* missingControls(binding);
@@ -358,7 +358,7 @@ const resolvePriceBound = ({
       bid: quote.bid,
       ask: quote.ask,
       margin: controls.worstPriceMargin,
-      quoteIncrement: context.quoteIncrement,
+      priceIncrement: context.priceIncrement,
     });
     if (priceBound === null) {
       return { kind: 'blocked', code: 'QUOTE_UNAVAILABLE', message: WORST_PRICE_BELOW_INCREMENT };

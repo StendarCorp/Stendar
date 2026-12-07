@@ -49,7 +49,7 @@ const defaultWorstPriceMargin = '0.01';
 
 const marketBuy = {
   quoteNotional: '60.6101',
-  worstPrice: '60610.1',
+  worstPrice: '60610',
   quantity: '0.001',
   fill: { size: '0.001', price: '60010', commission: '0.36006' },
 } as const;
@@ -83,6 +83,7 @@ const coinbaseMarketConfiguration: CoinbaseFixtureConfigurationInput = {
       baseIncrement: '0.00000001',
       baseMinimumSize: '0.00000001',
       quoteIncrement: '0.01',
+      priceIncrement: '1',
     },
   ],
   feeRates: { maker: '0.004', taker: '0.006' },

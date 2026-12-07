@@ -156,7 +156,7 @@ const roundedToIncrement = (
   rounding: 'ceiling' | 'floor',
 ): Decimal => {
   const scaledIncrement = decimalToScaled(increment);
-  if (scaledIncrement <= 0n) throw new RangeError('the quote increment must be positive');
+  if (scaledIncrement <= 0n) throw new RangeError('the price increment must be positive');
   const scaled = decimalToScaled(value);
   const whole = scaled / scaledIncrement;
   const remainder = scaled % scaledIncrement;
@@ -169,18 +169,18 @@ export const worstPriceFromQuote = (input: {
   readonly bid: Decimal;
   readonly ask: Decimal;
   readonly margin: Decimal;
-  readonly quoteIncrement: Decimal;
+  readonly priceIncrement: Decimal;
 }): Decimal | null => {
   if (input.side === 'buy') {
     const bound = multiplyDecimal(input.ask, addDecimal(ONE_DECIMAL, input.margin), 'floor');
     return maxDecimal(
-      roundedToIncrement(bound, input.quoteIncrement, 'floor'),
-      roundedToIncrement(input.ask, input.quoteIncrement, 'ceiling'),
+      roundedToIncrement(bound, input.priceIncrement, 'floor'),
+      roundedToIncrement(input.ask, input.priceIncrement, 'ceiling'),
     );
   }
   const bound = multiplyDecimal(input.bid, subtractDecimal(ONE_DECIMAL, input.margin), 'ceiling');
-  const ceiling = roundedToIncrement(input.bid, input.quoteIncrement, 'floor');
-  const rounded = roundedToIncrement(bound, input.quoteIncrement, 'ceiling');
+  const ceiling = roundedToIncrement(input.bid, input.priceIncrement, 'floor');
+  const rounded = roundedToIncrement(bound, input.priceIncrement, 'ceiling');
   const worstPrice = compareDecimal(rounded, ceiling) > 0 ? ceiling : rounded;
   return decimalToScaled(worstPrice) > 0n ? worstPrice : null;
 };

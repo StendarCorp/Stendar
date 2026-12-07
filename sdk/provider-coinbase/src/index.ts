@@ -573,7 +573,7 @@ export const CoinbaseTransactionSummarySchema: z.ZodType<CoinbaseTransactionSumm
 export interface CoinbaseProduct {
   readonly baseIncrement: Decimal;
   readonly baseMinSize: Decimal;
-  readonly quoteIncrement: Decimal;
+  readonly priceIncrement: Decimal;
   readonly status: string;
 }
 
@@ -583,13 +583,13 @@ export const CoinbaseProductSchema: z.ZodType<CoinbaseProduct> = z
   .object({
     base_increment: CoinbaseIncrementSchema,
     base_min_size: CoinbaseDecimalSchema,
-    quote_increment: CoinbaseIncrementSchema,
+    price_increment: CoinbaseIncrementSchema,
     status: z.string(),
   })
   .transform((wire) => ({
     baseIncrement: wire.base_increment,
     baseMinSize: wire.base_min_size,
-    quoteIncrement: wire.quote_increment,
+    priceIncrement: wire.price_increment,
     status: wire.status,
   }));
 

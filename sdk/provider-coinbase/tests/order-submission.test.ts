@@ -674,7 +674,7 @@ const PRODUCT_BODY = {
   quote_increment: '0.01',
   quote_min_size: '1',
   quote_max_size: '150000000',
-  price_increment: '0.01',
+  price_increment: '0.10',
   status: 'online',
   trading_disabled: false,
   is_disabled: false,
@@ -704,24 +704,25 @@ describe('Coinbase trade client product', () => {
     );
   });
 
-  it('parses the base increment, minimum base size, quote increment, and status to canonical size rules', async () => {
+  it('parses the base increment, minimum base size, price increment, and status to canonical size and price rules, taking the price step from price_increment and not quote_increment', async () => {
     const { client } = tradeClientFor({ replies: [ok(PRODUCT_BODY)] });
     expect(await Effect.runPromise(client.product('BTC-USD'))).toStrictEqual({
       baseIncrement: '0.00000001',
       baseMinSize: '0.0000001',
-      quoteIncrement: '0.01',
+      priceIncrement: '0.1',
       status: 'online',
     });
   });
 
   it.each([
     ['a zero base increment', { ...PRODUCT_BODY, base_increment: '0.000' }],
-    ['a zero quote increment', { ...PRODUCT_BODY, quote_increment: '0' }],
+    ['a zero price increment', { ...PRODUCT_BODY, price_increment: '0' }],
+    ['no price_increment', { ...PRODUCT_BODY, price_increment: undefined }],
     ['no base_min_size', { ...PRODUCT_BODY, base_min_size: undefined }],
     ['no status', { ...PRODUCT_BODY, status: undefined }],
     ['an exponent base increment', { ...PRODUCT_BODY, base_increment: '1e-8' }],
   ])(
-    'fails with response_invalid for a product with %s, so sizing never rounds to a missing or zero step',
+    'fails with response_invalid for a product with %s, so neither sizing nor a worst price rounds to a missing or zero step',
     async (_label, body) => {
       const { client } = tradeClientFor({ replies: [ok(body)] });
       expect(await failureOf(client.product('BTC-USD'))).toMatchObject({

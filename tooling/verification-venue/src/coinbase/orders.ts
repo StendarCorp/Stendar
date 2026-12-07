@@ -331,6 +331,7 @@ export const productBody = (product: {
   readonly baseIncrement: string;
   readonly baseMinimumSize: string;
   readonly quoteIncrement: string;
+  readonly priceIncrement: string;
 }) => {
   const [baseCurrency = '', quoteCurrency = ''] = product.productId.split('-');
   return {
@@ -341,7 +342,7 @@ export const productBody = (product: {
     quote_increment: product.quoteIncrement,
     quote_min_size: product.quoteIncrement,
     quote_max_size: productQuoteMaximumSize,
-    price_increment: product.quoteIncrement,
+    price_increment: product.priceIncrement,
     status: 'online',
     trading_disabled: false,
     is_disabled: false,

@@ -147,6 +147,7 @@ const fixtureConfiguration = (input: FixtureChoices) => {
         baseIncrement: '0.00000001',
         baseMinimumSize: '0.00000001',
         quoteIncrement: '0.01',
+        priceIncrement: '0.01',
       },
     ],
     feeRates: { maker: makerFeeRate, taker: takerFeeRate },

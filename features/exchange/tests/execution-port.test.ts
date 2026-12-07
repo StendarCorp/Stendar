@@ -951,7 +951,7 @@ const connectionBinding = (
                     feeRate: parseDecimal(context.feeRate ?? '0.006'),
                     baseIncrement: parseDecimal('0.00000001'),
                     baseMinimumSize: parseDecimal('0.00000001'),
-                    quoteIncrement: parseDecimal('0.01'),
+                    priceIncrement: parseDecimal('0.01'),
                   };
             }),
         }),

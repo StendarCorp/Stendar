@@ -471,7 +471,7 @@ describe('exchange.plan handler', () => {
     });
   });
 
-  it('blocks a market order without a worst price as PLAN_INPUT_INVALID on a binding that declares no quote increment, without storing a plan', async () => {
+  it('blocks a market order without a worst price as PLAN_INPUT_INVALID on a binding that declares no price increment, without storing a plan', async () => {
     const { calls, invoke } = harness();
     const { limitPrice: _limitPrice, ...withoutLimitPrice } = limitBuyInput;
 
@@ -644,7 +644,7 @@ describe('exchange.plan handler with version 2 input', () => {
   const coinbaseShapedBinding = (
     events: string[],
     quote: ExchangeQuote | null = btcQuote,
-    quoteIncrement = '0.01',
+    priceIncrement = '0.01',
   ): ExchangeExecutionBinding => ({
     ...recordingBinding(events, quote).binding,
     bindingId: connectionBindingId,
@@ -675,7 +675,7 @@ describe('exchange.plan handler with version 2 input', () => {
           feeRate: parseDecimal('0.006'),
           baseIncrement: parseDecimal('0.00000001'),
           baseMinimumSize: parseDecimal('0.00000001'),
-          quoteIncrement: parseDecimal(quoteIncrement),
+          priceIncrement: parseDecimal(priceIncrement),
         };
       }),
     providerPreview: () =>
@@ -691,17 +691,17 @@ describe('exchange.plan handler with version 2 input', () => {
     known = true,
     owner = 'ws_1',
     quote = btcQuote,
-    quoteIncrement,
+    priceIncrement,
   }: {
     readonly controls?: CapabilityControlsDocument | null;
     readonly respond?: (build: PlanBuild) => PlanStorageResult;
     readonly known?: boolean;
     readonly owner?: string;
     readonly quote?: ExchangeQuote | null;
-    readonly quoteIncrement?: string;
+    readonly priceIncrement?: string;
   } = {}) => {
     const events: string[] = [];
-    const binding = coinbaseShapedBinding(events, quote, quoteIncrement);
+    const binding = coinbaseShapedBinding(events, quote, priceIncrement);
     const { storePlan, calls } = recordingStorePlan(events, respond);
     const controlReads: { readonly bindingId: string; readonly workspaceId: string }[] = [];
     const invoke = dispatcherFor({
@@ -793,7 +793,7 @@ describe('exchange.plan handler with version 2 input', () => {
     worstPriceMargin: parseDecimal(worstPriceMargin),
   });
 
-  it("sets an omitted market buy worst price at the ask plus the binding's margin, rounded down to the quote increment, sizes the quote notional with it, and binds it in the envelope and digest exactly as a requested worst price", async () => {
+  it("sets an omitted market buy worst price at the ask plus the binding's margin, rounded down to the price increment, sizes the quote notional with it, and binds it in the envelope and digest exactly as a requested worst price", async () => {
     const derived = versionTwoHarness({ controls: marginControls('0.01') });
     const requested = versionTwoHarness({ controls: marginControls('0.01') });
 
@@ -819,14 +819,14 @@ describe('exchange.plan handler with version 2 input', () => {
 
   it.each([
     [
-      'a buy at the ask plus the margin, rounded down to the quote increment',
+      'a buy at the ask plus the margin, rounded down to the price increment',
       { ...btcMarketBuy, quoteNotional: '100' },
       { bid: '59990.55', ask: '60010.55' },
       { margin: '0.01', increment: '0.01' },
       '60610.65',
     ],
     [
-      'a sell at the bid minus the margin, rounded up to the quote increment',
+      'a sell at the bid minus the margin, rounded up to the price increment',
       btcMarketSell,
       { bid: '59990.55', ask: '60010.55' },
       { margin: '0.01', increment: '0.01' },
@@ -852,7 +852,7 @@ describe('exchange.plan handler with version 2 input', () => {
       const { calls, invoke } = versionTwoHarness({
         controls: marginControls(margin),
         quote: ExchangeQuoteSchema.parse({ ...btcQuote, ...prices }),
-        quoteIncrement: increment,
+        priceIncrement: increment,
       });
 
       expect(output(await invoke(input))).toMatchObject({
@@ -891,10 +891,10 @@ describe('exchange.plan handler with version 2 input', () => {
     expect(calls).toEqual([]);
   });
 
-  it('blocks a market sell without a worst price with QUOTE_UNAVAILABLE when the bid is below one quote increment, so the derived worst price would be zero, without storing a plan', async () => {
+  it('blocks a market sell without a worst price with QUOTE_UNAVAILABLE when the bid is below one price increment, so the derived worst price would be zero, without storing a plan', async () => {
     const { calls, invoke } = versionTwoHarness({
       quote: ExchangeQuoteSchema.parse({ ...btcQuote, bid: '0.5', ask: '1' }),
-      quoteIncrement: '1',
+      priceIncrement: '1',
     });
 
     expect(output(await invoke(btcMarketSell))).toEqual({

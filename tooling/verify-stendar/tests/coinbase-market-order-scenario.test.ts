@@ -47,11 +47,11 @@ const passing: CoinbaseMarketOrderObservation = {
     confirmed: true,
     liveOrderTypes: ['market'],
   },
-  buy: trade('BUY', '60610.10'),
+  buy: trade('BUY', '60610.00'),
   agentPricing: {
     listedAccountId: 'coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
     quote: { bid: '59990', ask: '60010.00' },
-    priceBound: '60610.1',
+    priceBound: '60610',
     priceBoundSetBy: 'stendar',
     priceBoundQuote: '60010',
     priceBoundMargin: '0.01',
@@ -117,6 +117,15 @@ describe('coinbase-market-order scenario declaration', () => {
     expect(coinbase.data?.permissions.canTransfer).toBe(false);
   });
 
+  it('declares a product whose price increment is coarser than its quote increment, so a worst price rounded to the quote increment fails the scenario', () => {
+    const { daemon } = coinbaseMarketOrderScenario;
+    if (daemon.kind !== 'verification-entry') throw new Error('expected the verification entry');
+    const [product] = CoinbaseFixtureConfigurationSchema.parse(
+      daemon.coinbaseConfiguration,
+    ).products;
+    expect(product).toMatchObject({ quoteIncrement: '0.01', priceIncrement: '1' });
+  });
+
   it('declares invariant IDs that no other scenario declares', () => {
     const others = productionScenarios
       .filter((scenario) => scenario !== coinbaseMarketOrderScenario)
@@ -156,7 +165,7 @@ describe('coinbase-market-order invariants', () => {
     expect(
       failedIds({
         ...passing,
-        buy: trade('BUY', '60610.1', {
+        buy: trade('BUY', '60610', {
           fixtureOrder: {
             side: 'BUY',
             orderType: 'SOR_LIMIT_IOC',
@@ -170,12 +179,12 @@ describe('coinbase-market-order invariants', () => {
 
   it('market-agent-buy-by-quote-notional fails when the quote notional sizes a quantity other than the expected base amount', () => {
     expect(
-      failedIds({ ...passing, buy: trade('BUY', '60610.1', { planQuantity: '0.00100001' }) }),
+      failedIds({ ...passing, buy: trade('BUY', '60610', { planQuantity: '0.00100001' }) }),
     ).toEqual(['market-agent-buy-by-quote-notional']);
   });
 
   it('market-agent-buy-by-quote-notional fails when one approval sends two create requests to Coinbase', () => {
-    expect(failedIds({ ...passing, buy: trade('BUY', '60610.1', { createRequests: 2 }) })).toEqual([
+    expect(failedIds({ ...passing, buy: trade('BUY', '60610', { createRequests: 2 }) })).toEqual([
       'market-agent-buy-by-quote-notional',
     ]);
   });
@@ -212,9 +221,13 @@ describe('coinbase-market-order invariants', () => {
       'Stendar sets the worst price with a margin other than the 1% default',
       {
         ...passing.agentPricing,
-        priceBound: '61210.2',
+        priceBound: '61210',
         priceBoundMargin: '0.02',
       },
+    ],
+    [
+      'Stendar rounds the worst price to the quote increment instead of the price increment',
+      { ...passing.agentPricing, priceBound: '60610.1' },
     ],
     [
       'the approval terms do not say Stendar set the worst price',
