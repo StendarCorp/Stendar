@@ -15,8 +15,9 @@ import {
   AgentCardApprovalsSchema,
   agentCardApprovalsState,
   type AgentCardApprovals,
+  type AgentCardApprovalsEntry,
   type AgentCardApprovalsRequest,
-  type AgentCardApprovalsState,
+  type AgentCardApprovalsSetting,
   type CardApprovalClock,
   APPROVAL_VALIDITY_KINDS,
   CARD_APPROVAL_CAP_KINDS,
@@ -401,17 +402,6 @@ export const AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS: readonly AgentCardApp
       ],
     },
   ];
-
-export interface AgentCardApprovalsSetting {
-  readonly approvals: AgentCardApprovals;
-  readonly version: number;
-}
-
-export interface AgentCardApprovalsEntry extends AgentCardApprovalsSetting {
-  readonly credentialId: string;
-  readonly displayName: string;
-  readonly state: AgentCardApprovalsState;
-}
 
 export type AgentCardApprovalsSetResult =
   | {

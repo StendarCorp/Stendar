@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { DecimalSchema, compareDecimal, type Decimal } from '../../contracts/index.js';
+import {
+  CREDENTIAL_ID_PATTERN,
+  DecimalSchema,
+  compareDecimal,
+  type Decimal,
+} from '../../contracts/index.js';
 import type { ClockUncertaintyReport } from '../../lifecycle/index.js';
 
 export const EXCHANGE_APPROVAL_VALIDITY_DEFAULT_MILLISECONDS = 900_000;
@@ -93,9 +98,20 @@ export const CARD_APPROVAL_CAP_KINDS = CardApprovalCapSchema.options.map(
   (option) => option.shape.kind.value,
 );
 
-export type CardApprovalCapSetting =
-  | { readonly kind: 'unset'; readonly version: 0 }
-  | { readonly kind: 'set'; readonly cap: CardApprovalCap; readonly version: number };
+const storedVersion = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
+export const CardApprovalCapSettingSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('unset'), version: z.literal(0) }).strict(),
+  z
+    .object({
+      kind: z.literal('set'),
+      cap: CardApprovalCapSchema,
+      version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    })
+    .strict(),
+]);
+
+export type CardApprovalCapSetting = z.infer<typeof CardApprovalCapSettingSchema>;
 
 export const cardApprovalCapAllows = (input: {
   readonly cap: CardApprovalCap;
@@ -163,6 +179,29 @@ export type AgentCardApprovalsRequest = z.infer<typeof AgentCardApprovalsRequest
 export const AGENT_CARD_APPROVALS_STATES = ['on', 'off', 'ended'] as const;
 
 export type AgentCardApprovalsState = (typeof AGENT_CARD_APPROVALS_STATES)[number];
+
+export const AGENT_CARD_APPROVALS_LIST_OPERATION = 'authority.agent-card-approvals.list' as const;
+export const AGENT_CARD_APPROVALS_SET_OPERATION = 'authority.agent-card-approvals.set' as const;
+
+export const AgentCardCredentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
+
+export const AgentCardApprovalsSettingSchema = z
+  .object({ approvals: AgentCardApprovalsSchema, version: storedVersion })
+  .strict();
+
+export type AgentCardApprovalsSetting = z.infer<typeof AgentCardApprovalsSettingSchema>;
+
+export const AgentCardApprovalsEntrySchema = z
+  .object({
+    credentialId: AgentCardCredentialIdSchema,
+    displayName: z.string().min(1).max(256),
+    approvals: AgentCardApprovalsSchema,
+    version: storedVersion,
+    state: z.enum(AGENT_CARD_APPROVALS_STATES),
+  })
+  .strict();
+
+export type AgentCardApprovalsEntry = z.infer<typeof AgentCardApprovalsEntrySchema>;
 
 export const agentCardApprovalsState = (input: {
   readonly approvals: AgentCardApprovals;
