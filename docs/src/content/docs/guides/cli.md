@@ -104,6 +104,18 @@ The issued secret appears once, on stderr when stderr is a terminal or on the de
 
 Command results and audit records contain the credential ID, not the secret.
 
+### Turn card approvals on or off
+
+```bash
+stendar credential card-approvals <credential-id> --on
+stendar credential card-approvals <credential-id> --on --cap 100 --for 8h
+stendar credential card-approvals <credential-id> --off
+```
+
+The command changes whether an approval card in the agent's app can decide for one credential that holds `actions:approve-on-card`. Give exactly one of `--on` and `--off`. `--cap <amount>` and `--for <duration>` go only with `--on`. `--for` takes the same durations as `--expires-in`, up to `365d`. Before the setting turns on, the command prints a warning that says what the credential's holder could approve and until when. It prints `{"kind": "set"}` with the new setting and exits `0`. A credential without the card scope gets `not_eligible`, a revoked or unknown credential gets `unknown_credential`, and a change made by another command in between gets `version_conflict`. While the daemon's clock is not trusted, the command reads `clock_uncertain` and says when to run it again. Each of these exits `2` and changes nothing. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) explains the setting.
+
+`stendar credential list` adds `cardApprovals` to each unrevoked credential. Its `state` is `on`, `off`, `ended`, or `not_eligible` for a credential without the card scope. While it is `on` or `ended`, `approvals` holds the agent's `cap` and its `endsAt` time. When the CLI cannot read the settings, the state is `unknown` and stderr says so.
+
 ### Accept a request at the terminal
 
 An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. The terms depend on the kind of request:

@@ -22,7 +22,7 @@ Each of these ways to approve protects against some agents and not others:
 | Way to approve          | How you decide                                                                                                   | What it protects against                                                                                                                                                                                                           | What it does not protect against                                                                                                                                                                                                                                                                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Standing authorization  | You accept its limits once, at a terminal. The grant can supply a required approval within those limits.         | This grant cannot authorize a trade outside its scope or above its limits.                                                                                                                                                         | Any agent with a shell on your OS account can use the grant up to its limits.                                                                                                                                                                                                                                                                    |
-| Card in the agent's app | Approve or Reject on the card. The answer counts as yours.                                                       | An agent that acts only through its tools in the app, because the answer comes back from the app's card, not from a tool the agent calls. The optional card cap, off by default, stops a card from approving a trade above it.     | An agent that can run code as you can answer the card itself, as the caution under [Approve on a card](#approve-on-a-card-in-your-agents-app) explains. Stendar records that answer as yours.                                                                                                                                                    |
+| Card in the agent's app | Approve or Reject on the card, after you turn card approvals on for that agent. The answer counts as yours.      | An agent that acts only through its tools in the app, because the answer comes back from the app's card, not from a tool the agent calls. The optional card caps, off by default, stop a card from approving a trade above them.   | An agent that can run code as you can answer the card itself, as the caution under [Approve on a card](#approve-on-a-card-in-your-agents-app) explains. Stendar records that answer as yours.                                                                                                                                                    |
 | Stendar CLI             | `stendar proposals decide` or `stendar proposals review` at a terminal, with your login passphrase.              | An agent that does not know your login passphrase or has no terminal. `--approve` refuses piped input.                                                                                                                             | An agent with a terminal tool or computer use can type the `yes`. An agent that runs as you can replace the `stendar` launcher and capture the passphrase when you type it.                                                                                                                                                                      |
 | Telegram                | A tap on a decision message, after you turn Telegram decisions on.                                               | An agent that cannot reach your Telegram account. Approve appears only for a trade inside the Telegram cap you chose.                                                                                                              | Anyone with your Telegram account can tap, and so can an agent on a computer where Telegram is signed in. Telegram and anyone who holds the bot token can read the messages.                                                                                                                                                                     |
 | Paired phone            | Approve or Reject on the phone page, after you pair the phone, register its passkey and turn phone decisions on. | An agent that cannot reach the phone. An approval needs a signature from the phone's passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock. Approve appears only for a trade inside the phone cap you chose. | A relay host that serves a hostile page can show terms that differ from Stendar's, and can register its own passkey on a phone that has none. `stendar relay check-page` compares the page with the one your release expects, and [running your own relay](/guides/paired-phones/#choose-the-hosted-relay-or-your-own) makes you the relay host. |
@@ -99,12 +99,41 @@ When it finishes, or stops for one of the reasons above, it prints a `reviewed` 
 
 When a proposal needs your decision, Stendar can ask you on an approval card in the agent's app, such as Claude Code or Cursor. The card shows what the order buys or sells, each order line, what it debits, the fee, and when the request expires. Choose **Approve** or **Reject**. Your answer decides that one action. The audit log records it with the name and version the app reported.
 
-Stendar shows a card only when both of these hold:
+Stendar shows a card only when all of these hold:
 
-- The agent's credential holds the `actions:approve-on-card` scope. `stendar mcp setup` grants it by default, except to a client that you say no person watches on a [system service](/guides/mcp/#on-a-system-service).
+- The agent's credential holds the `actions:approve-on-card` scope. `stendar mcp setup` grants it by default, except to a client that you say no person watches on a [system service](/guides/mcp/#on-a-system-service). `stendar mcp remote add` grants it too, except on [the agent's own computer](/guides/agent-computer/).
+- Card approvals are on for that credential, and their end time has not passed. [Turn card approvals on or off for one agent](#turn-card-approvals-on-or-off-for-one-agent) shows how.
 - The app declared, when it connected, that it shows MCP elicitation forms or MCP Apps. Claude Desktop shows Stendar's card as an MCP App. [Connect an AI client](/guides/mcp/#approve-on-a-card) lists which card each app gets.
 
 Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. You can decide a waiting proposal in the CLI. Telegram decisions follow the mode and cap you configured.
+
+### Turn card approvals on or off for one agent
+
+Each agent credential with `actions:approve-on-card` has its own card approval setting. The setting is on or off. While it is on, it can also hold a cap per card and an end time. Change it with the credential ID that `stendar credential list` shows:
+
+```bash
+stendar credential card-approvals <credentialId> --on
+stendar credential card-approvals <credentialId> --on --cap 100 --for 8h
+stendar credential card-approvals <credentialId> --off
+```
+
+Before the setting turns on, the command prints a warning. The warning says what the credential's holder could then approve: any trade, or a trade up to the cap that applies. It also says until when. `--cap` sets this agent's cap per card. `--for` sets how long the setting stays on, in minutes, hours, or days, up to `365d`. Without `--for`, it stays on until you turn it off. After the end time, a card from that agent decides nothing, the same as off.
+
+The new setting applies to the agent's next card. The agent keeps its credential and token.
+
+These commands choose the setting for you when they issue a credential, and print the setting they chose:
+
+| Command                                                                     | Card approvals                                                                                                |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `stendar mcp setup` for a watched client                                    | On, with no agent cap and no end time.                                                                        |
+| `stendar mcp setup` for an unattended client                                | No card scope, so no card.                                                                                    |
+| `stendar mcp setup` or `stendar mcp remote add` on the agent's own computer | No card scope, so no card.                                                                                    |
+| `stendar mcp remote add`                                                    | Off. `--allow-card-approvals` turns them on, with `--card-cap <amount>` and `--card-for <duration>` optional. |
+| `stendar credential issue` with `--scope actions:approve-on-card`           | Off.                                                                                                          |
+
+`stendar credential list`, `stendar mcp remote list`, and `stendar doctor` show each agent's setting, its cap and its end time. A credential that held `actions:approve-on-card` before Stendar had this setting keeps card approvals on, with no agent cap and no end time.
+
+### Cap what a card can approve
 
 ```bash
 stendar approval-settings card-cap show
@@ -112,10 +141,14 @@ stendar approval-settings card-cap set --max 250
 stendar approval-settings card-cap set --none
 ```
 
-No cap is set by default, so a card can approve any trade the agent proposes. With `--max`, a card can approve only a trade whose worst-case notional is at most that amount. For a larger trade the card offers only Reject and names `stendar proposals decide <action-id>`, so you approve it in the CLI or your messaging channel. `--none` removes the cap. To turn cards off for one agent, run `stendar mcp setup` with a `--scope` list that leaves out `actions:approve-on-card`.
+The shared card cap applies to every agent's cards. No shared cap is set by default. With `--max`, a card can approve only a trade whose worst-case notional is at most that amount. `--none` removes the shared cap. When an agent also has its own cap, the lower of the two applies. With neither cap set, a card can approve any trade the agent proposes. For a trade above the cap that applies, the card offers only Reject and names `stendar proposals decide <action-id>`, so you approve it in the CLI or your messaging channel.
+
+:::caution[Agents on your OS account share their credentials]
+On a same-user install, every agent runs as your OS account. An agent that can run shell commands could read another agent's credential file and answer cards with that agent's looser setting, such as one with no agent cap or no end time. The shared card cap applies to every card, whichever credential answers it. Set the shared cap to the most you would let any card approve.
+:::
 
 :::caution[What a card trusts]
-Stendar cannot see your screen. It trusts a card answer because the answer comes back through the agent's app, and the app reports its own name, which Stendar records but cannot check. An app can also answer a card without showing it to you, such as through a Claude Code `Elicitation` hook. An agent that runs shell commands as you, such as Claude Code, Cursor, or Codex, could start its own MCP client with its credential, claim to be any app, and answer the card itself. Stendar would record that answer as yours. Bound this the way you bound the agent: keep standing authorizations and the card cap small, and connect a trade-only exchange key on a portfolio that holds only what you are willing to lose. If that is not enough, leave `actions:approve-on-card` off the agent's credential and decide in the CLI or Telegram.
+Stendar cannot see your screen. It trusts a card answer because the answer comes back through the agent's app, and the app reports its own name, which Stendar records but cannot check. An app can also answer a card without showing it to you, such as through a Claude Code `Elicitation` hook. An agent that runs shell commands as you, such as Claude Code, Cursor, or Codex, could start its own MCP client with its credential, claim to be any app, and answer the card itself. Stendar would record that answer as yours. Bound this the way you bound the agent: keep standing authorizations and the card cap small, and connect a trade-only exchange key on a portfolio that holds only what you are willing to lose. If that is not enough, turn card approvals off for the agent with `stendar credential card-approvals <credentialId> --off`, and decide in the CLI or Telegram.
 :::
 
 ## Review and cancel actions
@@ -281,7 +314,7 @@ The human grants an agent credential one or more scopes. These seven cover the f
 - `actions:read` lets the agent read and list its actions and wait on an action record.
 - `actions:cancel` lets the agent request cancellation of an action and withdraw a pending proposal.
 - `standing-authorizations:read` lets the agent list the standing authorizations that apply to it.
-- `actions:approve-on-card` lets the agent's app show you an approval card for its own proposal and relay your answer. See [Approve on a card in your agent's app](#approve-on-a-card-in-your-agents-app).
+- `actions:approve-on-card` lets the agent's app show you an approval card for its own proposal and relay your answer, while card approvals are on for the credential. See [Approve on a card in your agent's app](#approve-on-a-card-in-your-agents-app).
 - `books:read` lets the agent list the books facts linked to its own actions.
 
 An agent stops itself with `stendar invoke authority.emergency.stop` and needs no scope for it.
