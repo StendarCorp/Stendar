@@ -350,7 +350,7 @@ describe('curated command presentation', () => {
       program.commands
         .find((entry) => entry.name() === 'credential')
         ?.commands.map((entry) => entry.name()),
-    ).toEqual(['issue', 'list', 'revoke']);
+    ).toEqual(['issue', 'list', 'revoke', 'card-approvals']);
     const routes = program.commands.find((entry) => entry.name() === 'routes');
     expect(routes?.commands.map((entry) => entry.name())).toEqual(['list', 'set', 'history']);
     expect(

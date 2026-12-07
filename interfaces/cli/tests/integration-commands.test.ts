@@ -4027,6 +4027,12 @@ describe('every CLI command in the command registry, classified by what a lost a
     },
     'credential list': read,
     'credential revoke': fixed('credential', 'revoke', `ncr_${'a'.repeat(32)}`),
+    'credential card-approvals': fixed(
+      'credential',
+      'card-approvals',
+      `ncr_${'a'.repeat(32)}`,
+      '--off',
+    ),
     'requests list': read,
     'requests show': read,
     'requests receipt': read,
@@ -4567,6 +4573,10 @@ describe('every CLI command in the command registry, classified by what a lost a
   > = {
     'credential issue': { change: 'authority.control-change.create' },
     'credential revoke': { change: 'identity.credential.revoke' },
+    'credential card-approvals': {
+      change: 'authority.agent-card-approvals.set',
+      reads: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [] } },
+    },
     'requests decide': {
       change: 'authority.decision.decline',
       reads: {

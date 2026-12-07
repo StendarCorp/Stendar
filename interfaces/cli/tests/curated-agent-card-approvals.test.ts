@@ -1,0 +1,395 @@
+import { Writable } from 'node:stream';
+import { Command } from 'commander';
+import { describe, expect, it } from 'vitest';
+import {
+  executeCuratedCommand,
+  type CuratedConnection,
+  type CuratedRuntime,
+} from '../src/integration/curated.js';
+import { registerAgentCardApprovalsCommands } from '../src/integration/agent-card-approvals.js';
+import { failureEnvelope } from './failure-envelope.js';
+import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
+
+const credentialId = `ncr_${'a'.repeat(32)}`;
+const otherCredentialId = `ncr_${'b'.repeat(32)}`;
+
+const capture = () => {
+  let value = '';
+  return {
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        value += String(chunk);
+        done();
+      },
+    }),
+    value: () => value,
+  };
+};
+
+const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  capabilities: async () => ({ kind: 'capabilities' }),
+  invoke,
+  beginFreshChallenge: async () => {
+    throw new Error('card approval settings never use the fresh challenge path');
+  },
+  decisionSignature: () => {
+    throw new Error('card approval settings never sign a decision');
+  },
+  lastRequestId: () => undefined,
+  sessionProof: () => {
+    throw new Error('card approval settings never prove a session method');
+  },
+  session: {
+    humanId: 'human-1',
+    sessionId: 'session-1',
+    runtimeInstanceId: 'runtime-1',
+  },
+});
+
+const runWith = async (
+  argv: readonly string[],
+  client: (stderr: () => string) => CuratedConnection,
+) => {
+  const stdout = capture();
+  const stderr = capture();
+  const value: CuratedRuntime = {
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+    connect: () => client(stderr.value),
+    writeDescriptor: () => undefined,
+  };
+  const program = new Command();
+  program.exitOverride();
+  const outcome: { exitCode?: number } = {};
+  registerAgentCardApprovalsCommands(program.command('credential'), (command, prepare) => {
+    command.action(async (...args: unknown[]) => {
+      const prepared = prepare(...args);
+      outcome.exitCode = await executeCuratedCommand(prepared.command, value);
+    });
+  });
+  await program.parseAsync(['credential', 'card-approvals', ...argv], { from: 'user' });
+  return { stdout: stdout.value(), stderr: stderr.value(), ...outcome };
+};
+
+interface InvokeCall {
+  readonly operationId: string;
+  readonly input: unknown;
+  readonly stderrBefore: string;
+}
+
+const listedAgent = (overrides: Readonly<Record<string, unknown>> = {}) => ({
+  credentialId,
+  displayName: 'worker',
+  approvals: { kind: 'off' },
+  version: 3,
+  state: 'off',
+  ...overrides,
+});
+
+const cardWorld = (input: {
+  readonly listed: unknown;
+  readonly sharedCap?: unknown;
+  readonly written?: unknown;
+}) => {
+  const calls: InvokeCall[] = [];
+  const client = (stderr: () => string) =>
+    connection(async (operationId: string, invokeInput?: unknown) => {
+      calls.push({ operationId, input: invokeInput, stderrBefore: stderr() });
+      if (operationId === 'authority.agent-card-approvals.list') return input.listed;
+      if (operationId === 'authority.card-approval-cap.read' && input.sharedCap !== undefined) {
+        return input.sharedCap;
+      }
+      if (operationId === 'authority.agent-card-approvals.set' && input.written !== undefined) {
+        return input.written;
+      }
+      throw new Error(`unexpected operation ${operationId}`);
+    });
+  return { calls, client };
+};
+
+const sharedCapOf = (amount: string | null) => ({
+  kind: 'cap',
+  setting:
+    amount === null
+      ? { kind: 'unset', version: 0 }
+      : { kind: 'set', cap: { kind: 'bounded', amount }, version: 1 },
+});
+
+const setTo = (approvals: unknown, version: number) => ({
+  kind: 'set',
+  credentialId,
+  setting: { approvals, version },
+});
+
+describe('stendar credential card-approvals --on', () => {
+  it('prints the warning with the lower cap and the end time before it writes the setting at the stored version', async () => {
+    const written = setTo(
+      { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt: '2026-11-15T20:00:00.000Z' },
+      4,
+    );
+    const world = cardWorld({
+      listed: { kind: 'listed', agents: [listedAgent()] },
+      sharedCap: sharedCapOf('50'),
+      written,
+    });
+
+    const result = await runWith(
+      [credentialId, '--on', '--cap', '100', '--for', '8h'],
+      world.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    const set = world.calls.find(
+      (call) => call.operationId === 'authority.agent-card-approvals.set',
+    );
+    expect(set?.input).toEqual({
+      credentialId,
+      approvals: {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: '100' },
+        duration: { kind: 'milliseconds', milliseconds: 28_800_000 },
+      },
+      expectedVersion: 3,
+    });
+    expect(set?.stderrBefore).toContain(
+      `Warning: card approvals turn on for worker (${credentialId}). Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 50, for 8h.`,
+    );
+    expect(JSON.parse(result.stdout)).toEqual(written);
+  });
+
+  it('warns that the holder could approve any trade with no end time when no cap bounds a card', async () => {
+    const world = cardWorld({
+      listed: { kind: 'listed', agents: [listedAgent()] },
+      sharedCap: sharedCapOf(null),
+      written: setTo({ kind: 'on', cap: { kind: 'none' }, endsAt: null }, 4),
+    });
+
+    const result = await runWith([credentialId, '--on'], world.client);
+
+    expect(result.exitCode).toBe(0);
+    const set = world.calls.find(
+      (call) => call.operationId === 'authority.agent-card-approvals.set',
+    );
+    expect(set?.stderrBefore).toContain(
+      "on an approval card in the agent's app, any trade it proposes, because no card cap applies, with no end time, until you turn card approvals off.",
+    );
+    expect(result.stderr).toContain(
+      `Card approvals for worker (${credentialId}): card approvals on, no agent cap, no end time.`,
+    );
+  });
+});
+
+describe('stendar credential card-approvals --off', () => {
+  it('writes off at the stored version without reading the shared cap or printing a warning', async () => {
+    const world = cardWorld({
+      listed: {
+        kind: 'listed',
+        agents: [listedAgent({ approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null } })],
+      },
+      written: setTo({ kind: 'off' }, 4),
+    });
+
+    const result = await runWith([credentialId, '--off'], world.client);
+
+    expect(result.exitCode).toBe(0);
+    expect(world.calls.map(({ operationId, input }) => ({ operationId, input }))).toEqual([
+      { operationId: 'authority.agent-card-approvals.list', input: {} },
+      {
+        operationId: 'authority.agent-card-approvals.set',
+        input: { credentialId, approvals: { kind: 'off' }, expectedVersion: 3 },
+      },
+    ]);
+    expect(result.stderr).not.toContain('Warning');
+    expect(result.stderr).toContain(
+      `Card approvals for worker (${credentialId}): card approvals off.`,
+    );
+  });
+
+  it('writes a credential with no stored setting at version 0', async () => {
+    const world = cardWorld({
+      listed: { kind: 'listed', agents: [listedAgent({ credentialId: otherCredentialId })] },
+      written: setTo({ kind: 'off' }, 1),
+    });
+
+    await runWith([credentialId, '--off'], world.client);
+
+    expect(world.calls[1]?.input).toEqual({
+      credentialId,
+      approvals: { kind: 'off' },
+      expectedVersion: 0,
+    });
+  });
+});
+
+describe('stendar credential card-approvals refusals', () => {
+  it.each([
+    ['not_eligible', 'has no actions:approve-on-card scope'],
+    ['unknown_credential', 'is not an unrevoked credential'],
+  ])('prints the %s answer with what to do and exits 2', async (kind, said) => {
+    const world = cardWorld({
+      listed: { kind: 'listed', agents: [] },
+      written: { kind },
+    });
+
+    const result = await runWith([credentialId, '--off'], world.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind }));
+    expect(result.stderr).toContain(`${credentialId} ${said}, so`);
+  });
+
+  it('prints a version conflict from the write and exits 2', async () => {
+    const world = cardWorld({
+      listed: { kind: 'listed', agents: [listedAgent()] },
+      written: {
+        kind: 'version_conflict',
+        credentialId,
+        setting: { approvals: { kind: 'off' }, version: 5 },
+      },
+    });
+
+    const result = await runWith([credentialId, '--off'], world.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain('changed while this command ran, so nothing changed');
+  });
+
+  it('reports an untrusted daemon clock with when to retry and exits 2 without writing', async () => {
+    const world = cardWorld({
+      listed: {
+        kind: 'clock_uncertain',
+        clock: {
+          state: 'stabilizing',
+          retryAfterMilliseconds: 4_500,
+        },
+      },
+    });
+
+    const result = await runWith([credentialId, '--on'], world.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(world.calls.map((call) => call.operationId)).toEqual([
+      'authority.agent-card-approvals.list',
+    ]);
+    expect(result.stderr).toContain('Run the command again in 5 seconds.');
+  });
+
+  it.each([
+    [[], 'Give exactly one of --on or --off.'],
+    [['--on', '--off'], 'Give exactly one of --on or --off.'],
+    [['--off', '--cap', '10'], '--cap and --for go with --on.'],
+    [['--off', '--for', '1h'], '--cap and --for go with --on.'],
+    [['--on', '--cap', 'ten'], '--cap must be a decimal amount'],
+    [['--on', '--for', '366d'], '--for must be a positive m, h, or d duration of at most 365d.'],
+  ])('refuses %j without reaching the runtime', async (flags, said) => {
+    const world = cardWorld({ listed: { kind: 'listed', agents: [] } });
+
+    await expect(runWith([credentialId, ...flags], world.client)).rejects.toThrow(said);
+    expect(world.calls).toEqual([]);
+  });
+});
+
+const credentialEntry = (id: string, scopes: readonly string[], revoked = false) => ({
+  id,
+  principalId: `nhp_${'4'.repeat(32)}`,
+  scopes,
+  expiresAt: '2026-12-23T12:00:00.000Z',
+  issuedAt: '2026-11-23T12:00:00.000Z',
+  revocationVersion: 1,
+  revoked,
+});
+
+const listCredentials = async (agents: unknown) => {
+  const stdout = capture();
+  const stderr = capture();
+  const credentials = [
+    credentialEntry(credentialId, ['actions:read', 'actions:approve-on-card']),
+    credentialEntry(otherCredentialId, ['actions:read']),
+  ];
+  const client = connection(async (operationId) => {
+    if (operationId === 'identity.credentials.list') return { kind: 'credentials', credentials };
+    if (operationId === 'authority.agent-card-approvals.list') return agents;
+    throw new Error(`unexpected operation ${operationId}`);
+  });
+  const exitCode = await executeCuratedCommand(
+    { kind: 'credential-list' },
+    {
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+      connect: () => client,
+      writeDescriptor: () => undefined,
+    },
+  );
+  return { exitCode, stdout: stdout.value(), stderr: stderr.value(), credentials };
+};
+
+describe('stendar credential list card approvals', () => {
+  it('shows the setting, agent cap and end time of each card credential, and not eligible for a credential without the card scope', async () => {
+    const approvals = {
+      kind: 'on',
+      cap: { kind: 'bounded', amount: '25' },
+      endsAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    const result = await listCredentials({
+      kind: 'listed',
+      agents: [listedAgent({ approvals, version: 2, state: 'on' })],
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      kind: 'credentials',
+      credentials: [
+        { ...result.credentials[0], cardApprovals: { state: 'on', approvals, version: 2 } },
+        { ...result.credentials[1], cardApprovals: { state: 'not_eligible' } },
+      ],
+    });
+  });
+
+  it('shows card approvals as not checked, and says so, when the settings cannot be read', async () => {
+    const result = await listCredentials({
+      kind: 'clock_uncertain',
+      clock: { state: 'stabilizing', retryAfterMilliseconds: 1_000 },
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      kind: 'credentials',
+      credentials: [
+        { ...result.credentials[0], cardApprovals: { state: 'unknown' } },
+        { ...result.credentials[1], cardApprovals: { state: 'not_eligible' } },
+      ],
+    });
+    expect(result.stderr).toContain('Stendar could not read the card approval settings');
+  });
+});
+
+const stateChangingCardApprovalsCommands = [
+  {
+    command: 'credential card-approvals --off',
+    argv: [credentialId, '--off'],
+    write: 'authority.agent-card-approvals.set',
+    next: checkWith('stendar credential list'),
+    answers: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [] } },
+  },
+  {
+    command: 'credential card-approvals --on',
+    argv: [credentialId, '--on'],
+    write: 'authority.agent-card-approvals.set',
+    next: checkWith('stendar credential list'),
+    answers: {
+      'authority.agent-card-approvals.list': { kind: 'listed', agents: [] },
+      'authority.card-approval-cap.read': sharedCapOf('50'),
+    },
+  },
+];
+
+outcomeUnknownCases(
+  stateChangingCardApprovalsCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = await runWith(row.argv, () => connection(daemon.invoke));
+    return { ...result, writeKeys: daemon.writeKeys };
+  },
+  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+);

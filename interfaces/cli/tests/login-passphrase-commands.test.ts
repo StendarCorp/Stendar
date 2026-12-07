@@ -238,6 +238,7 @@ const loginCommands: readonly LoginCommand[] = [
   },
   enrolled(['credential', 'list']),
   enrolled(['credential', 'revoke'], () => ['cred_table']),
+  enrolled(['credential', 'card-approvals'], () => ['cred_table', '--off']),
   enrolled(['requests', 'list']),
   enrolled(['requests', 'show'], () => ['ccr_table']),
   enrolled(['requests', 'receipt'], () => ['ccr_table']),

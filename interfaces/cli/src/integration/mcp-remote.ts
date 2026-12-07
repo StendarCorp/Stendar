@@ -95,6 +95,21 @@ import {
   type ListedCredential,
 } from './listed-credentials.js';
 import { remoteNames } from './remote-token-report.js';
+import type { AgentCardApprovalsRequest } from '@stendar/control/authority/approval-settings';
+import {
+  cardApprovalsOnCommand,
+  cardApprovalsOnRequest,
+  cardApprovalsOnWords,
+  cardApprovalsTurnedOnExitCode,
+  cardApprovalsTurnedOnText,
+  cardApprovalsTurnedOnView,
+  cardApprovalsViewOf,
+  readAgentCardApprovals,
+  turnCardApprovalsOnForNewCredential,
+  type CardApprovalsTurnedOn,
+  type CardApprovalsView,
+} from './agent-card-approvals.js';
+import { onAgentComputer } from './agent-computer.js';
 import {
   holdsControlCharacter,
   noRemoteServerOptions,
@@ -125,6 +140,8 @@ export type McpRemoteCommand =
   | (RemoteRequest & {
       readonly kind: 'mcp-remote-add';
       readonly scopes: readonly string[];
+      readonly scopesRequested: boolean;
+      readonly cardApprovals: AgentCardApprovalsRequest;
       readonly lifetimeMilliseconds: number;
       readonly launcher: string;
       readonly secretOutput: SecretOutput;
@@ -343,16 +360,26 @@ export const registerMcpRemoteCommands = (
       .option('--tailscale-login <login...>')
       .option('--port <port>')
       .option('--service')
+      .option('--allow-card-approvals')
+      .option('--card-cap <amount>')
+      .option('--card-for <duration>')
       .option('--output-fd <fd>')
       .option('--secret-fd <fd>'),
     (name, options) => {
       const source = record(options) ?? {};
+      const scopes = requestedScopes(
+        source.scope,
+        remoteAgentDefaultScopes(facts),
+        agentClientDefaultScopes,
+      );
       return {
         command: {
           kind: 'mcp-remote-add',
           name: nameOf(name),
           holder: holderOf(facts, ['add', placeholder('name')], source),
-          scopes: requestedScopes(source.scope, remoteAgentDefaultScopes),
+          scopes,
+          scopesRequested: source.scope !== undefined,
+          cardApprovals: remoteCardApprovalsOf(source, scopes),
           lifetimeMilliseconds: requestedTokenLifetime(source.expiresIn),
           launcher: httpLauncher(facts),
           server: serverOptionsOf(source),
@@ -423,9 +450,35 @@ export const registerMcpRemoteCommands = (
 
 const defaultTokenLifetimeMilliseconds = 30 * 86_400_000;
 
-const remoteAgentDefaultScopes: readonly string[] = Object.freeze(
-  agentClientDefaultScopes.filter((scope) => scope !== approveOnCardScope),
-);
+const remoteAgentDefaultScopes = (facts: RemoteFacts): readonly string[] =>
+  onAgentComputer(facts)
+    ? agentClientDefaultScopes.filter((scope) => scope !== approveOnCardScope)
+    : agentClientDefaultScopes;
+
+const remoteCardFlags = { cap: '--card-cap', duration: '--card-for' } as const;
+
+const remoteCardApprovalsOf = (
+  source: Readonly<Record<string, unknown>>,
+  scopes: readonly string[],
+): AgentCardApprovalsRequest => {
+  if (source.allowCardApprovals !== true) {
+    if (source.cardCap !== undefined || source.cardFor !== undefined) {
+      throw new Error('--card-cap and --card-for go with --allow-card-approvals.');
+    }
+    return { kind: 'off' };
+  }
+  if (!scopes.includes(approveOnCardScope)) {
+    throw new Error(
+      `--allow-card-approvals needs ${approveOnCardScope} in the credential's scopes. Leave --scope out, or name ${approveOnCardScope} in it.`,
+    );
+  }
+  return cardApprovalsOnRequest({
+    cap: source.cardCap,
+    duration: source.cardFor,
+    capFlag: remoteCardFlags.cap,
+    durationFlag: remoteCardFlags.duration,
+  });
+};
 
 const requestedTokenLifetime = (value: unknown): number =>
   value === undefined ? defaultTokenLifetimeMilliseconds : requestedLifetime(value);
@@ -480,10 +533,10 @@ export const addCommandWords = (command: AddCommand, service: boolean): readonly
   ...(command.lifetimeMilliseconds === defaultTokenLifetimeMilliseconds
     ? []
     : ['--expires-in', durationText(command.lifetimeMilliseconds)]),
-  ...(command.scopes.length === remoteAgentDefaultScopes.length &&
-  remoteAgentDefaultScopes.every((scope) => command.scopes.includes(scope))
-    ? []
-    : ['--scope', ...command.scopes]),
+  ...(command.scopesRequested ? ['--scope', ...command.scopes] : []),
+  ...(command.cardApprovals.kind === 'on'
+    ? ['--allow-card-approvals', ...cardApprovalsOnWords(command.cardApprovals, remoteCardFlags)]
+    : []),
   ...(command.server.port === undefined ? [] : ['--port', String(command.server.port)]),
   ...command.server.allowedHosts.flatMap((host) => ['--allowed-host', host]),
   ...(command.server.secondLock.kind === 'cloudflare-access'
@@ -761,66 +814,141 @@ const finishAdd =
     issued: IssuedAgentCredential,
     store: RemoteCredentialStore,
   ): Effect.Effect<number, LocalWorkError> =>
-    localWork('Writing the remote token file', async () => {
-      const expiresAt = tokenExpiry(runtime.now(), command.lifetimeMilliseconds, issued.expiresAt);
-      const written = await writeToken(runtime, store, expiresAt);
-      if (written.kind === 'unwritable') {
-        const stale = await store.removeFile('token');
-        const unwritable = fileUnwritable(
-          runtime,
-          remote.tokenFile.path,
-          written.reason,
-          stale.kind === 'failed'
-            ? `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, and the old token file could not be removed (${stale.code}), so the old token may still work with the new credential. Remove ${remote.tokenFile.path} yourself, then run: ${rotateText(command)}`
-            : `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, but no remote token works for it. Write one with: ${rotateText(command)}`,
-        );
-        issuedExitCode(runtime, issuance, issued);
-        return unwritable;
-      }
-      const service =
-        command.service === undefined
-          ? undefined
-          : writeService(runtime, serviceInputOf(command, command.service, remote, home));
-      output(runtime, {
-        kind: 'mcp-remote-added',
-        name: command.name,
-        credentialId: issued.credentialId,
-        credentialFile: remote.credentialFile.path,
-        tokenFile: remote.tokenFile.path,
-        expiresAt,
-        credentialExpiresAt: issued.expiresAt,
-        scopes: command.scopes,
-        server: serverOf(command),
-        url: listenUrl(command.server),
-        previousCredential: issued.previousCredential,
-        directorySync: issued.directorySync,
-        tokenDirectorySync: written.directorySync,
-        ...(service === undefined
-          ? {}
-          : service.kind === 'written'
-            ? { service: { path: service.path, start: service.start, stop: service.stop } }
-            : { service: { path: service.path, failed: service.code } }),
-      });
-      const shown = showToken(
+    Effect.flatMap(remoteCardApprovals(command, runtime, issued), (cards) =>
+      writeAddedToken(command, runtime, issuance, remote, home, issued, store, cards),
+    );
+
+type RemoteCardApprovals =
+  | { readonly kind: 'no-card-scope' }
+  | { readonly kind: 'left-off' }
+  | { readonly kind: 'turned'; readonly turned: CardApprovalsTurnedOn };
+
+const remoteCardApprovals = (
+  command: AddCommand,
+  runtime: McpRemoteRuntime,
+  issued: IssuedAgentCredential,
+): Effect.Effect<RemoteCardApprovals> => {
+  if (!command.scopes.includes(approveOnCardScope)) {
+    return Effect.succeed({ kind: 'no-card-scope' });
+  }
+  if (command.cardApprovals.kind === 'off') return Effect.succeed({ kind: 'left-off' });
+  return Effect.map(
+    turnCardApprovalsOnForNewCredential(runtime, runtime.connection, {
+      subject: command.name,
+      credentialId: issued.credentialId,
+      request: command.cardApprovals,
+    }),
+    (turned): RemoteCardApprovals => ({ kind: 'turned', turned }),
+  );
+};
+
+const remoteCardView = (cards: RemoteCardApprovals): CardApprovalsView => {
+  switch (cards.kind) {
+    case 'no-card-scope':
+      return { state: 'not_eligible' };
+    case 'left-off':
+      return { state: 'off', approvals: { kind: 'off' }, version: 0 };
+    case 'turned':
+      return cardApprovalsTurnedOnView(cards.turned);
+  }
+};
+
+const remoteCardText = (
+  command: AddCommand,
+  credentialId: string,
+  cards: RemoteCardApprovals,
+): readonly string[] => {
+  switch (cards.kind) {
+    case 'no-card-scope':
+      return [];
+    case 'left-off':
+      return [
+        `Card approvals are off for ${command.name}, so a card answer from its app decides nothing. To turn them on, run: ${cardApprovalsOnCommand(credentialId)}`,
+      ];
+    case 'turned':
+      return [
+        cardApprovalsTurnedOnText({ subject: command.name, credentialId, turned: cards.turned }),
+      ];
+  }
+};
+
+const writeAddedToken = (
+  command: AddCommand,
+  runtime: McpRemoteRuntime,
+  issuance: AgentIssuance,
+  remote: ResolvedRemote,
+  home: string | undefined,
+  issued: IssuedAgentCredential,
+  store: RemoteCredentialStore,
+  cards: RemoteCardApprovals,
+): Effect.Effect<number, LocalWorkError> =>
+  localWork('Writing the remote token file', async () => {
+    const expiresAt = tokenExpiry(runtime.now(), command.lifetimeMilliseconds, issued.expiresAt);
+    const written = await writeToken(runtime, store, expiresAt);
+    if (written.kind === 'unwritable') {
+      const stale = await store.removeFile('token');
+      const unwritable = fileUnwritable(
         runtime,
-        command,
-        written,
-        renewalText(
-          expiresAt,
-          issued.expiresAt,
-          rotateText(command),
-          addCommandText(command, command.service !== undefined),
-        ),
-        command.service === undefined ? startText(command, remote) : [],
+        remote.tokenFile.path,
+        written.reason,
+        stale.kind === 'failed'
+          ? `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, and the old token file could not be removed (${stale.code}), so the old token may still work with the new credential. Remove ${remote.tokenFile.path} yourself, then run: ${rotateText(command)}`
+          : `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, but no remote token works for it. Write one with: ${rotateText(command)}`,
       );
-      const serviceCode =
-        command.service === undefined
-          ? integrationExitCodes.success
-          : reportService(runtime, service);
-      const issuedCode = issuedExitCode(runtime, issuance, issued);
-      if (shown !== integrationExitCodes.success) return shown;
-      return serviceCode === integrationExitCodes.success ? issuedCode : serviceCode;
+      issuedExitCode(runtime, issuance, issued);
+      return unwritable;
+    }
+    const service =
+      command.service === undefined
+        ? undefined
+        : writeService(runtime, serviceInputOf(command, command.service, remote, home));
+    output(runtime, {
+      kind: 'mcp-remote-added',
+      name: command.name,
+      credentialId: issued.credentialId,
+      credentialFile: remote.credentialFile.path,
+      tokenFile: remote.tokenFile.path,
+      expiresAt,
+      credentialExpiresAt: issued.expiresAt,
+      scopes: command.scopes,
+      cardApprovals: remoteCardView(cards),
+      server: serverOf(command),
+      url: listenUrl(command.server),
+      previousCredential: issued.previousCredential,
+      directorySync: issued.directorySync,
+      tokenDirectorySync: written.directorySync,
+      ...(service === undefined
+        ? {}
+        : service.kind === 'written'
+          ? { service: { path: service.path, start: service.start, stop: service.stop } }
+          : { service: { path: service.path, failed: service.code } }),
     });
+    const shown = showToken(
+      runtime,
+      command,
+      written,
+      renewalText(
+        expiresAt,
+        issued.expiresAt,
+        rotateText(command),
+        addCommandText(command, command.service !== undefined),
+      ),
+      command.service === undefined ? startText(command, remote) : [],
+    );
+    const serviceCode =
+      command.service === undefined
+        ? integrationExitCodes.success
+        : reportService(runtime, service);
+    for (const line of remoteCardText(command, issued.credentialId, cards)) {
+      runtime.stderr.write(`${line}\n`);
+    }
+    const issuedCode = issuedExitCode(runtime, issuance, issued);
+    if (shown !== integrationExitCodes.success) return shown;
+    if (serviceCode !== integrationExitCodes.success) return serviceCode;
+    return issuedCode === integrationExitCodes.success && cards.kind === 'turned'
+      ? cardApprovalsTurnedOnExitCode(cards.turned)
+      : issuedCode;
+  });
 
 const runAdd = (
   command: Extract<McpRemoteCommand, { readonly kind: 'mcp-remote-add' }>,
@@ -1135,13 +1263,17 @@ const tokenView = (read: RemoteTokenRead, now: number) =>
         expiresAt: read.record.expiresAt,
       };
 
-const credentialView = (state: CredentialState) =>
+const credentialView = (
+  state: CredentialState,
+  agents: Parameters<typeof cardApprovalsViewOf>[1],
+) =>
   state.state === 'active'
     ? {
         state: 'active',
         credentialId: state.credential.id,
         expiresAt: state.credential.expiresAt,
         scopes: state.credential.scopes,
+        cardApprovals: cardApprovalsViewOf(state.credential, agents) ?? { state: 'unknown' },
       }
     : state;
 
@@ -1163,6 +1295,7 @@ const runList = (
         exitCode: integrationExitCodes.protocolError,
       });
     }
+    const agents = yield* readAgentCardApprovals(runtime.connection);
     const now = runtime.now();
     const names = yield* Effect.tryPromise({
       try: () => remoteNames(agentCredentialDirectory(holder.configDirectory)),
@@ -1186,6 +1319,7 @@ const runList = (
         token: tokenView(token, now),
         credential: credentialView(
           credentialState(credentialFileState(remote.credentialFile), credentials, now),
+          agents,
         ),
       });
     }

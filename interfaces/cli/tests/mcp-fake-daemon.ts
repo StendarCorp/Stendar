@@ -10,6 +10,7 @@ import type { WriteFailure } from './outcome-unknown.js';
 export const credentialId = (digit: string) => `ncr_${digit.repeat(32)}`;
 export const secretFor = (id: string) => `stendar_credential_${id}_${'S'.repeat(43)}`;
 export const newId = credentialId('1');
+export const fakeDaemonNow = Date.parse('2026-11-15T12:00:00.000Z');
 
 export const capture = () => {
   let value = '';
@@ -47,6 +48,9 @@ export const fakeDaemon = (
     readonly channels?: readonly unknown[];
     readonly relay?: unknown;
     readonly sameTerms?: unknown;
+    readonly agentCards?: () => unknown;
+    readonly cardCap?: () => unknown;
+    readonly cardSet?: (input: unknown) => unknown;
   } = {},
 ): FakeDaemon => {
   const invoked: { operationId: string; input: unknown }[] = [];
@@ -55,6 +59,41 @@ export const fakeDaemon = (
   const digest = 'a'.repeat(64);
   const assignedHumanId =
     options.assignedHumanId === undefined ? 'human-1' : options.assignedHumanId;
+  const cards = new Map<string, { readonly approvals: unknown; readonly version: number }>();
+  const storedCards = (request: unknown): unknown => {
+    const approvals = record(request);
+    if (approvals?.kind !== 'on') return { kind: 'off' };
+    const duration = record(approvals.duration);
+    return {
+      kind: 'on',
+      cap: approvals.cap,
+      endsAt:
+        duration?.kind === 'milliseconds' && typeof duration.milliseconds === 'number'
+          ? new Date(fakeDaemonNow + duration.milliseconds).toISOString()
+          : null,
+    };
+  };
+  const setCards = (input: unknown): unknown => {
+    const source = record(input);
+    const id = text(source?.credentialId) ?? '';
+    const current = cards.get(id) ?? { approvals: { kind: 'off' }, version: 0 };
+    if (source?.expectedVersion !== current.version) {
+      return { kind: 'version_conflict', credentialId: id, setting: current };
+    }
+    const setting = { approvals: storedCards(source.approvals), version: current.version + 1 };
+    cards.set(id, setting);
+    return { kind: 'set', credentialId: id, setting };
+  };
+  const listedCards = (): unknown => ({
+    kind: 'listed',
+    agents: [...cards].map(([id, setting]) => ({
+      credentialId: id,
+      displayName: 'agent',
+      approvals: setting.approvals,
+      version: setting.version,
+      state: record(setting.approvals)?.kind,
+    })),
+  });
   const invoke: CuratedConnection['invoke'] = async (operationId, input, identity) => {
     invoked.push({ operationId, input });
     if (operationId === options.failAt?.operationId) {
@@ -116,6 +155,15 @@ export const fakeDaemon = (
     }
     if (operationId === 'relay.status.read' && options.relay !== undefined) {
       return { kind: 'status', relay: options.relay, phones: [] };
+    }
+    if (operationId === 'authority.card-approval-cap.read') {
+      return options.cardCap?.() ?? { kind: 'cap', setting: { kind: 'unset', version: 0 } };
+    }
+    if (operationId === 'authority.agent-card-approvals.set') {
+      return options.cardSet?.(input) ?? setCards(input);
+    }
+    if (operationId === 'authority.agent-card-approvals.list') {
+      return options.agentCards?.() ?? listedCards();
     }
     if (operationId === 'identity.credential.revoke') {
       const id = text(record(input)?.credentialId) ?? '';

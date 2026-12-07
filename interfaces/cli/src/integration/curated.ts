@@ -226,6 +226,15 @@ import {
   type ApprovalSettingsCommand,
 } from './curated-approval-settings.js';
 import {
+  cardApprovalsOnCommand,
+  cardApprovalsViewOf,
+  isAgentCardApprovalsCommand,
+  readAgentCardApprovals,
+  registerAgentCardApprovalsCommands,
+  runAgentCardApprovalsCommand,
+  type AgentCardApprovalsCommand,
+} from './agent-card-approvals.js';
+import {
   isStandingAuthorizationsCommand,
   registerStandingAuthorizationsCommands,
   refusedByInterrupt,
@@ -350,6 +359,7 @@ export type CuratedCommand =
   | ProposalsCommand
   | EmergencyCommand
   | ApprovalSettingsCommand
+  | AgentCardApprovalsCommand
   | StandingAuthorizationsCommand
   | PolicyCommand
   | BooksCommand
@@ -834,6 +844,9 @@ const agentComputerWarning = (command: CuratedCommand): string | undefined => {
   ) {
     return agentComputerApproveWarning;
   }
+  if (command.kind === 'agent-card-approvals-set' && command.request.kind === 'on') {
+    return agentComputerCardScopeWarning;
+  }
   return command.kind === 'credential-issue' ? cardScopeWarning(command.scopes) : undefined;
 };
 
@@ -1010,6 +1023,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     command: { kind: 'credential-revoke', credentialId: text(id) ?? '' },
     secretFd: descriptor(text(record(options)?.secretFd)),
   }));
+  registerAgentCardApprovalsCommands(credential, bind);
   const requests = program.command('requests').description('Manage control-change requests');
   bind(requests.command('list').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'requests-list' },
@@ -1703,7 +1717,58 @@ const issueCredential = (
       return issuanceSecretLost(runtime, credentialId);
     }
     output(runtime, { kind: 'credential-issued', credentialId, requestId });
+    if (command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)) {
+      runtime.stderr.write(
+        `Card approvals are off for this credential. Turn them on with: ${cardApprovalsOnCommand(credentialId)}\n`,
+      );
+    }
     return 0;
+  });
+
+const listCredentialsWithCardApprovals = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const result = yield* changeState(
+      connection,
+      succeededOrReported,
+      'identity.credentials.list',
+      {},
+    );
+    const listed = record(result);
+    if (listed === undefined || containsSecretField(result)) return malformed(runtime);
+    if (listed.kind !== 'credentials' || !Array.isArray(listed.credentials)) {
+      output(runtime, result);
+      return resultExitCode(result, successfulResultKinds);
+    }
+    const agents = yield* readAgentCardApprovals(connection);
+    const entries: readonly unknown[] = listed.credentials;
+    const credentials = entries.map((entry) => {
+      const credential = record(entry);
+      const id = text(credential?.id);
+      const scopes = credential?.scopes;
+      if (
+        credential === undefined ||
+        id === undefined ||
+        credential.revoked !== false ||
+        !Array.isArray(scopes)
+      ) {
+        return entry;
+      }
+      const view = cardApprovalsViewOf(
+        { id, scopes: scopes.filter((scope) => typeof scope === 'string') },
+        agents,
+      );
+      return view === undefined ? entry : { ...credential, cardApprovals: view };
+    });
+    output(runtime, { ...listed, credentials });
+    if (agents === undefined) {
+      runtime.stderr.write(
+        'Stendar could not read the card approval settings, so card approvals show as not checked. Run stendar credential list again.\n',
+      );
+    }
+    return integrationExitCodes.success;
   });
 
 const acceptanceKinds: Readonly<Record<ControlChangeKindV2, true>> = {
@@ -2138,6 +2203,9 @@ const run = (
   if (isApprovalSettingsCommand(command)) {
     return runApprovalSettingsCommand(command, runtime, connection);
   }
+  if (isAgentCardApprovalsCommand(command)) {
+    return runAgentCardApprovalsCommand(command, runtime, connection);
+  }
   if (isStandingAuthorizationsCommand(command)) {
     return runStandingAuthorizationsCommand(command, runtime, connection);
   }
@@ -2153,7 +2221,7 @@ const run = (
     case 'credential-issue':
       return issueCredential(command, runtime, connection);
     case 'credential-list':
-      return simple(runtime, connection, 'identity.credentials.list', {}, successfulResultKinds);
+      return listCredentialsWithCardApprovals(runtime, connection);
     case 'credential-revoke':
       return simple(
         runtime,
@@ -2273,6 +2341,8 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
       return checkState(['stendar', 'approval-settings', 'show']);
     case 'card-cap-set':
       return checkState(['stendar', 'approval-settings', 'card-cap', 'show']);
+    case 'agent-card-approvals-set':
+      return checkState(['stendar', 'credential', 'list']);
     case 'standing-authorizations-revoke':
       return checkState(['stendar', 'standing-authorizations', 'list']);
     case 'exchange-plan':

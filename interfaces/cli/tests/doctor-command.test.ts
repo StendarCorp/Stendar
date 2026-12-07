@@ -799,7 +799,7 @@ describe('stendar doctor with the daemon down', () => {
       "The HTTP server refuses this token. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install), and give the new token to the agent's host.";
     expect(partsOf(envelopeOf(out).result)).toContainEqual({
       kind: 'remote_token',
-      subjectLabel: `grok-bot: token until ${isoDay(expired)}, credential ${remoteCredentialId('1')} not checked, card scope unknown`,
+      subjectLabel: `grok-bot: token until ${isoDay(expired)}, credential ${remoteCredentialId('1')} not checked`,
       state: 'expired',
       cause: 'remote_token_expired',
       needsAction: true,
@@ -1489,7 +1489,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     }).toEqual({ fetched: [], pageParts: [] });
   }, 30_000);
 
-  it('lists each remote token with its credential, expiry and card scope, and warns about one that expires within 7 days', async () => {
+  it('lists each remote token with its credential and expiry, and warns about one that expires within 7 days', async () => {
     if (live === undefined) throw new Error('the live daemon did not start');
     const configDirectory = String(live.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
     const soon = daysFromNow(3);
@@ -1532,7 +1532,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
       expect(parts.filter((part) => part.kind === 'remote_token')).toEqual([
         {
           kind: 'remote_token',
-          subjectLabel: `grok-bot: token until ${isoDay(soon)}, credential ${remoteCredentialId('1')} until ${isoDay(credentialEnd)}, card scope on`,
+          subjectLabel: `grok-bot: token until ${isoDay(soon)}, credential ${remoteCredentialId('1')} until ${isoDay(credentialEnd)}`,
           state: 'expiring',
           cause: 'remote_token_expiring',
           needsAction: true,
@@ -1540,7 +1540,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
         },
         {
           kind: 'remote_token',
-          subjectLabel: `web-agent: token until ${isoDay(later)}, credential ${remoteCredentialId('2')} until ${isoDay(credentialEnd)}, card scope off`,
+          subjectLabel: `web-agent: token until ${isoDay(later)}, credential ${remoteCredentialId('2')} until ${isoDay(credentialEnd)}`,
           state: 'active',
           cause: 'remote_token_active',
           needsAction: false,

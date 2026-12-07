@@ -14,7 +14,6 @@ import {
   offHostApprovalRouteExists,
   type ApprovalRouteChannel,
   type ApprovalRouteChannelKind,
-  type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
 import {
   posixCommand,
@@ -68,6 +67,15 @@ import { admitAgentAccount, type AgentAccounts, type CredentialAccount } from '.
 import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
 import { localWork } from './local-work.js';
+import {
+  cardApprovalsTurnedOnExitCode,
+  cardApprovalsTurnedOnText,
+  cardApprovalsTurnedOnView,
+  readAgentCardApprovals,
+  turnCardApprovalsOnForNewCredential,
+  type CardApprovalsTurnedOn,
+  type CardApprovalsView,
+} from './agent-card-approvals.js';
 
 const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
 
@@ -594,15 +602,32 @@ const setupIssuance = (command: ResolvedMcpSetupCommand): AgentIssuance => ({
 const offHostRouteUnknownNotice =
   'Stendar could not check whether an off-host approval route exists. Run stendar doctor to check it.';
 
-const cardScopeText = (command: ResolvedMcpSetupCommand): string =>
-  command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
-    ? `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`
+type SetupCardApprovals =
+  | { readonly kind: 'no-card-scope' }
+  | { readonly kind: 'turned'; readonly turned: CardApprovalsTurnedOn };
+
+const cardApprovalsView = (cards: SetupCardApprovals): CardApprovalsView =>
+  cards.kind === 'no-card-scope'
+    ? { state: 'not_eligible' }
+    : cardApprovalsTurnedOnView(cards.turned);
+
+const cardScopeText = (
+  command: ResolvedMcpSetupCommand,
+  credentialId: string,
+  cards: SetupCardApprovals,
+): string =>
+  cards.kind === 'turned'
+    ? [
+        `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so while card approvals are on, a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`,
+        cardApprovalsTurnedOnText({ subject: command.name, credentialId, turned: cards.turned }),
+      ].join('\n')
     : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing. Use another approval route for any proposal that needs your decision.`;
 
 const report = (
   runtime: McpSetupRuntime,
   command: ResolvedMcpSetupCommand,
   input: IssuedAgentCredential,
+  cards: SetupCardApprovals,
   offHostRoute: OffHostRoute,
 ): number => {
   const entries = clientEntries(command);
@@ -616,6 +641,7 @@ const report = (
     expiresAt: input.expiresAt,
     scopes: command.scopes,
     attendance: command.attendance,
+    cardApprovals: cardApprovalsView(cards),
     previousCredential: input.previousCredential,
     directorySync: input.directorySync,
     entries,
@@ -626,7 +652,7 @@ const report = (
     [
       `Wrote the credential for ${command.client} to ${command.credentialFile.path}.`,
       `It expires at ${input.expiresAt}. Run ${setupCommand(command)} again before then.`,
-      cardScopeText(command),
+      cardScopeText(command, input.credentialId, cards),
       'Stendar edits no AI client file and no SSH file. Add the stendar entry yourself:',
       ...entries.flatMap((entry) => ['', `${entryHeading(entry)}:`, entry.text]),
       ...(authorizedKeys === undefined
@@ -641,7 +667,10 @@ const report = (
       '',
     ].join('\n'),
   );
-  return issuedExitCode(runtime, setupIssuance(command), input);
+  const issuedCode = issuedExitCode(runtime, setupIssuance(command), input);
+  return issuedCode === integrationExitCodes.success && cards.kind === 'turned'
+    ? cardApprovalsTurnedOnExitCode(cards.turned)
+    : issuedCode;
 };
 
 const readList = (
@@ -683,21 +712,6 @@ const readRelay = (connection: CuratedConnection): Effect.Effect<RelayRead> =>
     {},
   ).pipe(Effect.orElseSucceed((): RelayRead => 'unread'));
 
-const routeCredential = (value: unknown): ApprovalRouteCredential | undefined => {
-  const source = record(value);
-  const expiresAt = text(source?.expiresAt);
-  return source !== undefined &&
-    Array.isArray(source.scopes) &&
-    typeof source.revoked === 'boolean' &&
-    expiresAt !== undefined
-    ? {
-        scopes: source.scopes.filter((scope) => typeof scope === 'string'),
-        revoked: source.revoked,
-        expiresAt,
-      }
-    : undefined;
-};
-
 const routeChannelKind = (
   source: RecordValue | undefined,
 ): ApprovalRouteChannelKind | undefined => {
@@ -736,21 +750,17 @@ const offHostRouteOf = (
 ): Effect.Effect<OffHostRoute> =>
   Effect.gen(function* () {
     if (command.target.kind !== 'agent-account') return 'not-checked';
-    const credentials = everyParsed(
-      yield* readList(runtime.connection, 'identity.credentials.list', 'credentials'),
-      routeCredential,
-    );
+    const agents = yield* readAgentCardApprovals(runtime.connection);
     const channels = everyParsed(
       yield* readList(runtime.connection, 'messaging.channels.read', 'channels'),
       routeChannel,
     );
-    if (credentials === undefined || channels === undefined) return 'unknown';
+    if (agents === undefined || channels === undefined) return 'unknown';
     const route = (relayEnabled: boolean) =>
       offHostApprovalRouteExists({
-        credentials,
+        agentCards: agents.map((agent) => agent.state),
         channels,
         relayEnabled,
-        nowMilliseconds: runtime.now(),
       });
     if (route(false)) return 'present';
     if (!channels.some((channel) => channel.channelKind === 'paired-phone')) return 'none';
@@ -886,7 +896,18 @@ const setUpWithStore = (
     runtime,
     () => runtime.credentialStore(command),
     (issued) =>
-      Effect.map(offHostRouteOf(command, runtime), (offHostRoute) =>
-        report(runtime, command, issued, offHostRoute),
-      ),
+      Effect.gen(function* () {
+        const cards: SetupCardApprovals = command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
+          ? {
+              kind: 'turned',
+              turned: yield* turnCardApprovalsOnForNewCredential(runtime, runtime.connection, {
+                subject: command.name,
+                credentialId: issued.credentialId,
+                request: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+              }),
+            }
+          : { kind: 'no-card-scope' };
+        const offHostRoute = yield* offHostRouteOf(command, runtime);
+        return report(runtime, command, issued, cards, offHostRoute);
+      }),
   );

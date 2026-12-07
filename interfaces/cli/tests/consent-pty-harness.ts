@@ -392,6 +392,14 @@ const answers = (operationId: string): unknown => {
       };
     case 'authority.proposal-decision.approve':
       return { kind: 'decided', outcome: 'approved_once', actionId, version: 2 };
+    case 'authority.card-approval-cap.read':
+      return { kind: 'cap', setting: { kind: 'unset', version: 0 } };
+    case 'authority.agent-card-approvals.set':
+      return {
+        kind: 'set',
+        credentialId: issuedCredentialId,
+        setting: { approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null }, version: 1 },
+      };
     case 'messaging.channels.read':
       return telegramChannels(site);
     case 'messaging.channel.connect':

@@ -24,10 +24,12 @@ import { agentClientDefaultScopes } from '../src/integration/agent-credential-is
 import { localRemoteStore } from '../src/integration/credential-store.js';
 import type { AgentAccount, AgentAccounts } from '../src/integration/agent-account.js';
 import { noRemoteServerOptions, serviceDirectory } from '../src/integration/remote-service.js';
+import { DecimalSchema } from '@stendar/control/contracts';
 import {
   capture,
   credentialId,
   fakeDaemon,
+  fakeDaemonNow,
   newId,
   secretFor,
   type FakeDaemon,
@@ -68,6 +70,8 @@ const add = (
   kind: 'mcp-remote-add',
   ...target(),
   scopes: agentClientDefaultScopes,
+  scopesRequested: false,
+  cardApprovals: { kind: 'off' },
   lifetimeMilliseconds: 30 * dayMilliseconds,
   launcher,
   secretOutput: { kind: 'descriptor', fd: 9 },
@@ -260,6 +264,76 @@ describe('stendar mcp remote add', () => {
   });
 });
 
+describe('stendar mcp remote add card approvals', () => {
+  const cardSets = (daemon: FakeDaemon): readonly unknown[] =>
+    daemon.invoked
+      .filter((call) => call.operationId === 'authority.agent-card-approvals.set')
+      .map((call) => call.input);
+
+  it('leaves card approvals off by default and prints the command that turns them on', async () => {
+    const added = await run(add());
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([]);
+    expect(added.result).toMatchObject({
+      kind: 'mcp-remote-added',
+      scopes: agentClientDefaultScopes,
+      cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
+    });
+    expect(added.stderr).toContain(
+      `Card approvals are off for grok-bot, so a card answer from its app decides nothing. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
+  it('turns card approvals on with the cap and end time --allow-card-approvals names, after a warning naming the lower cap that applies', async () => {
+    const added = await run(
+      add({
+        cardApprovals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: DecimalSchema.parse('50') },
+          duration: { kind: 'milliseconds', milliseconds: 8 * 3_600_000 },
+        },
+      }),
+      fakeDaemon({
+        cardCap: () => ({
+          kind: 'cap',
+          setting: { kind: 'set', cap: { kind: 'bounded', amount: '250' }, version: 1 },
+        }),
+      }),
+    );
+    const warning =
+      "Warning: card approvals turn on for grok-bot. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 50, for 8h. Stendar records that answer as your approval.";
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '50' },
+          duration: { kind: 'milliseconds', milliseconds: 8 * 3_600_000 },
+        },
+        expectedVersion: 0,
+      },
+    ]);
+    expect(added.result).toMatchObject({
+      cardApprovals: {
+        state: 'on',
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '50' },
+          endsAt: new Date(fakeDaemonNow + 8 * 3_600_000).toISOString(),
+        },
+        version: 1,
+      },
+    });
+    expect(added.stderr.indexOf(warning)).toBeGreaterThan(-1);
+    expect(added.stderr.indexOf(warning)).toBeLessThan(
+      added.stderr.indexOf('Card approvals for grok-bot: card approvals on'),
+    );
+  });
+});
+
 describe('stendar mcp remote rotate', () => {
   it('replaces the token, so the old one fails and the new one works, and keeps the credential', async () => {
     const added = await run(add());
@@ -285,7 +359,7 @@ describe('stendar mcp remote rotate', () => {
 
     expect(added.exitCode).toBe(0);
     expect(added.stderr).toContain(
-      'when its credential does, and a rotated token cannot outlive its credential. Run stendar mcp remote add grok-bot --expires-in 90d --scope ',
+      'when its credential does, and a rotated token cannot outlive its credential. Run stendar mcp remote add grok-bot --expires-in 90d before then',
     );
     expect(added.stderr).not.toContain('Run stendar mcp remote rotate');
   });
@@ -429,6 +503,7 @@ describe('stendar mcp remote list', () => {
             credentialId: newId,
             expiresAt: '2026-12-23T12:00:00.000Z',
             scopes: ['actions:read', 'audit:read'],
+            cardApprovals: { state: 'not_eligible' },
           },
         },
       ],
@@ -447,6 +522,58 @@ describe('stendar mcp remote list', () => {
 
     expect(listed.result).toMatchObject({
       remotes: [{ name: 'grok-bot', token: { state: 'unreadable', reason: 'not_owner_only' } }],
+    });
+  });
+
+  it("shows each remote agent's card approval setting, its cap and its end time", async () => {
+    await run(add());
+    const scoped = activeCredential(newId);
+    const listed = await run(
+      { kind: 'mcp-remote-list', holder: target().holder },
+      fakeDaemon({
+        credentials: () => ({
+          ...scoped,
+          credentials: scoped.credentials.map((credential) => ({
+            ...credential,
+            scopes: ['actions:approve-on-card', 'actions:read'],
+          })),
+        }),
+        agentCards: () => ({
+          kind: 'listed',
+          agents: [
+            {
+              credentialId: newId,
+              displayName: 'grok-bot',
+              approvals: {
+                kind: 'on',
+                cap: { kind: 'bounded', amount: '50' },
+                endsAt: '2026-11-24T12:00:00.000Z',
+              },
+              version: 2,
+              state: 'on',
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(listed.result).toMatchObject({
+      remotes: [
+        {
+          name: 'grok-bot',
+          credential: {
+            cardApprovals: {
+              state: 'on',
+              approvals: {
+                kind: 'on',
+                cap: { kind: 'bounded', amount: '50' },
+                endsAt: '2026-11-24T12:00:00.000Z',
+              },
+              version: 2,
+            },
+          },
+        },
+      ],
     });
   });
 
@@ -515,23 +642,53 @@ describe('stendar mcp remote arguments', () => {
     );
   });
 
-  it('leaves the approval card scope out of a remote agent unless --scope names it', async () => {
+  it('gives a remote agent the card scope by default with card approvals off, and turns them on only with --allow-card-approvals', async () => {
     const added = await parse(['add', 'grok-bot', '--output-fd', '2']);
-    const withCard = await parse([
+    const allowed = await parse([
+      'add',
+      'grok-bot',
+      '--output-fd',
+      '2',
+      '--allow-card-approvals',
+      '--card-cap',
+      '50',
+      '--card-for',
+      '8h',
+    ]);
+
+    expect(added.command).toMatchObject({
+      scopes: agentClientDefaultScopes,
+      scopesRequested: false,
+      cardApprovals: { kind: 'off' },
+    });
+    expect(allowed.command).toMatchObject({
+      scopes: agentClientDefaultScopes,
+      cardApprovals: {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: '50' },
+        duration: { kind: 'milliseconds', milliseconds: 8 * 3_600_000 },
+      },
+    });
+  });
+
+  it('refuses a card cap or end without --allow-card-approvals, and --allow-card-approvals without the card scope, before anything runs', async () => {
+    const capAlone = await parse(['add', 'grok-bot', '--output-fd', '2', '--card-cap', '50']);
+    const noScope = await parse([
       'add',
       'grok-bot',
       '--output-fd',
       '2',
       '--scope',
-      'actions:approve-on-card',
       'actions:read',
+      '--allow-card-approvals',
     ]);
 
-    expect(added.command).toMatchObject({
-      scopes: agentClientDefaultScopes.filter((scope) => scope !== 'actions:approve-on-card'),
+    expect(capAlone).toEqual({
+      error: '--card-cap and --card-for go with --allow-card-approvals.',
     });
-    expect(withCard.command).toMatchObject({
-      scopes: ['actions:approve-on-card', 'actions:read'],
+    expect(noScope).toEqual({
+      error:
+        "--allow-card-approvals needs actions:approve-on-card in the credential's scopes. Leave --scope out, or name actions:approve-on-card in it.",
     });
   });
 
@@ -583,6 +740,11 @@ describe('stendar mcp remote arguments', () => {
       'agent.example.com',
       '--tailscale-login',
       'ada@example.com',
+      '--allow-card-approvals',
+      '--card-cap',
+      '25.5',
+      '--card-for',
+      '2d',
       '--output-fd',
       '2',
     ];
@@ -874,6 +1036,7 @@ describe('stendar mcp remote add --for-user on a system install', () => {
     const added = await run(
       forGrok({
         scopes: ['actions:read'],
+        scopesRequested: true,
         server: {
           port: 7342,
           allowedHosts: ['agent.example.com'],
