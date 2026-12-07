@@ -99,7 +99,7 @@ interface AppCardObservation {
   readonly final: ActionDetail | null;
 }
 
-export interface CardApprovalsCommandObservation {
+interface CardApprovalsCommandObservation {
   readonly status: number | null;
   readonly output: unknown;
   readonly stderr: string;

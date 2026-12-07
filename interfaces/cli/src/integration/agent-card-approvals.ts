@@ -203,7 +203,7 @@ const setReadOf = (value: unknown): Answer<SetRead> => {
   return unreadable;
 };
 
-export const cardApprovalsWarning = (input: {
+const cardApprovalsWarning = (input: {
   readonly subject: string;
   readonly request: OnRequest;
   readonly shared: SharedCap;
@@ -262,7 +262,7 @@ export const cardApprovalsViewOf = (
     : { state: found.state, approvals: found.approvals, version: found.version };
 };
 
-export const cardApprovalsViewText = (view: CardApprovalsView): string => {
+const cardApprovalsViewText = (view: CardApprovalsView): string => {
   switch (view.state) {
     case 'not_eligible':
       return `card approvals off, because the credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope`;
