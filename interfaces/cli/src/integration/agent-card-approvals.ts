@@ -491,7 +491,7 @@ const leftOffText = (
     case 'carried':
       return `Card approvals stay off for ${subject}, as they were for the credential this one replaces. To turn them on, run: ${turnOn}`;
     case 'unseen':
-      return `Card approvals stay off for ${subject}, because Stendar could not read the card setting of the credential this one replaces, so it carried none over. To turn them on, run: ${turnOn}`;
+      return `Card approvals stay off for ${subject}, because Stendar found no card setting for the credential this one replaces, so it carried none over. To turn them on, run: ${turnOn}`;
   }
 };
 

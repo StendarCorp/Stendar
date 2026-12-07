@@ -985,13 +985,13 @@ describe('stendar mcp setup card approvals', () => {
     );
   });
 
-  it('leaves card approvals off and says why when a re-run cannot read the setting of the credential it replaces', async () => {
+  it('leaves card approvals off and says why when a re-run finds no card setting for the credential it replaces', async () => {
     const setup = await setUp(commandFor('codex'), replacing([]));
 
     expect(setup.exitCode, setup.stderr).toBe(0);
     expect(cardSets(setup.daemon)).toEqual([]);
     expect(setup.stderr).toContain(
-      `Card approvals stay off for codex, because Stendar could not read the card setting of the credential this one replaces, so it carried none over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+      `Card approvals stay off for codex, because Stendar found no card setting for the credential this one replaces, so it carried none over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
     );
   });
 
