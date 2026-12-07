@@ -51,7 +51,7 @@ Evidence:
 
 The verifier passes the run's config and state directories to the server it starts, because the runner's daemon uses them. A user's client starts the written entry with no environment variable, and the server finds the default directories.
 
-The scenario sets up Cursor because Stendar writes Cursor's file itself. Claude Code and Codex take the entry through their own `claude mcp add` and `codex mcp add` commands, and CI has neither program. The `quick-start` scenario puts a stand-in `claude` on PATH and checks the command that Stendar runs. CI cannot check that each AI client accepts the entry, or the `wsl.exe` form under WSL. The beta live smoke covers those.
+The scenario sets up Cursor because Stendar writes Cursor's file itself. Claude Code and Codex take the entry through their own `claude mcp add` and `codex mcp add` commands. CI has neither program, so no CI check runs a real `claude`, a real `codex mcp add`, or a real `codex mcp list`. The `quick-start` scenario puts a stand-in `claude` on PATH and checks the command that Stendar runs. The tests under `the stendar entry in Codex` in [mcp-client-config.test.ts](../../../../interfaces/cli/tests/mcp-client-config.test.ts) drive the Codex change through a fake `codex` that answers `codex mcp get --json` and `codex mcp add` the way codex 0.174.0 does. CI cannot check that each AI client accepts the entry, or the `wsl.exe` form under WSL. The beta live smoke covers those.
 
 The sandbox home keeps the scenario away from the AI client files of the person who runs it.
 
