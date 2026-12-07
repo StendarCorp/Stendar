@@ -12,10 +12,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { processRunning } from '@stendar/control/resources/process-signal';
-import { applyClientConfig, planClientConfig } from '../src/integration/mcp-client-config.js';
+import {
+  applyClientConfig,
+  checkClientConfig,
+  planClientConfig,
+} from '../src/integration/mcp-client-config.js';
 import { nodeMcpClientHost } from '../src/integration/mcp-client-host.js';
-import { defaultHostFacts, windowsMountedLocations } from '../src/integration/host-platform.js';
+import {
+  defaultHostFacts,
+  noWindowsMounts,
+  windowsMountedLocations,
+} from '../src/integration/host-platform.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
+import { matching } from '../../../tests/matchers.js';
 
 let root: string;
 
@@ -68,11 +77,11 @@ describe('the node host that runs AI client commands', () => {
         ...isolatedChildEnvironment(),
         PATH: ['relative', notExecutable, join(root, 'folder'), join(root, 'bin')].join(':'),
       },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
     });
 
-    expect(host.locate('claude')).toBe(found);
-    expect(host.locate('codex')).toBeUndefined();
+    expect(host.locate('claude')).toEqual({ kind: 'found', path: found });
+    expect(host.locate('codex')).toEqual({ kind: 'not-found' });
   });
 
   it('runs the client with no shell and only the allowlisted environment, and returns its exit code and output', async () => {
@@ -90,7 +99,7 @@ describe('the node host that runs AI client commands', () => {
         STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(root, 'config'),
         ANTHROPIC_API_KEY: 'not-for-the-child',
       },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
     });
 
     const run = await host.run(fake, ['mcp', 'add', 'a b;$(touch pwned)', '--']);
@@ -117,7 +126,7 @@ describe('the node host that runs AI client commands', () => {
         CLAUDE_CONFIG_DIR: '',
         CODEX_HOME: '',
       },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
     });
 
     await host.run(fake, []);
@@ -139,10 +148,10 @@ describe('the node host that runs AI client commands', () => {
         ...isolatedChildEnvironment(),
         PATH: `${join(drive, 'nodejs')}:${join(root, 'bin')}`,
       },
-      onWindowsMount: wslWithDriveAt(drive),
+      windowsMounts: wslWithDriveAt(drive),
     });
 
-    expect(host.locate('claude')).toBe(fake);
+    expect(host.locate('claude')).toEqual({ kind: 'found', path: fake });
     await host.run(fake, []);
     expect(exportedValue(record, 'PATH')).toBe(join(root, 'bin'));
   });
@@ -158,10 +167,45 @@ describe('the node host that runs AI client commands', () => {
         ...isolatedChildEnvironment(),
         PATH: `${join(root, 'links')}:${join(root, 'bin')}`,
       },
-      onWindowsMount: wslWithDriveAt(drive),
+      windowsMounts: wslWithDriveAt(drive),
     });
 
-    expect(host.locate('claude')).toBe(linuxClaude);
+    expect(host.locate('claude')).toEqual({ kind: 'found', path: linuxClaude });
+  });
+
+  it('under WSL runs no client program, and refuses as client-not-found, when the mount table cannot be read', async () => {
+    const ran = join(root, 'codex-ran');
+    script(join(root, 'bin'), 'codex', `: > '${ran}'\nexit 1`);
+    const host = nodeMcpClientHost({
+      env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
+      windowsMounts: windowsMountedLocations({
+        platform: 'linux',
+        host: {
+          ...defaultHostFacts,
+          kernelRelease: () => '5.15.153.1-microsoft-standard-WSL2',
+          mountTable: () => {
+            throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+          },
+        },
+      }),
+    });
+    const plan = planClientConfig({
+      client: 'codex',
+      printOnly: false,
+      ssh: false,
+      ownAccount: true,
+      host: 'wsl',
+      server: { command: '/opt/stendar/stendar-mcp-stdio', args: ['--credential', 'codex'] },
+    });
+
+    const checked = await checkClientConfig(plan, host);
+
+    expect(checked).toEqual({
+      kind: 'refused',
+      reason: 'client-not-found',
+      message: matching.stringContaining('could not read the mount table'),
+    });
+    expect(existsSync(ran)).toBe(false);
   });
 
   it('outside WSL searches a PATH folder whatever file system holds it', () => {
@@ -169,7 +213,7 @@ describe('the node host that runs AI client commands', () => {
     const found = script(join(shared, 'bin'), 'claude', 'exit 0');
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(shared, 'bin') },
-      onWindowsMount: windowsMountedLocations({
+      windowsMounts: windowsMountedLocations({
         platform: 'linux',
         host: {
           ...defaultHostFacts,
@@ -179,14 +223,14 @@ describe('the node host that runs AI client commands', () => {
       }),
     });
 
-    expect(host.locate('claude')).toBe(found);
+    expect(host.locate('claude')).toEqual({ kind: 'found', path: found });
   });
 
   it('stops a client that runs past its time limit and reports the run as failed', async () => {
     const fake = script(join(root, 'bin'), 'claude', 'exec /bin/sleep 30');
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
       timeoutMs: 200,
     });
 
@@ -204,7 +248,7 @@ describe('the node host that runs AI client commands', () => {
     );
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
       timeoutMs: 200,
     });
 
@@ -226,7 +270,7 @@ describe('the node host that runs AI client commands', () => {
     );
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
       timeoutMs: 200,
     });
 
@@ -242,7 +286,7 @@ describe('the node host that runs AI client commands', () => {
   it('reports a program that cannot start as a failed run', async () => {
     const host = nodeMcpClientHost({
       env: isolatedChildEnvironment(),
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
     });
 
     const run = await host.run(join(root, 'missing', 'claude'), []);
@@ -254,9 +298,9 @@ describe('the node host that runs AI client commands', () => {
     const home = join(root, 'home');
     const moved = nodeMcpClientHost({
       env: { HOME: home, CLAUDE_CONFIG_DIR: join(root, 'claude') },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
     });
-    const plain = nodeMcpClientHost({ env: { HOME: home }, onWindowsMount: () => false });
+    const plain = nodeMcpClientHost({ env: { HOME: home }, windowsMounts: noWindowsMounts });
 
     expect(moved.claudeCodeConfig).toBe(join(root, 'claude', '.claude.json'));
     expect(plain.claudeCodeConfig).toBe(join(home, '.claude.json'));
@@ -273,7 +317,7 @@ describe('the node host that runs AI client commands', () => {
     );
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), HOME: home, PATH: join(root, 'bin') },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
     });
     const server = { command: '/opt/stendar/stendar-mcp-stdio', args: ['--credential', 'work'] };
     const plan = planClientConfig({
@@ -320,7 +364,7 @@ describe('a client that runs when setup gets a termination signal', () => {
     const fresh = await import('../src/integration/mcp-client-host.js');
     const host = fresh.nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
-      onWindowsMount: () => false,
+      windowsMounts: noWindowsMounts,
     });
 
     const run = host.run(fake, []);

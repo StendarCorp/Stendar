@@ -268,15 +268,26 @@ const containingMount = (
   return found;
 };
 
+export type WindowsMounts =
+  | { readonly kind: 'known'; readonly onWindowsMount: (location: string) => boolean }
+  | { readonly kind: 'mount-table-unreadable' };
+
+export const noWindowsMounts: WindowsMounts = { kind: 'known', onWindowsMount: () => false };
+
 export const windowsMountedLocations = (input: {
   readonly platform: NodeJS.Platform;
   readonly host: HostFacts;
-}): ((location: string) => boolean) => {
-  if (!isWsl(input.platform, input.host)) return () => false;
-  const entries = parseMountTable(readMountTable(input.host) ?? '');
-  return (location) => {
-    const mount = containingMount(entries, resolvedLocation(location));
-    return mount !== undefined && isWindowsBacked(mount);
+}): WindowsMounts => {
+  if (!isWsl(input.platform, input.host)) return noWindowsMounts;
+  const table = readMountTable(input.host);
+  if (table === undefined) return { kind: 'mount-table-unreadable' };
+  const entries = parseMountTable(table);
+  return {
+    kind: 'known',
+    onWindowsMount: (location) => {
+      const mount = containingMount(entries, resolvedLocation(location));
+      return mount !== undefined && isWindowsBacked(mount);
+    },
   };
 };
 

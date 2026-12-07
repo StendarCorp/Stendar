@@ -117,7 +117,9 @@ export const fakeClients = (root: string, options: FakeClientOptions = {}): Fake
     cursorConfig: join(root, 'cursor-home', '.cursor', 'mcp.json'),
     files: options.files ?? nodeStateFileSystem,
     locate: (program) =>
-      options.missing?.includes(program) === true ? undefined : join(bin, program),
+      options.missing?.includes(program) === true
+        ? { kind: 'not-found' }
+        : { kind: 'found', path: join(bin, program) },
     run: async (file, args) => {
       const call = { program: basename(file), file, args };
       calls.push(call);

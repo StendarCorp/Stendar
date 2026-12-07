@@ -5,6 +5,7 @@ import path from 'node:path';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
 import { stopChild } from '@stendar/control/resources/process-signal';
 import { holdTermination } from '@stendar/control/resources/termination';
+import type { WindowsMounts } from './host-platform.js';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
 
 const childEnvironmentNames = [
@@ -128,19 +129,24 @@ const spawnClient =
 
 export const nodeMcpClientHost = (input: {
   readonly env: NodeJS.ProcessEnv;
-  readonly onWindowsMount: (location: string) => boolean;
+  readonly windowsMounts: WindowsMounts;
   readonly timeoutMs?: number;
 }): McpClientHost => {
   const home = configured(input.env.HOME) ?? homedir();
-  const directories = searchPath(input.env.PATH, input.onWindowsMount);
+  const mounts = input.windowsMounts;
+  const directories =
+    mounts.kind === 'known' ? searchPath(input.env.PATH, mounts.onWindowsMount) : [];
   return {
     claudeCodeConfig: path.join(configured(input.env.CLAUDE_CONFIG_DIR) ?? home, '.claude.json'),
     cursorConfig: path.join(home, ...cursorConfigInHome),
     files: nodeStateFileSystem,
-    locate: (program) =>
-      directories
+    locate: (program) => {
+      if (mounts.kind === 'mount-table-unreadable') return { kind: 'mount-table-unreadable' };
+      const found = directories
         .map((directory) => path.join(directory, program))
-        .find((file) => runsAsProgram(file) && !input.onWindowsMount(file)),
+        .find((file) => runsAsProgram(file) && !mounts.onWindowsMount(file));
+      return found === undefined ? { kind: 'not-found' } : { kind: 'found', path: found };
+    },
     run: spawnClient(childEnvironment(input.env, directories), input.timeoutMs ?? defaultTimeoutMs),
   };
 };

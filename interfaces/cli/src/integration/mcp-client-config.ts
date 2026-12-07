@@ -48,6 +48,11 @@ export const codexAddArgs = (server: ServerEntry): readonly string[] => [
 
 export type ClientProgram = 'claude' | 'codex';
 
+type ProgramLookup =
+  | { readonly kind: 'found'; readonly path: string }
+  | { readonly kind: 'not-found' }
+  | { readonly kind: 'mount-table-unreadable' };
+
 export type ClientRun =
   | {
       readonly kind: 'exited';
@@ -61,7 +66,7 @@ export interface McpClientHost {
   readonly claudeCodeConfig: string;
   readonly cursorConfig: string;
   readonly files: StateFileSystem;
-  readonly locate: (program: ClientProgram) => string | undefined;
+  readonly locate: (program: ClientProgram) => ProgramLookup;
   readonly run: (file: string, args: readonly string[]) => Promise<ClientRun>;
 }
 
@@ -356,14 +361,22 @@ const located = (
   host: McpClientHost,
   program: ClientProgram,
   client: WritableClient,
-): { readonly kind: 'located'; readonly path: string } | Refusal => {
+): Extract<ProgramLookup, { readonly kind: 'found' }> | Refusal => {
   const found = host.locate(program);
-  return found === undefined
-    ? refused(
+  switch (found.kind) {
+    case 'found':
+      return found;
+    case 'not-found':
+      return refused(
         'client-not-found',
         `Stendar found no ${program} command on PATH. Install ${mcpClientNames[client]}, or add the folder that holds ${program} to PATH.`,
-      )
-    : { kind: 'located', path: found };
+      );
+    case 'mount-table-unreadable':
+      return refused(
+        'client-not-found',
+        `Stendar could not read the mount table, which it needs under WSL to skip the folders on PATH that are on a Windows drive, so it ran no ${program} command.`,
+      );
+  }
 };
 
 type Ran = { readonly kind: 'ran' } | Refusal;
