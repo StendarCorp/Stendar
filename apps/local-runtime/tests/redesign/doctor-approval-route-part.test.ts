@@ -48,7 +48,7 @@ const agent = VerifiedPrincipalContextSchema.parse({
 const reportFor = async (
   setting: {
     readonly systemInstall?: boolean;
-    readonly agentCards?: readonly AgentCardApprovalsState[] | 'clock_uncertain';
+    readonly agentCards?: readonly AgentCardApprovalsState[];
     readonly channels?: readonly ApprovalRouteChannel[];
     readonly relay?: RelayStatusView['relay'];
   },
@@ -60,30 +60,23 @@ const reportFor = async (
         systemInstall: setting.systemInstall ?? true,
         readMessagingChannels: () => Effect.succeed(setting.channels ?? []),
         readAgentCardApprovals: () =>
-          Effect.succeed(
-            setting.agentCards === 'clock_uncertain'
-              ? {
-                  kind: 'clock_uncertain' as const,
-                  clock: { state: 'stabilizing' as const, retryAfterMilliseconds: 1_000 },
-                }
-              : {
-                  kind: 'listed' as const,
-                  agents: (setting.agentCards ?? []).map((state, index) => ({
-                    credentialId: `ncr_${String(index).repeat(32)}`,
-                    displayName: `agent ${String(index)}`,
-                    approvals:
-                      state === 'off'
-                        ? { kind: 'off' as const }
-                        : {
-                            kind: 'on' as const,
-                            cap: { kind: 'none' as const },
-                            endsAt: state === 'ended' ? '2026-11-24T11:00:00.000Z' : null,
-                          },
-                    version: state === 'off' ? 0 : 1,
-                    state,
-                  })),
-                },
-          ),
+          Effect.succeed({
+            kind: 'listed' as const,
+            agents: (setting.agentCards ?? []).map((state, index) => ({
+              credentialId: `ncr_${String(index).repeat(32)}`,
+              displayName: `agent ${String(index)}`,
+              approvals:
+                state === 'off'
+                  ? { kind: 'off' as const }
+                  : {
+                      kind: 'on' as const,
+                      cap: { kind: 'none' as const },
+                      endsAt: state === 'ended' ? '2026-11-24T11:00:00.000Z' : null,
+                    },
+              version: state === 'off' ? 0 : 1,
+              state,
+            })),
+          }),
         readRelayStatus: () =>
           Effect.succeed({ kind: 'status', relay: setting.relay ?? enabledRelay, phones: [] }),
       }),
@@ -184,8 +177,8 @@ describe('the off-host approval route doctor part', () => {
     expect((await reportFor(setting)).parts).toEqual([]);
   });
 
-  it('shows nothing while the clock is uncertain, because it cannot tell whether card approvals have ended', async () => {
-    expect((await reportFor({ agentCards: 'clock_uncertain' })).parts).toEqual([]);
+  it('shows nothing while an agent has card approvals on and the clock is uncertain, because it cannot tell whether they have ended', async () => {
+    expect((await reportFor({ agentCards: ['off', 'unknown'] })).parts).toEqual([]);
   });
 
   it('shows the part to a human only, not to an agent', async () => {

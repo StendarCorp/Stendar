@@ -340,17 +340,18 @@ While the relay is on, doctor reads the phone page files from the relay and comp
 | ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
 | `no_off_host_approval_route` | Yes          | No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`. | Yes            |
 
-On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). The part's name keeps the word route, though it checks where you decide, not who decides. An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
+On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). The part's name keeps the word route, though it checks where you decide, not who decides. An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it shows no approval route part. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
 
 ### Agent card approvals
 
-| Cause                        | Needs action | Next step | Needs a secret |
-| ---------------------------- | ------------ | --------- | -------------- |
-| `agent_card_approvals_on`    | No           | None      | No             |
-| `agent_card_approvals_off`   | No           | None      | No             |
-| `agent_card_approvals_ended` | No           | None      | No             |
+| Cause                          | Needs action | Next step | Needs a secret |
+| ------------------------------ | ------------ | --------- | -------------- |
+| `agent_card_approvals_on`      | No           | None      | No             |
+| `agent_card_approvals_off`     | No           | None      | No             |
+| `agent_card_approvals_ended`   | No           | None      | No             |
+| `agent_card_approvals_unknown` | No           | None      | No             |
 
-Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `agent_card_approvals` part. `subjectId` is the credential ID, and `subjectLabel` names the agent and its setting: on or off, its own cap per card, and its end time. An ended setting decides nothing, the same as off. Change the setting with `stendar credential card-approvals <credentialId>`, as [approve on a card](/guides/mcp/#approve-on-a-card) describes. Only a human sees this part.
+Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `agent_card_approvals` part. `subjectId` is the credential ID, and `subjectLabel` names the agent and its setting: on or off, its own cap per card, and its end time. An ended setting decides nothing, the same as off. While the daemon's clock is untrusted, a setting that is on shows as `agent_card_approvals_unknown`, with the label saying it is paused until the clock is trusted, because doctor cannot tell whether its end time has passed and no card can approve until then. Change the setting with `stendar credential card-approvals <credentialId>`, as [approve on a card](/guides/mcp/#approve-on-a-card) describes. Only a human sees this part.
 
 ## What your agent sees
 

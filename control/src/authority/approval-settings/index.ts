@@ -176,7 +176,7 @@ export const AgentCardApprovalsRequestSchema = z.discriminatedUnion('kind', [
 
 export type AgentCardApprovalsRequest = z.infer<typeof AgentCardApprovalsRequestSchema>;
 
-export const AGENT_CARD_APPROVALS_STATES = ['on', 'off', 'ended'] as const;
+export const AGENT_CARD_APPROVALS_STATES = ['on', 'off', 'ended', 'unknown'] as const;
 
 export type AgentCardApprovalsState = (typeof AGENT_CARD_APPROVALS_STATES)[number];
 
@@ -203,13 +203,18 @@ export const AgentCardApprovalsEntrySchema = z
 
 export type AgentCardApprovalsEntry = z.infer<typeof AgentCardApprovalsEntrySchema>;
 
+export type CardApprovalClock =
+  | { readonly kind: 'trusted'; readonly nowMilliseconds: number }
+  | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
+
 export const agentCardApprovalsState = (input: {
   readonly approvals: AgentCardApprovals;
-  readonly nowMilliseconds: number;
+  readonly clock: CardApprovalClock;
 }): AgentCardApprovalsState => {
-  const { approvals } = input;
+  const { approvals, clock } = input;
   if (approvals.kind === 'off') return 'off';
-  return approvals.endsAt !== null && Date.parse(approvals.endsAt) <= input.nowMilliseconds
+  if (clock.kind === 'clock_uncertain') return 'unknown';
+  return approvals.endsAt !== null && Date.parse(approvals.endsAt) <= clock.nowMilliseconds
     ? 'ended'
     : 'on';
 };
@@ -226,7 +231,8 @@ export const agentCardApprovalsText = (input: {
   const cap =
     approvals.cap.kind === 'none' ? 'no agent cap' : `agent cap ${approvals.cap.amount} per card`;
   const end = approvals.endsAt === null ? 'no end time' : `until ${approvals.endsAt}`;
-  return `card approvals on, ${cap}, ${end}`;
+  const paused = input.state === 'unknown' ? ', paused until the clock is trusted' : '';
+  return `card approvals on, ${cap}, ${end}${paused}`;
 };
 
 export const lowerCardApprovalCap = (input: {
@@ -242,10 +248,6 @@ export const lowerCardApprovalCap = (input: {
   return shared;
 };
 
-export type CardApprovalClock =
-  | { readonly kind: 'trusted'; readonly nowMilliseconds: number }
-  | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
-
 export type CardApprovalLimit =
   | { readonly kind: 'off' }
   | { readonly kind: 'on'; readonly cap: CardApprovalCap };
@@ -255,10 +257,10 @@ export const cardApprovalLimit = (input: {
   readonly agent: AgentCardApprovals;
   readonly clock: CardApprovalClock;
 }): CardApprovalLimit => {
-  const { agent, clock } = input;
-  if (agent.kind === 'off' || clock.kind === 'clock_uncertain') return { kind: 'off' };
+  const { agent } = input;
   if (
-    agentCardApprovalsState({ approvals: agent, nowMilliseconds: clock.nowMilliseconds }) !== 'on'
+    agent.kind === 'off' ||
+    agentCardApprovalsState({ approvals: agent, clock: input.clock }) !== 'on'
   ) {
     return { kind: 'off' };
   }

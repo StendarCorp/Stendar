@@ -971,7 +971,7 @@ describe('stendar mcp setup card approvals', () => {
     );
 
     expect(setup.exitCode).toBe(6);
-    expect(setup.result).toMatchObject({ cardApprovals: { state: 'unknown' } });
+    expect(setup.result).toMatchObject({ cardApprovals: { state: 'not_checked' } });
     expect(setup.stderr).toContain(
       'Stendar could not tell whether card approvals turned on for codex. Check with: stendar credential list',
     );

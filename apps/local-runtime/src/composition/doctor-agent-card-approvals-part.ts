@@ -1,6 +1,6 @@
 import {
   agentCardApprovalsText,
-  type AgentCardApprovals,
+  type AgentCardApprovalsEntry,
   type AgentCardApprovalsState,
 } from '@stendar/control/authority/approval-settings';
 import {
@@ -12,16 +12,7 @@ import {
 import { Effect } from 'effect';
 
 export type AgentCardApprovalsReader = () => Effect.Effect<
-  | {
-      readonly kind: 'listed';
-      readonly agents: readonly {
-        readonly credentialId: string;
-        readonly displayName: string;
-        readonly approvals: AgentCardApprovals;
-        readonly state: AgentCardApprovalsState;
-      }[];
-    }
-  | { readonly kind: 'clock_uncertain' },
+  { readonly kind: 'listed'; readonly agents: readonly AgentCardApprovalsEntry[] },
   unknown
 >;
 
@@ -29,6 +20,7 @@ const causes = {
   on: 'agent_card_approvals_on',
   off: 'agent_card_approvals_off',
   ended: 'agent_card_approvals_ended',
+  unknown: 'agent_card_approvals_unknown',
 } as const satisfies Readonly<Record<AgentCardApprovalsState, string>>;
 
 const rows: readonly DoctorCauseRow[] = Object.values(causes).map((cause) => ({
@@ -52,7 +44,6 @@ export const makeDoctorAgentCardApprovalsPart = (input: {
   read: async (principal) => {
     if (principal.kind !== 'human-session') return [];
     const listed = await Effect.runPromise(input.readAgentCardApprovals());
-    if (listed.kind === 'clock_uncertain') return [];
     return listed.agents.map(
       (agent): DoctorPartObservation => ({
         cause: causes[agent.state],

@@ -32,6 +32,7 @@ import {
   type ProposalCard,
   type ProposalCards,
 } from '@stendar/control/coordination/card-decision';
+import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
 import { mcpClientDefaultScopes } from '../../../../interfaces/cli/src/integration/index.ts';
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
@@ -600,7 +601,62 @@ describe('approval cards in the agent app', () => {
   });
 });
 
+const authorityPrograms = (harness: CardHarness) =>
+  makeFinancialAuthorityPrograms({
+    resource: harness.financial.resource,
+    access: harness.financial.access,
+    clock: harness.financial.clock,
+  });
+
 describe('agent card approval settings', () => {
+  it('lists every agent with its stored setting while the clock is uncertain, and reports a setting that is on as unknown', async () => {
+    await withCards(async (harness) => {
+      await markTrustedTimeBehind(harness.financial);
+
+      const listed = await Effect.runPromise(authorityPrograms(harness).listAgentCardApprovals());
+
+      expect(
+        [...listed.agents].sort((left, right) => left.displayName.localeCompare(right.displayName)),
+      ).toStrictEqual([
+        {
+          credentialId: harness.agentNeverSet.credentialId,
+          displayName: 'Remote agent',
+          approvals: { kind: 'off' },
+          version: 0,
+          state: 'off',
+        },
+        {
+          credentialId: harness.agent.credentialId,
+          displayName: 'Trading agent',
+          approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null },
+          version: 1,
+          state: 'unknown',
+        },
+      ]);
+    });
+  });
+
+  it('turns card approvals off while the clock is uncertain', async () => {
+    await withCards(async (harness) => {
+      await markTrustedTimeBehind(harness.financial);
+
+      await expect(
+        Effect.runPromise(
+          authorityPrograms(harness).setAgentCardApprovals({
+            humanId: enrolledHuman,
+            credentialId: harness.agent.credentialId,
+            request: { kind: 'off' },
+            expectedVersion: 1,
+          }),
+        ),
+      ).resolves.toStrictEqual({
+        kind: 'set',
+        credentialId: harness.agent.credentialId,
+        setting: { approvals: { kind: 'off' }, version: 2 },
+      });
+    });
+  });
+
   it('answers unknown_credential when the human sets card approvals for an expired credential', async () => {
     await withCards(async (harness) => {
       harness.financial.readings.wallClockMilliseconds += day;

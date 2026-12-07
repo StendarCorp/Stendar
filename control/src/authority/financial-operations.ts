@@ -35,8 +35,8 @@ import {
   AgentCardApprovalsSettingSchema,
   AgentCardCredentialIdSchema,
   type AgentCardApprovals,
+  type AgentCardApprovalsEntry,
   type AgentCardApprovalsRequest,
-  type AgentCardApprovalsState,
   ApprovalSettingValueSchema,
   ApprovalValiditySchema,
   CardApprovalCapSchema,
@@ -955,17 +955,14 @@ export const cardApprovalCapSetContract = {
 export const agentCardApprovalsListContract = {
   ...contractBase(
     AGENT_CARD_APPROVALS_LIST_OPERATION,
-    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time",
+    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time. While the daemon's clock is untrusted, a setting that is on has the state unknown",
     emptyInput,
-    z.union([
-      z
-        .object({
-          kind: z.literal('listed'),
-          agents: z.array(AgentCardApprovalsEntrySchema),
-        })
-        .strict(),
-      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
-    ]),
+    z
+      .object({
+        kind: z.literal('listed'),
+        agents: z.array(AgentCardApprovalsEntrySchema),
+      })
+      .strict(),
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'read' as const },
@@ -1481,19 +1478,10 @@ export interface FinancialAuthorityOperationDependencies {
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
   }>;
-  readonly listAgentCardApprovals: () => ProgramResult<
-    | {
-        readonly kind: 'listed';
-        readonly agents: readonly {
-          readonly credentialId: string;
-          readonly displayName: string;
-          readonly approvals: AgentCardApprovals;
-          readonly version: number;
-          readonly state: AgentCardApprovalsState;
-        }[];
-      }
-    | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport }
-  >;
+  readonly listAgentCardApprovals: () => ProgramResult<{
+    readonly kind: 'listed';
+    readonly agents: readonly AgentCardApprovalsEntry[];
+  }>;
   readonly setAgentCardApprovals: (input: {
     readonly humanId: HumanId;
     readonly credentialId: string;
@@ -1890,9 +1878,6 @@ export const createFinancialAuthorityOperations = (
     handler: async (_input, context) => {
       humanCallerId(context);
       const result = await Effect.runPromise(dependencies.listAgentCardApprovals());
-      if (result.kind === 'clock_uncertain') {
-        return { kind: result.kind, clock: clockView(result.clock) };
-      }
       return {
         kind: result.kind,
         agents: result.agents.map((agent) => ({

@@ -79,18 +79,27 @@ const canConfirmApproval = (channel: ApprovalRouteChannel, relayEnabled: boolean
 export const NO_OFF_HOST_APPROVAL_ROUTE_NOTICE =
   'No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`.';
 
-export const offHostApprovalRouteExists = (input: {
+export type OffHostApprovalRoute = 'present' | 'none' | 'unknown';
+
+export const offHostApprovalRoute = (input: {
   readonly agentCards: readonly AgentCardApprovalsState[];
   readonly channels: readonly ApprovalRouteChannel[];
   readonly relayEnabled: boolean;
-}): boolean =>
-  input.channels.some(
-    (channel) =>
-      channel.state === 'active' &&
-      channel.conflict?.kind !== 'detected' &&
-      channel.decisionSettings?.kind === 'approve_and_reject' &&
-      canConfirmApproval(channel, input.relayEnabled),
-  ) || input.agentCards.includes('on');
+}): OffHostApprovalRoute => {
+  if (
+    input.agentCards.includes('on') ||
+    input.channels.some(
+      (channel) =>
+        channel.state === 'active' &&
+        channel.conflict?.kind !== 'detected' &&
+        channel.decisionSettings?.kind === 'approve_and_reject' &&
+        canConfirmApproval(channel, input.relayEnabled),
+    )
+  ) {
+    return 'present';
+  }
+  return input.agentCards.includes('unknown') ? 'unknown' : 'none';
+};
 
 export const CARD_ANSWERS = ['approve', 'reject'] as const;
 

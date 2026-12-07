@@ -11,7 +11,7 @@ import {
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
   NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
-  offHostApprovalRouteExists,
+  offHostApprovalRoute,
   type ApprovalRouteChannel,
   type ApprovalRouteChannelKind,
 } from '@stendar/control/authority/proposals';
@@ -757,16 +757,21 @@ const offHostRouteOf = (
     );
     if (agents === undefined || channels === undefined) return 'unknown';
     const route = (relayEnabled: boolean) =>
-      offHostApprovalRouteExists({
+      offHostApprovalRoute({
         agentCards: agents.map((agent) => agent.state),
         channels,
         relayEnabled,
       });
-    if (route(false)) return 'present';
-    if (!channels.some((channel) => channel.channelKind === 'paired-phone')) return 'none';
+    const withoutRelay = route(false);
+    if (
+      withoutRelay === 'present' ||
+      !channels.some((channel) => channel.channelKind === 'paired-phone')
+    ) {
+      return withoutRelay;
+    }
     const relay = yield* readRelay(runtime.connection);
     if (relay === 'unread') return 'unknown';
-    return relay === 'enabled' && route(true) ? 'present' : 'none';
+    return relay === 'enabled' ? route(true) : withoutRelay;
   });
 
 const accountRefused = (runtime: McpSetupRuntime, code: string, message: string): number =>

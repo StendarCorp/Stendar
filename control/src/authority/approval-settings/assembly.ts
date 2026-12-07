@@ -485,7 +485,11 @@ export const readAgentCardApprovals = (
 
 export const listAgentCardApprovals = (
   context: TransactionContext,
-  input: { readonly access: ApprovalSettingsPersistenceAccess; readonly nowMilliseconds: number },
+  input: {
+    readonly access: ApprovalSettingsPersistenceAccess;
+    readonly recordedAt: string;
+    readonly clock: CardApprovalClock;
+  },
 ): readonly AgentCardApprovalsEntry[] =>
   input.access
     .queryRows(
@@ -496,7 +500,7 @@ export const listAgentCardApprovals = (
        LEFT JOIN ${agentCardTable} a ON a.credential_id = c.id
        WHERE c.revoked_at IS NULL AND c.expires_at > ?
        ORDER BY c.issued_at, c.id`,
-      [new Date(input.nowMilliseconds).toISOString()],
+      [new Date(Date.parse(input.recordedAt)).toISOString()],
     )
     .filter((row) => holdsCardScope(row.scopes_json))
     .map((row) => {
@@ -508,10 +512,7 @@ export const listAgentCardApprovals = (
         credentialId: row.id,
         displayName: row.display_name,
         ...setting,
-        state: agentCardApprovalsState({
-          approvals: setting.approvals,
-          nowMilliseconds: input.nowMilliseconds,
-        }),
+        state: agentCardApprovalsState({ approvals: setting.approvals, clock: input.clock }),
       };
     });
 

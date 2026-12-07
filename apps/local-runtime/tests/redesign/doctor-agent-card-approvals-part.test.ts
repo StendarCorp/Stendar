@@ -127,15 +127,33 @@ describe('the agent card approvals doctor part', () => {
     ]);
   });
 
-  it('shows nothing while the clock is uncertain, because it cannot tell whether card approvals have ended', async () => {
+  it('shows each agent with its stored setting and an unknown state while the clock is uncertain', async () => {
     const report = await reportFor(() =>
       Effect.succeed({
-        kind: 'clock_uncertain' as const,
-        clock: { state: 'stabilizing' as const, retryAfterMilliseconds: 1_000 },
+        kind: 'listed' as const,
+        agents: [
+          {
+            credentialId: local,
+            displayName: 'Trading agent',
+            approvals: { kind: 'on' as const, cap: { kind: 'none' as const }, endsAt: null },
+            version: 1,
+            state: 'unknown' as const,
+          },
+        ],
       }),
     );
 
-    expect(report.parts).toEqual([]);
+    expect(report.parts).toEqual([
+      {
+        kind: 'agent_card_approvals',
+        cause: 'agent_card_approvals_unknown',
+        state: 'unknown',
+        needsAction: false,
+        subjectId: local,
+        subjectLabel:
+          'Trading agent: card approvals on, no agent cap, no end time, paused until the clock is trusted',
+      },
+    ]);
   });
 
   it('shows the part to a human only, not to an agent', async () => {

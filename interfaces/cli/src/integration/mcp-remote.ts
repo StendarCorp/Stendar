@@ -1273,7 +1273,7 @@ const credentialView = (
         credentialId: state.credential.id,
         expiresAt: state.credential.expiresAt,
         scopes: state.credential.scopes,
-        cardApprovals: cardApprovalsViewOf(state.credential, agents) ?? { state: 'unknown' },
+        cardApprovals: cardApprovalsViewOf(state.credential, agents) ?? { state: 'not_checked' },
       }
     : state;
 

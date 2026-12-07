@@ -191,22 +191,14 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       }),
     listAgentCardApprovals: () =>
       resource.read((context) =>
-        Effect.gen(function* () {
-          const now = yield* financialNow(context, { clock, access });
-          if (now.kind === 'clock_uncertain') {
-            return {
-              kind: 'clock_uncertain',
-              clock: now.clock,
-            } satisfies SingleOwnerClockUncertain;
-          }
-          return {
-            kind: 'listed' as const,
-            agents: listAgentCardApprovals(context, {
-              access,
-              nowMilliseconds: now.nowMilliseconds,
-            }),
-          };
-        }),
+        Effect.map(financialNow(context, { clock, access }), (now) => ({
+          kind: 'listed' as const,
+          agents: listAgentCardApprovals(context, {
+            access,
+            recordedAt: now.recordedAt,
+            clock: now,
+          }),
+        })),
       ),
     setAgentCardApprovals: (input: {
       readonly humanId: HumanId;

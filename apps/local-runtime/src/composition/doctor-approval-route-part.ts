@@ -1,6 +1,6 @@
 import {
   NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
-  offHostApprovalRouteExists,
+  offHostApprovalRoute,
   type ApprovalRouteChannel,
 } from '@stendar/control/authority/proposals';
 import type { RelayOperationPrograms } from '@stendar/control/authority/messaging';
@@ -38,16 +38,15 @@ export const makeDoctorApprovalRoutePart = (input: {
       input.readMessagingChannels({ humanId: humanId(principal.humanId) }),
     );
     const agentCards = await Effect.runPromise(input.readAgentCardApprovals());
-    if (agentCards.kind === 'clock_uncertain') return [];
     const relay = await Effect.runPromise(
       input.readRelayStatus({ humanId: humanId(principal.humanId) }),
     );
-    return offHostApprovalRouteExists({
+    return offHostApprovalRoute({
       agentCards: agentCards.agents.map((agent) => agent.state),
       channels,
       relayEnabled: relay.relay.state === 'enabled',
-    })
-      ? []
-      : [{ cause: 'no_off_host_approval_route', state: 'none' }];
+    }) === 'none'
+      ? [{ cause: 'no_off_host_approval_route', state: 'none' }]
+      : [];
   },
 });

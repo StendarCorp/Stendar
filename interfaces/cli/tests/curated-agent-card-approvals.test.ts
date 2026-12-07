@@ -205,6 +205,29 @@ describe('stendar credential card-approvals --off', () => {
     );
   });
 
+  it('writes off at the listed version while the daemon clock is untrusted', async () => {
+    const world = cardWorld({
+      listed: {
+        kind: 'listed',
+        agents: [
+          listedAgent({
+            approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null },
+            state: 'unknown',
+          }),
+        ],
+      },
+      written: setTo({ kind: 'off' }, 4),
+    });
+
+    const result = await runWith([credentialId, '--off'], world.client);
+
+    expect(result.exitCode).toBe(0);
+    expect(world.calls[1]).toMatchObject({
+      operationId: 'authority.agent-card-approvals.set',
+      input: { credentialId, approvals: { kind: 'off' }, expectedVersion: 3 },
+    });
+  });
+
   it('writes a credential with no stored setting at version 0', async () => {
     const world = cardWorld({
       listed: { kind: 'listed', agents: [listedAgent({ credentialId: otherCredentialId })] },
@@ -254,23 +277,19 @@ describe('stendar credential card-approvals refusals', () => {
     expect(result.stderr).toContain('changed while this command ran, so nothing changed');
   });
 
-  it('reports an untrusted daemon clock with when to retry and exits 2 without writing', async () => {
+  it('reports an untrusted daemon clock from the write with when to retry and exits 2', async () => {
     const world = cardWorld({
-      listed: {
+      listed: { kind: 'listed', agents: [listedAgent()] },
+      sharedCap: sharedCapOf(null),
+      written: {
         kind: 'clock_uncertain',
-        clock: {
-          state: 'stabilizing',
-          retryAfterMilliseconds: 4_500,
-        },
+        clock: { state: 'stabilizing', retryAfterMilliseconds: 4_500 },
       },
     });
 
     const result = await runWith([credentialId, '--on'], world.client);
 
     expect(result.exitCode).toBe(2);
-    expect(world.calls.map((call) => call.operationId)).toEqual([
-      'authority.agent-card-approvals.list',
-    ]);
     expect(result.stderr).toContain('Run the command again in 5 seconds.');
   });
 
@@ -347,20 +366,30 @@ describe('stendar credential list card approvals', () => {
   });
 
   it('shows card approvals as not checked, and says so, when the settings cannot be read', async () => {
-    const result = await listCredentials({
-      kind: 'clock_uncertain',
-      clock: { state: 'stabilizing', retryAfterMilliseconds: 1_000 },
-    });
+    const result = await listCredentials({ kind: 'listed' });
 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
       kind: 'credentials',
       credentials: [
-        { ...result.credentials[0], cardApprovals: { state: 'unknown' } },
+        { ...result.credentials[0], cardApprovals: { state: 'not_checked' } },
         { ...result.credentials[1], cardApprovals: { state: 'not_eligible' } },
       ],
     });
     expect(result.stderr).toContain('Stendar could not read the card approval settings');
+  });
+
+  it('shows the stored setting with an unknown state while the daemon clock is untrusted', async () => {
+    const approvals = { kind: 'on', cap: { kind: 'none' }, endsAt: null };
+
+    const result = await listCredentials({
+      kind: 'listed',
+      agents: [listedAgent({ approvals, version: 2, state: 'unknown' })],
+    });
+
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      credentials: [{ cardApprovals: { state: 'unknown', approvals, version: 2 } }, {}],
+    });
   });
 });
 

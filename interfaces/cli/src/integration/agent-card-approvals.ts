@@ -159,9 +159,7 @@ const sharedCapOf = (value: unknown): Answer<SharedCap> => {
 
 type ListedAgents = readonly AgentCardApprovalsEntry[];
 
-type ListRead =
-  | { readonly kind: 'listed'; readonly agents: ListedAgents }
-  | { readonly kind: 'clock_uncertain'; readonly retryAfterMilliseconds: number };
+type ListRead = { readonly kind: 'listed'; readonly agents: ListedAgents };
 
 const clockUncertainOf = (
   source: Readonly<Record<string, unknown>>,
@@ -174,7 +172,6 @@ const clockUncertainOf = (
 
 const listReadOf = (value: unknown): Answer<ListRead> => {
   const source = record(value);
-  if (source?.kind === 'clock_uncertain') return clockUncertainOf(source);
   if (source?.kind !== 'listed' || !Array.isArray(source.agents)) return unreadable;
   const agents: AgentCardApprovalsEntry[] = [];
   for (const entry of source.agents) {
@@ -227,7 +224,7 @@ export type CardApprovalsView =
       readonly version: number;
     }
   | { readonly state: 'not_eligible' }
-  | { readonly state: 'unknown' };
+  | { readonly state: 'not_checked' };
 
 export const readAgentCardApprovals = (
   connection: CardApprovalsConnection,
@@ -237,11 +234,7 @@ export const readAgentCardApprovals = (
     {
       succeeded: (result: unknown) => {
         const listed = listReadOf(result);
-        return Effect.succeed(
-          listed.kind === 'read' && listed.value.kind === 'listed'
-            ? listed.value.agents
-            : undefined,
-        );
+        return Effect.succeed(listed.kind === 'read' ? listed.value.agents : undefined);
       },
       refused: () => Effect.succeed(undefined),
       outcomeUnknown: () => Effect.succeed(undefined),
@@ -255,7 +248,7 @@ export const cardApprovalsViewOf = (
   agents: ListedAgents | undefined,
 ): CardApprovalsView | undefined => {
   if (!credential.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)) return { state: 'not_eligible' };
-  if (agents === undefined) return { state: 'unknown' };
+  if (agents === undefined) return { state: 'not_checked' };
   const found = agents.find((agent) => agent.credentialId === credential.id);
   return found === undefined
     ? undefined
@@ -266,11 +259,12 @@ const cardApprovalsViewText = (view: CardApprovalsView): string => {
   switch (view.state) {
     case 'not_eligible':
       return `card approvals off, because the credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope`;
-    case 'unknown':
+    case 'not_checked':
       return 'card approvals not checked';
     case 'on':
     case 'off':
     case 'ended':
+    case 'unknown':
       return agentCardApprovalsText(view);
   }
 };
@@ -365,7 +359,7 @@ export const cardApprovalsTurnedOnView = (turned: CardApprovalsTurnedOn): CardAp
     ? turned.view
     : turned.kind === 'not-set'
       ? { state: 'off', approvals: { kind: 'off' }, version: 0 }
-      : { state: 'unknown' };
+      : { state: 'not_checked' };
 
 export const cardApprovalsTurnedOnExitCode = (turned: CardApprovalsTurnedOn): number => {
   switch (turned.kind) {
@@ -422,13 +416,6 @@ export const runAgentCardApprovalsCommand = (
     );
     const listed = parsedOrMalformed(runtime, listAnswer, listReadOf);
     if (typeof listed === 'number') return listed;
-    if (listed.kind === 'clock_uncertain') {
-      output(runtime, listAnswer);
-      runtime.stderr.write(
-        `The daemon's clock is not trusted yet, so no card can approve now. Run the command again in ${retrySeconds(listed.retryAfterMilliseconds)} seconds.\n`,
-      );
-      return integrationExitCodes.rejection;
-    }
     const current = listed.agents.find((agent) => agent.credentialId === command.credentialId);
     const subject =
       current === undefined
