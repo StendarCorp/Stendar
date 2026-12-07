@@ -61,7 +61,7 @@ Your agent can follow these steps once your client is connected. They check the 
 
    In `structuredContent.result.tools`, check that `stendar_exchange_plan` has `availability` set to `available`. If the call fails or the tool is unavailable, show the user the returned status and stop.
 
-2. Find the connection to trade on. Call `stendar_query` with `kind` set to `connections.list` and empty `arguments`. Each item gives the `connectionId` that a plan names as `bindingId` and the `accountId` that it names as `accountId`. Use an item whose `state` is `active` and whose `canTrade` is `true`.
+2. Find the connection to trade on. Call `stendar_query` with `kind` set to `connections.list` and empty `arguments`. Each item gives the `connectionId` that a plan names as `bindingId` and the `accountId` that it names as `accountId`. Use an item whose `state` is `active` and whose `canTrade` is `true`. The query needs the `connections:read` scope, which `stendar mcp setup` grants by default. A credential that setup wrote before it granted that scope gets `MISSING_SCOPE`. Run `stendar mcp setup <client>` again, with `--name <name>` if you gave one, to write the credential with it.
 
    ```json
    {
