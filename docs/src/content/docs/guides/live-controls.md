@@ -94,7 +94,7 @@ It then asks `Type enable to continue: `. The outcomes are:
 stendar capability-controls show <connection-id>
 ```
 
-`show` prints the document, then one line for the binding, the version, and each field. Agents can read the controls through the `authority.capability-controls.read` operation.
+`show` prints the document, then one line for the binding, the version, and each field. The `worstPriceMargin` line gives the margin as a percent, so the document's `0.01` reads `1%`. Agents can read the controls through the `authority.capability-controls.read` operation.
 
 ### Narrow or turn off live trading
 

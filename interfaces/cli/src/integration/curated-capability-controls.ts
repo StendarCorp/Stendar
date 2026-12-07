@@ -3,13 +3,16 @@ import type { Command } from 'commander';
 import {
   CAPABILITY_CONTROL_DOCUMENT_FIELDS,
   CAPABILITY_CONTROL_FIELDS,
+  CAPABILITY_CONTROL_PARAMETERS,
   CapabilityControlsChangeDocumentWireSchema,
   CapabilityControlsDocumentSchema,
   ConnectionBindingIdSchema,
   WorstPriceMarginSchema,
   capabilityControlsDecisionNotes,
   worstPriceMarginFromPercent,
+  worstPriceMarginPercent,
   type CapabilityControlDocumentField,
+  type CapabilityControlField,
   type CapabilityControlsChangeDocument,
   type CapabilityControlsDocument,
 } from '@stendar/control/authority/capability-controls';
@@ -403,6 +406,17 @@ const limitText = (limit: ChangeDocument['limits'][keyof ChangeDocument['limits'
     : amount;
 };
 
+type CapabilityControlParameter = (typeof CAPABILITY_CONTROL_PARAMETERS)[number];
+
+const parameterTerms: Readonly<
+  Record<CapabilityControlParameter, (document: ChangeDocument) => TermsText>
+> = {
+  worstPriceMargin: ({ worstPriceMargin }) =>
+    worstPriceMargin === undefined
+      ? literal('unchanged')
+      : joined(token(worstPriceMarginPercent(worstPriceMargin)), literal('%')),
+};
+
 const fieldText: Readonly<
   Record<CapabilityControlDocumentField, (document: ChangeDocument) => string>
 > = {
@@ -415,8 +429,17 @@ const fieldText: Readonly<
   'limits.rollingNotional': (document) => limitText(document.limits.rollingNotional),
   'limits.rollingOrderCount': (document) => limitText(document.limits.rollingOrderCount),
   weakRecovery: (document) => document.weakRecovery,
-  worstPriceMargin: (document) => document.worstPriceMargin ?? 'unchanged',
+  worstPriceMargin: (document) => parameterTerms.worstPriceMargin(document),
 };
+
+const parameterLineField = {
+  worstPriceMargin: 'liveOrderTypes',
+} as const satisfies Record<CapabilityControlParameter, CapabilityControlField>;
+
+const sharedLineTerms = (field: CapabilityControlField, document: ChangeDocument): TermsText[] =>
+  CAPABILITY_CONTROL_PARAMETERS.filter((parameter) => parameterLineField[parameter] === field).map(
+    (parameter) => joined(literal('; '), literal(parameter), literal(': '), parameterTerms[parameter](document)),
+  );
 
 const inlineInstrumentLimit = 8;
 
@@ -432,10 +455,12 @@ const proposedControlLines = (
       if (field === 'instruments' && listedAbove) {
         return joined(literal('instruments: '), numeral(listed.length), literal(' listed above'));
       }
-      const line = joined(literal(field), literal(': '), token(fieldText[field](document)));
-      return field === 'liveOrderTypes'
-        ? joined(line, literal('; worstPriceMargin: '), token(fieldText.worstPriceMargin(document)))
-        : line;
+      return joined(
+        literal(field),
+        literal(': '),
+        token(fieldText[field](document)),
+        ...sharedLineTerms(field, document),
+      );
     }),
     joined(literal('Binding: '), token(bindingId)),
   ];

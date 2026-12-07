@@ -507,7 +507,7 @@ describe('stendar capability-controls show', () => {
         'limits.rollingNotional: 500/1d',
         'limits.rollingOrderCount: 20/1h',
         'weakRecovery: accepted',
-        'worstPriceMargin: 0.01',
+        'worstPriceMargin: 1%',
         '',
       ].join('\n'),
     );
@@ -1335,7 +1335,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
         'Proposed capability controls',
         'liveExecutionEnabled: true',
         'allowLiveTrading: true',
-        'liveOrderTypes: market; worstPriceMargin: 0.01',
+        'liveOrderTypes: market; worstPriceMargin: 1%',
         'instruments: any',
         'limits.perOrderNotional: unbounded',
         'limits.rollingNotional: unbounded',
@@ -1359,6 +1359,15 @@ describe('stendar requests decide --accept of a capability controls change', () 
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain('\nliveOrderTypes: market; worstPriceMargin: unchanged\n');
+  });
+
+  it('shows a proposed worst-price margin of 0.5 as 50%, so it cannot be read as half a percent', async () => {
+    const deciding = decideWorld({ ...enabledDocument, worstPriceMargin: '0.5' });
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain('\nliveOrderTypes: market; worstPriceMargin: 50%\n');
   });
 
   it('shows up to eight proposed instruments on the instruments line', async () => {
@@ -1419,6 +1428,8 @@ describe('stendar requests decide --accept of a capability controls change', () 
       deciding: decideWorld(
         {
           ...enabledDocument,
+          liveOrderTypes: ['limit', 'market'],
+          worstPriceMargin: `0.${'9'.repeat(18)}`,
           instruments: { kind: 'list', instrumentIds },
           limits: {
             perOrderNotional: { kind: 'value', notional: largestNotional },
@@ -1440,7 +1451,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
     };
   };
 
-  it('declines with no decision call on an 80x24 terminal when eight of the longest instruments and the largest limits are proposed, since a row that fills all 80 columns is counted as two', async () => {
+  it('declines with no decision call on an 80x24 terminal when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed, since a row that fills all 80 columns is counted as two', async () => {
     const { deciding } = longestControls();
 
     const result = await decide('accepted', deciding.client, 'enable\n');
@@ -1450,7 +1461,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
     expect(result.stderr).toContain('The terminal is too small to show the complete terms');
   });
 
-  it('keeps the binding and every other control on one 80x25 screen when eight of the longest instruments and the largest limits are proposed', async () => {
+  it('keeps the binding and every other control on one 80x25 screen when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed', async () => {
     const { deciding, instrumentIds } = longestControls();
 
     const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 25);
