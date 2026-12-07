@@ -502,6 +502,18 @@ describe('stendar MCP server tool list', () => {
     );
   });
 
+  it("tells an agent asked for a pair's price to query exchange.quote.read for the venue's bid and ask, in both the stendar_query and stendar_exchange_plan descriptions", async () => {
+    const { client } = await connect(readyServer().config);
+
+    const { tools } = await client.listTools();
+
+    for (const name of ['stendar_query', 'stendar_exchange_plan']) {
+      expect(tools.find((tool) => tool.name === name)?.description).toMatch(
+        /price.*exchange\.quote\.read.*bindingId.*accountId.*baseAsset and quoteAsset.*bid and ask/i,
+      );
+    }
+  });
+
   it('says that a plan is inert and names stendar_plan_propose as the next tool', async () => {
     const { client } = await connect(readyServer().config);
 
