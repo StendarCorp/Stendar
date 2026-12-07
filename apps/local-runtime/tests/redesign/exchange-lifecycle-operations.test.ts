@@ -682,58 +682,95 @@ describe('exchange lifecycle operations', () => {
 
     await setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 2, 'cards-off');
     await expect(read()).resolves.toStrictEqual({ kind: 'unknown' });
+  }, 120_000);
 
-    const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'), {
-      readonly: true,
+  it('records each card approval setting the human sets in the audit log, under that human, with its cap, end time and version', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
     });
-    try {
-      expect(
-        database
-          .prepare(
-            "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.agent-card-approvals.set' ORDER BY ordinal",
-          )
-          .all()
-          .map((row): unknown => JSON.parse(String(recordOf(row)?.evidence_json))),
-      ).toMatchObject([
-        {
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-audit', cardScoped);
+    const cappedForAnHour = {
+      kind: 'on',
+      cap: { kind: 'bounded', amount: '1' },
+      duration: { kind: 'milliseconds', milliseconds: 3_600_000 },
+    } as const;
+
+    await setAgentCards(daemon, human, agent.credentialId, cappedForAnHour, 0, 'audit-capped');
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 1, 'audit-on');
+    await setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 2, 'audit-off');
+
+    expect(agentCardAuditRows(daemon)).toMatchObject([
+      {
+        actorId: human.humanId,
+        evidence: {
           credentialId: agent.credentialId,
           state: 'on',
           capKind: 'bounded',
           amount: '1',
+          endsAt: matching.any(String),
           version: 1,
         },
-        {
+      },
+      {
+        actorId: human.humanId,
+        evidence: {
           credentialId: agent.credentialId,
           state: 'on',
           capKind: 'none',
+          amount: null,
           endsAt: null,
           version: 2,
         },
-        { credentialId: agent.credentialId, state: 'off', capKind: null, version: 3 },
-      ]);
-    } finally {
-      database.close();
-    }
+      },
+      {
+        actorId: human.humanId,
+        evidence: {
+          credentialId: agent.credentialId,
+          state: 'off',
+          capKind: null,
+          amount: null,
+          endsAt: null,
+          version: 3,
+        },
+      },
+    ]);
   }, 120_000);
 
-  it('refuses card approvals for a credential without the card scope, a revoked or unknown credential, and a stale version', async () => {
+  it('refuses to turn card approvals on for a credential without the card scope', async () => {
     const daemon = await startInProcessDaemon({
       layout: temporaryLayout(),
       ...verificationVenue,
     });
     const human = await authenticateHuman(daemon, 'global');
     const unscoped = await issueAgent(daemon, human, 'cards-unscoped', M3_AGENT_SCOPES);
-    const scoped = await issueAgent(daemon, human, 'cards-scoped', [
-      ...M3_AGENT_SCOPES,
-      'actions:approve-on-card',
-    ]);
 
     await expect(
       setAgentCards(daemon, human, unscoped.credentialId, cardsOnWithoutLimits, 0, 'unscoped'),
     ).resolves.toStrictEqual({ kind: 'not_eligible' });
+  }, 120_000);
+
+  it('answers unknown_credential for card approvals on a credential the daemon never issued', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+
     await expect(
       setAgentCards(daemon, human, `ncr_${'0'.repeat(32)}`, cardsOnWithoutLimits, 0, 'missing'),
     ).resolves.toStrictEqual({ kind: 'unknown_credential' });
+  }, 120_000);
+
+  it('answers version_conflict with the stored setting when the human sets card approvals at a stale version', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const scoped = await issueAgent(daemon, human, 'cards-stale', cardScoped);
+
     await expect(
       setAgentCards(daemon, human, scoped.credentialId, cardsOnWithoutLimits, 3, 'stale'),
     ).resolves.toStrictEqual({
@@ -741,6 +778,15 @@ describe('exchange lifecycle operations', () => {
       credentialId: scoped.credentialId,
       setting: { approvals: { kind: 'off' }, version: 0 },
     });
+  }, 120_000);
+
+  it('answers unknown_credential for card approvals on a revoked credential and leaves it out of the list', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const scoped = await issueAgent(daemon, human, 'cards-revoked', cardScoped);
     await invokeOperation(
       daemon,
       human.privateKey,
@@ -749,6 +795,7 @@ describe('exchange lifecycle operations', () => {
       { credentialId: scoped.credentialId },
       'cards-revoke',
     );
+
     await expect(
       setAgentCards(daemon, human, scoped.credentialId, cardsOnWithoutLimits, 0, 'revoked'),
     ).resolves.toStrictEqual({ kind: 'unknown_credential' });
