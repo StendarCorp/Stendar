@@ -621,6 +621,42 @@ describe('the stendar entry in Codex', () => {
     expect(clients.codexEntry()).toBeUndefined();
   });
 
+  describe('when codex mcp add fails', () => {
+    const old = codexGetJson('/old/stendar-mcp-stdio', ['--credential', 'codex']);
+
+    it('reports the entry as written when codex mcp get shows that the add wrote it', async () => {
+      const clients = fakeClients(root, {
+        codexEntry: old,
+        finish: (call, ran) => (call.args[1] === 'add' ? overdue : ran),
+      });
+
+      const outcome = await applyClientConfig(writePlan('codex'), clients.host);
+
+      expect(outcome).toEqual({
+        kind: 'written',
+        change: 'updated',
+        previous: old,
+        via: { kind: 'client-command', program: join(clients.bin, 'codex') },
+      });
+    });
+
+    it('holds the old entry as previous when codex mcp get does not show the new one', async () => {
+      const clients = fakeClients(root, {
+        codexEntry: old,
+        answer: (call) => (call.args[1] === 'add' ? overdue : undefined),
+      });
+
+      const outcome = await applyClientConfig(writePlan('codex'), clients.host);
+
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('did not finish within 30 seconds'),
+        previous: old,
+      });
+    });
+  });
+
   it('reports the entry as not written when codex mcp add exits 0 but codex mcp get does not show it', async () => {
     const clients = fakeClients(root, {
       answer: (call) =>

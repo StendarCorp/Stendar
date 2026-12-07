@@ -322,6 +322,8 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
   };
 };
 
+const sentence = (text: string): string => (/[.!?]$/u.test(text) ? text : `${text}.`);
+
 const clipped = (output: string): string => {
   const trimmed = output.trim();
   return trimmed.length > 2000 ? `${trimmed.slice(0, 2000)}...` : trimmed;
@@ -412,8 +414,7 @@ const restoreClaudeEntry = async (
 ): Promise<NotWritten> => {
   const restored = await ranCleanly(host, program, claudeAddJsonArgs(previous));
   const back = claudeHolds(host, (entry) => isDeepStrictEqual(entry, previous));
-  const failed = /[.!?]$/u.test(failure.message) ? failure.message : `${failure.message}.`;
-  const gone = `${failed} When Stendar read ${host.claudeCodeConfig} again, the old stendar entry was gone`;
+  const gone = `${sentence(failure.message)} When Stendar read ${host.claudeCodeConfig} again, the old stendar entry was gone`;
   return {
     kind: 'not-written',
     reason: failure.reason,
@@ -510,16 +511,24 @@ const writeCodex = async (
     return { kind: 'written', via, change: 'unchanged' };
   }
   const added = await ranCleanly(host, program.path, codexAddArgs(server));
-  if (added.kind === 'refused') return notWritten(added);
   const confirmed = await readCodex(host, program.path);
-  if (confirmed.kind === 'refused' || !codexStarts(confirmed.current, server)) {
-    return {
-      kind: 'not-written',
-      reason: 'not-confirmed',
-      message: 'codex mcp add exited 0, but codex mcp get did not show the new stendar entry.',
-    };
+  if (confirmed.kind === 'read' && codexStarts(confirmed.current, server)) {
+    return { kind: 'written', via, ...changeFrom(read.current) };
   }
-  return { kind: 'written', via, ...changeFrom(read.current) };
+  const failure =
+    added.kind === 'refused'
+      ? added
+      : refused(
+          'not-confirmed',
+          'codex mcp add exited 0, but codex mcp get did not show the new stendar entry.',
+        );
+  return read.current.kind === 'present'
+    ? {
+        ...notWritten(failure),
+        message: `${sentence(failure.message)} The result holds the old entry as clientConfig.previous.`,
+        previous: read.current.entry,
+      }
+    : notWritten(failure);
 };
 
 interface ClientWriter {
