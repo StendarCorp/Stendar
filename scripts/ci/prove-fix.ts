@@ -146,7 +146,7 @@ const reportSchema = Schema.Struct({
         Schema.Struct({
           fullName: Schema.String,
           status: Schema.Literals(['passed', 'failed', 'skipped', 'pending', 'todo', 'disabled']),
-          failureMessages: Schema.Array(Schema.String),
+          failureMessages: Schema.Array(Schema.NullOr(Schema.String)),
         }),
       ),
     }),
@@ -198,10 +198,15 @@ export function readTestReport({
       return {
         file,
         test: assertion.fullName,
-        outcome: assertion.failureMessages.every((text) => assertionFailure.test(text))
+        outcome: assertion.failureMessages.every(
+          (text) => text !== null && assertionFailure.test(text),
+        )
           ? 'assertion-failed'
           : 'error',
-        message: firstLine(failure ?? ''),
+        message:
+          failure === null
+            ? 'the test threw a value that is not an Error'
+            : firstLine(failure ?? ''),
       };
     });
     return result.message
