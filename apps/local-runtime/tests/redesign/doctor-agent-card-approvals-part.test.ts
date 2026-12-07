@@ -87,7 +87,7 @@ const reportFor = async (
   }).handler({}, principal);
 
 describe('the agent card approvals doctor part', () => {
-  it("shows each agent that holds the card scope with its credential, whether its card approvals are on, off or ended, its own cap and its end time", async () => {
+  it('shows each agent that holds the card scope with its credential, whether its card approvals are on, off or ended, its own cap and its end time', async () => {
     const report = await reportFor(() => Effect.succeed(listed));
 
     expect(report.parts).toEqual([

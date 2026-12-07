@@ -635,7 +635,7 @@ describe('exchange lifecycle operations', () => {
             "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.agent-card-approvals.set' ORDER BY ordinal",
           )
           .all()
-          .map((row) => JSON.parse(String(recordOf(row)?.evidence_json))),
+          .map((row): unknown => JSON.parse(String(recordOf(row)?.evidence_json))),
       ).toMatchObject([
         {
           credentialId: agent.credentialId,
