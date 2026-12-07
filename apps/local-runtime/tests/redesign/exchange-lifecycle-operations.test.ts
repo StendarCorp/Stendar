@@ -2,7 +2,8 @@ import Database from 'better-sqlite3';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { Effect } from 'effect';
+import { Effect, type Clock } from 'effect';
+import { TestClock } from 'effect/testing';
 import { WaitRequestSchema } from '@stendar/client-protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -136,6 +137,17 @@ const agentCardAuditRows = (daemon: DaemonEndpoints) => {
       )
       .all()
       .map((row) => ({ actorId: recordOf(row)?.actor_id, evidence: auditEvidenceOf(row) }));
+  } finally {
+    database.close();
+  }
+};
+
+const storedAgentCardRows = (daemon: DaemonEndpoints) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'), {
+    readonly: true,
+  });
+  try {
+    return database.prepare('SELECT * FROM stendar_authority_agent_card_approvals').all();
   } finally {
     database.close();
   }
@@ -867,6 +879,33 @@ describe('exchange lifecycle operations', () => {
       credentialId: unscoped.credentialId,
       setting: { approvals: { kind: 'off' }, version: 0 },
     });
+  }, 120_000);
+
+  it('refuses to turn card approvals on while the clock is untrusted, and stores no setting and no audit record', async () => {
+    const startWall = Date.now();
+    const startMonotonic = Math.round(performance.now());
+    let skew = 0;
+    const clock: Clock.Clock = Effect.runSync(Effect.scoped(TestClock.make()));
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+      controlledTime: {
+        readings: {
+          wallClockNow: () => startWall + Math.round(performance.now()) - startMonotonic + skew,
+          monotonicNow: () => Math.round(performance.now()),
+        },
+        clock,
+      },
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-untrusted', cardScoped);
+    skew = 5_000;
+
+    await expect(
+      setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'untrusted-on'),
+    ).rejects.toMatchObject({ code: 'AUTHENTICATION_REJECTED' });
+    expect(storedAgentCardRows(daemon)).toStrictEqual([]);
+    expect(agentCardAuditRows(daemon)).toStrictEqual([]);
   }, 120_000);
 
   it('answers set with the stored setting and no new version when card approvals are already off, whatever version the caller expected', async () => {

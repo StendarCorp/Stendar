@@ -657,6 +657,33 @@ describe('agent card approval settings', () => {
     });
   });
 
+  it('answers clock_uncertain when the human turns card approvals on while the clock is uncertain, and stores no setting and no audit record', async () => {
+    await withCards(async (harness) => {
+      await markTrustedTimeBehind(harness.financial);
+      const audited = () =>
+        harness.financial.query('SELECT id FROM stendar_audit_records WHERE event_type = ?', [
+          'authority.agent-card-approvals.set',
+        ]);
+      const auditedBefore = await audited();
+
+      await expect(
+        Effect.runPromise(
+          authorityPrograms(harness).setAgentCardApprovals({
+            humanId: enrolledHuman,
+            credentialId: harness.agentNeverSet.credentialId,
+            request: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+            expectedVersion: 0,
+          }),
+        ),
+      ).resolves.toMatchObject({ kind: 'clock_uncertain' });
+      const listed = await Effect.runPromise(authorityPrograms(harness).listAgentCardApprovals());
+      expect(
+        listed.agents.find((agent) => agent.credentialId === harness.agentNeverSet.credentialId),
+      ).toMatchObject({ approvals: { kind: 'off' }, version: 0 });
+      await expect(audited()).resolves.toStrictEqual(auditedBefore);
+    });
+  });
+
   it('turns card approvals on until the absolute end time the caller names', async () => {
     await withCards(async (harness) => {
       const endsAt = iso(harness.financial.readings.wallClockMilliseconds + 3_600_000);
