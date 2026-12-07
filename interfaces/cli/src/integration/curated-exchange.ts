@@ -2,7 +2,6 @@ import type { Command } from 'commander';
 import { actionProposeContract } from '@stendar/control/actions/operations';
 import { EXECUTION_POSTURES } from '@stendar/control/contracts';
 import {
-  ExchangePriceBoundSourceSchema,
   WORST_PRICE_SET_BY,
   exchangePriceBoundSourceText,
   type ExchangePlanBlockerControl,
@@ -40,14 +39,6 @@ type OrderShape =
 type PlanInput = (typeof exchangePlanContract.input)['_zod']['input'];
 
 type PlanOutput = ReturnType<typeof exchangePlanContract.output.parse>;
-
-const planAnswerContract = {
-  operationId: exchangePlanContract.operationId,
-  output: exchangePlanContract.output.refine(
-    (answer) =>
-      answer.kind !== 'planned' || ExchangePriceBoundSourceSchema.safeParse(answer.preview).success,
-  ),
-};
 
 type ProposeInput = ReturnType<typeof actionProposeContract.input.parse>;
 
@@ -334,7 +325,7 @@ const priceBoundSourceLines = (
   const source = exchangePriceBoundSourceText({
     side: preview.side,
     quoteAsset,
-    source: ExchangePriceBoundSourceSchema.parse(preview),
+    source: preview,
   });
   return source === null ? [] : [`${WORST_PRICE_SET_BY}: ${source}`];
 };
@@ -400,7 +391,7 @@ const plan = (
       exchangePlanContract.operationId,
       input,
     );
-    const answer = contractResponse<PlanOutput>(runtime, response, planAnswerContract);
+    const answer = contractResponse<PlanOutput>(runtime, response, exchangePlanContract);
     if (answer.kind === 'reported') return answer.exitCode;
     output(runtime, answer.output);
     for (const line of presentationLines(answer.output, input.quoteAsset)) {

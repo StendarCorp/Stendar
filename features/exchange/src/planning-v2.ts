@@ -187,7 +187,7 @@ export const exchangePriceBoundSourceText = (input: {
   return `Stendar, from the ${quoteSideName[input.side]} of ${input.source.priceBoundQuote} ${input.quoteAsset} ${marginDirection[input.side]} a ${percent}% margin`;
 };
 
-export const ExchangePreviewV2Schema = z
+const exchangePreviewFields = z
   .object({
     revision: z.literal('exchange-preview.v2'),
     instrumentId: ExchangeQuoteSchema.shape.instrumentId,
@@ -195,9 +195,6 @@ export const ExchangePreviewV2Schema = z
     quantity: positiveDecimal,
     orderType: exchangeOrderType,
     priceBound: positiveDecimal,
-    priceBoundSetBy: z.enum(['caller', 'stendar']),
-    priceBoundQuote: positiveDecimal.nullable(),
-    priceBoundMargin: WorstPriceMarginSchema.nullable(),
     estimatedPrice: ExchangeQuoteSchema.shape.ask.nullable(),
     feeBound: EffectFactsSchema.shape.worstCaseNotional,
     worstCaseNotional: EffectFactsSchema.shape.worstCaseNotional,
@@ -230,6 +227,15 @@ export const ExchangePreviewV2Schema = z
     display: z.object({ requestedQuoteNotional: positiveDecimal.nullable() }).strict(),
   })
   .strict();
+
+const [callerSetPriceBound, stendarSetPriceBound] = ExchangePriceBoundSourceSchema.options;
+
+export const ExchangePreviewV2Schema = z.discriminatedUnion('priceBoundSetBy', [
+  exchangePreviewFields.extend(callerSetPriceBound.shape),
+  exchangePreviewFields.extend(stendarSetPriceBound.shape),
+]);
+
+export const exchangePreviewValidUntil = exchangePreviewFields.shape.validUntil;
 
 export type ExchangePreviewV2 = z.infer<typeof ExchangePreviewV2Schema>;
 

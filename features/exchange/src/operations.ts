@@ -29,6 +29,7 @@ import {
   ExchangePlanBlockerSchema,
   ExchangePreviewV2Schema,
   ExchangeReadinessSchema,
+  exchangePreviewValidUntil,
   planExchangeV2,
   secretShapedAccountIdBlocker,
   type ExchangePlanV2Blocked,
@@ -62,7 +63,7 @@ const exchangePlanOutputSchema = z.discriminatedUnion('kind', [
       planId: z.string().regex(/^pln_[0-9a-f]{32}$/u),
       planDigest: z.string().regex(/^[a-f0-9]{64}$/u),
       preview: ExchangePreviewV2Schema,
-      validUntil: ExchangePreviewV2Schema.shape.validUntil,
+      validUntil: exchangePreviewValidUntil,
       policyExpectation: policyExpectationSchema,
       readiness: ExchangeReadinessSchema,
     })

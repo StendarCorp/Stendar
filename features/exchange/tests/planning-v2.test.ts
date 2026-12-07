@@ -1229,3 +1229,21 @@ describe('version 2 exchange planning values a sell at no less than the venue bi
     expect(interpretation.financialResult?.incurredFees).toBe('3.5994');
   });
 });
+
+describe('exchange preview price-bound source', () => {
+  it.each([
+    [
+      'says the caller set the worst price but names a quote and margin',
+      { priceBoundQuote: '60010', priceBoundMargin: '0.01' },
+    ],
+    [
+      'says Stendar set the worst price but names no quote or margin',
+      { priceBoundSetBy: 'stendar' },
+    ],
+  ])('the preview schema rejects a preview that %s', async (_case, source) => {
+    const { binding } = connectionBinding({ events: [] });
+    const { preview } = planned(await prepare({ binding }));
+
+    expect(ExchangePreviewV2Schema.safeParse({ ...preview, ...source }).success).toBe(false);
+  });
+});
