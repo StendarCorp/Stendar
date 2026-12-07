@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { processStat } from '@stendar/control/resources/process-signal';
 import { applyClientConfig, planClientConfig } from '../src/integration/mcp-client-config.js';
 import { nodeMcpClientHost } from '../src/integration/mcp-client-host.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
@@ -23,6 +24,11 @@ const script = (directory: string, name: string, body: string): string => {
   writeFileSync(file, `#!/bin/sh\n${body}\n`);
   chmodSync(file, 0o755);
   return file;
+};
+
+const stillRunning = (pid: number): boolean => {
+  const state = processStat(pid)?.state;
+  return state !== undefined && state !== 'Z' && state !== 'X';
 };
 
 const exportedNames = (file: string): readonly string[] =>
@@ -132,6 +138,31 @@ describe('the node host that runs AI client commands', () => {
 
     expect(run).toEqual({ kind: 'failed', message: 'it did not finish within 0.2 seconds' });
   });
+
+  it('stops the whole process group at the time limit, even when a background process keeps the output open', async () => {
+    const pidFile = join(root, 'background.pid');
+    const fake = script(
+      join(root, 'bin'),
+      'claude',
+      `/bin/sleep 5 &\necho $! > '${pidFile}'\nexec /bin/sleep 5`,
+    );
+    const host = nodeMcpClientHost({
+      env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
+      wsl: false,
+      timeoutMs: 200,
+    });
+
+    const started = performance.now();
+    const run = await host.run(fake, []);
+    const elapsed = performance.now() - started;
+
+    expect(run).toEqual({ kind: 'failed', message: 'it did not finish within 0.2 seconds' });
+    expect(elapsed).toBeLessThan(2_000);
+    const background = Number(readFileSync(pidFile, 'utf8'));
+    await vi.waitFor(() => {
+      expect(stillRunning(background)).toBe(false);
+    });
+  }, 15_000);
 
   it('reports a program that cannot start as a failed run', async () => {
     const host = nodeMcpClientHost({ env: isolatedChildEnvironment(), wsl: false });

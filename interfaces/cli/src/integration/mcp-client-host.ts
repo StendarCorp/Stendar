@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { errnoCodeOf } from './errno.js';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
 
 const childEnvironmentNames = [
@@ -56,6 +57,17 @@ const childEnvironment = (
   PATH: directories.join(':'),
 });
 
+const stopGroup = (child: ChildProcess): string => {
+  if (child.pid === undefined) return '';
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+    return '';
+  } catch (cause) {
+    const code = errnoCodeOf(cause);
+    return code === 'ESRCH' ? '' : `, and Stendar could not stop it (${code ?? String(cause)})`;
+  }
+};
+
 const spawnClient =
   (env: NodeJS.ProcessEnv, timeoutMs: number) =>
   (file: string, args: readonly string[]): Promise<ClientRun> =>
@@ -64,10 +76,25 @@ const spawnClient =
         env,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: timeoutMs,
-        killSignal: 'SIGKILL',
+        detached: true,
         windowsHide: true,
       });
+      let settled = false;
+      const settle = (run: ClientRun): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(run);
+      };
+      const timer = setTimeout(() => {
+        const unstopped = stopGroup(child);
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle({
+          kind: 'failed',
+          message: `it did not finish within ${String(timeoutMs / 1000)} seconds${unstopped}`,
+        });
+      }, timeoutMs);
       let stdout = '';
       let stderr = '';
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -77,19 +104,14 @@ const spawnClient =
         if (stderr.length < outputLimit) stderr += chunk;
       });
       child.on('error', (cause) => {
-        resolve({ kind: 'failed', message: cause.message });
+        settle({ kind: 'failed', message: cause.message });
       });
       child.on('close', (code, signal) => {
-        if (code !== null) {
-          resolve({ kind: 'exited', code, stdout, stderr });
-          return;
-        }
-        resolve({
-          kind: 'failed',
-          message: child.killed
-            ? `it did not finish within ${String(timeoutMs / 1000)} seconds`
-            : `it was stopped by ${signal ?? 'a signal'}`,
-        });
+        settle(
+          code === null
+            ? { kind: 'failed', message: `it was stopped by ${signal ?? 'a signal'}` }
+            : { kind: 'exited', code, stdout, stderr },
+        );
       });
     });
 
