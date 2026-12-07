@@ -5,7 +5,10 @@ import {
   compareDecimal,
   type Decimal,
 } from '../../contracts/index.js';
-import type { ClockUncertaintyReport } from '../../lifecycle/index.js';
+import {
+  ClockUncertaintyReportSchema,
+  type ClockUncertaintyReport,
+} from '../../lifecycle/index.js';
 
 export const APPROVAL_SETTINGS_READ_OPERATION = 'authority.approval-settings.read' as const;
 export const APPROVAL_SETTINGS_SET_OPERATION = 'authority.approval-settings.set' as const;
@@ -209,6 +212,14 @@ export const AgentCardApprovalsEntrySchema = z
 
 export type AgentCardApprovalsEntry = z.infer<typeof AgentCardApprovalsEntrySchema>;
 
+export const AgentCardApprovalsListedSchema = z
+  .object({
+    kind: z.literal('listed'),
+    agents: z.array(AgentCardApprovalsEntrySchema),
+    expired: z.array(AgentCardApprovalsEntrySchema),
+  })
+  .strict();
+
 export interface AgentCardApprovalsListed {
   readonly kind: 'listed';
   readonly agents: readonly AgentCardApprovalsEntry[];
@@ -227,6 +238,20 @@ export type AgentCardApprovalsSetResult =
     }
   | { readonly kind: 'unknown_credential' | 'not_eligible' | 'end_time_out_of_range' }
   | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>;
+
+export const AgentCardApprovalsSetResultSchema = z.union([
+  z
+    .object({
+      kind: z.enum(['set', 'version_conflict']),
+      credentialId: AgentCardCredentialIdSchema,
+      setting: AgentCardApprovalsSettingSchema,
+    })
+    .strict(),
+  z
+    .object({ kind: z.enum(['unknown_credential', 'not_eligible', 'end_time_out_of_range']) })
+    .strict(),
+  z.object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema }).strict(),
+]);
 
 export const agentCardApprovalsState = (input: {
   readonly approvals: AgentCardApprovals;

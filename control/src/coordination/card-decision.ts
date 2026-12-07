@@ -13,7 +13,7 @@ import {
 } from '../authority/approval-settings/index.js';
 import { readActiveProposalAssignment } from '../authority/proposals/assembly.js';
 import {
-  ACTIONS_APPROVE_ON_CARD_SCOPE,
+  holdsCardScope,
   DecisionMaterialSchema,
   type AgentAppHost,
   type CardAnswer,
@@ -97,7 +97,7 @@ const cardAnswerer = (principal: unknown): CardAnswererRead => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(principal);
   return parsed.success &&
     parsed.data.kind === 'non-human-credential' &&
-    parsed.data.scopes.some((scope) => scope === ACTIONS_APPROVE_ON_CARD_SCOPE)
+    holdsCardScope(parsed.data.scopes)
     ? { kind: 'card-answerer', answerer: parsed.data }
     : notACardAnswerer;
 };

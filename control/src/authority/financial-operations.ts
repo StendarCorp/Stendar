@@ -25,14 +25,14 @@ import {
   IDENTITY_ID_PATTERN,
   type HumanId,
 } from '../identity/index.js';
-import type { ClockUncertaintyReport } from '../lifecycle/index.js';
+import { ClockUncertaintyReportSchema, type ClockUncertaintyReport } from '../lifecycle/index.js';
 import type { SessionProof } from '../identity/sessions/assembly.js';
 import {
   AGENT_CARD_APPROVALS_LIST_OPERATION,
   AGENT_CARD_APPROVALS_SET_OPERATION,
-  AgentCardApprovalsEntrySchema,
+  AgentCardApprovalsListedSchema,
   AgentCardApprovalsRequestSchema,
-  AgentCardApprovalsSettingSchema,
+  AgentCardApprovalsSetResultSchema,
   AgentCardCredentialIdSchema,
   type AgentCardApprovalsEntry,
   type AgentCardApprovalsListed,
@@ -513,13 +513,6 @@ const approvalSettingSchema = z
   })
   .strict();
 
-const clockUncertaintySchema = z
-  .object({
-    state: z.enum(['stabilizing', 'behind-last-trusted']),
-    retryAfterMilliseconds: z.number().int().nonnegative(),
-  })
-  .strict();
-
 const boundedOrUnbounded = <Shape extends z.ZodRawShape>(shape: Shape) =>
   z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('bounded'), ...shape }).strict(),
@@ -799,7 +792,9 @@ export const standingAuthorizationListContract = {
           nextCursor: nextCursorSchema,
         })
         .strict(),
-      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
+      z
+        .object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema })
+        .strict(),
       z.object({ kind: z.literal('invalid-request') }).strict(),
     ]),
     ['operation-reference.v1', 'pagination.v1'],
@@ -907,7 +902,9 @@ export const proposalCardAnswerContract = {
           action: proposalCardActionSchema,
         })
         .strict(),
-      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
+      z
+        .object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema })
+        .strict(),
       bareKinds(['unknown']),
     ]),
     ['operation-reference.v1'],
@@ -956,13 +953,7 @@ export const agentCardApprovalsListContract = {
     AGENT_CARD_APPROVALS_LIST_OPERATION,
     "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time. While the daemon's clock is untrusted, a setting that is on has the state unknown. Expired lists each unrevoked credential with the card scope that has expired, with the setting it held, so that a credential that replaces it can keep that setting; no card from an expired credential approves anything",
     emptyInput,
-    z
-      .object({
-        kind: z.literal('listed'),
-        agents: z.array(AgentCardApprovalsEntrySchema),
-        expired: z.array(AgentCardApprovalsEntrySchema),
-      })
-      .strict(),
+    AgentCardApprovalsListedSchema,
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'read' as const },
@@ -982,17 +973,7 @@ export const agentCardApprovalsSetContract = {
         expectedVersion: version,
       })
       .strict(),
-    z.union([
-      z
-        .object({
-          kind: z.enum(['set', 'version_conflict']),
-          credentialId: AgentCardCredentialIdSchema,
-          setting: AgentCardApprovalsSettingSchema,
-        })
-        .strict(),
-      bareKinds(['unknown_credential', 'not_eligible', 'end_time_out_of_range']),
-      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
-    ]),
+    AgentCardApprovalsSetResultSchema,
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },

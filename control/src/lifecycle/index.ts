@@ -1,5 +1,5 @@
 import { Data, Effect } from 'effect';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 export {
   agentComputerStateDirectory,
@@ -401,12 +401,21 @@ export const TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS = 60_000;
 export const TRUSTED_TIME_PROGRESS_TOLERANCE_MILLISECONDS = 1_000;
 
 export type TrustedTimeStatus = 'trusted' | 'clock_uncertain';
-export type TrustedTimeUncertainty = 'stabilizing' | 'behind-last-trusted';
+export const TRUSTED_TIME_UNCERTAINTIES = ['stabilizing', 'behind-last-trusted'] as const;
+
+export type TrustedTimeUncertainty = (typeof TRUSTED_TIME_UNCERTAINTIES)[number];
 
 export interface ClockUncertaintyReport {
   readonly state: TrustedTimeUncertainty;
   readonly retryAfterMilliseconds: number;
 }
+
+export const ClockUncertaintyReportSchema = z
+  .object({
+    state: z.enum(TRUSTED_TIME_UNCERTAINTIES),
+    retryAfterMilliseconds: z.number().int().nonnegative(),
+  })
+  .strict() satisfies z.ZodType<ClockUncertaintyReport>;
 
 export interface TrustedTimeObservation {
   readonly status: TrustedTimeStatus;
