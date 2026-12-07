@@ -32,6 +32,14 @@ import {
 } from '../open-source/check-licenses.ts';
 import type { PackageFile } from '../open-source/check-licenses.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
+import { releaseInstallScript, releaseInstallScriptName } from './release-install-script.ts';
+import {
+  releaseChannels,
+  releaseTarballName,
+  releaseTopLevel,
+  releaseVersion,
+  type ReleaseChannel,
+} from './release-plan.ts';
 import { nodeArtifact, type NodeArtifact } from '../security/node-artifact.ts';
 import { testCandidate } from '../security/check-test-discovery.ts';
 
@@ -103,15 +111,6 @@ const exitStatus = (cause: unknown): unknown =>
 const noticesFile = 'THIRD_PARTY_NOTICES.txt';
 const readmeSource = 'README.md';
 const noticeSeparator = '='.repeat(80);
-
-export function releaseVersion(beta: string): string {
-  if (!/^[1-9][0-9]{0,8}$/.test(beta)) {
-    throw new Error(
-      'the beta number must be a positive integer without leading zeros. Pass --beta with the next beta number, such as --beta 3.',
-    );
-  }
-  return `0.1.0-beta.${beta}`;
-}
 
 const gitOutput = (repositoryRoot: string, args: readonly string[]): string =>
   execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8' }).trim();
@@ -508,11 +507,15 @@ export async function buildReleaseTarball({
   repositoryRoot,
   commit,
   beta,
+  channel,
+  repository,
   outputDirectory,
 }: {
   readonly repositoryRoot: string;
   readonly commit: string;
   readonly beta: string;
+  readonly channel: ReleaseChannel;
+  readonly repository: string;
   readonly outputDirectory: string;
 }): Promise<ReleaseTarball> {
   confirmReleaseCommit({ repositoryRoot, commit });
@@ -522,7 +525,7 @@ export async function buildReleaseTarball({
   requireEmptyOutput(outputDirectory);
   const staging = mkdtempSync(join(tmpdir(), 'stendar-release-'));
   try {
-    const topLevel = `stendar-${version}`;
+    const topLevel = releaseTopLevel(beta);
     const releaseRoot = join(staging, topLevel);
     pnpm(repositoryRoot, [
       'turbo',
@@ -573,7 +576,7 @@ export async function buildReleaseTarball({
         readCompiledNotices(repositoryRoot),
       ),
     });
-    const tarball = `${topLevel}-linux-x64.tar.gz`;
+    const tarball = releaseTarballName(beta);
     const tarballPath = join(outputDirectory, tarball);
     execFileSync('tar', [
       '--sort=name',
@@ -589,6 +592,11 @@ export async function buildReleaseTarball({
     ]);
     const digest = await sha256Of(tarballPath);
     writeFileSync(join(outputDirectory, `${tarball}.sha256`), `${digest}  ${tarball}\n`);
+    writeFileSync(
+      join(outputDirectory, releaseInstallScriptName),
+      releaseInstallScript({ repository, channel, beta, sha256: digest }),
+      { mode: 0o644 },
+    );
     return { version, tarball, tarballPath, digest, phonePage };
   } finally {
     rmSync(staging, { recursive: true, force: true });
@@ -600,17 +608,33 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     options: {
       commit: { type: 'string' },
       beta: { type: 'string' },
+      channel: { type: 'string' },
+      repository: { type: 'string' },
       out: { type: 'string' },
     },
     strict: true,
   });
-  if (values.commit === undefined || values.beta === undefined || values.out === undefined) {
-    throw new TypeError('usage: release-tarball.ts --commit <sha> --beta <n> --out <directory>');
+  if (
+    values.commit === undefined ||
+    values.beta === undefined ||
+    values.channel === undefined ||
+    values.repository === undefined ||
+    values.out === undefined
+  ) {
+    throw new TypeError(
+      'usage: release-tarball.ts --commit <sha> --beta <n> --channel nightly|stable --repository <owner/name> --out <directory>',
+    );
+  }
+  const channel = releaseChannels.find((candidate) => candidate === values.channel);
+  if (channel === undefined) {
+    throw new TypeError(`--channel must be nightly or stable, not ${values.channel}`);
   }
   const built = await buildReleaseTarball({
     repositoryRoot: fileURLToPath(new URL('../../', import.meta.url)),
     commit: values.commit,
     beta: values.beta,
+    channel,
+    repository: values.repository,
     outputDirectory: resolve(values.out),
   });
   process.stdout.write(`${built.digest}  ${built.tarball}\n`);
