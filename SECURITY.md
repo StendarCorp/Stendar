@@ -98,7 +98,7 @@ An agent that runs elsewhere, such as a hosted bot, reaches Stendar's MCP tools 
 The agent's host holds the remote token, and with it any staff or code that can read that host's configuration. Whoever holds the token and reaches the tunnel acts as that agent:
 
 - It can read, plan, propose, request, cancel, and stop like a local agent with the same credential. An eligible proposal can proceed automatically when policy allows it or when a standing authorization covers the approval it needs.
-- The remote token grants agent access only. `stendar mcp remote add` leaves card approvals off unless you pass `--allow-card-approvals`. It issues `actions:approve-on-card` so that you can turn them on later without a new token, except on an agent's own computer, where it leaves the scope off. While card approvals are on, the token holder can answer its own approval card. See [Accepted beta risks](#accepted-beta-risks).
+- The remote token grants agent access only. `stendar mcp remote add` leaves card approvals off for a new name unless you pass `--allow-card-approvals`. When it runs again for the same name without that flag, it gives the new credential the card setting of the credential it replaces. It issues `actions:approve-on-card` so that you can turn them on later without a new token, except on an agent's own computer, where it leaves the scope off. While card approvals are on, the token holder can answer its own approval card. See [Accepted beta risks](#accepted-beta-risks).
 - The exchange key is the hard limit. A key that can trade but not transfer, restricted to a portfolio of its own that holds only what you are willing to lose, bounds what a stolen token can cost.
 
 The server stops a token in these ways:

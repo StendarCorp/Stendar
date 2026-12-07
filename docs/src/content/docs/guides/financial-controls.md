@@ -121,7 +121,11 @@ Before the setting turns on, the command prints a warning. The warning says what
 
 The new setting applies to the agent's next card. The agent keeps its credential and token.
 
-These commands choose the setting for you when they issue a credential, and print the setting they chose:
+`--off` works for any unrevoked, unexpired credential, with or without `actions:approve-on-card`. When card approvals are already off, it changes nothing. While the daemon's clock is not trusted, `--on` refuses and says when to run it again, and `--off` still works. A setting that is on shows the state `unknown` until the clock is trusted, and no card from that agent can approve until then.
+
+When you accept a scope change that adds or removes `actions:approve-on-card` for a credential, Stendar turns that credential's card approvals off in the same step and records the change in the audit log. After the scope comes back, turn them on again with `--on`.
+
+These commands choose the setting for you when they issue the first credential for a name, and print the setting they chose:
 
 | Command                                                                     | Card approvals                                                                                                |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -130,6 +134,8 @@ These commands choose the setting for you when they issue a credential, and prin
 | `stendar mcp setup` or `stendar mcp remote add` on the agent's own computer | No card scope, so no card.                                                                                    |
 | `stendar mcp remote add`                                                    | Off. `--allow-card-approvals` turns them on, with `--card-cap <amount>` and `--card-for <duration>` optional. |
 | `stendar credential issue` with `--scope actions:approve-on-card`           | Off.                                                                                                          |
+
+When you run `stendar mcp setup` or `stendar mcp remote add` again for the same name, the command replaces the credential. Without card flags, the new credential keeps the setting of the credential it replaces. Off or ended stays off, and on keeps its agent cap and the same end time. Flags you give `remote add` win. When Stendar finds no setting for the old credential, card approvals stay off. The command prints the setting it chose and why.
 
 `stendar credential list`, `stendar mcp remote list`, and `stendar doctor` show each agent's setting, its cap and its end time. A credential that held `actions:approve-on-card` before Stendar had this setting keeps card approvals on, with no agent cap and no end time.
 

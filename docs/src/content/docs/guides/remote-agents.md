@@ -39,13 +39,17 @@ Each server listens on `127.0.0.1:7341` unless you give `add` a `--port`. Give e
 
 The credential holds the `actions:approve-on-card` scope, but card approvals start off, so a card answer from the agent's app decides nothing. `add` prints a line that says so and the command that turns them on. Leave them off for an agent nobody watches. On [the agent's own computer](/guides/agent-computer/), the credential gets no `actions:approve-on-card` scope, so a card answer from its app decides nothing. If your policy requires approval and no standing authorization covers the proposal, it waits for your decision. Decide it in the CLI or in another place to decide, such as [Telegram](/guides/telegram-decisions/).
 
-When a person watches the agent's app and it shows Stendar's card, turn card approvals on in the same step:
+When a person watches the agent's app and it shows Stendar's card, turn card approvals on in the same step. This example adds an agent named `desk-agent` whose app shows the card:
 
 ```sh
-stendar mcp remote add grok-bot --allowed-host agent.example.com --allow-card-approvals --card-cap 100 --card-for 8h
+stendar mcp remote add desk-agent --allowed-host agent.example.com --cloudflare-access <team>/<aud> --service --allow-card-approvals --card-cap 100 --card-for 8h
 ```
 
 `add` prints a warning that says what a card from the agent could approve, and until when, before it turns them on. `--card-cap` and `--card-for` are optional. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) shows how to change the setting later with `stendar credential card-approvals`. The change needs no new token.
+
+When you run `add` again for the same name, it replaces the credential. Without `--allow-card-approvals`, the new credential keeps the card setting of the credential it replaces, and `add` prints that setting. If `add` cannot set card approvals, it keeps the credential and the token, exits `3` or `6`, and says what to run, as [Reach Stendar from an agent that runs elsewhere](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes.
+
+On a same-user install, every agent on your machine runs as your OS account, and so does the server that holds this remote agent's credential. An agent that can run shell commands could read another agent's credential file and answer cards with that agent's looser setting, such as one with no agent cap. The shared card cap applies to every card, whichever credential answers it. Set it to the most you would let any card approve, as [Cap what a card can approve](/guides/financial-controls/#cap-what-a-card-can-approve) shows.
 
 On a [headless Linux server](/guides/headless-server/) with a system install, run the server as the agent's own account:
 
