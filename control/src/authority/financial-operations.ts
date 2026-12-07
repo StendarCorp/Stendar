@@ -34,9 +34,9 @@ import {
   AgentCardApprovalsRequestSchema,
   AgentCardApprovalsSettingSchema,
   AgentCardCredentialIdSchema,
-  type AgentCardApprovals,
-  type AgentCardApprovalsEntry,
+  type AgentCardApprovalsListed,
   type AgentCardApprovalsRequest,
+  type AgentCardApprovalsSetResult,
   ApprovalSettingValueSchema,
   ApprovalValiditySchema,
   CARD_APPROVAL_CAP_READ_OPERATION,
@@ -1476,24 +1476,13 @@ export interface FinancialAuthorityOperationDependencies {
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
   }>;
-  readonly listAgentCardApprovals: () => ProgramResult<{
-    readonly kind: 'listed';
-    readonly agents: readonly AgentCardApprovalsEntry[];
-  }>;
+  readonly listAgentCardApprovals: () => ProgramResult<AgentCardApprovalsListed>;
   readonly setAgentCardApprovals: (input: {
     readonly humanId: HumanId;
     readonly credentialId: string;
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
-  }) => ProgramResult<
-    | {
-        readonly kind: 'set' | 'version_conflict';
-        readonly credentialId: string;
-        readonly setting: { readonly approvals: AgentCardApprovals; readonly version: number };
-      }
-    | { readonly kind: 'unknown_credential' | 'not_eligible' | 'end_time_out_of_range' }
-    | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport }
-  >;
+  }) => ProgramResult<AgentCardApprovalsSetResult>;
   readonly now: () => number;
 }
 
@@ -1571,13 +1560,7 @@ const standingAuthorizationListOperation = (
         }),
       );
       if (result.kind === 'clock_uncertain') {
-        return {
-          kind: result.kind,
-          clock: {
-            state: result.clock.state,
-            retryAfterMilliseconds: result.clock.retryAfterMilliseconds,
-          },
-        };
+        return { kind: result.kind, clock: clockView(result.clock) };
       }
       const grants = result.grants.map((grant) => ({
         id: grant.id,
@@ -1832,13 +1815,7 @@ export const createFinancialAuthorityOperations = (
         case 'decided':
           return { kind: result.kind, outcome: result.outcome, action: actionView(result.action) };
         case 'clock_uncertain':
-          return {
-            kind: result.kind,
-            clock: {
-              state: result.clock.state,
-              retryAfterMilliseconds: result.clock.retryAfterMilliseconds,
-            },
-          };
+          return { kind: result.kind, clock: clockView(result.clock) };
         case 'unknown':
           return { kind: result.kind };
         case 'above_cap':

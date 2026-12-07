@@ -18,6 +18,7 @@ import {
   type AgentCardApprovals,
   type AgentCardApprovalsEntry,
   type AgentCardApprovalsRequest,
+  type AgentCardApprovalsSetResult,
   type AgentCardApprovalsSetting,
   type CardApprovalClock,
   APPROVAL_VALIDITY_KINDS,
@@ -403,15 +404,6 @@ export const AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS: readonly AgentCardApp
       ],
     },
   ];
-
-export type AgentCardApprovalsSetResult =
-  | {
-      readonly kind: 'set' | 'version_conflict';
-      readonly credentialId: string;
-      readonly setting: AgentCardApprovalsSetting;
-    }
-  | { readonly kind: 'unknown_credential' | 'not_eligible' | 'end_time_out_of_range' }
-  | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>;
 
 export interface AgentCardApprovalsAuditRecord {
   readonly id: string;

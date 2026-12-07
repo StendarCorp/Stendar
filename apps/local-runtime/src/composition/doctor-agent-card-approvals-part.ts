@@ -1,6 +1,6 @@
 import {
   agentCardApprovalsText,
-  type AgentCardApprovalsEntry,
+  type AgentCardApprovalsListed,
   type AgentCardApprovalsState,
 } from '@stendar/control/authority/approval-settings';
 import {
@@ -11,10 +11,7 @@ import {
 } from '@stendar/control/doctor';
 import { Effect } from 'effect';
 
-export type AgentCardApprovalsReader = () => Effect.Effect<
-  { readonly kind: 'listed'; readonly agents: readonly AgentCardApprovalsEntry[] },
-  unknown
->;
+export type AgentCardApprovalsReader = () => Effect.Effect<AgentCardApprovalsListed, unknown>;
 
 const causes = {
   on: 'agent_card_approvals_on',

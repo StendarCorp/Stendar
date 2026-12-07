@@ -209,9 +209,23 @@ export const AgentCardApprovalsEntrySchema = z
 
 export type AgentCardApprovalsEntry = z.infer<typeof AgentCardApprovalsEntrySchema>;
 
+export interface AgentCardApprovalsListed {
+  readonly kind: 'listed';
+  readonly agents: readonly AgentCardApprovalsEntry[];
+}
+
 export type CardApprovalClock =
   | { readonly kind: 'trusted'; readonly nowMilliseconds: number }
   | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
+
+export type AgentCardApprovalsSetResult =
+  | {
+      readonly kind: 'set' | 'version_conflict';
+      readonly credentialId: string;
+      readonly setting: AgentCardApprovalsSetting;
+    }
+  | { readonly kind: 'unknown_credential' | 'not_eligible' | 'end_time_out_of_range' }
+  | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>;
 
 export const agentCardApprovalsState = (input: {
   readonly approvals: AgentCardApprovals;
