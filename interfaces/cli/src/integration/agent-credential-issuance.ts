@@ -30,6 +30,7 @@ import { sameTermsDeclined } from './curated-same-terms.js';
 import { readCardSettings, type CardSettingsRead } from './agent-card-approvals.js';
 import {
   bindingTo,
+  credentialsUnderName,
   listedCredentials,
   type AccountBinding,
   type ListedCredential,
@@ -167,7 +168,7 @@ const secretFor = (secret: string | undefined, credentialId: string): string | u
 
 export const listAgentCredentials = (
   connection: CuratedConnection,
-  only?: ListedCredentialsOnly,
+  only?: Extract<ListedCredentialsOnly, { readonly kind: 'credential-ids' }>,
 ): Effect.Effect<readonly ListedCredential[] | undefined, unknown> =>
   changeState(
     connection,
@@ -220,25 +221,35 @@ type Revocation = RevokeOutcome & { readonly credentialId: string };
 
 type DaemonListing =
   | { readonly kind: 'failed' }
-  | { readonly kind: 'listed'; readonly underName: readonly ListedCredential[] };
+  | {
+      readonly kind: 'listed';
+      readonly unrevokedUnderName: readonly ListedCredential[];
+      readonly revokedUnderNameExist: boolean;
+    };
 
 const daemonListing = (
   connection: CuratedConnection,
   issuance: AgentIssuance,
   issued: string,
 ): Effect.Effect<DaemonListing> =>
-  listAgentCredentials(connection, {
-    kind: 'agent-name',
-    displayName: issuance.name,
-    osAccount: issuance.osAccount ?? null,
+  changeState(connection, succeededOrReported, IDENTITY_CREDENTIALS_LIST_OPERATION, {
+    only: {
+      kind: 'agent-name',
+      displayName: issuance.name,
+      osAccount: issuance.osAccount ?? null,
+    },
   }).pipe(
+    Effect.map(credentialsUnderName),
     Effect.map(
-      (credentials): DaemonListing =>
-        credentials === undefined
+      (listing): DaemonListing =>
+        listing === undefined
           ? { kind: 'failed' }
           : {
               kind: 'listed',
-              underName: credentials.filter((credential) => credential.id !== issued),
+              unrevokedUnderName: listing.credentials.filter(
+                (credential) => credential.id !== issued,
+              ),
+              revokedUnderNameExist: listing.revokedExist,
             },
     ),
     Effect.orElseSucceed((): DaemonListing => ({ kind: 'failed' })),
@@ -264,12 +275,10 @@ const fileCredentialOf = (
     if (listing.kind === 'failed') {
       return { kind: 'not-bound', credentialId, binding: 'lookup-failed' };
     }
-    const underName = listing.underName.find((credential) => credential.id === credentialId);
-    if (underName !== undefined) {
-      return underName.revoked
-        ? { kind: 'already-revoked', credentialId }
-        : { kind: 'replaced', credentialId };
-    }
+    const underName = listing.unrevokedUnderName.find(
+      (credential) => credential.id === credentialId,
+    );
+    if (underName !== undefined) return { kind: 'replaced', credentialId };
     const elsewhere = yield* listCredentialsWithId(connection, credentialId).pipe(
       Effect.orElseSucceed(() => undefined),
     );
@@ -290,11 +299,9 @@ const replacedLookupOf = (
 ): Effect.Effect<ReplacedLookup> =>
   Effect.gen(function* () {
     if (listing.kind === 'failed') return { kind: 'lookup-failed' };
-    const [first, ...rest] = listing.underName
-      .filter((credential) => !credential.revoked)
-      .map(replacedCredentialOf);
+    const [first, ...rest] = listing.unrevokedUnderName.map(replacedCredentialOf);
     if (first === undefined) {
-      return { kind: listing.underName.length === 0 ? 'never-issued' : 'all-revoked' };
+      return { kind: listing.revokedUnderNameExist ? 'all-revoked' : 'never-issued' };
     }
     const credentials = [first, ...rest] as const;
     return {

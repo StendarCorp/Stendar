@@ -265,25 +265,28 @@ const listedCredentials = (
   credentials: readonly DaemonAgentCredential[],
   revoked: ReadonlySet<string>,
   only: unknown,
-) => ({
-  kind: 'credentials',
-  credentials: credentials
+) => {
+  const matching = credentials
     .map((credential, index) => ({
-      credential,
-      listed: {
-        id: credential.id,
-        principalId: principalIdOf(index),
-        scopes: credential.scopes ?? ['actions:approve-on-card', 'actions:read'],
-        expiresAt: credential.expiresAt ?? '2027-01-15T12:00:00.000Z',
-        issuedAt: '2026-10-15T12:00:00.000Z',
-        revocationVersion: 1,
-        revoked: credential.revoked === true || revoked.has(credential.id),
-        ...(credential.osAccount === undefined ? {} : { osAccount: credential.osAccount }),
-      },
+      id: credential.id,
+      principalId: principalIdOf(index),
+      scopes: credential.scopes ?? ['actions:approve-on-card', 'actions:read'],
+      expiresAt: credential.expiresAt ?? '2027-01-15T12:00:00.000Z',
+      issuedAt: '2026-10-15T12:00:00.000Z',
+      revocationVersion: 1,
+      revoked: credential.revoked === true || revoked.has(credential.id),
+      ...(credential.osAccount === undefined ? {} : { osAccount: credential.osAccount }),
+      matches: withinOnly(credential, only),
     }))
-    .filter((row) => withinOnly(row.credential, only))
-    .map((row) => row.listed),
-});
+    .filter((listed) => listed.matches)
+    .map(({ matches: _matches, ...listed }) => listed);
+  if (record(only)?.kind !== 'agent-name') return { kind: 'credentials', credentials: matching };
+  return {
+    kind: 'credentials-under-name',
+    credentials: matching.filter((listed) => !listed.revoked),
+    revokedCredentialsExist: matching.some((listed) => listed.revoked),
+  };
+};
 
 export const daemonAgentCredentials = (agents: readonly DaemonAgentCredential[]) => ({
   agents,

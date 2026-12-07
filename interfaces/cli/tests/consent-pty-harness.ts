@@ -26,6 +26,7 @@ import {
   type MessagingCommand,
   type MessagingConnection,
 } from '../src/integration/curated-messaging.ts';
+import { record } from '../src/integration/curated-support.ts';
 import type { IntegrationRuntime } from '../src/integration/execute.ts';
 import { runIntegrationArgv } from '../src/integration/index.ts';
 import { localCredentialStore } from '../src/integration/credential-store.ts';
@@ -297,7 +298,7 @@ const readPrompts: Readonly<Partial<Record<ConsentSite, unknown>>> = {
 
 let routed = false;
 
-const answers = (operationId: string): unknown => {
+const answers = (operationId: string, input: unknown): unknown => {
   switch (operationId) {
     case 'authority.routing.retry':
       routed = true;
@@ -395,7 +396,9 @@ const answers = (operationId: string): unknown => {
     case 'authority.proposal-decision.approve':
       return { kind: 'decided', outcome: 'approved_once', actionId, version: 2 };
     case 'identity.credentials.list':
-      return { kind: 'credentials', credentials: [] };
+      return record(record(input)?.only)?.kind === 'agent-name'
+        ? { kind: 'credentials-under-name', credentials: [], revokedCredentialsExist: false }
+        : { kind: 'credentials', credentials: [] };
     case 'authority.card-approval-cap.read':
       return { kind: 'cap', setting: { kind: 'unset', version: 0 } };
     case 'authority.agent-card-approvals.set':
@@ -439,9 +442,9 @@ const operations: string[] = [];
 
 const connection: CuratedConnection & MessagingConnection = {
   capabilities: async () => ({ kind: 'capabilities' }),
-  invoke: async (operationId: string) => {
+  invoke: async (operationId: string, input?: unknown) => {
     operations.push(operationId);
-    return answers(operationId);
+    return answers(operationId, input);
   },
   wait: async (input) => ({
     kind: 'record-changed',

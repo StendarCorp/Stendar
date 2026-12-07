@@ -406,9 +406,9 @@ const listCredentials = async (
       ),
     )?.output,
   );
-  if (listed?.kind !== 'credentials')
+  if (listed?.kind !== 'credentials' && listed?.kind !== 'credentials-under-name')
     throw new Error(`expected a listing ${JSON.stringify(listed)}`);
-  return listed.credentials;
+  return listed;
 };
 
 const ordinary: ExchangeLifecycleInput = { lineagePosture: 'ordinary', executionBindings: [] };
@@ -826,12 +826,56 @@ describe('exchange lifecycle operations', () => {
       listCredentials(daemon, human, 'named', {
         only: { kind: 'agent-name', displayName: 'named-agent', osAccount: null },
       }),
-    ).resolves.toMatchObject([{ id: named.credentialId, revoked: false }]);
+    ).resolves.toMatchObject({
+      kind: 'credentials-under-name',
+      credentials: [{ id: named.credentialId, revoked: false }],
+      revokedCredentialsExist: false,
+    });
     await expect(
       listCredentials(daemon, human, 'by-id', {
         only: { kind: 'credential-ids', credentialIds: [other.credentialId] },
       }),
-    ).resolves.toMatchObject([{ id: other.credentialId, revoked: false }]);
+    ).resolves.toMatchObject({
+      kind: 'credentials',
+      credentials: [{ id: other.credentialId, revoked: false }],
+    });
+  }, 120_000);
+
+  it('lists only the unrevoked credentials under one agent name and reports that revoked ones exist, after revoked credentials under that same name push the whole list past its output bound', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const named = await issueAgent(daemon, human, 'named-agent', cardScoped);
+    plantRevokedCredentials(daemon, { like: named.credentialId, count: 600 });
+
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        {},
+        'credentials-all',
+      ),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' });
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        { only: { kind: 'agent-name', displayName: 'named-agent', osAccount: null } },
+        'credentials-named-revoked',
+      ),
+    ).resolves.toMatchObject({
+      output: {
+        kind: 'credentials-under-name',
+        credentials: [{ id: named.credentialId, revoked: false }],
+        revokedCredentialsExist: true,
+      },
+    });
   }, 120_000);
 
   it('refuses to carry a card setting to a new credential when the setting of a credential it replaces moved past the version the caller read', async () => {

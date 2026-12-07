@@ -157,7 +157,7 @@ export const identityPrincipalsListContract = contractFor(
 
 export const identityCredentialsListContract = contractFor(
   IDENTITY_CREDENTIALS_LIST_OPERATION,
-  'List credentials for the human. Given credential IDs, or one agent display name with the OS account it is bound to or none, the list holds only those credentials, so that a caller can read a few when the whole list would pass the output bound',
+  'List credentials for the human. Given credential IDs, the list holds only those credentials. Given one agent display name with the OS account it is bound to or none, it holds only the unrevoked credentials under that name and account, and says whether any revoked credential exists there, so that a caller can read a few when the whole list would pass the output bound',
   ListCredentialsInputSchema,
   ListedCredentialsSchema,
   'read',

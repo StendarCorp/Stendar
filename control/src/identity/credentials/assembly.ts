@@ -147,17 +147,30 @@ export const ListedCredentialSchema = z
     osAccount: OsAccountSchema.optional(),
   })
   .strict();
-export const ListedCredentialsSchema = z
-  .object({
-    kind: z.literal('credentials'),
-    credentials: z.array(ListedCredentialSchema),
-  })
-  .strict();
+export const ListedCredentialsSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('credentials'),
+      credentials: z.array(ListedCredentialSchema),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('credentials-under-name'),
+      credentials: z.array(ListedCredentialSchema),
+      revokedCredentialsExist: z.boolean(),
+    })
+    .strict(),
+]);
 
 export type ListedPrincipal = z.infer<typeof ListedPrincipalSchema>;
 export type ListedCredential = z.infer<typeof ListedCredentialSchema>;
 export type ListedPrincipals = z.infer<typeof ListedPrincipalsSchema>;
 export type ListedCredentials = z.infer<typeof ListedCredentialsSchema>;
+export type ListedCredentialsUnderName = Extract<
+  ListedCredentials,
+  { readonly kind: 'credentials-under-name' }
+>;
 
 export interface RevealedCredentialSecret {
   readonly kind: 'single-reveal';
@@ -374,16 +387,11 @@ const readScopes = (
   return { scopes, legal: normalized !== undefined && normalized.length === scopes.length };
 };
 
-const credentialListNarrowing = (
-  only: ListedCredentialsOnly | undefined,
-): { readonly sql: string; readonly parameters: readonly unknown[] } => {
-  if (only === undefined) return { sql: '', parameters: [] };
-  if (only.kind === 'credential-ids') {
-    return {
-      sql: ` AND c.id IN (${only.credentialIds.map(() => '?').join(', ')})`,
-      parameters: only.credentialIds,
-    };
-  }
+type CredentialQueryClause = { readonly sql: string; readonly parameters: readonly unknown[] };
+
+type AgentNameOnly = Extract<ListedCredentialsOnly, { readonly kind: 'agent-name' }>;
+
+const agentNameNarrowing = (only: AgentNameOnly): CredentialQueryClause => {
   const named = " AND p.kind = 'agent' AND p.display_name = ?";
   return only.osAccount === null
     ? { sql: `${named} AND a.credential_id IS NULL`, parameters: [only.displayName] }
@@ -391,6 +399,20 @@ const credentialListNarrowing = (
         sql: `${named} AND a.uid = ? AND a.name = ?`,
         parameters: [only.displayName, only.osAccount.uid, only.osAccount.name],
       };
+};
+
+const credentialListNarrowing = (
+  only: ListedCredentialsOnly | undefined,
+): CredentialQueryClause => {
+  if (only === undefined) return { sql: '', parameters: [] };
+  if (only.kind === 'credential-ids') {
+    return {
+      sql: ` AND c.id IN (${only.credentialIds.map(() => '?').join(', ')})`,
+      parameters: only.credentialIds,
+    };
+  }
+  const named = agentNameNarrowing(only);
+  return { sql: `${named.sql} AND c.revoked_at IS NULL`, parameters: named.parameters };
 };
 
 export const createCredentialOwner = (input: {
@@ -500,34 +522,56 @@ export const createCredentialOwner = (input: {
     );
   };
 
+  const credentialReaderScope = (reader: CredentialReader): CredentialQueryClause =>
+    reader.kind === 'human'
+      ? {
+          sql: `FROM stendar_identity_credentials c
+         LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
+         JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
+         JOIN stendar_identity_memberships m ON m.workspace_id = p.workspace_id
+         JOIN stendar_identity_humans h ON h.id = m.human_id
+         WHERE m.human_id = ? AND h.authority_state = 'active'`,
+          parameters: [reader.humanId],
+        }
+      : {
+          sql: `FROM stendar_identity_credentials c
+         LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
+         JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
+         WHERE c.principal_id = ? AND c.id = ?`,
+          parameters: [reader.principalId, reader.credentialId],
+        };
+
   const listCredentialRows = (
     context: TransactionContext,
     reader: CredentialReader,
     only: ListedCredentialsOnly | undefined,
   ) => {
+    const scope = credentialReaderScope(reader);
     const narrowed = credentialListNarrowing(only);
-    if (reader.kind === 'human') {
-      return input.access.queryRows(
-        context,
-        `SELECT c.id, c.principal_id, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, a.uid AS os_account_uid, a.name AS os_account_name
-         FROM stendar_identity_credentials c
-         LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
-         JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
-         JOIN stendar_identity_memberships m ON m.workspace_id = p.workspace_id
-         JOIN stendar_identity_humans h ON h.id = m.human_id
-         WHERE m.human_id = ? AND h.authority_state = 'active'${narrowed.sql}
-         ORDER BY c.issued_at, c.id`,
-        [reader.humanId, ...narrowed.parameters],
-      );
-    }
     return input.access.queryRows(
       context,
       `SELECT c.id, c.principal_id, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, a.uid AS os_account_uid, a.name AS os_account_name
-       FROM stendar_identity_credentials c
-       LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
-       JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
-       WHERE c.principal_id = ? AND c.id = ?${narrowed.sql}`,
-      [reader.principalId, reader.credentialId, ...narrowed.parameters],
+         ${scope.sql}${narrowed.sql}
+         ORDER BY c.issued_at, c.id`,
+      [...scope.parameters, ...narrowed.parameters],
+    );
+  };
+
+  const revokedUnderNameExists = (
+    context: TransactionContext,
+    reader: CredentialReader,
+    only: AgentNameOnly,
+  ): boolean => {
+    const scope = credentialReaderScope(reader);
+    const named = agentNameNarrowing(only);
+    return (
+      input.access.queryRows(
+        context,
+        `SELECT c.id
+         ${scope.sql}${named.sql} AND c.revoked_at IS NOT NULL
+         LIMIT 1`,
+        [...scope.parameters, ...named.parameters],
+      ).length === 1
     );
   };
 
@@ -789,23 +833,30 @@ export const createCredentialOwner = (input: {
       context: TransactionContext,
       reader: CredentialReader,
       only?: ListedCredentialsOnly,
-    ): ListedCredentials =>
-      ListedCredentialsSchema.parse({
-        kind: 'credentials',
-        credentials: listCredentialRows(context, reader, only).map((row) => {
-          const scopes = readScopes(row.scopes_json, closed);
-          return {
-            id: row.id,
-            principalId: row.principal_id,
-            scopes: scopes.scopes,
-            expiresAt: row.expires_at,
-            issuedAt: row.issued_at,
-            revocationVersion: row.revocation_version,
-            revoked: row.revoked_at !== null && row.revoked_at !== undefined,
-            ...listedOsAccount(row),
-          };
-        }),
-      }),
+    ): ListedCredentials => {
+      const credentials = listCredentialRows(context, reader, only).map((row) => {
+        const scopes = readScopes(row.scopes_json, closed);
+        return {
+          id: row.id,
+          principalId: row.principal_id,
+          scopes: scopes.scopes,
+          expiresAt: row.expires_at,
+          issuedAt: row.issued_at,
+          revocationVersion: row.revocation_version,
+          revoked: row.revoked_at !== null && row.revoked_at !== undefined,
+          ...listedOsAccount(row),
+        };
+      });
+      return ListedCredentialsSchema.parse(
+        only?.kind === 'agent-name'
+          ? {
+              kind: 'credentials-under-name',
+              credentials,
+              revokedCredentialsExist: revokedUnderNameExists(context, reader, only),
+            }
+          : { kind: 'credentials', credentials },
+      );
+    },
   };
 };
 

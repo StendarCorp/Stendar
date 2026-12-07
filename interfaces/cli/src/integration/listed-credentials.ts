@@ -16,11 +16,10 @@ const osAccountUidOf = (value: unknown): number | undefined | false => {
   return typeof uid === 'number' && Number.isSafeInteger(uid) && uid >= 0 ? uid : false;
 };
 
-export const listedCredentials = (result: unknown): readonly ListedCredential[] | undefined => {
-  const listed = record(result);
-  if (listed?.kind !== 'credentials' || !Array.isArray(listed.credentials)) return undefined;
+const credentialRows = (value: unknown): readonly ListedCredential[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
   const credentials: ListedCredential[] = [];
-  for (const entry of listed.credentials) {
+  for (const entry of value) {
     const credential = record(entry);
     const id = text(credential?.id);
     const principalId = text(credential?.principalId);
@@ -47,6 +46,25 @@ export const listedCredentials = (result: unknown): readonly ListedCredential[] 
     });
   }
   return credentials;
+};
+
+export const listedCredentials = (result: unknown): readonly ListedCredential[] | undefined => {
+  const listed = record(result);
+  return listed?.kind === 'credentials' ? credentialRows(listed.credentials) : undefined;
+};
+
+export interface CredentialsUnderName {
+  readonly credentials: readonly ListedCredential[];
+  readonly revokedExist: boolean;
+}
+
+export const credentialsUnderName = (result: unknown): CredentialsUnderName | undefined => {
+  const listed = record(result);
+  if (listed?.kind !== 'credentials-under-name') return undefined;
+  const revokedExist = listed.revokedCredentialsExist;
+  const credentials = credentialRows(listed.credentials);
+  if (credentials === undefined || typeof revokedExist !== 'boolean') return undefined;
+  return { credentials, revokedExist };
 };
 
 export type CredentialState =
