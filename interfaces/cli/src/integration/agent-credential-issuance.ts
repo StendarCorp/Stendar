@@ -237,7 +237,7 @@ const daemonListing = (
       kind: 'agent-name',
       displayName: issuance.name,
       osAccount: issuance.osAccount ?? null,
-    },
+    } satisfies ListedCredentialsOnly,
   }).pipe(
     Effect.map(credentialsUnderName),
     Effect.map(
@@ -275,10 +275,9 @@ const fileCredentialOf = (
     if (listing.kind === 'failed') {
       return { kind: 'not-bound', credentialId, binding: 'lookup-failed' };
     }
-    const underName = listing.unrevokedUnderName.find(
-      (credential) => credential.id === credentialId,
-    );
-    if (underName !== undefined) return { kind: 'replaced', credentialId };
+    if (listing.unrevokedUnderName.some((credential) => credential.id === credentialId)) {
+      return { kind: 'replaced', credentialId };
+    }
     const elsewhere = yield* listCredentialsWithId(connection, credentialId).pipe(
       Effect.orElseSucceed(() => undefined),
     );

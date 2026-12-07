@@ -167,10 +167,6 @@ export type ListedPrincipal = z.infer<typeof ListedPrincipalSchema>;
 export type ListedCredential = z.infer<typeof ListedCredentialSchema>;
 export type ListedPrincipals = z.infer<typeof ListedPrincipalsSchema>;
 export type ListedCredentials = z.infer<typeof ListedCredentialsSchema>;
-export type ListedCredentialsUnderName = Extract<
-  ListedCredentials,
-  { readonly kind: 'credentials-under-name' }
->;
 
 export interface RevealedCredentialSecret {
   readonly kind: 'single-reveal';
