@@ -72,6 +72,7 @@ const add = (
   scopes: agentClientDefaultScopes,
   scopesRequested: false,
   cardApprovals: { kind: 'not-given' },
+  onAgentComputer: false,
   lifetimeMilliseconds: 30 * dayMilliseconds,
   launcher,
   secretOutput: { kind: 'descriptor', fd: 9 },
@@ -282,6 +283,22 @@ describe('stendar mcp remote add card approvals', () => {
     });
     expect(added.stderr).toContain(
       `Card approvals are off for grok-bot, so a card answer from its app decides nothing. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
+  it("says on the agent's own computer that card approvals are not available for a credential without the card scope, and why", async () => {
+    const added = await run(
+      add({
+        onAgentComputer: true,
+        scopes: agentClientDefaultScopes.filter((scope) => scope !== 'actions:approve-on-card'),
+      }),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([]);
+    expect(added.result).toMatchObject({ cardApprovals: { state: 'not_eligible' } });
+    expect(added.stderr).toContain(
+      "Card approvals are not available for grok-bot on the agent's own computer, because an agent on this computer can read grok-bot's credential and answer its approval cards itself. Its credential has no actions:approve-on-card scope, so a card answer from its app decides nothing. A proposal that needs your decision waits for you in stendar proposals decide or on Telegram.",
     );
   });
 
@@ -788,6 +805,36 @@ describe('stendar mcp remote arguments', () => {
       error:
         "--allow-card-approvals needs actions:approve-on-card in the credential's scopes. Leave --scope out, or name actions:approve-on-card in it.",
     });
+  });
+
+  it("refuses --allow-card-approvals on the agent's own computer when the scopes lack the card scope, and says why remote add leaves that scope out there", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stendar-mcp-remote-agent-computer-'));
+    try {
+      const config = join(root, 'config');
+      mkdirSync(config, { mode: 0o700 });
+      writeFileSync(
+        join(config, 'install-profile.json'),
+        `${JSON.stringify({ version: 'install-profile.v1', profile: 'agent-computer', stateDirectory: '/home/box/stendar/state' })}\n`,
+      );
+
+      const { command, error } = await parse(
+        ['add', 'grok-bot', '--output-fd', '2', '--allow-card-approvals'],
+        {
+          env: {
+            HOME: '/home/box',
+            STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+            STENDAR_LOCAL_RUNTIME_STATE_DIR: '/home/box/state',
+          },
+        },
+      );
+
+      expect(command).toBeUndefined();
+      expect(error).toBe(
+        "--allow-card-approvals needs actions:approve-on-card in the credential's scopes. On the agent's own computer, remote add leaves that scope out by default, because an agent on this computer can read the remote agent's credential and answer its approval cards itself. Leave --allow-card-approvals out, or name every scope the agent needs in --scope, actions:approve-on-card among them.",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('asks for --for-user on a system install before anything runs', async () => {

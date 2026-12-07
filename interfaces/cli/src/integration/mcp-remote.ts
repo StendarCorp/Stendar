@@ -142,6 +142,7 @@ export type McpRemoteCommand =
       readonly scopes: readonly string[];
       readonly scopesRequested: boolean;
       readonly cardApprovals: CardApprovalsFlags;
+      readonly onAgentComputer: boolean;
       readonly lifetimeMilliseconds: number;
       readonly launcher: string;
       readonly secretOutput: SecretOutput;
@@ -379,7 +380,8 @@ export const registerMcpRemoteCommands = (
           holder: holderOf(facts, ['add', placeholder('name')], source),
           scopes,
           scopesRequested: source.scope !== undefined,
-          cardApprovals: remoteCardApprovalsOf(source, scopes),
+          cardApprovals: remoteCardApprovalsOf(source, scopes, onAgentComputer(facts)),
+          onAgentComputer: onAgentComputer(facts),
           lifetimeMilliseconds: requestedTokenLifetime(source.expiresIn),
           launcher: httpLauncher(facts),
           server: serverOptionsOf(source),
@@ -457,9 +459,18 @@ const remoteAgentDefaultScopes = (facts: RemoteFacts): readonly string[] =>
 
 const remoteCardFlags = { cap: '--card-cap', duration: '--card-for' } as const;
 
+const agentComputerCardReason = (agent: string): string =>
+  `an agent on this computer can read ${agent} credential and answer its approval cards itself`;
+
+const missingCardScopeAdvice = (agentComputer: boolean): string =>
+  agentComputer
+    ? `On the agent's own computer, remote add leaves that scope out by default, because ${agentComputerCardReason("the remote agent's")}. Leave --allow-card-approvals out, or name every scope the agent needs in --scope, ${approveOnCardScope} among them.`
+    : `Leave --scope out, or name ${approveOnCardScope} in it.`;
+
 const remoteCardApprovalsOf = (
   source: Readonly<Record<string, unknown>>,
   scopes: readonly string[],
+  agentComputer: boolean,
 ): CardApprovalsFlags => {
   if (source.allowCardApprovals !== true) {
     if (source.cardCap !== undefined || source.cardFor !== undefined) {
@@ -469,7 +480,7 @@ const remoteCardApprovalsOf = (
   }
   if (!scopes.includes(approveOnCardScope)) {
     throw new Error(
-      `--allow-card-approvals needs ${approveOnCardScope} in the credential's scopes. Leave --scope out, or name ${approveOnCardScope} in it.`,
+      `--allow-card-approvals needs ${approveOnCardScope} in the credential's scopes. ${missingCardScopeAdvice(agentComputer)}`,
     );
   }
   return {
@@ -863,7 +874,11 @@ const remoteCardText = (
   cards: RemoteCardApprovals,
 ): readonly string[] =>
   cards.kind === 'no-card-scope'
-    ? []
+    ? command.onAgentComputer
+      ? [
+          `Card approvals are not available for ${command.name} on the agent's own computer, because ${agentComputerCardReason(`${command.name}'s`)}. Its credential has no ${approveOnCardScope} scope, so a card answer from its app decides nothing. A proposal that needs your decision waits for you in stendar proposals decide or on Telegram.`,
+        ]
+      : []
     : [newCredentialCardApprovalsText({ subject: command.name, credentialId, cards: cards.cards })];
 
 const writeAddedToken = (
