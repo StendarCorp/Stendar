@@ -46,6 +46,7 @@ export {
   ExchangePreviewV2Schema,
   ExchangePriceBoundSourceSchema,
   exchangePriceBoundSourceText,
+  WORST_PRICE_SET_BY,
   ExchangeReadinessEntrySchema,
   ExchangeReadinessSchema,
   STABLECOIN_PARITY_TURN_OFF_COMMAND,

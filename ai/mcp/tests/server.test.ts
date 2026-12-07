@@ -2690,7 +2690,9 @@ const PLANNED = {
     quantity: '10',
     orderType: 'limit',
     priceBound: '1.05',
-    priceBoundSource: { kind: 'requested' },
+    priceBoundSetBy: 'caller',
+    priceBoundQuote: null,
+    priceBoundMargin: null,
     estimatedPrice: '1.03',
     feeBound: '0.25',
     worstCaseNotional: '10.75',
@@ -2771,7 +2773,6 @@ describe('stendar_exchange_plan', () => {
 
     const {
       completion: _completion,
-      priceBoundSource: _priceBoundSource,
       readiness: _previewReadiness,
       warnings: _warnings,
       display: _display,
@@ -2789,6 +2790,35 @@ describe('stendar_exchange_plan', () => {
       next: null,
     });
     expect(text).toBe(JSON.stringify(JSON.parse(text)));
+  });
+
+  it('writes into compact text that Stendar set the worst price, with the quote and the margin it used', async () => {
+    const stendarSet = {
+      ...PLANNED,
+      preview: {
+        ...PLANNED.preview,
+        orderType: 'market',
+        priceBound: '1.0403',
+        priceBoundSetBy: 'stendar',
+        priceBoundQuote: '1.03',
+        priceBoundMargin: '0.01',
+      },
+    };
+    const ready = invokedOperation('exchange.plan', () => normalized(stendarSet));
+    const { client } = await connect(ready.config);
+
+    const text = textOf(await callPlan(client));
+
+    expect(JSON.parse(text)).toMatchObject({
+      result: {
+        preview: {
+          priceBound: '1.0403',
+          priceBoundSetBy: 'stendar',
+          priceBoundQuote: '1.03',
+          priceBoundMargin: '0.01',
+        },
+      },
+    });
   });
 });
 

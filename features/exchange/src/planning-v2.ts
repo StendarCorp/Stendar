@@ -137,15 +137,17 @@ export type ExchangePlanBlockerControl = z.infer<typeof ExchangePlanBlockerContr
 
 export const STABLECOIN_PARITY_TURN_OFF_COMMAND = 'stendar valuation parity off';
 
-export const ExchangePriceBoundSourceSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('requested') }).strict(),
-  z
-    .object({
-      kind: z.literal('quote_and_margin'),
-      quotePrice: positiveDecimal,
-      margin: WorstPriceMarginSchema,
-    })
-    .strict(),
+export const ExchangePriceBoundSourceSchema = z.discriminatedUnion('priceBoundSetBy', [
+  z.object({
+    priceBoundSetBy: z.literal('caller'),
+    priceBoundQuote: z.null(),
+    priceBoundMargin: z.null(),
+  }),
+  z.object({
+    priceBoundSetBy: z.literal('stendar'),
+    priceBoundQuote: positiveDecimal,
+    priceBoundMargin: WorstPriceMarginSchema,
+  }),
 ]);
 
 export type ExchangePriceBoundSource = z.infer<typeof ExchangePriceBoundSourceSchema>;
@@ -154,14 +156,16 @@ const quoteSideName = { buy: 'ask', sell: 'bid' } as const;
 
 const marginDirection = { buy: 'plus', sell: 'minus' } as const;
 
+export const WORST_PRICE_SET_BY = 'Worst price set by';
+
 export const exchangePriceBoundSourceText = (input: {
   readonly side: 'buy' | 'sell';
   readonly quoteAsset: string;
   readonly source: ExchangePriceBoundSource;
 }): string | null => {
-  if (input.source.kind === 'requested') return null;
-  const percent = worstPriceMarginPercent(input.source.margin);
-  return `Stendar, from the ${quoteSideName[input.side]} of ${input.source.quotePrice} ${input.quoteAsset} ${marginDirection[input.side]} a ${percent}% margin`;
+  if (input.source.priceBoundSetBy === 'caller') return null;
+  const percent = worstPriceMarginPercent(input.source.priceBoundMargin);
+  return `Stendar, from the ${quoteSideName[input.side]} of ${input.source.priceBoundQuote} ${input.quoteAsset} ${marginDirection[input.side]} a ${percent}% margin`;
 };
 
 export const ExchangePreviewV2Schema = z
@@ -172,7 +176,9 @@ export const ExchangePreviewV2Schema = z
     quantity: positiveDecimal,
     orderType: exchangeOrderType,
     priceBound: positiveDecimal,
-    priceBoundSource: ExchangePriceBoundSourceSchema,
+    priceBoundSetBy: z.enum(['caller', 'stendar']),
+    priceBoundQuote: positiveDecimal.nullable(),
+    priceBoundMargin: WorstPriceMarginSchema.nullable(),
     estimatedPrice: ExchangeQuoteSchema.shape.ask.nullable(),
     feeBound: EffectFactsSchema.shape.worstCaseNotional,
     worstCaseNotional: EffectFactsSchema.shape.worstCaseNotional,
@@ -266,7 +272,11 @@ type FeeTerms =
       readonly context: ExchangePlanningContext;
     };
 
-const REQUESTED_PRICE_BOUND = { kind: 'requested' } as const;
+const CALLER_SET_PRICE_BOUND = {
+  priceBoundSetBy: 'caller',
+  priceBoundQuote: null,
+  priceBoundMargin: null,
+} as const;
 
 const requestedPriceBoundOf = (input: ExchangePlanInputV2): Decimal | null =>
   input.orderType === 'limit' ? input.limitPrice : (input.worstPrice ?? null);
@@ -322,7 +332,7 @@ const resolvePriceBound = ({
       return {
         kind: 'resolved',
         priceBound: requested,
-        priceBoundSource: REQUESTED_PRICE_BOUND,
+        priceBoundSource: CALLER_SET_PRICE_BOUND,
         venueQuote: sellQuote,
       };
     }
@@ -353,11 +363,14 @@ const resolvePriceBound = ({
     if (priceBound === null) {
       return { kind: 'blocked', code: 'QUOTE_UNAVAILABLE', message: WORST_PRICE_BELOW_INCREMENT };
     }
-    const quotePrice = input.side === 'buy' ? quote.ask : quote.bid;
     return {
       kind: 'resolved',
       priceBound,
-      priceBoundSource: { kind: 'quote_and_margin', quotePrice, margin: controls.worstPriceMargin },
+      priceBoundSource: {
+        priceBoundSetBy: 'stendar',
+        priceBoundQuote: input.side === 'buy' ? quote.ask : quote.bid,
+        priceBoundMargin: controls.worstPriceMargin,
+      },
       venueQuote: quote,
     };
   });
@@ -690,7 +703,7 @@ export const planExchangeV2 = ({
         quantity: envelope.quantity,
         orderType: envelope.orderType,
         priceBound,
-        priceBoundSource,
+        ...priceBoundSource,
         estimatedPrice:
           observed === null ? null : envelope.side === 'buy' ? observed.ask : observed.bid,
         feeBound: envelope.feeBound,

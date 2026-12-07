@@ -502,7 +502,9 @@ describe('M5 operations in the production composition', () => {
     expect(planned.preview).toMatchObject({
       orderType: 'market',
       priceBound: '101.5',
-      priceBoundSource: { kind: 'quote_and_margin', quotePrice: '100.5', margin: '0.01' },
+      priceBoundSetBy: 'stendar',
+      priceBoundQuote: '100.5',
+      priceBoundMargin: '0.01',
     });
     const actionId = await propose(daemon, secret, planned);
     const { challenge } = await beginProposalDecision(daemon, human, actionId);

@@ -52,7 +52,9 @@ const passing: CoinbaseMarketOrderObservation = {
     listedAccountId: 'coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
     quote: { bid: '59990', ask: '60010.00' },
     priceBound: '60610.1',
-    priceBoundSource: { kind: 'quote_and_margin', quotePrice: '60010', margin: '0.01' },
+    priceBoundSetBy: 'stendar',
+    priceBoundQuote: '60010',
+    priceBoundMargin: '0.01',
     approvalNamesSource: true,
   },
   sell: trade('SELL', '59900'),
@@ -194,18 +196,24 @@ describe('coinbase-market-order invariants', () => {
       { ...passing.agentPricing, quote: { bid: '59000', ask: '60010' } },
     ],
     [
-      'the plan carries the worst price as if the agent had given it',
+      'the text result of the plan says the agent gave the worst price',
       {
         ...passing.agentPricing,
-        priceBoundSource: { kind: 'requested', quotePrice: null, margin: null },
+        priceBoundSetBy: 'caller',
+        priceBoundQuote: null,
+        priceBoundMargin: null,
       },
+    ],
+    [
+      'the text result of the plan leaves out who set the worst price',
+      { ...passing.agentPricing, priceBoundSetBy: null },
     ],
     [
       'Stendar sets the worst price with a margin other than the 1% default',
       {
         ...passing.agentPricing,
         priceBound: '61210.2',
-        priceBoundSource: { kind: 'quote_and_margin', quotePrice: '60010', margin: '0.02' },
+        priceBoundMargin: '0.02',
       },
     ],
     [

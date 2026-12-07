@@ -4,7 +4,6 @@ import {
   type DecisionMaterialBuilder,
 } from '@stendar/control/authority/proposals';
 import { CONTROL_CURRENCY } from '@stendar/control/contracts';
-import { z } from 'zod';
 import {
   ExchangeEnvelopeV2Schema,
   exchangeWorstCaseNotionalV2,
@@ -12,6 +11,7 @@ import {
 } from './envelope-v2.js';
 import {
   ExchangePriceBoundSourceSchema,
+  WORST_PRICE_SET_BY,
   STABLECOIN_PARITY_TURN_OFF_COMMAND,
   exchangePriceBoundSourceText,
 } from './planning-v2.js';
@@ -37,21 +37,13 @@ const parityDisclosure = `Stendar values USDC at one US dollar for this order. T
 
 type MaterialLine = DecisionMaterial['lines'][number];
 
-const PreviewPriceBoundSourceSchema = z.object({
-  priceBoundSource: ExchangePriceBoundSourceSchema.optional(),
-});
-
 const priceBoundSourceLines = (envelope: ExchangeEnvelopeV2, preview: unknown): MaterialLine[] => {
-  const { priceBoundSource } = PreviewPriceBoundSourceSchema.parse(preview);
-  const value =
-    priceBoundSource === undefined
-      ? null
-      : exchangePriceBoundSourceText({
-          side: envelope.side,
-          quoteAsset: envelope.quoteAsset,
-          source: priceBoundSource,
-        });
-  return value === null ? [] : [{ label: 'Worst price set by', value, disclosureClass: 'terms' }];
+  const value = exchangePriceBoundSourceText({
+    side: envelope.side,
+    quoteAsset: envelope.quoteAsset,
+    source: ExchangePriceBoundSourceSchema.parse(preview),
+  });
+  return value === null ? [] : [{ label: WORST_PRICE_SET_BY, value, disclosureClass: 'terms' }];
 };
 
 const usesParity = (envelope: ExchangeEnvelopeV2): boolean =>

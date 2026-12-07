@@ -117,11 +117,9 @@ export interface AgentPricingObservation {
   readonly listedAccountId: string | null;
   readonly quote: { readonly bid: string | null; readonly ask: string | null };
   readonly priceBound: string | null;
-  readonly priceBoundSource: {
-    readonly kind: string | null;
-    readonly quotePrice: string | null;
-    readonly margin: string | null;
-  };
+  readonly priceBoundSetBy: string | null;
+  readonly priceBoundQuote: string | null;
+  readonly priceBoundMargin: string | null;
   readonly approvalNamesSource: boolean;
 }
 
@@ -271,15 +269,14 @@ const agentPricingFailures = ({ agentPricing }: CoinbaseMarketOrderObservation):
       `the agent's exchange.quote.read query gave bid ${String(agentPricing.quote.bid)} and ask ${String(agentPricing.quote.ask)}, expected ${fixtureQuote.bid} and ${fixtureQuote.ask}`,
     );
   }
-  const source = agentPricing.priceBoundSource;
   if (
     !sameAmount(agentPricing.priceBound, marketBuy.worstPrice) ||
-    source.kind !== 'quote_and_margin' ||
-    !sameAmount(source.quotePrice, fixtureQuote.ask) ||
-    !sameAmount(source.margin, defaultWorstPriceMargin)
+    agentPricing.priceBoundSetBy !== 'stendar' ||
+    !sameAmount(agentPricing.priceBoundQuote, fixtureQuote.ask) ||
+    !sameAmount(agentPricing.priceBoundMargin, defaultWorstPriceMargin)
   ) {
     failures.push(
-      `the plan the agent gave no worst price had the price bound ${String(agentPricing.priceBound)} from ${JSON.stringify(source)}, expected ${marketBuy.worstPrice} from the ask ${fixtureQuote.ask} and the margin ${defaultWorstPriceMargin}`,
+      `the text result of the plan the agent gave no worst price had the price bound ${String(agentPricing.priceBound)} set by ${String(agentPricing.priceBoundSetBy)} from the quote ${String(agentPricing.priceBoundQuote)} and the margin ${String(agentPricing.priceBoundMargin)}, expected ${marketBuy.worstPrice} set by stendar from the ask ${fixtureQuote.ask} and the margin ${defaultWorstPriceMargin}`,
     );
   }
   if (!agentPricing.approvalNamesSource) {
@@ -572,13 +569,13 @@ const listedConnectionSchema = z.object({
 
 const quoteSchema = z.object({ kind: z.literal('quote'), bid: z.string(), ask: z.string() });
 
-const previewSourceSchema = z.object({
-  preview: z.object({
-    priceBound: z.string(),
-    priceBoundSource: z.object({
-      kind: z.string(),
-      quotePrice: z.string().optional(),
-      margin: z.string().optional(),
+const textPreviewSchema = z.object({
+  result: z.object({
+    preview: z.object({
+      priceBound: z.string(),
+      priceBoundSetBy: z.string(),
+      priceBoundQuote: z.string().nullable(),
+      priceBoundMargin: z.string().nullable(),
     }),
   }),
 });
@@ -597,19 +594,19 @@ const answerOf = <T>(schema: z.ZodType<T>, call: McpToolCallEvidence, query: str
 
 const unplannedBound = {
   priceBound: null,
-  priceBoundSource: { kind: null, quotePrice: null, margin: null },
+  priceBoundSetBy: null,
+  priceBoundQuote: null,
+  priceBoundMargin: null,
 } as const;
 
 const plannedBound = (planned: McpToolCallEvidence) => {
-  const { preview } = answerOf(previewSourceSchema, planned, 'planned exchange.plan');
-  return {
-    priceBound: preview.priceBound,
-    priceBoundSource: {
-      kind: preview.priceBoundSource.kind,
-      quotePrice: preview.priceBoundSource.quotePrice ?? null,
-      margin: preview.priceBoundSource.margin ?? null,
-    },
-  };
+  const parsed = textPreviewSchema.safeParse(JSON.parse(planned.text));
+  if (!parsed.success) {
+    throw new Error(`the text result of the agent's planned exchange.plan was ${planned.text}`);
+  }
+  const { priceBound, priceBoundSetBy, priceBoundQuote, priceBoundMargin } =
+    parsed.data.result.preview;
+  return { priceBound, priceBoundSetBy, priceBoundQuote, priceBoundMargin };
 };
 
 const agentPlanAndPropose = async (

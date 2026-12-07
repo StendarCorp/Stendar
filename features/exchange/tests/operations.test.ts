@@ -110,7 +110,9 @@ const expectedPreview = {
   quantity: '10',
   orderType: 'limit',
   priceBound: '1.05',
-  priceBoundSource: { kind: 'requested' },
+  priceBoundSetBy: 'caller',
+  priceBoundQuote: null,
+  priceBoundMargin: null,
   estimatedPrice: '1.03',
   feeBound: '0.25',
   worstCaseNotional: '10.75',
@@ -807,7 +809,9 @@ describe('exchange.plan handler with version 2 input', () => {
       planDigest: draft.digest,
       preview: {
         priceBound: '60610.1',
-        priceBoundSource: { kind: 'quote_and_margin', quotePrice: '60010', margin: '0.01' },
+        priceBoundSetBy: 'stendar',
+        priceBoundQuote: '60010',
+        priceBoundMargin: '0.01',
         quantity: '0.001',
       },
     });
@@ -866,7 +870,13 @@ describe('exchange.plan handler with version 2 input', () => {
       output(await invoke({ ...btcMarketBuy, quoteNotional: '60.1', worstPrice: '60100' })),
     ).toMatchObject({
       kind: 'planned',
-      preview: { priceBound: '60100', priceBoundSource: { kind: 'requested' }, quantity: '0.001' },
+      preview: {
+        priceBound: '60100',
+        priceBoundSetBy: 'caller',
+        priceBoundQuote: null,
+        priceBoundMargin: null,
+        quantity: '0.001',
+      },
     });
     expect(plannedDraft(calls).envelope).toMatchObject({ worstPrice: '60100' });
   });

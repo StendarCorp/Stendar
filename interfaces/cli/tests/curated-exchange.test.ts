@@ -171,7 +171,9 @@ const preview = (overrides: Readonly<Record<string, unknown>> = {}) => ({
   quantity: '0.99',
   orderType: 'market',
   priceBound: '101',
-  priceBoundSource: { kind: 'requested' },
+  priceBoundSetBy: 'caller',
+  priceBoundQuote: null,
+  priceBoundMargin: null,
   estimatedPrice: '100.5',
   feeBound: '0.59994',
   worstCaseNotional: '100.58994',
@@ -469,20 +471,22 @@ describe('stendar exchange plan', () => {
     );
   });
 
-  it('follows the price bound with the quote and margin Stendar set it from when the plan gave no worst price', async () => {
+  it('follows the price bound with the quote and margin Stendar set the worst price from when the plan gave no worst price', async () => {
     const result = await run(
       [...marketBuy, '--quote-notional', '100', '--posture', 'live_rail'],
       world(() =>
         planned({
           priceBound: '101.5',
-          priceBoundSource: { kind: 'quote_and_margin', quotePrice: '100.5', margin: '0.01' },
+          priceBoundSetBy: 'stendar',
+          priceBoundQuote: '100.5',
+          priceBoundMargin: '0.01',
         }),
       ).client,
     );
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain(
-      'Price bound: 101.5\nPrice bound set by: Stendar, from the ask of 100.5 USD plus a 1% margin\nFee asset: USDC\n',
+      'Price bound: 101.5\nWorst price set by: Stendar, from the ask of 100.5 USD plus a 1% margin\nFee asset: USDC\n',
     );
   });
 
@@ -611,6 +615,14 @@ describe('stendar exchange plan', () => {
       }),
     ],
     ['a preview of another revision', planned({ revision: 'exchange-preview.v1' })],
+    [
+      'a preview saying Stendar set the worst price without its quote and margin',
+      planned({ priceBoundSetBy: 'stendar' }),
+    ],
+    [
+      'a preview saying the caller set the worst price with a quote and margin',
+      planned({ priceBoundQuote: '100.5', priceBoundMargin: '0.01' }),
+    ],
   ])('reports %s as a malformed response with exit 3', async (_case, response) => {
     const result = await run(
       [...marketBuy, '--quantity', '1', '--posture', 'live_rail'],

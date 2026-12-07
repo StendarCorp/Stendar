@@ -61,6 +61,9 @@ const limitBuyPreview = {
   quantity: '10',
   orderType: 'limit',
   priceBound: '1.05',
+  priceBoundSetBy: 'caller',
+  priceBoundQuote: null,
+  priceBoundMargin: null,
   estimatedPrice: '1.03',
   feeBound: '0.25',
   worstCaseNotional: '10.75',
@@ -231,40 +234,38 @@ describe('exchange decision material for a worst price Stendar set', () => {
   };
   const derivedSource = (
     envelope: Readonly<Record<string, unknown>> & { readonly validUntil: string },
-    priceBoundSource: unknown,
+    source: { readonly priceBoundQuote: string; readonly priceBoundMargin: string },
   ): DecisionMaterialSource => ({
     ...sourceWith(envelope),
-    preview: { ...limitBuyPreview, priceBoundSource },
+    preview: { ...limitBuyPreview, priceBoundSetBy: 'stendar', ...source },
   });
 
   it.each([
     [
       'a buy from the ask plus the margin',
       marketBuyEnvelope,
-      { quotePrice: '1', margin: '0.05' },
+      { priceBoundQuote: '1', priceBoundMargin: '0.05' },
       '1.05 USD',
       'Stendar, from the ask of 1 USD plus a 5% margin',
     ],
     [
       'a sell from the bid minus the margin',
       marketSellEnvelope,
-      { quotePrice: '1', margin: '0.05' },
+      { priceBoundQuote: '1', priceBoundMargin: '0.05' },
       '0.95 USD',
       'Stendar, from the bid of 1 USD minus a 5% margin',
     ],
     [
       'a fractional percent margin',
       marketSellEnvelope,
-      { quotePrice: '0.9525', margin: '0.0025' },
+      { priceBoundQuote: '0.9525', priceBoundMargin: '0.0025' },
       '0.95 USD',
       'Stendar, from the bid of 0.9525 USD minus a 0.25% margin',
     ],
   ])(
     'follows the worst price with a line saying Stendar set it from the quote and margin, for %s',
     (_case, envelope, source, worstPrice, explanation) => {
-      const material = exchangeDecisionMaterial(
-        derivedSource(envelope, { kind: 'quote_and_margin', ...source }),
-      );
+      const material = exchangeDecisionMaterial(derivedSource(envelope, source));
       const at = material.lines.findIndex((line) => line.label === 'Worst price');
 
       expect(material.lines.slice(at, at + 2)).toEqual([
@@ -274,15 +275,10 @@ describe('exchange decision material for a worst price Stendar set', () => {
     },
   );
 
-  it('adds no line about the worst price when the caller gave it, keeping the material digest of a plan whose preview names no source', () => {
-    const requested = exchangeDecisionMaterial(
-      derivedSource(marketSellEnvelope, { kind: 'requested' }),
-    );
+  it('adds no line about who set the worst price when the caller gave it', () => {
+    const material = exchangeDecisionMaterial(sourceWith(marketSellEnvelope));
 
-    expect(requested).toEqual(exchangeDecisionMaterial(sourceWith(marketSellEnvelope)));
-    expect(decisionMaterialDigest(requested)).toBe(
-      decisionMaterialDigest(exchangeDecisionMaterial(sourceWith(marketSellEnvelope))),
-    );
+    expect(material.lines.map((line) => line.label)).not.toContain('Worst price set by');
   });
 });
 
@@ -475,12 +471,19 @@ describe('exchange decision material source', () => {
     );
   });
 
-  it('rejects a preview whose price bound source the preview schema refuses', () => {
+  it.each([
+    [
+      'says Stendar set the worst price but names no quote or margin',
+      { priceBoundSetBy: 'stendar' },
+    ],
+    [
+      'says the caller set the worst price but names a quote and margin',
+      { priceBoundQuote: '1', priceBoundMargin: '0.05' },
+    ],
+    ['names no one who set the worst price', { priceBoundSetBy: undefined }],
+  ])('rejects a preview that %s', (_case, source) => {
     expect(() =>
-      exchangeDecisionMaterial({
-        ...limitBuySource,
-        preview: { ...limitBuyPreview, priceBoundSource: { kind: 'quote_and_margin' } },
-      }),
+      exchangeDecisionMaterial({ ...limitBuySource, preview: { ...limitBuyPreview, ...source } }),
     ).toThrow(ZodError);
   });
 
