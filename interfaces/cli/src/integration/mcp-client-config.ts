@@ -41,12 +41,7 @@ export interface McpClientHost {
   readonly run: (file: string, args: readonly string[]) => Promise<ClientRun>;
 }
 
-export type PrintReason =
-  | 'print-only'
-  | 'other-account'
-  | 'ssh'
-  | 'windows-app'
-  | 'config-path-unknown';
+type PrintReason = 'print-only' | 'other-account' | 'ssh' | 'windows-app' | 'config-path-unknown';
 
 export type ClientConfigFailure =
   | 'client-not-found'
@@ -246,10 +241,7 @@ const unwritable = (message: string): NotWritten => ({
   message,
 });
 
-const writeCursor = async (
-  host: McpClientHost,
-  server: ServerEntry,
-): Promise<ClientConfigOutcome> => {
+const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutcome => {
   const read = readCursor(host);
   if (read.kind === 'refused') return notWritten(read);
   const file = read.path;
@@ -465,14 +457,21 @@ interface ClientWriter {
 
 const ready: ClientConfigCheck = { kind: 'ready' };
 
+const checkClaudeCode = (host: McpClientHost): ClientConfigCheck => {
+  const program = located(host, 'claude', 'claude-code');
+  if (program.kind === 'refused') return program;
+  const read = readServersFile(host.claudeCodeConfig);
+  return read.kind === 'refused' ? read : ready;
+};
+
+const checkCursor = (host: McpClientHost): ClientConfigCheck => {
+  const read = readCursor(host);
+  return read.kind === 'refused' ? read : ready;
+};
+
 const writers: Readonly<Record<WritableClient, ClientWriter>> = {
   'claude-code': {
-    check: async (host) => {
-      const program = located(host, 'claude', 'claude-code');
-      if (program.kind === 'refused') return program;
-      const read = readServersFile(host.claudeCodeConfig);
-      return read.kind === 'refused' ? read : ready;
-    },
+    check: (host) => Promise.resolve(checkClaudeCode(host)),
     write: writeClaudeCode,
   },
   codex: {
@@ -485,11 +484,8 @@ const writers: Readonly<Record<WritableClient, ClientWriter>> = {
     write: writeCodex,
   },
   cursor: {
-    check: async (host) => {
-      const read = readCursor(host);
-      return read.kind === 'refused' ? read : ready;
-    },
-    write: writeCursor,
+    check: (host) => Promise.resolve(checkCursor(host)),
+    write: (host, server) => Promise.resolve(writeCursor(host, server)),
   },
 };
 

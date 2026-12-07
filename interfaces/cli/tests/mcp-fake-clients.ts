@@ -7,7 +7,7 @@ import type {
   McpClientHost,
 } from '../src/integration/mcp-client-config.js';
 
-export interface ClientCall {
+interface ClientCall {
   readonly program: string;
   readonly file: string;
   readonly args: readonly string[];
