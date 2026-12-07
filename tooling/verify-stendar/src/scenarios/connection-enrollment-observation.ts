@@ -57,6 +57,7 @@ const snapshotB: FixtureSnapshot = [
 const changedAsset = 'BTC';
 
 const agentViewFields = [
+  'accountId',
   'accountKind',
   'blockedReason',
   'canTrade',
