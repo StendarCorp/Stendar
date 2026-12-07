@@ -20,16 +20,15 @@ const childEnvironmentNames = [
   'CODEX_HOME',
 ] as const;
 
-const windowsDrives = '/mnt/';
-
 const defaultTimeoutMs = 30_000;
 
 const outputLimit = 1_048_576;
 
-const searchPath = (value: string | undefined, wsl: boolean): readonly string[] =>
-  (value ?? '')
-    .split(':')
-    .filter((entry) => path.isAbsolute(entry) && !(wsl && `${entry}/`.startsWith(windowsDrives)));
+const searchPath = (
+  value: string | undefined,
+  onWindowsMount: (location: string) => boolean,
+): readonly string[] =>
+  (value ?? '').split(':').filter((entry) => path.isAbsolute(entry) && !onWindowsMount(entry));
 
 const runsAsProgram = (file: string): boolean => {
   try {
@@ -117,16 +116,18 @@ const spawnClient =
 
 export const nodeMcpClientHost = (input: {
   readonly env: NodeJS.ProcessEnv;
-  readonly wsl: boolean;
+  readonly onWindowsMount: (location: string) => boolean;
   readonly timeoutMs?: number;
 }): McpClientHost => {
   const home = configured(input.env.HOME) ?? homedir();
-  const directories = searchPath(input.env.PATH, input.wsl);
+  const directories = searchPath(input.env.PATH, input.onWindowsMount);
   return {
     claudeCodeConfig: path.join(configured(input.env.CLAUDE_CONFIG_DIR) ?? home, '.claude.json'),
     cursorConfig: path.join(home, ...cursorConfigInHome),
     locate: (program) =>
-      directories.map((directory) => path.join(directory, program)).find(runsAsProgram),
+      directories
+        .map((directory) => path.join(directory, program))
+        .find((file) => runsAsProgram(file) && !input.onWindowsMount(file)),
     run: spawnClient(childEnvironment(input.env, directories), input.timeoutMs ?? defaultTimeoutMs),
   };
 };

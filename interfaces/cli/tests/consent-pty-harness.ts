@@ -708,7 +708,10 @@ const attendanceAsked = async (): Promise<number> => {
           credentialStore: (setup) =>
             localCredentialStore(setup.credentialFile, nodeStateFileSystem),
           input: { stdin: process.stdin, stdinIsTTY: process.stdin.isTTY === true },
-          clientConfig: nodeMcpClientHost({ env: { HOME: root, PATH: '' }, wsl: false }),
+          clientConfig: nodeMcpClientHost({
+            env: { HOME: root, PATH: '' },
+            onWindowsMount: () => false,
+          }),
         },
       ),
     );

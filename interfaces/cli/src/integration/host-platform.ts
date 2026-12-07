@@ -268,6 +268,18 @@ const containingMount = (
   return found;
 };
 
+export const windowsMountedLocations = (input: {
+  readonly platform: NodeJS.Platform;
+  readonly host: HostFacts;
+}): ((location: string) => boolean) => {
+  if (!isWsl(input.platform, input.host)) return () => false;
+  const entries = parseMountTable(readMountTable(input.host) ?? '');
+  return (location) => {
+    const mount = containingMount(entries, resolvedLocation(location));
+    return mount !== undefined && isWindowsBacked(mount);
+  };
+};
+
 export interface MountRefusal {
   readonly kind: 'windows-mounted-directory';
   readonly directory: 'state' | 'config';

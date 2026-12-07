@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { processStat } from '@stendar/control/resources/process-signal';
 import { applyClientConfig, planClientConfig } from '../src/integration/mcp-client-config.js';
 import { nodeMcpClientHost } from '../src/integration/mcp-client-host.js';
+import { defaultHostFacts, windowsMountedLocations } from '../src/integration/host-platform.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 let root: string;
@@ -25,6 +34,20 @@ const script = (directory: string, name: string, body: string): string => {
   chmodSync(file, 0o755);
   return file;
 };
+
+const wslWithDriveAt = (mountPoint: string) =>
+  windowsMountedLocations({
+    platform: 'linux',
+    host: {
+      ...defaultHostFacts,
+      kernelRelease: () => '5.15.153.1-microsoft-standard-WSL2',
+      mountTable: () =>
+        [
+          '/dev/sdc / ext4 rw,relatime 0 0',
+          `C:\\134 ${mountPoint} 9p rw,noatime,aname=drvfs;path=C:\\134;uid=1000;gid=1000 0 0`,
+        ].join('\n'),
+    },
+  });
 
 const stillRunning = (pid: number): boolean => {
   const state = processStat(pid)?.state;
@@ -49,7 +72,7 @@ describe('the node host that runs AI client commands', () => {
         ...isolatedChildEnvironment(),
         PATH: ['relative', notExecutable, join(root, 'folder'), join(root, 'bin')].join(':'),
       },
-      wsl: false,
+      onWindowsMount: () => false,
     });
 
     expect(host.locate('claude')).toBe(found);
@@ -71,7 +94,7 @@ describe('the node host that runs AI client commands', () => {
         STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(root, 'config'),
         ANTHROPIC_API_KEY: 'not-for-the-child',
       },
-      wsl: false,
+      onWindowsMount: () => false,
     });
 
     const run = await host.run(fake, ['mcp', 'add', 'a b;$(touch pwned)', '--']);
@@ -98,7 +121,7 @@ describe('the node host that runs AI client commands', () => {
         CLAUDE_CONFIG_DIR: '',
         CODEX_HOME: '',
       },
-      wsl: false,
+      onWindowsMount: () => false,
     });
 
     await host.run(fake, []);
@@ -110,27 +133,64 @@ describe('the node host that runs AI client commands', () => {
     expect(exportedValue(record, 'HOME')).toBe(home);
   });
 
-  it('under WSL leaves the Windows folders under /mnt out of the search and out of the child PATH', async () => {
+  it('under WSL leaves PATH folders on a Windows drive mount out of the search and out of the child PATH', async () => {
+    const drive = join(realpathSync(root), 'c');
+    script(join(drive, 'nodejs'), 'claude', 'exit 0');
     const record = join(root, 'record.env');
     const fake = script(join(root, 'bin'), 'claude', `export -p > '${record}'`);
     const host = nodeMcpClientHost({
       env: {
         ...isolatedChildEnvironment(),
-        PATH: `/mnt/c/Program Files/nodejs:${join(root, 'bin')}`,
+        PATH: `${join(drive, 'nodejs')}:${join(root, 'bin')}`,
       },
-      wsl: true,
+      onWindowsMount: wslWithDriveAt(drive),
     });
 
+    expect(host.locate('claude')).toBe(fake);
     await host.run(fake, []);
-
     expect(exportedValue(record, 'PATH')).toBe(join(root, 'bin'));
+  });
+
+  it('under WSL skips a program on PATH that is a link to a program on a Windows drive mount', () => {
+    const drive = join(realpathSync(root), 'c');
+    const windowsClaude = script(join(drive, 'nodejs'), 'claude', 'exit 0');
+    mkdirSync(join(root, 'links'));
+    symlinkSync(windowsClaude, join(root, 'links', 'claude'));
+    const linuxClaude = script(join(root, 'bin'), 'claude', 'exit 0');
+    const host = nodeMcpClientHost({
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: `${join(root, 'links')}:${join(root, 'bin')}`,
+      },
+      onWindowsMount: wslWithDriveAt(drive),
+    });
+
+    expect(host.locate('claude')).toBe(linuxClaude);
+  });
+
+  it('outside WSL searches a PATH folder whatever file system holds it', () => {
+    const shared = join(realpathSync(root), 'shared');
+    const found = script(join(shared, 'bin'), 'claude', 'exit 0');
+    const host = nodeMcpClientHost({
+      env: { ...isolatedChildEnvironment(), PATH: join(shared, 'bin') },
+      onWindowsMount: windowsMountedLocations({
+        platform: 'linux',
+        host: {
+          ...defaultHostFacts,
+          kernelRelease: () => '6.8.0-45-generic',
+          mountTable: () => `shared ${shared} virtiofs rw 0 0`,
+        },
+      }),
+    });
+
+    expect(host.locate('claude')).toBe(found);
   });
 
   it('stops a client that runs past its time limit and reports the run as failed', async () => {
     const fake = script(join(root, 'bin'), 'claude', 'exec /bin/sleep 30');
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
-      wsl: false,
+      onWindowsMount: () => false,
       timeoutMs: 200,
     });
 
@@ -148,7 +208,7 @@ describe('the node host that runs AI client commands', () => {
     );
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
-      wsl: false,
+      onWindowsMount: () => false,
       timeoutMs: 200,
     });
 
@@ -165,7 +225,10 @@ describe('the node host that runs AI client commands', () => {
   }, 15_000);
 
   it('reports a program that cannot start as a failed run', async () => {
-    const host = nodeMcpClientHost({ env: isolatedChildEnvironment(), wsl: false });
+    const host = nodeMcpClientHost({
+      env: isolatedChildEnvironment(),
+      onWindowsMount: () => false,
+    });
 
     const run = await host.run(join(root, 'missing', 'claude'), []);
 
@@ -176,9 +239,9 @@ describe('the node host that runs AI client commands', () => {
     const home = join(root, 'home');
     const moved = nodeMcpClientHost({
       env: { HOME: home, CLAUDE_CONFIG_DIR: join(root, 'claude') },
-      wsl: false,
+      onWindowsMount: () => false,
     });
-    const plain = nodeMcpClientHost({ env: { HOME: home }, wsl: false });
+    const plain = nodeMcpClientHost({ env: { HOME: home }, onWindowsMount: () => false });
 
     expect(moved.claudeCodeConfig).toBe(join(root, 'claude', '.claude.json'));
     expect(plain.claudeCodeConfig).toBe(join(home, '.claude.json'));
@@ -195,7 +258,7 @@ describe('the node host that runs AI client commands', () => {
     );
     const host = nodeMcpClientHost({
       env: { ...isolatedChildEnvironment(), HOME: home, PATH: join(root, 'bin') },
-      wsl: false,
+      onWindowsMount: () => false,
     });
     const server = { command: '/opt/stendar/stendar-mcp-stdio', args: ['--credential', 'work'] };
     const plan = planClientConfig({
