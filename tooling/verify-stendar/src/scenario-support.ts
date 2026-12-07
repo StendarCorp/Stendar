@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
@@ -21,6 +21,18 @@ export const unparsed: Unparsed = {
 };
 
 export const isUnparsed = (value: unknown): value is Unparsed => value === unparsed;
+
+export const fileText = (path: string): string | undefined =>
+  existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+
+export const parsedJson = (text: string | undefined): unknown => {
+  if (text === undefined) return unparsed;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return unparsed;
+  }
+};
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

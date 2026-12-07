@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { delay } from '../bounded-io.js';
 import type { ProductCommandResult } from '../product-command.js';
-import { failed, passed, unparsed, verdict } from '../scenario-support.js';
+import { failed, fileText, parsedJson, passed, verdict } from '../scenario-support.js';
 import { releaseStamp, resultField } from './release-install.js';
 import type { TerminalResult, TerminalStep } from '../terminal-driver.js';
 import type {
@@ -299,18 +299,6 @@ const fieldValues = (stdout: string, field: string, key: string): readonly unkno
     : [];
 };
 
-const textOf = (path: string): string | undefined =>
-  existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-
-const parsedJson = (text: string | undefined): unknown => {
-  if (text === undefined) return unparsed;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return unparsed;
-  }
-};
-
 const mcpStep: Step = {
   id: 'quick-start-mcp-setup',
   run: async (walk) => {
@@ -318,8 +306,8 @@ const mcpStep: Step = {
     const setup = await retryWhileClockUncertain(walk.context, () =>
       runPrompted(walk, ['mcp', 'setup', 'claude-code'], loginStep(walk)),
     );
-    const claudeCalls = textOf(layout.claudeCalls);
-    const claudeJson = textOf(join(layout.home, '.claude.json'));
+    const claudeCalls = fileText(layout.claudeCalls);
+    const claudeJson = fileText(join(layout.home, '.claude.json'));
     walk.context.writeEvidence(
       artifacts.mcp,
       JSON.stringify({ setup: terminalRecord(setup), claudeCalls, claudeJson }),

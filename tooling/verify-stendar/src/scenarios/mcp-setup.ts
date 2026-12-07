@@ -19,8 +19,10 @@ import { inheritedProcessEnvironment } from '../process-environment.js';
 import type { ProductCommandResult } from '../product-command.js';
 import {
   failed,
+  fileText,
   localRuntimeBindings,
   isUnparsed,
+  parsedJson,
   unparsed,
   type Unparsed,
   verdict,
@@ -86,15 +88,6 @@ export interface WrittenLaunch {
   readonly command: string;
   readonly args: readonly string[];
 }
-
-const parsedJson = (text: string | undefined): unknown => {
-  if (text === undefined) return unparsed;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return unparsed;
-  }
-};
 
 const reportedSetup = (stdout: string): z.infer<typeof setupResultSchema> | typeof unparsed => {
   const result = setupResultSchema.safeParse(parsedJson(stdout));
@@ -268,13 +261,7 @@ const attendanceFailures = (observed: McpSetupObservation): string[] =>
 const kindSchema = z.object({ kind: z.string() });
 
 const printedKind = (stdout: string): string | typeof unparsed => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return unparsed;
-  }
-  const result = kindSchema.safeParse(parsed);
+  const result = kindSchema.safeParse(parsedJson(stdout));
   return result.success ? result.data.kind : unparsed;
 };
 
@@ -337,9 +324,6 @@ const observedCredentialFile = (path: string): McpSetupObservation['credentialFi
     secret: stats.isFile() ? readFileSync(path, 'utf8').replace(/\n$/u, '') : '',
   };
 };
-
-const fileText = (path: string): string | undefined =>
-  existsSync(path) ? readFileSync(path, 'utf8') : undefined;
 
 const sandboxHome = (scratchRoot: string, releaseBin: string) => {
   const home = join(scratchRoot, 'mcp-setup-home');
