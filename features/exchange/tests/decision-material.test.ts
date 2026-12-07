@@ -280,6 +280,43 @@ describe('exchange decision material for a worst price Stendar set', () => {
 
     expect(material.lines.map((line) => line.label)).not.toContain('Worst price set by');
   });
+
+  it('reads a plan that a build before the price-bound source stored, whose preview names no one who set the worst price, as a worst price the caller gave', () => {
+    const storedBeforePriceBoundSource = {
+      revision: 'exchange-preview.v2',
+      instrumentId: 'VTK-USD',
+      side: 'sell',
+      quantity: '3',
+      orderType: 'market',
+      priceBound: '0.95',
+      estimatedPrice: '0.96',
+      feeBound: '0.01',
+      worstCaseNotional: '2.86',
+      completion: { kind: 'minimum', minimumQuantity: '2' },
+      validUntil: '2026-10-07T16:46:00.000Z',
+      executionPosture: 'verification_fixture',
+      bindingId: 'binding_1',
+      quoteObservedAt: '2026-10-07T16:44:30.000Z',
+      feeAsset: 'USD',
+      feeRate: null,
+      readiness: [{ control: { kind: 'requested_execution_posture' }, result: 'pass' }],
+      warnings: [],
+      providerEstimates: null,
+      display: { requestedQuoteNotional: null },
+    };
+
+    const material = exchangeDecisionMaterial({
+      ...sourceWith(marketSellEnvelope),
+      preview: storedBeforePriceBoundSource,
+    });
+
+    expect(material.lines).toContainEqual({
+      label: 'Worst price',
+      value: '0.95 USD',
+      disclosureClass: 'terms',
+    });
+    expect(material.lines.map((line) => line.label)).not.toContain('Worst price set by');
+  });
 });
 
 describe('exchange decision material bounds', () => {

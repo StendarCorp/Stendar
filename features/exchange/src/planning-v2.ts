@@ -152,6 +152,25 @@ export const ExchangePriceBoundSourceSchema = z.discriminatedUnion('priceBoundSe
 
 export type ExchangePriceBoundSource = z.infer<typeof ExchangePriceBoundSourceSchema>;
 
+const CALLER_SET_PRICE_BOUND = {
+  priceBoundSetBy: 'caller',
+  priceBoundQuote: null,
+  priceBoundMargin: null,
+} as const satisfies ExchangePriceBoundSource;
+
+const absentPriceBoundSourceField = z.never().optional();
+
+export const StoredExchangePriceBoundSourceSchema = z.union([
+  ExchangePriceBoundSourceSchema,
+  z
+    .object({
+      priceBoundSetBy: absentPriceBoundSourceField,
+      priceBoundQuote: absentPriceBoundSourceField,
+      priceBoundMargin: absentPriceBoundSourceField,
+    })
+    .transform((): ExchangePriceBoundSource => CALLER_SET_PRICE_BOUND),
+]);
+
 const quoteSideName = { buy: 'ask', sell: 'bid' } as const;
 
 const marginDirection = { buy: 'plus', sell: 'minus' } as const;
@@ -271,12 +290,6 @@ type FeeTerms =
       readonly feeAsset: string;
       readonly context: ExchangePlanningContext;
     };
-
-const CALLER_SET_PRICE_BOUND = {
-  priceBoundSetBy: 'caller',
-  priceBoundQuote: null,
-  priceBoundMargin: null,
-} as const;
 
 const requestedPriceBoundOf = (input: ExchangePlanInputV2): Decimal | null =>
   input.orderType === 'limit' ? input.limitPrice : (input.worstPrice ?? null);

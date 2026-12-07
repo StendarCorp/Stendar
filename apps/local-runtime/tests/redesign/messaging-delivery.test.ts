@@ -137,12 +137,7 @@ const draft: PlanDraft = {
     worstCaseNotional: '100.5',
     count: 1,
   }),
-  preview: {
-    summary: 'Buy VTK',
-    priceBoundSetBy: 'caller',
-    priceBoundQuote: null,
-    priceBoundMargin: null,
-  },
+  preview: { summary: 'Buy VTK' },
   executionPosture: 'verification_fixture',
   validUntil: planValidUntil,
 };

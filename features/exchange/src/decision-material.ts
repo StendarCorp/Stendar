@@ -10,9 +10,9 @@ import {
   type ExchangeEnvelopeV2,
 } from './envelope-v2.js';
 import {
-  ExchangePriceBoundSourceSchema,
-  WORST_PRICE_SET_BY,
   STABLECOIN_PARITY_TURN_OFF_COMMAND,
+  StoredExchangePriceBoundSourceSchema,
+  WORST_PRICE_SET_BY,
   exchangePriceBoundSourceText,
 } from './planning-v2.js';
 import { EXCHANGE_EFFECT_TYPE, exchangeInstrumentId, exchangePriceBound } from './envelope.js';
@@ -41,7 +41,7 @@ const priceBoundSourceLines = (envelope: ExchangeEnvelopeV2, preview: unknown): 
   const value = exchangePriceBoundSourceText({
     side: envelope.side,
     quoteAsset: envelope.quoteAsset,
-    source: ExchangePriceBoundSourceSchema.parse(preview),
+    source: StoredExchangePriceBoundSourceSchema.parse(preview),
   });
   return value === null ? [] : [{ label: WORST_PRICE_SET_BY, value, disclosureClass: 'terms' }];
 };
