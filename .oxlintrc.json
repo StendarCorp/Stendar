@@ -25,6 +25,7 @@
     { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" },
     { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" },
     { "name": "pagination-policy", "specifier": "./scripts/lint/pagination-policy.ts" },
+    { "name": "operation-id-policy", "specifier": "./scripts/lint/operation-id-policy.ts" },
     {
       "name": "decision-challenge-policy",
       "specifier": "./scripts/lint/decision-challenge-policy.ts"
@@ -738,6 +739,15 @@
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "exit-policy/shared-exit-codes": "error"
+      }
+    },
+    {
+      "files": [
+        "interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "operation-id-policy/one-writer": "error"
       }
     },
     {

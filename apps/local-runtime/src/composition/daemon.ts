@@ -78,6 +78,7 @@ import {
   makeAuditVerifyOperation,
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
+import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { createAuthorityOwner } from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
@@ -129,6 +130,7 @@ import {
   LegacyStateLayout,
   LineagePostureMismatch,
   MigrationHistoryBlocker,
+  LIFECYCLE_STATUS_OPERATION,
   OccupancyHeld,
   readTrustedTime,
   SYSTEM_INSTALLATION,
@@ -478,6 +480,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
   ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   ...NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
+  ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1730,18 +1733,7 @@ export const productionDaemon = (
         readMessagingChannels: messagingPrograms.read,
         readRelayStatus: relayLinks.status,
         systemInstall: layout.profile === 'system',
-        readHumanCredentials: (human) =>
-          Effect.runPromise(
-            resource.read((context) =>
-              Effect.sync(
-                () =>
-                  sessionsForAuthority.credentials.listCredentials(context, {
-                    kind: 'human',
-                    humanId: humanId(human),
-                  }).credentials,
-              ),
-            ),
-          ),
+        readAgentCardApprovals: coordination.financialAuthority.listAgentCardApprovals,
       }),
     });
     if (!isOperationDefinition(doctor)) {
@@ -1750,7 +1742,9 @@ export const productionDaemon = (
       );
     }
     const registeredDefinitions = [
-      ...definitions.filter((definition) => definition.contract.operationId !== 'lifecycle.status'),
+      ...definitions.filter(
+        (definition) => definition.contract.operationId !== LIFECYCLE_STATUS_OPERATION,
+      ),
       status,
       doctor,
     ];

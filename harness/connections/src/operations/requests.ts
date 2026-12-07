@@ -1,3 +1,11 @@
+import {
+  ENROLLMENT_REQUEST_CREATE_OPERATION,
+  ENROLLMENT_REQUEST_READ_OPERATION,
+  ENROLLMENT_REQUEST_LIST_OPERATION,
+  ENROLLMENT_REQUEST_WITHDRAW_OPERATION,
+  ENROLLMENT_REQUEST_CLAIM_OPERATION,
+  ENROLLMENT_REQUEST_DECLINE_OPERATION,
+} from '../index.js';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { ConnectorSetupGuideUrlSchema } from '@stendar/control/connectors';
@@ -50,12 +58,6 @@ import {
   versionEnvelope,
 } from './shared.js';
 
-const createOperation = 'connections.enrollment-request.create';
-const readOperation = 'connections.enrollment-request.read';
-const listOperation = 'connections.enrollment-request.list';
-const withdrawOperation = 'connections.enrollment-request.withdraw';
-const claimOperation = 'connections.enrollment-request.claim';
-const declineOperation = 'connections.enrollment-request.decline';
 const secretShapedLabelMessage = 'value looks like a credential, key, or recovery code';
 
 type RejectionReason<Result> = Result extends {
@@ -120,7 +122,7 @@ const accepted = <Shape extends z.ZodRawShape>(shape: Shape) =>
 
 export const enrollmentRequestCreateContract = {
   ...contractBase(
-    createOperation,
+    ENROLLMENT_REQUEST_CREATE_OPERATION,
     'Create an inert enrollment request for a connector and rail on behalf of the verified principal',
     createInput,
     z.union([
@@ -142,13 +144,15 @@ export const enrollmentRequestCreateContract = {
   execution: durableExecution,
   stateEffect: { kind: 'inert-create' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(createOperation, 'any', 'verified', [CONNECTIONS_REQUEST_SCOPE]),
+  access: accessFor(ENROLLMENT_REQUEST_CREATE_OPERATION, 'any', 'verified', [
+    CONNECTIONS_REQUEST_SCOPE,
+  ]),
   lifecycle: durableLifecycle('not-applicable'),
 };
 
 export const enrollmentRequestReadContract = {
   ...contractBase(
-    readOperation,
+    ENROLLMENT_REQUEST_READ_OPERATION,
     'Read one enrollment request visible to the verified principal',
     z.object({ requestId: EnrollmentRequestIdSchema }).strict(),
     z.union([
@@ -160,13 +164,15 @@ export const enrollmentRequestReadContract = {
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(readOperation, 'any', 'verified', [CONNECTIONS_REQUEST_SCOPE]),
+  access: accessFor(ENROLLMENT_REQUEST_READ_OPERATION, 'any', 'verified', [
+    CONNECTIONS_REQUEST_SCOPE,
+  ]),
   lifecycle: immediateLifecycle('observed-at'),
 };
 
 export const enrollmentRequestListContract = {
   ...contractBase(
-    listOperation,
+    ENROLLMENT_REQUEST_LIST_OPERATION,
     'List enrollment requests visible to the verified principal, oldest first',
     z
       .object({
@@ -194,7 +200,9 @@ export const enrollmentRequestListContract = {
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(listOperation, 'any', 'verified', [CONNECTIONS_REQUEST_SCOPE]),
+  access: accessFor(ENROLLMENT_REQUEST_LIST_OPERATION, 'any', 'verified', [
+    CONNECTIONS_REQUEST_SCOPE,
+  ]),
   lifecycle: {
     ...immediateLifecycle('observed-at'),
     pagination: {
@@ -207,7 +215,7 @@ export const enrollmentRequestListContract = {
 
 export const enrollmentRequestWithdrawContract = {
   ...contractBase(
-    withdrawOperation,
+    ENROLLMENT_REQUEST_WITHDRAW_OPERATION,
     'Withdraw a pending enrollment request for the principal that created it',
     decisionInput,
     z.union([accepted({ request: EnrollmentRequestSchema }), rejectedOutput(decisionRejections)]),
@@ -216,13 +224,15 @@ export const enrollmentRequestWithdrawContract = {
   execution: durableExecution,
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(withdrawOperation, 'any', 'verified', [CONNECTIONS_REQUEST_SCOPE]),
+  access: accessFor(ENROLLMENT_REQUEST_WITHDRAW_OPERATION, 'any', 'verified', [
+    CONNECTIONS_REQUEST_SCOPE,
+  ]),
   lifecycle: durableLifecycle('not-applicable'),
 };
 
 export const enrollmentRequestClaimContract = {
   ...contractBase(
-    claimOperation,
+    ENROLLMENT_REQUEST_CLAIM_OPERATION,
     'Claim a pending enrollment request for the current human session',
     decisionInput,
     z.union([accepted({ claim: claimOutput }), rejectedOutput(claimRejections)]),
@@ -230,14 +240,14 @@ export const enrollmentRequestClaimContract = {
   ),
   execution: durableExecution,
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: grantsReversedBy(reversedBy(declineOperation)),
-  access: accessFor(claimOperation, 'human', 'human-session', []),
+  authorityEffect: grantsReversedBy(reversedBy(ENROLLMENT_REQUEST_DECLINE_OPERATION)),
+  access: accessFor(ENROLLMENT_REQUEST_CLAIM_OPERATION, 'human', 'human-session', []),
   lifecycle: durableLifecycle('not-applicable'),
 };
 
 export const enrollmentRequestDeclineContract = {
   ...contractBase(
-    declineOperation,
+    ENROLLMENT_REQUEST_DECLINE_OPERATION,
     'Decline a pending enrollment request as the human',
     decisionInput,
     z.union([accepted({ request: EnrollmentRequestSchema }), rejectedOutput(decisionRejections)]),
@@ -246,7 +256,7 @@ export const enrollmentRequestDeclineContract = {
   execution: durableExecution,
   stateEffect: { kind: 'human-decision' as const },
   authorityEffect: { kind: 'reduces' as const },
-  access: accessFor(declineOperation, 'human', 'human-session', []),
+  access: accessFor(ENROLLMENT_REQUEST_DECLINE_OPERATION, 'human', 'human-session', []),
   lifecycle: durableLifecycle('not-applicable'),
 };
 
@@ -296,7 +306,7 @@ export const createEnrollmentRequestOperations = (dependencies: {
   const create = defineOperation({
     contract: enrollmentRequestCreateContract,
     handler: async (input, context) => {
-      const command = durable(createOperation, input, principalOf(context));
+      const command = durable(ENROLLMENT_REQUEST_CREATE_OPERATION, input, principalOf(context));
       if (input.label !== undefined && secretMaterialPaths(input.label).length > 0) {
         return {
           kind: 'rejected' as const,
@@ -358,7 +368,7 @@ export const createEnrollmentRequestOperations = (dependencies: {
       const states = ENROLLMENT_REQUEST_STATES.filter((state) => requestedStates.includes(state));
       const binding = cursorBinding({
         principal,
-        operationId: listOperation,
+        operationId: ENROLLMENT_REQUEST_LIST_OPERATION,
         filter: { states },
       });
       const resumed = await cursors.resume({
@@ -402,7 +412,7 @@ export const createEnrollmentRequestOperations = (dependencies: {
       requestOutput(
         await Effect.runPromise(
           requests.withdraw({
-            ...durable(withdrawOperation, input, principalOf(context)),
+            ...durable(ENROLLMENT_REQUEST_WITHDRAW_OPERATION, input, principalOf(context)),
             requestId: input.requestId,
           }),
         ),
@@ -412,7 +422,7 @@ export const createEnrollmentRequestOperations = (dependencies: {
   const claim = defineOperation({
     contract: enrollmentRequestClaimContract,
     handler: async (input, context) => {
-      const command = durable(claimOperation, input, humanOf(context));
+      const command = durable(ENROLLMENT_REQUEST_CLAIM_OPERATION, input, humanOf(context));
       const result = await Effect.runPromise(
         claims.claim({ ...command, requestId: input.requestId }),
       );
@@ -444,7 +454,7 @@ export const createEnrollmentRequestOperations = (dependencies: {
       requestOutput(
         await Effect.runPromise(
           requests.decline({
-            ...durable(declineOperation, input, humanOf(context)),
+            ...durable(ENROLLMENT_REQUEST_DECLINE_OPERATION, input, humanOf(context)),
             requestId: input.requestId,
           }),
         ),

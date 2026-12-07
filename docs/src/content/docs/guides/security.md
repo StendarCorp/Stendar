@@ -38,7 +38,8 @@ An agent on your account can still do these things:
 - Replace the `stendar` launcher and capture either passphrase when you type it.
 - Clear the environment variables that trigger the notice line and the confirmation, or type the confirmation when it has a terminal tool or computer use.
 - Use a standing authorization within its limits.
-- Answer its own approval card, when its credential holds `actions:approve-on-card`, by running its own MCP client and claiming to be any app. Stendar records that answer as yours. A card approval cap, if you set one, bounds it. None is set by default. Leaving the scope off the credential removes the card.
+- Answer its own approval card, while card approvals are on for its credential, by running its own MCP client and claiming to be any app. Stendar records that answer as yours. The lower of the shared card cap and the agent's own card cap bounds it. Neither is set by default. `stendar credential card-approvals <credentialId> --off` removes the card.
+- Read another agent's credential file and answer cards with that agent's card setting, which may have a higher cap or no end time. The shared card cap applies to every card, whichever credential answers it.
 
 The Coinbase key you connect and the portfolio it is restricted to bound what that can cost. Connect a key that can trade but not transfer, on a portfolio that holds only what you are willing to lose, and keep standing-authorization limits small.
 

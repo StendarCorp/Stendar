@@ -51,6 +51,17 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import {
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
+  AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_OPERATION,
+  AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
+  ENROLLMENT_BEGIN_METHOD,
+  ENROLLMENT_CANCEL_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+  ENROLLMENT_RECEIPT_METHOD,
+} from '@stendar/control/identity';
+import {
   peerAccounts,
   type PeerAccount,
   type PeerAccounts,
@@ -814,19 +825,19 @@ const requestHandler =
   };
 
 const preSessionCeremonyMethods = new Set<CeremonyRequest['method']>([
-  'identity.enrollment.begin',
-  'identity.enrollment.complete',
-  'identity.enrollment.receipt',
-  'identity.enrollment.cancel',
-  'identity.authentication.begin',
-  'identity.authentication.complete',
-  'identity.authenticator.recovery.begin',
-  'identity.authenticator.recover',
-  'identity.authenticator.recovery.receipt',
+  ENROLLMENT_BEGIN_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+  ENROLLMENT_RECEIPT_METHOD,
+  ENROLLMENT_CANCEL_METHOD,
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
+  AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_OPERATION,
+  AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
 ]);
 
 const disclosedCeremonyResult = (result: CeremonyResult): CeremonyResult => {
-  if (result.method !== 'identity.enrollment.begin') return result;
+  if (result.method !== ENROLLMENT_BEGIN_METHOD) return result;
   const payload = result.payload;
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return result;
   if (!('kind' in payload) || typeof payload.kind !== 'string') return result;

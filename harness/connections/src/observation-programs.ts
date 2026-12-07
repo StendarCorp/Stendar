@@ -16,17 +16,18 @@ import {
 } from './idempotency.js';
 import { randomHex } from './identifiers.js';
 import {
-  CONNECTIONS_AUDIT_EVENTS,
-  ConnectionIdSchema,
-  OBSERVATION_CLOCK_RETRY_MILLISECONDS,
   type CONNECTION_BLOCKING_REASONS,
   type ConnectionId,
+  ConnectionIdSchema,
   type ConnectionObservationReader,
   type ConnectionRecord,
+  CONNECTIONS_AUDIT_EVENTS,
+  CONNECTIONS_OBSERVE_OPERATION,
   type ConnectionsAuditAppend,
   type ConnectionsPrincipal,
   type ConnectionsTrustedNow,
   type ConnectionsTrustedTime,
+  OBSERVATION_CLOCK_RETRY_MILLISECONDS,
   type OBSERVATION_FAILURES,
   type ObservationRead,
   type ObservationStatus,
@@ -98,7 +99,6 @@ const samePermissions = (
   stored.canTransfer === observed.canTransfer;
 
 const providerCredentialPurpose = 'provider-credential';
-export const refreshOperationId = 'connections.observe';
 const observationReadBoundMilliseconds = 120_000;
 
 export const wallClockMilliseconds = (now: ConnectionsTrustedNow): number =>
@@ -447,7 +447,7 @@ export const makeObservationRuns = (dependencies: {
         access,
         principal: requester,
         workspaceId: input.principal.workspaceId,
-        operationId: refreshOperationId,
+        operationId: CONNECTIONS_OBSERVE_OPERATION,
         idempotencyKey: input.idempotencyKey,
       }),
       { operationContractDigest: input.operationContractDigest, intentDigest },
@@ -482,7 +482,7 @@ export const makeObservationRuns = (dependencies: {
       binding: {
         principal: requester,
         workspaceId: input.principal.workspaceId,
-        operationId: refreshOperationId,
+        operationId: CONNECTIONS_OBSERVE_OPERATION,
         operationContractDigest: input.operationContractDigest,
         idempotencyKey: input.idempotencyKey,
         intentDigest,

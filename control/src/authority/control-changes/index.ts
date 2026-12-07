@@ -27,6 +27,14 @@ import {
   canonicalStandingAuthorizationDocument,
 } from '../standing-authorizations/index.js';
 
+export const CONTROL_CHANGE_READ_OPERATION = 'authority.control-change.read' as const;
+export const CONTROL_CHANGE_LIST_OPERATION = 'authority.control-change.list' as const;
+export const CONTROL_CHANGE_WITHDRAW_OPERATION = 'authority.control-change.withdraw' as const;
+export const CONTROL_CHANGE_SAME_TERMS_OPERATION = 'authority.control-change.same-terms' as const;
+export const CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION =
+  'authority.control-change.credential-receipt' as const;
+export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal' as const;
+
 declare const ControlChangeRequestIdTypeId: unique symbol;
 
 export const CONTROL_CHANGE_CREATE_OPERATION = 'authority.control-change.create' as const;

@@ -12,12 +12,20 @@ import {
 } from '@stendar/client-protocol';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import {
-  controlChangeRequestId,
+  CONTROL_CHANGE_CREATE_OPERATION,
   SECRET_MATERIAL_SHAPED_CODE,
+  controlChangeRequestId,
+  CONTROL_CHANGE_READ_OPERATION,
+  CONTROL_CHANGE_SAME_TERMS_OPERATION,
+  CONTROL_CHANGE_WITHDRAW_OPERATION,
+  ISSUANCE_SECRET_REVEAL_OPERATION,
 } from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_ACCEPT_OPERATION,
+  CONTROL_CHANGE_DECIDE_OPERATION,
   decisionChallengeMaterial,
+  DECISION_BEGIN_OPERATION,
+  DECISION_DECLINE_OPERATION,
 } from '@stendar/control/authority/decisions';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import {
@@ -583,10 +591,10 @@ const decideRequest = (
     }
     const proofPayload = canonicalJsonBytes({
       materialVersions,
-      operation: 'authority.control-change.decide',
+      operation: CONTROL_CHANGE_DECIDE_OPERATION,
     });
     const proofRequestId = `decision-proof-${randomBytes(12).toString('hex')}`;
-    const begun = yield* changeState(connection, succeededOrReported, 'authority.decision.begin', {
+    const begun = yield* changeState(connection, succeededOrReported, DECISION_BEGIN_OPERATION, {
       requestId,
       sessionId: connection.session.sessionId,
       proof: connection.sessionProof(CHALLENGE_BEGIN_METHOD, proofPayload, proofRequestId),
@@ -606,7 +614,7 @@ const decideRequest = (
     const signature = connection.decisionSignature({
       challengeId: challenge.challengeId,
       challenge: challenge.challenge,
-      operation: 'authority.control-change.decide',
+      operation: CONTROL_CHANGE_DECIDE_OPERATION,
       materialVersions,
     });
     const issuesCredential =
@@ -618,7 +626,7 @@ const decideRequest = (
         refused: commandReports.refused,
         outcomeUnknown: Effect.fail,
       },
-      outcome === 'accepted' ? CONTROL_CHANGE_ACCEPT_OPERATION : 'authority.decision.decline',
+      outcome === 'accepted' ? CONTROL_CHANGE_ACCEPT_OPERATION : DECISION_DECLINE_OPERATION,
       {
         requestId,
         expectedRecordVersion: promptVersion,
@@ -663,7 +671,7 @@ const withdrawCreatedRequest = (
       outcomeUnknown: () =>
         Effect.succeed(withdrawalOutcome({ requestId, answer: undefined, failure: 'answer-lost' })),
     },
-    'authority.control-change.withdraw',
+    CONTROL_CHANGE_WITHDRAW_OPERATION,
     { requestId },
   ).pipe(
     Effect.catch(() =>
@@ -672,8 +680,6 @@ const withdrawCreatedRequest = (
       ),
     ),
   );
-
-export const SAME_TERMS_OPERATION = 'authority.control-change.same-terms';
 
 type SameTermsPreview =
   | { readonly kind: 'previewed'; readonly sameTerms: SameTerms | null }
@@ -686,9 +692,14 @@ const previewSameTerms = (
   Effect.gen(function* () {
     const kind = text(proposal.kind);
     if (!isGrantKind(kind)) return { kind: 'previewed', sameTerms: null };
-    const answer = yield* changeState(connection, succeededOrReported, SAME_TERMS_OPERATION, {
-      proposal,
-    });
+    const answer = yield* changeState(
+      connection,
+      succeededOrReported,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
+      {
+        proposal,
+      },
+    );
     const previewed = record(answer);
     if (previewed === undefined || containsSecretField(answer)) return { kind: 'malformed' };
     if (previewed.kind === 'invalid-request') return { kind: 'previewed', sameTerms: null };
@@ -717,7 +728,7 @@ const readActiveSameTerms = (
             refused: () => Effect.succeed(undefined),
             outcomeUnknown: () => Effect.succeed(undefined),
           },
-          'authority.control-change.read',
+          CONTROL_CHANGE_READ_OPERATION,
           { requestId: input.requestId },
         ),
         (opened) => {
@@ -762,7 +773,7 @@ export const createAndAcceptControlChange = (
     const created = yield* changeState(
       connection,
       succeededOrReported,
-      'authority.control-change.create',
+      CONTROL_CHANGE_CREATE_OPERATION,
       { ...identity, proposal: input.proposal },
       identity,
     ).pipe(knowing({ known: { kind: 'lost-create', create: lostCreate } }));
@@ -828,7 +839,7 @@ export const revealIssuanceSecret = (
       refused: () => Effect.succeed(undefined),
       outcomeUnknown: () => Effect.succeed(undefined),
     },
-    'authority.issuance-secret.reveal',
+    ISSUANCE_SECRET_REVEAL_OPERATION,
     { credentialId },
   ).pipe(
     knowing({ known: { kind: 'issued-credential', credentialId } }),

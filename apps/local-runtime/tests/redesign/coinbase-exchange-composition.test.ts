@@ -33,6 +33,7 @@ const TABLES_AFTER_M4_IN_APPEND_ORDER = [
   'stendar_identity_credential_os_accounts',
   'stendar_authority_relay_settings',
   'stendar_authority_paired_phone_challenges',
+  'stendar_authority_agent_card_approvals',
 ];
 
 const PAIRED_PHONE_CHALLENGE_INDEX_MIGRATION_COUNT = 1;
@@ -88,7 +89,7 @@ const runOnce = async (layout: CompositionLayout): Promise<void> => {
 };
 
 describe('coinbase exchange composition', () => {
-  it('every daemon appends the M5 tables after the M4 migrations in the fixed order: capability controls in table order, then valuation settings, then the card approval cap and card decisions, then the credential OS accounts, then the relay settings, then the paired phone challenges and their index, then the same-terms request column and lookup indexes', async () => {
+  it('every daemon appends the M5 tables after the M4 migrations in the fixed order: capability controls in table order, then valuation settings, then the card approval cap and card decisions, then the credential OS accounts, then the relay settings, then the paired phone challenges and their index, then the same-terms request column and lookup indexes, then the agent card approvals', async () => {
     const layout = temporaryLayout();
     await runOnce(layout);
 
@@ -101,7 +102,7 @@ describe('coinbase exchange composition', () => {
     );
   }, 180_000);
 
-  it('an installation created by the post-M4 daemon keeps its migration history and applies the M5, card approval, credential OS account, relay settings, paired phone challenge and same-terms migrations after the M4 ones on its next start, once across two starts', async () => {
+  it('an installation created by the post-M4 daemon keeps its migration history and applies the M5, card approval, credential OS account, relay settings, paired phone challenge, same-terms and agent card approval migrations after the M4 ones on its next start, once across two starts', async () => {
     const layout = temporaryLayout();
     const resolved = resolveDaemonLayout({ platform: process.platform, env: layout.env });
     if (resolved.kind !== 'located')

@@ -18,7 +18,17 @@ import {
   type OperationContract,
 } from '../contracts/operation-contract.js';
 import type { TransactionContext } from '../resources/index.js';
-import { humanId } from './index.js';
+import {
+  humanId,
+  IDENTITY_SELF_READ_OPERATION,
+  IDENTITY_PRINCIPALS_LIST_OPERATION,
+  IDENTITY_CREDENTIALS_LIST_OPERATION,
+  IDENTITY_CREDENTIAL_REVOKE_OPERATION,
+  IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
+  IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
+  IDENTITY_SESSION_LIFETIME_READ_OPERATION,
+  ListCredentialsInputSchema,
+} from './index.js';
 import {
   ListedCredentialsSchema,
   ListedPrincipalsSchema,
@@ -102,7 +112,7 @@ const rejectedOutput = z
   .strict();
 
 export const identitySelfReadContract = contractFor(
-  'identity.self.read',
+  IDENTITY_SELF_READ_OPERATION,
   'Read the caller safe principal summary',
   emptyInput,
   z
@@ -135,7 +145,7 @@ export const identitySelfReadContract = contractFor(
 );
 
 export const identityPrincipalsListContract = contractFor(
-  'identity.principals.list',
+  IDENTITY_PRINCIPALS_LIST_OPERATION,
   'List non-human principals for the human',
   emptyInput,
   ListedPrincipalsSchema,
@@ -146,9 +156,9 @@ export const identityPrincipalsListContract = contractFor(
 );
 
 export const identityCredentialsListContract = contractFor(
-  'identity.credentials.list',
-  'List credentials for the human',
-  emptyInput,
+  IDENTITY_CREDENTIALS_LIST_OPERATION,
+  'List credentials for the human. Given credential IDs, the list holds only those credentials. Given one agent display name with the OS account it is bound to or none, it holds only the unrevoked credentials under that name and account, and says whether any revoked credential exists there, so that a caller can read a few when the whole list would pass the output bound',
+  ListCredentialsInputSchema,
   ListedCredentialsSchema,
   'read',
   { kind: 'neither' },
@@ -157,7 +167,7 @@ export const identityCredentialsListContract = contractFor(
 );
 
 export const identityCredentialRevokeContract = contractFor(
-  'identity.credential.revoke',
+  IDENTITY_CREDENTIAL_REVOKE_OPERATION,
   'Revoke one credential directly',
   z.object({ credentialId: z.string().regex(credentialIdPattern) }).strict(),
   z.discriminatedUnion('kind', [
@@ -186,10 +196,8 @@ const challengeFields = {
   signature: z.string().min(1).max(256).optional(),
 };
 
-const recoveryCodesInvalidateOperation = 'identity.recovery-codes.invalidate';
-
 export const identityRecoveryCodesReplaceContract = contractFor(
-  'identity.recovery-codes.replace',
+  IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
   'Replace the human recovery-code set',
   z
     .object({
@@ -213,13 +221,13 @@ export const identityRecoveryCodesReplaceContract = contractFor(
     rejectedOutput,
   ]),
   'authority-change',
-  grantsReversedBy(reversedBy(recoveryCodesInvalidateOperation)),
+  grantsReversedBy(reversedBy(IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION)),
   accessFor('human', 'human-session', 'identity.recovery-codes.replaced', 'fresh-human-presence'),
   ['operation-reference.v1'],
 );
 
 export const identityRecoveryCodesInvalidateContract = contractFor(
-  recoveryCodesInvalidateOperation,
+  IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
   'Invalidate the human recovery-code set',
   z
     .object({
@@ -251,7 +259,7 @@ export const identityRecoveryCodesInvalidateContract = contractFor(
 );
 
 export const identitySessionLifetimeReadContract = contractFor(
-  'identity.session-lifetime.read',
+  IDENTITY_SESSION_LIFETIME_READ_OPERATION,
   'Read the session lifetime setting',
   emptyInput,
   z.discriminatedUnion('kind', [
@@ -275,7 +283,7 @@ export const identitySessionLifetimeReadContract = contractFor(
 );
 
 export const identitySessionLifetimeChangeContract = contractFor(
-  'identity.session-lifetime.change',
+  SESSION_LIFETIME_OPERATION,
   'Change the session lifetime for newly issued sessions',
   z
     .object({
@@ -511,15 +519,16 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
     }),
     defineOperation({
       contract: identityCredentialsListContract,
-      handler: async (_input, context) => {
+      handler: async (input, context) => {
         const principal = requireHuman(context);
         if (principal === undefined)
           throw new TypeError('credential list requires a human session');
         return dependencies.read((transaction) =>
-          dependencies.credentials.listCredentials(transaction, {
-            kind: 'human',
-            humanId: humanId(principal.humanId),
-          }),
+          dependencies.credentials.listCredentials(
+            transaction,
+            { kind: 'human', humanId: humanId(principal.humanId) },
+            input.only,
+          ),
         );
       },
     }),

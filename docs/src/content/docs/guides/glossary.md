@@ -43,7 +43,7 @@ The settings of one connection that every live order must pass: whether live tra
 
 ## Card approval
 
-An approval or rejection you give on an approval card that Stendar shows in your AI client. The card shows the order's terms and offers Approve and Reject. An optional card cap limits what a card can approve. See [Financial controls](/guides/financial-controls/).
+An approval or rejection you give on an approval card that Stendar shows in your AI client. The card shows the order's terms and offers Approve and Reject. Card approvals are on or off for each agent credential, and you change them with `stendar credential card-approvals`. The shared card cap and the agent's own cap limit what a card can approve, and the lower one applies. An end time can turn an agent's card approvals off. See [Financial controls](/guides/financial-controls/).
 
 ## Connection
 

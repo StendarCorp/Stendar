@@ -10,13 +10,21 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from './curated-support.js';
+import {
+  BOOKS_ACQUISITIONS_LIST_OPERATION,
+  BOOKS_BALANCES_LIST_OPERATION,
+  BOOKS_FEES_LIST_OPERATION,
+  BOOKS_FILLS_LIST_OPERATION,
+  BOOKS_OBSERVATIONS_LIST_OPERATION,
+  BOOKS_ORDERS_LIST_OPERATION,
+} from '@stendar/control/books';
 
 const booksLists = [
-  { name: 'orders', operationId: 'books.orders.list' },
-  { name: 'fills', operationId: 'books.fills.list' },
-  { name: 'acquisitions', operationId: 'books.acquisitions.list' },
-  { name: 'fees', operationId: 'books.fees.list' },
-  { name: 'observations', operationId: 'books.observations.list' },
+  { name: 'orders', operationId: BOOKS_ORDERS_LIST_OPERATION },
+  { name: 'fills', operationId: BOOKS_FILLS_LIST_OPERATION },
+  { name: 'acquisitions', operationId: BOOKS_ACQUISITIONS_LIST_OPERATION },
+  { name: 'fees', operationId: BOOKS_FEES_LIST_OPERATION },
+  { name: 'observations', operationId: BOOKS_OBSERVATIONS_LIST_OPERATION },
 ] as const;
 
 export type BooksCommand =
@@ -102,7 +110,7 @@ export const runBooksCommand = (
     ? simple(
         runtime,
         connection,
-        'books.balances.list',
+        BOOKS_BALANCES_LIST_OPERATION,
         {
           ...(command.connectionId === undefined ? {} : { bindingId: command.connectionId }),
           ...pageInput(command),

@@ -22,6 +22,7 @@ import {
   type IdentityPersistenceAccess,
 } from '../assembly.js';
 import {
+  AUTHENTICATOR_RECOVERY_OPERATION,
   DEFAULT_WORKSPACE_ID,
   encodePassphrase,
   humanId,
@@ -55,7 +56,6 @@ export const recoveryCodeSetInvalidationMaterial = (input: {
   );
 };
 export const AUTHENTICATOR_RECOVERY_DOMAIN_PREFIX = 'stendar:authenticator-recovery:v1' as const;
-export const AUTHENTICATOR_RECOVERY_OPERATION = 'identity.authenticator.recover' as const;
 export const RECOVERY_RECEIPT_DOMAIN_PREFIX = 'stendar:recovery-receipt:v1' as const;
 export const recoveryCodeCount = 8;
 export const recoveryCodeLength = 20;

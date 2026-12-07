@@ -1,10 +1,19 @@
 import { Effect } from 'effect';
 import { readActionForPrincipal, readStoredPlan, type ActionRow } from '../actions/assembly.js';
-import { readCardApprovalCap } from '../authority/approval-settings/assembly.js';
-import { cardApprovalCapAllows } from '../authority/approval-settings/index.js';
+import {
+  readAgentCardApprovals,
+  readCardApprovalCap,
+} from '../authority/approval-settings/assembly.js';
+import {
+  cardApprovalCapAllows,
+  cardApprovalLimit,
+  type CardApprovalCap,
+  type CardApprovalClock,
+  type CardApprovalLimit,
+} from '../authority/approval-settings/index.js';
 import { readActiveProposalAssignment } from '../authority/proposals/assembly.js';
 import {
-  ACTIONS_APPROVE_ON_CARD_SCOPE,
+  holdsCardScope,
   DecisionMaterialSchema,
   type AgentAppHost,
   type CardAnswer,
@@ -88,7 +97,7 @@ const cardAnswerer = (principal: unknown): CardAnswererRead => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(principal);
   return parsed.success &&
     parsed.data.kind === 'non-human-credential' &&
-    parsed.data.scopes.some((scope) => scope === ACTIONS_APPROVE_ON_CARD_SCOPE)
+    holdsCardScope(parsed.data.scopes)
     ? { kind: 'card-answerer', answerer: parsed.data }
     : notACardAnswerer;
 };
@@ -129,20 +138,42 @@ const observe = (
     : { kind: 'asking', action, assignment };
 };
 
+const cardLimit = (
+  context: TransactionContext,
+  input: {
+    readonly dependencies: FinancialCoordinationDependencies;
+    readonly answerer: CardAnswerer;
+    readonly clock: CardApprovalClock;
+  },
+): CardApprovalLimit => {
+  const { access } = input.dependencies;
+  return cardApprovalLimit({
+    shared: readCardApprovalCap(context, { access }),
+    agent: readAgentCardApprovals(context, {
+      access,
+      credentialId: input.answerer.credentialId,
+    }).approvals,
+    clock: input.clock,
+  });
+};
+
 const approveOffer = (
   context: TransactionContext,
   input: {
     readonly dependencies: FinancialCoordinationDependencies;
     readonly proposal: AwaitingProposalDecision;
+    readonly cap: CardApprovalCap;
   },
 ): CardApproveOffer => {
   const { access } = input.dependencies;
-  const setting = readCardApprovalCap(context, { access });
   const plan = readStoredPlan(context, access, input.proposal.action.record.planId);
   if (plan === null) {
     throw new TypeError(`action ${input.proposal.action.record.id} has no stored plan`);
   }
-  return cardApprovalCapAllows({ setting, worstCaseNotional: plan.effectFacts.worstCaseNotional })
+  return cardApprovalCapAllows({
+    cap: input.cap,
+    worstCaseNotional: plan.effectFacts.worstCaseNotional,
+  })
     ? 'offered'
     : 'above_cap';
 };
@@ -152,6 +183,7 @@ const cardFor = (
   input: {
     readonly dependencies: FinancialCoordinationDependencies;
     readonly proposal: AwaitingProposalDecision;
+    readonly cap: CardApprovalCap;
   },
 ): ProposalCard => {
   const { action, assignment } = input.proposal;
@@ -176,6 +208,8 @@ const answerOnContext = (
 ): ProposalCardAnswerResult => {
   const { dependencies, answerer, request, now } = input;
   const { nowMilliseconds, recordedAt } = now;
+  const limit = cardLimit(context, { dependencies, answerer, clock: now });
+  if (limit.kind === 'off') return { kind: 'unknown' };
   expireActionWhenDue(context, {
     dependencies,
     appendAudit: input.appendAudit,
@@ -195,7 +229,7 @@ const answerOnContext = (
   }
   if (
     request.answer === 'approve' &&
-    approveOffer(context, { dependencies, proposal }) !== 'offered'
+    approveOffer(context, { dependencies, proposal, cap: limit.cap }) !== 'offered'
   ) {
     return { kind: 'above_cap', action };
   }
@@ -256,17 +290,26 @@ export const makeProposalCards = (
       }
       const answerer = answererRead.answerer;
       return resource.read((context) =>
-        Effect.try({
-          try: (): ProposalCardReadResult => {
-            const observed = observe(context, { dependencies, answerer, actionId: input.actionId });
-            if (observed.kind !== 'asking') return observed;
-            return {
-              kind: 'asking',
-              action: observed.action,
-              card: cardFor(context, { dependencies, proposal: observed }),
-            };
-          },
-          catch: asStorageError,
+        Effect.gen(function* () {
+          const now = yield* financialNow(context, { clock, access });
+          return yield* Effect.try({
+            try: (): ProposalCardReadResult => {
+              const limit = cardLimit(context, { dependencies, answerer, clock: now });
+              if (limit.kind === 'off') return { kind: 'unknown' };
+              const observed = observe(context, {
+                dependencies,
+                answerer,
+                actionId: input.actionId,
+              });
+              if (observed.kind !== 'asking') return observed;
+              return {
+                kind: 'asking',
+                action: observed.action,
+                card: cardFor(context, { dependencies, proposal: observed, cap: limit.cap }),
+              };
+            },
+            catch: asStorageError,
+          });
         }),
       );
     },

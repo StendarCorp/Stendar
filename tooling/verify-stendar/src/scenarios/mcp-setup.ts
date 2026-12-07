@@ -50,6 +50,7 @@ export const mcpSetupInvariants = [
   'mcp-setup-second-run-unchanged',
   'mcp-setup-no-credential-secret',
   'mcp-setup-watched-card-scope',
+  'mcp-setup-card-approvals-on-after-warning',
   'mcp-setup-agent-reads-status-only',
 ] as const;
 
@@ -68,6 +69,20 @@ const attendanceSchema = z.object({
   scopes: z.array(z.string()).refine((scopes) => scopes.includes(cardScope)),
   offHostRoute: z.literal('not-checked'),
 });
+
+const cardApprovalsOnSchema = z.object({
+  cardApprovals: z.object({
+    state: z.literal('on'),
+    approvals: z.object({
+      kind: z.literal('on'),
+      cap: z.object({ kind: z.literal('none') }),
+      endsAt: z.null(),
+    }),
+  }),
+});
+
+const cardApprovalsWarning = `Warning: card approvals turn on for ${credentialName}. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes, because no card cap applies, with no end time, until you turn card approvals off.`;
+const cardApprovalsResult = `Card approvals for ${credentialName}: card approvals on, no agent cap, no end time.`;
 
 const capabilitiesSchema = z.object({
   outcome: z.literal('succeeded'),
@@ -258,6 +273,25 @@ const attendanceFailures = (observed: McpSetupObservation): string[] =>
         `setup on a same-user install did not report a watched client holding ${cardScope} with offHostRoute not-checked`,
       ];
 
+const cardApprovalsFailures = (observed: McpSetupObservation): string[] => {
+  const failures: string[] = [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(observed.setup.stdout);
+  } catch {
+    return ['setup printed no JSON report'];
+  }
+  if (!cardApprovalsOnSchema.safeParse(parsed).success) {
+    failures.push('setup did not report card approvals on with no agent cap and no end time');
+  }
+  const warned = observed.setup.stderr.indexOf(cardApprovalsWarning);
+  const result = observed.setup.stderr.indexOf(cardApprovalsResult);
+  if (warned === -1 || result === -1 || warned > result) {
+    failures.push('setup did not print the card approvals warning before the setting it chose');
+  }
+  return failures;
+};
+
 const kindSchema = z.object({ kind: z.string() });
 
 const printedKind = (stdout: string): string | typeof unparsed => {
@@ -307,6 +341,7 @@ export const mcpSetupResults = (observed: McpSetupObservation): readonly Invaria
   verdict('mcp-setup-second-run-unchanged', secondRunFailures(observed)),
   verdict('mcp-setup-no-credential-secret', secretFailures(observed)),
   verdict('mcp-setup-watched-card-scope', attendanceFailures(observed)),
+  verdict('mcp-setup-card-approvals-on-after-warning', cardApprovalsFailures(observed)),
   verdict('mcp-setup-agent-reads-status-only', statusReadFailures(observed.statusReads)),
 ];
 

@@ -2585,7 +2585,7 @@ const messagingDoctorParts = async (
 ) => {
   const sources = makeDoctorPartSources({
     systemInstall: false,
-    readHumanCredentials: async () => [],
+    readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
     clock,
     readEnrollmentState: () => Effect.die(new Error('the messaging part reads no enrollment')),
     activations: [],

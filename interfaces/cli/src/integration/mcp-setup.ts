@@ -5,16 +5,17 @@ import {
 import path from 'node:path';
 import type { Command } from 'commander';
 import {
+  MESSAGING_CHANNELS_READ_OPERATION,
   RELAY_STATUS_READ_OPERATION,
   RelayStatusViewSchema,
 } from '@stendar/control/authority/messaging';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
+  holdsCardScope,
   NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
-  offHostApprovalRouteExists,
+  offHostApprovalRoute,
   type ApprovalRouteChannel,
   type ApprovalRouteChannelKind,
-  type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
 import {
   posixCommand,
@@ -58,9 +59,10 @@ import {
   runAgentCredentialIssuance,
   type AgentIssuance,
   type AgentIssuanceRuntime,
+  replacementReport,
   type IssuedAgentCredential,
 } from './agent-credential-issuance.js';
-import { integrationExitCodes } from './execute.js';
+import { firstFailure, integrationExitCodes } from './execute.js';
 import { isWsl, type HostFacts } from './host-platform.js';
 import type { CredentialStore } from './credential-store.js';
 import { mcpLauncherLink, requireReleaseLauncherConfig } from './release-install.js';
@@ -68,6 +70,14 @@ import { admitAgentAccount, type AgentAccounts, type CredentialAccount } from '.
 import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
 import { localWork } from './local-work.js';
+import {
+  issuedCardApprovals,
+  issuedCardApprovalsExitCode,
+  issuedCardApprovalsView,
+  newCredentialCardApprovalsText,
+  readAgentCardApprovals,
+  type IssuedCardApprovals,
+} from './agent-card-approvals.js';
 import {
   applyClientConfig,
   checkClientConfig,
@@ -196,7 +206,7 @@ const requestedAttendance = (
   const watched = source.watched === true;
   const unattended = source.unattended === true;
   if (watched && unattended) throw new Error('Use --watched or --unattended, not both.');
-  const cardScopeRequested = scopesRequested && scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+  const cardScopeRequested = scopesRequested && holdsCardScope(scopes);
   if (profile === 'agent-computer') {
     if (watched || cardScopeRequested) throw new Error(agentComputerCardScopeMessage);
     return { kind: 'given', attendance: 'unattended' };
@@ -591,9 +601,22 @@ const setupIssuance = (command: ResolvedMcpSetupCommand): AgentIssuance => ({
 const offHostRouteUnknownNotice =
   'Stendar could not check whether an off-host approval route exists. Run stendar doctor to check it.';
 
-const cardScopeText = (command: ResolvedMcpSetupCommand): string =>
-  command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
-    ? `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`
+const cardScopeText = (
+  command: ResolvedMcpSetupCommand,
+  credentialId: string,
+  cards: IssuedCardApprovals,
+  now: number,
+): string =>
+  cards.kind === 'card-scope'
+    ? [
+        `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so while card approvals are on, a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`,
+        newCredentialCardApprovalsText({
+          subject: command.name,
+          credentialId,
+          cards: cards.cards,
+          now,
+        }),
+      ].join('\n')
     : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing. Use another approval route for any proposal that needs your decision.`;
 
 const clientConfigPlan = (command: ResolvedMcpSetupCommand): ClientConfigPlan =>
@@ -630,6 +653,7 @@ const report = (
   runtime: McpSetupRuntime,
   command: ResolvedMcpSetupCommand,
   input: IssuedAgentCredential,
+  cards: IssuedCardApprovals,
   offHostRoute: OffHostRoute,
   clientConfig: ClientConfigOutcome,
 ): number => {
@@ -644,7 +668,8 @@ const report = (
     expiresAt: input.expiresAt,
     scopes: command.scopes,
     attendance: command.attendance,
-    previousCredential: input.previousCredential,
+    cardApprovals: issuedCardApprovalsView(cards),
+    ...replacementReport(input),
     directorySync: input.directorySync,
     clientConfig,
     entries,
@@ -655,7 +680,7 @@ const report = (
     [
       `Wrote the credential for ${command.client} to ${command.credentialFile.path}.`,
       `It expires at ${input.expiresAt}. Run ${setupCommand(command)} again before then.`,
-      cardScopeText(command),
+      cardScopeText(command, input.credentialId, cards, runtime.now()),
       ...clientConfigLines(command, clientConfig, entries),
       ...(authorizedKeys === undefined
         ? []
@@ -669,10 +694,12 @@ const report = (
       '',
     ].join('\n'),
   );
-  const issuedExit = issuedExitCode(runtime, setupIssuance(command), input);
-  return issuedExit === integrationExitCodes.success && clientConfig.kind === 'not-written'
-    ? integrationExitCodes.rejection
-    : issuedExit;
+  return firstFailure(
+    issuedCardApprovalsExitCode(issuedExitCode(runtime, setupIssuance(command), input), cards),
+    clientConfig.kind === 'not-written'
+      ? integrationExitCodes.rejection
+      : integrationExitCodes.success,
+  );
 };
 
 const readList = (
@@ -714,21 +741,6 @@ const readRelay = (connection: CuratedConnection): Effect.Effect<RelayRead> =>
     {},
   ).pipe(Effect.orElseSucceed((): RelayRead => 'unread'));
 
-const routeCredential = (value: unknown): ApprovalRouteCredential | undefined => {
-  const source = record(value);
-  const expiresAt = text(source?.expiresAt);
-  return source !== undefined &&
-    Array.isArray(source.scopes) &&
-    typeof source.revoked === 'boolean' &&
-    expiresAt !== undefined
-    ? {
-        scopes: source.scopes.filter((scope) => typeof scope === 'string'),
-        revoked: source.revoked,
-        expiresAt,
-      }
-    : undefined;
-};
-
 const routeChannelKind = (
   source: RecordValue | undefined,
 ): ApprovalRouteChannelKind | undefined => {
@@ -767,27 +779,28 @@ const offHostRouteOf = (
 ): Effect.Effect<OffHostRoute> =>
   Effect.gen(function* () {
     if (command.target.kind !== 'agent-account') return 'not-checked';
-    const credentials = everyParsed(
-      yield* readList(runtime.connection, 'identity.credentials.list', 'credentials'),
-      routeCredential,
-    );
+    const agents = yield* readAgentCardApprovals(runtime.connection);
     const channels = everyParsed(
-      yield* readList(runtime.connection, 'messaging.channels.read', 'channels'),
+      yield* readList(runtime.connection, MESSAGING_CHANNELS_READ_OPERATION, 'channels'),
       routeChannel,
     );
-    if (credentials === undefined || channels === undefined) return 'unknown';
+    if (agents === undefined || channels === undefined) return 'unknown';
     const route = (relayEnabled: boolean) =>
-      offHostApprovalRouteExists({
-        credentials,
+      offHostApprovalRoute({
+        agentCards: agents.map((agent) => agent.state),
         channels,
         relayEnabled,
-        nowMilliseconds: runtime.now(),
       });
-    if (route(false)) return 'present';
-    if (!channels.some((channel) => channel.channelKind === 'paired-phone')) return 'none';
+    const withoutRelay = route(false);
+    if (
+      withoutRelay === 'present' ||
+      !channels.some((channel) => channel.channelKind === 'paired-phone')
+    ) {
+      return withoutRelay;
+    }
     const relay = yield* readRelay(runtime.connection);
     if (relay === 'unread') return 'unknown';
-    return relay === 'enabled' && route(true) ? 'present' : 'none';
+    return relay === 'enabled' ? route(true) : withoutRelay;
   });
 
 const accountRefused = (runtime: McpSetupRuntime, code: string, message: string): number =>
@@ -870,8 +883,7 @@ const resolveAttendance = (
         ),
       };
     }
-    const holdsCardScope = command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
-    if (attendance === 'unattended' && holdsCardScope && command.scopesRequested) {
+    if (attendance === 'unattended' && holdsCardScope(command.scopes) && command.scopesRequested) {
       return {
         kind: 'refused',
         exitCode: accountRefused(runtime, 'UNATTENDED_CARD_SCOPE', unattendedCardScopeMessage),
@@ -908,6 +920,12 @@ export const runMcpSetupCommand = (
         ),
   );
 
+const watchedDefault = {
+  kind: 'on',
+  cap: { kind: 'none' },
+  duration: { kind: 'no_end' },
+} as const;
+
 const clientConfigRefused = (
   runtime: McpSetupRuntime,
   command: ResolvedMcpSetupCommand,
@@ -937,12 +955,20 @@ const setUpWithStore = (
             () => runtime.credentialStore(command),
             (issued) =>
               Effect.gen(function* () {
+                const cards = yield* issuedCardApprovals(runtime, runtime.connection, {
+                  subject: command.name,
+                  credentialId: issued.credentialId,
+                  scopes: command.scopes,
+                  flags: { kind: 'not-given' },
+                  firstTime: watchedDefault,
+                  replacedLookup: issued.replacedLookup,
+                });
                 const offHostRoute = yield* offHostRouteOf(command, runtime);
                 const clientConfig = yield* localWork(
                   `Adding the stendar entry to ${clientName}`,
                   () => applyClientConfig(plan, runtime.clientConfig),
                 );
-                return report(runtime, command, issued, offHostRoute, clientConfig);
+                return report(runtime, command, issued, cards, offHostRoute, clientConfig);
               }),
           ),
     ),

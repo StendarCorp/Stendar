@@ -2,7 +2,8 @@ import Database from 'better-sqlite3';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { Effect } from 'effect';
+import { Effect, type Clock } from 'effect';
+import { TestClock } from 'effect/testing';
 import { WaitRequestSchema } from '@stendar/client-protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -33,6 +34,7 @@ import {
   authedClient,
   authenticateHuman,
   cleanupCompositionHarness,
+  decideControlChange,
   invokeOperation,
   invokeSecret,
   recordOf,
@@ -45,6 +47,130 @@ import {
 import { matching } from '../../../../tests/matchers.js';
 
 const lockHolders: ChildProcess[] = [];
+
+const cardsOnWithoutLimits = {
+  kind: 'on',
+  cap: { kind: 'none' },
+  duration: { kind: 'no_end' },
+} as const;
+
+const invokeAgentCardsSet = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  input: Readonly<Record<string, unknown>>,
+  label: string,
+) =>
+  recordOf(
+    recordOf(
+      await invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.agent-card-approvals.set',
+        input,
+        `agent-cards-${label}`,
+      ),
+    )?.output,
+  );
+
+const setAgentCards = (
+  daemon: DaemonEndpoints,
+  human: Human,
+  credentialId: string,
+  approvals: unknown,
+  expectedVersion: number,
+  label: string,
+) => invokeAgentCardsSet(daemon, human, { credentialId, approvals, expectedVersion }, label);
+
+const listAgentCards = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  label: string,
+  input: Readonly<Record<string, unknown>> = {},
+) => {
+  const listed = recordOf(
+    recordOf(
+      await invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.agent-card-approvals.list',
+        input,
+        `agent-cards-${label}`,
+      ),
+    )?.output,
+  );
+  if (listed?.kind !== 'listed') throw new Error(`expected a listing ${JSON.stringify(listed)}`);
+  return listed.agents;
+};
+
+const cardScoped = [...M3_AGENT_SCOPES, 'actions:approve-on-card'];
+
+const changeScopes = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  credentialId: string,
+  scopes: readonly string[],
+  expectedCredentialVersion: number,
+  label: string,
+) => {
+  const created = await invokeOperation(
+    daemon,
+    human.privateKey,
+    human.session,
+    'authority.control-change.create',
+    {
+      idempotencyKey: `idem-${label}`,
+      callerRequestId: `caller-${label}`,
+      proposal: {
+        kind: 'change_credential_scopes',
+        credentialId,
+        scopes: [...scopes],
+        expectedCredentialVersion,
+      },
+    },
+    `create-${label}`,
+    { idempotencyKey: `idem-${label}`, requestId: `caller-${label}` },
+  );
+  const decided = await decideControlChange(daemon, human, created, 'accepted', label);
+  expect(decided).toMatchObject({ output: { kind: 'decided', outcome: 'accepted' } });
+};
+
+const auditEvidenceOf = (row: unknown): unknown => JSON.parse(String(recordOf(row)?.evidence_json));
+
+const agentCardAuditRows = (daemon: DaemonEndpoints) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'), {
+    readonly: true,
+  });
+  try {
+    return database
+      .prepare(
+        "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.agent-card-approvals.set' ORDER BY ordinal",
+      )
+      .all()
+      .map((row) => ({ actorId: recordOf(row)?.actor_id, evidence: auditEvidenceOf(row) }));
+  } finally {
+    database.close();
+  }
+};
+
+const storedAgentCardRows = (daemon: DaemonEndpoints) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'), {
+    readonly: true,
+  });
+  try {
+    return database.prepare('SELECT * FROM stendar_authority_agent_card_approvals').all();
+  } finally {
+    database.close();
+  }
+};
+
+const readCard = async (daemon: DaemonEndpoints, credentialSecret: string, actionId: string) =>
+  recordOf(
+    recordOf(
+      await invokeSecret(daemon, credentialSecret, 'authority.proposal-card.read', { actionId }),
+    )?.output,
+  );
 
 afterEach(() => {
   for (const holder of lockHolders.splice(0)) holder.kill('SIGKILL');
@@ -129,6 +255,8 @@ const M3_HUMAN_ONLY_OPERATION_IDS = [
   'authority.standing-authorization.revoke',
   'authority.card-approval-cap.read',
   'authority.card-approval-cap.set',
+  'authority.agent-card-approvals.list',
+  'authority.agent-card-approvals.set',
 ];
 
 const M3_AGENT_ONLY_OPERATION_IDS = [
@@ -220,6 +348,69 @@ const verificationVenue: ExchangeLifecycleInput = {
 const PLANTED_RECOVERY_CODE = 'ABCD-EFGH-JKMN-PQRS-TVWX';
 
 const sorted = (values: readonly string[]) => [...values].sort();
+
+const plantExpiredCardCredentials = (
+  daemon: DaemonEndpoints,
+  input: { readonly like: string; readonly count: number },
+) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'));
+  try {
+    database.pragma('busy_timeout = 2000');
+    database
+      .prepare(
+        `WITH RECURSIVE planted (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM planted WHERE n < ?)
+         INSERT INTO stendar_identity_credentials (id, principal_id, verifier, scopes_json, expires_at, issued_at, revocation_version)
+         SELECT printf('ncr_%032x', n), c.principal_id, c.verifier, c.scopes_json, '2026-01-01T00:00:00.000Z', c.issued_at, 1
+         FROM planted, stendar_identity_credentials c WHERE c.id = ?`,
+      )
+      .run(input.count, input.like);
+  } finally {
+    database.close();
+  }
+};
+
+const plantRevokedCredentials = (
+  daemon: DaemonEndpoints,
+  input: { readonly like: string; readonly count: number },
+) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'));
+  try {
+    database.pragma('busy_timeout = 2000');
+    database
+      .prepare(
+        `WITH RECURSIVE planted (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM planted WHERE n < ?)
+         INSERT INTO stendar_identity_credentials (id, principal_id, verifier, scopes_json, expires_at, issued_at, revocation_version, revoked_at)
+         SELECT printf('ncr_%032x', n), c.principal_id, c.verifier, c.scopes_json, c.expires_at, c.issued_at, 1, '2026-01-02T00:00:00.000Z'
+         FROM planted, stendar_identity_credentials c WHERE c.id = ?`,
+      )
+      .run(input.count, input.like);
+  } finally {
+    database.close();
+  }
+};
+
+const listCredentials = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  label: string,
+  input: Readonly<Record<string, unknown>> = {},
+) => {
+  const listed = recordOf(
+    recordOf(
+      await invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        input,
+        `credentials-${label}`,
+      ),
+    )?.output,
+  );
+  if (listed?.kind !== 'credentials' && listed?.kind !== 'credentials-under-name')
+    throw new Error(`expected a listing ${JSON.stringify(listed)}`);
+  return listed;
+};
 
 const ordinary: ExchangeLifecycleInput = { lineagePosture: 'ordinary', executionBindings: [] };
 
@@ -453,6 +644,9 @@ describe('exchange lifecycle operations', () => {
       ...M3_AGENT_SCOPES,
       'actions:approve-on-card',
     ]);
+    await expect(
+      setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'card-on'),
+    ).resolves.toMatchObject({ kind: 'set' });
     const capped = await invokeOperation(
       daemon,
       human.privateKey,
@@ -507,6 +701,455 @@ describe('exchange lifecycle operations', () => {
       output: { kind: 'decided', outcome: 'approved_once', action: { state: 'scheduled' } },
     });
     await expect(read()).resolves.toMatchObject({ kind: 'not_asking' });
+  }, 120_000);
+
+  it("turns an agent's card approvals on and off without a new credential, lists the setting, and the next card follows it", async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards', [
+      ...M3_AGENT_SCOPES,
+      'actions:approve-on-card',
+    ]);
+    const proposal = await planAndPropose(daemon, agent.credentialSecret, 'cards');
+    const read = async () =>
+      recordOf(
+        recordOf(
+          await invokeSecret(daemon, agent.credentialSecret, 'authority.proposal-card.read', {
+            actionId: proposal.actionId,
+          }),
+        )?.output,
+      );
+
+    await expect(listAgentCards(daemon, human, 'cards-list-off')).resolves.toStrictEqual([
+      {
+        credentialId: agent.credentialId,
+        displayName: 'cards',
+        approvals: { kind: 'off' },
+        version: 0,
+        state: 'off',
+      },
+    ]);
+    await expect(read()).resolves.toStrictEqual({ kind: 'unknown' });
+
+    const capped = await setAgentCards(
+      daemon,
+      human,
+      agent.credentialId,
+      {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: '1' },
+        duration: { kind: 'milliseconds', milliseconds: 3_600_000 },
+      },
+      0,
+      'cards-capped',
+    );
+    expect(capped).toMatchObject({
+      kind: 'set',
+      credentialId: agent.credentialId,
+      setting: {
+        approvals: { kind: 'on', cap: { kind: 'bounded', amount: '1' } },
+        version: 1,
+      },
+    });
+    const endsAt = Date.parse(textField(recordOf(recordOf(capped)?.setting)?.approvals, 'endsAt'));
+    expect(endsAt - Date.now()).toBeGreaterThan(3_500_000);
+    expect(endsAt - Date.now()).toBeLessThanOrEqual(3_600_000);
+    await expect(read()).resolves.toMatchObject({
+      kind: 'asking',
+      card: { approve: 'above_cap' },
+    });
+
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 1, 'cards-on');
+    await expect(listAgentCards(daemon, human, 'cards-list-on')).resolves.toMatchObject([
+      { approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null }, version: 2, state: 'on' },
+    ]);
+    await expect(read()).resolves.toMatchObject({ kind: 'asking', card: { approve: 'offered' } });
+
+    await setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 2, 'cards-off');
+    await expect(read()).resolves.toStrictEqual({ kind: 'unknown' });
+  }, 120_000);
+
+  it('lists and turns off one named agent credential after expired card credentials push the whole list past its output bound', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-bound', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'bound-on');
+    plantExpiredCardCredentials(daemon, { like: agent.credentialId, count: 600 });
+
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.agent-card-approvals.list',
+        {},
+        'agent-cards-bound-all',
+      ),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' });
+    await expect(
+      listAgentCards(daemon, human, 'bound-named', { credentialIds: [agent.credentialId] }),
+    ).resolves.toMatchObject([{ credentialId: agent.credentialId, version: 1, state: 'on' }]);
+    await expect(
+      setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 1, 'bound-off'),
+    ).resolves.toMatchObject({ kind: 'set', setting: { approvals: { kind: 'off' }, version: 2 } });
+    await expect(
+      listAgentCards(daemon, human, 'bound-named-off', { credentialIds: [agent.credentialId] }),
+    ).resolves.toMatchObject([{ credentialId: agent.credentialId, version: 2, state: 'off' }]);
+  }, 120_000);
+
+  it('lists the credentials under one agent name, and one credential by its id, after revoked credentials of another agent push the whole list past its output bound', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const named = await issueAgent(daemon, human, 'named-agent', cardScoped);
+    const other = await issueAgent(daemon, human, 'other-agent', cardScoped);
+    plantRevokedCredentials(daemon, { like: other.credentialId, count: 600 });
+
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        {},
+        'credentials-all',
+      ),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' });
+    await expect(
+      listCredentials(daemon, human, 'named', {
+        only: { kind: 'agent-name', displayName: 'named-agent', osAccount: null },
+      }),
+    ).resolves.toMatchObject({
+      kind: 'credentials-under-name',
+      credentials: [{ id: named.credentialId, revoked: false }],
+      revokedCredentialsExist: false,
+    });
+    await expect(
+      listCredentials(daemon, human, 'by-id', {
+        only: { kind: 'credential-ids', credentialIds: [other.credentialId] },
+      }),
+    ).resolves.toMatchObject({
+      kind: 'credentials',
+      credentials: [{ id: other.credentialId, revoked: false }],
+    });
+  }, 120_000);
+
+  it('lists only the unrevoked credentials under one agent name and reports that revoked ones exist, after revoked credentials under that same name push the whole list past its output bound', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const named = await issueAgent(daemon, human, 'named-agent', cardScoped);
+    plantRevokedCredentials(daemon, { like: named.credentialId, count: 600 });
+
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        {},
+        'credentials-all',
+      ),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' });
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        { only: { kind: 'agent-name', displayName: 'named-agent', osAccount: null } },
+        'credentials-named-revoked',
+      ),
+    ).resolves.toMatchObject({
+      output: {
+        kind: 'credentials-under-name',
+        credentials: [{ id: named.credentialId, revoked: false }],
+        revokedCredentialsExist: true,
+      },
+    });
+  }, 120_000);
+
+  it('refuses to carry a card setting to a new credential when the setting of a credential it replaces moved past the version the caller read', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const replaced = await issueAgent(daemon, human, 'cards-replaced', cardScoped);
+    const issued = await issueAgent(daemon, human, 'cards-issued', cardScoped);
+    await setAgentCards(
+      daemon,
+      human,
+      replaced.credentialId,
+      cardsOnWithoutLimits,
+      0,
+      'replaced-on',
+    );
+
+    const carrying = (version: number, label: string) =>
+      invokeAgentCardsSet(
+        daemon,
+        human,
+        {
+          credentialId: issued.credentialId,
+          approvals: cardsOnWithoutLimits,
+          expectedVersion: 0,
+          carriedFrom: [{ credentialId: replaced.credentialId, version }],
+        },
+        label,
+      );
+
+    await expect(carrying(0, 'carried-stale')).resolves.toMatchObject({
+      kind: 'replaced_changed',
+    });
+    await expect(
+      listAgentCards(daemon, human, 'issued-still-off', { credentialIds: [issued.credentialId] }),
+    ).resolves.toMatchObject([{ credentialId: issued.credentialId, version: 0, state: 'off' }]);
+    await expect(carrying(1, 'carried-read')).resolves.toMatchObject({
+      kind: 'set',
+      setting: { version: 1 },
+    });
+  }, 120_000);
+
+  it('records each card approval setting the human sets in the audit log, under that human, with its cap, end time and version', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-audit', cardScoped);
+    const cappedForAnHour = {
+      kind: 'on',
+      cap: { kind: 'bounded', amount: '1' },
+      duration: { kind: 'milliseconds', milliseconds: 3_600_000 },
+    } as const;
+
+    await setAgentCards(daemon, human, agent.credentialId, cappedForAnHour, 0, 'audit-capped');
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 1, 'audit-on');
+    await setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 2, 'audit-off');
+
+    expect(agentCardAuditRows(daemon)).toMatchObject([
+      {
+        actorId: human.humanId,
+        evidence: {
+          credentialId: agent.credentialId,
+          state: 'on',
+          capKind: 'bounded',
+          amount: '1',
+          endsAt: matching.any(String),
+          version: 1,
+        },
+      },
+      {
+        actorId: human.humanId,
+        evidence: {
+          credentialId: agent.credentialId,
+          state: 'on',
+          capKind: 'none',
+          amount: null,
+          endsAt: null,
+          version: 2,
+        },
+      },
+      {
+        actorId: human.humanId,
+        evidence: {
+          credentialId: agent.credentialId,
+          state: 'off',
+          capKind: null,
+          amount: null,
+          endsAt: null,
+          version: 3,
+        },
+      },
+    ]);
+  }, 120_000);
+
+  it('refuses to turn card approvals on for a credential without the card scope', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const unscoped = await issueAgent(daemon, human, 'cards-unscoped', M3_AGENT_SCOPES);
+
+    await expect(
+      setAgentCards(daemon, human, unscoped.credentialId, cardsOnWithoutLimits, 0, 'unscoped'),
+    ).resolves.toStrictEqual({ kind: 'not_eligible' });
+  }, 120_000);
+
+  it('answers unknown_credential for card approvals on a credential the daemon never issued', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+
+    await expect(
+      setAgentCards(daemon, human, `ncr_${'0'.repeat(32)}`, cardsOnWithoutLimits, 0, 'missing'),
+    ).resolves.toStrictEqual({ kind: 'unknown_credential' });
+  }, 120_000);
+
+  it('answers version_conflict with the stored setting when the human sets card approvals at a stale version', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const scoped = await issueAgent(daemon, human, 'cards-stale', cardScoped);
+
+    await expect(
+      setAgentCards(daemon, human, scoped.credentialId, cardsOnWithoutLimits, 3, 'stale'),
+    ).resolves.toStrictEqual({
+      kind: 'version_conflict',
+      credentialId: scoped.credentialId,
+      setting: { approvals: { kind: 'off' }, version: 0 },
+    });
+  }, 120_000);
+
+  it('answers unknown_credential for card approvals on a revoked credential and leaves it out of the list', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const scoped = await issueAgent(daemon, human, 'cards-revoked', cardScoped);
+    await invokeOperation(
+      daemon,
+      human.privateKey,
+      human.session,
+      'identity.credential.revoke',
+      { credentialId: scoped.credentialId },
+      'cards-revoke',
+    );
+
+    await expect(
+      setAgentCards(daemon, human, scoped.credentialId, cardsOnWithoutLimits, 0, 'revoked'),
+    ).resolves.toStrictEqual({ kind: 'unknown_credential' });
+    await expect(listAgentCards(daemon, human, 'cards-list-none')).resolves.toStrictEqual([]);
+  }, 120_000);
+
+  it('turns card approvals off when an accepted scope change takes the card scope away, so adding the scope back leaves them off', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-rescoped', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'rescoped-on');
+    const proposal = await planAndPropose(daemon, agent.credentialSecret, 'rescoped');
+    await expect(
+      readCard(daemon, agent.credentialSecret, proposal.actionId),
+    ).resolves.toMatchObject({ kind: 'asking' });
+
+    await changeScopes(daemon, human, agent.credentialId, M3_AGENT_SCOPES, 1, 'rescoped-without');
+    await changeScopes(daemon, human, agent.credentialId, cardScoped, 2, 'rescoped-with');
+
+    await expect(
+      readCard(daemon, agent.credentialSecret, proposal.actionId),
+    ).resolves.toStrictEqual({ kind: 'unknown' });
+    await expect(listAgentCards(daemon, human, 'rescoped-list')).resolves.toStrictEqual([
+      {
+        credentialId: agent.credentialId,
+        displayName: 'cards-rescoped',
+        approvals: { kind: 'off' },
+        version: 2,
+        state: 'off',
+      },
+    ]);
+  }, 120_000);
+
+  it('records in the audit log the card approvals that an accepted scope change turned off, under the human who accepted it', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-rescoped-audit', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'audit-on');
+
+    await changeScopes(daemon, human, agent.credentialId, M3_AGENT_SCOPES, 1, 'audit-without');
+
+    expect(agentCardAuditRows(daemon)).toMatchObject([
+      { actorId: human.humanId, evidence: { credentialId: agent.credentialId, version: 1 } },
+      {
+        actorId: human.humanId,
+        evidence: { credentialId: agent.credentialId, state: 'off', capKind: null, version: 2 },
+      },
+    ]);
+  }, 120_000);
+
+  it('turns card approvals off for an unrevoked credential that has no card scope', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const unscoped = await issueAgent(daemon, human, 'cards-off-unscoped', M3_AGENT_SCOPES);
+
+    await expect(
+      setAgentCards(daemon, human, unscoped.credentialId, { kind: 'off' }, 0, 'off-unscoped'),
+    ).resolves.toStrictEqual({
+      kind: 'set',
+      credentialId: unscoped.credentialId,
+      setting: { approvals: { kind: 'off' }, version: 0 },
+    });
+  }, 120_000);
+
+  it('refuses to turn card approvals on while the clock is untrusted, and stores no setting and no audit record', async () => {
+    const startWall = Date.now();
+    const startMonotonic = Math.round(performance.now());
+    let skew = 0;
+    const clock: Clock.Clock = Effect.runSync(Effect.scoped(TestClock.make()));
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+      controlledTime: {
+        readings: {
+          wallClockNow: () => startWall + Math.round(performance.now()) - startMonotonic + skew,
+          monotonicNow: () => Math.round(performance.now()),
+        },
+        clock,
+      },
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-untrusted', cardScoped);
+    skew = 5_000;
+
+    await expect(
+      setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'untrusted-on'),
+    ).rejects.toMatchObject({ code: 'AUTHENTICATION_REJECTED' });
+    expect(storedAgentCardRows(daemon)).toStrictEqual([]);
+    expect(agentCardAuditRows(daemon)).toStrictEqual([]);
+  }, 120_000);
+
+  it('answers set with the stored setting and no new version when card approvals are already off, whatever version the caller expected', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-already-off', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'off-on');
+    await setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 1, 'off-first');
+
+    await expect(
+      setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 0, 'off-again'),
+    ).resolves.toStrictEqual({
+      kind: 'set',
+      credentialId: agent.credentialId,
+      setting: { approvals: { kind: 'off' }, version: 2 },
+    });
   }, 120_000);
 
   it('refuses the approval card read with MISSING_SCOPE to an agent without the card scope', async () => {

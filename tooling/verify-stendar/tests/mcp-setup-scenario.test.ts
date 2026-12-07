@@ -39,10 +39,22 @@ const setupStdout = (clientConfig: unknown, attendance = 'watched') =>
         ? ['actions:approve-on-card', 'actions:propose']
         : ['actions:propose'],
     attendance,
+    cardApprovals:
+      attendance === 'watched'
+        ? {
+            state: 'on',
+            approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null },
+            version: 1,
+          }
+        : { state: 'not_eligible' },
     offHostRoute: 'not-checked',
     clientConfig,
     entries: [],
   });
+
+const cardsWarning =
+  "Warning: card approvals turn on for cursor. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes, because no card cap applies, with no end time, until you turn card approvals off. Stendar records that answer as your approval.";
+const cardsResult = 'Card approvals for cursor: card approvals on, no agent cap, no end time.';
 
 const added = {
   kind: 'written',
@@ -64,7 +76,7 @@ const passing: McpSetupObservation = {
   setup: {
     status: 0,
     stdout: setupStdout(added),
-    stderr: `Wrote the credential for cursor to ${credentialFile}.\n`,
+    stderr: `${cardsWarning}\nWrote the credential for cursor to ${credentialFile}.\n${cardsResult}\n`,
   },
   secondSetup: { status: 0, stdout: setupStdout(unchanged), stderr: '' },
   expectedCredentialFile: credentialFile,
@@ -172,7 +184,29 @@ describe('mcp-setup verifier scenario', () => {
       'mcp-setup-written-entry-reaches-daemon',
       'mcp-setup-second-run-unchanged',
       'mcp-setup-watched-card-scope',
+      'mcp-setup-card-approvals-on-after-warning',
     ]);
+  });
+
+  it('fails only the card approvals invariant when the warning prints after the setting turns on, or the setting stays off', () => {
+    expect(
+      failedIds({
+        ...passing,
+        setup: {
+          ...passing.setup,
+          stderr: `${cardsResult}\n${cardsWarning}\n`,
+        },
+      }),
+    ).toEqual(['mcp-setup-card-approvals-on-after-warning']);
+    expect(
+      failedIds({
+        ...passing,
+        setup: {
+          ...passing.setup,
+          stdout: passing.setup.stdout.replace('"state":"on"', '"state":"off"'),
+        },
+      }),
+    ).toEqual(['mcp-setup-card-approvals-on-after-warning']);
   });
 
   it('fails the Cursor entry invariant when the write drops another server or keeps no copy of the old file', () => {
@@ -211,13 +245,13 @@ describe('mcp-setup verifier scenario', () => {
     );
   });
 
-  it('fails the card scope invariant when setup on a same-user install reports an unattended client without the card scope', () => {
+  it('fails the card scope and card approvals invariants when setup on a same-user install reports an unattended client without the card scope', () => {
     expect(
       failedIds({
         ...passing,
         setup: { ...passing.setup, stdout: setupStdout(added, 'unattended') },
       }),
-    ).toEqual(['mcp-setup-watched-card-scope']);
+    ).toEqual(['mcp-setup-watched-card-scope', 'mcp-setup-card-approvals-on-after-warning']);
   });
 
   it('fails the launch invariant when the written entry starts another path or the first call does not authenticate as the agent', () => {

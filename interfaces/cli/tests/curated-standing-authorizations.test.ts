@@ -19,7 +19,7 @@ import { registerStandingAuthorizationsCommands } from '../src/integration/curat
 import { confirmStandingAuthorizationAcceptance } from '../src/integration/terms-confirmation.js';
 import { literal } from '../src/integration/terminal-terms.js';
 import type { NoLimitField } from '../src/integration/no-limit-confirmation.js';
-import { record, SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
+import { record } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
   checkWith,
@@ -34,6 +34,7 @@ import {
 import { PromptedTerminal } from './passphrase-terminal-harness.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -197,7 +198,9 @@ const decisionBegun = {
 const previewed = (sameTerms: unknown = null) => ({ kind: 'previewed', sameTerms });
 
 const createAnswering = (created: unknown) =>
-  world((operationId) => (operationId === SAME_TERMS_OPERATION ? previewed() : created));
+  world((operationId) =>
+    operationId === CONTROL_CHANGE_SAME_TERMS_OPERATION ? previewed() : created,
+  );
 
 const requestWorld = (
   assignment: unknown,
@@ -205,7 +208,7 @@ const requestWorld = (
   sameTerms: unknown = null,
 ) =>
   world((operationId) => {
-    if (operationId === SAME_TERMS_OPERATION) return previewed(sameTerms);
+    if (operationId === CONTROL_CHANGE_SAME_TERMS_OPERATION) return previewed(sameTerms);
     if (operationId === 'authority.control-change.create') return createdRequest(assignment);
     if (operationId === 'authority.decision.begin') return decisionBegun;
     if (operationId === 'authority.decision.accept') return decision;
@@ -228,7 +231,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requested.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
       'authority.decision.begin',
       'authority.decision.accept',
@@ -266,7 +269,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({
@@ -289,7 +292,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({
@@ -312,7 +315,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(2);
     expect(refused.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -348,7 +351,7 @@ describe('stendar standing-authorizations request', () => {
 
     expect(result.exitCode).toBe(3);
     expect(broken.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -642,7 +645,9 @@ describe('stendar standing-authorizations request permission interrupt', () => {
       );
 
       expect(refusal.exitCode).toBe(2);
-      expect(refused.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
+      expect(refused.calls.map((call) => call.operationId)).toEqual([
+        CONTROL_CHANGE_SAME_TERMS_OPERATION,
+      ]);
       expect(refusal.stderr).toContain(
         `No terminal can confirm ${phrase}. Pass ${flag} to confirm it.`,
       );
@@ -685,7 +690,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     expect(result.stderr).not.toContain('to allow it: ');
     expect(result.stderr).toContain('Create this standing authorization? Type yes to continue: ');
     expect(requested.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
   });
@@ -708,7 +713,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
       `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nCreate this standing authorization? Type yes to continue: `,
     );
     expect(requested.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
   });
@@ -732,7 +737,9 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     expect(JSON.parse(result.stdout)).toEqual(
       failureEnvelope({ kind: 'same-terms-grant-active', sameTermsActive: [grantId] }),
     );
-    expect(requested.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
+    expect(requested.calls.map((call) => call.operationId)).toEqual([
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
+    ]);
   });
 
   it('refuses with exit 2 and creates no request when stdin is a terminal but stderr is piped', async () => {
@@ -749,7 +756,9 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     expect(result.stderr).not.toContain(
       'Create this standing authorization? Type yes to continue: ',
     );
-    expect(requested.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
+    expect(requested.calls.map((call) => call.operationId)).toEqual([
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
+    ]);
   });
 
   it('asks a terminal to type each no-limit phrase and then yes before it creates the request', async () => {
@@ -770,7 +779,7 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     expect(result.stderr).toContain('Type no rolling count limit to allow it: ');
     expect(result.stderr).toContain('Create this standing authorization? Type yes to continue: ');
     expect(requested.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
   });
@@ -789,7 +798,9 @@ describe('stendar standing-authorizations request permission interrupt', () => {
     );
 
     expect(result.exitCode).toBe(2);
-    expect(requested.calls.map((call) => call.operationId)).toEqual([SAME_TERMS_OPERATION]);
+    expect(requested.calls.map((call) => call.operationId)).toEqual([
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
+    ]);
     expect(JSON.parse(result.stdout)).toMatchObject(
       failureEnvelope({ kind: 'command-failed', code: 'STANDING_AUTHORIZATION_DECLINED' }),
     );

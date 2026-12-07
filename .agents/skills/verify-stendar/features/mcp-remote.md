@@ -1,6 +1,6 @@
 # Remote agent endpoint
 
-A user connects an agent that runs on another machine with `stendar mcp remote add <name>`. The command issues an agent credential, writes it to the owner-only credential file, and writes a token record next to it that holds only the SHA-256 digest of a new bearer token. It shows the token once. `stendar-mcp-http --credential <name>` serves Stendar's MCP tools on `127.0.0.1` to a client that sends that token. `rotate` replaces the token, and `revoke` removes the token record and revokes the credential.
+A user connects an agent that runs on another machine with `stendar mcp remote add <name>`. The command issues an agent credential with `actions:approve-on-card` and card approvals off, writes it to the owner-only credential file, and writes a token record next to it that holds only the SHA-256 digest of a new bearer token. It shows the token once. `stendar-mcp-http --credential <name>` serves Stendar's MCP tools on `127.0.0.1` to a client that sends that token. `rotate` replaces the token, and `revoke` removes the token record and revokes the credential.
 
 ## Sub-features
 
@@ -10,7 +10,8 @@ A user connects an agent that runs on another machine with `stendar mcp remote a
 - A revoked remote whose token gets `401` and whose token and credential files are gone
 - No token in the server's stderr
 - A systemd user unit, written by `--service`, that starts `stendar-mcp-http --credential grok-bot` with the tunnel's `--allowed-host`, and a revoke that names the unit still in place
-- A `stendar doctor` row for the token, with its expiry, its credential and the card scope off
+- A `stendar doctor` row for the token, with its expiry and its credential
+- Card approvals off by default: a line from `add` that says so and names the command that turns them on, and a `stendar doctor` row for the credential's card setting
 
 ## How to get to it (user POV)
 
@@ -38,7 +39,8 @@ The feature passes when:
 - `stendar mcp remote revoke grok-bot` exits 0. The new token then gets `401`, and both files are gone.
 - The server's stderr holds no token.
 - The unit's `ExecStart` runs the release's `stendar-mcp-http --credential grok-bot --allowed-host agent.example.com`, the unit passes the run's config directory, and it holds no secret. `add` says it starts nothing itself, and `revoke` names the unit that still starts the server.
-- `stendar doctor` lists a `remote_token` row with cause `remote_token_active` for `grok-bot` that ends `card scope off`.
+- `stendar doctor` lists a `remote_token` row with cause `remote_token_active` for `grok-bot` that ends `credential <credentialId> until <day>`.
+- `add` prints on stderr `Card approvals are off for grok-bot, so a card answer from its app decides nothing. To turn them on, run: stendar credential card-approvals <credentialId> --on`, and `stendar doctor` lists an `agent_card_approvals` row with cause `agent_card_approvals_off` and label `grok-bot: card approvals off`.
 
 Evidence:
 
@@ -53,5 +55,7 @@ Evidence:
 The verifier passes the run's config and state directories to the server it starts, because the runner's daemon uses them. A user's server finds the default directories.
 
 `--for-user`, the system unit that runs the server as the agent's account, and the launchd agent need a system install or macOS, so the `@stendar/cli` tests cover them and the verifier does not.
+
+`add --allow-card-approvals` with `--card-cap` and `--card-for` is covered by the `@stendar/cli` tests in `interfaces/cli/tests/mcp-remote.test.ts`. The [approval card](approval-card.md) scenario drives card approvals on and off through `stendar credential card-approvals`.
 
 CI cannot check a real Cloudflare Tunnel or Tailscale in front of the endpoint. The endpoint's Host and Origin checks are covered by the `@stendar/mcp` tests.

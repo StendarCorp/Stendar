@@ -47,10 +47,7 @@ import {
   reportTransportError,
 } from '../src/integration/execute.js';
 import { acquireOwnedHumanSession } from '../src/integration/human-session.js';
-import {
-  SAME_TERMS_OPERATION,
-  type CuratedConnection,
-} from '../src/integration/curated-support.js';
+import type { CuratedConnection } from '../src/integration/curated-support.js';
 import {
   InvocationOutcomeUnknown,
   LookupFailed,
@@ -95,6 +92,7 @@ import {
   outputNotTerminalText,
 } from './passphrase-terminal-harness.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
 const printedField = (text: string, ...path: readonly string[]): unknown =>
@@ -3522,7 +3520,7 @@ describe('a create-and-accept command whose accept answer is lost while the acce
             const operationId = request.operation.operationId;
             const input = request.input as { readonly requestId?: unknown };
             switch (operationId) {
-              case SAME_TERMS_OPERATION:
+              case CONTROL_CHANGE_SAME_TERMS_OPERATION:
                 return normalized(request.requestId, { kind: 'previewed', sameTerms: null });
               case 'authority.control-change.create': {
                 const id = `ccr_${String(requests.length + 1).repeat(32)}`;
@@ -3692,7 +3690,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
   });
   const answers = (operationId: string): unknown => {
     switch (operationId) {
-      case SAME_TERMS_OPERATION:
+      case CONTROL_CHANGE_SAME_TERMS_OPERATION:
         return { kind: 'previewed', sameTerms: null };
       case 'authority.control-change.create':
         return {
@@ -4027,6 +4025,12 @@ describe('every CLI command in the command registry, classified by what a lost a
     },
     'credential list': read,
     'credential revoke': fixed('credential', 'revoke', `ncr_${'a'.repeat(32)}`),
+    'credential card-approvals': fixed(
+      'credential',
+      'card-approvals',
+      `ncr_${'a'.repeat(32)}`,
+      '--off',
+    ),
     'requests list': read,
     'requests show': read,
     'requests receipt': read,
@@ -4568,6 +4572,10 @@ describe('every CLI command in the command registry, classified by what a lost a
   > = {
     'credential issue': { change: 'authority.control-change.create' },
     'credential revoke': { change: 'identity.credential.revoke' },
+    'credential card-approvals': {
+      change: 'authority.agent-card-approvals.set',
+      reads: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [], expired: [] } },
+    },
     'requests decide': {
       change: 'authority.decision.decline',
       reads: {
@@ -5035,7 +5043,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     await writeEnrollmentRecord(paths.config);
     const human = humanSessionFixture();
     const reads: Readonly<Record<string, unknown>> = {
-      [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
+      [CONTROL_CHANGE_SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
       ...input.reads,
     };
     const descriptors: number[] = [];

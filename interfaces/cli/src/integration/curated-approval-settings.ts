@@ -1,8 +1,12 @@
 import type { Command } from 'commander';
 import {
-  CardApprovalCapSchema,
   type ApprovalSettingValue,
+  CARD_APPROVAL_CAP_READ_OPERATION,
+  CARD_APPROVAL_CAP_SET_OPERATION,
   type CardApprovalCap,
+  CardApprovalCapSchema,
+  APPROVAL_SETTINGS_READ_OPERATION,
+  APPROVAL_SETTINGS_SET_OPERATION,
 } from '@stendar/control/authority/approval-settings';
 import { Effect } from 'effect';
 import {
@@ -123,7 +127,7 @@ const setCardCap = (
     const read = yield* changeState(
       connection,
       succeededOrReported,
-      'authority.card-approval-cap.read',
+      CARD_APPROVAL_CAP_READ_OPERATION,
       {},
     );
     const current = record(read);
@@ -137,7 +141,7 @@ const setCardCap = (
     return yield* simple(
       runtime,
       connection,
-      'authority.card-approval-cap.set',
+      CARD_APPROVAL_CAP_SET_OPERATION,
       { cap: command.cap, expectedVersion },
       cardCapSuccessKinds,
     );
@@ -152,7 +156,7 @@ const setApprovalSetting = (
     const read = yield* changeState(
       connection,
       succeededOrReported,
-      'authority.approval-settings.read',
+      APPROVAL_SETTINGS_READ_OPERATION,
       {},
     );
     const current = record(read);
@@ -170,7 +174,7 @@ const setApprovalSetting = (
     return yield* simple(
       runtime,
       connection,
-      'authority.approval-settings.set',
+      APPROVAL_SETTINGS_SET_OPERATION,
       { settingKey: command.settingKey, value: command.value, expectedVersion },
       approvalSettingsSuccessKinds,
     );
@@ -186,20 +190,14 @@ export const runApprovalSettingsCommand = (
       return simple(
         runtime,
         connection,
-        'authority.approval-settings.read',
+        APPROVAL_SETTINGS_READ_OPERATION,
         {},
         approvalSettingsSuccessKinds,
       );
     case 'approval-settings-set':
       return setApprovalSetting(command, runtime, connection);
     case 'card-cap-show':
-      return simple(
-        runtime,
-        connection,
-        'authority.card-approval-cap.read',
-        {},
-        cardCapSuccessKinds,
-      );
+      return simple(runtime, connection, CARD_APPROVAL_CAP_READ_OPERATION, {}, cardCapSuccessKinds);
     case 'card-cap-set':
       return setCardCap(command, runtime, connection);
   }

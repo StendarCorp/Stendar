@@ -27,6 +27,7 @@ import { automationOption, automationRequested } from './login-passphrase.js';
 import { readReleaseStamp, releaseVersionLine } from './release-stamp.js';
 import { withProcessSessionKey } from './session-key.js';
 import { installationLayoutOf } from './system-install.js';
+import { AUDIT_READ_OPERATION } from '@stendar/control/audit';
 
 export interface SupportBundleDependencies {
   readonly login: DoctorLogin;
@@ -134,7 +135,7 @@ const auditPageAfter = (
       refused: () => Effect.succeed(undefined),
       outcomeUnknown: () => Effect.succeed(undefined),
     },
-    'audit.read',
+    AUDIT_READ_OPERATION,
     { limit: auditPageSize, ...(cursor === null ? {} : { cursor }) },
   );
 

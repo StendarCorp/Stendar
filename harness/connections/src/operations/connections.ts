@@ -7,8 +7,12 @@ import {
   CONNECTION_RECORD_TYPE,
   ConnectionAgentViewSchema,
   ConnectionIdSchema,
-  ConnectionsIdempotencyBindingSchema,
   type ConnectionListPosition,
+  CONNECTIONS_DISCONNECT_OPERATION,
+  CONNECTIONS_LIST_OPERATION,
+  CONNECTIONS_OBSERVE_OPERATION,
+  CONNECTIONS_READ_OPERATION,
+  ConnectionsIdempotencyBindingSchema,
   type ConnectionsPrincipal,
 } from '../index.js';
 import type { ObservationRuns, RefreshResult } from '../observation-programs.js';
@@ -37,10 +41,6 @@ import {
   versionEnvelope,
 } from './shared.js';
 
-const readOperation = 'connections.read';
-const listOperation = 'connections.list';
-const observeOperation = 'connections.observe';
-const disconnectOperation = 'connections.disconnect';
 const capabilityFamily = 'connector-sync';
 
 type RejectionReason<Result> = Result extends {
@@ -118,7 +118,7 @@ const accepted = <Shape extends z.ZodRawShape>(shape: Shape) =>
 
 const connectionReadContract = {
   ...contractBase(
-    readOperation,
+    CONNECTIONS_READ_OPERATION,
     'Read one connection in the verified principal workspace, as the agent view for every non-human principal',
     z.object({ connectionId: ConnectionIdSchema }).strict(),
     z.union([
@@ -134,13 +134,13 @@ const connectionReadContract = {
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(readOperation, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
+  access: accessFor(CONNECTIONS_READ_OPERATION, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
   lifecycle: immediateLifecycle('observed-at'),
 };
 
 const connectionListContract = {
   ...contractBase(
-    listOperation,
+    CONNECTIONS_LIST_OPERATION,
     'List connections in the verified principal workspace, oldest first, as agent views for every non-human principal',
     z
       .object({
@@ -169,7 +169,7 @@ const connectionListContract = {
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(listOperation, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
+  access: accessFor(CONNECTIONS_LIST_OPERATION, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
   lifecycle: {
     ...immediateLifecycle('observed-at'),
     pagination: {
@@ -182,7 +182,7 @@ const connectionListContract = {
 
 const connectionObserveContract = {
   ...contractBase(
-    observeOperation,
+    CONNECTIONS_OBSERVE_OPERATION,
     'Request an observation of an active connection as the human',
     durableInput,
     z.union([accepted({}), rejectedOutput(observeRejections)]),
@@ -192,13 +192,13 @@ const connectionObserveContract = {
   execution: durableExecution,
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(observeOperation, 'human', 'human-session', []),
+  access: accessFor(CONNECTIONS_OBSERVE_OPERATION, 'human', 'human-session', []),
   lifecycle: durableLifecycle('not-applicable'),
 };
 
 const connectionDisconnectContract = {
   ...contractBase(
-    disconnectOperation,
+    CONNECTIONS_DISCONNECT_OPERATION,
     'Disconnect a connection as the human, removing its stored key and leaving the key to be revoked at the provider',
     disconnectInput,
     z.union([
@@ -215,7 +215,7 @@ const connectionDisconnectContract = {
   execution: durableExecution,
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
-  access: accessFor(disconnectOperation, 'human', 'human-session', []),
+  access: accessFor(CONNECTIONS_DISCONNECT_OPERATION, 'human', 'human-session', []),
   lifecycle: durableLifecycle('not-applicable'),
 };
 
@@ -276,7 +276,11 @@ export const createConnectionOperations = (dependencies: {
       const principal = principalOf(context);
       const listedAt = now();
       if (!Number.isSafeInteger(listedAt)) return invalid;
-      const binding = cursorBinding({ principal, operationId: listOperation, filter: {} });
+      const binding = cursorBinding({
+        principal,
+        operationId: CONNECTIONS_LIST_OPERATION,
+        filter: {},
+      });
       const resumed = await cursors.resume({
         cursor: input.cursor,
         binding,
@@ -322,7 +326,7 @@ export const createConnectionOperations = (dependencies: {
     handler: async (input, context) => {
       const result = await Effect.runPromise(
         runs.requestRefresh({
-          ...durable(observeOperation, input, humanOf(context)),
+          ...durable(CONNECTIONS_OBSERVE_OPERATION, input, humanOf(context)),
           connectionId: input.connectionId,
         }),
       );
@@ -341,7 +345,7 @@ export const createConnectionOperations = (dependencies: {
     handler: async (input, context) => {
       const result = await Effect.runPromise(
         disconnection.disconnect({
-          ...durable(disconnectOperation, input, humanOf(context)),
+          ...durable(CONNECTIONS_DISCONNECT_OPERATION, input, humanOf(context)),
           connectionId: input.connectionId,
           ...(input.acknowledgeOutstanding === undefined
             ? {}

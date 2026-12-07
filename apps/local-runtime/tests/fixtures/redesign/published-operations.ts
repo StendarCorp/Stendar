@@ -50,7 +50,7 @@ const unread = (part: string) => () => Effect.die(`a published operation fixture
 const doctorContract = makeDoctorReadOperation({
   sources: makeDoctorPartSources({
     systemInstall: false,
-    readHumanCredentials: unanswered,
+    readAgentCardApprovals: unread('agent card approvals'),
     clock: {
       monotonicEpoch: unread('clock'),
       monotonicNow: unread('clock'),

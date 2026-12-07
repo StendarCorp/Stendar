@@ -12,6 +12,7 @@ The scenario sets up the JSON-file client. That is the one client whose MCP file
 - A second setup for the same client that reports `unchanged` and leaves the file as it was, and a `--print-only` setup that reports `printed` and leaves the file as it was
 - No credential secret in the command's output or in the MCP session evidence
 - A same-user setup that treats the client as watched: its credential holds `actions:approve-on-card`, and the report says `attendance` `watched` and `offHostRoute` `not-checked`
+- Card approvals turned on for that credential with no agent cap and no end time, after a warning that says what the credential's holder could approve
 - An agent credential reading status with `--credential <name>` and no passphrase: a credential with `messaging:read` reads `stendar relay status` and `stendar messaging status`, one without it is told to run setup again, and a command that changes state refuses `--credential`
 
 ## How to get to it (user POV)
@@ -38,6 +39,7 @@ The feature passes when:
 - The second `stendar mcp setup <client>` exits 0, gives `clientConfig` `written` and `unchanged`, and leaves `<mcp file>` byte for byte as it was. The `--print-only` setup gives `clientConfig` `printed` with reason `print-only` and also leaves the file as it was.
 - No setup output, stderr line, or session evidence contains the credential secret.
 - The report gives `attendance` `watched`, lists `actions:approve-on-card` in `scopes`, and gives `offHostRoute` `not-checked`, since this is not a system service install.
+- The report gives `cardApprovals` with `state` `on` and approvals `on` with cap `none` and `endsAt` `null`. Its stderr prints `Warning: card approvals turn on for <client>.`, naming any trade with no end time, before the line `Card approvals for <client>: card approvals on, no agent cap, no end time.`
 - `stendar relay status --credential <client>` exits 2 and says the credential lacks the scope `messaging:read`, because a same-user setup does not grant it by default.
 - With `--credential status-reader`, `stendar relay status` exits 0 with `kind: "status"`, `stendar messaging status` exits 0 with `kind: "channels"`, and `stendar relay disable` exits nonzero with `error: unknown option.`.
 

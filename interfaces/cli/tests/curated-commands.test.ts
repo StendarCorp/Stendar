@@ -21,7 +21,6 @@ import {
   commandResultLine,
   output,
   record,
-  SAME_TERMS_OPERATION,
   unavailableDiscoveryResult,
 } from '../src/integration/curated-support.js';
 import type { NotPromise } from '../src/integration/execute.js';
@@ -39,6 +38,7 @@ import {
 } from './outcome-unknown.js';
 import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const requestIds = {
   first: `ccr_${'1'.repeat(32)}`,
@@ -129,7 +129,7 @@ const acceptingRuntime = (connection: CuratedConnection) => {
 const previewing =
   (sameTerms: unknown, invoke: CuratedConnection['invoke']): CuratedConnection['invoke'] =>
   (...call) =>
-    call[0] === SAME_TERMS_OPERATION
+    call[0] === CONTROL_CHANGE_SAME_TERMS_OPERATION
       ? Promise.resolve({ kind: 'previewed', sameTerms })
       : invoke(...call);
 
@@ -350,7 +350,7 @@ describe('curated command presentation', () => {
       program.commands
         .find((entry) => entry.name() === 'credential')
         ?.commands.map((entry) => entry.name()),
-    ).toEqual(['issue', 'list', 'revoke']);
+    ).toEqual(['issue', 'list', 'revoke', 'card-approvals']);
     const routes = program.commands.find((entry) => entry.name() === 'routes');
     expect(routes?.commands.map((entry) => entry.name())).toEqual(['list', 'set', 'history']);
     expect(

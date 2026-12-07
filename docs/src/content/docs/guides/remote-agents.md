@@ -37,7 +37,19 @@ To change these flags later, run `stendar mcp remote add` again with the new one
 
 Each server listens on `127.0.0.1:7341` unless you give `add` a `--port`. Give every further remote agent its own port, such as `--port 7342`, and point its tunnel at that port. `--service` refuses a port that another `stendar-mcp-http` service file of the same kind already uses: your own systemd user units, or the system units on a system install. A port set in a `systemctl edit` drop-in counts. It cannot see servers you started another way, or another account's user units.
 
-The credential leaves out the `actions:approve-on-card` scope unless you name it with `--scope`. Leave it out for an agent nobody watches. If your policy requires approval and no standing authorization covers the proposal, it waits for your decision. Decide it in the CLI or in another place to decide, such as [Telegram](/guides/telegram-decisions/).
+The credential holds the `actions:approve-on-card` scope, but card approvals start off, so a card answer from the agent's app decides nothing. `add` prints a line that says so and the command that turns them on. Leave them off for an agent nobody watches. On [the agent's own computer](/guides/agent-computer/), the credential gets no `actions:approve-on-card` scope, so a card answer from its app decides nothing. If your policy requires approval and no standing authorization covers the proposal, it waits for your decision. Decide it in the CLI or in another place to decide, such as [Telegram](/guides/telegram-decisions/).
+
+When a person watches the agent's app and it shows Stendar's card, turn card approvals on in the same step. This example adds an agent named `desk-agent` whose app shows the card:
+
+```sh
+stendar mcp remote add desk-agent --allowed-host agent.example.com --cloudflare-access <team>/<aud> --service --allow-card-approvals --card-cap 100 --card-for 8h
+```
+
+`add` prints a warning that says what a card from the agent could approve, and until when, before it turns them on. `--card-cap` and `--card-for` are optional. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) shows how to change the setting later with `stendar credential card-approvals`. The change needs no new token.
+
+When you run `add` again for the same name, it replaces and revokes every unrevoked credential that the daemon lists with that name for the same OS account. It asks the daemon for the credentials under that name and account, so the credentials of your other agents never crowd that answer out. The agent's token and credential files do not decide what it replaces. Without `--allow-card-approvals`, the new credential gets the strictest card setting among them, and `add` prints that setting. When every credential the daemon lists under the name is revoked, card approvals stay off. When `add` cannot read the credentials under the name from the daemon, card approvals stay off even with `--allow-card-approvals`, and `add` exits `3`. When it reads those credentials but cannot read their card settings, card approvals stay off without that flag, and `add` exits `3`. If `add` cannot set card approvals, it keeps the credential and the token and exits `3` or `6`. When it also could not write the token file or the service file, it still exits `6` for a lost answer. In each case it prints the command that turns them on, as [Reach Stendar from an agent that runs elsewhere](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes.
+
+On a same-user install, every agent on your machine runs as your OS account, and so does the server that holds this remote agent's credential. An agent that can run shell commands could read another agent's credential file and answer cards with that agent's looser setting, such as one with no agent cap. The shared card cap applies to every card, whichever credential answers it. Set it to the most you would let any card approve, as [Cap what a card can approve](/guides/financial-controls/#cap-what-a-card-can-approve) shows.
 
 On a [headless Linux server](/guides/headless-server/) with a system install, run the server as the agent's own account:
 
@@ -124,7 +136,7 @@ Grok Bot runs on a hosted computer. This example uses Cloudflare Tunnel with Acc
 4. Under **HTTP headers**, add `Authorization: Bearer <remote token>`, `CF-Access-Client-Id: <client ID>` and `CF-Access-Client-Secret: <client secret>`. Leave the OAuth fields empty.
 5. Choose **Add plugin**.
 
-Grok Bot shows its own approval cards, not Stendar's, so leave `actions:approve-on-card` off its credential. Grok Bot's **Allow once** lets the bot call a tool. It never approves a trade in Stendar. If Stendar requires your decision, review the proposal in `stendar proposals` or in another place to decide.
+Grok Bot shows its own approval cards, not Stendar's, so leave card approvals off for its credential. Grok Bot's **Allow once** lets the bot call a tool. It never approves a trade in Stendar. If Stendar requires your decision, review the proposal in `stendar proposals` or in another place to decide.
 
 Grok Bot stores the headers in its connector settings. Its host therefore has access to the Stendar token and the Cloudflare service credentials.
 
@@ -133,10 +145,10 @@ Grok Bot stores the headers in its connector settings. Its host therefore has ac
 Anyone who presents the remote token and passes the tunnel's authentication checks can act with that agent's credential.
 
 - It can read, plan, propose, request, cancel and stop, as the credential's scopes allow. A trade can run automatically if your policy allows it directly or a standing authorization you granted supplies the required approval. Live trading limits still apply.
-- The token gives no access to your human session or Telegram decisions. If the agent credential has `actions:approve-on-card`, its holder can answer its own approval card. [Approve on a card in your agent's app](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains what the card trusts.
+- The token gives no access to your human session or Telegram decisions. If card approvals are on for the agent credential, its holder can answer its own approval card, up to the card cap that applies. [Approve on a card in your agent's app](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains what the card trusts.
 - Coinbase enforces the API key's portfolio restriction and trade and transfer permissions.
 
-The token lasts 30 days by default and never outlives the credential, which lasts 90 days. `stendar doctor` lists each remote token with its credential, its expiry and whether the credential holds the card scope, and asks you to run `stendar mcp remote rotate <name>` once a token expires within 7 days. Once the credential itself expires within 7 days, a rotated token would expire with it, so doctor asks you to run `stendar mcp remote add <name>` again, with the flags you first gave it, for a new credential and token. Give the new token to the agent's host.
+The token lasts 30 days by default and never outlives the credential, which lasts 90 days. `stendar doctor` lists each remote token with its credential and its expiry, lists each agent's card setting, and asks you to run `stendar mcp remote rotate <name>` once a token expires within 7 days. Once the credential itself expires within 7 days, a rotated token would expire with it, so doctor asks you to run `stendar mcp remote add <name>` again, with the flags you first gave it, for a new credential and token. Give the new token to the agent's host.
 
 ## Turn the endpoint off
 

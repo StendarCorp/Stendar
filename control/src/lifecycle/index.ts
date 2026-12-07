@@ -1,5 +1,5 @@
 import { Data, Effect } from 'effect';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 export {
   agentComputerStateDirectory,
@@ -29,6 +29,11 @@ export {
   type RecordedInstallationProfile,
   type SetupReleaseRecord,
 } from './installation-layout.js';
+
+export const LIFECYCLE_STATUS_OPERATION = 'lifecycle.status' as const;
+export const WORKFLOW_RUN_OPERATION = 'workflow.run' as const;
+export const WALLET_CUSTODY_OPERATION = 'wallet.custody' as const;
+export const GOVERNANCE_REVIEW_OPERATION = 'governance.review' as const;
 export {
   AGENT_CREDENTIAL_FILE_MAXIMUM_BYTES,
   agentConfigDirectory,
@@ -396,12 +401,21 @@ export const TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS = 60_000;
 export const TRUSTED_TIME_PROGRESS_TOLERANCE_MILLISECONDS = 1_000;
 
 export type TrustedTimeStatus = 'trusted' | 'clock_uncertain';
-export type TrustedTimeUncertainty = 'stabilizing' | 'behind-last-trusted';
+export const TRUSTED_TIME_UNCERTAINTIES = ['stabilizing', 'behind-last-trusted'] as const;
+
+export type TrustedTimeUncertainty = (typeof TRUSTED_TIME_UNCERTAINTIES)[number];
 
 export interface ClockUncertaintyReport {
   readonly state: TrustedTimeUncertainty;
   readonly retryAfterMilliseconds: number;
 }
+
+export const ClockUncertaintyReportSchema = z
+  .object({
+    state: z.enum(TRUSTED_TIME_UNCERTAINTIES),
+    retryAfterMilliseconds: z.number().int().nonnegative(),
+  })
+  .strict() satisfies z.ZodType<ClockUncertaintyReport>;
 
 export interface TrustedTimeObservation {
   readonly status: TrustedTimeStatus;
