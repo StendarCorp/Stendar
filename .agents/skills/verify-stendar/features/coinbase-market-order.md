@@ -1,6 +1,6 @@
 # Coinbase market orders
 
-The human connects a Coinbase account with `stendar connections add coinbase` and turns live execution on for market orders only. An agent then plans and proposes a market buy sized in US dollars through the MCP tools `stendar_exchange_plan` and `stendar_plan_propose`, the way the first order page in `docs/src/content/docs/getting-started/first-order.md` shows, and the human approves it. The human plans, proposes, and approves a market sell sized in bitcoin through `stendar exchange`. Each order reaches the Coinbase protocol fixture as one smart order routed IOC order whose limit price is the worst price, and each fills. The human reads the actions and the books. A global emergency stop then denies the next proposal before any order reaches the fixture. After the human resumes, a proposal waits for approval and the human cancels it with `stendar actions cancel`. Last, the human turns live trading off with `stendar capability-controls disable`, and the next proposal is denied before any order reaches the fixture.
+The human connects a Coinbase account with `stendar connections add coinbase` and turns live execution on for market orders only. An agent then finds the connection and its account with `stendar_query` kind `connections.list`, reads the bid and ask with `stendar_query` kind `exchange.quote.read`, and plans and proposes a market buy sized in US dollars with no worst price through the MCP tools `stendar_exchange_plan` and `stendar_plan_propose`. Stendar sets the worst price from the ask plus the default 1% margin, and the approval terms say so. The human approves it. The human plans, proposes, and approves a market sell sized in bitcoin through `stendar exchange`. Each order reaches the Coinbase protocol fixture as one smart order routed IOC order whose limit price is the worst price, and each fills. The human reads the actions and the books. A global emergency stop then denies the next proposal before any order reaches the fixture. After the human resumes, a proposal waits for approval and the human cancels it with `stendar actions cancel`. Last, the human turns live trading off with `stendar capability-controls disable`, and the next proposal is denied before any order reaches the fixture.
 
 The alpha supports market orders on Coinbase only, so this feature covers the path an alpha user takes to trade.
 
@@ -8,7 +8,9 @@ The alpha supports market orders on Coinbase only, so this feature covers the pa
 
 - `stendar connections add coinbase` on the `verification_fixture` rail with the private key on a descriptor and USD settlement
 - `stendar capability-controls enable-live --order-types market` confirmed with a typed `enable` at a terminal
-- The MCP tools `stendar_exchange_plan` with `orderType: "market"` and `quoteNotional`, and `stendar_plan_propose`, called by an agent through the built `stendar-mcp-stdio` server
+- The MCP tool `stendar_query` with kinds `connections.list` and `exchange.quote.read`, called by an agent whose credential holds `connections:read` and `exchange:plan`
+- The MCP tools `stendar_exchange_plan` with `orderType: "market"`, `quoteNotional`, and no `worstPrice`, and `stendar_plan_propose`, called by an agent through the built `stendar-mcp-stdio` server
+- The worst price Stendar sets from the ask plus the capability controls' `worstPriceMargin`, rounded to the product's `price_increment`, the `priceBoundSetBy`, `priceBoundQuote`, and `priceBoundMargin` fields of the plan preview in the compact text result that a text-only MCP client reads, and the `Worst price set by` row of the approval terms
 - `stendar exchange plan --order-type market --quantity` sizing a sell in the base asset, and `stendar exchange propose`
 - `stendar proposals decide --approve` at a terminal
 - The Coinbase order body `sor_limit_ioc` with the plan's base size and the worst price as `limit_price`
@@ -28,7 +30,7 @@ stendar connections add coinbase --rail verification_fixture --label "Verifier m
 stendar capability-controls enable-live <connection-id> --order-types market --instruments BTC-USD --per-order 5000 --rolling-notional 100000/1d --rolling-orders 20/1d --accept-weak-recovery
 ```
 
-Ask the agent for a market buy of 60.10 USD with a worst price of 60100. The agent calls `stendar_exchange_plan` with these arguments, then `stendar_plan_propose` with the plan's ID, its digest, and a new idempotency key:
+Ask the agent for a market buy of 60.6101 USD. The agent calls `stendar_query` with kind `connections.list` and takes `connectionId` and `accountId` from the connection. It calls `stendar_query` with kind `exchange.quote.read` and the arguments `bindingId`, `accountId`, `baseAsset` `BTC`, and `quoteAsset` `USD`. It then calls `stendar_exchange_plan` with these arguments, then `stendar_plan_propose` with the plan's ID, its digest, and a new idempotency key:
 
 ```json
 {
@@ -40,8 +42,7 @@ Ask the agent for a market buy of 60.10 USD with a worst price of 60100. The age
   "orderType": "market",
   "timeInForce": "immediate_or_cancel",
   "executionPosture": "verification_fixture",
-  "quoteNotional": "60.1",
-  "worstPrice": "60100"
+  "quoteNotional": "60.6101"
 }
 ```
 
@@ -88,16 +89,16 @@ A live connection leaves out `--rail`, which defaults to `live_rail`, and plans 
 
 The scenario launches the built verification entrypoint on a fresh verification lineage with the base venue and a Coinbase fixture configuration. The runner writes that configuration to `coinbase.json` in the scenario scratch directory and names it in `STENDAR_VERIFICATION_COINBASE_CONFIG`.
 
-The fixture serves portfolio `4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56` of type `DEFAULT` with view and trade permissions and no transfer permission. It holds 10000 USD and no BTC. `BTC-USD` has base increment and minimum 0.00000001, quote increment 0.01, a 59990 bid and a 60010 ask. The taker fee rate is 0.006. The first created order fills 0.001 at 60010 with commission 0.36006. The second fills 0.001 at 59990 with commission 0.35994.
+The fixture serves portfolio `4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56` of type `DEFAULT` with view and trade permissions and no transfer permission. It holds 10000 USD and no BTC. `BTC-USD` has base increment and minimum 0.00000001, quote increment 0.01, price increment 1, a 59990 bid and a 60010 ask. The price increment differs from the quote increment so that a worst price rounded to the wrong step fails the scenario. The taker fee rate is 0.006. The first created order fills 0.001 at 60010 with commission 0.36006. The second fills 0.001 at 59990 with commission 0.35994.
 
 The verifier generates one P-256 key when it loads the scenario, puts only the public key in the configuration, and registers the private key, the key name, and the key fingerprint as run secrets.
 
 The steps run in this order:
 
-1. The helper enrolls and verifies the audit chain. It issues an agent credential with the financial agent scopes, writes it to the scratch credential file `verifier-market-agent`, and uses it to wait for trusted time.
+1. The helper enrolls and verifies the audit chain. It issues an agent credential with the financial agent scopes and `connections:read`, writes it to the scratch credential file `verifier-market-agent`, and uses it to wait for trusted time.
 2. The human runs `connections add coinbase` with the passphrase on stdin and the private key on descriptor 3. The helper waits until `stendar connections show` reports a successful observation and reads the connection's books account and observation health.
 3. The human runs `enable-live` at a pseudo-terminal through util-linux `script`. It types the passphrase at `Login passphrase: ` and `enable` at `Type enable to continue: `. The helper reads the controls.
-4. The helper starts the built MCP stdio server with `--credential verifier-market-agent` and, as the agent, calls `stendar_exchange_plan` and `stendar_plan_propose` for the buy. The human approves at a pseudo-terminal the way [proposal decisions](proposal-decision.md) do. The helper polls `stendar actions show` until the action ends and reads the fixture's newest order.
+4. The helper starts the built MCP stdio server with `--credential verifier-market-agent` and, as the agent, calls `stendar_query` for `connections.list` and `exchange.quote.read`, then `stendar_exchange_plan` with no worst price and `stendar_plan_propose` for the buy. The human approves at a pseudo-terminal the way [proposal decisions](proposal-decision.md) do, and the helper checks the terms shown there for the `Worst price set by` row. The helper polls `stendar actions show` until the action ends and reads the fixture's newest order.
 5. The human plans, proposes, and approves the sell with `stendar exchange plan`, `stendar exchange propose`, and `stendar proposals decide`, and the helper reads the result the same way.
 6. The human reads `stendar actions list`, `stendar actions show` for the buy, and the three books.
 7. The human obtains stop and resume authority at `global`, stops at `global`, then plans and proposes another buy. The helper reads the action and counts the fixture's create requests before and after. The human resumes at `global`.
@@ -108,7 +109,8 @@ The steps run in this order:
 The feature passes when:
 
 - `market-connection-added-and-enabled`: `connections add coinbase` exits 0, the connection is `active` on `verification_fixture`, its books account is `coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56`, its observation is `healthy`, and `enable-live` asks for `enable`, exits 0 with `capability-controls-changed`, and leaves `market` as the only live order type.
-- `market-agent-buy-by-quote-notional`: the agent's plan is `planned` with quantity 0.001, its proposal is `accepted`, the decision is `approved_once`, and the action ends `succeeded` with 0.001 filled. The fixture's order for it is a `BUY` `SOR_LIMIT_IOC` order of 0.001 with limit price 60100.
+- `market-agent-buy-by-quote-notional`: the agent's plan is `planned` with quantity 0.001, its proposal is `accepted`, the decision is `approved_once`, and the action ends `succeeded` with 0.001 filled. The fixture's order for it is a `BUY` `SOR_LIMIT_IOC` order of 0.001 with limit price 60610.
+- `market-agent-finds-account-and-worst-price`: the agent's `connections.list` query gives the account `coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56`, its `exchange.quote.read` query gives the bid 59990 and the ask 60010, the plan's text result gives the price bound 60610, the ask plus 1% rounded down to the price increment, with `priceBoundSetBy` `stendar`, `priceBoundQuote` 60010, and `priceBoundMargin` 0.01, and the approval terms show `Worst price set by: "Stendar, from the ask of 60010 USD plus a 1% margin"`.
 - `market-human-sell-by-quantity`: the same holds for the human's sell, with a `SELL` order of 0.001 limited at 59900.
 - `market-actions-and-books`: `actions list` shows two `succeeded` actions, `actions show` reads the buy as `succeeded`, and the books hold two orders, the fills 0.001 at 60010 and 0.001 at 59990, and the fees 0.36006 and 0.35994.
 - `market-global-stop-denies`: both `emergency authority` commands print `emergency-authority-granted`, the stop prints `stopped`, the proposal under the stop is accepted and `denied` with `EMERGENCY_STOP`, the fixture receives no create request during the stop, and the resume prints `resumed`.
@@ -125,6 +127,7 @@ Evidence:
 - `market-05-agent-buy-plan-propose.json`
 - `market-05-agent-mcp-stderr.log`
 - `market-06-buy-decide-final.json`
+- `market-06-buy-worst-price.json`
 - `market-07-human-sell-plan-propose.json`
 - `market-08-sell-decide-final.json`
 - `market-09-actions-books.json`

@@ -149,6 +149,7 @@ await Effect.runPromise(
       const persistence = makeAuditPersistence({ resource, access });
       const controls = createControlChangeOwner({
         activeGrants: noActiveGrants,
+        proposalCompleters: {},
         resource,
         access,
         clock,

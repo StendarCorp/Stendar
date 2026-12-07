@@ -297,7 +297,7 @@ describe('a registered command that a second stop signal cuts off at a later cha
     },
     {
       command: 'mcp setup',
-      argv: () => ['mcp', 'setup', 'claude-code'],
+      argv: () => ['mcp', 'setup', 'claude-code', '--print-only'],
       step: 'authority.decision.accept',
       names: requestId,
     },
@@ -335,7 +335,7 @@ describe('a registered command that a second stop signal cuts off at a later cha
 
   it.each([
     { command: 'credential issue', argv: credentialIssue },
-    { command: 'mcp setup', argv: () => ['mcp', 'setup', 'claude-code'] },
+    { command: 'mcp setup', argv: () => ['mcp', 'setup', 'claude-code', '--print-only'] },
   ])(
     '$command stopped while it reveals the issued secret names that credential once, says its secret cannot be shown again, tells how to revoke it, and exits 143',
     async ({ argv }) => {

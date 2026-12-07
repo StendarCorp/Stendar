@@ -31,6 +31,8 @@ import { runIntegrationArgv } from '../src/integration/index.ts';
 import { localCredentialStore } from '../src/integration/credential-store.ts';
 import { agentClientDefaultScopes } from '../src/integration/agent-credential-issuance.ts';
 import { runMcpSetupCommand } from '../src/integration/mcp-setup.ts';
+import { nodeMcpClientHost } from '../src/integration/mcp-client-host.ts';
+import { noWindowsMounts } from '../src/integration/host-platform.ts';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
 import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/lifecycle';
 import {
@@ -141,6 +143,7 @@ const capabilityControlsDocument = {
     rollingOrderCount: { kind: 'value', count: 20, windowMilliseconds: 3_600_000 },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const defaultControlsDocument = {
@@ -154,6 +157,7 @@ const defaultControlsDocument = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const matchesAll = {
@@ -697,6 +701,7 @@ const attendanceAsked = async (): Promise<number> => {
           launcher: '/usr/local/bin/stendar-mcp-stdio',
           host: { kind: 'linux' },
           target: { kind: 'own-account' },
+          printOnly: true,
         },
         {
           stdout: process.stdout,
@@ -706,6 +711,10 @@ const attendanceAsked = async (): Promise<number> => {
           credentialStore: (setup) =>
             localCredentialStore(setup.credentialFile, nodeStateFileSystem),
           input: { stdin: process.stdin, stdinIsTTY: process.stdin.isTTY === true },
+          clientConfig: nodeMcpClientHost({
+            env: { HOME: root, PATH: '' },
+            windowsMounts: noWindowsMounts,
+          }),
         },
       ),
     );

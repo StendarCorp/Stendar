@@ -58,7 +58,7 @@ The feature passes when:
 - `connection-observation-coherent-snapshot`: the balances after enrollment are exactly the A balances, each with posture `verification_fixture`.
 - `connection-observation-idempotent`: the first refresh is `accepted`, and the balance rows, including their observation IDs, and the audit event types are unchanged.
 - `connection-observation-change-publishes-once`: the second refresh is `accepted`, the balances equal B, BTC has a new observation, USD keeps its observation, and the audit log gains exactly one `books.connection-observation.published`.
-- `connection-agent-view-limited`: the agent's `connections.read` returns `visible` with view `agent` and exactly the fields `accountKind`, `blockedReason`, `canTrade`, `connectionId`, `connectorId`, `connectorRevision`, `providerAccountRef`, `rail`, `settlementAsset`, `state`, and `version`.
+- `connection-agent-view-limited`: the agent's `connections.read` returns `visible` with view `agent` and exactly the fields `accountId`, `accountKind`, `blockedReason`, `canTrade`, `connectionId`, `connectorId`, `connectorRevision`, `providerAccountRef`, `rail`, `settlementAsset`, `state`, and `version`.
 - `connection-disconnect-removes-key`: the disconnect is `accepted`, the connection reads `disconnected`, and the fixture records no request in the 3 seconds after the disconnect.
 - `audit-intact`: the audit chain verifies at the start and at the end.
 - `connection-custody-empty`: after the daemon stops, custody lists no `provider-credential` handle.

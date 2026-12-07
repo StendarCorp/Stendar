@@ -276,7 +276,7 @@ A repeat of `action.propose` with the same idempotency key and the same plan ret
 
 The human grants an agent credential one or more scopes. These seven cover the financial operations:
 
-- `exchange:plan` lets the agent call `exchange.plan` to build an inert plan with a preview and a policy expectation.
+- `exchange:plan` lets the agent call `exchange.plan` to build an inert plan with a preview and a policy expectation, and `exchange.quote.read` to read the venue's current bid and ask for a pair.
 - `actions:propose` lets the agent propose a stored plan as an action.
 - `actions:read` lets the agent read and list its actions and wait on an action record.
 - `actions:cancel` lets the agent request cancellation of an action and withdraw a pending proposal.

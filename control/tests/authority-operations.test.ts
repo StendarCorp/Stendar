@@ -431,6 +431,7 @@ const withOperations = async <A>(
         };
         const controlChanges = createControlChangeOwner({
           activeGrants: noActiveGrants,
+          proposalCompleters: {},
           resource,
           access,
           clock,

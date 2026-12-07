@@ -247,6 +247,7 @@ describe('Coinbase exchange binding identity and capability facts', () => {
         rollingOrderCount: { kind: 'unbounded' },
       },
       weakRecovery: 'accepted',
+      worstPriceMargin: parseDecimal('0.01'),
     };
     const valuation: ValuationBasisReader = {
       basisFor: (request) =>
@@ -277,7 +278,7 @@ describe('Coinbase exchange binding identity and capability facts', () => {
           product: Effect.succeed({
             baseIncrement: parseDecimal('0.00000001'),
             baseMinSize: parseDecimal('0.000001'),
-            quoteIncrement: parseDecimal('0.01'),
+            priceIncrement: parseDecimal('0.01'),
             status: 'online',
           }),
           previewOrder: Effect.succeed({
@@ -592,7 +593,7 @@ describe('Coinbase exchange binding account (RB-656-1)', () => {
     product: Effect.succeed({
       baseIncrement: parseDecimal('0.00000001'),
       baseMinSize: parseDecimal('0.000001'),
-      quoteIncrement: parseDecimal('0.01'),
+      priceIncrement: parseDecimal('0.01'),
       status: 'online',
     }),
   } satisfies Replies;
@@ -822,11 +823,11 @@ describe('Coinbase exchange binding planning context and provider preview', () =
   const product = Effect.succeed({
     baseIncrement: parseDecimal('0.00000001'),
     baseMinSize: parseDecimal('0.000001'),
-    quoteIncrement: parseDecimal('0.01'),
+    priceIncrement: parseDecimal('0.1'),
     status: 'online',
   });
 
-  it('returns the taker fee rate, the product size rules, and the connection settlement asset and trade permission', async () => {
+  it('returns the taker fee rate, the product size rules and price increment, and the connection settlement asset and trade permission', async () => {
     const { binding, calls } = recordingBinding({
       connection: { ...connection, settlementAsset: 'USD', canTrade: false },
       replies: { transactionSummary: summary, product },
@@ -843,6 +844,7 @@ describe('Coinbase exchange binding planning context and provider preview', () =
       feeRate: '0.006',
       baseIncrement: '0.00000001',
       baseMinimumSize: '0.000001',
+      priceIncrement: '0.1',
     });
     expect(callsTo(calls, 'product')).toStrictEqual(['BTC-USD']);
   });
@@ -1869,6 +1871,7 @@ describe('Coinbase market orders capped at the plan worst price, from plan to in
       rollingOrderCount: { kind: 'unbounded' },
     },
     weakRecovery: 'accepted',
+    worstPriceMargin: parseDecimal('0.01'),
   };
   const valuation: ValuationBasisReader = {
     basisFor: (request) =>
@@ -1900,7 +1903,7 @@ describe('Coinbase market orders capped at the plan worst price, from plan to in
         product: Effect.succeed({
           baseIncrement: parseDecimal('0.00000001'),
           baseMinSize: parseDecimal('0.000001'),
-          quoteIncrement: parseDecimal('0.01'),
+          priceIncrement: parseDecimal('0.01'),
           status: 'online',
         }),
         previewOrder: Effect.succeed({

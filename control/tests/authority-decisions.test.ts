@@ -321,6 +321,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
         };
         const owner = createControlChangeOwner({
           activeGrants: noActiveGrants,
+          proposalCompleters: {},
           resource,
           access,
           clock,

@@ -1085,6 +1085,7 @@ describe('Coinbase fixture order configuration', () => {
             baseIncrement: '0.00000001',
             baseMinimumSize: '0.00000001',
             quoteIncrement: '0.01',
+            priceIncrement: '0.01',
           },
         ],
         feeRates: { maker: '0.004', taker: '0.006' },
@@ -1155,6 +1156,7 @@ describe('Coinbase fixture order configuration', () => {
             baseIncrement: '0.01',
             baseMinimumSize: '0.01',
             quoteIncrement: '0.01',
+            priceIncrement: '0.01',
           },
         ],
       },
@@ -1167,6 +1169,7 @@ describe('Coinbase fixture order configuration', () => {
           baseIncrement: '0.01',
           baseMinimumSize: '0.01',
           quoteIncrement: '0.01',
+          priceIncrement: '0.01',
         })),
       },
     ],
@@ -1967,6 +1970,7 @@ describe('Coinbase fixture order behavior', () => {
         baseIncrement: '0.00000001',
         baseMinimumSize: '0.00000001',
         quoteIncrement: '0.01',
+        priceIncrement: '0.05',
       },
     ],
     feeRates: { maker: '0.004', taker: '0.006' },
@@ -2086,7 +2090,7 @@ describe('Coinbase fixture order behavior', () => {
     expect((await readOrders(stateDirectory)).orders).toEqual([]);
   });
 
-  it('answers the transaction summary with the configured maker and taker rates and the product read with the configured sizing rules', async () => {
+  it('answers the transaction summary with the configured maker and taker rates and the product read with the configured sizing rules and a price increment apart from the quote increment', async () => {
     const { fixture, key } = await orderFixture({ overrides: pricing });
 
     const summary = await send(
@@ -2110,6 +2114,7 @@ describe('Coinbase fixture order behavior', () => {
       base_increment: '0.00000001',
       base_min_size: '0.00000001',
       quote_increment: '0.01',
+      price_increment: '0.05',
       base_currency_id: 'BTC',
       quote_currency_id: 'USD',
       status: 'online',

@@ -267,6 +267,22 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
     });
   });
 
+  describe('receivedSignal', () => {
+    it('names no signal before one arrives, then the first signal, so a caller can refuse to start work after it', async () => {
+      const { holdTermination, receivedSignal } = await freshModule();
+      const hold = holdTermination(() => undefined);
+      const before = receivedSignal();
+
+      process.emit('SIGTERM', 'SIGTERM');
+      process.emit('SIGINT', 'SIGINT');
+      const after = receivedSignal();
+      hold.release();
+      await exited;
+
+      expect({ before, after }).toEqual({ before: undefined, after: 'SIGTERM' });
+    });
+  });
+
   describe('exitingOnTermination', () => {
     it('returns the value and removes its handlers when the effect settles first', async () => {
       const { exitingOnTermination } = await freshModule();

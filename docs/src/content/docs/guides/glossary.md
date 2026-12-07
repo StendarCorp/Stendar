@@ -163,4 +163,4 @@ A capability control that every Coinbase plan needs set to `accepted`. Coinbase 
 
 ## Worst price
 
-The price bound of a market order. For a buy, it is the highest price per unit that the order accepts. For a sell, it is the lowest. Stendar uses it to size an order from a `quoteNotional` and to work out the worst-case notional. See [Live trading controls](/guides/live-controls/).
+The price bound of a market order. For a buy, it is the highest price per unit that the order accepts. For a sell, it is the lowest. Stendar uses it to size an order from a `quoteNotional` and to work out the worst-case notional. When a plan gives none, Stendar sets it from the live quote and the connection's `worstPriceMargin`. See [Live trading controls](/guides/live-controls/).

@@ -10,11 +10,13 @@ import {
 import {
   CAPABILITY_CONTROLS_PERSISTENCE_DEFINITIONS,
   applyAcceptedCapabilityControls,
+  completeCapabilityControlsChange,
   readCapabilityControlsDecisionBaseline,
 } from '@stendar/control/authority/capability-controls/assembly';
 import {
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   type ControlChangeActiveGrantReaders,
+  type ControlChangeProposalCompleters,
 } from '@stendar/control/authority/control-changes/assembly';
 import type {
   ControlChangeAcceptanceAppliers,
@@ -167,6 +169,10 @@ export const controlChangeActiveGrantReaders: ControlChangeActiveGrantReaders = 
 
 export const m5DecisionBaselines: ControlChangeDecisionBaselines = {
   change_capability_controls: readCapabilityControlsDecisionBaseline,
+};
+
+export const m5ProposalCompleters: ControlChangeProposalCompleters = {
+  change_capability_controls: completeCapabilityControlsChange,
 };
 
 export type ExecutionBindingPostureRejection =
