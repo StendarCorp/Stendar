@@ -40,3 +40,16 @@ The tests in [doctor-command.test.ts](../../../../interfaces/cli/tests/doctor-co
 
 - `records $reason when $when, and doctor shows the step of its row` with the `migration_blocked` case
 - `tells the person which build to run, when to start over, and when to keep the state for support when it finds a changed migration history`
+
+## Call record and diagnostics cleanup
+
+The daemon keeps a local call record without request inputs. The following focused tests cover this behavior. The workspace and installed end-state runs do not check the call record itself.
+
+- [Call record tests](../../../../apps/local-runtime/tests/redesign/call-record.test.ts) check that an answered call is recorded without its input and that crossing the size cap moves the active record to the previous file and starts a new one.
+- [Listener tests](../../../../apps/local-runtime/tests/redesign/client-protocol-listener-call-record.test.ts) check which outcomes and refusals are recorded and what the record excludes.
+- [Writer tests](../../../../apps/local-runtime/tests/redesign/call-record-writer.test.ts) check batching, bounded waits, and write failures.
+- [Diagnostics command tests](../../../../interfaces/cli/tests/diagnostics-commands.test.ts) check that `stendar diagnostics clear` removes the current and previous call record files.
+
+The diagnostics suite also checks that a diagnostic reference no longer resolves after clearing. The [daemon log tests](../../../../interfaces/cli/tests/daemon-log.test.ts) check that clearing empties the active daemon log in place, deletes its previous file, and leaves the daemon running.
+
+The [support bundle](support-bundle.md) excludes the call record by design. Its verification scenario does not assert that exclusion.
