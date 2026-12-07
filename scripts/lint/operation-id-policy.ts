@@ -1,10 +1,35 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import {
+  enumerateWorkspacePackages,
+  parseWorkspaceGlobs,
+} from '../open-source/check-readiness-classifications.ts';
 import type { Node, Plugin } from './plugin-api.ts';
 
 const workspaceRoot = resolve(import.meta.dirname, '../..');
 
-const operationDefiningSources = ['control/src', 'harness', 'features', 'sdk', 'ai'];
+export const excludedWorkspaceRoots: ReadonlySet<string> = new Set([
+  'interfaces',
+  'apps',
+  'tooling',
+  'docs',
+]);
+
+const excludedByName = (path: string): boolean =>
+  excludedWorkspaceRoots.has(path.split('/')[0] ?? path);
+
+const workspaceYaml = (root: string): string =>
+  readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
+
+export const operationIdSources = (
+  root: string = workspaceRoot,
+): { readonly scanned: readonly string[]; readonly excluded: readonly string[] } => {
+  const globs = parseWorkspaceGlobs(workspaceYaml(root));
+  return {
+    scanned: globs.filter((glob) => !excludedByName(glob)),
+    excluded: globs.filter(excludedByName),
+  };
+};
 
 const skippedDirectories: ReadonlySet<string> = new Set(['node_modules', 'dist', 'tests']);
 
@@ -34,10 +59,11 @@ const definedIn = (source: string): readonly string[] => [
   ...Array.from(source.matchAll(operationIdField), (match) => match[2] ?? ''),
 ];
 
-export const definedOperationIdentifiers = (): ReadonlySet<string> =>
+export const definedOperationIdentifiers = (root: string = workspaceRoot): ReadonlySet<string> =>
   new Set(
-    operationDefiningSources
-      .flatMap((source) => typeScriptFiles(join(workspaceRoot, source)))
+    enumerateWorkspacePackages(root, workspaceYaml(root))
+      .filter((workspacePackage) => !excludedByName(workspacePackage))
+      .flatMap((workspacePackage) => typeScriptFiles(join(root, workspacePackage)))
       .flatMap((path) => definedIn(readFileSync(path, 'utf8')))
       .filter((value) => dottedIdentifier.test(value)),
   );
