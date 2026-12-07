@@ -53,7 +53,7 @@ The client has one `stendar` entry, so a setup with `--name` points that entry a
 
 When setup cannot read the client's entry, it exits `2` and issues nothing. The message says what to fix and gives the `--print-only` form of the command. Stendar never rewrites a file it cannot parse, so fix the file or move it aside, then run setup again.
 
-When the change fails after setup issued the credential, setup keeps the credential and its file, prints the entry to add yourself, and exits `2`. `clientConfig` then has `kind` `not-written`, a `reason`, and the `message`.
+When the change fails after setup issued the credential, setup keeps the credential and its file, prints the entry to add yourself, and exits `2`. `clientConfig` then has `kind` `not-written`, a `reason`, and the `message`. When a step that handles the credential itself also failed, its code wins over that `2`, so setup exits `3` when the card approval step failed and `6` when that step's answer was lost.
 
 | Code before issuing            | `clientConfig.reason` after issuing | Cause                                                                                                                                                                                                      |
 | ------------------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

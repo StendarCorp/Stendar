@@ -694,13 +694,13 @@ const report = (
       '',
     ].join('\n'),
   );
-  const issuedExit = issuedExitCode(runtime, setupIssuance(command), input);
-  return issuedCardApprovalsExitCode(
-    issuedExit === integrationExitCodes.success && clientConfig.kind === 'not-written'
-      ? integrationExitCodes.rejection
-      : issuedExit,
+  const issuedExit = issuedCardApprovalsExitCode(
+    issuedExitCode(runtime, setupIssuance(command), input),
     cards,
   );
+  return issuedExit === integrationExitCodes.success && clientConfig.kind === 'not-written'
+    ? integrationExitCodes.rejection
+    : issuedExit;
 };
 
 const readList = (

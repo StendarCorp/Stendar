@@ -1613,6 +1613,32 @@ describe('stendar mcp setup card approvals', () => {
       'Stendar could not tell whether card approvals turned on for codex. Check with: stendar credential list',
     );
   });
+
+  it('exits 6 for the lost card answer rather than 2 for the client that did not add the entry, when both fail', async () => {
+    const setup = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon({
+        failAt: {
+          operationId: 'authority.agent-card-approvals.set',
+          failure: (operationId, identity) =>
+            outcomeUnknownAt(timedOutAnswer, operationId, identity, true),
+        },
+      }),
+      nodeStateFileSystem,
+      undefined,
+      fakeClients(configDirectory, {
+        answer: () => ({ kind: 'exited', code: 1, stdout: '', stderr: 'permission denied\n' }),
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(6);
+    expect(setup.result).toMatchObject({
+      clientConfig: { kind: 'not-written', reason: 'client-command-failed' },
+    });
+    expect(setup.stderr).toContain(
+      'Stendar could not tell whether card approvals turned on for claude-code. Check with: stendar credential list',
+    );
+  });
 });
 
 describe('stendar mcp setup replaced credentials', () => {
