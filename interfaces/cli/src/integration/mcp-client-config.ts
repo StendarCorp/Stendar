@@ -474,8 +474,8 @@ const readCodex = async (host: McpClientHost, program: string): Promise<CodexRea
     parsed = JSON.parse(run.stdout);
   } catch {
     return refused(
-      'config-unreadable',
-      `${posixCommand([program, ...codexGet])} printed no JSON entry.`,
+      'client-command-failed',
+      `${posixCommand([program, ...codexGet])} exited 0 but printed no JSON entry: ${clipped(run.stdout)}`,
     );
   }
   return { kind: 'read', current: { kind: 'present', entry: parsed } };

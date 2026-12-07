@@ -23,7 +23,7 @@ This page starts with the problems people hit most often and how to fix each one
 
 - `MCP_CLIENT_NOT_FOUND` means no `claude` or `codex` program is on PATH. Install the client, or add the folder that holds the program to PATH, then run setup again.
 - `MCP_CLIENT_CONFIG_UNREADABLE` means the client's file could not be read. For Claude Code and Cursor, the message names `~/.claude.json` or `~/.cursor/mcp.json` and the JSON error. For Codex, it holds what `codex mcp get stendar --json` printed, such as a TOML error in `~/.codex/config.toml`. Stendar never rewrites a file it cannot parse. Fix the file, or move it aside, then run setup again.
-- `MCP_CLIENT_COMMAND_FAILED` means `claude` or `codex` did not start, did not finish within 30 seconds, or was stopped by a signal, or that `codex mcp get` exited non-zero for a reason other than its configuration. The message holds what the program printed.
+- `MCP_CLIENT_COMMAND_FAILED` means `claude` or `codex` did not start, did not finish within 30 seconds, or was stopped by a signal, or that `codex mcp get` exited non-zero for a reason other than its configuration or printed no JSON. The message holds what the program printed.
 
 To connect the client now without fixing its configuration, run the `--print-only` command that the message gives and add the printed entry yourself.
 

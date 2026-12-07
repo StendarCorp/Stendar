@@ -595,6 +595,23 @@ describe('the stendar entry in Codex', () => {
     });
   });
 
+  it('reports a codex mcp get that prints no JSON as a failed command, not a broken configuration', async () => {
+    const clients = fakeClients(root, {
+      answer: (call) =>
+        call.args[1] === 'get'
+          ? { kind: 'exited', code: 0, stdout: 'stendar\n  enabled: true\n', stderr: '' }
+          : undefined,
+    });
+
+    const checked = await checkClientConfig(writePlan('codex'), clients.host);
+
+    expect(checked).toEqual({
+      kind: 'refused',
+      reason: 'client-command-failed',
+      message: matching.stringContaining('printed no JSON entry'),
+    });
+  });
+
   it('refuses before anything runs when no codex program is on PATH', async () => {
     const clients = fakeClients(root, { missing: ['codex'] });
 
