@@ -19,6 +19,7 @@ import {
   checkClientConfig,
   planClientConfig,
   type ClientConfigPlan,
+  type ClientRun,
   type McpClient,
 } from '../src/integration/mcp-client-config.js';
 import { codexGetJson, fakeClients } from './mcp-fake-clients.js';
@@ -53,6 +54,8 @@ const writeJson = (file: string, value: unknown) => {
 };
 
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8'));
+
+const overdue: ClientRun = { kind: 'failed', message: 'it did not finish within 30 seconds' };
 
 describe('planning where the stendar entry goes', () => {
   const plan = (overrides: Partial<Parameters<typeof planClientConfig>[0]>) =>
@@ -429,7 +432,7 @@ describe('the stendar entry in Claude Code', () => {
       expect(outcome).toEqual({
         kind: 'not-written',
         reason: 'client-command-failed',
-        message: matching.stringContaining('put the old stendar entry back as it was'),
+        message: matching.stringContaining('put it back as it was'),
         previous: old,
       });
     });
@@ -450,6 +453,67 @@ describe('the stendar entry in Claude Code', () => {
         kind: 'not-written',
         reason: 'client-command-failed',
         message: matching.stringContaining('could not put it back'),
+        previous: old,
+      });
+    });
+  });
+
+  describe('when a claude command changes .claude.json and then fails', () => {
+    const old = { type: 'stdio', command: '/old/stendar-mcp-stdio', args: [], env: {} };
+    const failsAfter =
+      (verb: string) =>
+      (call: { readonly args: readonly string[] }, ran: ClientRun): ClientRun =>
+        call.args[1] === verb ? overdue : ran;
+
+    it('puts the old entry back when claude mcp remove took it out', async () => {
+      const clients = fakeClients(root, { finish: failsAfter('remove') });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(readJson(clients.host.claudeCodeConfig)).toEqual({ mcpServers: { stendar: old } });
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('put it back as it was'),
+        previous: old,
+      });
+    });
+
+    it('reports the new entry as written when claude mcp add wrote it', async () => {
+      const clients = fakeClients(root, { finish: failsAfter('add') });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(readJson(clients.host.claudeCodeConfig)).toEqual({
+        mcpServers: { stendar: { type: 'stdio', ...serverFor('claude-code'), env: {} } },
+      });
+      expect(outcome).toEqual({
+        kind: 'written',
+        change: 'updated',
+        previous: old,
+        via: { kind: 'client-command', program: join(clients.bin, 'claude') },
+      });
+    });
+
+    it('reports the old entry as put back when claude mcp add-json wrote it', async () => {
+      const clients = fakeClients(root, {
+        answer: (call) =>
+          call.args[1] === 'add'
+            ? { kind: 'exited', code: 1, stdout: '', stderr: 'Claude Code config is locked\n' }
+            : undefined,
+        finish: failsAfter('add-json'),
+      });
+      writeJson(clients.host.claudeCodeConfig, { mcpServers: { stendar: old } });
+
+      const outcome = await applyClientConfig(writePlan('claude-code'), clients.host);
+
+      expect(readJson(clients.host.claudeCodeConfig)).toEqual({ mcpServers: { stendar: old } });
+      expect(outcome).toEqual({
+        kind: 'not-written',
+        reason: 'client-command-failed',
+        message: matching.stringContaining('put it back as it was'),
         previous: old,
       });
     });

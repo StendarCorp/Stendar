@@ -392,19 +392,16 @@ const claudeHolds = (host: McpClientHost, matches: (entry: unknown) => boolean):
   return read.kind === 'file' && read.current.kind === 'present' && matches(read.current.entry);
 };
 
-const addClaudeEntry = async (
+const ranInOrder = async (
   host: McpClientHost,
   program: string,
-  server: ServerEntry,
+  commands: readonly (readonly string[])[],
 ): Promise<Ran> => {
-  const added = await ranCleanly(host, program, claudeAddArgs(server));
-  if (added.kind === 'refused') return added;
-  return claudeHolds(host, (entry) => sameServer(entry, server))
-    ? added
-    : refused(
-        'not-confirmed',
-        `claude mcp add exited 0, but ${host.claudeCodeConfig} did not hold the new stendar entry when Stendar read it back.`,
-      );
+  for (const args of commands) {
+    const ran = await ranCleanly(host, program, args);
+    if (ran.kind === 'refused') return ran;
+  }
+  return { kind: 'ran' };
 };
 
 const restoreClaudeEntry = async (
@@ -414,16 +411,15 @@ const restoreClaudeEntry = async (
   failure: Refusal,
 ): Promise<NotWritten> => {
   const restored = await ranCleanly(host, program, claudeAddJsonArgs(previous));
-  const back =
-    restored.kind === 'ran' && claudeHolds(host, (entry) => isDeepStrictEqual(entry, previous));
+  const back = claudeHolds(host, (entry) => isDeepStrictEqual(entry, previous));
   const failed = /[.!?]$/u.test(failure.message) ? failure.message : `${failure.message}.`;
-  const removedFirst = `${failed} Stendar removed the old stendar entry before it ran claude mcp add`;
+  const gone = `${failed} When Stendar read ${host.claudeCodeConfig} again, the old stendar entry was gone`;
   return {
     kind: 'not-written',
     reason: failure.reason,
     message: back
-      ? `${removedFirst}, then put the old stendar entry back as it was.`
-      : `${removedFirst}, and could not put it back${restored.kind === 'refused' ? ` (${restored.message})` : ''}. The result holds the old entry as clientConfig.previous.`,
+      ? `${gone}, so Stendar put it back as it was.`
+      : `${gone}, and Stendar could not put it back${restored.kind === 'refused' ? ` (${restored.message})` : ''}. The result holds the old entry as clientConfig.previous.`,
     previous,
   };
 };
@@ -437,18 +433,33 @@ const writeClaudeCode = async (
   const read = readServersFile(host.claudeCodeConfig);
   if (read.kind === 'refused') return notWritten(read);
   const via: WriteRoute = { kind: 'client-command', program: program.path };
-  if (read.current.kind === 'absent') {
-    const added = await addClaudeEntry(host, program.path, server);
-    return added.kind === 'refused' ? notWritten(added) : { kind: 'written', via, change: 'added' };
+  const { current } = read;
+  if (current.kind === 'present' && sameServer(current.entry, server)) {
+    return { kind: 'written', via, change: 'unchanged' };
   }
-  const previous = read.current.entry;
-  if (sameServer(previous, server)) return { kind: 'written', via, change: 'unchanged' };
-  const removed = await ranCleanly(host, program.path, claudeRemove);
-  if (removed.kind === 'refused') return notWritten(removed);
-  const added = await addClaudeEntry(host, program.path, server);
-  return added.kind === 'refused'
-    ? restoreClaudeEntry(host, program.path, previous, added)
-    : { kind: 'written', via, change: 'updated', previous };
+  const add = claudeAddArgs(server);
+  const ran = await ranInOrder(
+    host,
+    program.path,
+    current.kind === 'present' ? [claudeRemove, add] : [add],
+  );
+  if (claudeHolds(host, (entry) => sameServer(entry, server))) {
+    return { kind: 'written', via, ...changeFrom(current) };
+  }
+  const failure =
+    ran.kind === 'refused'
+      ? ran
+      : refused(
+          'not-confirmed',
+          `claude mcp add exited 0, but ${host.claudeCodeConfig} did not hold the new stendar entry when Stendar read it back.`,
+        );
+  if (
+    current.kind === 'absent' ||
+    claudeHolds(host, (entry) => isDeepStrictEqual(entry, current.entry))
+  ) {
+    return notWritten(failure);
+  }
+  return restoreClaudeEntry(host, program.path, current.entry, failure);
 };
 
 const codexGet = ['mcp', 'get', mcpServerName, '--json'];

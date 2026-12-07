@@ -19,6 +19,7 @@ export interface FakeClientOptions {
   readonly codexEntry?: unknown;
   readonly codexConfigBroken?: boolean;
   readonly answer?: (call: ClientCall) => ClientRun | undefined;
+  readonly finish?: (call: ClientCall, ran: ClientRun) => ClientRun;
   readonly onRun?: (call: ClientCall) => void;
   readonly files?: StateFileSystem;
 }
@@ -123,7 +124,8 @@ export const fakeClients = (root: string, options: FakeClientOptions = {}): Fake
       options.onRun?.(call);
       const answered = options.answer?.(call);
       if (answered !== undefined) return answered;
-      return call.program === 'claude' ? fakeClaude(claudeCodeConfig, args) : fakeCodex(args);
+      const ran = call.program === 'claude' ? fakeClaude(claudeCodeConfig, args) : fakeCodex(args);
+      return options.finish === undefined ? ran : options.finish(call, ran);
     },
   };
   return { host, calls, bin, codexEntry: () => codexEntry };
