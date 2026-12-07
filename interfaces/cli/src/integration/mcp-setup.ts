@@ -71,13 +71,12 @@ import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
 import { localWork } from './local-work.js';
 import {
-  newCredentialCardApprovals,
-  newCredentialCardApprovalsExitCode,
+  issuedCardApprovals,
+  issuedCardApprovalsExitCode,
+  issuedCardApprovalsView,
   newCredentialCardApprovalsText,
-  newCredentialCardApprovalsView,
   readAgentCardApprovals,
-  type CardApprovalsView,
-  type NewCredentialCardApprovals,
+  type IssuedCardApprovals,
 } from './agent-card-approvals.js';
 
 const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
@@ -605,19 +604,10 @@ const setupIssuance = (command: ResolvedMcpSetupCommand): AgentIssuance => ({
 const offHostRouteUnknownNotice =
   'Stendar could not check whether an off-host approval route exists. Run stendar doctor to check it.';
 
-type SetupCardApprovals =
-  | { readonly kind: 'no-card-scope' }
-  | { readonly kind: 'card-scope'; readonly cards: NewCredentialCardApprovals };
-
-const cardApprovalsView = (cards: SetupCardApprovals): CardApprovalsView =>
-  cards.kind === 'no-card-scope'
-    ? { state: 'not_eligible' }
-    : newCredentialCardApprovalsView(cards.cards);
-
 const cardScopeText = (
   command: ResolvedMcpSetupCommand,
   credentialId: string,
-  cards: SetupCardApprovals,
+  cards: IssuedCardApprovals,
   now: number,
 ): string =>
   cards.kind === 'card-scope'
@@ -636,7 +626,7 @@ const report = (
   runtime: McpSetupRuntime,
   command: ResolvedMcpSetupCommand,
   input: IssuedAgentCredential,
-  cards: SetupCardApprovals,
+  cards: IssuedCardApprovals,
   offHostRoute: OffHostRoute,
 ): number => {
   const entries = clientEntries(command);
@@ -650,7 +640,7 @@ const report = (
     expiresAt: input.expiresAt,
     scopes: command.scopes,
     attendance: command.attendance,
-    cardApprovals: cardApprovalsView(cards),
+    cardApprovals: issuedCardApprovalsView(cards),
     ...replacementReport(input),
     directorySync: input.directorySync,
     entries,
@@ -676,10 +666,7 @@ const report = (
       '',
     ].join('\n'),
   );
-  const issuedCode = issuedExitCode(runtime, setupIssuance(command), input);
-  return issuedCode === integrationExitCodes.success && cards.kind === 'card-scope'
-    ? newCredentialCardApprovalsExitCode(cards.cards)
-    : issuedCode;
+  return issuedCardApprovalsExitCode(issuedExitCode(runtime, setupIssuance(command), input), cards);
 };
 
 const readList = (
@@ -916,18 +903,14 @@ const setUpWithStore = (
     () => runtime.credentialStore(command),
     (issued) =>
       Effect.gen(function* () {
-        const cards: SetupCardApprovals = holdsCardScope(command.scopes)
-          ? {
-              kind: 'card-scope',
-              cards: yield* newCredentialCardApprovals(runtime, runtime.connection, {
-                subject: command.name,
-                credentialId: issued.credentialId,
-                flags: { kind: 'not-given' },
-                firstTime: watchedDefault,
-                replaced: issued.replacedLookup,
-              }),
-            }
-          : { kind: 'no-card-scope' };
+        const cards = yield* issuedCardApprovals(runtime, runtime.connection, {
+          subject: command.name,
+          credentialId: issued.credentialId,
+          scopes: command.scopes,
+          flags: { kind: 'not-given' },
+          firstTime: watchedDefault,
+          replacedLookup: issued.replacedLookup,
+        });
         const offHostRoute = yield* offHostRouteOf(command, runtime);
         return report(runtime, command, issued, cards, offHostRoute);
       }),

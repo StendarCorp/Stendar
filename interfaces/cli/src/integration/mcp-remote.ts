@@ -101,15 +101,14 @@ import {
   cardApprovalsOnRequest,
   cardApprovalsOnWords,
   cardApprovalsViewOf,
-  newCredentialCardApprovals,
-  newCredentialCardApprovalsExitCode,
+  issuedCardApprovals,
+  issuedCardApprovalsExitCode,
+  issuedCardApprovalsView,
   newCredentialCardApprovalsText,
-  newCredentialCardApprovalsView,
   readAgentCardApprovals,
   type CardApprovalsFlags,
-  type CardApprovalsView,
+  type IssuedCardApprovals,
   type ListedAgents,
-  type NewCredentialCardApprovals,
 } from './agent-card-approvals.js';
 import { onAgentComputer } from './agent-computer.js';
 import {
@@ -837,37 +836,24 @@ const finishAdd =
       writeAddedToken(command, runtime, issuance, remote, home, issued, store, cards),
     );
 
-type RemoteCardApprovals =
-  | { readonly kind: 'no-card-scope' }
-  | { readonly kind: 'card-scope'; readonly cards: NewCredentialCardApprovals };
-
 const remoteCardApprovals = (
   command: AddCommand,
   runtime: McpRemoteRuntime,
   issued: IssuedAgentCredential,
-): Effect.Effect<RemoteCardApprovals> => {
-  if (!holdsCardScope(command.scopes)) return Effect.succeed({ kind: 'no-card-scope' });
-  return Effect.map(
-    newCredentialCardApprovals(runtime, runtime.connection, {
-      subject: command.name,
-      credentialId: issued.credentialId,
-      flags: command.cardApprovals,
-      firstTime: { kind: 'off' },
-      replaced: issued.replacedLookup,
-    }),
-    (cards): RemoteCardApprovals => ({ kind: 'card-scope', cards }),
-  );
-};
-
-const remoteCardView = (cards: RemoteCardApprovals): CardApprovalsView =>
-  cards.kind === 'no-card-scope'
-    ? { state: 'not_eligible' }
-    : newCredentialCardApprovalsView(cards.cards);
+): Effect.Effect<IssuedCardApprovals> =>
+  issuedCardApprovals(runtime, runtime.connection, {
+    subject: command.name,
+    credentialId: issued.credentialId,
+    scopes: command.scopes,
+    flags: command.cardApprovals,
+    firstTime: { kind: 'off' },
+    replacedLookup: issued.replacedLookup,
+  });
 
 const remoteCardText = (
   command: AddCommand,
   credentialId: string,
-  cards: RemoteCardApprovals,
+  cards: IssuedCardApprovals,
   now: number,
 ): readonly string[] =>
   cards.kind === 'no-card-scope'
@@ -893,7 +879,7 @@ const writeAddedToken = (
   home: string | undefined,
   issued: IssuedAgentCredential,
   store: RemoteCredentialStore,
-  cards: RemoteCardApprovals,
+  cards: IssuedCardApprovals,
 ): Effect.Effect<number, LocalWorkError> =>
   localWork('Writing the remote token file', async () => {
     const expiresAt = tokenExpiry(runtime.now(), command.lifetimeMilliseconds, issued.expiresAt);
@@ -924,7 +910,7 @@ const writeAddedToken = (
       expiresAt,
       credentialExpiresAt: issued.expiresAt,
       scopes: command.scopes,
-      cardApprovals: remoteCardView(cards),
+      cardApprovals: issuedCardApprovalsView(cards),
       server: serverOf(command),
       url: listenUrl(command.server),
       ...replacementReport(issued),
@@ -958,9 +944,7 @@ const writeAddedToken = (
     const issuedCode = issuedExitCode(runtime, issuance, issued);
     if (shown !== integrationExitCodes.success) return shown;
     if (serviceCode !== integrationExitCodes.success) return serviceCode;
-    return issuedCode === integrationExitCodes.success && cards.kind === 'card-scope'
-      ? newCredentialCardApprovalsExitCode(cards.cards)
-      : issuedCode;
+    return issuedCardApprovalsExitCode(issuedCode, cards);
   });
 
 const runAdd = (

@@ -486,7 +486,11 @@ export const listAgentCardApprovals = (
   } & AgentCardApprovalsListInput,
 ): Omit<AgentCardApprovalsListed, 'kind'> => {
   const now = Date.parse(input.recordedAt);
-  const named = input.credentialIds ?? [];
+  const credentialIdParameters = input.credentialIds ?? [];
+  const onlyCredentialIds =
+    input.credentialIds === undefined
+      ? ''
+      : ` AND c.id IN (${credentialIdParameters.map(() => '?').join(', ')})`;
   const listed = input.access
     .queryRows(
       context,
@@ -494,9 +498,9 @@ export const listAgentCardApprovals = (
        FROM stendar_identity_credentials c
        JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
        LEFT JOIN ${agentCardTable} a ON a.credential_id = c.id
-       WHERE c.revoked_at IS NULL${input.credentialIds === undefined ? '' : ` AND c.id IN (${named.map(() => '?').join(', ')})`}
+       WHERE c.revoked_at IS NULL${onlyCredentialIds}
        ORDER BY c.issued_at, c.id`,
-      named,
+      credentialIdParameters,
     )
     .filter((row) => storedScopesHoldCardScope(row.scopes_json))
     .map((row) => {

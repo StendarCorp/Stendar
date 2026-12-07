@@ -284,17 +284,22 @@ export const agentCardApprovalsText = (input: {
   return `card approvals on, ${cap}, ${end}${paused}`;
 };
 
+export const lowerAgentCardCap = (left: AgentCardCap, right: AgentCardCap): AgentCardCap => {
+  if (left.kind === 'none') return right;
+  if (right.kind === 'none') return left;
+  return compareDecimal(right.amount, left.amount) < 0 ? right : left;
+};
+
 export const lowerCardApprovalCap = (input: {
   readonly shared: CardApprovalCapSetting;
   readonly agent: AgentCardCap;
 }): CardApprovalCap => {
-  const shared: CardApprovalCap =
-    input.shared.kind === 'unset' ? { kind: 'unbounded' } : input.shared.cap;
-  if (input.agent.kind === 'none') return shared;
-  if (shared.kind === 'unbounded' || compareDecimal(input.agent.amount, shared.amount) < 0) {
-    return { kind: 'bounded', amount: input.agent.amount };
-  }
-  return shared;
+  const shared: AgentCardCap =
+    input.shared.kind === 'set' && input.shared.cap.kind === 'bounded'
+      ? input.shared.cap
+      : { kind: 'none' };
+  const lower = lowerAgentCardCap(shared, input.agent);
+  return lower.kind === 'none' ? { kind: 'unbounded' } : lower;
 };
 
 export type CardApprovalLimit =
