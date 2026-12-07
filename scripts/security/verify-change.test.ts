@@ -460,7 +460,7 @@ describe('real verifier setup failure cleanup', () => {
     for (const path of [temp, evidenceParent, bin]) mkdirSync(path, { mode: 0o700 });
     writeFileSync(
       join(bin, 'node'),
-      '#!/usr/bin/env bash\nprintf "v22.22.2 /fixture/node modules=127\\n"\n',
+      '#!/usr/bin/env bash\nprintf "v26.14.0 /fixture/node modules=147\\n"\n',
       { mode: 0o700 },
     );
     writeFileSync(

@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 type TerminationModule = typeof import('../src/resources/termination.js');
 
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-let before: Map<(typeof signals)[number], readonly NodeJS.SignalsListener[]>;
+let before: Map<
+  (typeof signals)[number],
+  ReturnType<typeof process.listeners<(typeof signals)[number]>>
+>;
 let exits: (number | undefined)[];
 let exited: Promise<number | undefined>;
 

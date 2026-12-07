@@ -56,7 +56,7 @@ const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   kernelRelease: () => nativeKernel,
   mountTable: () => linuxMounts,
   linuxUser: () => 'ada',
-  nodeVersion: () => 'v22.22.2',
+  nodeVersion: () => 'v26.14.0',
   windowsProfileDirectory: async (): Promise<WindowsProfileLookup> => ({
     kind: 'unavailable',
     reason: 'interop is disabled',
@@ -133,7 +133,7 @@ describe('stendar doctor platform report', () => {
     expect(resultOf(out).kind).toBe('doctor');
     expect(partOf(out, 'node')).toMatchObject({
       cause: 'node_supported',
-      subjectLabel: 'v22.22.2',
+      subjectLabel: 'v26.14.0',
     });
     expect(partOf(out, 'run_state')).toMatchObject({ cause: 'never_started' });
     expect(partOf(out, 'wsl_keep_alive')).toBeUndefined();

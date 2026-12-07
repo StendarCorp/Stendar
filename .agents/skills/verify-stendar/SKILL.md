@@ -30,7 +30,7 @@ bash .agents/skills/verify-stendar/helpers/verify-stendar.sh
 
 The helper:
 
-1. When `$HOME/.nvm/nvm.sh` exists, tries nvm to put the `.nvmrc` Node version first in `PATH`. Otherwise it uses the first `node` on `PATH`. Either way, it stops before building unless that Node is version 22 with ABI 127. Install the `.nvmrc` version to run the pinned runtime.
+1. When `$HOME/.nvm/nvm.sh` exists, tries nvm to put the `.nvmrc` Node version first in `PATH`. Otherwise it uses the first `node` on `PATH`. Either way, it stops before building unless that Node has the major version that `.nvmrc` names. Install the `.nvmrc` version to run the pinned runtime.
 2. Builds `local-runtime`, `@stendar/cli`, `@stendar/mcp`, and `@stendar/verification-venue` through Turbo so their workspace dependencies build first. `@stendar/relay`, which `paired-phone` starts, builds as a dependency of `local-runtime`.
 3. Creates a private scratch directory and evidence directory.
 4. Builds `@stendar/verify-stendar` and runs its scenario runner.

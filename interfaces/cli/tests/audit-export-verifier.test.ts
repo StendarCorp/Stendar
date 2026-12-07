@@ -1,4 +1,10 @@
-import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -120,7 +126,7 @@ const enrollEvidenceSigningLineage = (input: {
 const createCustody = (): ProtectedSecretCustodyResource => {
   let signingKey: {
     readonly publicKeyPem: string;
-    readonly privateKey: ReturnType<typeof generateKeyPairSync>['privateKey'];
+    readonly privateKey: KeyObject;
     readonly fingerprint: string;
   } | null = null;
   const publicMaterial = () => {

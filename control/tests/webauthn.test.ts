@@ -22,7 +22,7 @@ const base64url = (bytes: Uint8Array): string => {
   return text;
 };
 
-const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
+const utf8 = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 
 const fromBase64url = (text: string): Uint8Array =>
   Uint8Array.from(
@@ -35,7 +35,7 @@ const fromBase64url = (text: string): Uint8Array =>
     (character) => character.charCodeAt(0),
   );
 
-const concat = (...parts: readonly Uint8Array[]): Uint8Array => {
+const concat = (...parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
   const total = parts.reduce((sum, part) => sum + part.length, 0);
   const joined = new Uint8Array(total);
   let at = 0;
@@ -46,7 +46,7 @@ const concat = (...parts: readonly Uint8Array[]): Uint8Array => {
   return joined;
 };
 
-const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> =>
+const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 
 const cborHead = (major: number, value: number): Uint8Array => {
@@ -131,7 +131,8 @@ const clientData = (input: {
   readonly challenge: string;
   readonly origin: string;
   readonly crossOrigin?: boolean;
-}): Uint8Array => utf8(JSON.stringify({ ...input, crossOrigin: input.crossOrigin ?? false }));
+}): Uint8Array<ArrayBuffer> =>
+  utf8(JSON.stringify({ ...input, crossOrigin: input.crossOrigin ?? false }));
 
 type SubtleKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
 
@@ -163,7 +164,10 @@ const newKeyPair = async (): Promise<KeyPair> => {
   };
 };
 
-const derSignature = async (key: SubtleKey, signed: Uint8Array): Promise<Uint8Array> => {
+const derSignature = async (
+  key: SubtleKey,
+  signed: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array> => {
   const raw = new Uint8Array(
     await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, signed),
   );

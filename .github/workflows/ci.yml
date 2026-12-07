@@ -61,6 +61,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
       - name: Install selection tools
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - name: Select work
@@ -174,6 +176,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -312,6 +316,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -449,6 +455,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Check open-source readiness classifications
         shell: bash
@@ -553,6 +561,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -654,6 +664,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -754,6 +766,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install report tools
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
@@ -811,6 +825,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -880,6 +896,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         run: |
@@ -983,6 +1001,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Locate the pnpm store
         id: pnpm-store

@@ -23,7 +23,11 @@ describe('pinned Node release artifact', () => {
     expect(
       nodeArtifact('linux_x64', {
         nvmrc: '22.23.5\n',
-        manifest: { version: '22.23.5', checksums: { linux_x64: 'a'.repeat(64) } },
+        manifest: {
+          version: '22.23.5',
+          corepack: { version: '0.36.0', integrity: `sha512-${'A'.repeat(86)}==` },
+          checksums: { linux_x64: 'a'.repeat(64) },
+        },
       }),
     ).toEqual({
       version: '22.23.5',
@@ -38,7 +42,11 @@ describe('pinned Node release artifact', () => {
     expect(() =>
       nodeArtifact('linux_x64', {
         nvmrc: '22.23.6\n',
-        manifest: { version: '22.23.5', checksums: { linux_x64: 'a'.repeat(64) } },
+        manifest: {
+          version: '22.23.5',
+          corepack: { version: '0.36.0', integrity: `sha512-${'A'.repeat(86)}==` },
+          checksums: { linux_x64: 'a'.repeat(64) },
+        },
       }),
     ).toThrow(
       '.nvmrc pins Node 22.23.6 but scripts/security/node-artifacts.json names 22.23.5; update both together',
@@ -50,7 +58,11 @@ describe('pinned Node release artifact', () => {
       expect(() =>
         nodeArtifact('linux_x64', {
           nvmrc: '22.23.5',
-          manifest: { version: '22.23.5', checksums },
+          manifest: {
+            version: '22.23.5',
+            corepack: { version: '0.36.0', integrity: `sha512-${'A'.repeat(86)}==` },
+            checksums,
+          },
         }),
       ).toThrow('scripts/security/node-artifacts.json has no Node artifact for linux_x64');
     }

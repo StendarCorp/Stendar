@@ -55,7 +55,7 @@ This section is the process for Stendar maintainers and the agents they run. It 
 
 ### Setup
 
-1. Use the Node version in `.nvmrc` and the package-manager version in root `package.json`.
+1. Use the Node version in `.nvmrc` and the package-manager version in root `package.json`. That Node does not ship Corepack, so run `node scripts/ci/install-corepack.ts` once to install the pinned version.
 2. Install with `pnpm install --frozen-lockfile`. An intentional dependency change updates the lockfile through the package manager, not by bypassing integrity checks.
 3. Human maintainers may opt into local hooks with `pnpm hooks:install`. This command writes `core.hooksPath`. Agents must not run it or write git config. `git config --get core.hooksPath` prints `.githooks` when the hooks are on.
 

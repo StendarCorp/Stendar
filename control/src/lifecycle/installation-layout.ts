@@ -173,7 +173,7 @@ const shortSocketRoot = '/tmp';
 
 const runtimeSocketPath = (input: {
   readonly platform: NodeJS.Platform;
-  readonly pathApi: path.PlatformPath;
+  readonly pathApi: typeof path;
   readonly stateDirectory: string;
 }): string => {
   const preferred = input.pathApi.join(input.stateDirectory, 'ipc', 'runtime.sock');

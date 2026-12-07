@@ -1297,3 +1297,24 @@ describe('nightly release tarball contents contracts', () => {
     expect(order.install).toBeGreaterThan(contents);
   });
 });
+
+describe('Corepack install contracts', () => {
+  it('installs the pinned Corepack after Node and before any step that runs corepack, in every job of every workflow', () => {
+    const unprepared = [...workflows().keys()].flatMap((name) =>
+      Object.entries(parsedWorkflow(name).jobs).flatMap(([job, entry]) => {
+        const steps = entry.steps ?? [];
+        const node = steps.findIndex((step) => step.uses?.startsWith('actions/setup-node@'));
+        const install = steps.findIndex(
+          (step) => step.run?.trim() === 'node scripts/ci/install-corepack.ts',
+        );
+        const firstUse = steps.findIndex((step) =>
+          /(?:^|[\s;&|(])corepack\s/u.test(step.run ?? ''),
+        );
+        const prepared = node !== -1 && node < install && install < firstUse;
+        return firstUse === -1 || prepared ? [] : [`${name} ${job}`];
+      }),
+    );
+
+    expect(unprepared).toEqual([]);
+  });
+});

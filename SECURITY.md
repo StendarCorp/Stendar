@@ -270,6 +270,10 @@ The publishing job attests to the tarball's build provenance on GitHub. Before u
 ## Supply-chain controls
 
 - Use frozen lockfile installs in CI and keep lockfile integrity fields committed.
+- Node 25 and later do not ship Corepack, so CI jobs and the relay image install
+  it from the npm registry outside the lockfile. `scripts/ci/install-corepack.ts`
+  installs only the version that `scripts/security/node-artifacts.json` pins, and
+  only after the tarball's SHA-512 matches the integrity pinned beside it.
 - Use reviewed registry dependencies. Do not add git URL dependencies, tarball URLs,
   or install lifecycle scripts without a documented security review. That review
   does not waive current forbidden dependency sources or package constraints;

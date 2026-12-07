@@ -1,4 +1,11 @@
-import { createHash, createHmac, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
 import {
   lstatSync,
   mkdtempSync,
@@ -187,7 +194,7 @@ const enrollEvidenceSigningLineage = (input: {
 const custody = (failSign = false): ProtectedSecretCustodyResource => {
   let signingKey: {
     readonly publicKeyPem: string;
-    readonly privateKey: ReturnType<typeof generateKeyPairSync>['privateKey'];
+    readonly privateKey: KeyObject;
     readonly fingerprint: string;
   } | null = null;
   const publicMaterial = () => {
