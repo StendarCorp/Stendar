@@ -917,6 +917,12 @@
           "sourcePath": "features/exchange/src/operations.ts",
           "targetInterface": "features/exchange/src/index.ts",
           "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "exchange.quote.read",
+          "sourcePath": "features/exchange/src/operations.ts",
+          "targetInterface": "features/exchange/src/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
         }
       ]
     },

@@ -468,6 +468,30 @@ describe('M5 operations in the production composition', () => {
     ).toMatchObject({ kind: 'planned', preview: { bindingId: connectionId } });
   }, 240_000);
 
+  it("lets an agent with exchange:plan read the Coinbase bid and ask for a connection's pair with exchange.quote.read, which its discovery lists, and stores no plan", async () => {
+    const { layout, daemon, secret, connectionId } = await permittedConnection();
+    const before = storedPlanCount(layout);
+
+    expect(await agentDiscovery(daemon, secret)).toContain('exchange.quote.read');
+    expect(
+      recordOf(
+        await invokeSecret(daemon, secret, 'exchange.quote.read', {
+          bindingId: connectionId,
+          accountId: `coinbase:fixture:${portfolioUuid}`,
+          baseAsset: 'BTC',
+          quoteAsset: 'USD',
+        }),
+      )?.output,
+    ).toEqual({
+      kind: 'quote',
+      instrumentId: 'BTC-USD',
+      bid: '99.5',
+      ask: '100.5',
+      observedAt: matching.any(String),
+    });
+    expect(storedPlanCount(layout)).toBe(before);
+  }, 240_000);
+
   it('searches Coinbase by client order ID for an order whose submission response was lost, in reconciliation and again when the agent cancels it, and never sends the order twice', async () => {
     const { layout, daemon, human, secret, connectionId, transport } = await permittedConnection();
     transport.answer('POST', `${brokerage}/orders`, json(500, {}));

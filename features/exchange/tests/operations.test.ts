@@ -38,6 +38,7 @@ import {
   createExchangeOperations,
   exchangeOperationScopeSources,
   exchangePlanContract,
+  exchangeQuoteReadContract,
   type ExchangeOperationsDependencies,
 } from '@stendar/feature-exchange/assembly';
 import { Effect } from 'effect';
@@ -211,18 +212,22 @@ const recordingStorePlan = (
   return { storePlan, calls };
 };
 
-const dispatcherFor = (dependencies: ExchangeOperationsDependencies) => {
+const dispatcherFor = (
+  dependencies: ExchangeOperationsDependencies,
+  operationId: 'exchange.plan' | 'exchange.quote.read' = 'exchange.plan',
+) => {
   const registry = makeOperationRegistry(
     createExchangeOperations(dependencies) as readonly OperationDefinition[],
   );
   const dispatcher = makeOperationDispatcher({
     registry,
-    disclosureProfiles: { 'exchange.plan.result': (output) => output },
+    disclosureProfiles: {
+      'exchange.plan.result': (output) => output,
+      'exchange.quote.read.result': (output) => output,
+    },
   });
-  const operation = registry.snapshot.operations.find(
-    (entry) => entry.operationId === 'exchange.plan',
-  );
-  if (operation === undefined) throw new Error('exchange.plan is not registered');
+  const operation = registry.snapshot.operations.find((entry) => entry.operationId === operationId);
+  if (operation === undefined) throw new Error(`${operationId} is not registered`);
   return (input: unknown, principal: VerifiedPrincipalContext = agentPrincipal) =>
     Effect.runPromise(
       dispatcher.dispatch({
@@ -261,7 +266,7 @@ const harness = ({
   const events: string[] = [];
   const { binding, quoteRequests } = recordingBinding(events, quote);
   const { storePlan, calls } = recordingStorePlan(events, respond);
-  const invoke = dispatcherFor({
+  const dependencies: ExchangeOperationsDependencies = {
     bindingSource: 'static',
     resolveBinding: ({ bindingId }) =>
       Effect.succeed(bindingId === binding.bindingId ? binding : null),
@@ -272,8 +277,10 @@ const harness = ({
       return { bindingId } as ReadOnlyAccess;
     },
     storePlan,
-  });
-  return { events, quoteRequests, calls, invoke };
+  };
+  const invoke = dispatcherFor(dependencies);
+  const readQuote = dispatcherFor(dependencies, 'exchange.quote.read');
+  return { events, quoteRequests, calls, invoke, readQuote };
 };
 
 const output = (result: unknown) => {
@@ -282,7 +289,7 @@ const output = (result: unknown) => {
 };
 
 describe('exchange.plan contract', () => {
-  it('passes the operation contract boundary and registers as the only exchange scope source', () => {
+  it('passes the operation contract boundary and registers beside the quote read as the exchange scope sources', () => {
     expect(OperationContractBoundarySchema.safeParse(exchangePlanContract).success).toBe(true);
     const registry = makeOperationRegistry(
       createExchangeOperations({
@@ -299,7 +306,10 @@ describe('exchange.plan contract', () => {
       owner: 'feature.exchange',
       contractVersion: 1,
     });
-    expect(exchangeOperationScopeSources).toEqual([exchangePlanContract]);
+    expect(exchangeOperationScopeSources).toEqual([
+      exchangePlanContract,
+      exchangeQuoteReadContract,
+    ]);
   });
 
   it('rejects an agent without the exchange:plan scope before planning', async () => {
@@ -472,6 +482,90 @@ describe('exchange.plan handler', () => {
       planDigest: sha256(limitBuyCanonicalJson),
       preview: { estimatedPrice: null, quoteObservedAt: null },
     });
+  });
+});
+
+const quoteReadInput = {
+  bindingId: 'binding_1',
+  accountId: 'acct_1',
+  baseAsset: 'VTK',
+  quoteAsset: 'USD',
+};
+
+describe('exchange.quote.read', () => {
+  it('passes the operation contract boundary as a read that an agent with the exchange:plan scope can use', () => {
+    expect(OperationContractBoundarySchema.safeParse(exchangeQuoteReadContract).success).toBe(true);
+    expect(exchangeQuoteReadContract).toMatchObject({
+      operationId: 'exchange.quote.read',
+      owner: 'feature.exchange',
+      stateEffect: { kind: 'read' },
+      access: { audience: 'any', requiredScopes: ['exchange:plan'] },
+    });
+  });
+
+  it("returns the binding's bid, ask, and observation time for the named pair, quoting once with read-only access for the binding and the named account and storing nothing", async () => {
+    const { events, quoteRequests, readQuote } = harness();
+
+    expect(output(await readQuote(quoteReadInput))).toEqual({
+      kind: 'quote',
+      instrumentId: 'VTK-USD',
+      bid: '1.01',
+      ask: '1.03',
+      observedAt: '2026-10-07T16:44:30.000Z',
+    });
+    expect(events).toEqual(['readOnlyAccess:binding_1', 'quote']);
+    expect(quoteRequests).toEqual([
+      {
+        access: { bindingId: 'binding_1' },
+        request: { accountId: 'acct_1', instrumentId: 'VTK-USD' },
+      },
+    ]);
+  });
+
+  it('rejects an agent without the exchange:plan scope before quoting', async () => {
+    const { events, readQuote } = harness();
+
+    await expect(readQuote(quoteReadInput, unscopedAgent)).resolves.toMatchObject({
+      kind: 'invocation-rejected',
+      code: 'MISSING_SCOPE',
+    });
+    expect(events).toEqual([]);
+  });
+
+  it('answers EXECUTION_BINDING_UNKNOWN for a binding the source does not resolve, without quoting', async () => {
+    const { events, readQuote } = harness();
+
+    expect(output(await readQuote({ ...quoteReadInput, bindingId: 'binding_9' }))).toEqual({
+      kind: 'blocked',
+      blocker: {
+        code: 'EXECUTION_BINDING_UNKNOWN',
+        message: 'no execution binding with this binding ID is available',
+      },
+    });
+    expect(events).toEqual([]);
+  });
+
+  it('answers QUOTE_UNAVAILABLE when the venue gives no quote for the pair', async () => {
+    const { readQuote } = harness({ quote: null });
+
+    expect(output(await readQuote(quoteReadInput))).toEqual({
+      kind: 'blocked',
+      blocker: { code: 'QUOTE_UNAVAILABLE', message: matching.stringMatching(/\S/u) },
+    });
+  });
+
+  it('refuses a secret-shaped accountId as SECRET_MATERIAL_SHAPED without quoting or echoing the value', async () => {
+    const { events, readQuote } = harness();
+    const accountId = 'ABCD-EFGH-JKMN-PQRS-TVWX';
+
+    const result = await readQuote({ ...quoteReadInput, accountId });
+
+    expect(output(result)).toMatchObject({
+      kind: 'blocked',
+      blocker: { code: 'SECRET_MATERIAL_SHAPED' },
+    });
+    expect(JSON.stringify(result)).not.toContain(accountId);
+    expect(events).toEqual([]);
   });
 });
 
