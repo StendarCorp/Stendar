@@ -24,6 +24,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -294,5 +295,44 @@ describe('the node host that runs AI client commands', () => {
     expect(JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))).toEqual({
       mcpServers: { stendar: { type: 'stdio', ...server, env: {} } },
     });
+  });
+});
+
+describe('a client that runs when setup gets a termination signal', () => {
+  it('stops the client and its background processes on SIGINT before setup exits with 130', async () => {
+    const pids = join(root, 'client.pids');
+    const fake = script(
+      join(root, 'bin'),
+      'claude',
+      `/bin/sleep 30 &\necho $$ $! > '${pids}.partial'\n/bin/mv '${pids}.partial' '${pids}'\nexec /bin/sleep 30`,
+    );
+    const running = (): readonly boolean[] =>
+      readFileSync(pids, 'utf8').trim().split(' ').map(Number).map(processRunning);
+    const exited = new Promise<{ readonly code: unknown; readonly running: readonly boolean[] }>(
+      (resolve) => {
+        vi.spyOn(process, 'exit').mockImplementation((code) => {
+          resolve({ code, running: running() });
+          return undefined as never;
+        });
+      },
+    );
+    vi.resetModules();
+    const fresh = await import('../src/integration/mcp-client-host.js');
+    const host = fresh.nodeMcpClientHost({
+      env: { ...isolatedChildEnvironment(), PATH: join(root, 'bin') },
+      onWindowsMount: () => false,
+    });
+
+    const run = host.run(fake, []);
+    await vi.waitFor(() => {
+      expect(existsSync(pids)).toBe(true);
+    });
+    process.emit('SIGINT', 'SIGINT');
+
+    await vi.waitFor(() => {
+      expect(running()).toEqual([false, false]);
+    });
+    expect(await run).toEqual({ kind: 'failed', message: 'Stendar stopped it on SIGINT' });
+    expect(await exited).toEqual({ code: 130, running: [false, false] });
   });
 });

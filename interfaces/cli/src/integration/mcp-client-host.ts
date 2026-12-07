@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
 import { stopChild } from '@stendar/control/resources/process-signal';
+import { holdTermination } from '@stendar/control/resources/termination';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
 
 const childEnvironmentNames = [
@@ -70,35 +71,42 @@ const spawnClient =
       });
       let stdout = '';
       let stderr = '';
-      let deadlinePassed = false;
+      let stopping = false;
       let settled = false;
       const settle = (run: ClientRun): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        held.release();
         resolve(run);
       };
-      const overdue = `it did not finish within ${String(timeoutMs / 1000)} seconds`;
-      const timer = setTimeout(() => {
-        deadlinePassed = true;
+      const stop = (reason: string): void => {
+        if (stopping) return;
+        stopping = true;
         child.stdout.destroy();
         child.stderr.destroy();
         stopChild(child, { group: true, signal: 'SIGKILL' }).then(
           (exit) => {
             settle(
               exit.code === null
-                ? { kind: 'failed', message: overdue }
+                ? { kind: 'failed', message: reason }
                 : { kind: 'exited', code: exit.code, stdout, stderr },
             );
           },
           (cause: unknown) => {
             settle({
               kind: 'failed',
-              message: `${overdue}, and Stendar could not stop it: ${cause instanceof Error ? cause.message : String(cause)}`,
+              message: `${reason}, and Stendar could not stop it: ${cause instanceof Error ? cause.message : String(cause)}`,
             });
           },
         );
+      };
+      const timer = setTimeout(() => {
+        stop(`it did not finish within ${String(timeoutMs / 1000)} seconds`);
       }, timeoutMs);
+      const held = holdTermination((signal) => {
+        stop(`Stendar stopped it on ${signal}`);
+      });
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         if (stdout.length < outputLimit) stdout += chunk;
       });
@@ -109,7 +117,7 @@ const spawnClient =
         settle({ kind: 'failed', message: cause.message });
       });
       child.on('close', (code, signal) => {
-        if (deadlinePassed) return;
+        if (stopping) return;
         settle(
           code === null
             ? { kind: 'failed', message: `it was stopped by ${signal ?? 'a signal'}` }
