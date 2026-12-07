@@ -741,7 +741,7 @@ describe('Coinbase trade client product', () => {
     });
   });
 
-  it('parses a product body that holds only the fields the Get Product reference marks required, with no price increment, so a product without price_increment still sizes orders', async () => {
+  it('parses a product body that holds only the fields the Get Product reference marks required, with no price increment as a product with a null price increment', async () => {
     const { client } = tradeClientFor({ replies: [ok(DOCUMENTED_REQUIRED_PRODUCT_BODY)] });
     expect(await Effect.runPromise(client.product('BTC-USD'))).toStrictEqual({
       baseIncrement: '0.00000001',
