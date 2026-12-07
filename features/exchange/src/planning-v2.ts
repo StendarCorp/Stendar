@@ -307,8 +307,6 @@ const SELL_QUOTE_UNAVAILABLE =
   'the venue quote could not be read, and a sell is valued at no less than the venue bid; retry planning';
 const WORST_PRICE_QUOTE_UNAVAILABLE =
   'the venue quote could not be read, and Stendar sets the worst price from it; retry planning or give a worstPrice';
-const WORST_PRICE_BELOW_INCREMENT =
-  "the venue bid is below the product's price increment, so Stendar cannot set a worst price above zero from it; give a worstPrice";
 
 type PriceBoundResolution =
   | {
@@ -319,7 +317,7 @@ type PriceBoundResolution =
     }
   | {
       readonly kind: 'blocked';
-      readonly code: 'QUOTE_UNAVAILABLE' | 'PLAN_INPUT_INVALID';
+      readonly code: 'QUOTE_UNAVAILABLE' | 'BID_BELOW_PRICE_INCREMENT' | 'PLAN_INPUT_INVALID';
       readonly message: string;
     };
 
@@ -372,19 +370,23 @@ const resolvePriceBound = ({
         message: input.side === 'sell' ? SELL_QUOTE_UNAVAILABLE : WORST_PRICE_QUOTE_UNAVAILABLE,
       };
     }
-    const priceBound = worstPriceFromQuote({
+    const quoted = worstPriceFromQuote({
       side: input.side,
       bid: quote.bid,
       ask: quote.ask,
       margin: controls.worstPriceMargin,
       priceIncrement: context.priceIncrement,
     });
-    if (priceBound === null) {
-      return { kind: 'blocked', code: 'QUOTE_UNAVAILABLE', message: WORST_PRICE_BELOW_INCREMENT };
+    if (quoted.kind === 'bid_below_price_increment') {
+      return {
+        kind: 'blocked',
+        code: 'BID_BELOW_PRICE_INCREMENT',
+        message: `the venue bid of ${quote.bid} ${input.quoteAsset} is below one price increment of ${context.priceIncrement}, so Stendar cannot set a worst price above zero from it; give an explicit worstPrice`,
+      };
     }
     return {
       kind: 'resolved',
-      priceBound,
+      priceBound: quoted.worstPrice,
       priceBoundSource: {
         priceBoundSetBy: 'stendar',
         priceBoundQuote: input.side === 'buy' ? quote.ask : quote.bid,

@@ -891,7 +891,7 @@ describe('exchange.plan handler with version 2 input', () => {
     expect(calls).toEqual([]);
   });
 
-  it('blocks a market sell without a worst price with QUOTE_UNAVAILABLE when the bid is below one price increment, so the derived worst price would be zero, without storing a plan', async () => {
+  it('blocks a market sell without a worst price with BID_BELOW_PRICE_INCREMENT, asking for a worstPrice, when the bid is below one price increment, so the derived worst price would be zero, without storing a plan', async () => {
     const { calls, invoke } = versionTwoHarness({
       quote: ExchangeQuoteSchema.parse({ ...btcQuote, bid: '0.5', ask: '1' }),
       priceIncrement: '1',
@@ -899,7 +899,10 @@ describe('exchange.plan handler with version 2 input', () => {
 
     expect(output(await invoke(btcMarketSell))).toEqual({
       kind: 'blocked',
-      blocker: { code: 'QUOTE_UNAVAILABLE', message: matching.stringContaining('worstPrice') },
+      blocker: {
+        code: 'BID_BELOW_PRICE_INCREMENT',
+        message: matching.stringContaining('worstPrice'),
+      },
       readiness: matching.any(Array),
     });
     expect(calls).toEqual([]);
