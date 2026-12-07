@@ -70,7 +70,7 @@ export const fakeDaemon = (
       endsAt:
         duration?.kind === 'milliseconds' && typeof duration.milliseconds === 'number'
           ? new Date(fakeDaemonNow + duration.milliseconds).toISOString()
-          : null,
+          : (text(duration?.endsAt) ?? null),
     };
   };
   const setCards = (input: unknown): unknown => {

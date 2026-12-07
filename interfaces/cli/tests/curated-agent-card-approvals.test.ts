@@ -247,7 +247,7 @@ describe('stendar credential card-approvals --off', () => {
 describe('stendar credential card-approvals refusals', () => {
   it.each([
     ['not_eligible', 'has no actions:approve-on-card scope'],
-    ['unknown_credential', 'is not an unrevoked credential'],
+    ['unknown_credential', 'is not an unrevoked, unexpired credential'],
   ])('prints the %s answer with what to do and exits 2', async (kind, said) => {
     const world = cardWorld({
       listed: { kind: 'listed', agents: [] },

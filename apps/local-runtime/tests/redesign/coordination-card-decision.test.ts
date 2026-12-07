@@ -657,6 +657,54 @@ describe('agent card approval settings', () => {
     });
   });
 
+  it('turns card approvals on until the absolute end time the caller names', async () => {
+    await withCards(async (harness) => {
+      const endsAt = iso(harness.financial.readings.wallClockMilliseconds + 3_600_000);
+
+      await expect(
+        setCardApprovals(harness, {
+          kind: 'on',
+          cap: { kind: 'none' },
+          duration: { kind: 'until', endsAt },
+        }),
+      ).resolves.toMatchObject({
+        kind: 'set',
+        setting: { approvals: { kind: 'on', endsAt }, version: 2 },
+      });
+    });
+  });
+
+  it('refuses an end time that has already passed and leaves the setting as it was', async () => {
+    await withCards(async (harness) => {
+      const endsAt = iso(harness.financial.readings.wallClockMilliseconds);
+
+      await expect(
+        setCardApprovals(harness, {
+          kind: 'on',
+          cap: { kind: 'none' },
+          duration: { kind: 'until', endsAt },
+        }),
+      ).resolves.toStrictEqual({ kind: 'end_time_out_of_range' });
+      await expect(setCardApprovals(harness, { kind: 'off' })).resolves.toMatchObject({
+        setting: { version: 2 },
+      });
+    });
+  });
+
+  it('refuses an end time further away than the longest duration card approvals allow', async () => {
+    await withCards(async (harness) => {
+      const endsAt = iso(harness.financial.readings.wallClockMilliseconds + 366 * day);
+
+      await expect(
+        setCardApprovals(harness, {
+          kind: 'on',
+          cap: { kind: 'none' },
+          duration: { kind: 'until', endsAt },
+        }),
+      ).resolves.toStrictEqual({ kind: 'end_time_out_of_range' });
+    });
+  });
+
   it('answers unknown_credential when the human sets card approvals for an expired credential', async () => {
     await withCards(async (harness) => {
       harness.financial.readings.wallClockMilliseconds += day;

@@ -926,6 +926,75 @@ describe('stendar mcp setup card approvals', () => {
     );
   });
 
+  const replacing = (agents: readonly unknown[]) => {
+    mkdirSync(join(configDirectory, 'agent-credentials'), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(configDirectory, 'agent-credentials', 'codex.credential'),
+      `${oldSecret}\n`,
+      {
+        mode: 0o600,
+      },
+    );
+    return fakeDaemon({ agentCards: () => ({ kind: 'listed', agents }) });
+  };
+
+  const listedCard = (approvals: unknown, state: string) => ({
+    credentialId: oldId,
+    displayName: 'codex',
+    approvals,
+    version: 3,
+    state,
+  });
+
+  it('carries off over from the credential a re-run replaces, so the new credential stays off', async () => {
+    const setup = await setUp(commandFor('codex'), replacing([listedCard({ kind: 'off' }, 'off')]));
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(setup.result).toMatchObject({
+      cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
+    });
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, as they were for the credential this one replaces. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
+  it('carries the agent cap and the same end time over from the credential a re-run replaces', async () => {
+    const endsAt = '2026-11-20T12:00:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      replacing([
+        listedCard({ kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+      ]),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '100' },
+          duration: { kind: 'until', endsAt },
+        },
+        expectedVersion: 0,
+      },
+    ]);
+    expect(setup.stderr).toContain(
+      `Card approvals for codex: card approvals on, agent cap 100 per card, until ${endsAt}, carried over from the credential this one replaces.`,
+    );
+  });
+
+  it('leaves card approvals off and says why when a re-run cannot read the setting of the credential it replaces', async () => {
+    const setup = await setUp(commandFor('codex'), replacing([]));
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, because Stendar could not read the card setting of the credential this one replaces, so it carried none over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
   it('leaves card approvals off for an unattended client, whose credential has no card scope', async () => {
     const setup = await setUp(
       commandFor('codex', {
@@ -942,7 +1011,21 @@ describe('stendar mcp setup card approvals', () => {
   it('keeps the credential, exits 3 and names the command that turns card approvals on when the daemon does not turn them on', async () => {
     const setup = await setUp(
       commandFor('codex'),
-      fakeDaemon({ cardSet: () => ({ kind: 'not_eligible' }) }),
+      fakeDaemon({
+        cardSet: () => ({ kind: 'not_eligible' }),
+        agentCards: () => ({
+          kind: 'listed',
+          agents: [
+            {
+              credentialId: newId,
+              displayName: 'codex',
+              approvals: { kind: 'off' },
+              version: 0,
+              state: 'off',
+            },
+          ],
+        }),
+      }),
     );
 
     expect(setup.exitCode).toBe(3);
@@ -954,8 +1037,22 @@ describe('stendar mcp setup card approvals', () => {
       cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
     });
     expect(setup.stderr).toContain(
-      `Card approvals for codex stay off, because the daemon answered not_eligible. Turn them on with: stendar credential card-approvals ${newId} --on`,
+      `Stendar did not turn card approvals on for codex, because the daemon answered not_eligible. Card approvals for codex: card approvals off. Turn them on with: stendar credential card-approvals ${newId} --on`,
     );
+  });
+
+  it('reports card approvals as not checked when the daemon does not turn them on and their stored setting cannot be read', async () => {
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        cardSet: () => ({ kind: 'not_eligible' }),
+        agentCards: () => ({ kind: 'refused' }),
+      }),
+    );
+
+    expect(setup.exitCode).toBe(3);
+    expect(setup.result).toMatchObject({ cardApprovals: { state: 'not_checked' } });
+    expect(setup.stderr).toContain('Card approvals for codex: card approvals not checked.');
   });
 
   it('exits 6 and names the check when the answer to turning card approvals on is lost', async () => {

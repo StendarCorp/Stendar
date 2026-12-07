@@ -500,14 +500,21 @@ const lostIssuanceCheck = (issuance: AgentIssuance, facts: KnownFacts): LostAnsw
   }
 };
 
-export const runAgentCredentialIssuance = <Store extends CredentialStore>(
+export const runAgentCredentialIssuance = <Store extends CredentialStore, Prior>(
   issuance: AgentIssuance,
   runtime: AgentIssuanceRuntime,
   makeStore: () => Store,
-  finish: (issued: IssuedAgentCredential, store: Store) => Effect.Effect<number, unknown>,
+  readPrior: (previous: PreviousFile) => Effect.Effect<Prior>,
+  finish: (
+    issued: IssuedAgentCredential,
+    store: Store,
+    prior: Prior,
+  ) => Effect.Effect<number, unknown>,
 ): Effect.Effect<number, unknown> =>
   withCredentialStore(issuance, runtime, makeStore, (store, previous) =>
-    issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store)),
+    Effect.flatMap(readPrior(previous), (prior) =>
+      issueUnderLock(issuance, runtime, store, previous, (issued) => finish(issued, store, prior)),
+    ),
   ).pipe(
     reportingLostAnswersFor(runtime, { advise: (facts) => lostIssuanceCheck(issuance, facts) }),
     exitingOnTermination,

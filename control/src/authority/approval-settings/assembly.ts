@@ -11,6 +11,7 @@ import type { TransactionContext } from '../../resources/index.js';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '../proposals/index.js';
 import {
   AGENT_CARD_APPROVALS_KINDS,
+  AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS,
   AGENT_CARD_CAP_KINDS,
   AgentCardApprovalsSchema,
   agentCardApprovalsState,
@@ -409,7 +410,7 @@ export type AgentCardApprovalsSetResult =
       readonly credentialId: string;
       readonly setting: AgentCardApprovalsSetting;
     }
-  | { readonly kind: 'unknown_credential' | 'not_eligible' }
+  | { readonly kind: 'unknown_credential' | 'not_eligible' | 'end_time_out_of_range' }
   | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>;
 
 export interface AgentCardApprovalsAuditRecord {
@@ -516,20 +517,43 @@ export const listAgentCardApprovals = (
       };
     });
 
+type RequestedEnd =
+  | { readonly kind: 'end'; readonly endsAt: string | null }
+  | { readonly kind: 'end_time_out_of_range' };
+
+const requestedEnd = (
+  duration: Extract<AgentCardApprovalsRequest, { readonly kind: 'on' }>['duration'],
+  nowMilliseconds: number,
+): RequestedEnd => {
+  switch (duration.kind) {
+    case 'no_end':
+      return { kind: 'end', endsAt: null };
+    case 'milliseconds':
+      return {
+        kind: 'end',
+        endsAt: new Date(nowMilliseconds + duration.milliseconds).toISOString(),
+      };
+    case 'until': {
+      const endsAt = Date.parse(duration.endsAt);
+      return endsAt > nowMilliseconds &&
+        endsAt <= nowMilliseconds + AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS
+        ? { kind: 'end', endsAt: new Date(endsAt).toISOString() }
+        : { kind: 'end_time_out_of_range' };
+    }
+  }
+};
+
 const requestedApprovals = (
   request: AgentCardApprovalsRequest,
   clock: CardApprovalClock,
-): AgentCardApprovals | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }> => {
+):
+  | AgentCardApprovals
+  | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>
+  | Extract<RequestedEnd, { readonly kind: 'end_time_out_of_range' }> => {
   if (request.kind === 'off') return request;
   if (clock.kind === 'clock_uncertain') return { kind: 'clock_uncertain', clock: clock.clock };
-  return {
-    kind: 'on',
-    cap: request.cap,
-    endsAt:
-      request.duration.kind === 'no_end'
-        ? null
-        : new Date(clock.nowMilliseconds + request.duration.milliseconds).toISOString(),
-  };
+  const end = requestedEnd(request.duration, clock.nowMilliseconds);
+  return end.kind === 'end' ? { kind: 'on', cap: request.cap, endsAt: end.endsAt } : end;
 };
 
 type AgentCardAuditAppend = (
@@ -660,7 +684,9 @@ export const setAgentCardApprovals = (
     return { kind: 'version_conflict', credentialId: input.credentialId, setting: current };
   }
   const requested = requestedApprovals(input.request, input.clock);
-  if (requested.kind === 'clock_uncertain') return requested;
+  if (requested.kind === 'clock_uncertain' || requested.kind === 'end_time_out_of_range') {
+    return requested;
+  }
   const setting: AgentCardApprovalsSetting = {
     approvals: AgentCardApprovalsSchema.parse(requested),
     version: current.version + 1,

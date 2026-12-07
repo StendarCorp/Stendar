@@ -95,19 +95,19 @@ import {
   type ListedCredential,
 } from './listed-credentials.js';
 import { remoteNames } from './remote-token-report.js';
-import type { AgentCardApprovalsRequest } from '@stendar/control/authority/approval-settings';
 import {
-  cardApprovalsOnCommand,
   cardApprovalsOnRequest,
   cardApprovalsOnWords,
-  cardApprovalsTurnedOnExitCode,
-  cardApprovalsTurnedOnText,
-  cardApprovalsTurnedOnView,
   cardApprovalsViewOf,
+  newCredentialCardApprovals,
+  newCredentialCardApprovalsExitCode,
+  newCredentialCardApprovalsText,
+  newCredentialCardApprovalsView,
   readAgentCardApprovals,
-  turnCardApprovalsOnForNewCredential,
-  type CardApprovalsTurnedOn,
+  type CardApprovalsFlags,
   type CardApprovalsView,
+  type ListedAgents,
+  type NewCredentialCardApprovals,
 } from './agent-card-approvals.js';
 import { onAgentComputer } from './agent-computer.js';
 import {
@@ -141,7 +141,7 @@ export type McpRemoteCommand =
       readonly kind: 'mcp-remote-add';
       readonly scopes: readonly string[];
       readonly scopesRequested: boolean;
-      readonly cardApprovals: AgentCardApprovalsRequest;
+      readonly cardApprovals: CardApprovalsFlags;
       readonly lifetimeMilliseconds: number;
       readonly launcher: string;
       readonly secretOutput: SecretOutput;
@@ -460,24 +460,27 @@ const remoteCardFlags = { cap: '--card-cap', duration: '--card-for' } as const;
 const remoteCardApprovalsOf = (
   source: Readonly<Record<string, unknown>>,
   scopes: readonly string[],
-): AgentCardApprovalsRequest => {
+): CardApprovalsFlags => {
   if (source.allowCardApprovals !== true) {
     if (source.cardCap !== undefined || source.cardFor !== undefined) {
       throw new Error('--card-cap and --card-for go with --allow-card-approvals.');
     }
-    return { kind: 'off' };
+    return { kind: 'not-given' };
   }
   if (!scopes.includes(approveOnCardScope)) {
     throw new Error(
       `--allow-card-approvals needs ${approveOnCardScope} in the credential's scopes. Leave --scope out, or name ${approveOnCardScope} in it.`,
     );
   }
-  return cardApprovalsOnRequest({
-    cap: source.cardCap,
-    duration: source.cardFor,
-    capFlag: remoteCardFlags.cap,
-    durationFlag: remoteCardFlags.duration,
-  });
+  return {
+    kind: 'given',
+    request: cardApprovalsOnRequest({
+      cap: source.cardCap,
+      duration: source.cardFor,
+      capFlag: remoteCardFlags.cap,
+      durationFlag: remoteCardFlags.duration,
+    }),
+  };
 };
 
 const requestedTokenLifetime = (value: unknown): number =>
@@ -534,8 +537,11 @@ export const addCommandWords = (command: AddCommand, service: boolean): readonly
     ? []
     : ['--expires-in', durationText(command.lifetimeMilliseconds)]),
   ...(command.scopesRequested ? ['--scope', ...command.scopes] : []),
-  ...(command.cardApprovals.kind === 'on'
-    ? ['--allow-card-approvals', ...cardApprovalsOnWords(command.cardApprovals, remoteCardFlags)]
+  ...(command.cardApprovals.kind === 'given'
+    ? [
+        '--allow-card-approvals',
+        ...cardApprovalsOnWords(command.cardApprovals.request, remoteCardFlags),
+      ]
     : []),
   ...(command.server.port === undefined ? [] : ['--port', String(command.server.port)]),
   ...command.server.allowedHosts.flatMap((host) => ['--allowed-host', host]),
@@ -813,64 +819,52 @@ const finishAdd =
   (
     issued: IssuedAgentCredential,
     store: RemoteCredentialStore,
+    agents: ListedAgents | undefined,
   ): Effect.Effect<number, LocalWorkError> =>
-    Effect.flatMap(remoteCardApprovals(command, runtime, issued), (cards) =>
+    Effect.flatMap(remoteCardApprovals(command, runtime, issued, agents), (cards) =>
       writeAddedToken(command, runtime, issuance, remote, home, issued, store, cards),
     );
 
 type RemoteCardApprovals =
   | { readonly kind: 'no-card-scope' }
-  | { readonly kind: 'left-off' }
-  | { readonly kind: 'turned'; readonly turned: CardApprovalsTurnedOn };
+  | { readonly kind: 'card-scope'; readonly cards: NewCredentialCardApprovals };
+
+const holdsCardScope = (command: AddCommand): boolean =>
+  command.scopes.includes(approveOnCardScope);
 
 const remoteCardApprovals = (
   command: AddCommand,
   runtime: McpRemoteRuntime,
   issued: IssuedAgentCredential,
+  agents: ListedAgents | undefined,
 ): Effect.Effect<RemoteCardApprovals> => {
-  if (!command.scopes.includes(approveOnCardScope)) {
-    return Effect.succeed({ kind: 'no-card-scope' });
-  }
-  if (command.cardApprovals.kind === 'off') return Effect.succeed({ kind: 'left-off' });
+  if (!holdsCardScope(command)) return Effect.succeed({ kind: 'no-card-scope' });
   return Effect.map(
-    turnCardApprovalsOnForNewCredential(runtime, runtime.connection, {
+    newCredentialCardApprovals(runtime, runtime.connection, {
       subject: command.name,
       credentialId: issued.credentialId,
-      request: command.cardApprovals,
+      flags: command.cardApprovals,
+      firstTime: { kind: 'off' },
+      replaced: issued.previousCredential,
+      agents,
     }),
-    (turned): RemoteCardApprovals => ({ kind: 'turned', turned }),
+    (cards): RemoteCardApprovals => ({ kind: 'card-scope', cards }),
   );
 };
 
-const remoteCardView = (cards: RemoteCardApprovals): CardApprovalsView => {
-  switch (cards.kind) {
-    case 'no-card-scope':
-      return { state: 'not_eligible' };
-    case 'left-off':
-      return { state: 'off', approvals: { kind: 'off' }, version: 0 };
-    case 'turned':
-      return cardApprovalsTurnedOnView(cards.turned);
-  }
-};
+const remoteCardView = (cards: RemoteCardApprovals): CardApprovalsView =>
+  cards.kind === 'no-card-scope'
+    ? { state: 'not_eligible' }
+    : newCredentialCardApprovalsView(cards.cards);
 
 const remoteCardText = (
   command: AddCommand,
   credentialId: string,
   cards: RemoteCardApprovals,
-): readonly string[] => {
-  switch (cards.kind) {
-    case 'no-card-scope':
-      return [];
-    case 'left-off':
-      return [
-        `Card approvals are off for ${command.name}, so a card answer from its app decides nothing. To turn them on, run: ${cardApprovalsOnCommand(credentialId)}`,
-      ];
-    case 'turned':
-      return [
-        cardApprovalsTurnedOnText({ subject: command.name, credentialId, turned: cards.turned }),
-      ];
-  }
-};
+): readonly string[] =>
+  cards.kind === 'no-card-scope'
+    ? []
+    : [newCredentialCardApprovalsText({ subject: command.name, credentialId, cards: cards.cards })];
 
 const writeAddedToken = (
   command: AddCommand,
@@ -945,8 +939,8 @@ const writeAddedToken = (
     const issuedCode = issuedExitCode(runtime, issuance, issued);
     if (shown !== integrationExitCodes.success) return shown;
     if (serviceCode !== integrationExitCodes.success) return serviceCode;
-    return issuedCode === integrationExitCodes.success && cards.kind === 'turned'
-      ? cardApprovalsTurnedOnExitCode(cards.turned)
+    return issuedCode === integrationExitCodes.success && cards.kind === 'card-scope'
+      ? newCredentialCardApprovalsExitCode(cards.cards)
       : issuedCode;
   });
 
@@ -1003,6 +997,12 @@ const runAdd = (
       issuance,
       runtime,
       () => runtime.remoteStore(remote),
+      (previous) =>
+        holdsCardScope(command) &&
+        command.cardApprovals.kind === 'not-given' &&
+        previous.kind === 'held'
+          ? readAgentCardApprovals(runtime.connection)
+          : Effect.succeed(undefined),
       finishAdd(command, runtime, issuance, remote, home),
     );
   });
@@ -1263,10 +1263,7 @@ const tokenView = (read: RemoteTokenRead, now: number) =>
         expiresAt: read.record.expiresAt,
       };
 
-const credentialView = (
-  state: CredentialState,
-  agents: Parameters<typeof cardApprovalsViewOf>[1],
-) =>
+const credentialView = (state: CredentialState, agents: ListedAgents | undefined) =>
   state.state === 'active'
     ? {
         state: 'active',

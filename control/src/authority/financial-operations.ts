@@ -974,7 +974,7 @@ export const agentCardApprovalsListContract = {
 export const agentCardApprovalsSetContract = {
   ...contractBase(
     AGENT_CARD_APPROVALS_SET_OPERATION,
-    'Turn card approvals on or off for one agent credential at its expected version. On takes an optional cap per card and an optional duration; the daemon sets the end time from trusted time',
+    'Turn card approvals on or off for one agent credential at its expected version. On takes an optional cap per card and an optional duration or end time; the daemon sets or checks the end time against trusted time and refuses an end time that has passed or lies beyond the longest duration',
     z
       .object({
         credentialId: AgentCardCredentialIdSchema,
@@ -990,7 +990,7 @@ export const agentCardApprovalsSetContract = {
           setting: AgentCardApprovalsSettingSchema,
         })
         .strict(),
-      bareKinds(['unknown_credential', 'not_eligible']),
+      bareKinds(['unknown_credential', 'not_eligible', 'end_time_out_of_range']),
       z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
     ]),
     ['operation-reference.v1'],
@@ -1493,7 +1493,7 @@ export interface FinancialAuthorityOperationDependencies {
         readonly credentialId: string;
         readonly setting: { readonly approvals: AgentCardApprovals; readonly version: number };
       }
-    | { readonly kind: 'unknown_credential' | 'not_eligible' }
+    | { readonly kind: 'unknown_credential' | 'not_eligible' | 'end_time_out_of_range' }
     | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport }
   >;
   readonly now: () => number;
@@ -1911,6 +1911,7 @@ export const createFinancialAuthorityOperations = (
           };
         case 'unknown_credential':
         case 'not_eligible':
+        case 'end_time_out_of_range':
           return { kind: result.kind };
         case 'clock_uncertain':
           return { kind: result.kind, clock: clockView(result.clock) };

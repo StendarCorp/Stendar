@@ -159,6 +159,7 @@ export const AgentCardApprovalsDurationSchema = z.discriminatedUnion('kind', [
       milliseconds: z.number().int().positive().max(AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS),
     })
     .strict(),
+  z.object({ kind: z.literal('until'), endsAt: agentCardEndSchema }).strict(),
 ]);
 
 export type AgentCardApprovalsDuration = z.infer<typeof AgentCardApprovalsDurationSchema>;

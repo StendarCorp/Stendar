@@ -71,7 +71,7 @@ const add = (
   ...target(),
   scopes: agentClientDefaultScopes,
   scopesRequested: false,
-  cardApprovals: { kind: 'off' },
+  cardApprovals: { kind: 'not-given' },
   lifetimeMilliseconds: 30 * dayMilliseconds,
   launcher,
   secretOutput: { kind: 'descriptor', fd: 9 },
@@ -289,9 +289,12 @@ describe('stendar mcp remote add card approvals', () => {
     const added = await run(
       add({
         cardApprovals: {
-          kind: 'on',
-          cap: { kind: 'bounded', amount: DecimalSchema.parse('50') },
-          duration: { kind: 'milliseconds', milliseconds: 8 * 3_600_000 },
+          kind: 'given',
+          request: {
+            kind: 'on',
+            cap: { kind: 'bounded', amount: DecimalSchema.parse('50') },
+            duration: { kind: 'milliseconds', milliseconds: 8 * 3_600_000 },
+          },
         },
       }),
       fakeDaemon({
@@ -331,6 +334,98 @@ describe('stendar mcp remote add card approvals', () => {
     expect(added.stderr.indexOf(warning)).toBeLessThan(
       added.stderr.indexOf('Card approvals for grok-bot: card approvals on'),
     );
+  });
+});
+
+describe('stendar mcp remote add card approvals over a credential it replaces', () => {
+  const cardSets = (daemon: FakeDaemon): readonly unknown[] =>
+    daemon.invoked
+      .filter((call) => call.operationId === 'authority.agent-card-approvals.set')
+      .map((call) => call.input);
+
+  const endsAt = '2026-11-20T12:00:00.000Z';
+
+  const replacing = (approvals: unknown, state: string) => {
+    writeCredential(credentialId('2'));
+    return fakeDaemon({
+      agentCards: () => ({
+        kind: 'listed',
+        agents: [
+          {
+            credentialId: credentialId('2'),
+            displayName: 'grok-bot',
+            approvals,
+            version: 3,
+            state,
+          },
+        ],
+      }),
+    });
+  };
+
+  it('carries the agent cap and the same end time over when no card flag is given', async () => {
+    const added = await run(
+      add(),
+      replacing({ kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '100' },
+          duration: { kind: 'until', endsAt },
+        },
+        expectedVersion: 0,
+      },
+    ]);
+    expect(added.stderr).toContain(
+      `Card approvals for grok-bot: card approvals on, agent cap 100 per card, until ${endsAt}, carried over from the credential this one replaces.`,
+    );
+  });
+
+  it('keeps card approvals off when the replaced credential had them ended', async () => {
+    const added = await run(
+      add(),
+      replacing({ kind: 'on', cap: { kind: 'none' }, endsAt: '2026-11-14T12:00:00.000Z' }, 'ended'),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([]);
+    expect(added.stderr).toContain(
+      'Card approvals stay off for grok-bot, as they were for the credential this one replaces.',
+    );
+  });
+
+  it('turns card approvals on with the flags given, whatever the replaced credential had', async () => {
+    const added = await run(
+      add({
+        cardApprovals: {
+          kind: 'given',
+          request: {
+            kind: 'on',
+            cap: { kind: 'bounded', amount: DecimalSchema.parse('50') },
+            duration: { kind: 'no_end' },
+          },
+        },
+      }),
+      replacing({ kind: 'off' }, 'off'),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '50' },
+          duration: { kind: 'no_end' },
+        },
+        expectedVersion: 0,
+      },
+    ]);
   });
 });
 
@@ -659,14 +754,17 @@ describe('stendar mcp remote arguments', () => {
     expect(added.command).toMatchObject({
       scopes: agentClientDefaultScopes,
       scopesRequested: false,
-      cardApprovals: { kind: 'off' },
+      cardApprovals: { kind: 'not-given' },
     });
     expect(allowed.command).toMatchObject({
       scopes: agentClientDefaultScopes,
       cardApprovals: {
-        kind: 'on',
-        cap: { kind: 'bounded', amount: '50' },
-        duration: { kind: 'milliseconds', milliseconds: 8 * 3_600_000 },
+        kind: 'given',
+        request: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '50' },
+          duration: { kind: 'milliseconds', milliseconds: 8 * 3_600_000 },
+        },
       },
     });
   });

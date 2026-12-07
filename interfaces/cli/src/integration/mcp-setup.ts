@@ -68,13 +68,13 @@ import type { ConsentTerminal } from './consent-prompt.js';
 import { readChoice } from './ceremony.js';
 import { localWork } from './local-work.js';
 import {
-  cardApprovalsTurnedOnExitCode,
-  cardApprovalsTurnedOnText,
-  cardApprovalsTurnedOnView,
+  newCredentialCardApprovals,
+  newCredentialCardApprovalsExitCode,
+  newCredentialCardApprovalsText,
+  newCredentialCardApprovalsView,
   readAgentCardApprovals,
-  turnCardApprovalsOnForNewCredential,
-  type CardApprovalsTurnedOn,
   type CardApprovalsView,
+  type NewCredentialCardApprovals,
 } from './agent-card-approvals.js';
 
 const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
@@ -604,22 +604,22 @@ const offHostRouteUnknownNotice =
 
 type SetupCardApprovals =
   | { readonly kind: 'no-card-scope' }
-  | { readonly kind: 'turned'; readonly turned: CardApprovalsTurnedOn };
+  | { readonly kind: 'card-scope'; readonly cards: NewCredentialCardApprovals };
 
 const cardApprovalsView = (cards: SetupCardApprovals): CardApprovalsView =>
   cards.kind === 'no-card-scope'
     ? { state: 'not_eligible' }
-    : cardApprovalsTurnedOnView(cards.turned);
+    : newCredentialCardApprovalsView(cards.cards);
 
 const cardScopeText = (
   command: ResolvedMcpSetupCommand,
   credentialId: string,
   cards: SetupCardApprovals,
 ): string =>
-  cards.kind === 'turned'
+  cards.kind === 'card-scope'
     ? [
         `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so while card approvals are on, a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`,
-        cardApprovalsTurnedOnText({ subject: command.name, credentialId, turned: cards.turned }),
+        newCredentialCardApprovalsText({ subject: command.name, credentialId, cards: cards.cards }),
       ].join('\n')
     : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing. Use another approval route for any proposal that needs your decision.`;
 
@@ -668,8 +668,8 @@ const report = (
     ].join('\n'),
   );
   const issuedCode = issuedExitCode(runtime, setupIssuance(command), input);
-  return issuedCode === integrationExitCodes.success && cards.kind === 'turned'
-    ? cardApprovalsTurnedOnExitCode(cards.turned)
+  return issuedCode === integrationExitCodes.success && cards.kind === 'card-scope'
+    ? newCredentialCardApprovalsExitCode(cards.cards)
     : issuedCode;
 };
 
@@ -892,23 +892,37 @@ export const runMcpSetupCommand = (
         ),
   );
 
+const watchedDefault = {
+  kind: 'on',
+  cap: { kind: 'none' },
+  duration: { kind: 'no_end' },
+} as const;
+
 const setUpWithStore = (
   command: ResolvedMcpSetupCommand,
   runtime: McpSetupRuntime,
-): Effect.Effect<number, unknown> =>
-  runAgentCredentialIssuance(
+): Effect.Effect<number, unknown> => {
+  const holdsCardScope = command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+  return runAgentCredentialIssuance(
     setupIssuance(command),
     runtime,
     () => runtime.credentialStore(command),
-    (issued) =>
+    (previous) =>
+      holdsCardScope && previous.kind === 'held'
+        ? readAgentCardApprovals(runtime.connection)
+        : Effect.succeed(undefined),
+    (issued, _store, agents) =>
       Effect.gen(function* () {
-        const cards: SetupCardApprovals = command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
+        const cards: SetupCardApprovals = holdsCardScope
           ? {
-              kind: 'turned',
-              turned: yield* turnCardApprovalsOnForNewCredential(runtime, runtime.connection, {
+              kind: 'card-scope',
+              cards: yield* newCredentialCardApprovals(runtime, runtime.connection, {
                 subject: command.name,
                 credentialId: issued.credentialId,
-                request: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+                flags: { kind: 'not-given' },
+                firstTime: watchedDefault,
+                replaced: issued.previousCredential,
+                agents,
               }),
             }
           : { kind: 'no-card-scope' };
@@ -916,3 +930,4 @@ const setUpWithStore = (
         return report(runtime, command, issued, cards, offHostRoute);
       }),
   );
+};
