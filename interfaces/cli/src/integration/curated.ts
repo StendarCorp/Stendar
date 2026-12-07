@@ -12,6 +12,7 @@ import {
   IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
   IDENTITY_SELF_READ_OPERATION,
   AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_OPERATION,
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
   DECISION_CHALLENGE_BEGIN_METHOD,
 } from '@stendar/control/identity';
@@ -46,7 +47,6 @@ import {
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
 import {
-  AUTHENTICATOR_RECOVERY_OPERATION,
   RECOVERY_CODE_SET_INVALIDATE_OPERATION,
   RECOVERY_CODE_SET_REPLACE_OPERATION,
   authenticatorRecoveryCommitment,
