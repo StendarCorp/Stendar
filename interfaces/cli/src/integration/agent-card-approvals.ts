@@ -144,15 +144,13 @@ export const registerAgentCardApprovalsCommands = (
   );
 };
 
-type SharedCap = CardApprovalCapSetting;
-
 type Answer<A> = { readonly kind: 'read'; readonly value: A } | { readonly kind: 'unreadable' };
 
 const answered = <A>(value: A): Answer<A> => ({ kind: 'read', value });
 
 const unreadable = { kind: 'unreadable' } as const;
 
-const sharedCapOf = (value: unknown): Answer<SharedCap> => {
+const sharedCapOf = (value: unknown): Answer<CardApprovalCapSetting> => {
   const source = record(value);
   if (source?.kind !== 'cap') return unreadable;
   const setting = CardApprovalCapSettingSchema.safeParse(source.setting);
@@ -220,7 +218,7 @@ const durationWords = (duration: OnRequest['duration']): string => {
 const cardApprovalsWarning = (input: {
   readonly subject: string;
   readonly request: OnRequest;
-  readonly shared: SharedCap;
+  readonly shared: CardApprovalCapSetting;
 }): string => {
   const cap = lowerCardApprovalCap({ shared: input.shared, agent: input.request.cap });
   const trades =
