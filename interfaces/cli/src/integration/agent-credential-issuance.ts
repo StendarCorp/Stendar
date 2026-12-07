@@ -6,7 +6,7 @@ import {
   DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
   IDENTITY_CREDENTIALS_LIST_OPERATION,
   IDENTITY_CREDENTIAL_REVOKE_OPERATION,
-  IDENTITY_PRINCIPALS_LIST_OPERATION,
+  type ListedCredentialsOnly,
 } from '@stendar/control/identity';
 import type { AgentCredentialFile, AgentCredentialName } from '@stendar/control/lifecycle';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
@@ -31,7 +31,6 @@ import { readCardSettings, type CardSettings } from './agent-card-approvals.js';
 import {
   bindingTo,
   listedCredentials,
-  listedPrincipals,
   type AccountBinding,
   type ListedCredential,
 } from './listed-credentials.js';
@@ -168,17 +167,27 @@ const secretFor = (secret: string | undefined, credentialId: string): string | u
 
 export const listAgentCredentials = (
   connection: CuratedConnection,
+  only?: ListedCredentialsOnly,
 ): Effect.Effect<readonly ListedCredential[] | undefined, unknown> =>
-  changeState(connection, succeededOrReported, IDENTITY_CREDENTIALS_LIST_OPERATION, {}).pipe(
-    Effect.map(listedCredentials),
-  );
+  changeState(
+    connection,
+    succeededOrReported,
+    IDENTITY_CREDENTIALS_LIST_OPERATION,
+    only === undefined ? {} : { only },
+  ).pipe(Effect.map(listedCredentials));
+
+const listCredentialsWithId = (
+  connection: CuratedConnection,
+  credentialId: string,
+): Effect.Effect<readonly ListedCredential[] | undefined, unknown> =>
+  listAgentCredentials(connection, { kind: 'credential-ids', credentialIds: [credentialId] });
 
 export const credentialBoundTo = (
   connection: CuratedConnection,
   credentialId: string,
   osAccount: OsAccountBinding,
 ): Effect.Effect<AccountBinding> =>
-  listAgentCredentials(connection).pipe(
+  listCredentialsWithId(connection, credentialId).pipe(
     Effect.map((credentials) => bindingTo(credentials, credentialId, osAccount.uid)),
     Effect.orElseSucceed((): AccountBinding => 'list-unavailable'),
   );
@@ -199,7 +208,7 @@ export type ReplacedLookup =
       readonly cardSettings: CardSettings | undefined;
     };
 
-type FileBinding = 'other-agent' | 'unlisted' | 'list-unavailable';
+type FileBinding = 'other-agent' | 'unlisted' | 'unread' | 'lookup-failed';
 
 type FileCredential =
   | { readonly kind: 'none' }
@@ -211,54 +220,29 @@ type Revocation = RevokeOutcome & { readonly credentialId: string };
 
 type DaemonListing =
   | { readonly kind: 'failed' }
-  | {
-      readonly kind: 'listed';
-      readonly credentials: readonly ListedCredential[];
-      readonly underName: readonly ListedCredential[];
-    };
-
-const agentPrincipalsNamed = (
-  connection: CuratedConnection,
-  name: string,
-): Effect.Effect<ReadonlySet<string> | undefined> =>
-  changeState(connection, succeededOrReported, IDENTITY_PRINCIPALS_LIST_OPERATION, {}).pipe(
-    Effect.map((result) => {
-      const principals = listedPrincipals(result);
-      return principals === undefined
-        ? undefined
-        : new Set(
-            principals
-              .filter((principal) => principal.kind === 'agent' && principal.displayName === name)
-              .map((principal) => principal.id),
-          );
-    }),
-    Effect.orElseSucceed(() => undefined),
-  );
+  | { readonly kind: 'listed'; readonly underName: readonly ListedCredential[] };
 
 const daemonListing = (
   connection: CuratedConnection,
   issuance: AgentIssuance,
   issued: string,
 ): Effect.Effect<DaemonListing> =>
-  Effect.gen(function* () {
-    const credentials = yield* listAgentCredentials(connection).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (credentials === undefined) return { kind: 'failed' };
-    const principals = yield* agentPrincipalsNamed(connection, issuance.name);
-    if (principals === undefined) return { kind: 'failed' };
-    return {
-      kind: 'listed',
-      credentials,
-      underName: credentials.filter(
-        (credential) =>
-          credential.id !== issued &&
-          credential.principalId !== undefined &&
-          principals.has(credential.principalId) &&
-          credential.osAccountUid === issuance.osAccount?.uid,
-      ),
-    };
-  });
+  listAgentCredentials(connection, {
+    kind: 'agent-name',
+    displayName: issuance.name,
+    osAccount: issuance.osAccount ?? null,
+  }).pipe(
+    Effect.map(
+      (credentials): DaemonListing =>
+        credentials === undefined
+          ? { kind: 'failed' }
+          : {
+              kind: 'listed',
+              underName: credentials.filter((credential) => credential.id !== issued),
+            },
+    ),
+    Effect.orElseSucceed((): DaemonListing => ({ kind: 'failed' })),
+  );
 
 const replacedCredentialOf = (credential: ListedCredential): ReplacedCredential => ({
   [listedUnderName]: true,
@@ -267,25 +251,37 @@ const replacedCredentialOf = (credential: ListedCredential): ReplacedCredential 
 });
 
 const fileCredentialOf = (
+  connection: CuratedConnection,
   previous: PreviousFile,
   issued: string,
   listing: DaemonListing,
-): FileCredential => {
-  if (previous.kind === 'absent') return { kind: 'none' };
-  if (previous.kind === 'unreadable') return previous;
-  const { credentialId } = previous;
-  if (credentialId === issued) return { kind: 'none' };
-  if (listing.kind === 'failed') {
-    return { kind: 'not-bound', credentialId, binding: 'list-unavailable' };
-  }
-  const underName = listing.underName.find((credential) => credential.id === credentialId);
-  if (underName !== undefined && !underName.revoked) return { kind: 'replaced', credentialId };
-  const listed = listing.credentials.find((credential) => credential.id === credentialId);
-  if (listed === undefined) return { kind: 'not-bound', credentialId, binding: 'unlisted' };
-  return listed.revoked
-    ? { kind: 'already-revoked', credentialId }
-    : { kind: 'not-bound', credentialId, binding: 'other-agent' };
-};
+): Effect.Effect<FileCredential> =>
+  Effect.gen(function* () {
+    if (previous.kind === 'absent') return { kind: 'none' };
+    if (previous.kind === 'unreadable') return previous;
+    const { credentialId } = previous;
+    if (credentialId === issued) return { kind: 'none' };
+    if (listing.kind === 'failed') {
+      return { kind: 'not-bound', credentialId, binding: 'lookup-failed' };
+    }
+    const underName = listing.underName.find((credential) => credential.id === credentialId);
+    if (underName !== undefined) {
+      return underName.revoked
+        ? { kind: 'already-revoked', credentialId }
+        : { kind: 'replaced', credentialId };
+    }
+    const elsewhere = yield* listCredentialsWithId(connection, credentialId).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (elsewhere === undefined) {
+      return { kind: 'not-bound', credentialId, binding: 'unread' };
+    }
+    const listed = elsewhere.find((credential) => credential.id === credentialId);
+    if (listed === undefined) return { kind: 'not-bound', credentialId, binding: 'unlisted' };
+    return listed.revoked
+      ? { kind: 'already-revoked', credentialId }
+      : { kind: 'not-bound', credentialId, binding: 'other-agent' };
+  });
 
 const replacedLookupOf = (
   connection: CuratedConnection,
@@ -333,7 +329,7 @@ const replaceCredentials = (
       ),
     );
     return {
-      fileCredential: fileCredentialOf(input.previous, input.issued, listing),
+      fileCredential: yield* fileCredentialOf(connection, input.previous, input.issued, listing),
       replacedLookup,
       revocations,
     };
@@ -369,9 +365,10 @@ export const notBoundNotice = (
 ): string =>
   `${path} named the credential ${credentialId}, which Stendar could not confirm is bound to the account ${account} (${bindingReasons[binding]}), so it did not revoke it. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${posixWord(credentialId)} if no other agent uses it.`;
 
-const fileBindingReasons: Readonly<Record<Exclude<FileBinding, 'list-unavailable'>, string>> = {
+const fileBindingReasons: Readonly<Record<Exclude<FileBinding, 'lookup-failed'>, string>> = {
   'other-agent': 'the daemon lists for another agent name or account',
   unlisted: 'the daemon does not list',
+  unread: 'the daemon did not answer about',
 };
 
 const nameText = (issuance: AgentIssuance): string =>
@@ -417,7 +414,7 @@ const fileCredentialNotice = (
     case 'unreadable':
       return unreadableFileNotice(issuance, issued, file.reason);
     case 'not-bound':
-      return file.binding === 'list-unavailable'
+      return file.binding === 'lookup-failed'
         ? undefined
         : `${path} named the credential ${file.credentialId}, which ${fileBindingReasons[file.binding]}, so Stendar neither revoked it nor carried its card setting over. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${posixWord(file.credentialId)} if no other agent uses it.`;
     case 'none':

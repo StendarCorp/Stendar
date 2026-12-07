@@ -27,6 +27,7 @@ import {
   IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
   IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
   IDENTITY_SESSION_LIFETIME_READ_OPERATION,
+  ListCredentialsInputSchema,
 } from './index.js';
 import {
   ListedCredentialsSchema,
@@ -156,8 +157,8 @@ export const identityPrincipalsListContract = contractFor(
 
 export const identityCredentialsListContract = contractFor(
   IDENTITY_CREDENTIALS_LIST_OPERATION,
-  'List credentials for the human',
-  emptyInput,
+  'List credentials for the human. Given credential IDs, or one agent display name with the OS account it is bound to or none, the list holds only those credentials, so that a caller can read a few when the whole list would pass the output bound',
+  ListCredentialsInputSchema,
   ListedCredentialsSchema,
   'read',
   { kind: 'neither' },
@@ -518,15 +519,16 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
     }),
     defineOperation({
       contract: identityCredentialsListContract,
-      handler: async (_input, context) => {
+      handler: async (input, context) => {
         const principal = requireHuman(context);
         if (principal === undefined)
           throw new TypeError('credential list requires a human session');
         return dependencies.read((transaction) =>
-          dependencies.credentials.listCredentials(transaction, {
-            kind: 'human',
-            humanId: humanId(principal.humanId),
-          }),
+          dependencies.credentials.listCredentials(
+            transaction,
+            { kind: 'human', humanId: humanId(principal.humanId) },
+            input.only,
+          ),
         );
       },
     }),

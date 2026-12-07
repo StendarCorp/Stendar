@@ -394,8 +394,6 @@ const answers = (operationId: string): unknown => {
       return { kind: 'decided', outcome: 'approved_once', actionId, version: 2 };
     case 'identity.credentials.list':
       return { kind: 'credentials', credentials: [] };
-    case 'identity.principals.list':
-      return { kind: 'principals', principals: [] };
     case 'authority.card-approval-cap.read':
       return { kind: 'cap', setting: { kind: 'unset', version: 0 } };
     case 'authority.agent-card-approvals.set':

@@ -13,6 +13,7 @@ import {
   DEFAULT_WORKSPACE_ID,
   OsAccountSchema,
   type HumanId,
+  type ListedCredentialsOnly,
   type OsAccount,
   type WorkspaceId,
 } from '../index.js';
@@ -373,6 +374,25 @@ const readScopes = (
   return { scopes, legal: normalized !== undefined && normalized.length === scopes.length };
 };
 
+const credentialListNarrowing = (
+  only: ListedCredentialsOnly | undefined,
+): { readonly sql: string; readonly parameters: readonly unknown[] } => {
+  if (only === undefined) return { sql: '', parameters: [] };
+  if (only.kind === 'credential-ids') {
+    return {
+      sql: ` AND c.id IN (${only.credentialIds.map(() => '?').join(', ')})`,
+      parameters: only.credentialIds,
+    };
+  }
+  const named = " AND p.kind = 'agent' AND p.display_name = ?";
+  return only.osAccount === null
+    ? { sql: `${named} AND a.credential_id IS NULL`, parameters: [only.displayName] }
+    : {
+        sql: `${named} AND a.uid = ? AND a.name = ?`,
+        parameters: [only.displayName, only.osAccount.uid, only.osAccount.name],
+      };
+};
+
 export const createCredentialOwner = (input: {
   readonly access: IdentityPersistenceAccess;
   readonly scopes: readonly string[];
@@ -480,7 +500,12 @@ export const createCredentialOwner = (input: {
     );
   };
 
-  const listCredentialRows = (context: TransactionContext, reader: CredentialReader) => {
+  const listCredentialRows = (
+    context: TransactionContext,
+    reader: CredentialReader,
+    only: ListedCredentialsOnly | undefined,
+  ) => {
+    const narrowed = credentialListNarrowing(only);
     if (reader.kind === 'human') {
       return input.access.queryRows(
         context,
@@ -490,9 +515,9 @@ export const createCredentialOwner = (input: {
          JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
          JOIN stendar_identity_memberships m ON m.workspace_id = p.workspace_id
          JOIN stendar_identity_humans h ON h.id = m.human_id
-         WHERE m.human_id = ? AND h.authority_state = 'active'
+         WHERE m.human_id = ? AND h.authority_state = 'active'${narrowed.sql}
          ORDER BY c.issued_at, c.id`,
-        [reader.humanId],
+        [reader.humanId, ...narrowed.parameters],
       );
     }
     return input.access.queryRows(
@@ -500,8 +525,9 @@ export const createCredentialOwner = (input: {
       `SELECT c.id, c.principal_id, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, a.uid AS os_account_uid, a.name AS os_account_name
        FROM stendar_identity_credentials c
        LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
-       WHERE c.principal_id = ? AND c.id = ?`,
-      [reader.principalId, reader.credentialId],
+       JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
+       WHERE c.principal_id = ? AND c.id = ?${narrowed.sql}`,
+      [reader.principalId, reader.credentialId, ...narrowed.parameters],
     );
   };
 
@@ -759,10 +785,14 @@ export const createCredentialOwner = (input: {
           revocationVersion: row.revocation_version,
         })),
       }),
-    listCredentials: (context: TransactionContext, reader: CredentialReader): ListedCredentials =>
+    listCredentials: (
+      context: TransactionContext,
+      reader: CredentialReader,
+      only?: ListedCredentialsOnly,
+    ): ListedCredentials =>
       ListedCredentialsSchema.parse({
         kind: 'credentials',
-        credentials: listCredentialRows(context, reader).map((row) => {
+        credentials: listCredentialRows(context, reader, only).map((row) => {
           const scopes = readScopes(row.scopes_json, closed);
           return {
             id: row.id,

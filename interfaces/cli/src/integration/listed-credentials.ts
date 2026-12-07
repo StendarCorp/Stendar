@@ -49,27 +49,6 @@ export const listedCredentials = (result: unknown): readonly ListedCredential[] 
   return credentials;
 };
 
-export interface ListedPrincipal {
-  readonly id: string;
-  readonly kind: string;
-  readonly displayName: string;
-}
-
-export const listedPrincipals = (result: unknown): readonly ListedPrincipal[] | undefined => {
-  const listed = record(result);
-  if (listed?.kind !== 'principals' || !Array.isArray(listed.principals)) return undefined;
-  const principals: ListedPrincipal[] = [];
-  for (const entry of listed.principals) {
-    const principal = record(entry);
-    const id = text(principal?.id);
-    const kind = text(principal?.kind);
-    const displayName = text(principal?.displayName);
-    if (id === undefined || kind === undefined || displayName === undefined) return undefined;
-    principals.push({ id, kind, displayName });
-  }
-  return principals;
-};
-
 export type CredentialState =
   | { readonly state: 'active'; readonly credential: ListedCredential }
   | { readonly state: 'revoked' | 'expired' | 'unknown'; readonly credentialId: string }

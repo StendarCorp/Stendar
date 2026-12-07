@@ -1,4 +1,11 @@
 export { OS_ACCOUNT_NAME_PATTERN, OsAccountSchema, type OsAccount } from './os-account.js';
+export {
+  CREDENTIAL_LIST_MAXIMUM_CREDENTIAL_IDS,
+  ListCredentialsInputSchema,
+  ListedCredentialsOnlySchema,
+  type ListCredentialsInput,
+  type ListedCredentialsOnly,
+} from './credential-listing.js';
 
 export const IDENTITY_SELF_READ_OPERATION = 'identity.self.read' as const;
 export const IDENTITY_PRINCIPALS_LIST_OPERATION = 'identity.principals.list' as const;

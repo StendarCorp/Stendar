@@ -47,6 +47,7 @@ import {
   daemonAgentCredentials,
   fakeDaemon,
   newId,
+  pastOutputBound,
   secretFor,
   type FakeDaemon,
 } from './mcp-fake-daemon.js';
@@ -1135,41 +1136,54 @@ describe('stendar mcp setup card approvals', () => {
     expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
   });
 
-  it('reads the card settings of only the credentials it replaces, so it still carries the setting when the whole card list is past its output bound', async () => {
+  const carriedOn = (endsAt: string) => ({
+    credentialId: newId,
+    approvals: {
+      kind: 'on',
+      cap: { kind: 'bounded', amount: '100' },
+      duration: { kind: 'until', endsAt },
+    },
+    expectedVersion: 0,
+  });
+
+  it('reads the card settings of only the credentials it replaces, so it still carries the setting when the daemon rejects the whole card list as too large', async () => {
     const endsAt = '2026-11-20T12:00:00.000Z';
     const setup = await setUp(
       commandFor('codex'),
       fakeDaemon({
         ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        previousCards: {
+          agents: [
+            cardEntry(oldId, { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+          ],
+        },
         agentCards: (input) =>
-          record(input)?.credentialIds === undefined
-            ? { kind: 'refused' }
-            : {
-                kind: 'listed',
-                agents: [
-                  cardEntry(
-                    oldId,
-                    { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt },
-                    'on',
-                  ),
-                ],
-                expired: [],
-              },
+          record(input)?.credentialIds === undefined ? pastOutputBound : undefined,
       }),
     );
 
     expect(setup.exitCode, setup.stderr).toBe(0);
-    expect(cardSets(setup.daemon)).toEqual([
-      {
-        credentialId: newId,
-        approvals: {
-          kind: 'on',
-          cap: { kind: 'bounded', amount: '100' },
-          duration: { kind: 'until', endsAt },
+    expect(cardSets(setup.daemon)).toEqual([carriedOn(endsAt)]);
+  });
+
+  it('revokes the credential it replaces and carries its card setting when the daemon rejects the whole credential list as too large', async () => {
+    const endsAt = '2026-11-20T12:00:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        previousCards: {
+          agents: [
+            cardEntry(oldId, { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+          ],
         },
-        expectedVersion: 0,
-      },
-    ]);
+        credentials: (input) => (record(input)?.only === undefined ? pastOutputBound : undefined),
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
+    expect(cardSets(setup.daemon)).toEqual([carriedOn(endsAt)]);
   });
 
   it('keeps card approvals off and exits 0 when the setting of the expired credential it replaces has ended', async () => {
@@ -1444,12 +1458,29 @@ describe('stendar mcp setup replaced credentials', () => {
     );
   });
 
-  const lookups = [
-    { operationId: 'identity.credentials.list', answer: 'refused' },
-    { operationId: 'identity.credentials.list', answer: 'lost' },
-    { operationId: 'identity.principals.list', answer: 'refused' },
-    { operationId: 'identity.principals.list', answer: 'lost' },
-  ] as const;
+  it('names the credential the old file held, and exits 3, when the daemon does not answer about that one credential', async () => {
+    const path = fileHolding(oldSecret);
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: laterId, name: 'codex' }]),
+        previousCards: { agents: [cardEntry(laterId, { kind: 'off' }, 'off')] },
+        credentials: (input) =>
+          record(record(input)?.only)?.kind === 'credential-ids' ? pastOutputBound : undefined,
+      }),
+    );
+
+    expect(setup.exitCode).toBe(3);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: laterId }]);
+    expect(setup.result).toMatchObject({
+      previousCredential: { kind: 'not-bound', credentialId: oldId, binding: 'unread' },
+    });
+    expect(setup.stderr).toContain(
+      `${path} named the credential ${oldId}, which the daemon did not answer about, so Stendar neither revoked it nor carried its card setting over. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${oldId} if no other agent uses it.`,
+    );
+  });
+
+  const lookups = [{ answer: 'refused' }, { answer: 'lost' }] as const;
 
   const failingLookup = (lookup: (typeof lookups)[number]) =>
     fakeDaemon({
@@ -1457,18 +1488,16 @@ describe('stendar mcp setup replaced credentials', () => {
       ...(lookup.answer === 'lost'
         ? {
             failAt: {
-              operationId: lookup.operationId,
+              operationId: 'identity.credentials.list',
               failure: (operationId, identity) =>
                 outcomeUnknownAt(timedOutAnswer, operationId, identity, false),
             },
           }
-        : lookup.operationId === 'identity.credentials.list'
-          ? { credentials: () => ({ kind: 'refused' }) }
-          : { principals: () => ({ kind: 'refused' }) }),
+        : { credentials: () => ({ kind: 'refused' }) }),
     });
 
   it.each(lookups)(
-    'keeps card approvals off, revokes nothing, says the credentials under the name may be left unrevoked and exits 3 when the $operationId answer is $answer',
+    'keeps card approvals off, revokes nothing, says the credentials under the name may be left unrevoked and exits 3 when the credential list answer is $answer',
     async (lookup) => {
       const path = fileHolding(oldSecret);
       const setup = await setUp(commandFor('codex'), failingLookup(lookup));
@@ -1486,7 +1515,7 @@ describe('stendar mcp setup replaced credentials', () => {
   );
 
   it.each(lookups)(
-    'revokes nothing, says the credentials under the name may be left unrevoked and exits 3 for a credential without the card scope when the $operationId answer is $answer',
+    'revokes nothing, says the credentials under the name may be left unrevoked and exits 3 for a credential without the card scope when the credential list answer is $answer',
     async (lookup) => {
       const setup = await setUp(commandFor('codex', unattended), failingLookup(lookup));
 

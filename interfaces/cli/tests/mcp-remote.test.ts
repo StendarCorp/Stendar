@@ -618,18 +618,14 @@ describe('stendar mcp remote add over the credentials the daemon lists under the
   });
 
   const lookups = [
-    { operationId: 'identity.credentials.list', answer: 'refused', scopes: 'card' },
-    { operationId: 'identity.credentials.list', answer: 'lost', scopes: 'card' },
-    { operationId: 'identity.principals.list', answer: 'refused', scopes: 'card' },
-    { operationId: 'identity.principals.list', answer: 'lost', scopes: 'card' },
-    { operationId: 'identity.credentials.list', answer: 'refused', scopes: 'no card' },
-    { operationId: 'identity.credentials.list', answer: 'lost', scopes: 'no card' },
-    { operationId: 'identity.principals.list', answer: 'refused', scopes: 'no card' },
-    { operationId: 'identity.principals.list', answer: 'lost', scopes: 'no card' },
+    { answer: 'refused', scopes: 'card' },
+    { answer: 'lost', scopes: 'card' },
+    { answer: 'refused', scopes: 'no card' },
+    { answer: 'lost', scopes: 'no card' },
   ] as const;
 
   it.each(lookups)(
-    'revokes nothing, turns no card approvals on, says the credentials under the name may be left unrevoked and exits 3 when the $operationId answer is $answer for a credential with $scopes scope',
+    'revokes nothing, turns no card approvals on, says the credentials under the name may be left unrevoked and exits 3 when the credential list answer is $answer for a credential with $scopes scope',
     async (lookup) => {
       const added = await run(
         add({
@@ -651,14 +647,12 @@ describe('stendar mcp remote add over the credentials the daemon lists under the
           ...(lookup.answer === 'lost'
             ? {
                 failAt: {
-                  operationId: lookup.operationId,
+                  operationId: 'identity.credentials.list',
                   failure: (operationId, identity) =>
                     outcomeUnknownAt(timedOutAnswer, operationId, identity, false),
                 },
               }
-            : lookup.operationId === 'identity.credentials.list'
-              ? { credentials: () => ({ kind: 'refused' }) }
-              : { principals: () => ({ kind: 'refused' }) }),
+            : { credentials: () => ({ kind: 'refused' }) }),
         }),
       );
 

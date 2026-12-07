@@ -361,6 +361,49 @@ const plantExpiredCardCredentials = (
   }
 };
 
+const plantRevokedCredentials = (
+  daemon: DaemonEndpoints,
+  input: { readonly like: string; readonly count: number },
+) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'));
+  try {
+    database.pragma('busy_timeout = 2000');
+    database
+      .prepare(
+        `WITH RECURSIVE planted (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM planted WHERE n < ?)
+         INSERT INTO stendar_identity_credentials (id, principal_id, verifier, scopes_json, expires_at, issued_at, revocation_version, revoked_at)
+         SELECT printf('ncr_%032x', n), c.principal_id, c.verifier, c.scopes_json, c.expires_at, c.issued_at, 1, '2026-01-02T00:00:00.000Z'
+         FROM planted, stendar_identity_credentials c WHERE c.id = ?`,
+      )
+      .run(input.count, input.like);
+  } finally {
+    database.close();
+  }
+};
+
+const listCredentials = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  label: string,
+  input: Readonly<Record<string, unknown>> = {},
+) => {
+  const listed = recordOf(
+    recordOf(
+      await invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        input,
+        `credentials-${label}`,
+      ),
+    )?.output,
+  );
+  if (listed?.kind !== 'credentials')
+    throw new Error(`expected a listing ${JSON.stringify(listed)}`);
+  return listed.credentials;
+};
+
 const ordinary: ExchangeLifecycleInput = { lineagePosture: 'ordinary', executionBindings: [] };
 
 const plantSecretShapedPrincipalName = async (daemon: DaemonEndpoints, human: Human) => {
@@ -750,6 +793,38 @@ describe('exchange lifecycle operations', () => {
     await expect(
       listAgentCards(daemon, human, 'bound-named-off', { credentialIds: [agent.credentialId] }),
     ).resolves.toMatchObject([{ credentialId: agent.credentialId, version: 2, state: 'off' }]);
+  }, 120_000);
+
+  it('lists the credentials under one agent name, and one credential by its id, after revoked credentials of another agent push the whole list past its output bound', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const named = await issueAgent(daemon, human, 'named-agent', cardScoped);
+    const other = await issueAgent(daemon, human, 'other-agent', cardScoped);
+    plantRevokedCredentials(daemon, { like: other.credentialId, count: 600 });
+
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'identity.credentials.list',
+        {},
+        'credentials-all',
+      ),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' });
+    await expect(
+      listCredentials(daemon, human, 'named', {
+        only: { kind: 'agent-name', displayName: 'named-agent', osAccount: null },
+      }),
+    ).resolves.toMatchObject([{ id: named.credentialId, revoked: false }]);
+    await expect(
+      listCredentials(daemon, human, 'by-id', {
+        only: { kind: 'credential-ids', credentialIds: [other.credentialId] },
+      }),
+    ).resolves.toMatchObject([{ id: other.credentialId, revoked: false }]);
   }, 120_000);
 
   it('records each card approval setting the human sets in the audit log, under that human, with its cap, end time and version', async () => {

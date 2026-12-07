@@ -3,6 +3,8 @@ import { record, text, type CuratedConnection } from '../src/integration/curated
 import type { WriteFailure } from './outcome-unknown.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
+export const pastOutputBound = { kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' };
+
 export const credentialId = (digit: string) => `ncr_${digit.repeat(32)}`;
 export const secretFor = (id: string) => `stendar_credential_${id}_${'S'.repeat(43)}`;
 export const newId = credentialId('1');
@@ -41,7 +43,7 @@ export const fakeDaemon = (
     readonly failAt?: { readonly operationId: string; readonly failure: WriteFailure };
     readonly lastRequestId?: string;
     readonly agents?: readonly DaemonAgentCredential[];
-    readonly credentials?: () => unknown;
+    readonly credentials?: (input: unknown) => unknown;
     readonly channels?: readonly unknown[];
     readonly relay?: unknown;
     readonly sameTerms?: unknown;
@@ -50,7 +52,6 @@ export const fakeDaemon = (
       readonly agents?: readonly unknown[];
       readonly expired?: readonly unknown[];
     };
-    readonly principals?: () => unknown;
     readonly cardCap?: () => unknown;
     readonly cardSet?: (input: unknown) => unknown;
   } = {},
@@ -191,10 +192,7 @@ export const fakeDaemon = (
       );
     }
     if (operationId === 'identity.credentials.list') {
-      return options.credentials?.() ?? listedCredentials(known, revoked);
-    }
-    if (operationId === 'identity.principals.list') {
-      return options.principals?.() ?? listedPrincipals(known);
+      return options.credentials?.(input) ?? listedCredentials(known, revoked, record(input)?.only);
     }
     if (operationId === 'messaging.channels.read' && options.channels !== undefined) {
       return { kind: 'channels', channels: options.channels };
@@ -248,34 +246,43 @@ export interface DaemonAgentCredential {
 
 const principalIdOf = (index: number): string => `nhp_${String(index + 1).padStart(32, '0')}`;
 
+const withinOnly = (credential: DaemonAgentCredential, only: unknown): boolean => {
+  const requested = record(only);
+  if (requested === undefined) return true;
+  if (requested.kind === 'credential-ids') {
+    const wanted = Array.isArray(requested.credentialIds) ? requested.credentialIds : [];
+    return wanted.includes(credential.id);
+  }
+  const osAccount = record(requested.osAccount);
+  return (
+    credential.name === requested.displayName &&
+    credential.osAccount?.uid === osAccount?.uid &&
+    credential.osAccount?.name === osAccount?.name
+  );
+};
+
 const listedCredentials = (
   credentials: readonly DaemonAgentCredential[],
   revoked: ReadonlySet<string>,
+  only: unknown,
 ) => ({
   kind: 'credentials',
-  credentials: credentials.map((credential, index) => ({
-    id: credential.id,
-    principalId: principalIdOf(index),
-    scopes: credential.scopes ?? ['actions:approve-on-card', 'actions:read'],
-    expiresAt: credential.expiresAt ?? '2027-01-15T12:00:00.000Z',
-    issuedAt: '2026-10-15T12:00:00.000Z',
-    revocationVersion: 1,
-    revoked: credential.revoked === true || revoked.has(credential.id),
-    ...(credential.osAccount === undefined ? {} : { osAccount: credential.osAccount }),
-  })),
-});
-
-const listedPrincipals = (credentials: readonly DaemonAgentCredential[]) => ({
-  kind: 'principals',
-  principals: credentials.map((credential, index) => ({
-    id: principalIdOf(index),
-    kind: 'agent',
-    displayName: credential.name,
-    decidingHumanId: 'human-1',
-    decisionReference: `ccr_${String(index + 1).padStart(32, '0')}`,
-    createdAt: '2026-10-15T12:00:00.000Z',
-    revocationVersion: 1,
-  })),
+  credentials: credentials
+    .map((credential, index) => ({
+      credential,
+      listed: {
+        id: credential.id,
+        principalId: principalIdOf(index),
+        scopes: credential.scopes ?? ['actions:approve-on-card', 'actions:read'],
+        expiresAt: credential.expiresAt ?? '2027-01-15T12:00:00.000Z',
+        issuedAt: '2026-10-15T12:00:00.000Z',
+        revocationVersion: 1,
+        revoked: credential.revoked === true || revoked.has(credential.id),
+        ...(credential.osAccount === undefined ? {} : { osAccount: credential.osAccount }),
+      },
+    }))
+    .filter((row) => withinOnly(row.credential, only))
+    .map((row) => row.listed),
 });
 
 export const daemonAgentCredentials = (agents: readonly DaemonAgentCredential[]) => ({
