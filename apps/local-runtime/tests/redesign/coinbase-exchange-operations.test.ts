@@ -452,7 +452,8 @@ describe('M5 operations in the production composition', () => {
     const listed = recordOf(
       recordOf(await invokeSecret(daemon, credentialSecret, 'connections.list', {}))?.output,
     );
-    const [connection] = Array.isArray(listed?.items) ? listed.items : [];
+    const items: readonly unknown[] = Array.isArray(listed?.items) ? listed.items : [];
+    const [connection] = items;
     expect(connection).toMatchObject({
       connectionId,
       accountId: `coinbase:fixture:${portfolioUuid}`,

@@ -548,6 +548,7 @@ describe('M4 fault and lost-response outputs disclose no key material or fixture
         state: 'active',
         blockedReason: null,
         providerAccountRef: faultPortfolioUuid,
+        accountId: `coinbase:fixture:${faultPortfolioUuid}`,
         accountKind: 'DEFAULT',
         settlementAsset: 'USD',
         canTrade: true,
