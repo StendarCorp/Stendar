@@ -101,8 +101,9 @@ import {
 } from './daemon-launch.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
-import { describeMountRefusal, hostFactsOf } from './host-platform.js';
+import { describeMountRefusal, hostFactsOf, isWsl } from './host-platform.js';
 import { registerMcpCommands, runMcpSetupCommand, type McpSetupCommand } from './mcp-setup.js';
+import { nodeMcpClientHost } from './mcp-client-host.js';
 import {
   registerMcpRemoteCommands,
   runMcpRemoteCommand,
@@ -1546,6 +1547,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             : localCredentialStore(setup.credentialFile, nodeStateFileSystem),
         accounts: systemAgentAccounts(systemHostOf(runtime)),
         input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
+        clientConfig: nodeMcpClientHost({
+          env: runtime.env,
+          wsl: isWsl(runtime.platform, hostFactsOf(runtime)),
+        }),
       }),
     ),
     {

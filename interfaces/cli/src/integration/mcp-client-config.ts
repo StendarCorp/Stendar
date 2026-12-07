@@ -1,0 +1,570 @@
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
+import { replaceStateFileSync } from '@stendar/control/resources/state-file';
+import { record, type RecordValue } from './curated-support.js';
+
+export const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
+
+export type McpClient = (typeof mcpClients)[number];
+
+export const mcpServerName = 'stendar';
+
+export const mcpClientNames: Readonly<Record<McpClient, string>> = {
+  'claude-desktop': 'Claude Desktop',
+  'claude-code': 'Claude Code',
+  cursor: 'Cursor',
+  codex: 'Codex',
+};
+
+export interface ServerEntry {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+export type ClientProgram = 'claude' | 'codex';
+
+export type ClientRun =
+  | {
+      readonly kind: 'exited';
+      readonly code: number;
+      readonly stdout: string;
+      readonly stderr: string;
+    }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export interface McpClientHost {
+  readonly claudeCodeConfig: string;
+  readonly cursorConfig: string;
+  readonly locate: (program: ClientProgram) => string | undefined;
+  readonly run: (file: string, args: readonly string[]) => Promise<ClientRun>;
+}
+
+export type PrintReason =
+  | 'print-only'
+  | 'other-account'
+  | 'ssh'
+  | 'windows-app'
+  | 'config-path-unknown';
+
+export type ClientConfigFailure =
+  | 'client-not-found'
+  | 'config-unreadable'
+  | 'client-command-failed'
+  | 'config-unwritable'
+  | 'not-confirmed';
+
+type WritableClient = Exclude<McpClient, 'claude-desktop'>;
+
+export type ClientConfigPlan =
+  | { readonly kind: 'write'; readonly client: WritableClient; readonly server: ServerEntry }
+  | { readonly kind: 'print'; readonly reason: PrintReason };
+
+interface Refusal {
+  readonly kind: 'refused';
+  readonly reason: ClientConfigFailure;
+  readonly message: string;
+}
+
+export type ClientConfigCheck = { readonly kind: 'ready' } | Refusal;
+
+type WriteRoute =
+  | { readonly kind: 'file'; readonly file: string; readonly backup?: string }
+  | { readonly kind: 'client-command'; readonly program: string };
+
+type Change =
+  | { readonly change: 'added' }
+  | { readonly change: 'updated'; readonly previous: unknown }
+  | { readonly change: 'unchanged' };
+
+type NotWritten = {
+  readonly kind: 'not-written';
+  readonly reason: ClientConfigFailure;
+  readonly message: string;
+};
+
+export type ClientConfigOutcome =
+  | ({ readonly kind: 'written'; readonly via: WriteRoute } & Change)
+  | { readonly kind: 'printed'; readonly reason: PrintReason }
+  | NotWritten;
+
+type Placement = Extract<ClientConfigPlan, { readonly kind: 'print' }> | WritableClient;
+
+const placements: Readonly<Record<McpClient, Readonly<Record<'linux' | 'wsl', Placement>>>> = {
+  'claude-code': { linux: 'claude-code', wsl: 'claude-code' },
+  codex: { linux: 'codex', wsl: 'codex' },
+  cursor: { linux: 'cursor', wsl: { kind: 'print', reason: 'windows-app' } },
+  'claude-desktop': {
+    linux: { kind: 'print', reason: 'config-path-unknown' },
+    wsl: { kind: 'print', reason: 'windows-app' },
+  },
+};
+
+const printed = (reason: PrintReason): ClientConfigPlan => ({ kind: 'print', reason });
+
+export const planClientConfig = (input: {
+  readonly client: McpClient;
+  readonly printOnly: boolean;
+  readonly ssh: boolean;
+  readonly ownAccount: boolean;
+  readonly host: 'linux' | 'wsl';
+  readonly server: ServerEntry;
+}): ClientConfigPlan => {
+  if (input.printOnly) return printed('print-only');
+  if (input.ssh) return printed('ssh');
+  if (!input.ownAccount) return printed('other-account');
+  const placement = placements[input.client][input.host];
+  return typeof placement === 'string'
+    ? { kind: 'write', client: placement, server: input.server }
+    : placement;
+};
+
+const refused = (reason: ClientConfigFailure, message: string): Refusal => ({
+  kind: 'refused',
+  reason,
+  message,
+});
+
+const notWritten = (refusal: Omit<Refusal, 'kind'>): NotWritten => ({
+  kind: 'not-written',
+  reason: refusal.reason,
+  message: refusal.message,
+});
+
+const errorCode = (cause: unknown): string => {
+  if (cause instanceof Error && 'code' in cause && typeof cause.code === 'string') {
+    return cause.code;
+  }
+  return cause instanceof Error ? cause.message : String(cause);
+};
+
+const sameServer = (entry: unknown, server: ServerEntry): boolean => {
+  const source = record(entry);
+  return (
+    source !== undefined &&
+    source.command === server.command &&
+    isDeepStrictEqual(source.args, [...server.args])
+  );
+};
+
+const changeFrom = (current: CurrentEntry): Change =>
+  current.kind === 'present' ? { change: 'updated', previous: current.entry } : { change: 'added' };
+
+type CurrentEntry =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'present'; readonly entry: unknown };
+
+interface ServersFile {
+  readonly kind: 'file';
+  readonly bytes: Buffer | undefined;
+  readonly mode: number;
+  readonly document: RecordValue;
+  readonly servers: RecordValue;
+  readonly current: CurrentEntry;
+}
+
+const absentFile: ServersFile = {
+  kind: 'file',
+  bytes: undefined,
+  mode: 0o600,
+  document: {},
+  servers: {},
+  current: { kind: 'absent' },
+};
+
+const readServersFile = (file: string): ServersFile | Refusal => {
+  let bytes: Buffer;
+  let mode: number;
+  try {
+    bytes = readFileSync(file);
+    mode = statSync(file).mode & 0o777;
+  } catch (cause) {
+    const code = errorCode(cause);
+    return code === 'ENOENT'
+      ? absentFile
+      : refused('config-unreadable', `${file} could not be read (${code}).`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch (cause) {
+    return refused(
+      'config-unreadable',
+      `${file} is not valid JSON (${errorCode(cause)}). Fix the file, or move it aside.`,
+    );
+  }
+  const document = record(parsed);
+  if (document === undefined) {
+    return refused('config-unreadable', `The top level of ${file} is not a JSON object.`);
+  }
+  const servers = document.mcpServers === undefined ? {} : record(document.mcpServers);
+  if (servers === undefined) {
+    return refused('config-unreadable', `mcpServers in ${file} is not a JSON object.`);
+  }
+  return {
+    kind: 'file',
+    bytes,
+    mode,
+    document,
+    servers,
+    current: Object.hasOwn(servers, mcpServerName)
+      ? { kind: 'present', entry: servers[mcpServerName] }
+      : { kind: 'absent' },
+  };
+};
+
+const linkTarget = (file: string): { readonly kind: 'target'; readonly path: string } | Refusal => {
+  try {
+    if (!lstatSync(file).isSymbolicLink()) return { kind: 'target', path: file };
+  } catch (cause) {
+    const code = errorCode(cause);
+    return code === 'ENOENT'
+      ? { kind: 'target', path: file }
+      : refused('config-unreadable', `${file} could not be read (${code}).`);
+  }
+  try {
+    return { kind: 'target', path: realpathSync(file) };
+  } catch (cause) {
+    return refused(
+      'config-unreadable',
+      `${file} is a symbolic link to a file that cannot be read (${errorCode(cause)}). Point the link at a file, or remove it.`,
+    );
+  }
+};
+
+const readCursor = (host: McpClientHost) => {
+  const target = linkTarget(host.cursorConfig);
+  if (target.kind === 'refused') return target;
+  const file = readServersFile(target.path);
+  return file.kind === 'refused' ? file : { ...file, path: target.path };
+};
+
+const unwritable = (message: string): NotWritten => ({
+  kind: 'not-written',
+  reason: 'config-unwritable',
+  message,
+});
+
+const writeCursor = async (
+  host: McpClientHost,
+  server: ServerEntry,
+): Promise<ClientConfigOutcome> => {
+  const read = readCursor(host);
+  if (read.kind === 'refused') return notWritten(read);
+  const file = read.path;
+  if (read.current.kind === 'present' && sameServer(read.current.entry, server)) {
+    return { kind: 'written', via: { kind: 'file', file }, change: 'unchanged' };
+  }
+  let backup: string | undefined;
+  if (read.bytes === undefined) {
+    try {
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    } catch (cause) {
+      return unwritable(`${path.dirname(file)} could not be created (${errorCode(cause)}).`);
+    }
+  } else {
+    backup = `${file}.stendar-backup`;
+    const copied = replaceStateFileSync({ path: backup, contents: read.bytes, mode: read.mode });
+    if (copied.kind === 'not-replaced') {
+      return unwritable(
+        `${file} could not be copied to ${backup} (${errorCode(copied.cause)}), so Stendar left it unchanged.`,
+      );
+    }
+  }
+  const next = {
+    ...read.document,
+    mcpServers: {
+      ...read.servers,
+      [mcpServerName]: { command: server.command, args: [...server.args] },
+    },
+  };
+  const written = replaceStateFileSync({
+    path: file,
+    contents: `${JSON.stringify(next, null, 2)}\n`,
+    mode: read.mode,
+  });
+  if (written.kind === 'not-replaced') {
+    return unwritable(`${file} could not be written (${errorCode(written.cause)}).`);
+  }
+  const confirmed = readServersFile(file);
+  if (
+    confirmed.kind === 'refused' ||
+    confirmed.current.kind !== 'present' ||
+    !sameServer(confirmed.current.entry, server)
+  ) {
+    return {
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: `${file} did not hold the new stendar entry when Stendar read it back.`,
+    };
+  }
+  return {
+    kind: 'written',
+    via: { kind: 'file', file, ...(backup === undefined ? {} : { backup }) },
+    ...changeFrom(read.current),
+  };
+};
+
+const clipped = (output: string): string => {
+  const trimmed = output.trim();
+  return trimmed.length > 2000 ? `${trimmed.slice(0, 2000)}...` : trimmed;
+};
+
+const runClient = async (
+  host: McpClientHost,
+  program: string,
+  args: readonly string[],
+): Promise<Extract<ClientRun, { readonly kind: 'exited' }> | Refusal> => {
+  const run = await host.run(program, args);
+  const command = posixCommand([program, ...args]);
+  if (run.kind === 'failed') {
+    return refused('client-command-failed', `${command} failed: ${run.message}`);
+  }
+  return run;
+};
+
+const exitFailure = (
+  program: string,
+  args: readonly string[],
+  run: Extract<ClientRun, { readonly kind: 'exited' }>,
+): Refusal =>
+  refused(
+    'client-command-failed',
+    `${posixCommand([program, ...args])} exited ${String(run.code)}: ${clipped(run.stderr.length > 0 ? run.stderr : run.stdout)}`,
+  );
+
+const located = (
+  host: McpClientHost,
+  program: ClientProgram,
+  client: WritableClient,
+): { readonly kind: 'located'; readonly path: string } | Refusal => {
+  const found = host.locate(program);
+  return found === undefined
+    ? refused(
+        'client-not-found',
+        `Stendar found no ${program} command on PATH. Install ${mcpClientNames[client]}, or add the folder that holds ${program} to PATH.`,
+      )
+    : { kind: 'located', path: found };
+};
+
+const claudeRemove = ['mcp', 'remove', '--scope', 'user', mcpServerName];
+
+const claudeAdd = (server: ServerEntry) => [
+  'mcp',
+  'add',
+  '--scope',
+  'user',
+  mcpServerName,
+  '--',
+  server.command,
+  ...server.args,
+];
+
+const writeClaudeCode = async (
+  host: McpClientHost,
+  server: ServerEntry,
+): Promise<ClientConfigOutcome> => {
+  const program = located(host, 'claude', 'claude-code');
+  if (program.kind === 'refused') return notWritten(program);
+  const read = readServersFile(host.claudeCodeConfig);
+  if (read.kind === 'refused') return notWritten(read);
+  const via: WriteRoute = { kind: 'client-command', program: program.path };
+  if (read.current.kind === 'present' && sameServer(read.current.entry, server)) {
+    return { kind: 'written', via, change: 'unchanged' };
+  }
+  for (const args of read.current.kind === 'present'
+    ? [claudeRemove, claudeAdd(server)]
+    : [claudeAdd(server)]) {
+    const run = await runClient(host, program.path, args);
+    if (run.kind === 'refused') return notWritten(run);
+    if (run.code !== 0) return notWritten(exitFailure(program.path, args, run));
+  }
+  const confirmed = readServersFile(host.claudeCodeConfig);
+  if (
+    confirmed.kind === 'refused' ||
+    confirmed.current.kind !== 'present' ||
+    !sameServer(confirmed.current.entry, server)
+  ) {
+    return {
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: `claude mcp add exited 0, but ${host.claudeCodeConfig} did not hold the new stendar entry when Stendar read it back.`,
+    };
+  }
+  return { kind: 'written', via, ...changeFrom(read.current) };
+};
+
+const codexGet = ['mcp', 'get', mcpServerName, '--json'];
+
+const codexAdd = (server: ServerEntry) => [
+  'mcp',
+  'add',
+  mcpServerName,
+  '--',
+  server.command,
+  ...server.args,
+];
+
+type CodexRead = { readonly kind: 'read'; readonly current: CurrentEntry } | Refusal;
+
+const readCodex = async (host: McpClientHost, program: string): Promise<CodexRead> => {
+  const run = await runClient(host, program, codexGet);
+  if (run.kind === 'refused') return run;
+  if (run.code !== 0) {
+    return run.stderr.includes(`No MCP server named '${mcpServerName}'`)
+      ? { kind: 'read', current: { kind: 'absent' } }
+      : { ...exitFailure(program, codexGet, run), reason: 'config-unreadable' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(run.stdout);
+  } catch {
+    return refused(
+      'config-unreadable',
+      `${posixCommand([program, ...codexGet])} printed no JSON entry.`,
+    );
+  }
+  return { kind: 'read', current: { kind: 'present', entry: parsed } };
+};
+
+const codexServer = (current: CurrentEntry): unknown =>
+  current.kind === 'present' ? record(current.entry)?.transport : undefined;
+
+const writeCodex = async (
+  host: McpClientHost,
+  server: ServerEntry,
+): Promise<ClientConfigOutcome> => {
+  const program = located(host, 'codex', 'codex');
+  if (program.kind === 'refused') return notWritten(program);
+  const read = await readCodex(host, program.path);
+  if (read.kind === 'refused') return notWritten(read);
+  const via: WriteRoute = { kind: 'client-command', program: program.path };
+  if (sameServer(codexServer(read.current), server)) {
+    return { kind: 'written', via, change: 'unchanged' };
+  }
+  const args = codexAdd(server);
+  const run = await runClient(host, program.path, args);
+  if (run.kind === 'refused') return notWritten(run);
+  if (run.code !== 0) return notWritten(exitFailure(program.path, args, run));
+  const confirmed = await readCodex(host, program.path);
+  if (confirmed.kind === 'refused' || !sameServer(codexServer(confirmed.current), server)) {
+    return {
+      kind: 'not-written',
+      reason: 'not-confirmed',
+      message: `codex mcp add exited 0, but codex mcp get did not show the new stendar entry.`,
+    };
+  }
+  return { kind: 'written', via, ...changeFrom(read.current) };
+};
+
+interface ClientWriter {
+  readonly check: (host: McpClientHost) => Promise<ClientConfigCheck>;
+  readonly write: (host: McpClientHost, server: ServerEntry) => Promise<ClientConfigOutcome>;
+}
+
+const ready: ClientConfigCheck = { kind: 'ready' };
+
+const writers: Readonly<Record<WritableClient, ClientWriter>> = {
+  'claude-code': {
+    check: async (host) => {
+      const program = located(host, 'claude', 'claude-code');
+      if (program.kind === 'refused') return program;
+      const read = readServersFile(host.claudeCodeConfig);
+      return read.kind === 'refused' ? read : ready;
+    },
+    write: writeClaudeCode,
+  },
+  codex: {
+    check: async (host) => {
+      const program = located(host, 'codex', 'codex');
+      if (program.kind === 'refused') return program;
+      const read = await readCodex(host, program.path);
+      return read.kind === 'refused' ? read : ready;
+    },
+    write: writeCodex,
+  },
+  cursor: {
+    check: async (host) => {
+      const read = readCursor(host);
+      return read.kind === 'refused' ? read : ready;
+    },
+    write: writeCursor,
+  },
+};
+
+export const checkClientConfig = async (
+  plan: ClientConfigPlan,
+  host: McpClientHost,
+): Promise<ClientConfigCheck> => (plan.kind === 'print' ? ready : writers[plan.client].check(host));
+
+export const applyClientConfig = async (
+  plan: ClientConfigPlan,
+  host: McpClientHost,
+): Promise<ClientConfigOutcome> =>
+  plan.kind === 'print'
+    ? { kind: 'printed', reason: plan.reason }
+    : writers[plan.client].write(host, plan.server);
+
+export const clientConfigFailureCodes: Readonly<Record<ClientConfigFailure, string>> = {
+  'client-not-found': 'MCP_CLIENT_NOT_FOUND',
+  'config-unreadable': 'MCP_CLIENT_CONFIG_UNREADABLE',
+  'client-command-failed': 'MCP_CLIENT_COMMAND_FAILED',
+  'config-unwritable': 'MCP_CLIENT_CONFIG_UNWRITABLE',
+  'not-confirmed': 'MCP_CLIENT_CONFIG_NOT_CONFIRMED',
+};
+
+const clientChecks: Readonly<Record<McpClient, string>> = {
+  'claude-code': 'Check it with: claude mcp list',
+  codex: 'Check it with: codex mcp list',
+  cursor: 'Restart Cursor, or reload its MCP servers, to start the server.',
+  'claude-desktop': 'Restart Claude Desktop to start the server.',
+};
+
+const printReasons = (client: McpClient): Readonly<Record<PrintReason, string>> => ({
+  'print-only': '--print-only was given, so Stendar changed no AI client file.',
+  'other-account':
+    'The credential is for another account, and Stendar changes no AI client file in another account.',
+  ssh: 'The client runs on another computer, so Stendar changed no AI client file and no SSH file.',
+  'windows-app': `${mcpClientNames[client]} runs on Windows, outside WSL, so Stendar cannot change its configuration from here.`,
+  'config-path-unknown':
+    'Anthropic documents no Claude Desktop configuration file on Linux, so Stendar changed none.',
+});
+
+const writtenSummary = (
+  client: McpClient,
+  written: Extract<ClientConfigOutcome, { readonly kind: 'written' }>,
+): string => {
+  const { via } = written;
+  const where = via.kind === 'file' ? via.file : mcpClientNames[client];
+  const using = via.kind === 'client-command' ? ` with ${via.program}` : '';
+  const backup =
+    via.kind === 'file' && via.backup !== undefined
+      ? ` It kept the file as it was at ${via.backup}.`
+      : '';
+  switch (written.change) {
+    case 'added':
+      return `Added the stendar entry to ${where}${using}.${backup}`;
+    case 'updated':
+      return `Replaced the stendar entry in ${where}${using}. The result holds the old entry as clientConfig.previous.${backup}`;
+    case 'unchanged':
+      return `${where} already has this stendar entry, so Stendar left it as it was.`;
+  }
+};
+
+export const clientConfigSummary = (
+  client: McpClient,
+  outcome: ClientConfigOutcome,
+): readonly string[] => {
+  switch (outcome.kind) {
+    case 'written':
+      return [writtenSummary(client, outcome), clientChecks[client]];
+    case 'printed':
+      return [printReasons(client)[outcome.reason], 'Add the stendar entry yourself:'];
+    case 'not-written':
+      return [
+        `Stendar could not add the stendar entry to ${mcpClientNames[client]}. ${outcome.message}`,
+        'The credential is in place. Add the stendar entry yourself:',
+      ];
+  }
+};
