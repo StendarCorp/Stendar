@@ -25,6 +25,7 @@ import {
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
 import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
 import {
   GrantChangeRejected,
@@ -475,6 +476,7 @@ const applyAcceptedChange = (
     readonly humanId: HumanId;
     readonly recordedAt: string;
     readonly disclosure: CredentialDisclosure;
+    readonly appendAudit: (context: TransactionContext, record: DecisionAuditRecord) => void;
   },
 ): void => {
   const proposal = input.request.proposal;
@@ -513,6 +515,14 @@ const applyAcceptedChange = (
       });
       return;
     case 'change_credential_scopes':
+      turnAgentCardApprovalsOffOnCardScopeChange(context, {
+        access: input.access,
+        humanId: input.humanId,
+        credentialId: proposal.credentialId,
+        scopes: proposal.scopes,
+        recordedAt: input.recordedAt,
+        appendAudit: input.appendAudit,
+      });
       applyAcceptedCredentialChange(context, {
         owner: input.credentials,
         disclosure: input.disclosure,
@@ -855,6 +865,7 @@ const decideInTransaction = (
         humanId: human,
         recordedAt: time.recordedAt,
         disclosure,
+        appendAudit: input.appendAudit,
       });
     }
     recordAuthorityDecision(context, {

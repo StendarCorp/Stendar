@@ -197,12 +197,9 @@ const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
     return run(harness);
   });
 
-const cardApprovalsFor = async (
-  harness: CardHarness,
-  request: AgentCardApprovalsRequest,
-): Promise<void> => {
+const setCardApprovals = (harness: CardHarness, request: AgentCardApprovalsRequest) => {
   const { financial } = harness;
-  const result = await financial.write((context) => {
+  return financial.write((context) => {
     const current = financial.access.queryRows(
       context,
       'SELECT version FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
@@ -219,6 +216,13 @@ const cardApprovalsFor = async (
       appendAudit: () => undefined,
     });
   });
+};
+
+const cardApprovalsFor = async (
+  harness: CardHarness,
+  request: AgentCardApprovalsRequest,
+): Promise<void> => {
+  const result = await setCardApprovals(harness, request);
   if (result.kind !== 'set') throw new Error(`expected the card setting to be set ${result.kind}`);
 };
 
@@ -591,6 +595,19 @@ describe('approval cards in the agent app', () => {
 
       expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
         kind: 'not_asking',
+      });
+    });
+  });
+});
+
+describe('agent card approval settings', () => {
+  it('answers unknown_credential when the human sets card approvals for an expired credential', async () => {
+    await withCards(async (harness) => {
+      harness.financial.readings.wallClockMilliseconds += day;
+      harness.financial.readings.monotonicMilliseconds += day;
+
+      await expect(setCardApprovals(harness, { kind: 'off' })).resolves.toStrictEqual({
+        kind: 'unknown_credential',
       });
     });
   });

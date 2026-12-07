@@ -33,6 +33,7 @@ import {
   authedClient,
   authenticateHuman,
   cleanupCompositionHarness,
+  decideControlChange,
   invokeOperation,
   invokeSecret,
   recordOf,
@@ -89,6 +90,63 @@ const listAgentCards = async (daemon: DaemonEndpoints, human: Human, label: stri
   if (listed?.kind !== 'listed') throw new Error(`expected a listing ${JSON.stringify(listed)}`);
   return listed.agents;
 };
+
+const cardScoped = [...M3_AGENT_SCOPES, 'actions:approve-on-card'];
+
+const changeScopes = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  credentialId: string,
+  scopes: readonly string[],
+  expectedCredentialVersion: number,
+  label: string,
+) => {
+  const created = await invokeOperation(
+    daemon,
+    human.privateKey,
+    human.session,
+    'authority.control-change.create',
+    {
+      idempotencyKey: `idem-${label}`,
+      callerRequestId: `caller-${label}`,
+      proposal: {
+        kind: 'change_credential_scopes',
+        credentialId,
+        scopes: [...scopes],
+        expectedCredentialVersion,
+      },
+    },
+    `create-${label}`,
+    { idempotencyKey: `idem-${label}`, requestId: `caller-${label}` },
+  );
+  const decided = await decideControlChange(daemon, human, created, 'accepted', label);
+  expect(decided).toMatchObject({ output: { kind: 'decided', outcome: 'accepted' } });
+};
+
+const auditEvidenceOf = (row: unknown): unknown => JSON.parse(String(recordOf(row)?.evidence_json));
+
+const agentCardAuditRows = (daemon: DaemonEndpoints) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'), {
+    readonly: true,
+  });
+  try {
+    return database
+      .prepare(
+        "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.agent-card-approvals.set' ORDER BY ordinal",
+      )
+      .all()
+      .map((row) => ({ actorId: recordOf(row)?.actor_id, evidence: auditEvidenceOf(row) }));
+  } finally {
+    database.close();
+  }
+};
+
+const readCard = async (daemon: DaemonEndpoints, credentialSecret: string, actionId: string) =>
+  recordOf(
+    recordOf(
+      await invokeSecret(daemon, credentialSecret, 'authority.proposal-card.read', { actionId }),
+    )?.output,
+  );
 
 afterEach(() => {
   for (const holder of lockHolders.splice(0)) holder.kill('SIGKILL');
@@ -695,6 +753,92 @@ describe('exchange lifecycle operations', () => {
       setAgentCards(daemon, human, scoped.credentialId, cardsOnWithoutLimits, 0, 'revoked'),
     ).resolves.toStrictEqual({ kind: 'unknown_credential' });
     await expect(listAgentCards(daemon, human, 'cards-list-none')).resolves.toStrictEqual([]);
+  }, 120_000);
+
+  it('turns card approvals off when an accepted scope change takes the card scope away, so adding the scope back leaves them off', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-rescoped', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'rescoped-on');
+    const proposal = await planAndPropose(daemon, agent.credentialSecret, 'rescoped');
+    await expect(
+      readCard(daemon, agent.credentialSecret, proposal.actionId),
+    ).resolves.toMatchObject({ kind: 'asking' });
+
+    await changeScopes(daemon, human, agent.credentialId, M3_AGENT_SCOPES, 1, 'rescoped-without');
+    await changeScopes(daemon, human, agent.credentialId, cardScoped, 2, 'rescoped-with');
+
+    await expect(
+      readCard(daemon, agent.credentialSecret, proposal.actionId),
+    ).resolves.toStrictEqual({ kind: 'unknown' });
+    await expect(listAgentCards(daemon, human, 'rescoped-list')).resolves.toStrictEqual([
+      {
+        credentialId: agent.credentialId,
+        displayName: 'cards-rescoped',
+        approvals: { kind: 'off' },
+        version: 2,
+        state: 'off',
+      },
+    ]);
+  }, 120_000);
+
+  it('records in the audit log the card approvals that an accepted scope change turned off, under the human who accepted it', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-rescoped-audit', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'audit-on');
+
+    await changeScopes(daemon, human, agent.credentialId, M3_AGENT_SCOPES, 1, 'audit-without');
+
+    expect(agentCardAuditRows(daemon)).toMatchObject([
+      { actorId: human.humanId, evidence: { credentialId: agent.credentialId, version: 1 } },
+      {
+        actorId: human.humanId,
+        evidence: { credentialId: agent.credentialId, state: 'off', capKind: null, version: 2 },
+      },
+    ]);
+  }, 120_000);
+
+  it('turns card approvals off for an unrevoked credential that has no card scope', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const unscoped = await issueAgent(daemon, human, 'cards-off-unscoped', M3_AGENT_SCOPES);
+
+    await expect(
+      setAgentCards(daemon, human, unscoped.credentialId, { kind: 'off' }, 0, 'off-unscoped'),
+    ).resolves.toStrictEqual({
+      kind: 'set',
+      credentialId: unscoped.credentialId,
+      setting: { approvals: { kind: 'off' }, version: 0 },
+    });
+  }, 120_000);
+
+  it('answers set with the stored setting and no new version when card approvals are already off, whatever version the caller expected', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-already-off', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'off-on');
+    await setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 1, 'off-first');
+
+    await expect(
+      setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 0, 'off-again'),
+    ).resolves.toStrictEqual({
+      kind: 'set',
+      credentialId: agent.credentialId,
+      setting: { approvals: { kind: 'off' }, version: 2 },
+    });
   }, 120_000);
 
   it('refuses the approval card read with MISSING_SCOPE to an agent without the card scope', async () => {

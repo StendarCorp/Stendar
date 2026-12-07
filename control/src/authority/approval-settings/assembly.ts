@@ -531,48 +531,23 @@ const requestedApprovals = (
   };
 };
 
-export const setAgentCardApprovals = (
+type AgentCardAuditAppend = (
+  context: TransactionContext,
+  record: AgentCardApprovalsAuditRecord,
+) => void;
+
+const writeAgentCardApprovals = (
   context: TransactionContext,
   input: {
     readonly access: ApprovalSettingsPersistenceAccess;
     readonly humanId: HumanId;
     readonly credentialId: string;
-    readonly request: AgentCardApprovalsRequest;
-    readonly expectedVersion: number;
-    readonly clock: CardApprovalClock;
+    readonly setting: AgentCardApprovalsSetting;
     readonly recordedAt: string;
-    readonly appendAudit: (
-      context: TransactionContext,
-      record: AgentCardApprovalsAuditRecord,
-    ) => void;
+    readonly appendAudit: AgentCardAuditAppend;
   },
-): AgentCardApprovalsSetResult => {
-  if (!recordedAtSchema.safeParse(input.recordedAt).success) {
-    throw new TypeError('agent card approvals time must be an offset datetime');
-  }
-  const credential = input.access.queryRows(
-    context,
-    'SELECT scopes_json, revoked_at FROM stendar_identity_credentials WHERE id = ?',
-    [input.credentialId],
-  )[0];
-  if (
-    credential === undefined ||
-    (credential.revoked_at !== null && credential.revoked_at !== undefined)
-  ) {
-    return { kind: 'unknown_credential' };
-  }
-  if (!holdsCardScope(credential.scopes_json)) return { kind: 'not_eligible' };
-  const current = readAgentCardApprovals(context, input);
-  if (current.version !== input.expectedVersion) {
-    return { kind: 'version_conflict', credentialId: input.credentialId, setting: current };
-  }
-  const requested = requestedApprovals(input.request, input.clock);
-  if (requested.kind === 'clock_uncertain') return requested;
-  const setting: AgentCardApprovalsSetting = {
-    approvals: AgentCardApprovalsSchema.parse(requested),
-    version: current.version + 1,
-  };
-  const { approvals } = setting;
+): void => {
+  const { approvals, version } = input.setting;
   const capKind = approvals.kind === 'on' ? approvals.cap.kind : null;
   const amount =
     approvals.kind === 'on' && approvals.cap.kind === 'bounded' ? approvals.cap.amount : null;
@@ -586,13 +561,13 @@ export const setAgentCardApprovals = (
       capKind,
       amount,
       endsAt,
-      setting.version,
+      version,
       input.humanId,
       input.recordedAt,
     ],
   );
   input.appendAudit(context, {
-    id: `authority-agent-card-approvals-set-${input.credentialId}-${String(setting.version)}`,
+    id: `authority-agent-card-approvals-set-${input.credentialId}-${String(version)}`,
     recordedAt: input.recordedAt,
     scope: DEFAULT_WORKSPACE_ID,
     eventType: AGENT_CARD_APPROVALS_SET_EVENT_TYPE,
@@ -604,8 +579,91 @@ export const setAgentCardApprovals = (
       capKind,
       amount,
       endsAt,
-      version: setting.version,
+      version,
     },
   });
+};
+
+const assertRecordedAt = (recordedAt: string): void => {
+  if (!recordedAtSchema.safeParse(recordedAt).success) {
+    throw new TypeError('agent card approvals time must be an offset datetime');
+  }
+};
+
+export const turnAgentCardApprovalsOffOnCardScopeChange = (
+  context: TransactionContext,
+  input: {
+    readonly access: ApprovalSettingsPersistenceAccess;
+    readonly humanId: HumanId;
+    readonly credentialId: string;
+    readonly scopes: readonly string[];
+    readonly recordedAt: string;
+    readonly appendAudit: AgentCardAuditAppend;
+  },
+): void => {
+  assertRecordedAt(input.recordedAt);
+  const credential = input.access.queryRows(
+    context,
+    'SELECT scopes_json FROM stendar_identity_credentials WHERE id = ?',
+    [input.credentialId],
+  )[0];
+  if (
+    credential === undefined ||
+    holdsCardScope(credential.scopes_json) === input.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)
+  ) {
+    return;
+  }
+  const current = readAgentCardApprovals(context, input);
+  if (current.approvals.kind === 'off') return;
+  writeAgentCardApprovals(context, {
+    ...input,
+    setting: { approvals: { kind: 'off' }, version: current.version + 1 },
+  });
+};
+
+export const setAgentCardApprovals = (
+  context: TransactionContext,
+  input: {
+    readonly access: ApprovalSettingsPersistenceAccess;
+    readonly humanId: HumanId;
+    readonly credentialId: string;
+    readonly request: AgentCardApprovalsRequest;
+    readonly expectedVersion: number;
+    readonly clock: CardApprovalClock;
+    readonly recordedAt: string;
+    readonly appendAudit: AgentCardAuditAppend;
+  },
+): AgentCardApprovalsSetResult => {
+  assertRecordedAt(input.recordedAt);
+  const credential = input.access.queryRows(
+    context,
+    'SELECT scopes_json, revoked_at, expires_at FROM stendar_identity_credentials WHERE id = ?',
+    [input.credentialId],
+  )[0];
+  if (
+    credential === undefined ||
+    (credential.revoked_at !== null && credential.revoked_at !== undefined) ||
+    typeof credential.expires_at !== 'string' ||
+    Date.parse(credential.expires_at) <= Date.parse(input.recordedAt)
+  ) {
+    return { kind: 'unknown_credential' };
+  }
+  const current = readAgentCardApprovals(context, input);
+  if (input.request.kind === 'off' && current.approvals.kind === 'off') {
+    return { kind: 'set', credentialId: input.credentialId, setting: current };
+  }
+  if (input.request.kind === 'on' && !holdsCardScope(credential.scopes_json)) {
+    return { kind: 'not_eligible' };
+  }
+  if (current.version !== input.expectedVersion) {
+    return { kind: 'version_conflict', credentialId: input.credentialId, setting: current };
+  }
+  const requested = requestedApprovals(input.request, input.clock);
+  if (requested.kind === 'clock_uncertain') return requested;
+  const setting: AgentCardApprovalsSetting = {
+    approvals: AgentCardApprovalsSchema.parse(requested),
+    version: current.version + 1,
+  };
+  writeAgentCardApprovals(context, { ...input, setting });
   return { kind: 'set', credentialId: input.credentialId, setting };
 };
