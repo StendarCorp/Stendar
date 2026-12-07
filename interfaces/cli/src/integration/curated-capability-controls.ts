@@ -408,13 +408,11 @@ const limitText = (limit: ChangeDocument['limits'][keyof ChangeDocument['limits'
 
 type CapabilityControlParameter = (typeof CAPABILITY_CONTROL_PARAMETERS)[number];
 
-const parameterTerms: Readonly<
-  Record<CapabilityControlParameter, (document: ChangeDocument) => TermsText>
+const parameterText: Readonly<
+  Record<CapabilityControlParameter, (document: ChangeDocument) => string>
 > = {
   worstPriceMargin: ({ worstPriceMargin }) =>
-    worstPriceMargin === undefined
-      ? literal('unchanged')
-      : joined(token(worstPriceMarginPercent(worstPriceMargin)), literal('%')),
+    worstPriceMargin === undefined ? 'unchanged' : `${worstPriceMarginPercent(worstPriceMargin)}%`,
 };
 
 const fieldText: Readonly<
@@ -429,7 +427,7 @@ const fieldText: Readonly<
   'limits.rollingNotional': (document) => limitText(document.limits.rollingNotional),
   'limits.rollingOrderCount': (document) => limitText(document.limits.rollingOrderCount),
   weakRecovery: (document) => document.weakRecovery,
-  worstPriceMargin: (document) => parameterTerms.worstPriceMargin(document),
+  worstPriceMargin: parameterText.worstPriceMargin,
 };
 
 const parameterLineField = {
@@ -439,7 +437,12 @@ const parameterLineField = {
 const sharedLineTerms = (field: CapabilityControlField, document: ChangeDocument): TermsText[] =>
   CAPABILITY_CONTROL_PARAMETERS.filter((parameter) => parameterLineField[parameter] === field).map(
     (parameter) =>
-      joined(literal('; '), literal(parameter), literal(': '), parameterTerms[parameter](document)),
+      joined(
+        literal('; '),
+        literal(parameter),
+        literal(': '),
+        token(parameterText[parameter](document)),
+      ),
   );
 
 const inlineInstrumentLimit = 8;
