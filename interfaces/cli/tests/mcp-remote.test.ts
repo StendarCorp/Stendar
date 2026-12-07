@@ -1385,6 +1385,48 @@ describe('stendar mcp remote add --service', () => {
     expect(existsSync(files().tokenFile.path)).toBe(true);
   });
 
+  it('exits 6 for the lost card answer rather than 3 for the unit it could not write, when both fail', async () => {
+    const stdout = capture();
+    const stderr = capture();
+    const daemon = fakeDaemon({
+      failAt: {
+        operationId: 'authority.agent-card-approvals.set',
+        failure: (operationId, identity) =>
+          outcomeUnknownAt(timedOutAnswer, operationId, identity, true),
+      },
+    });
+    const exitCode = await Effect.runPromise(
+      runMcpRemoteCommand(
+        add({
+          service: 'launchd',
+          cardApprovals: {
+            kind: 'given',
+            request: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+          },
+        }),
+        {
+          stdout: stdout.stream,
+          stderr: stderr.stream,
+          connection: daemon.connection,
+          now: () => now,
+          remoteStore: (remote) =>
+            localRemoteStore(remote.credentialFile, remote.tokenFile, nodeStateFileSystem),
+          writeDescriptor: () => {},
+          writeServiceFile: () => {
+            throw Object.assign(new Error('denied'), { code: 'EACCES' });
+          },
+        },
+        '/Users/ada',
+      ),
+    );
+
+    expect(exitCode, stderr.value()).toBe(6);
+    expect(stderr.value()).toContain('could not be written (EACCES)');
+    expect(stderr.value()).toContain(
+      'Stendar could not tell whether card approvals turned on for grok-bot.',
+    );
+  });
+
   it('names the unit that still starts the server when the remote agent is revoked', async () => {
     const added = await run(add({ service: 'systemd' }));
 
