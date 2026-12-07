@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { quotedTermsText } from '@stendar/control/contracts/decision-material';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
   AGENT_CARD_APPROVALS_LIST_OPERATION,
@@ -593,7 +594,7 @@ export const runAgentCardApprovalsCommand = (
     const subject =
       current === undefined
         ? command.credentialId
-        : `${current.displayName} (${command.credentialId})`;
+        : `${quotedTermsText(current.displayName)} (${command.credentialId})`;
     const sent = yield* warnThenSet(runtime, connection, {
       subject,
       credentialId: command.credentialId,

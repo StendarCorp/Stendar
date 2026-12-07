@@ -67,7 +67,7 @@ The helper reads the rejected action, the venue record, and the audit event type
 The feature passes when:
 
 - The audit chain verifies at the start and at the end.
-- `credential card-approvals --on` exits 0 and prints `set` with approvals `on`, a `bounded` cap of `100` and an `endsAt` time. Its stderr prints the warning, which names a worst-case notional up to 100 for 1d, before the line `Card approvals for Verifier card agent (<credentialId>): ...`.
+- `credential card-approvals --on` exits 0 and prints `set` with approvals `on`, a `bounded` cap of `100` and an `endsAt` time. Its stderr prints the warning, which names a worst-case notional up to 100 for 1d, before the line `Card approvals for "Verifier card agent" (<credentialId>): ...`.
 - The first proposal shows one card on 2026-07-28. Its message starts `Stendar asks you to approve: ` and its `decision` field offers `approve` and `reject`.
 - The first proposal succeeds with `replayed` false, `card` `decided` with outcome `approved_once` and the action `scheduled`, and `next` `null`. The action ends `succeeded` with 4 filled.
 - The app session negotiates 2025-06-18, lists `stendar_approval_card_answer` with `ui` `{"resourceUri":"ui://stendar/approval-card","visibility":["app"]}`, and is asked no form. Its proposal succeeds and shows one app card for that action that offers `approve` and `reject`, the resource reads `text/html;profile=mcp-app` with a non-empty page, and the token never appears in the result's text or structured content.

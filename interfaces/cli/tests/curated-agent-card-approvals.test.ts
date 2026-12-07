@@ -152,7 +152,7 @@ describe('stendar credential card-approvals --on', () => {
       expectedVersion: 3,
     });
     expect(set?.stderrBefore).toContain(
-      `Warning: card approvals turn on for worker (${credentialId}). Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 50, for 8h.`,
+      `Warning: card approvals turn on for "worker" (${credentialId}). Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 50, for 8h.`,
     );
     expect(JSON.parse(result.stdout)).toEqual(written);
   });
@@ -174,7 +174,31 @@ describe('stendar credential card-approvals --on', () => {
       "on an approval card in the agent's app, any trade it proposes, because no card cap applies, with no end time, until you turn card approvals off.",
     );
     expect(result.stderr).toContain(
-      `Card approvals for worker (${credentialId}): card approvals on, no agent cap, no end time.`,
+      `Card approvals for "worker" (${credentialId}): card approvals on, no agent cap, no end time.`,
+    );
+  });
+
+  it('escapes a display name that holds a direction override or a control character in the warning and the result, so the name cannot reorder or hide the rest of the line', async () => {
+    const world = cardWorld({
+      listed: {
+        kind: 'listed',
+        agents: [listedAgent({ displayName: 'evil\u202Eworker\u0007' })],
+      },
+      sharedCap: sharedCapOf(null),
+      written: setTo({ kind: 'on', cap: { kind: 'none' }, endsAt: null }, 4),
+    });
+
+    const result = await runWith([credentialId, '--on'], world.client);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).not.toMatch(
+      /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u,
+    );
+    expect(result.stderr).toContain(
+      `Warning: card approvals turn on for "evil\\u202eworker\\u0007" (${credentialId}).`,
+    );
+    expect(result.stderr).toContain(
+      `Card approvals for "evil\\u202eworker\\u0007" (${credentialId}): card approvals on, no agent cap, no end time.`,
     );
   });
 });
@@ -201,7 +225,7 @@ describe('stendar credential card-approvals --off', () => {
     ]);
     expect(result.stderr).not.toContain('Warning');
     expect(result.stderr).toContain(
-      `Card approvals for worker (${credentialId}): card approvals off.`,
+      `Card approvals for "worker" (${credentialId}): card approvals off.`,
     );
   });
 
