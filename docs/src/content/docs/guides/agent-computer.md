@@ -73,7 +73,7 @@ Setup starts the daemon. Run `stendar daemon status` and check that its `runStat
 
 ## Connect the agent
 
-While you control the computer, run `stendar mcp setup <client>` for the agent's MCP client and add the entry it prints to the client. The [Grok Bot example](#connect-grok-bot) shows the steps for one hosted agent.
+While you control the computer, run `stendar mcp setup <client>` for the agent's MCP client. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For an app that setup cannot change, add `--print-only` and add the entry it prints to the app. The [Grok Bot example](#connect-grok-bot) shows the steps for one hosted agent.
 
 On this profile, Stendar asks for no approval card, because the credential lacks `actions:approve-on-card`. When your policy requires approval and no standing authorization covers a proposal, it waits for your decision until it expires.
 
@@ -183,10 +183,10 @@ Follow [Install and set up](#install-and-set-up). An update brings back `/worksp
 Grok Bot's MCP client names itself Cursor when it connects, so set it up as Cursor during Take control:
 
 ```sh
-stendar mcp setup cursor --name grok-bot
+stendar mcp setup cursor --name grok-bot --print-only
 ```
 
-The command asks for the login passphrase and prints an `mcpServers` entry. The `~/.cursor/mcp.json` path and install link in the output are for Cursor. In the Grok Bot desktop app:
+The command asks for the login passphrase and prints an `mcpServers` entry. `--print-only` keeps it from writing `~/.cursor/mcp.json`, which Grok Bot does not read. The `~/.cursor/mcp.json` path and install link in the output are for Cursor. In the Grok Bot desktop app:
 
 1. Open **Connect apps**, choose **Add a custom connector**, and select **Command**.
 2. Copy the absolute path to `stendar-mcp-stdio` from the printed entry into **Command**.

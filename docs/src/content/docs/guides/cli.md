@@ -150,7 +150,7 @@ stendar mcp remote rotate <name>
 stendar mcp remote revoke <name>
 ```
 
-`stendar mcp setup` connects an AI client that starts `stendar-mcp-stdio` on this machine. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
+`stendar mcp setup` connects an AI client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
 
 ## Connect a provider account
 

@@ -9,7 +9,7 @@ The scenario follows the Quick start page in `docs/src/content/docs/getting-star
 - `stendar setup` at a terminal: the route and recovery-code questions, then the unlock and login passphrases, each twice
 - `stendar daemon status` reports a running daemon after setup
 - `stendar daemon stop`, then `stendar daemon start` with the unlock passphrase at a terminal
-- `stendar mcp setup claude-code` with the login passphrase at a terminal, run again while the daemon reports `CLOCK_UNCERTAIN`
+- `stendar mcp setup claude-code` with the login passphrase at a terminal, run again while the daemon reports `CLOCK_UNCERTAIN`, which adds the `stendar` entry through `claude mcp add`
 - `stendar doctor` with the login passphrase at a terminal
 - No passphrase in any output or daemon log
 
@@ -33,7 +33,7 @@ stendar doctor
 
 ## Driving it with the verification helper
 
-The scenario runs only on an installed build, named by `STENDAR_VERIFY_INSTALLED_BIN`, and needs util-linux `script`. It copies that release into `~/Downloads/stendar-<version>` of a fresh home under the scratch root, as the unpacked tarball, and runs every command with `HOME` set to that home. `stendar install` runs with `PATH=/usr/bin:/bin`. Every later command runs with `~/.local/bin` first on PATH, through the installed links. Setup, `stendar daemon start`, `stendar mcp setup claude-code`, and `stendar doctor` run at a pseudo-terminal and get their answers and passphrases typed at their prompts. Setup answers `global` and `decline`.
+The scenario runs only on an installed build, named by `STENDAR_VERIFY_INSTALLED_BIN`, and needs util-linux `script`. It copies that release into `~/Downloads/stendar-<version>` of a fresh home under the scratch root, as the unpacked tarball, and runs every command with `HOME` set to that home. `stendar install` runs with `PATH=/usr/bin:/bin`. Every later command runs with `~/.local/bin` first on PATH, through the installed links. Setup, `stendar daemon start`, `stendar mcp setup claude-code`, and `stendar doctor` run at a pseudo-terminal and get their answers and passphrases typed at their prompts. Setup answers `global` and `decline`. A stand-in `claude` program in a folder on PATH after `~/.local/bin` logs its arguments, exits 1 unless the second argument is `add`, and writes the entry it was given to `~/.claude.json`, as `claude mcp add --scope user` does.
 
 The feature passes when:
 
@@ -41,7 +41,7 @@ The feature passes when:
 - `command -v stendar` prints `~/.local/bin/stendar`, and `stendar --version` prints the release version and its commit.
 - `stendar setup` exits 0 and reports `enrolled`, and `stendar daemon status` then reports `"runState":"running"`.
 - `stendar daemon stop` exits 0, `stendar daemon start` exits 0 and reports `started`, and `stendar daemon status` reports `"runState":"running"`.
-- `stendar mcp setup claude-code` exits 0, writes `~/.config/stendar/agent-credentials/claude-code.credential` with mode 0600, and prints the `claude mcp add --scope user stendar -- ~/.local/bin/stendar-mcp-stdio --credential claude-code` command.
+- `stendar mcp setup claude-code` exits 0, writes `~/.config/stendar/agent-credentials/claude-code.credential` with mode 0600, and reports `clientConfig` `written` and `added` through the stand-in `claude`. The stand-in ran once, as `claude mcp add --scope user stendar -- ~/.local/bin/stendar-mcp-stdio --credential claude-code`, and `~/.claude.json` holds that `stendar` entry.
 - `stendar doctor` exits 0 and reports the `running`, `enrolled`, and `clock_trusted` causes.
 - No command output or daemon log contains the login passphrase or the unlock passphrase.
 
@@ -63,3 +63,5 @@ Right after a daemon start, the daemon confirms its clock, and a command that lo
 The scenario stops at the first step that fails, because each step needs the one before it. It stops the daemon in its home even when a step fails.
 
 The scenario skips the attestation and SHA-256 checks, because the installed build names no tarball, and the WSL steps, because CI runs native Linux.
+
+CI has no `claude` program, so the stand-in proves the command that Stendar runs and not that Claude Code accepts it.
