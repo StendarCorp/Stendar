@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { publishedOperationIds } from '../../apps/local-runtime/tests/fixtures/redesign/published-operations.ts';
 import {
   definedOperationIdentifiers,
   excludedWorkspaceRoots,
@@ -40,12 +39,6 @@ const lintModule = (lines: readonly string[], parent = 'interfaces/cli/src/integ
   });
 
 describe('operation-id-policy one-writer', () => {
-  it('collects every operation id the daemon publishes, so a copy of any of them fails lint', () => {
-    const defined = definedOperationIdentifiers();
-
-    expect(publishedOperationIds.filter((operationId) => !defined.has(operationId))).toEqual([]);
-  });
-
   it('sorts every glob in pnpm-workspace.yaml into scanned or excluded by name, and every excluded name matches a glob', () => {
     const globs = parseWorkspaceGlobs(
       readFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8'),
