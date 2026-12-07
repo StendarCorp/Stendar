@@ -44,7 +44,7 @@ export const fakeDaemon = (
     readonly channels?: readonly unknown[];
     readonly relay?: unknown;
     readonly sameTerms?: unknown;
-    readonly agentCards?: () => unknown;
+    readonly agentCards?: (input: unknown) => unknown;
     readonly previousCards?: {
       readonly agents?: readonly unknown[];
       readonly expired?: readonly unknown[];
@@ -90,25 +90,32 @@ export const fakeDaemon = (
   };
   const unrevoked = (entries: readonly unknown[] | undefined): readonly unknown[] =>
     (entries ?? []).filter((entry) => !revoked.has(text(record(entry)?.credentialId) ?? ''));
-  const listedCards = (): unknown => ({
-    kind: 'listed',
-    agents: [
-      ...unrevoked(options.previousCards?.agents),
-      ...[...issuedCards]
-        .filter(([id]) => !revoked.has(id))
-        .map(([id, displayName]) => {
-          const setting = cards.get(id) ?? { approvals: { kind: 'off' }, version: 0 };
-          return {
-            credentialId: id,
-            displayName,
-            approvals: setting.approvals,
-            version: setting.version,
-            state: record(setting.approvals)?.kind,
-          };
-        }),
-    ],
-    expired: unrevoked(options.previousCards?.expired),
-  });
+  const listedCards = (input: unknown): unknown => {
+    const named = record(input)?.credentialIds;
+    const wanted = (entries: readonly unknown[]): readonly unknown[] =>
+      Array.isArray(named)
+        ? entries.filter((entry) => named.includes(record(entry)?.credentialId))
+        : entries;
+    return {
+      kind: 'listed',
+      agents: wanted([
+        ...unrevoked(options.previousCards?.agents),
+        ...[...issuedCards]
+          .filter(([id]) => !revoked.has(id))
+          .map(([id, displayName]) => {
+            const setting = cards.get(id) ?? { approvals: { kind: 'off' }, version: 0 };
+            return {
+              credentialId: id,
+              displayName,
+              approvals: setting.approvals,
+              version: setting.version,
+              state: record(setting.approvals)?.kind,
+            };
+          }),
+      ]),
+      expired: wanted(unrevoked(options.previousCards?.expired)),
+    };
+  };
   const invoke: CuratedConnection['invoke'] = async (operationId, input, identity) => {
     invoked.push({ operationId, input });
     if (operationId === options.failAt?.operationId) {
@@ -188,7 +195,7 @@ export const fakeDaemon = (
       return options.cardSet?.(input) ?? setCards(input);
     }
     if (operationId === 'authority.agent-card-approvals.list') {
-      return options.agentCards?.() ?? listedCards();
+      return options.agentCards?.(input) ?? listedCards(input);
     }
     if (operationId === 'identity.credential.revoke') {
       const id = text(record(input)?.credentialId) ?? '';

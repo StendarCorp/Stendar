@@ -14,6 +14,7 @@ import {
   setCardApprovalCap,
 } from '../authority/approval-settings/assembly.js';
 import type {
+  AgentCardApprovalsListInput,
   AgentCardApprovalsRequest,
   ApprovalSettingValue,
   CardApprovalCap,
@@ -189,11 +190,12 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         write: (context, { recordedAt, appendAudit }) =>
           setCardApprovalCap(context, { access, ...input, recordedAt, appendAudit }),
       }),
-    listAgentCardApprovals: () =>
+    listAgentCardApprovals: (input: AgentCardApprovalsListInput = {}) =>
       resource.read((context) =>
         Effect.map(financialNow(context, { clock, access }), (now) => ({
           kind: 'listed' as const,
           ...listAgentCardApprovals(context, {
+            ...input,
             access,
             recordedAt: now.recordedAt,
             clock: now,

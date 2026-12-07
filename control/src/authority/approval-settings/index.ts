@@ -194,6 +194,20 @@ export const CARD_APPROVAL_CAP_SET_OPERATION = 'authority.card-approval-cap.set'
 
 export const AgentCardCredentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
 
+const agentCardApprovalsListMaximumCredentials = 64;
+
+export const AgentCardApprovalsListInputSchema = z
+  .object({
+    credentialIds: z
+      .array(AgentCardCredentialIdSchema)
+      .min(1)
+      .max(agentCardApprovalsListMaximumCredentials)
+      .optional(),
+  })
+  .strict();
+
+export type AgentCardApprovalsListInput = z.infer<typeof AgentCardApprovalsListInputSchema>;
+
 export const AgentCardApprovalsSettingSchema = z
   .object({ approvals: AgentCardApprovalsSchema, version: storedVersion })
   .strict();

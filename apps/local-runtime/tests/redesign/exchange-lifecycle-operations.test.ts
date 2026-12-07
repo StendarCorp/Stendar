@@ -75,7 +75,12 @@ const setAgentCards = async (
     )?.output,
   );
 
-const listAgentCards = async (daemon: DaemonEndpoints, human: Human, label: string) => {
+const listAgentCards = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  label: string,
+  input: Readonly<Record<string, unknown>> = {},
+) => {
   const listed = recordOf(
     recordOf(
       await invokeOperation(
@@ -83,7 +88,7 @@ const listAgentCards = async (daemon: DaemonEndpoints, human: Human, label: stri
         human.privateKey,
         human.session,
         'authority.agent-card-approvals.list',
-        {},
+        input,
         `agent-cards-${label}`,
       ),
     )?.output,
@@ -335,6 +340,26 @@ const verificationVenue: ExchangeLifecycleInput = {
 const PLANTED_RECOVERY_CODE = 'ABCD-EFGH-JKMN-PQRS-TVWX';
 
 const sorted = (values: readonly string[]) => [...values].sort();
+
+const plantExpiredCardCredentials = (
+  daemon: DaemonEndpoints,
+  input: { readonly like: string; readonly count: number },
+) => {
+  const database = new Database(path.join(daemon.stateDirectory, 'product.sqlite'));
+  try {
+    database.pragma('busy_timeout = 2000');
+    database
+      .prepare(
+        `WITH RECURSIVE planted (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM planted WHERE n < ?)
+         INSERT INTO stendar_identity_credentials (id, principal_id, verifier, scopes_json, expires_at, issued_at, revocation_version)
+         SELECT printf('ncr_%032x', n), c.principal_id, c.verifier, c.scopes_json, '2026-01-01T00:00:00.000Z', c.issued_at, 1
+         FROM planted, stendar_identity_credentials c WHERE c.id = ?`,
+      )
+      .run(input.count, input.like);
+  } finally {
+    database.close();
+  }
+};
 
 const ordinary: ExchangeLifecycleInput = { lineagePosture: 'ordinary', executionBindings: [] };
 
@@ -694,6 +719,37 @@ describe('exchange lifecycle operations', () => {
 
     await setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 2, 'cards-off');
     await expect(read()).resolves.toStrictEqual({ kind: 'unknown' });
+  }, 120_000);
+
+  it('lists and turns off one named agent credential after expired card credentials push the whole list past its output bound', async () => {
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...verificationVenue,
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'cards-bound', cardScoped);
+    await setAgentCards(daemon, human, agent.credentialId, cardsOnWithoutLimits, 0, 'bound-on');
+    plantExpiredCardCredentials(daemon, { like: agent.credentialId, count: 600 });
+
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.agent-card-approvals.list',
+        {},
+        'agent-cards-bound-all',
+      ),
+    ).resolves.toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' });
+    await expect(
+      listAgentCards(daemon, human, 'bound-named', { credentialIds: [agent.credentialId] }),
+    ).resolves.toMatchObject([{ credentialId: agent.credentialId, version: 1, state: 'on' }]);
+    await expect(
+      setAgentCards(daemon, human, agent.credentialId, { kind: 'off' }, 1, 'bound-off'),
+    ).resolves.toMatchObject({ kind: 'set', setting: { approvals: { kind: 'off' }, version: 2 } });
+    await expect(
+      listAgentCards(daemon, human, 'bound-named-off', { credentialIds: [agent.credentialId] }),
+    ).resolves.toMatchObject([{ credentialId: agent.credentialId, version: 2, state: 'off' }]);
   }, 120_000);
 
   it('records each card approval setting the human sets in the audit log, under that human, with its cap, end time and version', async () => {

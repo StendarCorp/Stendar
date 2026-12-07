@@ -17,6 +17,7 @@ import {
   agentCardApprovalsState,
   type AgentCardApprovals,
   type AgentCardApprovalsListed,
+  type AgentCardApprovalsListInput,
   type AgentCardApprovalsRequest,
   type AgentCardApprovalsSetResult,
   type AgentCardApprovalsSetting,
@@ -482,9 +483,10 @@ export const listAgentCardApprovals = (
     readonly access: ApprovalSettingsPersistenceAccess;
     readonly recordedAt: string;
     readonly clock: CardApprovalClock;
-  },
+  } & AgentCardApprovalsListInput,
 ): Omit<AgentCardApprovalsListed, 'kind'> => {
   const now = Date.parse(input.recordedAt);
+  const named = input.credentialIds ?? [];
   const listed = input.access
     .queryRows(
       context,
@@ -492,8 +494,9 @@ export const listAgentCardApprovals = (
        FROM stendar_identity_credentials c
        JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
        LEFT JOIN ${agentCardTable} a ON a.credential_id = c.id
-       WHERE c.revoked_at IS NULL
+       WHERE c.revoked_at IS NULL${input.credentialIds === undefined ? '' : ` AND c.id IN (${named.map(() => '?').join(', ')})`}
        ORDER BY c.issued_at, c.id`,
+      named,
     )
     .filter((row) => storedScopesHoldCardScope(row.scopes_json))
     .map((row) => {

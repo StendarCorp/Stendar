@@ -299,7 +299,10 @@ const replaceCredentials = (
     const others = (named ?? []).filter((credential) => credential.id !== fileCredentialId);
     const cardSettings =
       holdsCardScope(issuance.scopes) && (fileCredentialId !== undefined || others.length > 0)
-        ? yield* readCardSettings(connection)
+        ? yield* readCardSettings(connection, [
+            ...(fileCredentialId === undefined ? [] : [fileCredentialId]),
+            ...others.map((credential) => credential.id),
+          ])
         : undefined;
     const fileRevocation: PreviousCredential =
       previous.kind === 'unreadable'

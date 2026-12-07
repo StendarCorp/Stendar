@@ -1108,6 +1108,43 @@ describe('stendar mcp setup card approvals', () => {
     expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
   });
 
+  it('reads the card settings of only the credentials it replaces, so it still carries the setting when the whole card list is past its output bound', async () => {
+    const endsAt = '2026-11-20T12:00:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        agentCards: (input) =>
+          record(input)?.credentialIds === undefined
+            ? { kind: 'refused' }
+            : {
+                kind: 'listed',
+                agents: [
+                  cardEntry(
+                    oldId,
+                    { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt },
+                    'on',
+                  ),
+                ],
+                expired: [],
+              },
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '100' },
+          duration: { kind: 'until', endsAt },
+        },
+        expectedVersion: 0,
+      },
+    ]);
+  });
+
   it('keeps card approvals off and exits 0 when the setting of the expired credential it replaces has ended', async () => {
     const endsAt = '2026-11-14T18:00:00.000Z';
     const setup = await setUp(

@@ -31,11 +31,13 @@ import {
   AGENT_CARD_APPROVALS_LIST_OPERATION,
   AGENT_CARD_APPROVALS_SET_OPERATION,
   AgentCardApprovalsListedSchema,
+  AgentCardApprovalsListInputSchema,
   AgentCardApprovalsRequestSchema,
   AgentCardApprovalsSetResultSchema,
   AgentCardCredentialIdSchema,
   type AgentCardApprovalsEntry,
   type AgentCardApprovalsListed,
+  type AgentCardApprovalsListInput,
   type AgentCardApprovalsRequest,
   type AgentCardApprovalsSetResult,
   ApprovalSettingValueSchema,
@@ -951,8 +953,8 @@ export const cardApprovalCapSetContract = {
 export const agentCardApprovalsListContract = {
   ...contractBase(
     AGENT_CARD_APPROVALS_LIST_OPERATION,
-    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time. While the daemon's clock is untrusted, a setting that is on has the state unknown. Expired lists each unrevoked credential with the card scope that has expired, with the setting it held, so that a credential that replaces it can keep that setting; no card from an expired credential approves anything",
-    emptyInput,
+    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time. While the daemon's clock is untrusted, a setting that is on has the state unknown. Expired lists each unrevoked credential with the card scope that has expired, with the setting it held, so that a credential that replaces it can keep that setting; no card from an expired credential approves anything. Given credential IDs, the list holds only those credentials, so that a caller can read a few settings when the whole list would pass the output bound",
+    AgentCardApprovalsListInputSchema,
     AgentCardApprovalsListedSchema,
     ['operation-reference.v1'],
   ),
@@ -1459,7 +1461,9 @@ export interface FinancialAuthorityOperationDependencies {
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
   }>;
-  readonly listAgentCardApprovals: () => ProgramResult<AgentCardApprovalsListed>;
+  readonly listAgentCardApprovals: (
+    input: AgentCardApprovalsListInput,
+  ) => ProgramResult<AgentCardApprovalsListed>;
   readonly setAgentCardApprovals: (input: {
     readonly humanId: HumanId;
     readonly credentialId: string;
@@ -1833,9 +1837,9 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: agentCardApprovalsListContract,
-    handler: async (_input, context) => {
+    handler: async (input, context) => {
       humanCallerId(context);
-      const result = await Effect.runPromise(dependencies.listAgentCardApprovals());
+      const result = await Effect.runPromise(dependencies.listAgentCardApprovals(input));
       const entryView = (agent: AgentCardApprovalsEntry) => ({
         credentialId: agent.credentialId,
         displayName: agent.displayName,

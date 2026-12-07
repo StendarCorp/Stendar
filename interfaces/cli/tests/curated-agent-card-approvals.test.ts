@@ -205,7 +205,7 @@ describe('stendar credential card-approvals --on', () => {
 });
 
 describe('stendar credential card-approvals --off', () => {
-  it('writes off at the stored version without reading the shared cap or printing a warning', async () => {
+  it('reads the setting of that credential alone, then writes off at its stored version without reading the shared cap or printing a warning', async () => {
     const world = cardWorld({
       listed: {
         kind: 'listed',
@@ -219,7 +219,10 @@ describe('stendar credential card-approvals --off', () => {
 
     expect(result.exitCode).toBe(0);
     expect(world.calls.map(({ operationId, input }) => ({ operationId, input }))).toEqual([
-      { operationId: 'authority.agent-card-approvals.list', input: {} },
+      {
+        operationId: 'authority.agent-card-approvals.list',
+        input: { credentialIds: [credentialId] },
+      },
       {
         operationId: 'authority.agent-card-approvals.set',
         input: { credentialId, approvals: { kind: 'off' }, expectedVersion: 3 },

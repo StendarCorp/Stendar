@@ -9,6 +9,7 @@ import {
   type AgentCardApprovalsEntry,
   type AgentCardApprovalsListed,
   AgentCardApprovalsListedSchema,
+  type AgentCardApprovalsListInput,
   type AgentCardApprovalsRequest,
   type AgentCardApprovalsSetResult,
   AgentCardApprovalsSetResultSchema,
@@ -220,6 +221,7 @@ export type CardApprovalsView =
 
 const readCardList = (
   connection: CardApprovalsConnection,
+  input: AgentCardApprovalsListInput,
 ): Effect.Effect<AgentCardApprovalsListed | undefined> =>
   changeState(
     connection,
@@ -232,18 +234,19 @@ const readCardList = (
       outcomeUnknown: () => Effect.succeed(undefined),
     },
     AGENT_CARD_APPROVALS_LIST_OPERATION,
-    {},
+    input,
   ).pipe(Effect.orElseSucceed(() => undefined));
 
 export const readAgentCardApprovals = (
   connection: CardApprovalsConnection,
 ): Effect.Effect<ListedAgents | undefined> =>
-  Effect.map(readCardList(connection), (listed) => listed?.agents);
+  Effect.map(readCardList(connection, {}), (listed) => listed?.agents);
 
 export const readCardSettings = (
   connection: CardApprovalsConnection,
+  credentialIds: readonly string[],
 ): Effect.Effect<CardSettings | undefined> =>
-  Effect.map(readCardList(connection), (listed) =>
+  Effect.map(readCardList(connection, { credentialIds: [...credentialIds] }), (listed) =>
     listed === undefined
       ? undefined
       : new Map([...listed.agents, ...listed.expired].map((entry) => [entry.credentialId, entry])),
@@ -470,8 +473,9 @@ const storedView = (
   credentialId: string,
 ): Effect.Effect<CardApprovalsView> =>
   Effect.map(
-    readAgentCardApprovals(connection),
-    (agents): CardApprovalsView => listedView(credentialId, agents) ?? { state: 'not_checked' },
+    readCardList(connection, { credentialIds: [credentialId] }),
+    (listed): CardApprovalsView =>
+      listedView(credentialId, listed?.agents) ?? { state: 'not_checked' },
   );
 
 const leftOff = (
@@ -703,7 +707,7 @@ export const runAgentCardApprovalsCommand = (
       connection,
       succeededOrReported,
       AGENT_CARD_APPROVALS_LIST_OPERATION,
-      {},
+      { credentialIds: [command.credentialId] },
     );
     const listed = parsedOrMalformed(runtime, listAnswer, cardListOf);
     if (typeof listed === 'number') return listed;
