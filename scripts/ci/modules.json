@@ -283,6 +283,7 @@
         "control/tests/authority-capability-controls.test.ts",
         "control/tests/authority-capacity-properties.test.ts",
         "control/tests/authority-decision-begin-rejections.test.ts",
+        "control/tests/authority-digested-stored-schemas.test.ts",
         "control/tests/authority-emergency-contract.test.ts",
         "control/tests/authority-financial-operation-programs.test.ts",
         "control/tests/authority-financial-operations.test.ts",
@@ -914,6 +915,12 @@
       "registrations": [
         {
           "namespace": "exchange.plan",
+          "sourcePath": "features/exchange/src/operations.ts",
+          "targetInterface": "features/exchange/src/index.ts",
+          "registeredByModuleId": "local-runtime-exchange-lifecycle"
+        },
+        {
+          "namespace": "exchange.quote.read",
           "sourcePath": "features/exchange/src/operations.ts",
           "targetInterface": "features/exchange/src/index.ts",
           "registeredByModuleId": "local-runtime-exchange-lifecycle"

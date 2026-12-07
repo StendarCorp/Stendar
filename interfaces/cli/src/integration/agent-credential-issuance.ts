@@ -60,6 +60,7 @@ export const agentClientDefaultScopes: readonly string[] = Object.freeze([
   'audit:read',
   'audit:verify',
   'books:read',
+  'connections:read',
   'connections:request',
   'exchange:plan',
   'standing-authorizations:read',

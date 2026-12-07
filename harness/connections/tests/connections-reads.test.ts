@@ -301,6 +301,7 @@ const expectedAgentView = (connection: EnrolledDefaults) => ({
   blockedReason: null,
   providerAccountRef: connection.portfolioUuid,
   accountKind: 'DEFAULT',
+  accountId: `coinbase:live:${connection.portfolioUuid}`,
   settlementAsset: 'USDC',
   canTrade: true,
   version: 1,
@@ -444,7 +445,7 @@ describe('connection reads over the real SQLite adapter', () => {
     });
   });
 
-  it('agents and automation read exactly the agent view fields, with canTrade from the observed permissions, and no key name, handle, fingerprint, warning, or balance', async () => {
+  it('agents and automation read exactly the agent view fields, with the account a plan names and canTrade from the observed permissions, and no key name, handle, fingerprint, warning, or balance', async () => {
     await withOwner(async (owner) => {
       const trading = await owner.enroll({
         human: humanA,
@@ -476,6 +477,7 @@ describe('connection reads over the real SQLite adapter', () => {
             blockedReason: null,
             providerAccountRef: portfolioA1,
             accountKind: 'DEFAULT',
+            accountId: `coinbase:live:${portfolioA1}`,
             settlementAsset: 'USDC',
             canTrade: true,
             version: 1,
@@ -492,6 +494,7 @@ describe('connection reads over the real SQLite adapter', () => {
             blockedReason: null,
             providerAccountRef: portfolioA2,
             accountKind: 'DEFAULT',
+            accountId: `coinbase:live:${portfolioA2}`,
             settlementAsset: 'USDC',
             canTrade: false,
             version: 1,

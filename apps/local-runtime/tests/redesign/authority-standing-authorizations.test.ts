@@ -611,6 +611,7 @@ const createAgentRequest = async (
   const { workspaceId, idempotencyKey, proposal } = input;
   const owner = createControlChangeOwner({
     activeGrants: noActiveGrants,
+    proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
     clock: {
@@ -690,6 +691,7 @@ const previewSameTermsAs = (
   Effect.runPromise(
     createControlChangeOwner({
       activeGrants: controlChangeActiveGrantReaders,
+      proposalCompleters: {},
       resource: harness.resource,
       access: harness.access,
       clock: {
@@ -1170,6 +1172,7 @@ const readAsAgent = (harness: Harness, requestId: string) =>
   Effect.runPromise(
     createControlChangeOwner({
       activeGrants: controlChangeActiveGrantReaders,
+      proposalCompleters: {},
       resource: harness.resource,
       access: harness.access,
       clock: {

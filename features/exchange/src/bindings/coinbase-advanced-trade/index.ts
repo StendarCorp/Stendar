@@ -393,6 +393,7 @@ export const makeCoinbaseExchangeBinding = (input: {
             feeRate: summary.takerFeeRate,
             baseIncrement: product.baseIncrement,
             baseMinimumSize: product.baseMinSize,
+            priceIncrement: product.priceIncrement,
           }),
         ),
         Effect.catch(() => Effect.succeed(null)),

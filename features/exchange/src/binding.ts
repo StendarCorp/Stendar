@@ -18,7 +18,7 @@ import {
   type ReadOnlyAccess,
 } from '@stendar/control/actions';
 import type { ObservationBatch } from '@stendar/control/books';
-import type { Effect } from 'effect';
+import { Effect } from 'effect';
 import { z } from 'zod';
 import {
   assetSymbol,
@@ -165,6 +165,22 @@ export type ExchangeQuoteRead =
   | { readonly kind: 'quote'; readonly quote: ExchangeQuote }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'malformed' };
+
+export const readInstrumentQuote = (
+  binding: Pick<ExchangeExecutionBinding, 'quote'>,
+  access: ReadOnlyAccess,
+  request: { readonly accountId: string; readonly instrumentId: string },
+): Effect.Effect<ExchangeQuoteRead> =>
+  binding
+    .quote(access, request)
+    .pipe(
+      Effect.map(
+        (read): ExchangeQuoteRead =>
+          read.kind === 'quote' && read.quote.instrumentId !== request.instrumentId
+            ? { kind: 'unavailable' }
+            : read,
+      ),
+    );
 
 type ExchangeOrderField =
   | 'accountId'
@@ -408,6 +424,7 @@ export interface ExchangePlanningContext {
   readonly feeRate: Decimal;
   readonly baseIncrement: Decimal;
   readonly baseMinimumSize: Decimal;
+  readonly priceIncrement: Decimal | null;
 }
 
 export interface ExchangeProviderPreview {

@@ -28,13 +28,20 @@ import {
   otherPortfolioUuid,
   permittingControls,
   plan,
+  portfolioUuid,
   propose,
   seedPermittingControls,
   startFixture,
   waitFor,
   withDatabase,
 } from './coinbase-exchange-fixture.js';
-import { approveProposal, issueAgent, type Human } from './exchange-lifecycle-flow.js';
+import {
+  approveProposal,
+  beginProposalDecision,
+  issueAgent,
+  M3_AGENT_SCOPES,
+  type Human,
+} from './exchange-lifecycle-flow.js';
 import { matching } from '../../../../tests/matchers.js';
 
 afterEach(() => cleanupCompositionHarness());
@@ -434,6 +441,84 @@ describe('M5 operations in the production composition', () => {
 
     expect(storedPlanCount(layout)).toBe(before);
     expect(brokerageOrders(transport)).toEqual([]);
+  }, 240_000);
+
+  it('lets an agent with connections:read find the account a connection trades in the connection list and plan a market buy on that connection and account', async () => {
+    const { daemon, human, connectionId } = await permittedConnection();
+    const { credentialSecret } = await issueAgent(daemon, human, 'account-reader', [
+      ...M3_AGENT_SCOPES,
+      'connections:read',
+    ]);
+
+    const listed = recordOf(
+      recordOf(await invokeSecret(daemon, credentialSecret, 'connections.list', {}))?.output,
+    );
+    const items: readonly unknown[] = Array.isArray(listed?.items) ? listed.items : [];
+    const [connection] = items;
+    expect(connection).toMatchObject({
+      connectionId,
+      accountId: `coinbase:fixture:${portfolioUuid}`,
+    });
+    const { accountId: _fixtureAccount, ...withoutAccount } = buyInput(connectionId);
+
+    expect(
+      await plan(daemon, credentialSecret, {
+        ...withoutAccount,
+        bindingId: textField(connection, 'connectionId'),
+        accountId: textField(connection, 'accountId'),
+      }),
+    ).toMatchObject({ kind: 'planned', preview: { bindingId: connectionId } });
+  }, 240_000);
+
+  it("lets an agent with exchange:plan read the Coinbase bid and ask for a connection's pair with exchange.quote.read, which its discovery lists, and stores no plan", async () => {
+    const { layout, daemon, secret, connectionId } = await permittedConnection();
+    const before = storedPlanCount(layout);
+
+    expect(await agentDiscovery(daemon, secret)).toContain('exchange.quote.read');
+    expect(
+      recordOf(
+        await invokeSecret(daemon, secret, 'exchange.quote.read', {
+          bindingId: connectionId,
+          accountId: `coinbase:fixture:${portfolioUuid}`,
+          baseAsset: 'BTC',
+          quoteAsset: 'USD',
+        }),
+      )?.output,
+    ).toEqual({
+      kind: 'quote',
+      instrumentId: 'BTC-USD',
+      bid: '99.5',
+      ask: '100.5',
+      observedAt: matching.any(String),
+    });
+    expect(storedPlanCount(layout)).toBe(before);
+  }, 240_000);
+
+  it('sets the worst price of a market buy the agent gave none to 101.5, the Coinbase ask of 100.5 plus the default 1% margin, and tells the deciding human that Stendar set it', async () => {
+    const { daemon, human, secret, connectionId } = await permittedConnection();
+    const { worstPrice: _agentBound, ...withoutWorstPrice } = buyInput(connectionId);
+
+    const planned = await plannedFor(daemon, secret, withoutWorstPrice);
+    expect(planned.preview).toMatchObject({
+      orderType: 'market',
+      priceBound: '101.5',
+      priceBoundSetBy: 'stendar',
+      priceBoundQuote: '100.5',
+      priceBoundMargin: '0.01',
+    });
+    const actionId = await propose(daemon, secret, planned);
+    const { challenge } = await beginProposalDecision(daemon, human, actionId);
+
+    expect(recordOf(recordOf(challenge.prompt)?.material)?.lines).toEqual(
+      matching.arrayContaining([
+        { label: 'Worst price', value: '101.5 USD', disclosureClass: 'terms' },
+        {
+          label: 'Worst price set by',
+          value: 'Stendar, from the ask of 100.5 USD plus a 1% margin',
+          disclosureClass: 'terms',
+        },
+      ]),
+    );
   }, 240_000);
 
   it('searches Coinbase by client order ID for an order whose submission response was lost, in reconciliation and again when the agent cancels it, and never sends the order twice', async () => {

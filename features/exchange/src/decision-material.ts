@@ -9,7 +9,12 @@ import {
   exchangeWorstCaseNotionalV2,
   type ExchangeEnvelopeV2,
 } from './envelope-v2.js';
-import { STABLECOIN_PARITY_TURN_OFF_COMMAND } from './planning-v2.js';
+import {
+  STABLECOIN_PARITY_TURN_OFF_COMMAND,
+  StoredExchangePriceBoundSourceSchema,
+  WORST_PRICE_SET_BY,
+  exchangePriceBoundSourceText,
+} from './planning-v2.js';
 import { EXCHANGE_EFFECT_TYPE, exchangeInstrumentId, exchangePriceBound } from './envelope.js';
 
 const sideTitle: Readonly<Record<ExchangeEnvelopeV2['side'], string>> = {
@@ -31,6 +36,15 @@ const verificationVenueConsequence =
 const parityDisclosure = `Stendar values USDC at one US dollar for this order. Turn this off with ${STABLECOIN_PARITY_TURN_OFF_COMMAND}.`;
 
 type MaterialLine = DecisionMaterial['lines'][number];
+
+const priceBoundSourceLines = (envelope: ExchangeEnvelopeV2, preview: unknown): MaterialLine[] => {
+  const value = exchangePriceBoundSourceText({
+    side: envelope.side,
+    quoteAsset: envelope.quoteAsset,
+    source: StoredExchangePriceBoundSourceSchema.parse(preview),
+  });
+  return value === null ? [] : [{ label: WORST_PRICE_SET_BY, value, disclosureClass: 'terms' }];
+};
 
 const usesParity = (envelope: ExchangeEnvelopeV2): boolean =>
   envelope.valuation.quote.kind === 'stablecoin_parity' ||
@@ -84,6 +98,7 @@ export const exchangeDecisionMaterial: DecisionMaterialBuilder = (source): Decis
         value: `${exchangePriceBound(envelope)} ${envelope.quoteAsset}`,
         disclosureClass: 'terms',
       },
+      ...priceBoundSourceLines(envelope, source.preview),
       { label: 'Time in force', value: envelope.timeInForce, disclosureClass: 'terms' },
       {
         label: 'Completion',

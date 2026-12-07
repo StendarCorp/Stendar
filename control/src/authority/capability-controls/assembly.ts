@@ -8,12 +8,14 @@ import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-c
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {
   CAPABILITY_CONTROLS_FACT_ID,
-  CapabilityControlsDocumentSchema,
+  CapabilityControlsChangeDocumentSchema,
   ConnectionBindingIdSchema,
   DEFAULT_CAPABILITY_CONTROLS,
   capabilityControlsChangedFields,
   isNarrowerOrEqual,
-  type CapabilityControlField,
+  withWorstPriceMargin,
+  type CapabilityControlDocumentField,
+  type CapabilityControlsChangeDocument,
   type CapabilityControlsDocument,
 } from './index.js';
 
@@ -81,7 +83,7 @@ export interface CapabilityControlsNarrowedAuditRecord {
   readonly evidence: {
     readonly bindingId: string;
     readonly version: number;
-    readonly fields: readonly CapabilityControlField[];
+    readonly fields: readonly CapabilityControlDocumentField[];
     readonly document: CapabilityControlsDocument;
   };
 }
@@ -127,11 +129,12 @@ const storedFromRow = (
   try {
     const parsedRow = storedRowSchema.parse(row);
     if (parsedRow.workspace_id !== workspaceId) return { kind: 'foreign' };
+    const written = CapabilityControlsChangeDocumentSchema.parse(
+      parseJsonAnySpelling(parsedRow.document_json),
+    );
     return {
       kind: 'stored',
-      document: CapabilityControlsDocumentSchema.parse(
-        parseJsonAnySpelling(parsedRow.document_json),
-      ),
+      document: withWorstPriceMargin(written, DEFAULT_CAPABILITY_CONTROLS),
       version: parsedRow.version,
     };
   } catch (cause) {
@@ -209,7 +212,7 @@ export const narrowCapabilityControls = (
     readonly access: CapabilityControlsPersistenceAccess;
     readonly bindingId: string;
     readonly workspaceId: string;
-    readonly document: CapabilityControlsDocument;
+    readonly document: CapabilityControlsChangeDocument;
     readonly expectedVersion: number;
     readonly humanId: HumanId;
     readonly recordedAt: string;
@@ -228,16 +231,16 @@ export const narrowCapabilityControls = (
   if (!expectedVersionSchema.safeParse(input.expectedVersion).success) {
     throw new TypeError('capability controls expected version must be a nonnegative integer');
   }
-  const parsedDocument = CapabilityControlsDocumentSchema.safeParse(input.document);
+  const parsedDocument = CapabilityControlsChangeDocumentSchema.safeParse(input.document);
   if (!parsedDocument.success) {
     throw new TypeError('capability controls document is invalid', { cause: parsedDocument.error });
   }
-  const next = parsedDocument.data;
   const stored = readStored(context, input);
   if (stored.kind === 'foreign') {
     throw new CapabilityControlsWorkspaceMismatchError({ bindingId: input.bindingId });
   }
   const current = stored.kind === 'stored' ? stored : defaultsAtVersionZero;
+  const next = withWorstPriceMargin(parsedDocument.data, current.document);
   if (current.version !== input.expectedVersion) {
     return { kind: 'version_conflict', document: current.document, version: current.version };
   }
@@ -262,9 +265,33 @@ export const narrowCapabilityControls = (
   return { kind: 'narrowed', document: next, version };
 };
 
-type CapabilityControlsChangeRequest = ControlChangeRequest<
-  Extract<ControlChangeProposalV2, { readonly kind: 'change_capability_controls' }>
+type CapabilityControlsChangeProposal = Extract<
+  ControlChangeProposalV2,
+  { readonly kind: 'change_capability_controls' }
 >;
+
+type CapabilityControlsChangeRequest = ControlChangeRequest<CapabilityControlsChangeProposal>;
+
+export const completeCapabilityControlsChange = (
+  context: TransactionContext,
+  input: {
+    readonly access: CapabilityControlsPersistenceAccess;
+    readonly workspaceId: string;
+    readonly proposal: CapabilityControlsChangeProposal;
+  },
+): CapabilityControlsChangeProposal => {
+  const { proposal } = input;
+  const stored = readStored(context, {
+    access: input.access,
+    bindingId: proposal.bindingId,
+    workspaceId: input.workspaceId,
+  });
+  if (stored.kind === 'foreign') return proposal;
+  const current = stored.kind === 'stored' ? stored : defaultsAtVersionZero;
+  return current.version === proposal.expectedVersion
+    ? { ...proposal, document: withWorstPriceMargin(proposal.document, current.document) }
+    : proposal;
+};
 
 export const readCapabilityControlsDecisionBaseline = (
   context: TransactionContext,
@@ -306,7 +333,7 @@ export const applyAcceptedCapabilityControls = (
     bindingId,
     workspaceId: input.request.workspaceId,
     stored,
-    document,
+    document: withWorstPriceMargin(document, current.document),
     version: expectedVersion + 1,
     recordedAt: input.recordedAt,
   });

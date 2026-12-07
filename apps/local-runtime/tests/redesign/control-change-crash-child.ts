@@ -49,6 +49,7 @@ await Effect.runPromise(
       if (resource.kind !== 'healthy') throw new Error('expected healthy database');
       const owner = createControlChangeOwner({
         activeGrants: noActiveGrants,
+        proposalCompleters: {},
         resource,
         access: {
           queryRows: (context, sql, parameters) =>

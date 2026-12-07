@@ -106,31 +106,41 @@ Your agent can follow these steps once your client is connected. They check the 
 
    In `structuredContent.result.tools`, check that `stendar_exchange_plan` has `availability` set to `available`. If the call fails or the tool is unavailable, show the user the returned status and stop.
 
-2. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+2. Find the connection to trade on. Call `stendar_query` with `kind` set to `connections.list` and empty `arguments`. Each item gives the `connectionId` that a plan names as `bindingId` and the `accountId` that it names as `accountId`. Use an item whose `state` is `active` and whose `canTrade` is `true`. The query needs the `connections:read` scope, which `stendar mcp setup` grants by default. A credential that setup wrote before it granted that scope gets `MISSING_SCOPE`. Run `stendar mcp setup <client>` again with the flags you first gave it, such as `--name`, `--unattended`, or `--print-only`, to write the credential with it. Setup printed that exact command when it wrote the credential, after `Run` in the line that gives the expiry. A credential that `stendar mcp remote add` wrote before then lacks the scope too. Run `stendar mcp remote add <name>` again, with sudo and `--for-user <account>` on a system install and the flags you first gave it, follow the commands it prints, and give the new token to the agent's host. `stendar mcp remote rotate` keeps the old credential, so it does not add the scope. If you first gave `--scope`, add `connections:read` to that list.
 
-   Replace `<connection-id>` with the ID from `stendar connections list`. Use the account shown by `stendar books balances --connection <connection-id>` for `accountId`.
+   ```json
+   {
+     "name": "stendar_query",
+     "arguments": { "kind": "connections.list", "arguments": {} }
+   }
+   ```
+
+3. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+
+   Replace `<connectionId>` and `<accountId>` with the values from step 2.
 
    ```json
    {
      "name": "stendar_exchange_plan",
      "arguments": {
-       "bindingId": "<connection-id>",
-       "accountId": "coinbase:live:<portfolio-uuid>",
+       "bindingId": "<connectionId>",
+       "accountId": "<accountId>",
        "baseAsset": "BTC",
        "quoteAsset": "USD",
        "side": "buy",
        "orderType": "market",
        "timeInForce": "immediate_or_cancel",
        "executionPosture": "live_rail",
-       "quoteNotional": "50",
-       "worstPrice": "62000"
+       "quoteNotional": "50"
      }
    }
    ```
 
-   This example sizes a BTC buy from 50 USD at a worst price of 62,000 USD per BTC. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
+   This example sizes a BTC buy from 50 USD. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
 
-3. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
+   The example gives no `worstPrice`, so Stendar sets it from Coinbase's live ask plus the connection's [`worstPriceMargin`](/guides/live-controls/#capability-controls), 1% by default, and sizes the order from it. The preview's `priceBound` is that worst price, its `priceBoundSetBy` is `stendar`, and its `priceBoundQuote` and `priceBoundMargin` give the quote and the margin. These fields are in the tool's structured result and its text result. When the plan gives a `worstPrice`, `priceBoundSetBy` is `caller` and the other two are `null`. The approval terms and `stendar exchange plan` show the same source in a `Worst price set by` line. To choose the worst price yourself, add `worstPrice`. To answer a question such as "what is BTC at?", call `stendar_query` with `kind` set to `exchange.quote.read` and the `bindingId`, `accountId`, `baseAsset`, and `quoteAsset` arguments. It returns the bid, the ask, and when Coinbase gave them, and stores nothing.
+
+4. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
 
 To check an existing action, call `stendar_query` with `kind` set to `action.read` and pass the action ID as `arguments.actionId`. If a decision is pending or a proposal response was lost, see [where a decision waits](#find-where-a-decision-waits) and [lost-answer recovery](#lost-answers).
 
@@ -155,7 +165,7 @@ Every durable tool takes an `idempotencyKey`, and the same key returns the same 
 
 A stored plan also makes at most one action. Proposing a plan that already has an action under a new key returns that action with `replayed: true`, even after the plan expired, and records nothing new apart from the key. Policy is not evaluated again, so a denied action stays denied. To trade again, store a new plan.
 
-`stendar_query` keeps no list of kinds, and the runtime decides which kinds an agent can read. Common kinds are `action.read`, `action.list`, `authority.control-change.read`, `connections.enrollment-request.read`, `connections.enrollment-request.list`, `authority.standing-authorization.list`, `authority.policy.read`, `authority.emergency.list`, `books.orders.list`, `books.fills.list`, `audit.read`, `audit.verify`, and `doctor.read`. A human-only kind returns `OPERATION_UNKNOWN`. To read the next page, call `stendar_query` again with the same `kind` and `arguments` and pass the result's `nextCursor` as `arguments.cursor`. A wait lasts at most the runtime's `maximumWaitMs`, which is 1,000 ms in production, and the result carries a continuation for the next wait.
+`stendar_query` keeps no list of kinds, and the runtime decides which kinds an agent can read. Common kinds are `action.read`, `action.list`, `connections.list`, `exchange.quote.read`, `authority.control-change.read`, `connections.enrollment-request.read`, `connections.enrollment-request.list`, `authority.standing-authorization.list`, `authority.policy.read`, `authority.emergency.list`, `books.orders.list`, `books.fills.list`, `audit.read`, `audit.verify`, and `doctor.read`. A human-only kind returns `OPERATION_UNKNOWN`. To read the next page, call `stendar_query` again with the same `kind` and `arguments` and pass the result's `nextCursor` as `arguments.cursor`. A wait lasts at most the runtime's `maximumWaitMs`, which is 1,000 ms in production, and the result carries a continuation for the next wait.
 
 Every tool declares all four annotation hints. The hints serve the client's own confirmation prompt and grant no authority. The server registers no prompts, sampling, or Tasks. Its one resource is the approval card app at `ui://stendar/approval-card`, and its one elicitation is the approval card that `stendar_plan_propose` can show as a form. No other MCP input counts as approval.
 

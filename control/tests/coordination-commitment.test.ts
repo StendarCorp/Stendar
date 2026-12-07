@@ -974,6 +974,7 @@ const permittingControls = CapabilityControlsDocumentSchema.parse({
     rollingOrderCount: { kind: 'value', count: 10, windowMilliseconds: day },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 });
 
 const liveFactsFor = (plan: StoredPlan): LiveControlFacts | null =>

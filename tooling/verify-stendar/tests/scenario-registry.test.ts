@@ -741,6 +741,7 @@ const passingConnection: ConnectionEnrollmentObservation = {
     kind: 'visible',
     view: 'agent',
     fields: [
+      'accountId',
       'accountKind',
       'blockedReason',
       'canTrade',

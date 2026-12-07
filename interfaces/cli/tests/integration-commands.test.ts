@@ -4484,6 +4484,7 @@ describe('every CLI command in the command registry, classified by what a lost a
                 rollingOrderCount: { kind: 'unset' },
               },
           weakRecovery: enabled ? 'accepted' : 'refused',
+          worstPriceMargin: '0.01',
         },
       },
     ],

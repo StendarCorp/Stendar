@@ -674,7 +674,7 @@ const PRODUCT_BODY = {
   quote_increment: '0.01',
   quote_min_size: '1',
   quote_max_size: '150000000',
-  price_increment: '0.01',
+  price_increment: '0.10',
   status: 'online',
   trading_disabled: false,
   is_disabled: false,
@@ -683,6 +683,33 @@ const PRODUCT_BODY = {
   post_only: false,
   base_currency_id: 'BTC',
   quote_currency_id: 'USD',
+};
+
+const DOCUMENTED_REQUIRED_PRODUCT_BODY = {
+  product_id: 'BTC-USD',
+  price: '60000.00',
+  volume_24h: '1250.5',
+  price_percentage_change_24h: '-1.2',
+  volume_percentage_change_24h: '3.4',
+  base_increment: '0.00000001',
+  quote_increment: '0.01',
+  quote_min_size: '1',
+  quote_max_size: '150000000',
+  base_min_size: '0.00000010',
+  base_max_size: '3400',
+  base_name: 'Bitcoin',
+  quote_name: 'US Dollar',
+  watched: false,
+  is_disabled: false,
+  new: false,
+  status: 'online',
+  cancel_only: false,
+  limit_only: false,
+  post_only: false,
+  trading_disabled: false,
+  auction_mode: false,
+  base_display_symbol: 'BTC',
+  quote_display_symbol: 'USD',
 };
 
 describe('Coinbase trade client product', () => {
@@ -704,24 +731,34 @@ describe('Coinbase trade client product', () => {
     );
   });
 
-  it('parses the base increment, minimum base size, quote increment, and status to canonical size rules', async () => {
+  it('parses the base increment, minimum base size, price increment, and status to canonical size and price rules, taking the price step from price_increment and not quote_increment', async () => {
     const { client } = tradeClientFor({ replies: [ok(PRODUCT_BODY)] });
     expect(await Effect.runPromise(client.product('BTC-USD'))).toStrictEqual({
       baseIncrement: '0.00000001',
       baseMinSize: '0.0000001',
-      quoteIncrement: '0.01',
+      priceIncrement: '0.1',
+      status: 'online',
+    });
+  });
+
+  it('parses a product body that holds only the fields the Get Product reference marks required, with no price increment as a product with a null price increment', async () => {
+    const { client } = tradeClientFor({ replies: [ok(DOCUMENTED_REQUIRED_PRODUCT_BODY)] });
+    expect(await Effect.runPromise(client.product('BTC-USD'))).toStrictEqual({
+      baseIncrement: '0.00000001',
+      baseMinSize: '0.0000001',
+      priceIncrement: null,
       status: 'online',
     });
   });
 
   it.each([
     ['a zero base increment', { ...PRODUCT_BODY, base_increment: '0.000' }],
-    ['a zero quote increment', { ...PRODUCT_BODY, quote_increment: '0' }],
+    ['a zero price increment', { ...PRODUCT_BODY, price_increment: '0' }],
     ['no base_min_size', { ...PRODUCT_BODY, base_min_size: undefined }],
     ['no status', { ...PRODUCT_BODY, status: undefined }],
     ['an exponent base increment', { ...PRODUCT_BODY, base_increment: '1e-8' }],
   ])(
-    'fails with response_invalid for a product with %s, so sizing never rounds to a missing or zero step',
+    'fails with response_invalid for a product with %s, so neither sizing nor a worst price rounds to a missing or zero step',
     async (_label, body) => {
       const { client } = tradeClientFor({ replies: [ok(body)] });
       expect(await failureOf(client.product('BTC-USD'))).toMatchObject({

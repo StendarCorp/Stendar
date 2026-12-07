@@ -762,6 +762,7 @@ describe('connections connection read, list, observe, and disconnect operations'
           state: 'active',
           blockedReason: null,
           providerAccountRef: portfolioFor(1),
+          accountId: `example:live:${portfolioFor(1)}`,
           accountKind: 'DEFAULT',
           settlementAsset: 'USDC',
           canTrade: true,

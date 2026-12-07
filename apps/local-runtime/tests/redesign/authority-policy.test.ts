@@ -341,6 +341,7 @@ const requestPolicyChange = async (
 ): Promise<ControlChangeRequestV2> => {
   const owner = createControlChangeOwner({
     activeGrants: noActiveGrants,
+    proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,
