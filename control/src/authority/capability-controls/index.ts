@@ -31,12 +31,9 @@ export const CAPABILITY_CONTROL_DOCUMENT_FIELDS = [
 
 export type CapabilityControlDocumentField = (typeof CAPABILITY_CONTROL_DOCUMENT_FIELDS)[number];
 
-export const WorstPriceMarginSchema = z
-  .string()
-  .regex(/^0\.[0-9]{0,17}[1-9]$/u, {
-    message: 'the worst-price margin must be a decimal greater than 0 and less than 1',
-  })
-  .brand<'Decimal'>();
+export const WorstPriceMarginSchema = DecimalSchema.regex(/^0\./u, {
+  message: 'the worst-price margin must be a decimal greater than 0 and less than 1',
+});
 
 export const DEFAULT_WORST_PRICE_MARGIN = WorstPriceMarginSchema.parse('0.01');
 
@@ -140,24 +137,34 @@ const documentSchema = (order: ListOrder) =>
         })
         .strict(),
       weakRecovery: z.enum(['refused', 'accepted']),
+      worstPriceMargin: WorstPriceMarginSchema,
     })
     .strict();
 
-export const CapabilityControlsDocumentSchema = documentSchema('canonical').extend({
-  worstPriceMargin: WorstPriceMarginSchema.default(DEFAULT_WORST_PRICE_MARGIN),
-});
+const changeDocumentSchema = (order: ListOrder) =>
+  documentSchema(order).extend({ worstPriceMargin: WorstPriceMarginSchema.optional() });
 
-export const CapabilityControlsDocumentWireSchema = documentSchema('wire').extend({
-  worstPriceMargin: WorstPriceMarginSchema.optional(),
-});
+export const CapabilityControlsDocumentSchema = documentSchema('canonical');
 
-export const CapabilityControlsStoredDocumentWireSchema = documentSchema('wire').extend({
-  worstPriceMargin: WorstPriceMarginSchema,
-});
+export const CapabilityControlsDocumentWireSchema = documentSchema('wire');
+
+export const CapabilityControlsChangeDocumentSchema = changeDocumentSchema('canonical');
+
+export const CapabilityControlsChangeDocumentWireSchema = changeDocumentSchema('wire');
 
 export type CapabilityControlsDocument = z.infer<typeof CapabilityControlsDocumentSchema>;
 
-export type CapabilityControlsDocumentWire = z.infer<typeof CapabilityControlsDocumentWireSchema>;
+export type CapabilityControlsChangeDocument = z.infer<
+  typeof CapabilityControlsChangeDocumentSchema
+>;
+
+export const withWorstPriceMargin = (
+  document: CapabilityControlsChangeDocument,
+  current: Pick<CapabilityControlsDocument, 'worstPriceMargin'>,
+): CapabilityControlsDocument => ({
+  ...document,
+  worstPriceMargin: document.worstPriceMargin ?? current.worstPriceMargin,
+});
 
 export const DEFAULT_CAPABILITY_CONTROLS: CapabilityControlsDocument = {
   liveExecutionEnabled: false,
@@ -361,7 +368,7 @@ export const CapabilityControlsDecisionNotesShape = {
 };
 
 export const capabilityControlsDecisionNotes = (input: {
-  readonly document: CapabilityControlsDocument;
+  readonly document: CapabilityControlsChangeDocument;
   readonly baseline: CapabilityControlsDocument | null;
 }) => {
   const weakRecoveryBecomesAccepted =
@@ -372,7 +379,12 @@ export const capabilityControlsDecisionNotes = (input: {
         ? { kind: 'not_compared' as const }
         : {
             kind: 'compared' as const,
-            fields: [...capabilityControlsChangedFields(input.document, input.baseline)],
+            fields: [
+              ...capabilityControlsChangedFields(
+                withWorstPriceMargin(input.document, input.baseline),
+                input.baseline,
+              ),
+            ],
           },
     disclosures: weakRecoveryBecomesAccepted
       ? [LIVE_EXECUTION_DISCLOSURE, WEAK_RECOVERY_DISCLOSURE]

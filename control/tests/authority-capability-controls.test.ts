@@ -27,6 +27,7 @@ const permissive: CapabilityControlsDocument = CapabilityControlsDocumentSchema.
     rollingOrderCount: { kind: 'value', count: 10, windowMilliseconds: 86_400_000 },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 });
 
 const document = (changes: Record<string, unknown>): CapabilityControlsDocument =>
@@ -43,7 +44,7 @@ const order = {
 };
 
 describe('capability controls document', () => {
-  it('the default document denies live execution: both flags off, no order types, an empty instrument list, every limit unset, and weak recovery refused', () => {
+  it('the default document denies live execution: both flags off, no order types, an empty instrument list, every limit unset, and weak recovery refused, with a worst-price margin of 0.01', () => {
     expect(DEFAULT_CAPABILITY_CONTROLS).toStrictEqual({
       liveExecutionEnabled: false,
       allowLiveTrading: false,
@@ -60,15 +61,6 @@ describe('capability controls document', () => {
     expect(CapabilityControlsDocumentSchema.safeParse(DEFAULT_CAPABILITY_CONTROLS).success).toBe(
       true,
     );
-  });
-
-  it('a document stored before the worst-price margin existed reads with the default margin of 0.01', () => {
-    const { worstPriceMargin: _margin, ...stored } = permissive;
-
-    expect(CapabilityControlsDocumentSchema.parse(stored)).toStrictEqual({
-      ...permissive,
-      worstPriceMargin: '0.01',
-    });
   });
 
   it.each([

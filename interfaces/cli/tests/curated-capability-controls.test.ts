@@ -588,10 +588,11 @@ describe('stendar capability-controls enable-live', () => {
     ]);
     const [read, create, begin, accept] = enabling.calls;
     expect(read?.input).toEqual({ bindingIds: [bindingId] });
+    const { worstPriceMargin: _margin, ...enabledWithoutMargin } = enabledDocument;
     expect(proposalOf(create)).toEqual({
       kind: 'change_capability_controls',
       bindingId,
-      document: { ...enabledDocument, weakRecovery: 'refused' },
+      document: { ...enabledWithoutMargin, weakRecovery: 'refused' },
       expectedVersion: 4,
     });
     const createInput = create?.input as {
@@ -719,13 +720,13 @@ describe('stendar capability-controls enable-live', () => {
     });
   });
 
-  it('keeps the current worst-price margin when --worst-price-margin is not given', async () => {
+  it('leaves the worst-price margin out of the proposal when --worst-price-margin is not given, so Stendar keeps the current margin', async () => {
     const enabling = enableWorld({ current: { ...defaultDocument, worstPriceMargin: '0.02' } });
 
     const result = await run(enableLive(), enabling.client, 'enable\n');
 
     expect(result.exitCode).toBe(0);
-    expect(proposalOf(enabling.calls[1])?.document).toMatchObject({ worstPriceMargin: '0.02' });
+    expect(proposalOf(enabling.calls[1])?.document).not.toHaveProperty('worstPriceMargin');
   });
 
   it.each([
@@ -780,7 +781,6 @@ describe('stendar capability-controls enable-live', () => {
         rollingOrderCount: { kind: 'unbounded' },
       },
       weakRecovery: 'refused',
-      worstPriceMargin: '0.01',
     });
   });
 
@@ -1335,13 +1335,12 @@ describe('stendar requests decide --accept of a capability controls change', () 
         'Proposed capability controls',
         'liveExecutionEnabled: true',
         'allowLiveTrading: true',
-        'liveOrderTypes: market',
+        'liveOrderTypes: market; worstPriceMargin: 0.01',
         'instruments: any',
         'limits.perOrderNotional: unbounded',
         'limits.rollingNotional: unbounded',
         'limits.rollingOrderCount: unset',
         'weakRecovery: refused',
-        'worstPriceMargin: 0.01',
         `Binding: ${bindingId}`,
         '',
         liveDisclosureText,
@@ -1350,6 +1349,16 @@ describe('stendar requests decide --accept of a capability controls change', () 
         '',
       ].join('\n'),
     );
+  });
+
+  it('shows the worst-price margin as unchanged when the proposal leaves it out', async () => {
+    const { worstPriceMargin: _margin, ...withoutMargin } = enabledDocument;
+    const deciding = decideWorld(withoutMargin);
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain('\nliveOrderTypes: market; worstPriceMargin: unchanged\n');
   });
 
   it('shows up to eight proposed instruments on the instruments line', async () => {
@@ -1441,15 +1450,15 @@ describe('stendar requests decide --accept of a capability controls change', () 
     expect(result.stderr).toContain('The terminal is too small to show the complete terms');
   });
 
-  it('keeps the binding and every other control on one 80x26 screen when eight of the longest instruments and the largest limits are proposed', async () => {
+  it('keeps the binding and every other control on one 80x25 screen when eight of the longest instruments and the largest limits are proposed', async () => {
     const { deciding, instrumentIds } = longestControls();
 
-    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 26);
+    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 25);
 
     expect(result.stderr).toContain(`\ninstruments: ${instrumentIds.join(',')}\n`);
     const screen = result.stderr.slice(result.stderr.indexOf('\nliveExecutionEnabled: ') + 1);
     expect(screen).toContain(`\nBinding: ${bindingId}\n`);
-    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(26);
+    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(25);
     expect(decisionCalls(deciding.calls)).toEqual([
       'authority.decision.begin',
       'authority.decision.accept',

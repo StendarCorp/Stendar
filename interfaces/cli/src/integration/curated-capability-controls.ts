@@ -2,15 +2,15 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import {
   CAPABILITY_CONTROL_DOCUMENT_FIELDS,
+  CAPABILITY_CONTROL_FIELDS,
+  CapabilityControlsChangeDocumentWireSchema,
   CapabilityControlsDocumentSchema,
-  CapabilityControlsDocumentWireSchema,
   ConnectionBindingIdSchema,
-  DEFAULT_WORST_PRICE_MARGIN,
   WorstPriceMarginSchema,
   capabilityControlsDecisionNotes,
   type CapabilityControlDocumentField,
+  type CapabilityControlsChangeDocument,
   type CapabilityControlsDocument,
-  type CapabilityControlsDocumentWire,
 } from '@stendar/control/authority/capability-controls';
 import {
   CONTROL_CHANGE_CREATE_OPERATION,
@@ -61,7 +61,7 @@ import {
 } from './terms-confirmation.js';
 import { joined, literal, numeral, token, type TermsText } from './terminal-terms.js';
 
-type WireDocument = CapabilityControlsDocumentWire;
+type ChangeDocument = CapabilityControlsChangeDocument;
 
 type Limits = CapabilityControlsDocument['limits'];
 
@@ -72,17 +72,17 @@ export type CapabilityControlsCommand =
   | {
       readonly kind: 'capability-controls-enable-live';
       readonly bindingId: string;
-      readonly document: WireDocument;
+      readonly document: ChangeDocument;
     }
   | {
       readonly kind: 'capability-controls-request';
       readonly bindingId: string;
-      readonly document: WireDocument;
+      readonly document: ChangeDocument;
     }
   | {
       readonly kind: 'capability-controls-narrow';
       readonly bindingId: string;
-      readonly document: WireDocument;
+      readonly document: ChangeDocument;
     }
   | { readonly kind: 'capability-controls-disable'; readonly bindingId: string };
 
@@ -236,7 +236,7 @@ const marginFrom = (
   return { worstPriceMargin: margin.data };
 };
 
-const enabledDocumentFrom = (options: unknown): WireDocument => {
+const enabledDocumentFrom = (options: unknown): ChangeDocument => {
   const source = record(options) ?? {};
   return {
     liveExecutionEnabled: true,
@@ -256,14 +256,14 @@ const enabledDocumentFrom = (options: unknown): WireDocument => {
 const unreadableDocument =
   '--document must name a JSON file holding one capability controls document.';
 
-const wireDocumentFrom = (options: unknown): WireDocument => {
+const wireDocumentFrom = (options: unknown): ChangeDocument => {
   let document: RecordValue;
   try {
     document = documentFromFile(record(options)?.document);
   } catch (cause) {
     throw new Error(unreadableDocument, { cause });
   }
-  const parsed = CapabilityControlsDocumentWireSchema.safeParse(document);
+  const parsed = CapabilityControlsChangeDocumentWireSchema.safeParse(document);
   if (!parsed.success) throw new Error(unreadableDocument);
   return parsed.data;
 };
@@ -402,7 +402,7 @@ const formatWindow = (milliseconds: number): string => {
 const listText = (values: readonly string[]): string =>
   values.length === 0 ? 'none' : values.join(',');
 
-const limitText = (limit: WireDocument['limits'][keyof WireDocument['limits']]): string => {
+const limitText = (limit: ChangeDocument['limits'][keyof ChangeDocument['limits']]): string => {
   if (limit.kind !== 'value') return limit.kind;
   const amount = 'notional' in limit ? limit.notional : String(limit.count);
   return 'windowMilliseconds' in limit
@@ -411,7 +411,7 @@ const limitText = (limit: WireDocument['limits'][keyof WireDocument['limits']]):
 };
 
 const fieldText: Readonly<
-  Record<CapabilityControlDocumentField, (document: WireDocument) => string>
+  Record<CapabilityControlDocumentField, (document: ChangeDocument) => string>
 > = {
   liveExecutionEnabled: (document) => String(document.liveExecutionEnabled),
   allowLiveTrading: (document) => String(document.allowLiveTrading),
@@ -422,24 +422,28 @@ const fieldText: Readonly<
   'limits.rollingNotional': (document) => limitText(document.limits.rollingNotional),
   'limits.rollingOrderCount': (document) => limitText(document.limits.rollingOrderCount),
   weakRecovery: (document) => document.weakRecovery,
-  worstPriceMargin: (document) => document.worstPriceMargin ?? DEFAULT_WORST_PRICE_MARGIN,
+  worstPriceMargin: (document) => document.worstPriceMargin ?? 'unchanged',
 };
 
 const inlineInstrumentLimit = 8;
 
 const proposedControlLines = (
   bindingId: string,
-  document: WireDocument,
+  document: ChangeDocument,
 ): { readonly above: readonly TermsText[]; readonly terms: readonly TermsText[] } => {
   const listed = document.instruments.kind === 'list' ? document.instruments.instrumentIds : [];
   const listedAbove = listed.length > inlineInstrumentLimit;
   const title = literal('Proposed capability controls');
   const controls = [
-    ...CAPABILITY_CONTROL_DOCUMENT_FIELDS.map((field) =>
-      field === 'instruments' && listedAbove
-        ? joined(literal('instruments: '), numeral(listed.length), literal(' listed above'))
-        : joined(literal(field), literal(': '), token(fieldText[field](document))),
-    ),
+    ...CAPABILITY_CONTROL_FIELDS.map((field) => {
+      if (field === 'instruments' && listedAbove) {
+        return joined(literal('instruments: '), numeral(listed.length), literal(' listed above'));
+      }
+      const line = joined(literal(field), literal(': '), token(fieldText[field](document)));
+      return field === 'liveOrderTypes'
+        ? joined(line, literal('; worstPriceMargin: '), token(fieldText.worstPriceMargin(document)))
+        : line;
+    }),
     joined(literal('Binding: '), token(bindingId)),
   ];
   return {
@@ -452,7 +456,7 @@ const proposedControlLines = (
 
 const controlLines = (
   bindingId: string,
-  current: { readonly document: WireDocument; readonly version: number },
+  current: { readonly document: ChangeDocument; readonly version: number },
 ): string[] => [
   `Binding: ${bindingId}`,
   `Version: ${String(current.version)}`,
@@ -566,17 +570,9 @@ export const confirmCapabilityControlsAcceptance = (
   });
 };
 
-const keepingCurrentMargin = (
-  document: WireDocument,
-  current: CapabilityControlsDocument,
-): CapabilityControlsDocument => ({
-  ...document,
-  worstPriceMargin: document.worstPriceMargin ?? current.worstPriceMargin,
-});
-
 const capabilityControlsProposal = (input: {
   readonly bindingId: string;
-  readonly document: WireDocument;
+  readonly document: ChangeDocument;
   readonly expectedVersion: number;
 }): RecordValue => ({ kind: 'change_capability_controls', ...input });
 
@@ -598,11 +594,10 @@ const enableLive = (
   Effect.gen(function* () {
     const current = yield* readControls(connection, command.bindingId);
     if (current.kind !== 'controls') return answeredWith(runtime, current);
-    const document = keepingCurrentMargin(command.document, current.document);
     const confirmation = yield* confirm(runtime, {
       terms: [],
       disclosures: capabilityControlsDecisionNotes({
-        document,
+        document: command.document,
         baseline: current.document,
       }).disclosures,
     });
@@ -616,7 +611,7 @@ const enableLive = (
     const acceptance = yield* createAndAcceptControlChange(connection, {
       proposal: capabilityControlsProposal({
         bindingId: command.bindingId,
-        document,
+        document: command.document,
         expectedVersion: current.version,
       }),
       keyPrefix: 'capability-controls',
@@ -654,7 +649,7 @@ const request = (
         ...identity,
         proposal: capabilityControlsProposal({
           bindingId: command.bindingId,
-          document: keepingCurrentMargin(command.document, current.document),
+          document: command.document,
           expectedVersion: current.version,
         }),
       },
@@ -677,7 +672,7 @@ const narrowTo = (
   connection: CuratedConnection,
   input: {
     readonly bindingId: string;
-    readonly document: WireDocument;
+    readonly document: ChangeDocument;
     readonly expectedVersion: number;
   },
 ): Effect.Effect<number, unknown> =>
@@ -715,7 +710,7 @@ const narrow = (
     if (current.kind !== 'controls') return answeredWith(runtime, current);
     const document =
       command.kind === 'capability-controls-narrow'
-        ? keepingCurrentMargin(command.document, current.document)
+        ? command.document
         : { ...current.document, liveExecutionEnabled: false, allowLiveTrading: false };
     return yield* narrowTo(runtime, connection, {
       bindingId: command.bindingId,

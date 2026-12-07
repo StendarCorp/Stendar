@@ -14,9 +14,9 @@ import type {
   CapabilityControlsRead,
 } from './capability-controls/assembly.js';
 import {
+  CapabilityControlsChangeDocumentWireSchema,
   CapabilityControlsDocumentWireSchema,
-  CapabilityControlsStoredDocumentWireSchema,
-  type CapabilityControlsDocumentWire,
+  type CapabilityControlsChangeDocument,
 } from './capability-controls/index.js';
 import type { ValuationParityDisableResult } from './valuation-settings/assembly.js';
 import { ValuationSettingSchema, type ValuationSetting } from './valuation-settings/index.js';
@@ -111,7 +111,7 @@ const capabilityControlsReadEntry = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('controls'),
       bindingId: bindingIdToken,
-      document: CapabilityControlsStoredDocumentWireSchema,
+      document: CapabilityControlsDocumentWireSchema,
       version,
     })
     .strict(),
@@ -146,14 +146,14 @@ export const capabilityControlsNarrowContract = {
         idempotencyKey: token,
         callerRequestId: token,
         bindingId: connectionBindingId,
-        document: CapabilityControlsDocumentWireSchema,
+        document: CapabilityControlsChangeDocumentWireSchema,
         expectedVersion: version,
       })
       .strict(),
     z
       .object({
         kind: z.enum(['narrowed', 'version_conflict', 'not_narrower']),
-        document: CapabilityControlsStoredDocumentWireSchema,
+        document: CapabilityControlsDocumentWireSchema,
         version,
       })
       .strict(),
@@ -190,7 +190,7 @@ export interface ProviderAuthorityOperationDependencies {
   readonly narrowCapabilityControls: (input: {
     readonly bindingId: string;
     readonly workspaceId: string;
-    readonly document: CapabilityControlsDocumentWire;
+    readonly document: CapabilityControlsChangeDocument;
     readonly expectedVersion: number;
     readonly humanId: HumanId;
   }) => ProgramResult<CapabilityControlsNarrowResult>;

@@ -42,7 +42,11 @@ import {
 import { makeAuthorityOperationComposition } from '@stendar/control/authority/operations';
 import { POLICY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/policy/assembly';
 import { STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/standing-authorizations/assembly';
-import { canonicalJsonBytes } from '@stendar/control/contracts';
+import {
+  canonicalJsonBytes,
+  canonicalJsonSha256,
+  canonicalJsonStringify,
+} from '@stendar/control/contracts';
 import {
   HumanSessionPrincipalContextSchema,
   NonHumanCredentialPrincipalContextSchema,
@@ -85,6 +89,7 @@ import {
   m3AcceptanceAppliers,
   m5AcceptanceAppliers,
   m5DecisionBaselines,
+  m5ProposalCompleters,
 } from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
@@ -152,6 +157,12 @@ const widened = {
 } as const;
 
 const widenedWithWeakRecovery = { ...widened, weakRecovery: 'accepted' } as const;
+
+const { worstPriceMargin: _widenedMargin, ...widenedWithoutMargin } = widened;
+
+const finerMargin = { ...defaults, worstPriceMargin: '0.005' } as const;
+
+const widenedAtFinerMargin = { ...widened, worstPriceMargin: '0.005' } as const;
 
 const widenedFields = [
   'liveExecutionEnabled',
@@ -396,6 +407,7 @@ const controlChangeOwner = (harness: Harness) =>
     clock: ownerClock,
     runtimeInstanceId: runtime,
     appendAudit: harness.append,
+    proposalCompleters: m5ProposalCompleters,
   });
 
 interface DecisionWiring {
@@ -529,6 +541,9 @@ const accept = (harness: Harness, request: ControlChangeRequestV2, wiring?: Deci
 
 const promptMaterial = async (harness: Harness, request: ControlChangeRequestV2) =>
   (await begin(harness, request)).begun.prompt.material;
+
+const readPromptMaterial = async (harness: Harness, request: ControlChangeRequestV2) =>
+  (await Effect.runPromise(decisionOwner(harness).readPrompt(request))).material;
 
 const acceptWidening = async (
   harness: Harness,
@@ -890,6 +905,78 @@ describe('change_capability_controls acceptance', () => {
         });
       }
       expect(await requestStates(harness)).toStrictEqual([]);
+    });
+  });
+});
+
+describe('change_capability_controls worst-price margin', () => {
+  it('fills a request that leaves out the worst-price margin with the margin stored at its expected version, so the stored request, the decision material, and the accepted controls all hold 0.005', async () => {
+    await withDatabase(async (harness) => {
+      await narrow(harness, { document: finerMargin, expectedVersion: 0, workspaceId: 'default' });
+      const request = await requestChange(
+        harness,
+        'idem-margin-left-out',
+        changeControls(widenedWithoutMargin, 1),
+      );
+
+      expect(request.proposal).toStrictEqual(changeControls(widenedAtFinerMargin, 1));
+      expect(await readPromptMaterial(harness, request)).toStrictEqual({
+        ...changeControls(widenedAtFinerMargin, 1),
+        changes: { kind: 'compared', fields: widenedFields },
+        disclosures: [liveDisclosure],
+      });
+      expect(await accept(harness, request)).toMatchObject({
+        kind: 'decided',
+        outcome: 'accepted',
+      });
+      expect(await controlsIn(harness, 'default')).toStrictEqual([
+        { kind: 'controls', bindingId, document: widenedAtFinerMargin, version: 2 },
+      ]);
+    });
+  });
+
+  it("loads a request row written before the worst-price margin existed, lists and reads it as written, and accepting it keeps the binding's margin of 0.005", async () => {
+    await withDatabase(async (harness) => {
+      await narrow(harness, { document: finerMargin, expectedVersion: 0, workspaceId: 'default' });
+      const created = await requestChange(harness, 'idem-old-row', changeControls(widened, 1));
+      const written = changeControls(widenedWithoutMargin, 1);
+      const revisionDigest = canonicalJsonSha256(written);
+      const disclosure = { category: 'execution_controls', proposal: written };
+      await harness.execute(
+        `UPDATE ${CONTROL_CHANGE_V2_TABLES.requests} SET proposed_revision_json = ?, revision_digest = ?, disclosure_json = ?, disclosure_digest = ? WHERE id = ?`,
+        [
+          canonicalJsonStringify(written),
+          revisionDigest,
+          canonicalJsonStringify(disclosure),
+          canonicalJsonSha256(disclosure),
+          created.id,
+        ],
+      );
+      await harness.execute(
+        `UPDATE ${CONTROL_CHANGE_V2_TABLES.assignments} SET revision_digest = ? WHERE request_id = ?`,
+        [revisionDigest, created.id],
+      );
+      const owner = controlChangeOwner(harness);
+
+      await expect(Effect.runPromise(owner.listOwn(agent))).resolves.toMatchObject({
+        kind: 'listed',
+        requests: [{ id: created.id, revisionDigest, state: 'pending' }],
+      });
+      const read = await Effect.runPromise(owner.read(agent, created.id));
+      if (read.kind !== 'visible') throw new Error(`expected the request ${JSON.stringify(read)}`);
+      expect(read.request.proposal).toStrictEqual(written);
+      expect(await readPromptMaterial(harness, read.request)).toStrictEqual({
+        ...written,
+        changes: { kind: 'compared', fields: widenedFields },
+        disclosures: [liveDisclosure],
+      });
+      expect(await accept(harness, read.request)).toMatchObject({
+        kind: 'decided',
+        outcome: 'accepted',
+      });
+      expect(await controlsIn(harness, 'default')).toStrictEqual([
+        { kind: 'controls', bindingId, document: widenedAtFinerMargin, version: 2 },
+      ]);
     });
   });
 });

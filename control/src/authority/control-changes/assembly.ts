@@ -137,6 +137,22 @@ type ParsedCreateInput =
   | { readonly kind: 'secret-material'; readonly fieldIssues: SecretMaterialFieldIssues }
   | { readonly kind: 'invalid' };
 
+type CapabilityControlsChangeProposal = Extract<
+  ControlChangeProposalV2,
+  { readonly kind: 'change_capability_controls' }
+>;
+
+export type ControlChangeProposalCompleters = {
+  readonly change_capability_controls?: (
+    context: TransactionContext,
+    input: {
+      readonly access: AuthorityPersistenceAccess;
+      readonly workspaceId: string;
+      readonly proposal: CapabilityControlsChangeProposal;
+    },
+  ) => CapabilityControlsChangeProposal;
+};
+
 interface ProposalCodec<Proposal extends ControlChangeProposalV2> {
   readonly parseProposal: (value: unknown) => Proposal;
   readonly parseCreateProposal: (value: unknown) => ParsedCreateProposal;
@@ -237,9 +253,10 @@ interface Work<Proposal extends ControlChangeProposalV2> {
   readonly runtimeInstanceId: string;
   readonly tables: ControlChangeTableSet;
   readonly proposals: ProposalCodec<Proposal>;
+  readonly completers: ControlChangeProposalCompleters;
 }
 
-type WorkInput = Omit<Work<ControlChangeProposalV2>, 'tables' | 'proposals'>;
+type WorkInput = Omit<Work<ControlChangeProposalV2>, 'tables' | 'proposals' | 'completers'>;
 
 const resolveWork = (input: WorkInput): Work<ControlChangeProposalV2> => ({
   access: input.access,
@@ -248,6 +265,7 @@ const resolveWork = (input: WorkInput): Work<ControlChangeProposalV2> => ({
   runtimeInstanceId: input.runtimeInstanceId,
   tables: CONTROL_CHANGE_V2_TABLES,
   proposals: m3Proposals,
+  completers: {},
 });
 
 const requesterRequestIdsSql = (tables: ControlChangeTableSet): string =>
@@ -684,6 +702,22 @@ const withDefaultCredentialExpiry = (
       }
     : proposal;
 
+const completedProposal = (
+  context: TransactionContext,
+  input: {
+    readonly access: AuthorityPersistenceAccess;
+    readonly completers: ControlChangeProposalCompleters;
+    readonly workspaceId: string;
+    readonly proposal: ControlChangeProposalV2;
+  },
+): ControlChangeProposalV2 => {
+  const { proposal } = input;
+  const complete = input.completers.change_capability_controls;
+  return proposal.kind === 'change_capability_controls' && complete !== undefined
+    ? complete(context, { access: input.access, workspaceId: input.workspaceId, proposal })
+    : proposal;
+};
+
 const createRequest = <Proposal extends ControlChangeProposalV2>(
   context: TransactionContext,
   input: Work<Proposal> & {
@@ -693,7 +727,12 @@ const createRequest = <Proposal extends ControlChangeProposalV2>(
 ): ControlChangeCreateResult<Proposal> => {
   const identity = principalIdentity(input.principal);
   const intentDigest = controlChangeRevisionDigest(input.body.proposal);
-  const proposal = withDefaultCredentialExpiry(input.body.proposal, input.time.now);
+  const proposal = completedProposal(context, {
+    access: input.access,
+    completers: input.completers,
+    workspaceId: identity.workspaceId,
+    proposal: withDefaultCredentialExpiry(input.body.proposal, input.time.now),
+  });
   const revisionDigest = controlChangeRevisionDigest(proposal);
   const binding = findBinding(context, input.access, input.tables, identity, input.body);
   if (binding !== null) {
@@ -1180,6 +1219,7 @@ interface ControlChangeOwnerInput {
   readonly runtimeInstanceId: string;
   readonly appendAudit: (context: TransactionContext, record: ControlChangeAuditRecord) => void;
   readonly activeGrants: ControlChangeActiveGrantReaders;
+  readonly proposalCompleters?: ControlChangeProposalCompleters;
 }
 
 const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
@@ -1196,6 +1236,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
     runtimeInstanceId: instanceId,
     tables,
     proposals,
+    completers: input.proposalCompleters ?? {},
   });
   const sameTermsOf = (
     context: TransactionContext,
