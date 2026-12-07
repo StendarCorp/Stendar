@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import type { ClientRun, McpClientHost } from './mcp-client-config.js';
+import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
 
 const childEnvironmentNames = [
   'HOME',
@@ -53,7 +53,7 @@ const childEnvironment = (
   PATH: directories.join(':'),
 });
 
-const runClient =
+const spawnClient =
   (env: NodeJS.ProcessEnv, timeoutMs: number) =>
   (file: string, args: readonly string[]): Promise<ClientRun> =>
     new Promise((resolve) => {
@@ -102,9 +102,9 @@ export const nodeMcpClientHost = (input: {
   const directories = searchPath(input.env.PATH, input.wsl);
   return {
     claudeCodeConfig: path.join(configured(input.env.CLAUDE_CONFIG_DIR) ?? home, '.claude.json'),
-    cursorConfig: path.join(home, '.cursor', 'mcp.json'),
+    cursorConfig: path.join(home, ...cursorConfigInHome),
     locate: (program) =>
       directories.map((directory) => path.join(directory, program)).find(runsAsProgram),
-    run: runClient(childEnvironment(input.env, directories), input.timeoutMs ?? defaultTimeoutMs),
+    run: spawnClient(childEnvironment(input.env, directories), input.timeoutMs ?? defaultTimeoutMs),
   };
 };

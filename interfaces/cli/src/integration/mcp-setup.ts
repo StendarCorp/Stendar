@@ -71,8 +71,11 @@ import { localWork } from './local-work.js';
 import {
   applyClientConfig,
   checkClientConfig,
+  claudeAddArgs,
   clientConfigFailureCodes,
   clientConfigSummary,
+  codexAddArgs,
+  cursorConfigInHome,
   mcpClientNames,
   mcpClients,
   mcpServerName,
@@ -84,8 +87,6 @@ import {
   type McpClientHost,
   type ServerEntry,
 } from './mcp-client-config.js';
-
-export type { McpClient } from './mcp-client-config.js';
 
 export type McpSetupHost =
   | { readonly kind: 'linux' }
@@ -427,9 +428,9 @@ const configLocations = {
     ssh: '~/.codex/config.toml',
   },
   cursor: {
-    linux: '~/.cursor/mcp.json',
-    windows: '%USERPROFILE%\\.cursor\\mcp.json',
-    ssh: '~/.cursor/mcp.json',
+    linux: `~/${cursorConfigInHome.join('/')}`,
+    windows: `%USERPROFILE%\\${cursorConfigInHome.join('\\')}`,
+    ssh: `~/${cursorConfigInHome.join('/')}`,
   },
   'claude-desktop': {
     linux: 'claude_desktop_config.json',
@@ -450,16 +451,7 @@ const formEntries = (
           form,
           format: 'command',
           target: commandShell[form],
-          text: commandLine(form, [
-            'claude',
-            'mcp',
-            'add',
-            '--scope',
-            'user',
-            mcpServerName,
-            '--',
-            ...serverWords(server),
-          ]),
+          text: commandLine(form, ['claude', ...claudeAddArgs(server)]),
         },
       ];
     case 'codex':
@@ -468,14 +460,7 @@ const formEntries = (
           form,
           format: 'command',
           target: commandShell[form],
-          text: commandLine(form, [
-            'codex',
-            'mcp',
-            'add',
-            mcpServerName,
-            '--',
-            ...serverWords(server),
-          ]),
+          text: commandLine(form, ['codex', ...codexAddArgs(server)]),
         },
         { form, format: 'toml', target: configLocations.codex[form], text: codexToml(server) },
       ];

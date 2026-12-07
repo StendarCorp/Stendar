@@ -55,10 +55,10 @@ import {
 import {
   registerMcpCommands,
   runMcpSetupCommand,
-  type McpClient,
   type McpSetupCommand,
   type McpSetupHost,
 } from '../src/integration/mcp-setup.js';
+import type { McpClient } from '../src/integration/mcp-client-config.js';
 import { localCredentialStore } from '../src/integration/credential-store.js';
 import { codexGetJson, fakeClients, type FakeClients } from './mcp-fake-clients.js';
 import { failedAfterChange } from '../src/integration/outcome-unknown.js';

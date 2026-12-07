@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { replaceStateFileSync } from '@stendar/control/resources/state-file';
 import { record, type RecordValue } from './curated-support.js';
+import { errnoCodeOf } from './errno.js';
 
 export const mcpClients = ['claude-desktop', 'claude-code', 'cursor', 'codex'] as const;
 
@@ -22,6 +23,28 @@ export interface ServerEntry {
   readonly command: string;
   readonly args: readonly string[];
 }
+
+export const cursorConfigInHome = ['.cursor', 'mcp.json'] as const;
+
+export const claudeAddArgs = (server: ServerEntry): readonly string[] => [
+  'mcp',
+  'add',
+  '--scope',
+  'user',
+  mcpServerName,
+  '--',
+  server.command,
+  ...server.args,
+];
+
+export const codexAddArgs = (server: ServerEntry): readonly string[] => [
+  'mcp',
+  'add',
+  mcpServerName,
+  '--',
+  server.command,
+  ...server.args,
+];
 
 export type ClientProgram = 'claude' | 'codex';
 
@@ -127,12 +150,8 @@ const notWritten = (refusal: Omit<Refusal, 'kind'>): NotWritten => ({
   message: refusal.message,
 });
 
-const errorCode = (cause: unknown): string => {
-  if (cause instanceof Error && 'code' in cause && typeof cause.code === 'string') {
-    return cause.code;
-  }
-  return cause instanceof Error ? cause.message : String(cause);
-};
+const causeText = (cause: unknown): string =>
+  errnoCodeOf(cause) ?? (cause instanceof Error ? cause.message : String(cause));
 
 const sameServer = (entry: unknown, server: ServerEntry): boolean => {
   const source = record(entry);
@@ -175,10 +194,9 @@ const readServersFile = (file: string): ServersFile | Refusal => {
     bytes = readFileSync(file);
     mode = statSync(file).mode & 0o777;
   } catch (cause) {
-    const code = errorCode(cause);
-    return code === 'ENOENT'
+    return errnoCodeOf(cause) === 'ENOENT'
       ? absentFile
-      : refused('config-unreadable', `${file} could not be read (${code}).`);
+      : refused('config-unreadable', `${file} could not be read (${causeText(cause)}).`);
   }
   let parsed: unknown;
   try {
@@ -186,7 +204,7 @@ const readServersFile = (file: string): ServersFile | Refusal => {
   } catch (cause) {
     return refused(
       'config-unreadable',
-      `${file} is not valid JSON (${errorCode(cause)}). Fix the file, or move it aside.`,
+      `${file} is not valid JSON (${causeText(cause)}). Fix the file, or move it aside.`,
     );
   }
   const document = record(parsed);
@@ -213,17 +231,16 @@ const linkTarget = (file: string): { readonly kind: 'target'; readonly path: str
   try {
     if (!lstatSync(file).isSymbolicLink()) return { kind: 'target', path: file };
   } catch (cause) {
-    const code = errorCode(cause);
-    return code === 'ENOENT'
+    return errnoCodeOf(cause) === 'ENOENT'
       ? { kind: 'target', path: file }
-      : refused('config-unreadable', `${file} could not be read (${code}).`);
+      : refused('config-unreadable', `${file} could not be read (${causeText(cause)}).`);
   }
   try {
     return { kind: 'target', path: realpathSync(file) };
   } catch (cause) {
     return refused(
       'config-unreadable',
-      `${file} is a symbolic link to a file that cannot be read (${errorCode(cause)}). Point the link at a file, or remove it.`,
+      `${file} is a symbolic link to a file that cannot be read (${causeText(cause)}). Point the link at a file, or remove it.`,
     );
   }
 };
@@ -253,14 +270,14 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
     try {
       mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     } catch (cause) {
-      return unwritable(`${path.dirname(file)} could not be created (${errorCode(cause)}).`);
+      return unwritable(`${path.dirname(file)} could not be created (${causeText(cause)}).`);
     }
   } else {
     backup = `${file}.stendar-backup`;
     const copied = replaceStateFileSync({ path: backup, contents: read.bytes, mode: read.mode });
     if (copied.kind === 'not-replaced') {
       return unwritable(
-        `${file} could not be copied to ${backup} (${errorCode(copied.cause)}), so Stendar left it unchanged.`,
+        `${file} could not be copied to ${backup} (${causeText(copied.cause)}), so Stendar left it unchanged.`,
       );
     }
   }
@@ -277,7 +294,7 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
     mode: read.mode,
   });
   if (written.kind === 'not-replaced') {
-    return unwritable(`${file} could not be written (${errorCode(written.cause)}).`);
+    return unwritable(`${file} could not be written (${causeText(written.cause)}).`);
   }
   const confirmed = readServersFile(file);
   if (
@@ -342,17 +359,6 @@ const located = (
 
 const claudeRemove = ['mcp', 'remove', '--scope', 'user', mcpServerName];
 
-const claudeAdd = (server: ServerEntry) => [
-  'mcp',
-  'add',
-  '--scope',
-  'user',
-  mcpServerName,
-  '--',
-  server.command,
-  ...server.args,
-];
-
 const writeClaudeCode = async (
   host: McpClientHost,
   server: ServerEntry,
@@ -366,8 +372,8 @@ const writeClaudeCode = async (
     return { kind: 'written', via, change: 'unchanged' };
   }
   for (const args of read.current.kind === 'present'
-    ? [claudeRemove, claudeAdd(server)]
-    : [claudeAdd(server)]) {
+    ? [claudeRemove, claudeAddArgs(server)]
+    : [claudeAddArgs(server)]) {
     const run = await runClient(host, program.path, args);
     if (run.kind === 'refused') return notWritten(run);
     if (run.code !== 0) return notWritten(exitFailure(program.path, args, run));
@@ -388,15 +394,6 @@ const writeClaudeCode = async (
 };
 
 const codexGet = ['mcp', 'get', mcpServerName, '--json'];
-
-const codexAdd = (server: ServerEntry) => [
-  'mcp',
-  'add',
-  mcpServerName,
-  '--',
-  server.command,
-  ...server.args,
-];
 
 type CodexRead = { readonly kind: 'read'; readonly current: CurrentEntry } | Refusal;
 
@@ -435,7 +432,7 @@ const writeCodex = async (
   if (sameServer(codexServer(read.current), server)) {
     return { kind: 'written', via, change: 'unchanged' };
   }
-  const args = codexAdd(server);
+  const args = codexAddArgs(server);
   const run = await runClient(host, program.path, args);
   if (run.kind === 'refused') return notWritten(run);
   if (run.code !== 0) return notWritten(exitFailure(program.path, args, run));
@@ -444,7 +441,7 @@ const writeCodex = async (
     return {
       kind: 'not-written',
       reason: 'not-confirmed',
-      message: `codex mcp add exited 0, but codex mcp get did not show the new stendar entry.`,
+      message: 'codex mcp add exited 0, but codex mcp get did not show the new stendar entry.',
     };
   }
   return { kind: 'written', via, ...changeFrom(read.current) };
