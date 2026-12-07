@@ -37,7 +37,7 @@ To change these flags later, run `stendar mcp remote add` again with the new one
 
 Each server listens on `127.0.0.1:7341` unless you give `add` a `--port`. Give every further remote agent its own port, such as `--port 7342`, and point its tunnel at that port. `--service` refuses a port that another `stendar-mcp-http` service file of the same kind already uses: your own systemd user units, or the system units on a system install. A port set in a `systemctl edit` drop-in counts. It cannot see servers you started another way, or another account's user units.
 
-The credential holds the `actions:approve-on-card` scope, but card approvals start off, so a card answer from the agent's app decides nothing. `add` prints a line that says so and the command that turns them on. Leave them off for an agent nobody watches. If your policy requires approval and no standing authorization covers the proposal, it waits for your decision. Decide it in the CLI or in another place to decide, such as [Telegram](/guides/telegram-decisions/).
+The credential holds the `actions:approve-on-card` scope, but card approvals start off, so a card answer from the agent's app decides nothing. `add` prints a line that says so and the command that turns them on. Leave them off for an agent nobody watches. On [the agent's own computer](/guides/agent-computer/), the credential gets no `actions:approve-on-card` scope, so a card answer from its app decides nothing. If your policy requires approval and no standing authorization covers the proposal, it waits for your decision. Decide it in the CLI or in another place to decide, such as [Telegram](/guides/telegram-decisions/).
 
 When a person watches the agent's app and it shows Stendar's card, turn card approvals on in the same step:
 
