@@ -36,7 +36,12 @@ import {
   secretFor,
   type FakeDaemon,
 } from './mcp-fake-daemon.js';
-import { lostAnswers, lostAnswerStatement, outcomeUnknownAt } from './outcome-unknown.js';
+import {
+  lostAnswers,
+  lostAnswerStatement,
+  outcomeUnknownAt,
+  timedOutAnswer,
+} from './outcome-unknown.js';
 
 const now = Date.parse('2026-11-23T12:00:00.000Z');
 const dayMilliseconds = 86_400_000;
@@ -197,7 +202,11 @@ describe('stendar mcp remote add', () => {
 
     const again = await run(
       add(),
-      fakeDaemon({ issued: [credentialId('9')], revoke: () => ({ kind: 'failed' }) }),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: newId, name: 'grok-bot' }]),
+        issued: [credentialId('9')],
+        revoke: () => ({ kind: 'failed' }),
+      }),
       { fileSystem: failingTokenRename },
     );
 
@@ -380,7 +389,10 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
 
   const replacing = (approvals: unknown, state: string) => {
     writeCredential(oldId);
-    return fakeDaemon({ previousCards: { agents: [cardEntry(oldId, approvals, state)] } });
+    return fakeDaemon({
+      ...daemonAgentCredentials([{ id: oldId, name: 'grok-bot' }]),
+      previousCards: { agents: [cardEntry(oldId, approvals, state)] },
+    });
   };
 
   it('carries the agent cap and the same end time over when no card flag is given', async () => {
@@ -549,6 +561,120 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
       },
     ]);
   });
+});
+
+describe('stendar mcp remote add over the credentials the daemon lists under the name', () => {
+  const oldId = credentialId('2');
+
+  const cardSets = (daemon: FakeDaemon): readonly unknown[] =>
+    daemon.invoked
+      .filter((call) => call.operationId === 'authority.agent-card-approvals.set')
+      .map((call) => call.input);
+
+  const revokeInputs = (daemon: FakeDaemon): readonly unknown[] =>
+    daemon.invoked
+      .filter((call) => call.operationId === 'identity.credential.revoke')
+      .map((call) => call.input);
+
+  const withoutCardScope = agentClientDefaultScopes.filter(
+    (scope) => scope !== 'actions:approve-on-card',
+  );
+
+  it('keeps card approvals off and names the command that turns them on when every credential the daemon lists under the name is revoked', async () => {
+    const added = await run(
+      add(),
+      fakeDaemon(daemonAgentCredentials([{ id: oldId, name: 'grok-bot', revoked: true }])),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([]);
+    expect(revokeInputs(added.daemon)).toEqual([]);
+    expect(added.stderr).toContain(
+      `Card approvals stay off for grok-bot, because every credential the daemon lists under that name is revoked, so Stendar carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
+  it('neither revokes nor carries from the credential the file names when the daemon lists it under another name, and exits 3', async () => {
+    writeCredential(oldId);
+    const added = await run(
+      add(),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'other-bot' }]),
+        previousCards: {
+          agents: [cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt: null }, 'on')],
+        },
+      }),
+    );
+
+    expect(added.exitCode).toBe(3);
+    expect(revokeInputs(added.daemon)).toEqual([]);
+    expect(cardSets(added.daemon)).toEqual([]);
+    expect(added.result).toMatchObject({
+      previousCredential: { kind: 'not-bound', credentialId: oldId, binding: 'other-agent' },
+    });
+    expect(added.stderr).toContain(
+      `${files().credentialFile.path} named the credential ${oldId}, which the daemon lists for another agent name or account, so Stendar neither revoked it nor carried its card setting over.`,
+    );
+  });
+
+  const lookups = [
+    { operationId: 'identity.credentials.list', answer: 'refused', scopes: 'card' },
+    { operationId: 'identity.credentials.list', answer: 'lost', scopes: 'card' },
+    { operationId: 'identity.principals.list', answer: 'refused', scopes: 'card' },
+    { operationId: 'identity.principals.list', answer: 'lost', scopes: 'card' },
+    { operationId: 'identity.credentials.list', answer: 'refused', scopes: 'no card' },
+    { operationId: 'identity.credentials.list', answer: 'lost', scopes: 'no card' },
+    { operationId: 'identity.principals.list', answer: 'refused', scopes: 'no card' },
+    { operationId: 'identity.principals.list', answer: 'lost', scopes: 'no card' },
+  ] as const;
+
+  it.each(lookups)(
+    'revokes nothing, turns no card approvals on, says the credentials under the name may be left unrevoked and exits 3 when the $operationId answer is $answer for a credential with $scopes scope',
+    async (lookup) => {
+      const added = await run(
+        add({
+          ...(lookup.scopes === 'card'
+            ? {
+                cardApprovals: {
+                  kind: 'given',
+                  request: {
+                    kind: 'on',
+                    cap: { kind: 'bounded', amount: DecimalSchema.parse('50') },
+                    duration: { kind: 'no_end' },
+                  },
+                },
+              }
+            : { scopes: withoutCardScope, scopesRequested: true }),
+        }),
+        fakeDaemon({
+          ...daemonAgentCredentials([{ id: oldId, name: 'grok-bot' }]),
+          ...(lookup.answer === 'lost'
+            ? {
+                failAt: {
+                  operationId: lookup.operationId,
+                  failure: (operationId, identity) =>
+                    outcomeUnknownAt(timedOutAnswer, operationId, identity, false),
+                },
+              }
+            : lookup.operationId === 'identity.credentials.list'
+              ? { credentials: () => ({ kind: 'refused' }) }
+              : { principals: () => ({ kind: 'refused' }) }),
+        }),
+      );
+
+      expect(added.exitCode).toBe(3);
+      expect(revokeInputs(added.daemon)).toEqual([]);
+      expect(cardSets(added.daemon)).toEqual([]);
+      expect(added.stderr).toContain(
+        'Stendar could not list the credentials under the name grok-bot, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>',
+      );
+      if (lookup.scopes === 'card') {
+        expect(added.stderr).toContain(
+          `Card approvals stay off for grok-bot, because Stendar could not read from the daemon which credentials this one replaces, so it carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on --cap 50`,
+        );
+      }
+    },
+  );
 });
 
 describe('stendar mcp remote rotate', () => {

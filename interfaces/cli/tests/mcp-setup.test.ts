@@ -409,6 +409,9 @@ describe('stendar mcp setup credential file', () => {
   const credentialPath = (name: string) =>
     join(configDirectory, 'agent-credentials', `${name}.credential`);
 
+  const listing = (name: string, options: Parameters<typeof fakeDaemon>[0] = {}) =>
+    fakeDaemon({ ...daemonAgentCredentials([{ id: oldId, name }]), ...options });
+
   it('issues an agent credential with the default scopes and 90-day lifetime named after the client', async () => {
     const { daemon } = await setUp(commandFor('claude-code'));
 
@@ -472,7 +475,7 @@ describe('stendar mcp setup credential file', () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
 
-    const { exitCode, result, daemon } = await setUp(commandFor('codex'));
+    const { exitCode, result, daemon } = await setUp(commandFor('codex'), listing('codex'));
 
     expect(exitCode).toBe(0);
     expect(readFileSync(credentialPath('codex'), 'utf8')).toBe(`${newSecret}\n`);
@@ -492,7 +495,7 @@ describe('stendar mcp setup credential file', () => {
   it('keeps the new file and names the revoke command when revoking the previous credential fails', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
-    const daemon = fakeDaemon({
+    const daemon = listing('codex', {
       revoke: (id) => (id === oldId ? { kind: 'rejected', reason: 'forbidden' } : undefined),
     });
 
@@ -511,7 +514,7 @@ describe('stendar mcp setup credential file', () => {
     async (answer) => {
       mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
       writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
-      const daemon = fakeDaemon({
+      const daemon = listing('codex', {
         failAt: {
           operationId: 'identity.credential.revoke',
           failure: (operationId) => outcomeUnknownAt(answer, operationId, undefined, false),
@@ -566,7 +569,7 @@ describe('stendar mcp setup credential file', () => {
 
     const { exitCode, daemon } = await setUp(
       commandFor('codex'),
-      fakeDaemon(),
+      listing('codex'),
       writingAtMost(20, 'continue'),
     );
 
@@ -636,7 +639,7 @@ describe('stendar mcp setup credential file', () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
     const directorySyncFails = failingDirectorySyncAfterRename();
-    const daemon = fakeDaemon({ issued: [newId, laterId] });
+    const daemon = listing('codex', { issued: [newId, laterId] });
 
     const first = await setUp(commandFor('codex'), daemon, directorySyncFails);
 
@@ -679,7 +682,7 @@ describe('stendar mcp setup credential file', () => {
     const gate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
-    const firstDaemon = fakeDaemon({
+    const firstDaemon = listing('codex', {
       beforeCreate: async () => {
         firstEntered();
         await gate;
@@ -822,10 +825,10 @@ describe('stendar mcp setup credential file', () => {
     },
   );
 
-  it('reports a credential the daemon no longer knows as not found and still succeeds', async () => {
+  it('reports a listed credential that the daemon no longer finds when it revokes it as not found, and still succeeds', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
-    const daemon = fakeDaemon({
+    const daemon = listing('codex', {
       revoke: (id) => (id === oldId ? { kind: 'rejected', reason: 'missing' } : undefined),
     });
 
@@ -837,12 +840,28 @@ describe('stendar mcp setup credential file', () => {
     });
   });
 
+  it('neither revokes nor carries from a credential the file names that the daemon does not list, names it, and exits 3', async () => {
+    mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
+    writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
+
+    const { exitCode, result, stderr, daemon } = await setUp(commandFor('codex'));
+
+    expect(exitCode).toBe(3);
+    expect(revokeInputs(daemon)).toEqual([]);
+    expect(result).toMatchObject({
+      previousCredential: { kind: 'not-bound', credentialId: oldId, binding: 'unlisted' },
+    });
+    expect(stderr).toContain(
+      `${credentialPath('codex')} named the credential ${oldId}, which the daemon does not list, so Stendar neither revoked it nor carried its card setting over.`,
+    );
+  });
+
   it('rewrites a file that other users could read as owner-only and revokes the credential it held', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('cursor'), `${oldSecret}\n`, { mode: 0o644 });
     chmodSync(credentialPath('cursor'), 0o644);
 
-    const { exitCode, daemon } = await setUp(commandFor('cursor'));
+    const { exitCode, daemon } = await setUp(commandFor('cursor'), listing('cursor'));
 
     expect(exitCode).toBe(0);
     expect(statSync(credentialPath('cursor')).mode & 0o777).toBe(0o600);
@@ -941,7 +960,10 @@ describe('stendar mcp setup card approvals', () => {
 
   const replacing = (agents: readonly unknown[]) => {
     writeOldCredentialFile();
-    return fakeDaemon({ previousCards: { agents } });
+    return fakeDaemon({
+      ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+      previousCards: { agents },
+    });
   };
 
   const listedCard = (approvals: unknown, state: string) => ({
@@ -1020,19 +1042,6 @@ describe('stendar mcp setup card approvals', () => {
     });
     expect(setup.stderr).toContain(
       `Card approvals stay off for codex, as they were for the credential this one replaces. To turn them on, run: stendar credential card-approvals ${newId} --on`,
-    );
-  });
-
-  it('leaves card approvals off and says why when the daemon does not list the credentials this one could replace', async () => {
-    const setup = await setUp(
-      commandFor('codex'),
-      fakeDaemon({ credentials: () => ({ kind: 'rejected', reason: 'forbidden' }) }),
-    );
-
-    expect(setup.exitCode, setup.stderr).toBe(0);
-    expect(cardSets(setup.daemon)).toEqual([]);
-    expect(setup.stderr).toContain(
-      `Card approvals stay off for codex, because Stendar could not read from the daemon which credentials this one replaces, so it carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
     );
   });
 
@@ -1354,6 +1363,124 @@ describe('stendar mcp setup card approvals', () => {
   });
 });
 
+describe('stendar mcp setup replaced credentials', () => {
+  const cardSets = (daemon: FakeDaemon): readonly unknown[] =>
+    daemon.invoked
+      .filter((call) => call.operationId === 'authority.agent-card-approvals.set')
+      .map((call) => call.input);
+
+  const fileHolding = (secret: string) => {
+    mkdirSync(join(configDirectory, 'agent-credentials'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(configDirectory, 'agent-credentials', 'codex.credential'), `${secret}\n`, {
+      mode: 0o600,
+    });
+    return join(configDirectory, 'agent-credentials', 'codex.credential');
+  };
+
+  const unattended = {
+    attendance: { kind: 'given', attendance: 'unattended' },
+    scopes: agentClientDefaultScopes.filter((scope) => scope !== 'actions:approve-on-card'),
+  } as const;
+
+  it('keeps card approvals off and names the command that turns them on when every credential the daemon lists under the name is revoked', async () => {
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon(daemonAgentCredentials([{ id: oldId, name: 'codex', revoked: true }])),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(revokeInputs(setup.daemon)).toEqual([]);
+    expect(setup.result).toMatchObject({
+      cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
+    });
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, because every credential the daemon lists under that name is revoked, so Stendar carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
+  it('neither revokes nor carries from the credential the file names when the daemon lists it under another name, and exits 3', async () => {
+    const path = fileHolding(oldSecret);
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'claude-code' }]),
+        previousCards: { agents: [cardEntry(oldId, { kind: 'off' }, 'off')] },
+      }),
+    );
+
+    expect(setup.exitCode).toBe(3);
+    expect(revokeInputs(setup.daemon)).toEqual([]);
+    expect(cardSets(setup.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+        expectedVersion: 0,
+      },
+    ]);
+    expect(setup.result).toMatchObject({
+      previousCredential: { kind: 'not-bound', credentialId: oldId, binding: 'other-agent' },
+    });
+    expect(setup.stderr).toContain(
+      `${path} named the credential ${oldId}, which the daemon lists for another agent name or account, so Stendar neither revoked it nor carried its card setting over. Check it with: stendar credential list, and revoke it with: stendar credential revoke ${oldId} if no other agent uses it.`,
+    );
+  });
+
+  const lookups = [
+    { operationId: 'identity.credentials.list', answer: 'refused' },
+    { operationId: 'identity.credentials.list', answer: 'lost' },
+    { operationId: 'identity.principals.list', answer: 'refused' },
+    { operationId: 'identity.principals.list', answer: 'lost' },
+  ] as const;
+
+  const failingLookup = (lookup: (typeof lookups)[number]) =>
+    fakeDaemon({
+      ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+      ...(lookup.answer === 'lost'
+        ? {
+            failAt: {
+              operationId: lookup.operationId,
+              failure: (operationId, identity) =>
+                outcomeUnknownAt(timedOutAnswer, operationId, identity, false),
+            },
+          }
+        : lookup.operationId === 'identity.credentials.list'
+          ? { credentials: () => ({ kind: 'refused' }) }
+          : { principals: () => ({ kind: 'refused' }) }),
+    });
+
+  it.each(lookups)(
+    'keeps card approvals off, revokes nothing, says the credentials under the name may be left unrevoked and exits 3 when the $operationId answer is $answer',
+    async (lookup) => {
+      const path = fileHolding(oldSecret);
+      const setup = await setUp(commandFor('codex'), failingLookup(lookup));
+
+      expect(setup.exitCode).toBe(3);
+      expect(cardSets(setup.daemon)).toEqual([]);
+      expect(revokeInputs(setup.daemon)).toEqual([]);
+      expect(setup.stderr).toContain(
+        `Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked, and it did not revoke ${oldId}, which ${path} held. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>`,
+      );
+      expect(setup.stderr).toContain(
+        `Card approvals stay off for codex, because Stendar could not read from the daemon which credentials this one replaces, so it carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+      );
+    },
+  );
+
+  it.each(lookups)(
+    'revokes nothing, says the credentials under the name may be left unrevoked and exits 3 for a credential without the card scope when the $operationId answer is $answer',
+    async (lookup) => {
+      const setup = await setUp(commandFor('codex', unattended), failingLookup(lookup));
+
+      expect(setup.exitCode).toBe(3);
+      expect(revokeInputs(setup.daemon)).toEqual([]);
+      expect(setup.stderr).toContain(
+        'Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>',
+      );
+    },
+  );
+});
+
 describe('stendar mcp setup options', () => {
   const home = '/home/ada';
   const parse = async (
@@ -1594,7 +1721,10 @@ describe('stendar mcp setup options', () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(command.credentialFile.path, `${oldSecret}\n`, { mode: 0o600 });
     const directorySyncFails = failingDirectorySyncAfterRename();
-    const daemon = fakeDaemon({ issued: [newId, laterId] });
+    const daemon = fakeDaemon({
+      ...daemonAgentCredentials([{ id: oldId, name: 'codex-work' }]),
+      issued: [newId, laterId],
+    });
 
     const first = await setUp(command, daemon, directorySyncFails);
     const revokeAdvice =
@@ -1636,7 +1766,7 @@ describe('stendar mcp setup options', () => {
       credentialId: laterId,
       name: 'codex-work',
       scopes: ['actions:read'],
-      previousCredential: { kind: 'revoked', credentialId: newId },
+      previousCredential: { kind: 'already-revoked', credentialId: newId },
     });
   });
 
@@ -1767,39 +1897,28 @@ describe('stendar mcp setup for an agent account on a system install', () => {
     writeFileSync(join(directory, 'claude-code.credential'), `${oldSecret}\n`, { mode: 0o600 });
   };
 
-  const listedOld = (osAccount?: { readonly uid: number }) => () => ({
-    kind: 'credentials',
-    credentials: [
-      {
-        id: oldId,
-        scopes: ['actions:read'],
-        expiresAt: '2099-01-01T00:00:00.000Z',
-        revoked: false,
-        ...(osAccount === undefined ? {} : { osAccount }),
-      },
-    ],
-  });
+  const listedOld = (osAccount?: { readonly uid: number; readonly name: string }) =>
+    fakeDaemon(
+      daemonAgentCredentials([
+        {
+          id: oldId,
+          name: 'claude-code',
+          scopes: ['actions:read'],
+          ...(osAccount === undefined ? {} : { osAccount }),
+        },
+      ]),
+    );
 
-  it('revokes none of a previous credential it cannot confirm is bound to the account', async () => {
+  it('revokes none of a previous credential that the daemon lists under the name but binds to no account', async () => {
     const home = join(configDirectory, 'grok');
     holdOldCredential(home);
     const { accounts } = agentAccounts({ home });
 
-    const setup = await setUp(
-      forUser(),
-      fakeDaemon({ credentials: listedOld() }),
-      nodeStateFileSystem,
-      accounts,
-    );
+    const setup = await setUp(forUser(), listedOld(), nodeStateFileSystem, accounts);
 
     expect(setup.exitCode, setup.stderr).toBe(3);
     expect(setup.result).toMatchObject({
-      previousCredential: {
-        kind: 'not-bound',
-        credentialId: oldId,
-        account: 'grok',
-        binding: 'other-account',
-      },
+      previousCredential: { kind: 'not-bound', credentialId: oldId, binding: 'other-agent' },
     });
     expect(setup.daemon.invoked.map(({ operationId }) => operationId)).not.toContain(
       'identity.credential.revoke',
@@ -1814,7 +1933,7 @@ describe('stendar mcp setup for an agent account on a system install', () => {
 
     const setup = await setUp(
       forUser(),
-      fakeDaemon({ credentials: listedOld({ uid: 1001 }) }),
+      listedOld({ uid: 1001, name: 'grok' }),
       nodeStateFileSystem,
       accounts,
     );

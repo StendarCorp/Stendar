@@ -45,7 +45,7 @@ import {
   text,
 } from './curated-support.js';
 import { integrationExitCodes } from './execute.js';
-import type { IssuedAgentCredential, ReplacedCredential } from './agent-credential-issuance.js';
+import type { ReplacedCredential, ReplacedLookup } from './agent-credential-issuance.js';
 import { daemonRefusal, lostAnswerOf } from './outcome-unknown.js';
 
 type OnRequest = Extract<AgentCardApprovalsRequest, { readonly kind: 'on' }>;
@@ -346,14 +346,13 @@ export type CardApprovalsFlags =
   | { readonly kind: 'not-given' }
   | { readonly kind: 'given'; readonly request: OnRequest };
 
-type Replaced = IssuedAgentCredential['replaced'];
-
 type CardSettingSource =
   | { readonly kind: 'flags' | 'default' }
   | { readonly kind: 'carried'; readonly from: number };
 
 type LeftOffReason =
-  | { readonly kind: 'default' | 'lookup-failed' }
+  | { readonly kind: 'default' | 'all-revoked' }
+  | { readonly kind: 'lookup-failed'; readonly flags: CardApprovalsFlags }
   | { readonly kind: 'carried' | 'unseen'; readonly from: number }
   | { readonly kind: 'ended'; readonly from: number; readonly endsAt: string };
 
@@ -376,9 +375,7 @@ const replacedSettingOf = (
 ): ReplacedSetting => {
   const entry = settings?.get(credential.credentialId);
   if (entry === undefined) {
-    return credential.scopes !== undefined && !holdsCardScope(credential.scopes)
-      ? { kind: 'off' }
-      : { kind: 'unread' };
+    return holdsCardScope(credential.scopes) ? { kind: 'unread' } : { kind: 'off' };
   }
   return entry.approvals.kind === 'off'
     ? { kind: 'off' }
@@ -403,7 +400,7 @@ const earlierEnd = (left: string | null, right: string | null): string | null =>
 };
 
 const carriedChoice = (
-  replaced: Extract<Replaced, { readonly kind: 'listed' }>,
+  replaced: Extract<ReplacedLookup, { readonly kind: 'unrevoked' }>,
   now: number,
 ): NewCredentialChoice => {
   const from = replaced.credentials.length;
@@ -439,18 +436,26 @@ const carriedChoice = (
 const newCredentialChoice = (input: {
   readonly flags: CardApprovalsFlags;
   readonly firstTime: AgentCardApprovalsRequest;
-  readonly replaced: Replaced;
+  readonly replaced: ReplacedLookup;
   readonly now: number;
 }): NewCredentialChoice => {
+  const { replaced } = input;
+  if (replaced.kind === 'lookup-failed') {
+    return { kind: 'keep-off', reason: { kind: 'lookup-failed', flags: input.flags } };
+  }
   if (input.flags.kind === 'given') {
     return { kind: 'send', request: input.flags.request, source: { kind: 'flags' } };
   }
-  const { replaced } = input;
-  if (replaced.kind === 'unlisted') return { kind: 'keep-off', reason: { kind: 'lookup-failed' } };
-  if (replaced.credentials.length > 0) return carriedChoice(replaced, input.now);
-  return input.firstTime.kind === 'on'
-    ? { kind: 'send', request: input.firstTime, source: { kind: 'default' } }
-    : { kind: 'keep-off', reason: { kind: 'default' } };
+  switch (replaced.kind) {
+    case 'all-revoked':
+      return { kind: 'keep-off', reason: { kind: replaced.kind } };
+    case 'unrevoked':
+      return carriedChoice(replaced, input.now);
+    case 'never-issued':
+      return input.firstTime.kind === 'on'
+        ? { kind: 'send', request: input.firstTime, source: { kind: 'default' } }
+        : { kind: 'keep-off', reason: { kind: 'default' } };
+  }
 };
 
 export type NewCredentialCardApprovals =
@@ -493,7 +498,7 @@ export const newCredentialCardApprovals = (
     readonly credentialId: string;
     readonly flags: CardApprovalsFlags;
     readonly firstTime: AgentCardApprovalsRequest;
-    readonly replaced: Replaced;
+    readonly replaced: ReplacedLookup;
   },
 ): Effect.Effect<NewCredentialCardApprovals> => {
   const choice = newCredentialChoice({ ...input, now: runtime.now() });
@@ -562,8 +567,13 @@ const carriedOverText = (source: CardSettingSource): string => {
     : `, carried over from ${replacedText(source.from)} with the lowest cap and the earliest end time among them`;
 };
 
-const leftOffText = (subject: string, reason: LeftOffReason, turnOn: string): string => {
-  const run = `To turn them on, run: ${turnOn}`;
+const leftOffText = (subject: string, credentialId: string, reason: LeftOffReason): string => {
+  const run = `To turn them on, run: ${cardApprovalsOnCommandFor(
+    credentialId,
+    reason.kind === 'lookup-failed' && reason.flags.kind === 'given'
+      ? cardApprovalsOnWords(reason.flags.request, { cap: '--cap', duration: '--for' })
+      : [],
+  )}`;
   switch (reason.kind) {
     case 'default':
       return `Card approvals are off for ${subject}, so a card answer from its app decides nothing. ${run}`;
@@ -575,6 +585,8 @@ const leftOffText = (subject: string, reason: LeftOffReason, turnOn: string): st
       return `Card approvals stay off for ${subject}, because the setting carried over from ${replacedText(reason.from)} ended at ${reason.endsAt}. ${run}`;
     case 'lookup-failed':
       return `Card approvals stay off for ${subject}, because Stendar could not read from the daemon which credentials this one replaces, so it carried no setting over. ${run}`;
+    case 'all-revoked':
+      return `Card approvals stay off for ${subject}, because every credential the daemon lists under that name is revoked, so Stendar carried no setting over. ${run}`;
   }
 };
 
@@ -628,7 +640,7 @@ export const newCredentialCardApprovalsText = (input: {
     case 'set':
       return `Card approvals for ${subject}: ${agentCardApprovalsText({ approvals: cards.setting.approvals, state: 'on' })}${carriedOverText(cards.source)}.`;
     case 'left-off':
-      return leftOffText(subject, cards.reason, cardApprovalsOnCommand(input.credentialId));
+      return leftOffText(subject, input.credentialId, cards.reason);
     case 'not-set':
       return `Stendar did not turn card approvals on for ${subject}, because ${cards.reason}. Card approvals for ${subject}: ${cardApprovalsViewText(cards.view)}. ${turnOnAdvice({ ...input, request: cards.request, lead: 'Turn them on' })}`;
     case 'outcome-unknown':

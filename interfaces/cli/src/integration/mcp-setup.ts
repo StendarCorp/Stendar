@@ -59,6 +59,7 @@ import {
   runAgentCredentialIssuance,
   type AgentIssuance,
   type AgentIssuanceRuntime,
+  replacementReport,
   type IssuedAgentCredential,
 } from './agent-credential-issuance.js';
 import { integrationExitCodes } from './execute.js';
@@ -650,8 +651,7 @@ const report = (
     scopes: command.scopes,
     attendance: command.attendance,
     cardApprovals: cardApprovalsView(cards),
-    previousCredential: input.previousCredential,
-    replacedCredentials: input.replacedCredentials,
+    ...replacementReport(input),
     directorySync: input.directorySync,
     entries,
     ...(authorizedKeys === undefined ? {} : { authorizedKeys }),
@@ -924,7 +924,7 @@ const setUpWithStore = (
                 credentialId: issued.credentialId,
                 flags: { kind: 'not-given' },
                 firstTime: watchedDefault,
-                replaced: issued.replaced,
+                replaced: issued.replacedLookup,
               }),
             }
           : { kind: 'no-card-scope' };

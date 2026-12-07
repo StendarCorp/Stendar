@@ -40,6 +40,7 @@ export const fakeDaemon = (
     readonly beforeCreate?: () => Promise<void>;
     readonly failAt?: { readonly operationId: string; readonly failure: WriteFailure };
     readonly lastRequestId?: string;
+    readonly agents?: readonly DaemonAgentCredential[];
     readonly credentials?: () => unknown;
     readonly channels?: readonly unknown[];
     readonly relay?: unknown;
@@ -63,7 +64,8 @@ export const fakeDaemon = (
   const cards = new Map<string, { readonly approvals: unknown; readonly version: number }>();
   const revoked = new Set<string>();
   const issuedCards = new Map<string, string>();
-  let proposed: { readonly displayName: string; readonly cardScope: boolean } | undefined;
+  let proposed: DaemonAgentCredential | undefined;
+  const known: DaemonAgentCredential[] = [...(options.agents ?? [])];
   const storedCards = (request: unknown): unknown => {
     const approvals = record(request);
     if (approvals?.kind !== 'on') return { kind: 'off' };
@@ -128,9 +130,16 @@ export const fakeDaemon = (
       await options.beforeCreate?.();
       const proposal = record(record(input)?.proposal);
       const scopes = proposal?.scopes;
+      const osAccount = record(proposal?.osAccount);
+      const expiresAt = text(proposal?.expiresAt);
       proposed = {
-        displayName: text(proposal?.displayName) ?? 'agent',
-        cardScope: Array.isArray(scopes) && scopes.includes('actions:approve-on-card'),
+        id: '',
+        name: text(proposal?.displayName) ?? 'agent',
+        scopes: Array.isArray(scopes) ? scopes.filter((scope) => typeof scope === 'string') : [],
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+        ...(typeof osAccount?.uid === 'number' && typeof osAccount.name === 'string'
+          ? { osAccount: { uid: osAccount.uid, name: osAccount.name } }
+          : {}),
       };
       return {
         kind: 'accepted',
@@ -164,7 +173,12 @@ export const fakeDaemon = (
     }
     if (operationId === 'authority.decision.accept') {
       current = issued.shift() ?? current;
-      if (proposed?.cardScope === true) issuedCards.set(current, proposed.displayName);
+      if (proposed !== undefined) {
+        known.push({ ...proposed, id: current });
+        if (proposed.scopes?.includes('actions:approve-on-card') === true) {
+          issuedCards.set(current, proposed.name);
+        }
+      }
       return { kind: 'decided', outcome: 'accepted', credentialId: current };
     }
     if (operationId === 'authority.issuance-secret.reveal') {
@@ -177,10 +191,10 @@ export const fakeDaemon = (
       );
     }
     if (operationId === 'identity.credentials.list') {
-      return options.credentials?.() ?? { kind: 'credentials', credentials: [] };
+      return options.credentials?.() ?? listedCredentials(known, revoked);
     }
     if (operationId === 'identity.principals.list') {
-      return options.principals?.() ?? { kind: 'principals', principals: [] };
+      return options.principals?.() ?? listedPrincipals(known);
     }
     if (operationId === 'messaging.channels.read' && options.channels !== undefined) {
       return { kind: 'channels', channels: options.channels };
@@ -229,36 +243,43 @@ export interface DaemonAgentCredential {
   readonly expiresAt?: string;
   readonly osAccount?: { readonly uid: number; readonly name: string };
   readonly scopes?: readonly string[];
+  readonly revoked?: boolean;
 }
 
 const principalIdOf = (index: number): string => `nhp_${String(index + 1).padStart(32, '0')}`;
 
-export const daemonAgentCredentials = (credentials: readonly DaemonAgentCredential[]) => ({
-  credentials: () => ({
-    kind: 'credentials',
-    credentials: credentials.map((credential, index) => ({
-      id: credential.id,
-      principalId: principalIdOf(index),
-      scopes: credential.scopes ?? ['actions:approve-on-card', 'actions:read'],
-      expiresAt: credential.expiresAt ?? '2027-01-15T12:00:00.000Z',
-      issuedAt: '2026-10-15T12:00:00.000Z',
-      revocationVersion: 1,
-      revoked: false,
-      ...(credential.osAccount === undefined ? {} : { osAccount: credential.osAccount }),
-    })),
-  }),
-  principals: () => ({
-    kind: 'principals',
-    principals: credentials.map((credential, index) => ({
-      id: principalIdOf(index),
-      kind: 'agent',
-      displayName: credential.name,
-      decidingHumanId: 'human-1',
-      decisionReference: `ccr_${String(index + 1).padStart(32, '0')}`,
-      createdAt: '2026-10-15T12:00:00.000Z',
-      revocationVersion: 1,
-    })),
-  }),
+const listedCredentials = (
+  credentials: readonly DaemonAgentCredential[],
+  revoked: ReadonlySet<string>,
+) => ({
+  kind: 'credentials',
+  credentials: credentials.map((credential, index) => ({
+    id: credential.id,
+    principalId: principalIdOf(index),
+    scopes: credential.scopes ?? ['actions:approve-on-card', 'actions:read'],
+    expiresAt: credential.expiresAt ?? '2027-01-15T12:00:00.000Z',
+    issuedAt: '2026-10-15T12:00:00.000Z',
+    revocationVersion: 1,
+    revoked: credential.revoked === true || revoked.has(credential.id),
+    ...(credential.osAccount === undefined ? {} : { osAccount: credential.osAccount }),
+  })),
+});
+
+const listedPrincipals = (credentials: readonly DaemonAgentCredential[]) => ({
+  kind: 'principals',
+  principals: credentials.map((credential, index) => ({
+    id: principalIdOf(index),
+    kind: 'agent',
+    displayName: credential.name,
+    decidingHumanId: 'human-1',
+    decisionReference: `ccr_${String(index + 1).padStart(32, '0')}`,
+    createdAt: '2026-10-15T12:00:00.000Z',
+    revocationVersion: 1,
+  })),
+});
+
+export const daemonAgentCredentials = (agents: readonly DaemonAgentCredential[]) => ({
+  agents,
 });
 
 export const cardEntry = (credentialId: string, approvals: unknown, state: string) => ({

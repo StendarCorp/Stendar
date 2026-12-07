@@ -65,6 +65,7 @@ import {
   issuedExitCode,
   listAgentCredentials,
   notBoundNotice,
+  replacementReport,
   type IssuedAgentCredential,
   type AgentIssuanceRuntime,
   requestedLifetime,
@@ -852,7 +853,7 @@ const remoteCardApprovals = (
       credentialId: issued.credentialId,
       flags: command.cardApprovals,
       firstTime: { kind: 'off' },
-      replaced: issued.replaced,
+      replaced: issued.replacedLookup,
     }),
     (cards): RemoteCardApprovals => ({ kind: 'card-scope', cards }),
   );
@@ -926,8 +927,7 @@ const writeAddedToken = (
       cardApprovals: remoteCardView(cards),
       server: serverOf(command),
       url: listenUrl(command.server),
-      previousCredential: issued.previousCredential,
-      replacedCredentials: issued.replacedCredentials,
+      ...replacementReport(issued),
       directorySync: issued.directorySync,
       tokenDirectorySync: written.directorySync,
       ...(service === undefined
