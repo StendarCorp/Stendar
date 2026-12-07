@@ -163,6 +163,9 @@ const sameServer = (entry: unknown, server: ServerEntry): boolean => {
   );
 };
 
+const cursorStarts = (entry: unknown, server: ServerEntry): boolean =>
+  sameServer(entry, server) && record(entry)?.disabled !== true;
+
 const changeFrom = (current: CurrentEntry): Change =>
   current.kind === 'present' ? { change: 'updated', previous: current.entry } : { change: 'added' };
 
@@ -263,7 +266,7 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
   const read = readCursor(host);
   if (read.kind === 'refused') return notWritten(read);
   const file = read.path;
-  if (read.current.kind === 'present' && sameServer(read.current.entry, server)) {
+  if (read.current.kind === 'present' && cursorStarts(read.current.entry, server)) {
     return { kind: 'written', via: { kind: 'file', file }, change: 'unchanged' };
   }
   let backup: string | undefined;
@@ -301,7 +304,7 @@ const writeCursor = (host: McpClientHost, server: ServerEntry): ClientConfigOutc
   if (
     confirmed.kind === 'refused' ||
     confirmed.current.kind !== 'present' ||
-    !sameServer(confirmed.current.entry, server)
+    !cursorStarts(confirmed.current.entry, server)
   ) {
     return {
       kind: 'not-written',
@@ -475,8 +478,10 @@ const readCodex = async (host: McpClientHost, program: string): Promise<CodexRea
   return { kind: 'read', current: { kind: 'present', entry: parsed } };
 };
 
-const codexServer = (current: CurrentEntry): unknown =>
-  current.kind === 'present' ? record(current.entry)?.transport : undefined;
+const codexStarts = (current: CurrentEntry, server: ServerEntry): boolean => {
+  const entry = current.kind === 'present' ? record(current.entry) : undefined;
+  return entry !== undefined && entry.enabled !== false && sameServer(entry.transport, server);
+};
 
 const writeCodex = async (
   host: McpClientHost,
@@ -487,13 +492,13 @@ const writeCodex = async (
   const read = await readCodex(host, program.path);
   if (read.kind === 'refused') return notWritten(read);
   const via: WriteRoute = { kind: 'client-command', program: program.path };
-  if (sameServer(codexServer(read.current), server)) {
+  if (codexStarts(read.current, server)) {
     return { kind: 'written', via, change: 'unchanged' };
   }
   const added = await ranCleanly(host, program.path, codexAddArgs(server));
   if (added.kind === 'refused') return notWritten(added);
   const confirmed = await readCodex(host, program.path);
-  if (confirmed.kind === 'refused' || !sameServer(codexServer(confirmed.current), server)) {
+  if (confirmed.kind === 'refused' || !codexStarts(confirmed.current, server)) {
     return {
       kind: 'not-written',
       reason: 'not-confirmed',

@@ -145,6 +145,16 @@ describe('the stendar entry in Cursor', () => {
     expect(existsSync(`${cursorFile()}.stendar-backup`)).toBe(false);
   });
 
+  it('rewrites a stendar entry that starts the same server but is turned off', async () => {
+    const off = { ...serverFor('cursor'), disabled: true };
+    writeJson(cursorFile(), { mcpServers: { stendar: off } });
+
+    const outcome = await applyClientConfig(writePlan('cursor'), fakeClients(root).host);
+
+    expect(outcome).toMatchObject({ kind: 'written', change: 'updated', previous: off });
+    expect(readJson(cursorFile())).toEqual({ mcpServers: { stendar: serverFor('cursor') } });
+  });
+
   it('converges: a second run after a write changes nothing', async () => {
     writeJson(cursorFile(), { mcpServers: { other: { command: '/x' } } });
     const { host } = fakeClients(root);
@@ -418,6 +428,17 @@ describe('the stendar entry in Codex', () => {
 
     expect(clients.calls.map((call) => call.args)).toEqual([codexGet]);
     expect(outcome).toMatchObject({ kind: 'written', change: 'unchanged' });
+  });
+
+  it('turns a disabled entry that starts the same server back on with codex mcp add', async () => {
+    const off = { ...codexGetJson(launcher, ['--credential', 'codex']), enabled: false };
+    const clients = fakeClients(root, { codexEntry: off });
+
+    const outcome = await applyClientConfig(writePlan('codex'), clients.host);
+
+    expect(clients.calls.map((call) => call.args)).toEqual([codexGet, codexAdd('codex'), codexGet]);
+    expect(outcome).toMatchObject({ kind: 'written', change: 'updated', previous: off });
+    expect(clients.codexEntry()).toEqual(codexGetJson(launcher, ['--credential', 'codex']));
   });
 
   it("refuses a config.toml that codex cannot parse, with codex's message", async () => {
