@@ -77,7 +77,7 @@ STENDAR_VERIFY_BUILD=installed STENDAR_VERIFY_INSTALLED_BIN="$HOME/.local/bin" \
   bash .agents/skills/verify-stendar/helpers/verify-stendar.sh
 ```
 
-It runs every scenario that applies to any build through that release's `stendar`, `stendar-mcp-stdio`, and `stendar-mcp-http` launchers and its bundled Node, plus `release-install`, `mcp-setup`, `mcp-remote`, and `quick-start`, which apply only to installed builds.
+It runs every scenario that applies to any build through that release's `stendar`, `stendar-mcp-stdio`, and `stendar-mcp-http` launchers and its bundled Node, plus `release-install`, `mcp-setup`, `mcp-remote`, and `quick-start`, which apply only to installed builds. The release tarball does not carry the verification entry, so for `connection-enrollment-observation`, `coinbase-market-order`, and `coinbase-exchange-lifecycle` the runner copies the built entry into the scenario scratch directory, links each dependency in its `package.json` to the copy beside the release's `local-runtime`, and starts it with the bundled Node. The other verification-entry scenarios apply only to the workspace build, which keeps the installed release job in CI inside its time budget, so an installed run skips them.
 
 Do not substitute internal setters, test-only endpoints, direct SQLite writes, or in-memory MCP transports. Those paths do not prove the user-facing chain.
 

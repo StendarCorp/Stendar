@@ -128,4 +128,4 @@ The agent cap of 100 sits above every buy here, so the shared cap of 2 is the lo
 
 While card approvals are off, the daemon answers a card read with `unknown`, so the server shows no card. The scenario reuses the credential file from the start, which proves that the change took effect without a new credential.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after `mcp-stdio-slice` and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after `mcp-stdio-slice` and declares no prerequisites.

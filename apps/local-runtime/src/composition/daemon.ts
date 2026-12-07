@@ -40,7 +40,11 @@ import {
   type OperationReference,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
-import { OperationContractBoundarySchema, operationOrigin } from '@stendar/control/contracts';
+import {
+  OperationContractBoundarySchema,
+  operationOrigin,
+  recoversByIdempotencyKey,
+} from '@stendar/control/contracts';
 import {
   DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION,
   describeScopedOperation,
@@ -692,7 +696,7 @@ export const durableRecordFacilities = (input: {
     return (
       definition !== undefined &&
       input.dispatcher.describe(operationId, principal) !== undefined &&
-      definition.contract.lifecycle.recovery.kind === 'idempotency-binding' &&
+      recoversByIdempotencyKey(definition.contract.lifecycle) &&
       definition.contract.access.requiredScopes.every((scope) =>
         principal.scopes.some((candidate) => candidate === scope),
       )

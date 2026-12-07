@@ -53,7 +53,11 @@ import {
   type TrustedTimeUncertainty,
   LIFECYCLE_STATUS_OPERATION,
 } from '@stendar/control/lifecycle';
-import { OperationLifecycleSchema, OperationStateEffectSchema } from '@stendar/control/contracts';
+import {
+  OperationLifecycleSchema,
+  OperationStateEffectSchema,
+  recoversByIdempotencyKey,
+} from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { runtimeInstanceId } from '@stendar/control/resources';
 import { TerminationReceived } from '@stendar/control/resources/termination';
@@ -917,7 +921,7 @@ export const changedOperation = (
   return {
     operationId,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    recoverable: lifecycle.success && lifecycle.data.recovery.kind === 'idempotency-binding',
+    recoverable: lifecycle.success && recoversByIdempotencyKey(lifecycle.data),
   };
 };
 

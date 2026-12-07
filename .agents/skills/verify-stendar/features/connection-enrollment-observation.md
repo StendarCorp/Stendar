@@ -85,7 +85,7 @@ The evidence records projections, not raw provider-facing output. The fixture re
 
 The Coinbase fixture answers in the formats Coinbase publishes. It proves Stendar's handling of those formats, not compatibility with Coinbase's live API, real keys issued by Coinbase, live rate limits, or production TLS.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after the production group and declares no prerequisites.
+The scenario applies to any build and is a required end state on the workspace and installed builds. On an installed build, the runner starts the verification entry beside the release, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after the production group and declares no prerequisites.
 
 Without a Coinbase fixture configuration on its daemon, the scenario fails every invariant with a message that names the missing fixture. It fails before its first CLI command.
 

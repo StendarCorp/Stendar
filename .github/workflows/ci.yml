@@ -389,17 +389,25 @@ jobs:
   pull-request-checks:
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: Pull request checks
-    needs: [pull-request-static, pull-request-unit-tests, pull-request-model, integration-test]
+    needs:
+      [
+        pull-request-static,
+        pull-request-unit-tests,
+        pull-request-model,
+        integration-test,
+        verify-stendar,
+      ]
     runs-on: ubuntu-slim
     permissions: {}
     timeout-minutes: 2
     steps:
-      - name: Require fast checks and merge group Integration to pass
+      - name: Require fast checks and merge-group verification to pass
         env:
           STATIC_RESULT: ${{ needs.pull-request-static.result }}
           UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
           MODEL_RESULT: ${{ needs.pull-request-model.result }}
           INTEGRATION_RESULT: ${{ needs.integration-test.result }}
+          SOURCE_VERIFIER_RESULT: ${{ needs.verify-stendar.result }}
         shell: bash
         run: |
           set -euo pipefail
@@ -413,6 +421,7 @@ jobs:
           require_success pull-request-model "$MODEL_RESULT"
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             require_success integration-test "$INTEGRATION_RESULT"
+            require_success source-end-states "$SOURCE_VERIFIER_RESULT"
           fi
 
   static-analysis:
@@ -622,6 +631,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 35
 
   verify-stendar:
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}
     name: Verify Stendar end states (ubuntu-latest)
     needs: scope
     runs-on: ubuntu-latest
@@ -884,7 +894,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
+          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --channel nightly --repository "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/release"
 
       - name: Check the release tarball contents
         shell: bash

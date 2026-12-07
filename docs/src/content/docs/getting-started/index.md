@@ -9,14 +9,14 @@ By the end of this guide, the Stendar daemon runs on your computer and your AI c
 
 You need a computer on one of the [supported platforms](/getting-started/installation/#supported-platforms): Linux, or Windows 11 with WSL 2. macOS support is coming soon. Each new beta build starts with fresh data, so read [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) before you replace this install with a later one.
 
-Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). If GitHub lists only prereleases, choose the newest nightly, a prerelease that GitHub Actions builds from `main`. If GitHub shows a stable release marked **Latest**, choose that release. Under **Assets**, download `stendar-<version>-linux-x64.tar.gz`. The tarball includes Node. Step 1 checks the download with the GitHub CLI or with a checksum file from the same release.
+Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). If GitHub lists only prereleases, choose the newest nightly, a prerelease that GitHub Actions builds from `main`. If GitHub shows a stable release marked **Latest**, choose that release. The release page gives one command that installs it. [Install with one command](#install-with-one-command) explains that command. To install by hand, download `stendar-<version>-linux-x64.tar.gz` under **Assets** and follow steps 1 and 2. The tarball includes Node.
 
 ## Before you start on Windows
 
 Stendar runs inside WSL 2. Native Windows is not supported.
 
 1. In PowerShell, run `wsl --update`. If you have no Ubuntu distribution yet, run `wsl --install -d Ubuntu-24.04` too.
-2. Open the Ubuntu terminal and run every command below there, from your Linux home directory. Keep the tarball in the Linux file system, such as `~/Downloads`, not under `/mnt/c`. Setup refuses a state or config directory on a Windows drive.
+2. Open the Ubuntu terminal and run every command below there, from your Linux home directory. If you install by hand, keep the tarball in the Linux file system, such as `~/Downloads`, not under `/mnt/c`. Setup refuses a state or config directory on a Windows drive.
 3. Keep the distribution running after you close its last window. Add these lines to `%USERPROFILE%\.wslconfig` on Windows, then run `wsl --shutdown` in PowerShell:
 
    ```ini
@@ -25,6 +25,33 @@ Stendar runs inside WSL 2. Native Windows is not supported.
    ```
 
    With this setting, every WSL distribution stays running and keeps its memory until `wsl --shutdown` or a Windows restart. It needs WSL 2.5.4 or later, and older releases ignore it, which is why step 1 updates WSL. [Keep WSL running](/getting-started/installation/#keep-wsl-running) explains the cost.
+
+## Install with one command
+
+The release page gives a command like this one, for nightly `0.1.0-beta.394`:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+```
+
+Without `curl`, use `wget`:
+
+```sh
+wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+```
+
+`install.sh` downloads the tarball from the same release and checks it against the SHA-256 written into the script. It runs nothing from a tarball that does not match. It then runs `stendar install` from the tarball and deletes the download. It asks no questions, so your agent can run it.
+
+GitHub attests `install.sh` the same way as the tarball. The script pins the tarball's SHA-256, so checking the script also checks the tarball it installs. To check the script before it runs, download it and verify it with the GitHub CLI. Run `gh auth login` first if you have not used the GitHub CLI here.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh
+gh attestation verify install.sh --repo StendarCorp/Stendar \
+  --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
+sh install.sh
+```
+
+For a stable release, use `StendarCorp/Stendar/.github/workflows/release.yml` as the signer workflow. Then go on to [step 3](#3-add-localbin-to-path).
 
 ## 1) Check the tarball
 

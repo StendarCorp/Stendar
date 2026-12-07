@@ -20,6 +20,8 @@ Other glibc distributions may work, with no support promise. WSL 1, linux-arm64,
 
 Each release tarball has a GitHub build attestation. `gh attestation verify` checks that the file matches the artifact named in the attestation and identifies the signing workflow and source commit. Use the commit linked from the release page to inspect or rebuild the source. Review the [software risks](https://github.com/StendarCorp/Stendar#risks) before connecting an account.
 
+Each release also has an `install.sh` with its own attestation. The script holds the SHA-256 of the release tarball and refuses any other tarball. Verifying the script therefore also pins the tarball it installs. [Install with one command](/getting-started/#install-with-one-command) shows how to run and check it.
+
 GitHub Actions builds and publishes nightly prereleases. The stable release workflow accepts a commit that already passed a nightly build. The `.sha256` file beside each tarball lets you check the download with `sha256sum --check`. Use the attestation to check who built it.
 
 ## What the install writes
