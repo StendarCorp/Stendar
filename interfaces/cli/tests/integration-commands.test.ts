@@ -4573,7 +4573,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     'credential revoke': { change: 'identity.credential.revoke' },
     'credential card-approvals': {
       change: 'authority.agent-card-approvals.set',
-      reads: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [] } },
+      reads: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [], expired: [] } },
     },
     'requests decide': {
       change: 'authority.decision.decline',

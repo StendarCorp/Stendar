@@ -27,7 +27,9 @@ import { noRemoteServerOptions, serviceDirectory } from '../src/integration/remo
 import { DecimalSchema } from '@stendar/control/contracts';
 import {
   capture,
+  cardEntry,
   credentialId,
+  daemonAgentCredentials,
   fakeDaemon,
   fakeDaemonNow,
   newId,
@@ -286,6 +288,13 @@ describe('stendar mcp remote add card approvals', () => {
     );
   });
 
+  it('reports card approvals as not checked when it leaves them off and cannot read their stored setting', async () => {
+    const added = await run(add(), fakeDaemon({ agentCards: () => ({ kind: 'refused' }) }));
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(added.result).toMatchObject({ cardApprovals: { state: 'not_checked' } });
+  });
+
   it("says on the agent's own computer that card approvals are not available for a credential without the card scope, and why", async () => {
     const added = await run(
       add({
@@ -360,24 +369,18 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
       .filter((call) => call.operationId === 'authority.agent-card-approvals.set')
       .map((call) => call.input);
 
-  const endsAt = '2026-11-20T12:00:00.000Z';
+  const endsAt = '2026-11-28T12:00:00.000Z';
+  const oldId = credentialId('2');
+  const otherId = credentialId('3');
+
+  const revokeInputs = (daemon: FakeDaemon): readonly unknown[] =>
+    daemon.invoked
+      .filter((call) => call.operationId === 'identity.credential.revoke')
+      .map((call) => call.input);
 
   const replacing = (approvals: unknown, state: string) => {
-    writeCredential(credentialId('2'));
-    return fakeDaemon({
-      agentCards: () => ({
-        kind: 'listed',
-        agents: [
-          {
-            credentialId: credentialId('2'),
-            displayName: 'grok-bot',
-            approvals,
-            version: 3,
-            state,
-          },
-        ],
-      }),
-    });
+    writeCredential(oldId);
+    return fakeDaemon({ previousCards: { agents: [cardEntry(oldId, approvals, state)] } });
   };
 
   it('carries the agent cap and the same end time over when no card flag is given', async () => {
@@ -412,7 +415,109 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
     expect(added.exitCode, added.stderr).toBe(0);
     expect(cardSets(added.daemon)).toEqual([]);
     expect(added.stderr).toContain(
-      'Card approvals stay off for grok-bot, as they were for the credential this one replaces.',
+      'Card approvals stay off for grok-bot, because the setting carried over from the credential this one replaces ended at 2026-11-14T12:00:00.000Z.',
+    );
+  });
+
+  it('finds the credential a re-add replaces from the daemon when the credential file is gone, carries its cap and end time, and revokes it', async () => {
+    const added = await run(
+      add(),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'grok-bot' }]),
+        previousCards: {
+          agents: [
+            cardEntry(oldId, { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+          ],
+        },
+      }),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '100' },
+          duration: { kind: 'until', endsAt },
+        },
+        expectedVersion: 0,
+      },
+    ]);
+    expect(revokeInputs(added.daemon)).toEqual([{ credentialId: oldId }]);
+    expect(added.result).toMatchObject({
+      previousCredential: { kind: 'none' },
+      replacedCredentials: [{ kind: 'revoked', credentialId: oldId }],
+    });
+  });
+
+  it('keeps card approvals off when one of two credentials it replaces had them off, and revokes both', async () => {
+    writeCredential(oldId);
+    const added = await run(
+      add(),
+      fakeDaemon({
+        ...daemonAgentCredentials([
+          { id: oldId, name: 'grok-bot' },
+          { id: otherId, name: 'grok-bot' },
+        ]),
+        previousCards: {
+          agents: [
+            cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt: null }, 'on'),
+            cardEntry(otherId, { kind: 'off' }, 'off'),
+          ],
+        },
+      }),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(cardSets(added.daemon)).toEqual([]);
+    expect(revokeInputs(added.daemon)).toEqual([
+      { credentialId: oldId },
+      { credentialId: otherId },
+    ]);
+    expect(added.stderr).toContain(
+      'Card approvals stay off for grok-bot, as they were for a credential this one replaces.',
+    );
+  });
+
+  it('keeps card approvals off and exits 0 when the daemon answers that the carried end time has passed', async () => {
+    const added = await run(
+      add(),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'grok-bot' }]),
+        previousCards: {
+          agents: [cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt }, 'on')],
+        },
+        cardSet: () => ({ kind: 'end_time_out_of_range' }),
+      }),
+    );
+
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(added.result).toMatchObject({
+      cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
+    });
+    expect(added.stderr).toContain(
+      `Card approvals stay off for grok-bot, because the setting carried over from the credential this one replaces ended at ${endsAt}.`,
+    );
+  });
+
+  it('names the carried cap and the time left until the carried end in the command it gives when the carry fails', async () => {
+    const added = await run(
+      add(),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'grok-bot' }]),
+        previousCards: {
+          agents: [
+            cardEntry(oldId, { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+          ],
+        },
+        cardSet: () => ({ kind: 'not_eligible' }),
+      }),
+    );
+
+    expect(added.exitCode).toBe(3);
+    expect(added.stderr).toContain(
+      `Turn them on until ${endsAt}, the end time carried over, with: stendar credential card-approvals ${newId} --on --cap 100 --for 5d`,
     );
   });
 
@@ -665,6 +770,7 @@ describe('stendar mcp remote list', () => {
               state: 'on',
             },
           ],
+          expired: [],
         }),
       }),
     );
@@ -1334,7 +1440,7 @@ describe('stendar mcp remote add --for-user on a system install', () => {
       ]);
       expect(existsSync(agentFiles().credentialFile.path)).toBe(true);
       expect(revoked.stderr).toContain(
-        `which Stendar could not confirm is bound to the account grok (${why}), so it revoked none.`,
+        `which Stendar could not confirm is bound to the account grok (${why}), so it did not revoke it.`,
       );
       expect(revoked.stderr).toContain('There was no remote token for grok-bot.');
     },

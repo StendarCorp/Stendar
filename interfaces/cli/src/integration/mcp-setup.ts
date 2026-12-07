@@ -11,6 +11,7 @@ import {
 } from '@stendar/control/authority/messaging';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
+  holdsCardScope,
   NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
   offHostApprovalRoute,
   type ApprovalRouteChannel,
@@ -190,7 +191,7 @@ const requestedAttendance = (
   const watched = source.watched === true;
   const unattended = source.unattended === true;
   if (watched && unattended) throw new Error('Use --watched or --unattended, not both.');
-  const cardScopeRequested = scopesRequested && scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
+  const cardScopeRequested = scopesRequested && holdsCardScope(scopes);
   if (profile === 'agent-computer') {
     if (watched || cardScopeRequested) throw new Error(agentComputerCardScopeMessage);
     return { kind: 'given', attendance: 'unattended' };
@@ -616,11 +617,17 @@ const cardScopeText = (
   command: ResolvedMcpSetupCommand,
   credentialId: string,
   cards: SetupCardApprovals,
+  now: number,
 ): string =>
   cards.kind === 'card-scope'
     ? [
         `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so while card approvals are on, a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`,
-        newCredentialCardApprovalsText({ subject: command.name, credentialId, cards: cards.cards }),
+        newCredentialCardApprovalsText({
+          subject: command.name,
+          credentialId,
+          cards: cards.cards,
+          now,
+        }),
       ].join('\n')
     : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing. Use another approval route for any proposal that needs your decision.`;
 
@@ -644,6 +651,7 @@ const report = (
     attendance: command.attendance,
     cardApprovals: cardApprovalsView(cards),
     previousCredential: input.previousCredential,
+    replacedCredentials: input.replacedCredentials,
     directorySync: input.directorySync,
     entries,
     ...(authorizedKeys === undefined ? {} : { authorizedKeys }),
@@ -653,7 +661,7 @@ const report = (
     [
       `Wrote the credential for ${command.client} to ${command.credentialFile.path}.`,
       `It expires at ${input.expiresAt}. Run ${setupCommand(command)} again before then.`,
-      cardScopeText(command, input.credentialId, cards),
+      cardScopeText(command, input.credentialId, cards, runtime.now()),
       'Stendar edits no AI client file and no SSH file. Add the stendar entry yourself:',
       ...entries.flatMap((entry) => ['', `${entryHeading(entry)}:`, entry.text]),
       ...(authorizedKeys === undefined
@@ -855,8 +863,7 @@ const resolveAttendance = (
         ),
       };
     }
-    const holdsCardScope = command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
-    if (attendance === 'unattended' && holdsCardScope && command.scopesRequested) {
+    if (attendance === 'unattended' && holdsCardScope(command.scopes) && command.scopesRequested) {
       return {
         kind: 'refused',
         exitCode: accountRefused(runtime, 'UNATTENDED_CARD_SCOPE', unattendedCardScopeMessage),
@@ -902,19 +909,14 @@ const watchedDefault = {
 const setUpWithStore = (
   command: ResolvedMcpSetupCommand,
   runtime: McpSetupRuntime,
-): Effect.Effect<number, unknown> => {
-  const holdsCardScope = command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
-  return runAgentCredentialIssuance(
+): Effect.Effect<number, unknown> =>
+  runAgentCredentialIssuance(
     setupIssuance(command),
     runtime,
     () => runtime.credentialStore(command),
-    (previous) =>
-      holdsCardScope && previous.kind === 'held'
-        ? readAgentCardApprovals(runtime.connection)
-        : Effect.succeed(undefined),
-    (issued, _store, agents) =>
+    (issued) =>
       Effect.gen(function* () {
-        const cards: SetupCardApprovals = holdsCardScope
+        const cards: SetupCardApprovals = holdsCardScope(command.scopes)
           ? {
               kind: 'card-scope',
               cards: yield* newCredentialCardApprovals(runtime, runtime.connection, {
@@ -922,8 +924,7 @@ const setUpWithStore = (
                 credentialId: issued.credentialId,
                 flags: { kind: 'not-given' },
                 firstTime: watchedDefault,
-                replaced: issued.previousCredential,
-                agents,
+                replaced: issued.replaced,
               }),
             }
           : { kind: 'no-card-scope' };
@@ -931,4 +932,3 @@ const setUpWithStore = (
         return report(runtime, command, issued, cards, offHostRoute);
       }),
   );
-};

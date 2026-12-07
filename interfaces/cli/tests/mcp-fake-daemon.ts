@@ -45,6 +45,11 @@ export const fakeDaemon = (
     readonly relay?: unknown;
     readonly sameTerms?: unknown;
     readonly agentCards?: () => unknown;
+    readonly previousCards?: {
+      readonly agents?: readonly unknown[];
+      readonly expired?: readonly unknown[];
+    };
+    readonly principals?: () => unknown;
     readonly cardCap?: () => unknown;
     readonly cardSet?: (input: unknown) => unknown;
   } = {},
@@ -56,6 +61,9 @@ export const fakeDaemon = (
   const assignedHumanId =
     options.assignedHumanId === undefined ? 'human-1' : options.assignedHumanId;
   const cards = new Map<string, { readonly approvals: unknown; readonly version: number }>();
+  const revoked = new Set<string>();
+  const issuedCards = new Map<string, string>();
+  let proposed: { readonly displayName: string; readonly cardScope: boolean } | undefined;
   const storedCards = (request: unknown): unknown => {
     const approvals = record(request);
     if (approvals?.kind !== 'on') return { kind: 'off' };
@@ -80,15 +88,26 @@ export const fakeDaemon = (
     cards.set(id, setting);
     return { kind: 'set', credentialId: id, setting };
   };
+  const unrevoked = (entries: readonly unknown[] | undefined): readonly unknown[] =>
+    (entries ?? []).filter((entry) => !revoked.has(text(record(entry)?.credentialId) ?? ''));
   const listedCards = (): unknown => ({
     kind: 'listed',
-    agents: [...cards].map(([id, setting]) => ({
-      credentialId: id,
-      displayName: 'agent',
-      approvals: setting.approvals,
-      version: setting.version,
-      state: record(setting.approvals)?.kind,
-    })),
+    agents: [
+      ...unrevoked(options.previousCards?.agents),
+      ...[...issuedCards]
+        .filter(([id]) => !revoked.has(id))
+        .map(([id, displayName]) => {
+          const setting = cards.get(id) ?? { approvals: { kind: 'off' }, version: 0 };
+          return {
+            credentialId: id,
+            displayName,
+            approvals: setting.approvals,
+            version: setting.version,
+            state: record(setting.approvals)?.kind,
+          };
+        }),
+    ],
+    expired: unrevoked(options.previousCards?.expired),
   });
   const invoke: CuratedConnection['invoke'] = async (operationId, input, identity) => {
     invoked.push({ operationId, input });
@@ -100,6 +119,12 @@ export const fakeDaemon = (
     }
     if (operationId === 'authority.control-change.create') {
       await options.beforeCreate?.();
+      const proposal = record(record(input)?.proposal);
+      const scopes = proposal?.scopes;
+      proposed = {
+        displayName: text(proposal?.displayName) ?? 'agent',
+        cardScope: Array.isArray(scopes) && scopes.includes('actions:approve-on-card'),
+      };
       return {
         kind: 'accepted',
         sameTerms: null,
@@ -132,6 +157,7 @@ export const fakeDaemon = (
     }
     if (operationId === 'authority.decision.accept') {
       current = issued.shift() ?? current;
+      if (proposed?.cardScope === true) issuedCards.set(current, proposed.displayName);
       return { kind: 'decided', outcome: 'accepted', credentialId: current };
     }
     if (operationId === 'authority.issuance-secret.reveal') {
@@ -145,6 +171,9 @@ export const fakeDaemon = (
     }
     if (operationId === 'identity.credentials.list') {
       return options.credentials?.() ?? { kind: 'credentials', credentials: [] };
+    }
+    if (operationId === 'identity.principals.list') {
+      return options.principals?.() ?? { kind: 'principals', principals: [] };
     }
     if (operationId === 'messaging.channels.read' && options.channels !== undefined) {
       return { kind: 'channels', channels: options.channels };
@@ -163,7 +192,13 @@ export const fakeDaemon = (
     }
     if (operationId === 'identity.credential.revoke') {
       const id = text(record(input)?.credentialId) ?? '';
-      return options.revoke?.(id) ?? { kind: 'revoked', credentialId: id, revocationVersion: 1 };
+      const answer = options.revoke?.(id) ?? {
+        kind: 'revoked',
+        credentialId: id,
+        revocationVersion: 1,
+      };
+      if (record(answer)?.kind === 'revoked') revoked.add(id);
+      return answer;
     }
     return { kind: 'unknown' };
   };
@@ -180,3 +215,49 @@ export const fakeDaemon = (
     },
   };
 };
+
+export interface DaemonAgentCredential {
+  readonly id: string;
+  readonly name: string;
+  readonly expiresAt?: string;
+  readonly osAccount?: { readonly uid: number; readonly name: string };
+  readonly scopes?: readonly string[];
+}
+
+const principalIdOf = (index: number): string => `nhp_${String(index + 1).padStart(32, '0')}`;
+
+export const daemonAgentCredentials = (credentials: readonly DaemonAgentCredential[]) => ({
+  credentials: () => ({
+    kind: 'credentials',
+    credentials: credentials.map((credential, index) => ({
+      id: credential.id,
+      principalId: principalIdOf(index),
+      scopes: credential.scopes ?? ['actions:approve-on-card', 'actions:read'],
+      expiresAt: credential.expiresAt ?? '2027-01-15T12:00:00.000Z',
+      issuedAt: '2026-10-15T12:00:00.000Z',
+      revocationVersion: 1,
+      revoked: false,
+      ...(credential.osAccount === undefined ? {} : { osAccount: credential.osAccount }),
+    })),
+  }),
+  principals: () => ({
+    kind: 'principals',
+    principals: credentials.map((credential, index) => ({
+      id: principalIdOf(index),
+      kind: 'agent',
+      displayName: credential.name,
+      decidingHumanId: 'human-1',
+      decisionReference: `ccr_${String(index + 1).padStart(32, '0')}`,
+      createdAt: '2026-10-15T12:00:00.000Z',
+      revocationVersion: 1,
+    })),
+  }),
+});
+
+export const cardEntry = (credentialId: string, approvals: unknown, state: string) => ({
+  credentialId,
+  displayName: 'agent',
+  approvals,
+  version: 3,
+  state,
+});

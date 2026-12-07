@@ -10,6 +10,7 @@ import {
   posixCommand,
   posixWord,
 } from '@stendar/control/contracts/shell-words';
+import { holdsCardScope } from '@stendar/control/authority/proposals';
 import {
   DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
   OS_ACCOUNT_NAME_PATTERN,
@@ -478,7 +479,7 @@ const remoteCardApprovalsOf = (
     }
     return { kind: 'not-given' };
   }
-  if (!scopes.includes(approveOnCardScope)) {
+  if (!holdsCardScope(scopes)) {
     throw new Error(
       `--allow-card-approvals needs ${approveOnCardScope} in the credential's scopes. ${missingCardScopeAdvice(agentComputer)}`,
     );
@@ -830,9 +831,8 @@ const finishAdd =
   (
     issued: IssuedAgentCredential,
     store: RemoteCredentialStore,
-    agents: ListedAgents | undefined,
   ): Effect.Effect<number, LocalWorkError> =>
-    Effect.flatMap(remoteCardApprovals(command, runtime, issued, agents), (cards) =>
+    Effect.flatMap(remoteCardApprovals(command, runtime, issued), (cards) =>
       writeAddedToken(command, runtime, issuance, remote, home, issued, store, cards),
     );
 
@@ -840,24 +840,19 @@ type RemoteCardApprovals =
   | { readonly kind: 'no-card-scope' }
   | { readonly kind: 'card-scope'; readonly cards: NewCredentialCardApprovals };
 
-const holdsCardScope = (command: AddCommand): boolean =>
-  command.scopes.includes(approveOnCardScope);
-
 const remoteCardApprovals = (
   command: AddCommand,
   runtime: McpRemoteRuntime,
   issued: IssuedAgentCredential,
-  agents: ListedAgents | undefined,
 ): Effect.Effect<RemoteCardApprovals> => {
-  if (!holdsCardScope(command)) return Effect.succeed({ kind: 'no-card-scope' });
+  if (!holdsCardScope(command.scopes)) return Effect.succeed({ kind: 'no-card-scope' });
   return Effect.map(
     newCredentialCardApprovals(runtime, runtime.connection, {
       subject: command.name,
       credentialId: issued.credentialId,
       flags: command.cardApprovals,
       firstTime: { kind: 'off' },
-      replaced: issued.previousCredential,
-      agents,
+      replaced: issued.replaced,
     }),
     (cards): RemoteCardApprovals => ({ kind: 'card-scope', cards }),
   );
@@ -872,6 +867,7 @@ const remoteCardText = (
   command: AddCommand,
   credentialId: string,
   cards: RemoteCardApprovals,
+  now: number,
 ): readonly string[] =>
   cards.kind === 'no-card-scope'
     ? command.onAgentComputer
@@ -879,7 +875,14 @@ const remoteCardText = (
           `Card approvals are not available for ${command.name} on the agent's own computer, because ${agentComputerCardReason(`${command.name}'s`)}. Its credential has no ${approveOnCardScope} scope, so a card answer from its app decides nothing. A proposal that needs your decision waits for you in stendar proposals decide or on Telegram.`,
         ]
       : []
-    : [newCredentialCardApprovalsText({ subject: command.name, credentialId, cards: cards.cards })];
+    : [
+        newCredentialCardApprovalsText({
+          subject: command.name,
+          credentialId,
+          cards: cards.cards,
+          now,
+        }),
+      ];
 
 const writeAddedToken = (
   command: AddCommand,
@@ -924,6 +927,7 @@ const writeAddedToken = (
       server: serverOf(command),
       url: listenUrl(command.server),
       previousCredential: issued.previousCredential,
+      replacedCredentials: issued.replacedCredentials,
       directorySync: issued.directorySync,
       tokenDirectorySync: written.directorySync,
       ...(service === undefined
@@ -948,7 +952,7 @@ const writeAddedToken = (
       command.service === undefined
         ? integrationExitCodes.success
         : reportService(runtime, service);
-    for (const line of remoteCardText(command, issued.credentialId, cards)) {
+    for (const line of remoteCardText(command, issued.credentialId, cards, runtime.now())) {
       runtime.stderr.write(`${line}\n`);
     }
     const issuedCode = issuedExitCode(runtime, issuance, issued);
@@ -1012,12 +1016,6 @@ const runAdd = (
       issuance,
       runtime,
       () => runtime.remoteStore(remote),
-      (previous) =>
-        holdsCardScope(command) &&
-        command.cardApprovals.kind === 'not-given' &&
-        previous.kind === 'held'
-          ? readAgentCardApprovals(runtime.connection)
-          : Effect.succeed(undefined),
       finishAdd(command, runtime, issuance, remote, home),
     );
   });

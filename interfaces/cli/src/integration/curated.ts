@@ -45,7 +45,7 @@ import {
   CONTROL_CHANGE_READ_OPERATION,
 } from '@stendar/control/authority/control-changes';
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
-import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
+import { holdsCardScope } from '@stendar/control/authority/proposals';
 import {
   RECOVERY_CODE_SET_INVALIDATE_OPERATION,
   RECOVERY_CODE_SET_REPLACE_OPERATION,
@@ -863,7 +863,7 @@ const reportStartLockFailure = (
 };
 
 const cardScopeWarning = (scopes: readonly string[]): string | undefined =>
-  scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE) ? agentComputerCardScopeWarning : undefined;
+  holdsCardScope(scopes) ? agentComputerCardScopeWarning : undefined;
 
 const agentComputerWarning = (command: CuratedCommand): string | undefined => {
   if (
@@ -1745,7 +1745,7 @@ const issueCredential = (
       return issuanceSecretLost(runtime, credentialId);
     }
     output(runtime, { kind: 'credential-issued', credentialId, requestId });
-    if (command.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE)) {
+    if (holdsCardScope(command.scopes)) {
       runtime.stderr.write(
         `Card approvals are off for this credential. Turn them on with: ${cardApprovalsOnCommand(credentialId)}\n`,
       );

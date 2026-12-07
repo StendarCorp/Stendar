@@ -41,8 +41,10 @@ import {
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import {
   capture,
+  cardEntry,
   createCalls,
   credentialId,
+  daemonAgentCredentials,
   fakeDaemon,
   newId,
   secretFor,
@@ -926,7 +928,7 @@ describe('stendar mcp setup card approvals', () => {
     );
   });
 
-  const replacing = (agents: readonly unknown[]) => {
+  const writeOldCredentialFile = () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { recursive: true, mode: 0o700 });
     writeFileSync(
       join(configDirectory, 'agent-credentials', 'codex.credential'),
@@ -935,7 +937,11 @@ describe('stendar mcp setup card approvals', () => {
         mode: 0o600,
       },
     );
-    return fakeDaemon({ agentCards: () => ({ kind: 'listed', agents }) });
+  };
+
+  const replacing = (agents: readonly unknown[]) => {
+    writeOldCredentialFile();
+    return fakeDaemon({ previousCards: { agents } });
   };
 
   const listedCard = (approvals: unknown, state: string) => ({
@@ -995,6 +1001,241 @@ describe('stendar mcp setup card approvals', () => {
     );
   });
 
+  it('finds the credential it replaces from the daemon when the credential file is gone, keeps card approvals off as that credential had them, and revokes it', async () => {
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        previousCards: { agents: [cardEntry(oldId, { kind: 'off' }, 'off')] },
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
+    expect(setup.result).toMatchObject({
+      previousCredential: { kind: 'none' },
+      replacedCredentials: [{ kind: 'revoked', credentialId: oldId }],
+      cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
+    });
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, as they were for the credential this one replaces. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
+  it('leaves card approvals off and says why when the daemon does not list the credentials this one could replace', async () => {
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({ credentials: () => ({ kind: 'rejected', reason: 'forbidden' }) }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, because Stendar could not read from the daemon which credentials this one replaces, so it carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
+    );
+  });
+
+  it('exits 3 and names the revoke command when a credential the daemon lists under the name cannot be revoked', async () => {
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        previousCards: { agents: [cardEntry(oldId, { kind: 'off' }, 'off')] },
+        revoke: () => ({ kind: 'rejected', reason: 'forbidden' }),
+      }),
+    );
+
+    expect(setup.exitCode).toBe(3);
+    expect(setup.result).toMatchObject({
+      replacedCredentials: [{ kind: 'revoke-failed', credentialId: oldId }],
+    });
+    expect(setup.stderr).toContain(
+      `The credential ${oldId}, which the daemon lists for codex, could not be revoked. Revoke it with: stendar credential revoke ${oldId}`,
+    );
+  });
+
+  it('neither revokes nor carries from a credential of the same name that the daemon binds to another OS account', async () => {
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([
+          { id: oldId, name: 'codex', osAccount: { uid: 1001, name: 'stendar-agent' } },
+        ]),
+        previousCards: { agents: [cardEntry(oldId, { kind: 'off' }, 'off')] },
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(revokeInputs(setup.daemon)).toEqual([]);
+    expect(cardSets(setup.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+        expectedVersion: 0,
+      },
+    ]);
+  });
+
+  it('carries the cap and end time of an expired credential it replaces, which the daemon still lists with its setting', async () => {
+    const endsAt = '2026-11-17T12:00:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([
+          { id: oldId, name: 'codex', expiresAt: '2026-11-14T12:00:00.000Z' },
+        ]),
+        previousCards: {
+          expired: [
+            cardEntry(oldId, { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+          ],
+        },
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '100' },
+          duration: { kind: 'until', endsAt },
+        },
+        expectedVersion: 0,
+      },
+    ]);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
+  });
+
+  it('keeps card approvals off and exits 0 when the setting of the expired credential it replaces has ended', async () => {
+    const endsAt = '2026-11-14T18:00:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([
+          { id: oldId, name: 'codex', expiresAt: '2026-11-14T12:00:00.000Z' },
+        ]),
+        previousCards: {
+          expired: [cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt }, 'ended')],
+        },
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, because the setting carried over from the credential this one replaces ended at ${endsAt}.`,
+    );
+  });
+
+  it('carries the lowest cap and the earliest end time when it replaces two credentials, and revokes both', async () => {
+    const earlier = '2026-11-16T12:00:00.000Z';
+    const later = '2026-11-18T12:00:00.000Z';
+    writeOldCredentialFile();
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([
+          { id: oldId, name: 'codex' },
+          { id: laterId, name: 'codex' },
+        ]),
+        previousCards: {
+          agents: [
+            cardEntry(
+              oldId,
+              { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt: earlier },
+              'on',
+            ),
+            cardEntry(
+              laterId,
+              { kind: 'on', cap: { kind: 'bounded', amount: '50' }, endsAt: later },
+              'on',
+            ),
+          ],
+        },
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([
+      {
+        credentialId: newId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '50' },
+          duration: { kind: 'until', endsAt: earlier },
+        },
+        expectedVersion: 0,
+      },
+    ]);
+    expect(revokeInputs(setup.daemon)).toEqual([
+      { credentialId: oldId },
+      { credentialId: laterId },
+    ]);
+    expect(setup.result).toMatchObject({
+      previousCredential: { kind: 'revoked', credentialId: oldId },
+      replacedCredentials: [{ kind: 'revoked', credentialId: laterId }],
+    });
+  });
+
+  it('skips the carry and keeps card approvals off when the carried end time has already passed', async () => {
+    const endsAt = '2026-11-15T11:00:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      replacing([cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt }, 'on')]),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(cardSets(setup.daemon)).toEqual([]);
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, because the setting carried over from the credential this one replaces ended at ${endsAt}.`,
+    );
+  });
+
+  it('keeps card approvals off and exits 0 when the daemon answers that the carried end time has passed', async () => {
+    const endsAt = '2026-11-15T12:30:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        previousCards: {
+          agents: [cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt }, 'on')],
+        },
+        cardSet: () => ({ kind: 'end_time_out_of_range' }),
+      }),
+    );
+
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(setup.result).toMatchObject({
+      cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
+    });
+    expect(setup.stderr).toContain(
+      `Card approvals stay off for codex, because the setting carried over from the credential this one replaces ended at ${endsAt}.`,
+    );
+  });
+
+  it('names the carried cap and the time left until the carried end in the command it gives when the carry fails', async () => {
+    const endsAt = '2026-11-15T17:00:00.000Z';
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...daemonAgentCredentials([{ id: oldId, name: 'codex' }]),
+        previousCards: {
+          agents: [
+            cardEntry(oldId, { kind: 'on', cap: { kind: 'bounded', amount: '100' }, endsAt }, 'on'),
+          ],
+        },
+        cardSet: () => ({ kind: 'not_eligible' }),
+      }),
+    );
+
+    expect(setup.exitCode).toBe(3);
+    expect(setup.stderr).toContain(
+      `Turn them on until ${endsAt}, the end time carried over, with: stendar credential card-approvals ${newId} --on --cap 100 --for 5h`,
+    );
+  });
+
   it('leaves card approvals off for an unattended client, whose credential has no card scope', async () => {
     const setup = await setUp(
       commandFor('codex', {
@@ -1024,6 +1265,7 @@ describe('stendar mcp setup card approvals', () => {
               state: 'off',
             },
           ],
+          expired: [],
         }),
       }),
     );
@@ -1722,6 +1964,7 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
         state,
       },
     ],
+    expired: [],
   });
   const approvingPhone = {
     channelKind: 'paired-phone',

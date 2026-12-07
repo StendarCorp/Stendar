@@ -128,7 +128,7 @@ describe('stendar credential card-approvals --on', () => {
       4,
     );
     const world = cardWorld({
-      listed: { kind: 'listed', agents: [listedAgent()] },
+      listed: { kind: 'listed', agents: [listedAgent()], expired: [] },
       sharedCap: sharedCapOf('50'),
       written,
     });
@@ -159,7 +159,7 @@ describe('stendar credential card-approvals --on', () => {
 
   it('warns that the holder could approve any trade with no end time when no cap bounds a card', async () => {
     const world = cardWorld({
-      listed: { kind: 'listed', agents: [listedAgent()] },
+      listed: { kind: 'listed', agents: [listedAgent()], expired: [] },
       sharedCap: sharedCapOf(null),
       written: setTo({ kind: 'on', cap: { kind: 'none' }, endsAt: null }, 4),
     });
@@ -183,6 +183,7 @@ describe('stendar credential card-approvals --on', () => {
       listed: {
         kind: 'listed',
         agents: [listedAgent({ displayName: 'evil\u202Eworker\u0007' })],
+        expired: [],
       },
       sharedCap: sharedCapOf(null),
       written: setTo({ kind: 'on', cap: { kind: 'none' }, endsAt: null }, 4),
@@ -209,6 +210,7 @@ describe('stendar credential card-approvals --off', () => {
       listed: {
         kind: 'listed',
         agents: [listedAgent({ approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null } })],
+        expired: [],
       },
       written: setTo({ kind: 'off' }, 4),
     });
@@ -239,6 +241,7 @@ describe('stendar credential card-approvals --off', () => {
             state: 'unknown',
           }),
         ],
+        expired: [],
       },
       written: setTo({ kind: 'off' }, 4),
     });
@@ -254,7 +257,11 @@ describe('stendar credential card-approvals --off', () => {
 
   it('writes a credential with no stored setting at version 0', async () => {
     const world = cardWorld({
-      listed: { kind: 'listed', agents: [listedAgent({ credentialId: otherCredentialId })] },
+      listed: {
+        kind: 'listed',
+        agents: [listedAgent({ credentialId: otherCredentialId })],
+        expired: [],
+      },
       written: setTo({ kind: 'off' }, 1),
     });
 
@@ -274,7 +281,7 @@ describe('stendar credential card-approvals refusals', () => {
     ['unknown_credential', 'is not an unrevoked, unexpired credential'],
   ])('prints the %s answer with what to do and exits 2', async (kind, said) => {
     const world = cardWorld({
-      listed: { kind: 'listed', agents: [] },
+      listed: { kind: 'listed', agents: [], expired: [] },
       written: { kind },
     });
 
@@ -287,7 +294,7 @@ describe('stendar credential card-approvals refusals', () => {
 
   it('prints a version conflict from the write and exits 2', async () => {
     const world = cardWorld({
-      listed: { kind: 'listed', agents: [listedAgent()] },
+      listed: { kind: 'listed', agents: [listedAgent()], expired: [] },
       written: {
         kind: 'version_conflict',
         credentialId,
@@ -303,7 +310,7 @@ describe('stendar credential card-approvals refusals', () => {
 
   it('reports an untrusted daemon clock from the write with when to retry and exits 2', async () => {
     const world = cardWorld({
-      listed: { kind: 'listed', agents: [listedAgent()] },
+      listed: { kind: 'listed', agents: [listedAgent()], expired: [] },
       sharedCap: sharedCapOf(null),
       written: {
         kind: 'clock_uncertain',
@@ -325,7 +332,7 @@ describe('stendar credential card-approvals refusals', () => {
     [['--on', '--cap', 'ten'], '--cap must be a decimal amount'],
     [['--on', '--for', '366d'], '--for must be a positive m, h, or d duration of at most 365d.'],
   ])('refuses %j without reaching the runtime', async (flags, said) => {
-    const world = cardWorld({ listed: { kind: 'listed', agents: [] } });
+    const world = cardWorld({ listed: { kind: 'listed', agents: [], expired: [] } });
 
     await expect(runWith([credentialId, ...flags], world.client)).rejects.toThrow(said);
     expect(world.calls).toEqual([]);
@@ -377,6 +384,7 @@ describe('stendar credential list card approvals', () => {
     const result = await listCredentials({
       kind: 'listed',
       agents: [listedAgent({ approvals, version: 2, state: 'on' })],
+      expired: [],
     });
 
     expect(result.exitCode).toBe(0);
@@ -409,6 +417,7 @@ describe('stendar credential list card approvals', () => {
     const result = await listCredentials({
       kind: 'listed',
       agents: [listedAgent({ approvals, version: 2, state: 'unknown' })],
+      expired: [],
     });
 
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -423,7 +432,7 @@ const stateChangingCardApprovalsCommands = [
     argv: [credentialId, '--off'],
     write: 'authority.agent-card-approvals.set',
     next: checkWith('stendar credential list'),
-    answers: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [] } },
+    answers: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [], expired: [] } },
   },
   {
     command: 'credential card-approvals --on',
@@ -431,7 +440,7 @@ const stateChangingCardApprovalsCommands = [
     write: 'authority.agent-card-approvals.set',
     next: checkWith('stendar credential list'),
     answers: {
-      'authority.agent-card-approvals.list': { kind: 'listed', agents: [] },
+      'authority.agent-card-approvals.list': { kind: 'listed', agents: [], expired: [] },
       'authority.card-approval-cap.read': sharedCapOf('50'),
     },
   },
