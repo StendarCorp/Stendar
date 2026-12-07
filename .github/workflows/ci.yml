@@ -894,7 +894,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
+          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --channel nightly --repository "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/release"
 
       - name: Check the release tarball contents
         shell: bash

@@ -41,13 +41,42 @@ The only Stendar Corp. service the app can use is the optional Stendar-operated 
 
 ## Install the beta
 
-Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). Choose the stable release marked **Latest** when one is available. If GitHub lists only prereleases, choose the newest nightly. Under **Assets**, download `stendar-<version>-linux-x64.tar.gz`. The tarball includes Node, the `stendar` command, the local daemon, and both MCP servers. A user install needs no root or network. You can install Stendar and connect an AI client without an exchange account.
+Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). Choose the stable release marked **Latest** when one is available. If GitHub lists only prereleases, choose the newest nightly. Install it with [one command](#install-with-one-command), or by hand from `stendar-<version>-linux-x64.tar.gz` under **Assets**. The tarball includes Node, the `stendar` command, the local daemon, and both MCP servers. A user install needs no root or network. You can install Stendar and connect an AI client without an exchange account.
 
 Beta versions use `0.1.0-beta.<n>`. Each new build needs a fresh installation with fresh data. The installer refuses to install one build over another.
 
 The release tarball ships the text of the GNU Affero General Public License, version 3 only, in `LICENSE`, its additional permission in `LICENSE-ADDITIONAL-PERMISSION`, and the licences of the bundled third-party software in `THIRD_PARTY_NOTICES.txt`. Setup prints the licence path.
 
 The complete corresponding source of each build is public in [StendarCorp/Stendar](https://github.com/StendarCorp/Stendar) at the commit that its release page names. `stendar --version` prints a link to that commit.
+
+### Install with one command
+
+Each release page gives one command that installs that release. For nightly `0.1.0-beta.394` it reads:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+```
+
+Without `curl`, use `wget`:
+
+```sh
+wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+```
+
+`install.sh` downloads the release tarball from the same release page and checks it against the SHA-256 written into the script. It runs nothing from a tarball that does not match. It then unpacks the tarball, runs `stendar install`, and deletes the download. It asks no questions, so an agent can run it for you.
+
+GitHub attests `install.sh` the same way as the tarball, and because the script pins the tarball's SHA-256, checking the script also checks the tarball it installs. To check the script before it runs, download it and verify it with the [GitHub CLI](https://cli.github.com/). Run `gh auth login` first if you have not used the GitHub CLI in this Linux environment.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh
+gh attestation verify install.sh --repo StendarCorp/Stendar \
+  --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
+sh install.sh
+```
+
+For a stable release, use `--signer-workflow StendarCorp/Stendar/.github/workflows/release.yml`.
+
+Then continue at [step 3](#3-put-localbin-on-path). To install by hand instead, follow steps 1 and 2.
 
 ### 1. Check the tarball
 

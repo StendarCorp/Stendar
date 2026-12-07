@@ -50,6 +50,7 @@ jobs:
     with:
       commit: ${{ needs.plan.outputs.commit }}
       beta: ${{ needs.plan.outputs.beta }}
+      channel: stable
 
   publish:
     name: Attest and publish the stable release
@@ -68,7 +69,7 @@ jobs:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_PREVIOUS: ${{ needs.plan.outputs.previous }}
     steps:
-      - name: Download the tarball and its SHA-256
+      - name: Download the tarball, its SHA-256 and its install script
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: stendar-0.1.0-beta.${{ needs.plan.outputs.beta }}-linux-x64
@@ -81,10 +82,12 @@ jobs:
           cd "$RUNNER_TEMP/release"
           sha256sum --check --strict "stendar-0.1.0-beta.${RELEASE_BETA}-linux-x64.tar.gz.sha256"
 
-      - name: Attest the tarball's build provenance
+      - name: Attest the build provenance of the tarball and its install script
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
-          subject-path: ${{ runner.temp }}/release/stendar-0.1.0-beta.${{ needs.plan.outputs.beta }}-linux-x64.tar.gz
+          subject-path: |
+            ${{ runner.temp }}/release/stendar-0.1.0-beta.${{ needs.plan.outputs.beta }}-linux-x64.tar.gz
+            ${{ runner.temp }}/release/install.sh
 
       - name: Publish the stable release at its tag
         shell: bash
@@ -98,6 +101,20 @@ jobs:
 
           Source: https://github.com/${GITHUB_REPOSITORY}/tree/${RELEASE_COMMIT}. The tarball was built from exactly this commit, and the source archives on this page are the same commit under the licences in its \`LICENSE\` files.
 
+          Install it with one command on linux-x64, or in Ubuntu 24.04 under WSL 2:
+
+          \`\`\`sh
+          curl --proto '=https' --tlsv1.2 -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/install.sh | sh
+          \`\`\`
+
+          Without curl, use wget:
+
+          \`\`\`sh
+          wget -qO- https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/install.sh | sh
+          \`\`\`
+
+          \`install.sh\` downloads this release's tarball, refuses it unless its SHA-256 matches the digest written into the script, and runs \`stendar install\`. To check the script before it runs, download it, run \`gh attestation verify install.sh --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml\`, then run \`sh install.sh\`.
+
           Check the tarball before you unpack it:
 
           \`\`\`sh
@@ -108,7 +125,7 @@ jobs:
 
           \`${phone_page}\` holds the SHA-256 of the phone page that this release expects a relay to serve. \`stendar --version\` prints the same value.
           NOTES
-          gh release create "$RELEASE_TAG" "$tarball" "${tarball}.sha256" "$phone_page" \
+          gh release create "$RELEASE_TAG" "$tarball" "${tarball}.sha256" "$phone_page" install.sh \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --latest \
