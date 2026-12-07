@@ -317,7 +317,11 @@ type PriceBoundResolution =
     }
   | {
       readonly kind: 'blocked';
-      readonly code: 'QUOTE_UNAVAILABLE' | 'BID_BELOW_PRICE_INCREMENT' | 'PLAN_INPUT_INVALID';
+      readonly code:
+        | 'QUOTE_UNAVAILABLE'
+        | 'BID_BELOW_PRICE_INCREMENT'
+        | 'PRICE_INCREMENT_UNKNOWN'
+        | 'PLAN_INPUT_INVALID';
       readonly message: string;
     };
 
@@ -361,6 +365,15 @@ const resolvePriceBound = ({
           'this execution binding declares no price increment, so give a worstPrice for a market order',
       };
     }
+    const { priceIncrement } = context;
+    if (priceIncrement === null) {
+      return {
+        kind: 'blocked',
+        code: 'PRICE_INCREMENT_UNKNOWN',
+        message:
+          'the venue gives no price increment for this product, so Stendar cannot round a worst price for it; give an explicit worstPrice',
+      };
+    }
     if (controls === null) return yield* missingControls(binding);
     const quote = yield* readQuote;
     if (quote === null) {
@@ -375,13 +388,13 @@ const resolvePriceBound = ({
       bid: quote.bid,
       ask: quote.ask,
       margin: controls.worstPriceMargin,
-      priceIncrement: context.priceIncrement,
+      priceIncrement,
     });
     if (quoted.kind === 'bid_below_price_increment') {
       return {
         kind: 'blocked',
         code: 'BID_BELOW_PRICE_INCREMENT',
-        message: `the venue bid of ${quote.bid} ${input.quoteAsset} is below one price increment of ${context.priceIncrement}, so Stendar cannot set a worst price above zero from it; give an explicit worstPrice`,
+        message: `the venue bid of ${quote.bid} ${input.quoteAsset} is below one price increment of ${priceIncrement}, so Stendar cannot set a worst price above zero from it; give an explicit worstPrice`,
       };
     }
     return {

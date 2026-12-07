@@ -685,6 +685,33 @@ const PRODUCT_BODY = {
   quote_currency_id: 'USD',
 };
 
+const DOCUMENTED_REQUIRED_PRODUCT_BODY = {
+  product_id: 'BTC-USD',
+  price: '60000.00',
+  volume_24h: '1250.5',
+  price_percentage_change_24h: '-1.2',
+  volume_percentage_change_24h: '3.4',
+  base_increment: '0.00000001',
+  quote_increment: '0.01',
+  quote_min_size: '1',
+  quote_max_size: '150000000',
+  base_min_size: '0.00000010',
+  base_max_size: '3400',
+  base_name: 'Bitcoin',
+  quote_name: 'US Dollar',
+  watched: false,
+  is_disabled: false,
+  new: false,
+  status: 'online',
+  cancel_only: false,
+  limit_only: false,
+  post_only: false,
+  trading_disabled: false,
+  auction_mode: false,
+  base_display_symbol: 'BTC',
+  quote_display_symbol: 'USD',
+};
+
 describe('Coinbase trade client product', () => {
   it('sends one credential-bearing GET to the brokerage product path with the product ID replaced by a placeholder in the path template', async () => {
     const { client, requests } = tradeClientFor({ replies: [ok(PRODUCT_BODY)] });
@@ -714,10 +741,19 @@ describe('Coinbase trade client product', () => {
     });
   });
 
+  it('parses a product body that holds only the fields the Get Product reference marks required, with no price increment, so a product without price_increment still sizes orders', async () => {
+    const { client } = tradeClientFor({ replies: [ok(DOCUMENTED_REQUIRED_PRODUCT_BODY)] });
+    expect(await Effect.runPromise(client.product('BTC-USD'))).toStrictEqual({
+      baseIncrement: '0.00000001',
+      baseMinSize: '0.0000001',
+      priceIncrement: null,
+      status: 'online',
+    });
+  });
+
   it.each([
     ['a zero base increment', { ...PRODUCT_BODY, base_increment: '0.000' }],
     ['a zero price increment', { ...PRODUCT_BODY, price_increment: '0' }],
-    ['no price_increment', { ...PRODUCT_BODY, price_increment: undefined }],
     ['no base_min_size', { ...PRODUCT_BODY, base_min_size: undefined }],
     ['no status', { ...PRODUCT_BODY, status: undefined }],
     ['an exponent base increment', { ...PRODUCT_BODY, base_increment: '1e-8' }],

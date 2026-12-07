@@ -644,7 +644,7 @@ describe('exchange.plan handler with version 2 input', () => {
   const coinbaseShapedBinding = (
     events: string[],
     quote: ExchangeQuote | null = btcQuote,
-    priceIncrement = '0.01',
+    priceIncrement: string | null = '0.01',
   ): ExchangeExecutionBinding => ({
     ...recordingBinding(events, quote).binding,
     bindingId: connectionBindingId,
@@ -675,7 +675,7 @@ describe('exchange.plan handler with version 2 input', () => {
           feeRate: parseDecimal('0.006'),
           baseIncrement: parseDecimal('0.00000001'),
           baseMinimumSize: parseDecimal('0.00000001'),
-          priceIncrement: parseDecimal(priceIncrement),
+          priceIncrement: priceIncrement === null ? null : parseDecimal(priceIncrement),
         };
       }),
     providerPreview: () =>
@@ -698,7 +698,7 @@ describe('exchange.plan handler with version 2 input', () => {
     readonly known?: boolean;
     readonly owner?: string;
     readonly quote?: ExchangeQuote | null;
-    readonly priceIncrement?: string;
+    readonly priceIncrement?: string | null;
   } = {}) => {
     const events: string[] = [];
     const binding = coinbaseShapedBinding(events, quote, priceIncrement);
@@ -906,6 +906,32 @@ describe('exchange.plan handler with version 2 input', () => {
       readiness: matching.any(Array),
     });
     expect(calls).toEqual([]);
+  });
+
+  it('blocks a market order without a worst price with PRICE_INCREMENT_UNKNOWN, asking for a worstPrice, when the product gives no price increment, without storing a plan', async () => {
+    const { calls, invoke } = versionTwoHarness({ priceIncrement: null });
+
+    expect(output(await invoke(btcMarketBuy))).toEqual({
+      kind: 'blocked',
+      blocker: {
+        code: 'PRICE_INCREMENT_UNKNOWN',
+        message: matching.stringContaining('worstPrice'),
+      },
+      readiness: matching.any(Array),
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('plans a market order with the worst price the caller gave when the product gives no price increment', async () => {
+    const { calls, invoke } = versionTwoHarness({ priceIncrement: null });
+
+    expect(
+      output(await invoke({ ...btcMarketBuy, quoteNotional: '60.1', worstPrice: '60100' })),
+    ).toMatchObject({
+      kind: 'planned',
+      preview: { priceBound: '60100', priceBoundSetBy: 'caller', quantity: '0.001' },
+    });
+    expect(plannedDraft(calls).envelope).toMatchObject({ worstPrice: '60100' });
   });
 
   it("reads the binding's capability controls in the verified principal's workspace", async () => {

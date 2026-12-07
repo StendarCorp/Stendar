@@ -424,7 +424,7 @@ export interface ExchangePlanningContext {
   readonly feeRate: Decimal;
   readonly baseIncrement: Decimal;
   readonly baseMinimumSize: Decimal;
-  readonly priceIncrement: Decimal;
+  readonly priceIncrement: Decimal | null;
 }
 
 export interface ExchangeProviderPreview {
