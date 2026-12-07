@@ -54,7 +54,7 @@ import {
   type SecretOutput,
   text,
 } from './curated-support.js';
-import { integrationExitCodes } from './execute.js';
+import { firstFailure, integrationExitCodes } from './execute.js';
 import { localWork, type LocalWorkError } from './local-work.js';
 import {
   agentClientDefaultScopes,
@@ -894,8 +894,13 @@ const writeAddedToken = (
           ? `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, and the old token file could not be removed (${stale.code}), so the old token may still work with the new credential. Remove ${remote.tokenFile.path} yourself, then run: ${rotateText(command)}`
           : `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, but no remote token works for it. Write one with: ${rotateText(command)}`,
       );
-      issuedExitCode(runtime, issuance, issued);
-      return unwritable;
+      for (const line of remoteCardText(command, issued.credentialId, cards, runtime.now())) {
+        runtime.stderr.write(`${line}\n`);
+      }
+      return firstFailure(
+        issuedCardApprovalsExitCode(issuedExitCode(runtime, issuance, issued), cards),
+        unwritable,
+      );
     }
     const service =
       command.service === undefined
@@ -941,10 +946,11 @@ const writeAddedToken = (
     for (const line of remoteCardText(command, issued.credentialId, cards, runtime.now())) {
       runtime.stderr.write(`${line}\n`);
     }
-    const issuedCode = issuedExitCode(runtime, issuance, issued);
-    if (shown !== integrationExitCodes.success) return shown;
-    if (serviceCode !== integrationExitCodes.success) return serviceCode;
-    return issuedCardApprovalsExitCode(issuedCode, cards);
+    return firstFailure(
+      issuedCardApprovalsExitCode(issuedExitCode(runtime, issuance, issued), cards),
+      shown,
+      serviceCode,
+    );
   });
 
 const runAdd = (

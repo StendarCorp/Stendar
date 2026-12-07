@@ -297,6 +297,40 @@ describe('stendar mcp remote add card approvals', () => {
     );
   });
 
+  it('exits 6 for the lost card answer rather than 3 for the token file it could not write, when both fail', async () => {
+    const failingTokenRename: StateFileSystem = {
+      ...nodeStateFileSystem,
+      renameSync: (from, to) => {
+        if (to === files().tokenFile.path)
+          throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+        nodeStateFileSystem.renameSync(from, to);
+      },
+    };
+
+    const added = await run(
+      add({
+        cardApprovals: {
+          kind: 'given',
+          request: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+        },
+      }),
+      fakeDaemon({
+        failAt: {
+          operationId: 'authority.agent-card-approvals.set',
+          failure: (operationId, identity) =>
+            outcomeUnknownAt(timedOutAnswer, operationId, identity, true),
+        },
+      }),
+      { fileSystem: failingTokenRename },
+    );
+
+    expect(added.exitCode, added.stderr).toBe(6);
+    expect(added.stderr).toContain('no remote token works for it');
+    expect(added.stderr).toContain(
+      'Stendar could not tell whether card approvals turned on for grok-bot.',
+    );
+  });
+
   it('reports card approvals as not checked when it leaves them off and cannot read their stored setting', async () => {
     const added = await run(add(), fakeDaemon({ agentCards: () => ({ kind: 'refused' }) }));
 

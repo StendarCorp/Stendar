@@ -62,7 +62,7 @@ import {
   replacementReport,
   type IssuedAgentCredential,
 } from './agent-credential-issuance.js';
-import { integrationExitCodes } from './execute.js';
+import { firstFailure, integrationExitCodes } from './execute.js';
 import { isWsl, type HostFacts } from './host-platform.js';
 import type { CredentialStore } from './credential-store.js';
 import { mcpLauncherLink, requireReleaseLauncherConfig } from './release-install.js';
@@ -694,13 +694,12 @@ const report = (
       '',
     ].join('\n'),
   );
-  const issuedExit = issuedCardApprovalsExitCode(
-    issuedExitCode(runtime, setupIssuance(command), input),
-    cards,
+  return firstFailure(
+    issuedCardApprovalsExitCode(issuedExitCode(runtime, setupIssuance(command), input), cards),
+    clientConfig.kind === 'not-written'
+      ? integrationExitCodes.rejection
+      : integrationExitCodes.success,
   );
-  return issuedExit === integrationExitCodes.success && clientConfig.kind === 'not-written'
-    ? integrationExitCodes.rejection
-    : issuedExit;
 };
 
 const readList = (

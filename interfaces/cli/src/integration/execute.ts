@@ -103,6 +103,9 @@ export const integrationExitCodes = {
   outcomeUnknown: 6,
 } as const;
 
+export const firstFailure = (...codes: readonly number[]): number =>
+  codes.find((code) => code !== integrationExitCodes.success) ?? integrationExitCodes.success;
+
 const protocolIdentifier = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,255}$/u;
 
 export type IntegrationCommand =
