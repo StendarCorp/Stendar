@@ -28,13 +28,19 @@ import {
   otherPortfolioUuid,
   permittingControls,
   plan,
+  portfolioUuid,
   propose,
   seedPermittingControls,
   startFixture,
   waitFor,
   withDatabase,
 } from './coinbase-exchange-fixture.js';
-import { approveProposal, issueAgent, type Human } from './exchange-lifecycle-flow.js';
+import {
+  approveProposal,
+  issueAgent,
+  M3_AGENT_SCOPES,
+  type Human,
+} from './exchange-lifecycle-flow.js';
 import { matching } from '../../../../tests/matchers.js';
 
 afterEach(() => cleanupCompositionHarness());
@@ -434,6 +440,32 @@ describe('M5 operations in the production composition', () => {
 
     expect(storedPlanCount(layout)).toBe(before);
     expect(brokerageOrders(transport)).toEqual([]);
+  }, 240_000);
+
+  it('lets an agent with connections:read find the account a connection trades in the connection list and plan a market buy on that connection and account', async () => {
+    const { daemon, human, connectionId } = await permittedConnection();
+    const { credentialSecret } = await issueAgent(daemon, human, 'account-reader', [
+      ...M3_AGENT_SCOPES,
+      'connections:read',
+    ]);
+
+    const listed = recordOf(
+      recordOf(await invokeSecret(daemon, credentialSecret, 'connections.list', {}))?.output,
+    );
+    const [connection] = Array.isArray(listed?.items) ? listed.items : [];
+    expect(connection).toMatchObject({
+      connectionId,
+      accountId: `coinbase:fixture:${portfolioUuid}`,
+    });
+    const { accountId: _fixtureAccount, ...withoutAccount } = buyInput(connectionId);
+
+    expect(
+      await plan(daemon, credentialSecret, {
+        ...withoutAccount,
+        bindingId: textField(connection, 'connectionId'),
+        accountId: textField(connection, 'accountId'),
+      }),
+    ).toMatchObject({ kind: 'planned', preview: { bindingId: connectionId } });
   }, 240_000);
 
   it('searches Coinbase by client order ID for an order whose submission response was lost, in reconciliation and again when the agent cancels it, and never sends the order twice', async () => {

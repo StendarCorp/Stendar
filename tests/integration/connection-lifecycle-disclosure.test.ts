@@ -191,6 +191,7 @@ const allowedConnectionField = (input: {
       : {
           providerAccountRef: faultPortfolioUuid,
           accountKind: 'DEFAULT',
+          accountId: `coinbase:fixture:${faultPortfolioUuid}`,
           settlementAsset: 'USD',
           canTrade: input.fixture.configuration.permissions?.canTrade,
         };

@@ -61,16 +61,25 @@ Your agent can follow these steps once your client is connected. They check the 
 
    In `structuredContent.result.tools`, check that `stendar_exchange_plan` has `availability` set to `available`. If the call fails or the tool is unavailable, show the user the returned status and stop.
 
-2. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+2. Find the connection to trade on. Call `stendar_query` with `kind` set to `connections.list` and empty `arguments`. Each item gives the `connectionId` that a plan names as `bindingId` and the `accountId` that it names as `accountId`. Use an item whose `state` is `active` and whose `canTrade` is `true`.
 
-   Replace `<connection-id>` with the ID from `stendar connections list`. Use the account shown by `stendar books balances --connection <connection-id>` for `accountId`.
+   ```json
+   {
+     "name": "stendar_query",
+     "arguments": { "kind": "connections.list", "arguments": {} }
+   }
+   ```
+
+3. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+
+   Replace `<connectionId>` and `<accountId>` with the values from step 2.
 
    ```json
    {
      "name": "stendar_exchange_plan",
      "arguments": {
-       "bindingId": "<connection-id>",
-       "accountId": "coinbase:live:<portfolio-uuid>",
+       "bindingId": "<connectionId>",
+       "accountId": "<accountId>",
        "baseAsset": "BTC",
        "quoteAsset": "USD",
        "side": "buy",
@@ -85,7 +94,7 @@ Your agent can follow these steps once your client is connected. They check the 
 
    This example sizes a BTC buy from 50 USD at a worst price of 62,000 USD per BTC. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
 
-3. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
+4. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
 
 To check an existing action, call `stendar_query` with `kind` set to `action.read` and pass the action ID as `arguments.actionId`. If a decision is pending or a proposal response was lost, see [where a decision waits](#find-where-a-decision-waits) and [lost-answer recovery](#lost-answers).
 
@@ -110,7 +119,7 @@ Every durable tool takes an `idempotencyKey`, and the same key returns the same 
 
 A stored plan also makes at most one action. Proposing a plan that already has an action under a new key returns that action with `replayed: true`, even after the plan expired, and records nothing new apart from the key. Policy is not evaluated again, so a denied action stays denied. To trade again, store a new plan.
 
-`stendar_query` keeps no list of kinds, and the runtime decides which kinds an agent can read. Common kinds are `action.read`, `action.list`, `authority.control-change.read`, `connections.enrollment-request.read`, `connections.enrollment-request.list`, `authority.standing-authorization.list`, `authority.policy.read`, `authority.emergency.list`, `books.orders.list`, `books.fills.list`, `audit.read`, `audit.verify`, and `doctor.read`. A human-only kind returns `OPERATION_UNKNOWN`. To read the next page, call `stendar_query` again with the same `kind` and `arguments` and pass the result's `nextCursor` as `arguments.cursor`. A wait lasts at most the runtime's `maximumWaitMs`, which is 1,000 ms in production, and the result carries a continuation for the next wait.
+`stendar_query` keeps no list of kinds, and the runtime decides which kinds an agent can read. Common kinds are `action.read`, `action.list`, `connections.list`, `authority.control-change.read`, `connections.enrollment-request.read`, `connections.enrollment-request.list`, `authority.standing-authorization.list`, `authority.policy.read`, `authority.emergency.list`, `books.orders.list`, `books.fills.list`, `audit.read`, `audit.verify`, and `doctor.read`. A human-only kind returns `OPERATION_UNKNOWN`. To read the next page, call `stendar_query` again with the same `kind` and `arguments` and pass the result's `nextCursor` as `arguments.cursor`. A wait lasts at most the runtime's `maximumWaitMs`, which is 1,000 ms in production, and the result carries a continuation for the next wait.
 
 Every tool declares all four annotation hints. The hints serve the client's own confirmation prompt and grant no authority. The server registers no prompts, sampling, or Tasks. Its one resource is the approval card app at `ui://stendar/approval-card`, and its one elicitation is the approval card that `stendar_plan_propose` can show as a form. No other MCP input counts as approval.
 
