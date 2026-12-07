@@ -42,6 +42,11 @@ const credentialName = 'verifier-card';
 const cardScope = 'actions:approve-on-card';
 const cardBuy = { quantity: '4', limitPrice: '1' };
 const cardCapAmount = '2';
+const agentCardCap = '100';
+const agentCardFor = '1d';
+const cardApprovalsWarning = `Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to ${agentCardCap}, for ${agentCardFor}.`;
+const offKey = 'card-off-01';
+const offProtocol = '2026-07-28' satisfies McpProtocolRevision;
 const approveKey = 'card-approve-01';
 const appKey = 'card-app-approve-01';
 const appProtocol = '2025-06-18' satisfies McpProtocolRevision;
@@ -54,27 +59,29 @@ const approveReply = { action: 'accept', content: { decision: 'approve' } } as c
 const rejectReply = { action: 'accept', content: { decision: 'reject' } } as const;
 const cardSessions = {
   approvePlan: {
-    session: 'card-04-approve-plan-session.json',
-    stderr: 'card-05-approve-plan-stderr.log',
+    session: 'card-05-approve-plan-session.json',
+    stderr: 'card-06-approve-plan-stderr.log',
   },
-  approve: { session: 'card-06-approve-session.json', stderr: 'card-07-approve-stderr.log' },
+  approve: { session: 'card-07-approve-session.json', stderr: 'card-08-approve-stderr.log' },
   appPlan: {
-    session: 'card-09-app-plan-session.json',
-    stderr: 'card-10-app-plan-stderr.log',
+    session: 'card-10-app-plan-session.json',
+    stderr: 'card-11-app-plan-stderr.log',
   },
-  app: { session: 'card-11-app-session.json', stderr: 'card-12-app-stderr.log' },
+  app: { session: 'card-12-app-session.json', stderr: 'card-13-app-stderr.log' },
   cappedPlan: {
-    session: 'card-16-capped-plan-session.json',
-    stderr: 'card-17-capped-plan-stderr.log',
+    session: 'card-17-capped-plan-session.json',
+    stderr: 'card-18-capped-plan-stderr.log',
   },
   cappedApprove: {
-    session: 'card-18-capped-approve-session.json',
-    stderr: 'card-19-capped-approve-stderr.log',
+    session: 'card-19-capped-approve-session.json',
+    stderr: 'card-20-capped-approve-stderr.log',
   },
   cappedReject: {
-    session: 'card-20-capped-reject-session.json',
-    stderr: 'card-21-capped-reject-stderr.log',
+    session: 'card-21-capped-reject-session.json',
+    stderr: 'card-22-capped-reject-stderr.log',
   },
+  offPlan: { session: 'card-25-off-plan-session.json', stderr: 'card-26-off-plan-stderr.log' },
+  off: { session: 'card-27-off-session.json', stderr: 'card-28-off-stderr.log' },
 } as const;
 
 export interface CardAskObservation {
@@ -92,8 +99,15 @@ interface AppCardObservation {
   readonly final: ActionDetail | null;
 }
 
+export interface CardApprovalsCommandObservation {
+  readonly status: number | null;
+  readonly output: unknown;
+  readonly stderr: string;
+}
+
 export interface ApprovalCardObservation {
   readonly initialAuditVerified: boolean;
+  readonly turnedOn: CardApprovalsCommandObservation;
   readonly approve: CardAskObservation & { readonly final: ActionDetail | null };
   readonly app: AppCardObservation;
   readonly cap: {
@@ -105,6 +119,8 @@ export interface ApprovalCardObservation {
     readonly reject: CardAskObservation;
     readonly final: ActionDetail | null;
   };
+  readonly turnedOff: CardApprovalsCommandObservation;
+  readonly off: CardAskObservation;
   readonly venueRequests: readonly VenueRequestView[];
   readonly eventTypes: readonly string[];
   readonly secretFound: readonly string[];
@@ -214,6 +230,73 @@ const decidedFailures = (
   }
   if (result.next !== null) {
     failures.push(`${label} next was ${JSON.stringify(result.next)}, expected null`);
+  }
+  return failures;
+};
+
+const cardApprovalsSetSchema = z.object({
+  kind: z.literal('set'),
+  setting: z.object({ approvals: z.unknown(), version: z.number() }),
+});
+
+const cardApprovalsSetFailures = (
+  label: string,
+  command: CardApprovalsCommandObservation,
+  approvals: (value: unknown) => boolean,
+): string[] => {
+  const set = cardApprovalsSetSchema.safeParse(command.output);
+  return command.status === 0 && set.success && approvals(set.data.setting.approvals)
+    ? []
+    : [`${label} exited ${String(command.status)} and printed ${JSON.stringify(command.output)}`];
+};
+
+const onWithAgentCap = z.object({
+  kind: z.literal('on'),
+  cap: z.object({ kind: z.literal('bounded'), amount: z.literal(agentCardCap) }),
+  endsAt: z.iso.datetime(),
+});
+
+const turnedOnFailures = ({ turnedOn }: ApprovalCardObservation): string[] => {
+  const failures = cardApprovalsSetFailures(
+    `credential card-approvals --on --cap ${agentCardCap} --for ${agentCardFor}`,
+    turnedOn,
+    (approvals) => onWithAgentCap.safeParse(approvals).success,
+  );
+  const warned = turnedOn.stderr.indexOf(cardApprovalsWarning);
+  const result = turnedOn.stderr.indexOf('Card approvals for ');
+  if (warned === -1 || result === -1 || warned > result) {
+    failures.push(
+      `credential card-approvals --on did not print the warning before its result: ${JSON.stringify(turnedOn.stderr)}`,
+    );
+  }
+  return failures;
+};
+
+const offShowsNoCardFailures = ({ turnedOff, off }: ApprovalCardObservation): string[] => {
+  const failures = cardApprovalsSetFailures(
+    'credential card-approvals --off',
+    turnedOff,
+    (approvals) => JSON.stringify(approvals) === JSON.stringify({ kind: 'off' }),
+  );
+  if (off.elicitations.length !== 0) {
+    failures.push(`the proposal after --off showed ${off.elicitations.length} cards, expected 0`);
+  }
+  const read = proposed(off);
+  if (read.kind === 'not-proposed') {
+    return [...failures, `the propose after --off did not succeed`];
+  }
+  const result = read.proposal;
+  const actionId = result.result.action.id;
+  if (result.card !== undefined) {
+    failures.push(`the propose after --off read card ${JSON.stringify(result.card)}`);
+  }
+  if (result.result.action.state !== 'awaiting_approval') {
+    failures.push(
+      `the action proposed after --off was ${result.result.action.state}, expected awaiting_approval`,
+    );
+  }
+  if (JSON.stringify(result.next) !== JSON.stringify(decisionStep(actionId))) {
+    failures.push(`the next after --off was ${JSON.stringify(result.next)}`);
   }
   return failures;
 };
@@ -426,6 +509,7 @@ export const approvalCardInvariants = (observed: ApprovalCardObservation): Invar
     'card-audit-initial-chain',
     observed.initialAuditVerified ? [] : ['initial audit chain did not verify'],
   ),
+  verdict('card-approvals-turned-on-after-warning', turnedOnFailures(observed)),
   verdict('card-asks-in-the-app', approveAsksFailures(observed)),
   verdict('card-approval-decides-and-executes', approveDecidesFailures(observed)),
   verdict('card-app-shows-terms', appShowsFailures(observed)),
@@ -433,6 +517,7 @@ export const approvalCardInvariants = (observed: ApprovalCardObservation): Invar
   verdict('card-cap-set-and-shown', capFailures(observed)),
   verdict('card-above-cap-offers-reject-only', aboveCapFailures(observed)),
   verdict('card-above-cap-rejection-decides', aboveCapRejectFailures(observed)),
+  verdict('card-approvals-off-shows-no-card', offShowsNoCardFailures(observed)),
   verdict('card-one-venue-submission-per-approval', venueFailures(observed)),
   verdict('card-audit-records-every-decision', auditDecisionFailures(observed)),
   verdict(
@@ -534,6 +619,20 @@ const approveInApp = async (
   };
 };
 
+const cardApprovals = async (
+  context: ScenarioContext,
+  evidence: string,
+  args: readonly string[],
+): Promise<CardApprovalsCommandObservation> => {
+  const command = await runHuman(context, ['credential', 'card-approvals', ...args]);
+  context.writeEvidence(evidence, commandEvidence(command.result));
+  return {
+    status: command.result.status,
+    output: command.output,
+    stderr: command.result.stderr,
+  };
+};
+
 const runApprovalCard = async (context: ScenarioContext): Promise<InvariantResult[]> => {
   context.writeEvidence('card-01-enrollment.json', await enroll(context));
   const initialAuditVerified = await auditVerified(context);
@@ -551,6 +650,14 @@ const runApprovalCard = async (context: ScenarioContext): Promise<InvariantResul
   );
   writeCredentialFile(context, agent.secret, credentialName);
   const agentSession = createAgentSession(context, agent.secret);
+  const turnedOn = await cardApprovals(context, 'card-04-card-approvals-on.json', [
+    agent.credentialId,
+    '--on',
+    '--cap',
+    agentCardCap,
+    '--for',
+    agentCardFor,
+  ]);
 
   const approvePlan = await planFor(context, approveProtocol, cardSessions.approvePlan);
   const approve = await askOnCard(context, {
@@ -565,7 +672,7 @@ const runApprovalCard = async (context: ScenarioContext): Promise<InvariantResul
     approvedId === undefined
       ? null
       : actionDetailSchema.parse(await waitForAction(agentSession, approvedId, ['succeeded']));
-  context.writeEvidence('card-08-approved-final.json', JSON.stringify(approvedFinal));
+  context.writeEvidence('card-09-approved-final.json', JSON.stringify(approvedFinal));
 
   const appPlan = await planFor(context, appProtocol, cardSessions.appPlan);
   const app = await approveInApp(context, appPlan);
@@ -574,7 +681,7 @@ const runApprovalCard = async (context: ScenarioContext): Promise<InvariantResul
     appId === undefined
       ? null
       : actionDetailSchema.parse(await waitForAction(agentSession, appId, ['succeeded']));
-  context.writeEvidence('card-13-app-approved-final.json', JSON.stringify(appFinal));
+  context.writeEvidence('card-14-app-approved-final.json', JSON.stringify(appFinal));
 
   const capSet = await runHuman(context, [
     'approval-settings',
@@ -583,9 +690,9 @@ const runApprovalCard = async (context: ScenarioContext): Promise<InvariantResul
     '--max',
     cardCapAmount,
   ]);
-  context.writeEvidence('card-14-cap-set.json', commandEvidence(capSet.result));
+  context.writeEvidence('card-15-cap-set.json', commandEvidence(capSet.result));
   const capShow = await runHuman(context, ['approval-settings', 'card-cap', 'show']);
-  context.writeEvidence('card-15-cap-show.json', commandEvidence(capShow.result));
+  context.writeEvidence('card-16-cap-show.json', commandEvidence(capShow.result));
 
   const cappedPlan = await planFor(context, cappedProtocol, cardSessions.cappedPlan);
   const cappedApprove = await askOnCard(context, {
@@ -605,12 +712,25 @@ const runApprovalCard = async (context: ScenarioContext): Promise<InvariantResul
   const cappedId = actionIdOf(cappedReject);
   const cappedFinal =
     cappedId === undefined ? null : await readActionDetail(agentSession, cappedId);
-  context.writeEvidence('card-22-rejected-final.json', JSON.stringify(cappedFinal));
+  context.writeEvidence('card-23-rejected-final.json', JSON.stringify(cappedFinal));
+
+  const turnedOff = await cardApprovals(context, 'card-24-card-approvals-off.json', [
+    agent.credentialId,
+    '--off',
+  ]);
+  const offPlan = await planFor(context, offProtocol, cardSessions.offPlan);
+  const off = await askOnCard(context, {
+    protocol: offProtocol,
+    plan: offPlan,
+    idempotencyKey: offKey,
+    reply: approveReply,
+    artifacts: cardSessions.off,
+  });
 
   const venue = await venueRecord(context);
-  context.writeEvidence('card-23-venue-record.json', JSON.stringify(venue));
+  context.writeEvidence('card-29-venue-record.json', JSON.stringify(venue));
   const eventTypes = await auditEventTypes(context);
-  context.writeEvidence('card-24-audit-event-types.json', JSON.stringify(eventTypes));
+  context.writeEvidence('card-30-audit-event-types.json', JSON.stringify(eventTypes));
   const secretFound = Object.values(cardSessions)
     .flatMap(({ session, stderr }) => [session, stderr])
     .filter((artifact) => {
@@ -619,16 +739,19 @@ const runApprovalCard = async (context: ScenarioContext): Promise<InvariantResul
     });
   const finalAuditVerified = await auditVerified(context);
   context.writeEvidence(
-    'card-25-audit-final.json',
+    'card-31-audit-final.json',
     JSON.stringify({ verified: finalAuditVerified }),
   );
 
   return approvalCardInvariants({
     initialAuditVerified,
+    turnedOn,
     approve: { ...approve, final: approvedFinal },
     app: { ...app, final: appFinal },
     cap: { setPrinted: commandOutputKind(capSet), shown: capShow.output },
     capped: { approve: cappedApprove, reject: cappedReject, final: cappedFinal },
+    turnedOff,
+    off,
     venueRequests: venue.requests,
     eventTypes,
     secretFound,
@@ -640,6 +763,7 @@ export const approvalCardScenario: ScenarioModule = {
   name: 'approval-card',
   invariantIds: [
     'card-audit-initial-chain',
+    'card-approvals-turned-on-after-warning',
     'card-asks-in-the-app',
     'card-approval-decides-and-executes',
     'card-app-shows-terms',
@@ -647,6 +771,7 @@ export const approvalCardScenario: ScenarioModule = {
     'card-cap-set-and-shown',
     'card-above-cap-offers-reject-only',
     'card-above-cap-rejection-decides',
+    'card-approvals-off-shows-no-card',
     'card-one-venue-submission-per-approval',
     'card-audit-records-every-decision',
     'card-no-credential-secret',
@@ -665,28 +790,34 @@ export const approvalCardScenario: ScenarioModule = {
     'card-01-enrollment.json',
     'card-02-audit-initial.json',
     'card-03-credential-issue.json',
+    'card-04-card-approvals-on.json',
     cardSessions.approvePlan.session,
     cardSessions.approvePlan.stderr,
     cardSessions.approve.session,
     cardSessions.approve.stderr,
-    'card-08-approved-final.json',
+    'card-09-approved-final.json',
     cardSessions.appPlan.session,
     cardSessions.appPlan.stderr,
     cardSessions.app.session,
     cardSessions.app.stderr,
-    'card-13-app-approved-final.json',
-    'card-14-cap-set.json',
-    'card-15-cap-show.json',
+    'card-14-app-approved-final.json',
+    'card-15-cap-set.json',
+    'card-16-cap-show.json',
     cardSessions.cappedPlan.session,
     cardSessions.cappedPlan.stderr,
     cardSessions.cappedApprove.session,
     cardSessions.cappedApprove.stderr,
     cardSessions.cappedReject.session,
     cardSessions.cappedReject.stderr,
-    'card-22-rejected-final.json',
-    'card-23-venue-record.json',
-    'card-24-audit-event-types.json',
-    'card-25-audit-final.json',
+    'card-23-rejected-final.json',
+    'card-24-card-approvals-off.json',
+    cardSessions.offPlan.session,
+    cardSessions.offPlan.stderr,
+    cardSessions.off.session,
+    cardSessions.off.stderr,
+    'card-29-venue-record.json',
+    'card-30-audit-event-types.json',
+    'card-31-audit-final.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'verification-entry', venueConfiguration: baseVenueConfiguration() },

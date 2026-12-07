@@ -11,6 +11,8 @@ import {
 const approvedId = 'act_0123456789abcdef0123456789abcdef';
 const cappedId = 'act_fedcba9876543210fedcba9876543210';
 const appId = 'act_00112233445566778899aabbccddeeff';
+const offId = 'act_99887766554433221100ffeeddccbbaa';
+const credentialId = `ncr_${'a'.repeat(32)}`;
 const decide = (actionId: string) => `stendar proposals decide ${actionId}`;
 
 const ask = (input: {
@@ -70,8 +72,31 @@ const action = (id: string, state: string, terminalCause: string | null, filled:
     financialResult: filled === null ? null : { filledQuantity: filled },
   }) as unknown as NonNullable<ApprovalCardObservation['approve']['final']>;
 
+const turnedOnStderr = `Warning: card approvals turn on for Verifier card agent (${credentialId}). Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 100, for 1d. Stendar records that answer as your approval.\nCard approvals for Verifier card agent (${credentialId}): card approvals on, agent cap 100 per card, until 2026-11-16T12:00:00.000Z.\n`;
+
+const setTo = (approvals: unknown) => ({
+  kind: 'set',
+  credentialId,
+  setting: { approvals, version: 1 },
+});
+
+const offNext = {
+  kind: 'human-step',
+  command: decide(offId),
+  guidance: `A human decides with \`${decide(offId)}\`, or in a messaging channel if one offers this decision.`,
+};
+
 const passing: ApprovalCardObservation = {
   initialAuditVerified: true,
+  turnedOn: {
+    status: 0,
+    output: setTo({
+      kind: 'on',
+      cap: { kind: 'bounded', amount: '100' },
+      endsAt: '2026-11-16T12:00:00.000Z',
+    }),
+    stderr: turnedOnStderr,
+  },
   approve: {
     ...ask({
       protocol: '2026-07-28',
@@ -167,6 +192,27 @@ const passing: ApprovalCardObservation = {
     }),
     final: action(cappedId, 'denied', 'rejected', null),
   },
+  turnedOff: { status: 0, output: setTo({ kind: 'off' }), stderr: '' },
+  off: {
+    protocol: '2026-07-28',
+    elicitations: [],
+    proposal: {
+      name: 'stendar_plan_propose',
+      arguments: {},
+      isError: false,
+      structuredContent: {
+        outcome: 'succeeded',
+        result: {
+          kind: 'accepted',
+          action: { id: offId, state: 'awaiting_approval' },
+          replayed: false,
+        },
+        next: offNext,
+      },
+      text: '{}',
+      textBytes: 2,
+    },
+  },
   venueRequests: [
     { kind: 'submit', correlationId: approvedId },
     { kind: 'submit', correlationId: appId },
@@ -235,5 +281,33 @@ describe('approval card scenario', () => {
         },
       }),
     ).toEqual(['card-app-shows-terms']);
+  });
+
+  it('fails only card-approvals-turned-on-after-warning when the warning prints after the setting turns on', () => {
+    const [warning, result] = turnedOnStderr.trimEnd().split('\n');
+    expect(
+      failed({
+        ...passing,
+        turnedOn: { ...passing.turnedOn, stderr: `${result}\n${warning}\n` },
+      }),
+    ).toEqual(['card-approvals-turned-on-after-warning']);
+  });
+
+  it('fails only card-approvals-off-shows-no-card when a card still asks after card approvals turn off', () => {
+    expect(
+      failed({
+        ...passing,
+        off: ask({
+          protocol: '2026-07-28',
+          choices: ['approve', 'reject'],
+          message: 'Stendar asks you to approve: Buy 4 BTC-USD',
+          actionId: offId,
+          state: 'awaiting_approval',
+          replayed: false,
+          next: null,
+          card: decidedCard('approved_once', offId, 'scheduled'),
+        }),
+      }),
+    ).toEqual(['card-approvals-off-shows-no-card']);
   });
 });
