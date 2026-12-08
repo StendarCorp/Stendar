@@ -1,9 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 
-import { requestDaemonJson } from './daemon-http.js';
 import { inheritedProcessEnvironment } from './process-environment.js';
 import { runProductCommand } from './product-command.js';
 import { driveTerminal, type TerminalResult } from './terminal-driver.js';
@@ -23,11 +22,49 @@ export const unparsed: Unparsed = {
 
 export const isUnparsed = (value: unknown): value is Unparsed => value === unparsed;
 
+export const fileText = (path: string): string | undefined =>
+  existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+
+export const parsedJson = (text: string | undefined): unknown => {
+  if (text === undefined) return unparsed;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return unparsed;
+  }
+};
+
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   isRecord(value) ? value : undefined;
+
+export const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+export const serialized = (value: unknown): string => JSON.stringify(value);
+
+const decimalScale = 18;
+export const decimalUnit = 10n ** BigInt(decimalScale);
+
+export const decimalUnits = (text: string): bigint | undefined => {
+  const match = /^(0|[1-9][0-9]*)(?:\.([0-9]+))?$/u.exec(text);
+  const fraction = match?.[2] ?? '';
+  if (match?.[1] === undefined || fraction.length > decimalScale) return undefined;
+  return BigInt(match[1]) * decimalUnit + BigInt(fraction.padEnd(decimalScale, '0'));
+};
+
+export const decimalText = (units: bigint): string => {
+  const whole = units / decimalUnit;
+  const fraction = (units % decimalUnit).toString().padStart(decimalScale, '0').replace(/0+$/u, '');
+  return fraction.length === 0 ? whole.toString() : `${whole.toString()}.${fraction}`;
+};
+
+export const sameAmount = (actual: string | null | undefined, expected: string): boolean => {
+  if (actual === null || actual === undefined) return false;
+  const units = decimalUnits(actual);
+  return units !== undefined && units === decimalUnits(expected);
+};
 
 const evidenceNamePattern = /^[A-Za-z0-9._-]{1,128}$/;
 export const verifierUnlockPassphrase = 'verify-stendar scratch installation custody';
@@ -54,26 +91,7 @@ export function verdict(id: string, failures: readonly string[]): InvariantResul
   return failures.length === 0 ? passed(id) : failed(id, failures.join('; '));
 }
 
-export async function runAuthenticatedDaemonJson(
-  context: Pick<ScenarioContext, 'baseUrl' | 'daemonToken' | 'signal'>,
-  path: string,
-  options: {
-    readonly method?: 'GET' | 'POST';
-    readonly query?: Readonly<Record<string, string | undefined>>;
-    readonly body?: unknown;
-  } = {},
-): Promise<string> {
-  const value = await requestDaemonJson({
-    baseUrl: context.baseUrl,
-    path,
-    token: context.daemonToken,
-    signal: context.signal,
-    ...options,
-  });
-  return JSON.stringify(value);
-}
-
-export function createEvidenceWriter(evidenceRoot: string): (name: string, body: string) => void {
+function createEvidenceWriter(evidenceRoot: string): (name: string, body: string) => void {
   return (name, body) => {
     if (!evidenceNamePattern.test(name)) {
       throw new Error('evidence file name rejected');

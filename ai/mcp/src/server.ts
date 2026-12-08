@@ -26,9 +26,8 @@ import {
   reportDaemonRun,
   type DaemonRunHost,
   type DaemonRunState,
-  systemInstallationPresent,
   systemRuntimeLocked,
-  readInstallationProfileRecord,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
 import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
@@ -38,7 +37,13 @@ import {
   proposalCardAnswerContract,
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
-import { isPostHandlerInvocationRejectionCode } from '@stendar/control/contracts';
+import {
+  isPostHandlerInvocationRejectionCode,
+  OperationLifecycleSchema,
+  recoversByIdempotencyKey,
+  type KeyRecoveryLifecycle,
+  type OperationLifecycle,
+} from '@stendar/control/contracts';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
   BlockerSchema,
@@ -55,7 +60,7 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
 import { identitySelfReadContract } from '@stendar/control/identity/operations';
-import { resolveInstallationLayout, agentConfigDirectory } from '@stendar/control/lifecycle';
+import { agentConfigDirectory } from '@stendar/control/lifecycle';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { ResourceUnavailable } from '@stendar/control/resources';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
@@ -101,7 +106,7 @@ export type InstallationConnector = (
   input: Parameters<typeof createInstallationClient>[0],
 ) => ClientProtocolClient;
 
-export interface MCPServerHost extends DaemonRunHost {
+interface MCPServerHost extends DaemonRunHost {
   readonly kernelRelease: () => string;
 }
 
@@ -130,7 +135,7 @@ const SERVER_INSTRUCTIONS = [
   'Follow the continuation timing.',
 ].join('\n');
 
-const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
+export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
 const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
 const CAPABILITIES_TOOL = 'stendar_capabilities';
 const CAPABILITIES_FACILITY = 'capabilities';
@@ -323,39 +328,115 @@ const QueryInputSchema = z
     message: 'recover names its record by key and takes no arguments',
   });
 
-const LOST_CHECK_GUIDANCE = [
+type NewKeyRepeat =
+  | { readonly kind: 'new-call' }
+  | { readonly kind: 'can-record-second'; readonly record: 'request' | 'stop' };
+
+interface KeyAdvice {
+  readonly sameKey: readonly string[];
+  readonly newKey: NewKeyRepeat;
+}
+
+const newKeySentence = (repeat: NewKeyRepeat): string => {
+  const opening = 'A repeat under a new idempotencyKey starts a new call';
+  switch (repeat.kind) {
+    case 'new-call':
+      return `${opening}.`;
+    case 'can-record-second':
+      return `${opening}, which can record a second ${repeat.record}.`;
+  }
+};
+
+const SAME_KEY_RECORD = [
+  "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
+];
+
+const STARTS_NEW_CALL: KeyAdvice = { sameKey: SAME_KEY_RECORD, newKey: { kind: 'new-call' } };
+
+const CAN_RECORD_SECOND_REQUEST: KeyAdvice = {
+  sameKey: SAME_KEY_RECORD,
+  newKey: { kind: 'can-record-second', record: 'request' },
+};
+
+const keyAdvice = (advice: KeyAdvice): readonly string[] => [
+  ...advice.sameKey,
+  newKeySentence(advice.newKey),
+];
+
+const LOST_CHECK_SENTENCES = [
   'The call was sent and its answer was lost, so it may have taken effect.',
   'Check it with stendar_query and these arguments before anything else.',
-  'Do not call the tool again, with this idempotencyKey or a new one: a check that finds nothing yet does not show that the call never took effect.',
-  'If the check still finds nothing, tell the human what you asked for.',
-].join(' ');
+];
 
-const LostCheckSchema = z
-  .object({
-    kind: z.literal('check'),
-    tool: z.literal(QUERY_TOOL),
-    arguments: z.union([
-      z.object({ kind: OperationIdSchema, recover: QueryRecoverSchema }).strict(),
-      z.object({ kind: OperationIdSchema, arguments: QueryArgumentsSchema }).strict(),
-    ]),
-    guidance: z.literal(LOST_CHECK_GUIDANCE),
-  })
-  .strict();
+const lostCheckGuidance = (advice: KeyAdvice): string =>
+  [...LOST_CHECK_SENTENCES, ...keyAdvice(advice)].join(' ');
 
-const LostSchema = z
-  .object({
-    outcome: z.literal('lost'),
-    error: z
-      .object({
-        code: z.literal('response_lost'),
-        retryable: z.literal(false),
-        requestId: RecoveryRequestSchema.shape.requestId,
-        idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
-      })
-      .strict(),
-    next: LostCheckSchema,
-  })
-  .strict();
+const LostCheckArgumentsSchema = z.union([
+  z.object({ kind: OperationIdSchema, recover: QueryRecoverSchema }).strict(),
+  z.object({ kind: OperationIdSchema, arguments: QueryArgumentsSchema }).strict(),
+]);
+
+type LostCheckArguments = z.infer<typeof LostCheckArgumentsSchema>;
+
+interface KeyedCall extends KeyAdvice {
+  readonly contract: DurableContract;
+  readonly check: LostCheckArguments | null;
+}
+
+const keyedCall = <Contract extends DurableContract>(
+  contract: Contract,
+  advice: KeyAdvice,
+  ...afterLoss: Contract['lifecycle'] extends KeyRecoveryLifecycle
+    ? []
+    : [check: LostCheckArguments]
+): KeyedCall => {
+  const [check] = afterLoss;
+  return { ...advice, contract, check: check ?? null };
+};
+
+const KEYED_CALLS = {
+  [PLAN_PROPOSE_TOOL]: keyedCall(actionProposeContract, STARTS_NEW_CALL),
+  [CONTROL_REQUEST_TOOL]: keyedCall(controlChangeCreateContract, CAN_RECORD_SECOND_REQUEST),
+  [CONNECTION_REQUEST_TOOL]: keyedCall(enrollmentRequestCreateContract, CAN_RECORD_SECOND_REQUEST),
+  [ACTION_CANCEL_TOOL]: keyedCall(actionCancelContract, STARTS_NEW_CALL),
+  [EMERGENCY_STOP_TOOL]: keyedCall(
+    emergencyStopContract,
+    {
+      sameKey: [
+        'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
+        'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+      ],
+      newKey: { kind: 'can-record-second', record: 'stop' },
+    },
+    { kind: emergencyListContract.operationId, arguments: {} },
+  ),
+};
+
+const keyedCallOf = (operationId: OperationReference['operationId']): KeyedCall | undefined =>
+  Object.values(KEYED_CALLS).find((call) => call.contract.operationId === operationId);
+
+const keyedLostSchema = (advice: KeyAdvice) =>
+  z
+    .object({
+      outcome: z.literal('lost'),
+      error: z
+        .object({
+          code: z.literal('response_lost'),
+          retryable: z.literal(true),
+          requestId: RecoveryRequestSchema.shape.requestId,
+          idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
+        })
+        .strict(),
+      next: z
+        .object({
+          kind: z.literal('check'),
+          tool: z.literal(QUERY_TOOL),
+          arguments: LostCheckArgumentsSchema,
+          guidance: z.literal(lostCheckGuidance(advice)),
+        })
+        .strict(),
+    })
+    .strict();
 
 const UnkeyedLostSchema = z
   .object({
@@ -408,7 +489,8 @@ const QUERY_DESCRIPTION = [
   'Read any Stendar state this agent can see.',
   'Pass a read operation ID as kind and its arguments.',
   "To read the next page, call stendar_query again with the same kind and arguments and pass the result's nextCursor as arguments.cursor.",
-  'Common kinds: action.read, action.list, authority.control-change.read, connections.enrollment-request.read, authority.standing-authorization.list, authority.policy.read, authority.emergency.list, books.orders.list, books.fills.list, audit.read, audit.verify, and doctor.read.',
+  'Common kinds: action.read, action.list, connections.list, exchange.quote.read, authority.control-change.read, connections.enrollment-request.read, authority.standing-authorization.list, authority.policy.read, authority.emergency.list, books.orders.list, books.fills.list, audit.read, audit.verify, and doctor.read.',
+  "For a pair's current price, query exchange.quote.read with bindingId set to a connections.list entry's connectionId, that entry's accountId, and the pair's baseAsset and quoteAsset: it returns the venue's bid and ask.",
   'With wait, it first waits up to the runtime maximum for one durable record to change after lastObservedVersion, then reads.',
   "With recover, it checks a call whose answer was lost: pass that call's operation ID as kind and its idempotencyKey, and the result is record-recovered with the record to follow, or not-found-yet.",
   'Creates no state.',
@@ -548,7 +630,7 @@ const [planProposeSucceeded, ...planProposeOtherVariants] = operationVariants(
 const PlanProposeEnvelopeSchema = z.discriminatedUnion('outcome', [
   planProposeSucceeded.extend({ card: CardOutcomeSchema.optional() }),
   ...planProposeOtherVariants,
-  LostSchema.extend(planProposeIdentity),
+  keyedLostSchema(KEYED_CALLS[PLAN_PROPOSE_TOOL]).extend(planProposeIdentity),
 ]);
 
 const controlRequestIdentity = operationIdentity(
@@ -562,7 +644,7 @@ const ControlRequestEnvelopeSchema = z.discriminatedUnion('outcome', [
     controlChangeCreateContract,
     CONTROL_REQUEST_OUTCOMES,
   ),
-  LostSchema.extend(controlRequestIdentity),
+  keyedLostSchema(KEYED_CALLS[CONTROL_REQUEST_TOOL]).extend(controlRequestIdentity),
 ]);
 
 const connectionRequestIdentity = operationIdentity(
@@ -576,7 +658,7 @@ const ConnectionRequestEnvelopeSchema = z.discriminatedUnion('outcome', [
     enrollmentRequestCreateContract,
     CONNECTION_REQUEST_OUTCOMES,
   ),
-  LostSchema.extend(connectionRequestIdentity),
+  keyedLostSchema(KEYED_CALLS[CONNECTION_REQUEST_TOOL]).extend(connectionRequestIdentity),
 ]);
 
 const actionCancelIdentity = operationIdentity(
@@ -586,7 +668,7 @@ const actionCancelIdentity = operationIdentity(
 
 const ActionCancelEnvelopeSchema = z.discriminatedUnion('outcome', [
   ...operationVariants(actionCancelIdentity, actionCancelContract, ACTION_CANCEL_OUTCOMES),
-  LostSchema.extend(actionCancelIdentity),
+  keyedLostSchema(KEYED_CALLS[ACTION_CANCEL_TOOL]).extend(actionCancelIdentity),
 ]);
 
 const emergencyStopIdentity = operationIdentity(
@@ -596,7 +678,7 @@ const emergencyStopIdentity = operationIdentity(
 
 const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
   ...operationVariants(emergencyStopIdentity, emergencyStopContract, EMERGENCY_STOP_OUTCOMES),
-  LostSchema.extend(emergencyStopIdentity),
+  keyedLostSchema(KEYED_CALLS[EMERGENCY_STOP_TOOL]).extend(emergencyStopIdentity),
 ]);
 
 const recoverableKey = (operationId: OperationReference['operationId'], input: z.ZodObject) => {
@@ -648,12 +730,20 @@ const ActionCancelInputSchema = withoutCallerRequestId(actionCancelContract);
 const EmergencyStopInputSchema = withoutCallerRequestId(emergencyStopContract);
 
 const KEYED_CALL_SENTENCES = [
-  'Give each call a new idempotencyKey of your own.',
-  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run instead of calling this tool again.',
+  'Give each new change a new idempotencyKey of your own.',
+  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
+];
+
+const keyedCallAdvice = (advice: KeyAdvice): readonly string[] => [
+  ...KEYED_CALL_SENTENCES,
+  ...keyAdvice(advice),
 ];
 
 const EXCHANGE_PLAN_DESCRIPTION = [
   'Plan an exchange order on an execution binding.',
+  'Take bindingId and accountId from a connections.list query: the connectionId is the bindingId.',
+  "A market order may leave out worstPrice, and Stendar sets it from the live quote plus the owner's margin; the preview says so.",
+  "To see the price first, or to choose a limit price or worstPrice from it, query exchange.quote.read with the same bindingId, accountId, baseAsset and quoteAsset: it returns the venue's bid and ask.",
   'Returns an inert plan with its planId, planDigest, preview, validity, and the informative policy expectation.',
   'Creates an inert plan and moves no money.',
   'Show the user the preview, then call stendar_plan_propose with the planId and planDigest.',
@@ -683,7 +773,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
   'Creates an action that may execute at once if policy allows it or a standing authorization covers it. Live trading controls still apply.',
   'One plan makes one action: proposing the same plan again under a new idempotencyKey returns that action with replayed true and places no second order.',
   'To trade again, store a new plan with stendar_exchange_plan.',
-  ...KEYED_CALL_SENTENCES,
+  ...keyedCallAdvice(KEYED_CALLS[PLAN_PROPOSE_TOOL]),
   'When the action waits for a human and this app shows approval cards, the human may be asked on a card here, and card reports the answer.',
   'Otherwise next names where the human decides.',
   'Follow the action with stendar_query.',
@@ -692,7 +782,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
 const CONTROL_REQUEST_DESCRIPTION = [
   'Ask a human for a control change, such as a standing authorization or a policy change.',
   'Creates an inert control-change request, which grants nothing until a human accepts it.',
-  ...KEYED_CALL_SENTENCES,
+  ...keyedCallAdvice(KEYED_CALLS[CONTROL_REQUEST_TOOL]),
   'While the request is pending, next names where the human decides.',
   'Follow the request with stendar_query.',
 ].join(' ');
@@ -701,7 +791,7 @@ const CONNECTION_REQUEST_DESCRIPTION = [
   'Ask a human to connect a provider account, such as Coinbase, for a connector and rail.',
   'Creates an inert enrollment request, which holds no secret and grants nothing.',
   'A human enters the key in the Stendar CLI. Never ask for, receive, or relay the key.',
-  ...KEYED_CALL_SENTENCES,
+  ...keyedCallAdvice(KEYED_CALLS[CONNECTION_REQUEST_TOOL]),
   'While the request is pending, next names the CLI command the human runs and the setup guide when the connector has one.',
   'Follow the request with stendar_query of connections.enrollment-request.read.',
 ].join(' ');
@@ -709,7 +799,7 @@ const CONNECTION_REQUEST_DESCRIPTION = [
 const ACTION_CANCEL_DESCRIPTION = [
   'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
   'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
-  ...KEYED_CALL_SENTENCES,
+  ...keyedCallAdvice(KEYED_CALLS[ACTION_CANCEL_TOOL]),
   'Follow the action with stendar_query.',
 ].join(' ');
 
@@ -717,7 +807,7 @@ const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
   'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
-  ...KEYED_CALL_SENTENCES,
+  ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
 ].join(' ');
 
@@ -896,9 +986,20 @@ type Read<T> =
   | { readonly kind: 'read'; readonly value: T }
   | { readonly kind: 'stopped'; readonly failure: Failure };
 
+const DescribedRecoverySchema = z
+  .object({
+    lifecycle: z.object({ recovery: OperationLifecycleSchema.shape.recovery }).loose(),
+  })
+  .loose();
+
+interface DescribedOperation {
+  readonly contract: OperationReference;
+  readonly recoverable: boolean;
+}
+
 interface DescribedContracts {
   catalogRevision: string | undefined;
-  readonly contracts: Map<string, OperationReference>;
+  readonly contracts: Map<string, DescribedOperation>;
 }
 
 interface ReadSession {
@@ -930,7 +1031,7 @@ const openSession = async (
 };
 
 type Description =
-  | { readonly kind: 'described'; readonly contract: OperationReference }
+  | ({ readonly kind: 'described' } & DescribedOperation)
   | { readonly kind: 'undescribed' };
 
 const describedContract = async (
@@ -940,11 +1041,24 @@ const describedContract = async (
   const { described } = session;
   const cacheMatchesSession = () => described.catalogRevision === session.catalogRevision;
   const cached = cacheMatchesSession() ? described.contracts.get(operationId) : undefined;
-  if (cached !== undefined) return { kind: 'described', contract: cached };
+  if (cached !== undefined) return { kind: 'described', ...cached };
   const description = await session.client.describe(operationId);
   if (description.kind !== 'operation-described') return { kind: 'undescribed' };
-  if (cacheMatchesSession()) described.contracts.set(operationId, description.contract);
-  return { kind: 'described', contract: description.contract };
+  const artifact = DescribedRecoverySchema.safeParse(description.artifact);
+  if (!artifact.success) {
+    throw new ClientProtocolError({
+      status: 200,
+      code: 'MALFORMED_RESPONSE',
+      message: 'described contract has no lifecycle recovery',
+      cause: artifact.error,
+    });
+  }
+  const operation = {
+    contract: description.contract,
+    recoverable: recoversByIdempotencyKey(artifact.data.lifecycle),
+  };
+  if (cacheMatchesSession()) described.contracts.set(operationId, operation);
+  return { kind: 'described', ...operation };
 };
 
 const rejectionError = (rejection: InvocationRejected): RejectionError => ({
@@ -1068,6 +1182,33 @@ const unknownQueryKind = rejected(
   null,
 );
 
+const NOT_RECOVERABLE = 'This operation cannot be looked up by idempotencyKey.';
+
+const unrecoverableMessage = (operationId: OperationReference['operationId']): string => {
+  const check = keyedCallOf(operationId)?.check ?? null;
+  return check === null
+    ? NOT_RECOVERABLE
+    : `${NOT_RECOVERABLE} Check it with ${QUERY_TOOL} of ${check.kind}.`;
+};
+
+const unrecoverableKind = (operationId: OperationReference['operationId']): Failure =>
+  rejected(
+    {
+      code: 'INPUT_INVALID',
+      retryable: false,
+      fieldIssues: [
+        {
+          revision: FIELD_ISSUE_ENVELOPE_REVISION,
+          kind: 'field-issue',
+          path: ['recover'],
+          code: 'INPUT_INVALID',
+          message: unrecoverableMessage(operationId),
+        },
+      ],
+    },
+    null,
+  );
+
 const renameQueryKindIssues = (result: InvocationResult): InvocationResult =>
   result.kind === 'invocation-rejected'
     ? {
@@ -1124,13 +1265,15 @@ const awaitRecord = async (input: {
   };
 };
 
-const NOT_FOUND_YET = [
-  'No record for this idempotencyKey is found yet.',
-  'The call may still be running, so this does not show that it never took effect.',
-  'Do not call the tool again. Check later with the same stendar_query arguments.',
-].join(' ');
+const notFoundYet = (operationId: OperationReference['operationId']): string =>
+  [
+    'No record for this idempotencyKey is found yet.',
+    'The call may still be running, so this does not show that it never took effect.',
+    ...keyAdvice(keyedCallOf(operationId) ?? STARTS_NEW_CALL),
+  ].join(' ');
 
 const recoveredByKey = (input: {
+  readonly operationId: OperationReference['operationId'];
   readonly recovered: RecoveryResult;
   readonly maximumWaitMs: number;
   readonly now: () => Date;
@@ -1138,7 +1281,7 @@ const recoveredByKey = (input: {
   if (input.recovered.kind === 'record-unknown') {
     return {
       outcome: 'succeeded',
-      result: { kind: 'not-found-yet', guidance: NOT_FOUND_YET },
+      result: { kind: 'not-found-yet', guidance: notFoundYet(input.operationId) },
       wait: null,
       continuation: null,
       next: null,
@@ -1175,10 +1318,12 @@ const runQuery = async (
   if (description.kind === 'undescribed') return unknownQueryKind;
   const requestId = randomUUID();
   if (input.recover !== undefined) {
+    if (!description.recoverable) return unrecoverableKind(input.kind);
     if (!capabilities.facilities.includes('recover')) {
       return rejected({ code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] }, null);
     }
     return recoveredByKey({
+      operationId: input.kind,
       recovered: await client.recover({
         operationId: input.kind,
         idempotencyKey: input.recover.idempotencyKey,
@@ -1218,7 +1363,7 @@ const runQuery = async (
   };
 };
 
-type Lost = z.infer<typeof LostSchema>;
+type Lost = z.infer<ReturnType<typeof keyedLostSchema>>;
 type UnkeyedLost = z.infer<typeof UnkeyedLostSchema>;
 type Unavailable = z.infer<typeof UnavailableSchema>;
 
@@ -1253,21 +1398,24 @@ const unkeyedResponseLost: UnkeyedLost = {
   next: null,
 };
 
-type LostCheckArguments = z.infer<typeof LostCheckSchema>['arguments'];
+interface LostCheck {
+  readonly arguments: LostCheckArguments;
+  readonly guidance: string;
+}
 
 const responseLost = (input: {
   readonly requestId: string;
   readonly idempotencyKey: string;
-  readonly check: LostCheckArguments;
+  readonly check: LostCheck;
 }): Lost => ({
   outcome: 'lost',
   error: {
     code: 'response_lost',
-    retryable: false,
+    retryable: true,
     requestId: input.requestId,
     idempotencyKey: input.idempotencyKey,
   },
-  next: { kind: 'check', tool: QUERY_TOOL, arguments: input.check, guidance: LOST_CHECK_GUIDANCE },
+  next: { kind: 'check', tool: QUERY_TOOL, ...input.check },
 });
 
 const humanStep = (command: string, guidance: string): NextStep => ({
@@ -1348,14 +1496,8 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
 interface DurableContract {
   readonly operationId: OperationReference['operationId'];
   readonly input: z.ZodType<{ readonly idempotencyKey: string }>;
-  readonly lifecycle: { readonly recovery: { readonly kind: string } };
+  readonly lifecycle: Pick<OperationLifecycle, 'recovery'>;
 }
-
-type ReadAfterLoss<Contract extends DurableContract> = Contract extends {
-  readonly lifecycle: { readonly recovery: { readonly kind: 'idempotency-binding' } };
-}
-  ? []
-  : [read: LostCheckArguments];
 
 type Invocation =
   | { readonly kind: 'unkeyed'; readonly input: unknown }
@@ -1363,24 +1505,22 @@ type Invocation =
       readonly kind: 'keyed';
       readonly input: unknown;
       readonly idempotencyKey: string;
-      readonly lostCheck: LostCheckArguments;
+      readonly lostCheck: LostCheck;
     };
 
 const durableInvocation =
-  <Contract extends DurableContract>(
-    contract: Contract,
-    input: object,
-    ...afterLoss: ReadAfterLoss<Contract>
-  ) =>
+  (call: KeyedCall, input: object) =>
   (requestId: string): Invocation => {
-    const parsed = contract.input.parse({ ...input, callerRequestId: requestId });
+    const parsed = call.contract.input.parse({ ...input, callerRequestId: requestId });
     const { idempotencyKey } = parsed;
-    const [read] = afterLoss;
     return {
       kind: 'keyed',
       input: parsed,
       idempotencyKey,
-      lostCheck: read ?? { kind: contract.operationId, recover: { idempotencyKey } },
+      lostCheck: {
+        arguments: call.check ?? { kind: call.contract.operationId, recover: { idempotencyKey } },
+        guidance: lostCheckGuidance(call),
+      },
     };
   };
 
@@ -1461,11 +1601,10 @@ const withRuntime = async <T>(
   if (config.credentialName === undefined) {
     return blocked({ code: 'credential_not_configured', retryable: false }, SETUP_STEP);
   }
-  const layout = resolveInstallationLayout({
+  const layout = resolveRunningInstallationLayout({
     platform: config.platform,
     env: config.env,
-    systemInstallation: config.systemInstallation ?? systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
+    systemInstallation: config.systemInstallation,
   });
   if (layout.kind !== 'located') return runtimeTrustInvalid;
   if (layout.profile === 'system' && (config.runtimeLocked ?? systemRuntimeLocked)()) {
@@ -1774,7 +1913,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: actionProposeContract,
-          invocation: durableInvocation(actionProposeContract, input),
+          invocation: durableInvocation(KEYED_CALLS[PLAN_PROPOSE_TOOL], input),
           outcomes: PLAN_PROPOSE_OUTCOMES,
           next: proposalNext,
         });
@@ -1831,7 +1970,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: controlChangeCreateContract,
-          invocation: durableInvocation(controlChangeCreateContract, input),
+          invocation: durableInvocation(KEYED_CALLS[CONTROL_REQUEST_TOOL], input),
           outcomes: CONTROL_REQUEST_OUTCOMES,
           next: controlRequestNext,
         }),
@@ -1864,7 +2003,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: enrollmentRequestCreateContract,
-          invocation: durableInvocation(enrollmentRequestCreateContract, input),
+          invocation: durableInvocation(KEYED_CALLS[CONNECTION_REQUEST_TOOL], input),
           outcomes: CONNECTION_REQUEST_OUTCOMES,
           next: connectionRequestNext,
         }),
@@ -1897,7 +2036,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: actionCancelContract,
-          invocation: durableInvocation(actionCancelContract, input),
+          invocation: durableInvocation(KEYED_CALLS[ACTION_CANCEL_TOOL], input),
           outcomes: ACTION_CANCEL_OUTCOMES,
           next: () => null,
         }),
@@ -1930,10 +2069,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: emergencyStopContract,
-          invocation: durableInvocation(emergencyStopContract, input, {
-            kind: emergencyListContract.operationId,
-            arguments: {},
-          }),
+          invocation: durableInvocation(KEYED_CALLS[EMERGENCY_STOP_TOOL], input),
           outcomes: EMERGENCY_STOP_OUTCOMES,
           next: emergencyStopNext,
         }),

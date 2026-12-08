@@ -1,10 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns, StdioOptions } from 'node:child_process';
 import {
-  closeSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -18,8 +16,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 
 import { runFeatureVerificationCheck } from './feature-verification.ts';
+import {
+  fixProofScope,
+  fixProofWithoutRuns,
+  proveFix,
+  provedOrOutOfScope,
+  type FixProof,
+  type ProveFixInput,
+} from './prove-fix.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
-import { moneyPathSourceRoots, readModules } from './modules.ts';
+import { custodySourceRoots, moneyPathSourceRoots, readModules } from './modules.ts';
 import {
   changedFiles,
   packageGraph,
@@ -29,6 +35,7 @@ import {
 } from './select-scope.ts';
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
+import { frozenInstall, runLogged } from './logged-run.ts';
 
 export interface StepResult {
   readonly status: number | null;
@@ -93,6 +100,7 @@ export interface ChangeEvidence {
   logErrorNames: string | null;
   integration: string | null;
   staticChecks: string | null;
+  fixProof: string | null;
 }
 
 export interface ChangeResult {
@@ -101,6 +109,7 @@ export interface ChangeResult {
   comparison: string | null;
   merged: string | null;
   integrationFiles: readonly string[] | null;
+  fixProof: FixProof | null;
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
   evidence: ChangeEvidence;
@@ -128,6 +137,7 @@ export interface VerifyChangeOptions {
   readonly advisedCommandsRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly logErrorNamesRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly integrationRunner?: Step<IntegrationInput, LoggedStepResult> | undefined;
+  readonly fixProofRunner?: Step<ProveFixInput, FixProof> | undefined;
   readonly evidenceParent?: string | undefined;
 }
 
@@ -141,13 +151,12 @@ const changedIntegrationRoots = (): {
   readonly testPrefixes: readonly string[];
 } => {
   const { harnessRoots, testPrefixes } = readIntegrationSelection();
-  const moneyPathRoots = moneyPathSourceRoots(
-    readModules(fileURLToPath(new URL('../..', import.meta.url))),
-  );
+  const modules = readModules(fileURLToPath(new URL('../..', import.meta.url)));
+  const moneyPathRoots = moneyPathSourceRoots(modules);
   if (moneyPathRoots.length === 0)
     throw new Error('scripts/ci/modules.json marks no money-path source root');
   return {
-    changedRoots: [...moneyPathRoots, ...harnessRoots],
+    changedRoots: [...moneyPathRoots, ...custodySourceRoots(modules), ...harnessRoots],
     testPrefixes,
   };
 };
@@ -229,32 +238,13 @@ export function runAuthoredFilesCheck({
   });
 }
 
-function runLogged<R extends object>({
-  log,
-  run,
-}: {
-  readonly log: string;
-  readonly run: (descriptor: number) => R;
-}): R & { readonly log: string } {
-  const descriptor = openSync(log, 'w', 0o600);
-  try {
-    return { ...run(descriptor), log };
-  } finally {
-    closeSync(descriptor);
-  }
-}
-
 export function runMergedInstall({
   cwd,
   evidenceDirectory,
 }: StepInput): SpawnSyncReturns<Buffer> & { readonly log: string } {
   return runLogged({
     log: join(evidenceDirectory, 'install.log'),
-    run: (descriptor) =>
-      spawnSync('corepack', ['pnpm', 'install', '--frozen-lockfile'], {
-        cwd,
-        stdio: ['ignore', descriptor, descriptor],
-      }),
+    run: (descriptor) => frozenInstall({ cwd, descriptor }),
   });
 }
 
@@ -516,6 +506,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     advisedCommandsRunner = runAdvisedCommandsCheck,
     logErrorNamesRunner = runLogErrorNamesCheck,
     integrationRunner = runIntegration,
+    fixProofRunner = proveFix,
     evidenceParent: requestedEvidenceParent = process.env.STENDAR_VERIFY_EVIDENCE_DIR ??
       join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'stendar/verification'),
   } = options;
@@ -526,6 +517,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     comparison: null,
     merged: null,
     integrationFiles: null,
+    fixProof: null,
     status: 'failed',
     reason: 'invalid-comparison',
     evidence: {
@@ -542,6 +534,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       logErrorNames: null,
       integration: null,
       staticChecks: null,
+      fixProof: null,
     },
   };
   const git = (...args: string[]): string => gitIn(cwd, ...args);
@@ -550,7 +543,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     result.reason = 'evidence-unavailable';
     mkdirSync(evidenceParent, { recursive: true });
     evidenceParent = realpathSync(evidenceParent);
-    result.evidence.summary = join(mkdtempSync(join(evidenceParent, 'change-')), 'summary.json');
+    const summaryPath = join(mkdtempSync(join(evidenceParent, 'change-')), 'summary.json');
+    result.evidence.summary = summaryPath;
     result.reason = 'invalid-comparison';
     if (typeof base !== 'string' || !base || typeof head !== 'string' || !head)
       throw new Error('Expected base and head');
@@ -612,6 +606,25 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     result.reason = 'feature-verification-failed';
     if (featureVerification.failures.length)
       throw new Error('Feature change lacks verifier coverage');
+    const recordFixProof = (proof: FixProof): void => {
+      result.fixProof = proof;
+      const report = join(dirname(summaryPath), 'fix-proof-report.json');
+      result.evidence.fixProof = report;
+      writeFileSync(report, `${JSON.stringify(proof, null, 2)}\n`, { mode: 0o600 });
+      result.reason = 'fix-proof-failed';
+      if (!provedOrOutOfScope(proof.verdict)) throw new Error(`Fix not proven: ${proof.detail}`);
+    };
+    result.reason = 'fix-proof-unavailable';
+    const fixScope = fixProofScope({
+      cwd,
+      base: result.base,
+      head: result.head,
+      comparison: result.comparison,
+    });
+    if (fixScope.kind !== 'applicable')
+      recordFixProof(
+        fixProofWithoutRuns({ scope: fixScope, base: result.base, head: result.head }),
+      );
     const plainDocumentationOnly = paths.every((path) => {
       if (
         !/^docs\/src\/content\/docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) ||
@@ -646,18 +659,20 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         throw new Error('Base and head conflict');
       }
       result.merged = merge.commit;
-      if (merge.kind === 'merged') {
+      if (merge.kind === 'merged' || fixScope.kind === 'applicable') {
         const repositoryRoot = realpathSync(git('rev-parse', '--show-toplevel').trim());
         if (`${evidenceDirectory}/`.startsWith(`${repositoryRoot}/`))
           throw new Error('Expected the merged checkout outside the repository');
         removeStaleCheckouts(
           cwd,
           (directory) =>
-            basename(directory) === 'merged' &&
+            (basename(directory) === 'merged' || basename(directory) === 'base') &&
             dirname(dirname(directory)) === evidenceParent &&
             basename(dirname(directory)).startsWith('change-'),
         );
         writeFileSync(join(evidenceDirectory, 'owner'), ownerRecord(), { mode: 0o600 });
+      }
+      if (merge.kind === 'merged') {
         const checkout = join(evidenceDirectory, 'merged');
         git('worktree', 'add', '--detach', '--quiet', checkout, result.merged);
         scratch = checkout;
@@ -743,6 +758,20 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         if (execution.status !== 0 || execution.error)
           throw new Error('Selected integration tests failed');
       }
+      if (fixScope.kind === 'applicable') {
+        result.reason = 'fix-proof-unavailable';
+        recordFixProof(
+          fixProofRunner({
+            cwd,
+            tree,
+            base: result.base,
+            head: result.head,
+            merged: result.merged,
+            scope: fixScope,
+            evidenceDirectory,
+          }),
+        );
+      }
       const existingEvidence = new Set(readdirSync(evidenceParent));
       result.reason = 'verifier-failed';
       const execution = runner({ cwd: tree, evidenceParent });
@@ -802,7 +831,19 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
   return result;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const corepackMissing = (): boolean =>
+  spawnSync('corepack', ['--version'], { stdio: 'ignore' }).error !== undefined;
+
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url) &&
+  corepackMissing()
+) {
+  process.stderr.write(
+    'verify:change: corepack is not on PATH. Node 25 and later do not ship it; run node scripts/ci/install-corepack.ts to install the pinned version.\n',
+  );
+  process.exitCode = 1;
+} else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [base, head, ...extra] = process.argv.slice(2);
   const result = verifyChange({ base: extra.length ? undefined : base, head });
   process.stdout.write(`${JSON.stringify(result)}\n`);

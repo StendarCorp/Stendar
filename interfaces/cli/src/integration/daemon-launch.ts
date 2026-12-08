@@ -32,10 +32,8 @@ import {
   type ReadEnrollmentClient,
   type RecordedStartFailureReason,
   type StartFailureReason,
-  systemInstallationPresent,
-  readInstallationProfileRecord,
+  resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
-import { resolveInstallationLayout } from '@stendar/control/lifecycle';
 import {
   processRunning,
   signalProcess,
@@ -71,7 +69,7 @@ const unlockPassphraseDescriptorSlot = 4;
 const startupFailureDescriptorSlot = 5;
 const startupFailureDrainMs = 2_000;
 const startupExitGraceMs = 3_000;
-export const unlockPassphraseRejectedMessage = 'unlock passphrase rejected';
+const unlockPassphraseRejectedMessage = 'unlock passphrase rejected';
 
 const daemonExited = (reason: DaemonExitReason): string =>
   `The daemon exited before it became reachable: ${reason}.`;
@@ -120,7 +118,7 @@ const unsupportedProcessOwnership =
 const isDaemonProcessOwnershipSupported = (platform: NodeJS.Platform): boolean =>
   platform === 'linux' || platform === 'android';
 
-export interface UnlockRefused {
+interface UnlockRefused {
   readonly kind: 'unlock-refused';
   readonly message: string;
 }
@@ -498,7 +496,7 @@ export type StartLockAttempt =
   | { readonly kind: 'busy' }
   | StartLockUnavailable;
 
-export const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttempt> => {
+const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttempt> => {
   const attempt = await attemptComposedDaemonStartLock(stateDirectory);
   switch (attempt.kind) {
     case 'held': {
@@ -522,7 +520,7 @@ export interface RetainedStartLock {
   readonly release: Extract<StartLockAttempt, { readonly kind: 'held' }>['release'];
 }
 
-export interface StartLockRetained extends StartLockReleaseFailed {
+interface StartLockRetained extends StartLockReleaseFailed {
   readonly retainedStartLock: RetainedStartLock;
 }
 
@@ -801,7 +799,7 @@ export const stopRecordedDaemonUnderRetainedLock = (
     retakingStartLock(retained),
   );
 
-export const boundedLiveness = (endpoint: {
+const boundedLiveness = (endpoint: {
   readonly socketPath: string;
   readonly trustRecordPath: string;
 }) =>
@@ -826,12 +824,7 @@ export const reportRecordedDaemonRun = (input: {
   readonly host: DaemonRunHost;
   readonly live: boolean;
 }): DaemonRunReport => {
-  const layout = resolveInstallationLayout({
-    platform: input.platform,
-    env: input.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
   if (layout.kind !== 'located') {
     return { runState: 'record_unreadable', bootIdentity: input.host.bootIdentity().kind };
   }
@@ -902,12 +895,7 @@ const startHoldingStartLock = (
       if (!isDaemonProcessOwnershipSupported(input.platform)) {
         return { kind: 'unavailable' as const, detail: unsupportedProcessOwnership };
       }
-      const layout = resolveInstallationLayout({
-        platform: input.platform,
-        env: input.env,
-        systemInstallation: systemInstallationPresent,
-        profileRecord: readInstallationProfileRecord,
-      });
+      const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
       if (layout.kind !== 'located') {
         return { kind: 'unavailable' as const, detail: installationPathsDetail(layout) };
       }
@@ -1033,7 +1021,7 @@ const admissionSocketOf = (child: ChildProcess): Socket | undefined => {
   return stream instanceof Socket ? stream : undefined;
 };
 
-export interface DaemonRunning {
+interface DaemonRunning {
   readonly kind: 'daemon-running';
 }
 
@@ -1202,12 +1190,7 @@ const prepareHoldingStartLock = (
       if (!isDaemonProcessOwnershipSupported(input.platform)) {
         return unavailable(unsupportedProcessOwnership);
       }
-      const layout = resolveInstallationLayout({
-        platform: input.platform,
-        env: input.env,
-        systemInstallation: systemInstallationPresent,
-        profileRecord: readInstallationProfileRecord,
-      });
+      const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
       if (layout.kind !== 'located') return unavailable(installationPathsDetail(layout));
       yield* Effect.try({
         try: () => mkdirSync(layout.stateDirectory, { recursive: true, mode: 0o700 }),
@@ -1290,12 +1273,7 @@ export const daemonReachability = (input: {
   readonly env: NodeJS.ProcessEnv;
 }): Effect.Effect<{ readonly ready: boolean; readonly detail: string }> =>
   Effect.gen(function* () {
-    const layout = resolveInstallationLayout({
-      platform: input.platform,
-      env: input.env,
-      systemInstallation: systemInstallationPresent,
-      profileRecord: readInstallationProfileRecord,
-    });
+    const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
     if (layout.kind !== 'located') return { ready: false, detail: installationPathsDetail(layout) };
     if (yield* probeSocket(layout.socketPath)) return { ready: true, detail: '' };
     return { ready: false, detail: runtimeSocketUnavailable };

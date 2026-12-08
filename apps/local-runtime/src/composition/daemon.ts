@@ -40,7 +40,11 @@ import {
   type OperationReference,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
-import { OperationContractBoundarySchema, operationOrigin } from '@stendar/control/contracts';
+import {
+  OperationContractBoundarySchema,
+  operationOrigin,
+  recoversByIdempotencyKey,
+} from '@stendar/control/contracts';
 import {
   DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION,
   describeScopedOperation,
@@ -74,6 +78,7 @@ import {
   makeAuditVerifyOperation,
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
+import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { createAuthorityOwner } from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
@@ -125,9 +130,9 @@ import {
   LegacyStateLayout,
   LineagePostureMismatch,
   MigrationHistoryBlocker,
+  LIFECYCLE_STATUS_OPERATION,
   OccupancyHeld,
   readTrustedTime,
-  resolveInstallationLayout,
   SYSTEM_INSTALLATION,
   trustedTimeAfterFailedCheckpointRead,
   type EnrollmentState,
@@ -180,6 +185,7 @@ import {
   type ClientProtocolListenerOptions,
 } from '../adapters/client-protocol-listener.js';
 import { loadPeerUidReader } from '../adapters/peer-uid.js';
+import { createCallRecorder } from '../adapters/call-record.js';
 import {
   admitOnceClockStabilizes,
   serveInheritedEnrollmentAdmission,
@@ -194,7 +200,7 @@ import { createNodePassphraseDerivationResource } from '../adapters/passphrase-d
 import {
   messagingCredentialCustody,
   relayCredentialCustody,
-} from '../adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import { webSocketRelayTransport, type RelayTransport } from '../adapters/relay-websocket.js';
 import { makeRelayLinks } from './relay-links.js';
 import { makeProviderHttpTransport } from '../adapters/provider-http-transport.js';
@@ -222,8 +228,8 @@ import {
   enrollmentAdmissionClockWaitMilliseconds,
   enrollmentClientPath,
   type DaemonStartupFailureReason,
-  systemInstallationPresent,
-  readInstallationProfileRecord,
+  resolveRunningInstallationLayout,
+  runningBuildRoot,
 } from '@stendar/client-protocol/installation';
 import type { SqliteProductDatabaseResource } from '../adapters/sqlite-product-database.js';
 import { systemClockReadings, type ClockReadings } from '../adapters/trusted-clock.js';
@@ -257,6 +263,7 @@ import {
   controlChangeActiveGrantReaders,
   m5AcceptanceAppliers,
   m5DecisionBaselines,
+  m5ProposalCompleters,
   type ExchangeLifecycleInput,
   type ExecutionBindingAssembly,
 } from '../exchange-lifecycle/assembly.js';
@@ -382,11 +389,7 @@ export const resolveDaemonLayout = (input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
 }): DaemonLayout | InstallationLayoutRefusal => {
-  const located = resolveInstallationLayout({
-    ...input,
-    systemInstallation: systemInstallationPresent,
-    profileRecord: readInstallationProfileRecord,
-  });
+  const located = resolveRunningInstallationLayout(input);
   if (located.kind !== 'located') return located;
   const pathApi = input.platform === 'win32' ? path.win32 : path.posix;
   return {
@@ -477,6 +480,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...PAIRED_PHONE_CHALLENGE_PERSISTENCE_DEFINITIONS,
   ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   ...NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
+  ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -693,7 +697,7 @@ export const durableRecordFacilities = (input: {
     return (
       definition !== undefined &&
       input.dispatcher.describe(operationId, principal) !== undefined &&
-      definition.contract.lifecycle.recovery.kind === 'idempotency-binding' &&
+      recoversByIdempotencyKey(definition.contract.lifecycle) &&
       definition.contract.access.requiredScopes.every((scope) =>
         principal.scopes.some((candidate) => candidate === scope),
       )
@@ -1129,21 +1133,6 @@ export const createRuntimeLogger = (
   write: (level: 'debug' | 'info' | 'warn' | 'error', payload: string) => void,
 ): RuntimeLogger => new ConsoleLogger({}, { write });
 
-const releaseDirectoryOf = (moduleDirectory: string): string | undefined => {
-  let directory = moduleDirectory;
-  for (;;) {
-    if (
-      existsSync(path.join(directory, 'pnpm-workspace.yaml')) ||
-      existsSync(path.join(directory, 'lib', 'cli', 'release.json'))
-    ) {
-      return directory;
-    }
-    const parent = path.dirname(directory);
-    if (parent === directory) return undefined;
-    directory = parent;
-  }
-};
-
 const realDirectory = (directory: string): string => {
   try {
     return realpathSync(directory);
@@ -1188,7 +1177,7 @@ export const createDaemonLogger = (input: {
       pathPlaceholders: directoryPlaceholders([
         [located?.stateDirectory, '<state>'],
         [located?.configDirectory, '<config>'],
-        [releaseDirectoryOf(path.dirname(fileURLToPath(import.meta.url))), '<release>'],
+        [runningBuildRoot?.root, '<release>'],
         [located?.homeDirectory, '<home>'],
       ]),
       write: (_level, payload) => {
@@ -1295,6 +1284,21 @@ const diagnosticRecorder =
       });
     }
   };
+
+const callRecorderWarningOncePerCode = (
+  logger: RuntimeLogger | undefined,
+  stateDirectory: string,
+) => {
+  const reportedCodes = new Set<string>();
+  return createCallRecorder({
+    stateDirectory,
+    onWriteFailure: (code) => {
+      if (reportedCodes.has(code)) return;
+      reportedCodes.add(code);
+      logger?.warn('the call record was not written', { code });
+    },
+  });
+};
 
 export const productionDaemon = (
   input: ProductionDaemonInput = {},
@@ -1475,6 +1479,7 @@ export const productionDaemon = (
       runtimeInstanceId: activated.admissionEpoch.instanceId,
       appendAudit: append,
       activeGrants: controlChangeActiveGrantReaders,
+      proposalCompleters: m5ProposalCompleters,
     };
     const controlChanges = createControlChangeOwner(controlChangeInput);
     const sessionsForAuthority = yield* createIdentityGovernanceSurface({
@@ -1728,18 +1733,7 @@ export const productionDaemon = (
         readMessagingChannels: messagingPrograms.read,
         readRelayStatus: relayLinks.status,
         systemInstall: layout.profile === 'system',
-        readHumanCredentials: (human) =>
-          Effect.runPromise(
-            resource.read((context) =>
-              Effect.sync(
-                () =>
-                  sessionsForAuthority.credentials.listCredentials(context, {
-                    kind: 'human',
-                    humanId: humanId(human),
-                  }).credentials,
-              ),
-            ),
-          ),
+        readAgentCardApprovals: coordination.financialAuthority.listAgentCardApprovals,
       }),
     });
     if (!isOperationDefinition(doctor)) {
@@ -1748,7 +1742,9 @@ export const productionDaemon = (
       );
     }
     const registeredDefinitions = [
-      ...definitions.filter((definition) => definition.contract.operationId !== 'lifecycle.status'),
+      ...definitions.filter(
+        (definition) => definition.contract.operationId !== LIFECYCLE_STATUS_OPERATION,
+      ),
       status,
       doctor,
     ];
@@ -1844,6 +1840,13 @@ export const productionDaemon = (
     });
     const daemonStartupNonce = startupNonce(input.env ?? process.env);
     const peerUidReader = layout.profile === 'system' ? loadPeerUidReader() : undefined;
+    const callRecord = yield* Effect.acquireRelease(
+      Effect.sync(() => callRecorderWarningOncePerCode(input.logger, layout.stateDirectory)),
+      (recorder) =>
+        Effect.sync(() => {
+          recorder.close();
+        }),
+    );
     const openListener = () =>
       createTlsLocalIpcClientProtocolListener({
         authenticate: async (credential, request) => {
@@ -1923,6 +1926,7 @@ export const productionDaemon = (
           },
           connections: connectionOperations,
         }),
+        recordCall: callRecord.record,
         shutdownBoundMs: input.shutdownBoundMs ?? PRODUCTION_SHUTDOWN_BOUND_MS,
         ...(daemonStartupNonce === undefined ? {} : { startupNonce: daemonStartupNonce }),
         socketPath: layout.socketPath,

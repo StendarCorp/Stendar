@@ -10,6 +10,10 @@ if ! cd "$project_dir" 2>/dev/null; then
   exit 0
 fi
 
+if ! command -v corepack >/dev/null 2>&1; then
+  node scripts/ci/install-corepack.ts >&2 || echo "session-start: node scripts/ci/install-corepack.ts failed" >&2
+fi
+
 install_stamp="node_modules/.claude-session-start-install-stamp"
 if [ ! -f "$install_stamp" ] || { [ -f pnpm-lock.yaml ] && [ pnpm-lock.yaml -nt "$install_stamp" ]; }; then
   if corepack pnpm install --frozen-lockfile >&2; then

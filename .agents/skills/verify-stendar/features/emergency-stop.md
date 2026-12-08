@@ -1,6 +1,6 @@
 # Emergency stop
 
-An agent with a proposal awaiting approval stops itself. The stop cancels that proposal with the stop as its cause, and the agent's next proposal becomes a durable denied action whose blocker names the stop. The agent cannot resume. The enrolled human obtains resume authority in one CLI session and resumes. The cancelled proposal stays cancelled, and a new proposal routes to the human again.
+An agent with a proposal awaiting approval stops itself. The stop cancels that proposal with the stop as its cause, and the agent's next proposal becomes a durable denied action whose blocker names the stop. The agent cannot resume. The enrolled human obtains resume authority in one CLI session and resumes. The cancelled proposal stays cancelled, and a new proposal routes to the human again. The human then revokes their own resume authority, and a later resume is refused.
 
 ## Sub-features
 
@@ -11,6 +11,7 @@ An agent with a proposal awaiting approval stops itself. The stop cancels that p
 - Human resume authority through one CLI session
 - Human resume and an empty restriction list
 - Cancelled work stays cancelled after resume, and new proposals route to the human
+- Human revocation of their own resume authority, after which resume is forbidden
 - Audit chain verification at start and end
 
 ## How to get to it (user POV)
@@ -29,6 +30,7 @@ stendar emergency authority --capability resume --scope self:agent:<principal-id
 stendar emergency resume --scope self:agent:<principal-id>
 stendar emergency list
 stendar proposals list
+stendar emergency revoke-authority --capability resume --scope self:agent:<principal-id>
 stendar audit read --limit 50 --cursor <nextCursor>
 stendar audit verify
 ```
@@ -37,7 +39,7 @@ stendar audit verify
 
 The scenario launches the built verification entrypoint on a fresh verification lineage with the base venue configuration. No grant or policy change exists, so the built-in default sends every proposal to the human. Every proposal is a buy of 4 at limit 1.
 
-The helper enrolls, verifies the audit chain, issues the agent credential, and reads the agent's principal ID. The agent proposes P1, which waits for approval. The agent invokes `authority.emergency.stop` for its self scope `{ kind: 'self', principalKind: 'agent', principalId }` and reads P1. It proposes P2 and reads it. It then guesses `authority.emergency.resume` without describing it, with contract version 1 and digests of 64 `a`, `b`, and `c` characters. The human requests resume authority at `self:agent:<principal-id>`, resumes that scope, and lists emergency restrictions. The agent reads P1 again and proposes P3, and the human lists proposals. Finally the helper reads the venue record and the audit event types and verifies the audit chain.
+The helper enrolls, verifies the audit chain, issues the agent credential, and reads the agent's principal ID. The agent proposes P1, which waits for approval. The agent invokes `authority.emergency.stop` for its self scope `{ kind: 'self', principalKind: 'agent', principalId }` and reads P1. It proposes P2 and reads it. It then guesses `authority.emergency.resume` without describing it, with contract version 1 and digests of 64 `a`, `b`, and `c` characters. The human requests resume authority at `self:agent:<principal-id>`, resumes that scope, and lists emergency restrictions. The agent reads P1 again and proposes P3, and the human lists proposals. The helper reads the venue record. The human then revokes their resume authority at `self:agent:<principal-id>` and runs the resume again. Finally the helper reads the audit event types and verifies the audit chain.
 
 The feature passes when:
 
@@ -47,6 +49,7 @@ The feature passes when:
 - The guessed resume returns rejection code `OPERATION_UNKNOWN`.
 - The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed`, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once.
 - P1 still reads `cancelled` with cause `emergency_stop`, P3 returned `awaiting_approval` and appears in the human's proposals list, and the venue record holds no `submit` request.
+- The revoke printed `revoked`, the resume after it answered with result `forbidden`, and the audit log holds `authority.emergency.grant.revoke` once.
 
 Evidence:
 
@@ -64,8 +67,10 @@ Evidence:
 - `emergency-12-after-resume.json`
 - `emergency-13-proposals-list.json`
 - `emergency-14-venue-record.json`
-- `emergency-15-audit-event-types.json`
-- `emergency-16-audit-final.json`
+- `emergency-15-revoke-authority.json`
+- `emergency-16-resume-after-revoke.json`
+- `emergency-17-audit-event-types.json`
+- `emergency-18-audit-final.json`
 
 ## Gotchas
 
@@ -75,4 +80,6 @@ Resume reopens only future proposals. It never revives work the stop cancelled. 
 
 The agent resume must fail as `OPERATION_UNKNOWN`. Agents cannot discover the human-only resume operation, so a guessed call is indistinguishable from an unknown one. A successful agent resume is a product gap.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after `standing-authorization` and declares no prerequisites.
+Resume checks the caller's grant before it looks for a stop, so the resume after the revocation answers `forbidden` even though no stop is active.
+
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after `standing-authorization` and declares no prerequisites.

@@ -1,62 +1,34 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+
+import { traceModuleResolution, type ModuleResolution } from '../../../tests/module-trace.js';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const traceDirectory = mkdtempSync(resolve(tmpdir(), 'stendar-provider-coinbase-entrypoints-'));
-const loaderPath = resolve(traceDirectory, 'trace-loader.mjs');
-writeFileSync(
-  loaderPath,
-  'export async function resolve(specifier, context, nextResolve) { const result = await nextResolve(specifier, context); process.stderr.write(`STENDAR_RESOLVE ${result.url} FROM ${context.parentURL}\\n`); return result; }\n',
-);
-const canonicalJsonUrl = pathToFileURL(
-  resolve(packageRoot, '../../control/dist/contracts/canonical-json.js'),
+const controlContractsUrl = pathToFileURL(
+  resolve(packageRoot, '../../control/dist/contracts'),
 ).href;
+const canonicalJsonUrl = `${controlContractsUrl}/canonical-json.js`;
 
 const traceContractEntrypoint = (): {
-  readonly resolutions: ReadonlyArray<{ readonly url: string; readonly parentUrl: string }>;
+  readonly resolutions: readonly ModuleResolution[];
   readonly loadedModules: readonly string[];
 } => {
-  const child = spawnSync(
-    process.execPath,
-    [
-      '--experimental-loader',
-      loaderPath,
-      '--input-type=module',
-      '--eval',
+  const { stdout, resolutions } = traceModuleResolution({
+    cwd: packageRoot,
+    script:
       "await import('@stendar/provider-coinbase'); process.stdout.write(JSON.stringify(process.moduleLoadList));",
-    ],
-    {
-      cwd: packageRoot,
-      encoding: 'utf8',
-      timeout: 15_000,
-    },
-  );
-  expect(child.status, child.stderr).toBe(0);
-  return {
-    resolutions: child.stderr
-      .split('\n')
-      .filter((line) => line.startsWith('STENDAR_RESOLVE '))
-      .map((line) => {
-        const [url = '', parentUrl = ''] = line.slice('STENDAR_RESOLVE '.length).split(' FROM ');
-        return { url, parentUrl };
-      }),
-    loadedModules: JSON.parse(child.stdout) as string[],
-  };
+  });
+  return { resolutions, loadedModules: JSON.parse(stdout) as string[] };
 };
 
 describe('Coinbase provider contract entrypoint', () => {
-  afterAll(() => {
-    rmSync(traceDirectory, { recursive: true, force: true });
-  });
-
   it('loads no assembly module and none of node:https, node:http, node:fs, or node:child_process in a fresh process', () => {
     const { resolutions, loadedModules } = traceContractEntrypoint();
     const resolvedUrls = resolutions.map(({ url }) => url);
     expect(resolvedUrls).toContain(pathToFileURL(resolve(packageRoot, 'dist/index.js')).href);
+    expect(resolvedUrls).toContain(`${controlContractsUrl}/index.js`);
     expect(resolvedUrls.filter((url) => url.endsWith('/assembly.js'))).toEqual([]);
     for (const builtin of ['https', 'http', 'fs', 'child_process']) {
       expect(

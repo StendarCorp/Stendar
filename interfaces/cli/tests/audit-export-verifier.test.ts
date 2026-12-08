@@ -1,4 +1,10 @@
-import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -53,7 +59,7 @@ const resource: ProductDatabaseResource = {
 const goldenRecords = (): readonly AuditRecord[] => {
   const fixturePath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    '../../../apps/local-runtime/tests/fixtures/redesign/audit-owner-v1.golden.jsonl',
+    '../../../control/tests/fixtures/audit-owner-v1.golden.jsonl',
   );
   return readFileSync(fixturePath, 'utf8')
     .trimEnd()
@@ -120,7 +126,7 @@ const enrollEvidenceSigningLineage = (input: {
 const createCustody = (): ProtectedSecretCustodyResource => {
   let signingKey: {
     readonly publicKeyPem: string;
-    readonly privateKey: ReturnType<typeof generateKeyPairSync>['privateKey'];
+    readonly privateKey: KeyObject;
     readonly fingerprint: string;
   } | null = null;
   const publicMaterial = () => {
@@ -404,7 +410,7 @@ describe('signed audit export and the CLI offline verifier', () => {
     const { exportBytes, exported, lineage, manifestPath, persistence } = await exportGoldenChain();
     const fixturePath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
-      '../../../apps/local-runtime/tests/fixtures/redesign/audit-owner-v1.golden.jsonl',
+      '../../../control/tests/fixtures/audit-owner-v1.golden.jsonl',
     );
 
     expect(exportBytes).toEqual(readFileSync(fixturePath));

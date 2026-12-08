@@ -118,7 +118,7 @@ A connection is `active`, `blocked`, or `disconnected`. Stendar blocks a connect
 
 A blocked connection makes no provider calls. `stendar connections refresh` rejects it with `not_active`. To restore access, disconnect the blocked connection and connect the account again.
 
-An agent with the `connections:read` scope can read and list connections. Its view leaves out the key name, the fingerprint, the warnings, and the balances.
+An agent with the `connections:read` scope can read and list connections. `stendar mcp setup` grants that scope by default. The agent's view gives the `connectionId` that a plan names as its `bindingId` and the `accountId` that the plan names as its account. It leaves out the key name, the fingerprint, the warnings, and the balances.
 
 ## Replace a key
 

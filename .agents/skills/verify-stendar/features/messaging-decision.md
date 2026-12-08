@@ -22,6 +22,7 @@ After `stendar messaging telegram decisions` turns decisions on, a proposal noti
 - The enrolled user's Approve tap executing the proposal once, with `messaging-activation`, the channel kind, and the messaging channel ID in the decision audit
 - A repeated tap answered as already decided, changing nothing
 - A plan above the cap offered Reject only, and the Reject tap denying it
+- A daemon restart retiring the buttons on the open message: a tap on it is answered without deciding, the message is edited without buttons, and a fresh message carries Approve and Reject
 - A webhook set on the bot through the fixture pausing decisions: the message with buttons edited to remove them, a paused message without buttons naming `stendar messaging telegram token replace` and `stendar proposals list`, and `stendar messaging status` showing a `webhook_set` conflict
 - Decisions staying paused after the webhook goes away, until `stendar messaging telegram token replace --bot-token-fd 3` clears the conflict and a fresh message carries Approve and Reject again
 - `stendar messaging telegram disconnect` editing the open message to say Telegram was disconnected, ending the channel, and deleting the bot token from custody, so a later tap is never answered and decides nothing
@@ -51,6 +52,8 @@ The helper enrolls, verifies the audit chain, and starts `stendar messaging tele
 
 The helper then has the agent propose a second ten-unit buy at 1 USD and waits for its notice without buttons. It runs `stendar messaging telegram decisions --mode approve-and-reject --cap 1000 --accept-weakness` and waits for a newer message with buttons and for the old message's edit. Through the fixture it taps Approve on the new message as `stranger`, and as `enrolled` it taps Approve with the delivery set on the old message. It reads both answers, then taps Approve as `enrolled`, waits for the proposal to succeed and the message to show the result, and taps Approve once more. The agent then proposes a ten-unit buy at 200 USD, above the cap, and the helper taps Reject on its notice. The helper then waits up to 150 seconds for two `messaging.tap.refused` audit records, because they are written after their minute ends, and reads the audit export.
 
+The agent then proposes a fourth buy and the helper waits for its message with buttons. The helper restarts the daemon, waits for trusted time and for a newer message with buttons, and taps Approve as `enrolled` on the message from before the restart. It reads the answer and the proposal, waits for the old message's edit, and taps Reject on the newer message.
+
 After the restart end state, the agent proposes a fifth buy and the helper waits for its message with buttons. It sets a webhook on the bot through the fixture control and waits for a paused message and for the old message's edit, then reads `stendar messaging status`. It deletes the webhook through the fixture, waits five seconds, and reads the status again. It runs `stendar messaging telegram token replace --bot-token-fd 3` with the replacement token on descriptor 3, waits for a fresh message with buttons, reads the status, and taps Reject on the fresh message.
 
 Last, the agent proposes a sixth buy and the helper waits for its message with buttons. It runs `stendar messaging telegram disconnect`, waits for the message's edit, and reads `stendar messaging status`. Through the fixture it taps Approve on the old keyboard, waits ten seconds for an answer, reads the proposal, and reads the audit export. Finally the helper verifies the audit chain.
@@ -68,6 +71,7 @@ The feature passes when:
 - The Approve tap is answered `Approved.`, the proposal succeeds with coverage `human_approval` and one venue submission, its decision audit records `messaging-activation`, the channel kind `telegram`, and the messaging channel ID, and the message shows `Result: Approved` with no buttons.
 - The repeated tap is answered `This proposal was already decided. Nothing changed.`, and the action and the venue submissions are unchanged.
 - The notice above the cap carries Reject only and the line saying Approve is above the Telegram approval cap. The Reject tap is answered `Rejected.`, and the proposal ends `denied` with cause `rejected`.
+- The tap on the message from before the restart is answered `This button no longer works. Use the newest message or stendar proposals list.`, the fourth proposal still awaits approval after it, the old message is edited without buttons, a newer message carries exactly Approve and Reject, and its Reject tap denies the proposal.
 - Before the webhook, the fifth proposal's message carries Approve and Reject. After it, that message is edited without buttons, a newer message without buttons carries the paused line, the token replace step, and `stendar proposals list`, and the status shows a `webhook_set` conflict.
 - Five seconds after the webhook is deleted, the status still shows the `webhook_set` conflict and no newer message carries buttons.
 - `token replace` exits 0 with `replaced`, the status then shows no conflict, a fresh message carries exactly Approve and Reject, and its Reject tap is answered `Rejected.` and denies the proposal.
@@ -109,6 +113,7 @@ Evidence:
 - `messaging-29-status-after-disconnect.json`
 - `messaging-30-audit-after-disconnect.json`
 - `messaging-31-disconnect.json`
+- `messaging-webhook-before_token_replace.json`
 - `messaging-audit-final.json`
 
 ## Gotchas
@@ -117,4 +122,4 @@ This feature proves connecting a bot, proposal notices, Telegram proposal decisi
 
 The fixture is a verification stand-in behind the transport port, not evidence that Telegram behaves the same way.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon before `exchange-lifecycle`, which keeps the financial scenarios consecutive, and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon before `exchange-lifecycle`, which keeps the financial scenarios consecutive, and declares no prerequisites.

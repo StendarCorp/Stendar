@@ -1,12 +1,5 @@
 import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process';
-import {
-  createHash,
-  generateKeyPairSync,
-  randomUUID,
-  sign,
-  type KeyObject,
-  type KeyPairKeyObjectResult,
-} from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -62,14 +55,13 @@ import {
   type VenueExternalRecord,
 } from '../../tooling/verification-venue/src/store.ts';
 
+type SigningKeyPair = { readonly publicKey: KeyObject; readonly privateKey: KeyObject };
+
 export { readCoinbaseFixtureRecord } from '../../tooling/verification-venue/src/coinbase/index.ts';
 
 export const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const packageRoot = path.join(repositoryRoot, 'apps/local-runtime');
-export const verificationEntry = path.join(
-  repositoryRoot,
-  'tooling/verification-venue/src/entrypoint.ts',
-);
+const verificationEntry = path.join(repositoryRoot, 'tooling/verification-venue/src/entrypoint.ts');
 const secret = 'correct horse battery enrollment';
 const ignoredToken = 'daemon-token-must-be-ignored';
 export const custodyPassphrase = 'composition-test-secret-store-passphrase';
@@ -101,7 +93,7 @@ export const removeTemporaryLayouts = (): void => {
   }
 };
 
-export const layoutEnv = (input: {
+const layoutEnv = (input: {
   readonly home: string;
   readonly stateDirectory: string;
   readonly configDirectory: string;
@@ -141,7 +133,7 @@ export const temporaryLayout = () => {
 export type TemporaryLayout = ReturnType<typeof temporaryLayout>;
 
 export interface EnrollmentAdmission {
-  readonly key: KeyPairKeyObjectResult;
+  readonly key: SigningKeyPair;
   readonly decision: Promise<AdmissionDecision | AdmissionFailure>;
 }
 
@@ -492,18 +484,6 @@ export const writeVenueConfiguration = (
   const configurationPath = path.join(layout.root, venueConfigurationFile);
   writeFileSync(configurationPath, JSON.stringify(venueConfiguration));
   return configurationPath;
-};
-
-export const restartDaemon = async (
-  daemon: VerificationDaemon & { readonly entry: 'source' | 'built' },
-  venueConfiguration: VerificationVenueConfigurationInput = daemon.venueConfiguration,
-): ReturnType<typeof startVerificationDaemon> => {
-  await stopDaemon(daemon);
-  return startVerificationDaemon({
-    layout: daemon.layout,
-    venueConfiguration,
-    entry: daemon.entry,
-  });
 };
 
 const rawPublicKey = (publicKey: KeyObject): Uint8Array => {

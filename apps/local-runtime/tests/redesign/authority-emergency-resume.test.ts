@@ -39,6 +39,7 @@ import {
   configureSelfStop,
   listActiveRestrictions,
   listEmergencyGrants,
+  revokeEmergencyGrants,
   recordStopEvent,
   resolveStopAuthority,
   resumeScope,
@@ -90,9 +91,9 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
-import { noActiveGrants } from './control-change-no-active-grants.js';
+import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -371,6 +372,7 @@ const createRequest = async (
 ): Promise<ControlChangeRequestV2> => {
   const ownerInput = {
     activeGrants: noActiveGrants,
+    proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,
@@ -1130,6 +1132,174 @@ describe('authority emergency resume', () => {
       ).toStrictEqual([]);
       expect(await auditRecords(harness, 'authority.emergency.resume')).toStrictEqual([]);
       expect(await activeRestrictions(harness)).toStrictEqual([restriction]);
+    });
+  });
+});
+
+const revokeGrants = (
+  harness: Harness,
+  input: {
+    readonly revoker: string;
+    readonly capability: 'stop' | 'resume';
+    readonly scope: EmergencyScope;
+  },
+) =>
+  write(harness, (context) =>
+    revokeEmergencyGrants(context, {
+      access: harness.access,
+      holderHumanId: enrolledHuman,
+      capability: input.capability,
+      scope: input.scope,
+      humanId: humanId(input.revoker),
+      workspaceId: 'default',
+      recordedAt,
+      appendAudit: harness.append,
+    }),
+  );
+
+const grantStatuses = async (harness: Harness) =>
+  (
+    await read(harness, (context) =>
+      listEmergencyGrants(context, { access: harness.access, holderHumanId: enrolledHuman }),
+    )
+  ).map((grant) => ({ id: grant.id, status: grant.status }));
+
+describe('authority emergency grant revocation', () => {
+  it('ends a resume grant that another human revokes, so its holder can no longer resume, and audits who revoked which grant', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      const resumeGrant = await acceptEmergencyAuthority(
+        harness,
+        'idem-resume',
+        'resume',
+        globalScope,
+      );
+      const restriction = await stop(harness, {
+        actor: human,
+        scope: connectorA,
+        authority: { kind: 'emergency_grant', grantId: stopGrant.id },
+        idempotencyKey: 'idem-stop-a',
+      });
+      expect(
+        await revokeGrants(harness, {
+          revoker: 'human-2',
+          capability: 'resume',
+          scope: globalScope,
+        }),
+      ).toStrictEqual({ kind: 'revoked', revokedCount: 1 });
+      expect(
+        await resume(harness, { principal: human, scope: connectorA, idempotencyKey: 'idem-r' }),
+      ).toStrictEqual({ kind: 'forbidden' });
+      expect(await activeRestrictions(harness)).toStrictEqual([restriction]);
+      expect(await auditRecords(harness, 'authority.emergency.grant.revoke')).toStrictEqual([
+        {
+          id: `authority-emergency-grant-revoke-${resumeGrant.id}`,
+          scope: 'default',
+          eventType: 'authority.emergency.grant.revoke',
+          actorId: 'human-2',
+          evidence: {
+            emergencyGrantId: resumeGrant.id,
+            holderHumanId: 'human-1',
+            capability: 'resume',
+            scopeKey: 'global',
+            stendarAttribution: { actorId: 'human-2', subjectCredentialIds: [] },
+          },
+        },
+      ]);
+    });
+  });
+
+  it('answers a repeated resume key with the recorded resume after its holder resume grant is revoked, writing nothing', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      await stop(harness, {
+        actor: human,
+        scope: connectorA,
+        authority: { kind: 'emergency_grant', grantId: stopGrant.id },
+        idempotencyKey: 'idem-stop-a',
+      });
+      const first = await resume(harness, {
+        principal: human,
+        scope: connectorA,
+        idempotencyKey: 'idem-resume-a',
+      });
+      expect(first.kind).toBe('resumed');
+      await revokeGrants(harness, { revoker: 'human-2', capability: 'resume', scope: globalScope });
+      const before = await tableContents(harness);
+      expect(
+        await resume(harness, {
+          principal: human,
+          scope: connectorA,
+          idempotencyKey: 'idem-resume-a',
+        }),
+      ).toStrictEqual(first);
+      expect(await tableContents(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('revokes only the grant with the named capability and scope, leaving the holder its other grants', async () => {
+    await withDatabase(async (harness) => {
+      const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      const resumeA = await acceptEmergencyAuthority(
+        harness,
+        'idem-resume-a',
+        'resume',
+        connectorA,
+      );
+      const resumeB = await acceptEmergencyAuthority(
+        harness,
+        'idem-resume-b',
+        'resume',
+        connectorB,
+      );
+      await revokeGrants(harness, { revoker: 'human-1', capability: 'resume', scope: connectorA });
+      expect(await grantStatuses(harness)).toStrictEqual([
+        { id: stopGrant.id, status: 'active' },
+        { id: resumeA.id, status: 'revoked' },
+        { id: resumeB.id, status: 'active' },
+      ]);
+    });
+  });
+
+  it('answers none_active and writes nothing when the holder has no active grant with that capability and scope', async () => {
+    await withDatabase(async (harness) => {
+      await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
+      await revokeGrants(harness, { revoker: 'human-1', capability: 'stop', scope: globalScope });
+      const before = await tableContents(harness);
+      expect(
+        await revokeGrants(harness, { revoker: 'human-1', capability: 'stop', scope: globalScope }),
+      ).toStrictEqual({ kind: 'none_active' });
+      expect(
+        await revokeGrants(harness, {
+          revoker: 'human-1',
+          capability: 'resume',
+          scope: globalScope,
+        }),
+      ).toStrictEqual({ kind: 'none_active' });
+      expect(await tableContents(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('keeps the grant active when a storage fault aborts the revocation audit append', async () => {
+    await withDatabase(async (harness) => {
+      const resumeGrant = await acceptEmergencyAuthority(
+        harness,
+        'idem-resume',
+        'resume',
+        globalScope,
+      );
+      await harness.execute(
+        `CREATE TRIGGER emergency_revoke_audit_fault BEFORE INSERT ON ${auditTable} WHEN NEW.event_type = 'authority.emergency.grant.revoke' BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END`,
+      );
+      expect(
+        await failureOf(
+          revokeGrants(harness, { revoker: 'human-1', capability: 'resume', scope: globalScope }),
+        ),
+      ).toContain('injected storage fault');
+      expect(await grantStatuses(harness)).toStrictEqual([
+        { id: resumeGrant.id, status: 'active' },
+      ]);
     });
   });
 });

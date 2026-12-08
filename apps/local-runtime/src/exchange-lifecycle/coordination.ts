@@ -36,8 +36,6 @@ import {
 
 export const EXCHANGE_LIFECYCLE_OWNED_FIBERS = ['action-worker', 'reconciliation-loop'] as const;
 
-export type ExchangeLifecycleOwnedFiber = (typeof EXCHANGE_LIFECYCLE_OWNED_FIBERS)[number];
-
 export type ExchangeLifecycleCoordinationDependencies = ProposalAcceptanceDependencies &
   ProposalDecisionDependencies & {
     readonly ports: readonly EffectExecutionPort[];

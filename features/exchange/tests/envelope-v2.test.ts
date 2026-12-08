@@ -438,7 +438,6 @@ describe('exchange plan input version 2', () => {
 
   it.each([
     ['a market order with a limit price instead of a worst price', { limitPrice: '60000' }],
-    ['a market order without a worst price', { worstPrice: undefined }],
     ['a limit order with a worst price', { orderType: 'limit', limitPrice: '60000' }],
     ['a limit order without a limit price', { orderType: 'limit', worstPrice: undefined }],
     ['a fractional validity', { validityMilliseconds: 60_000.5 }],

@@ -13,6 +13,7 @@ import { executeCuratedCommand, type CuratedConnection } from '../src/integratio
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { delayedWrapRows, immediateWrapRows, type WrapModel } from './terminal-wrap.ts';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -179,12 +180,6 @@ const notOnTerminal =
 const pagePrompt = /Press Enter to see rules \d+ to \d+ of \d+, or type no to stop: $/u;
 
 const standardScreen: Screen = { rows: 24, columns: 80 };
-
-type WrapModel = (row: string, columns: number) => number;
-
-const delayedWrapRows: WrapModel = (row, columns) => Math.max(1, Math.ceil(row.length / columns));
-
-const immediateWrapRows: WrapModel = (row, columns) => Math.floor(row.length / columns) + 1;
 
 const visibleOnScreen = (
   written: string,
@@ -555,6 +550,19 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         '',
       ].join('\n'),
     );
+  });
+
+  it('shows the OS account a proposed credential is bound to on the row under its name', async () => {
+    const deciding = requestWorld({
+      ...issueCredential,
+      osAccount: { name: 'worker', uid: 1001 },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    const rows = result.stderr.split('\n');
+    expect(rows[rows.indexOf('Name: "research worker"') + 1]).toBe('OS account: worker (uid 1001)');
   });
 
   it('names each active credential and other pending request with the same terms above the prompt and says that accepting issues another credential', async () => {
@@ -1037,6 +1045,17 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           row,
         ).toBe(true);
       }
+    });
+
+    it('shows the full policy once, above the first page', async () => {
+      const result = await decide('accepted', sixtyFourRules());
+
+      expect(result.exitCode).toBe(0);
+      expect(result.screens.length).toBeGreaterThan(1);
+      expect(result.stderr.split('\n').filter((row) => row === 'Proposed policy')).toHaveLength(1);
+      expect(result.stderr.indexOf('Proposed policy')).toBeLessThan(
+        result.stderr.indexOf('Rule summary: '),
+      );
     });
 
     it('names the rules each page shows and the rules the next page shows', async () => {
@@ -1731,6 +1750,49 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         },
       );
     });
+  });
+
+  it('names every allow rule without a per-action limit as holding the largest limit', async () => {
+    const limited = policyChange.document.rules[0]!;
+    const unlimited = policyChange.document.rules[3]!;
+    const deciding = requestWorld({
+      ...policyChange,
+      document: { defaultDecision: 'deny', rules: [unlimited, limited, unlimited] },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr.split('\n').slice(-8, -6)).toEqual([
+      'Rules that allow: 1, 2, 3',
+      'Largest per-action limit of the allow rules: no limit, rules 1, 3',
+    ]);
+  });
+
+  it('names each execution posture a rule lists', async () => {
+    const rule = policyChange.document.rules[3]!;
+    const deciding = requestWorld({
+      ...policyChange,
+      document: {
+        defaultDecision: 'deny',
+        rules: [
+          {
+            ...rule,
+            match: {
+              ...rule.match,
+              executionPostures: { kind: 'list', values: ['live_rail', 'paper_mode'] },
+            },
+          },
+        ],
+      },
+    });
+
+    const result = await decide('accepted', deciding);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      '  Matches any effect type; any account; any instrument; any side; postures live_rail, paper_mode\n',
+    );
   });
 
   it('says no rule allows when every rule only limits or denies', async () => {
@@ -2630,8 +2692,10 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
 
         expect(result.exitCode).toBe(3);
         expect(decisionCalls(deciding.calls)).toEqual([]);
-        expect(result.stderr).not.toContain('Proposed');
-        expect(result.stderr).not.toContain(prompt);
+        expect(JSON.parse(result.stdout)).toEqual(
+          failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+        );
+        expect(result.stderr).toBe('malformed runtime response\n');
       },
     );
 

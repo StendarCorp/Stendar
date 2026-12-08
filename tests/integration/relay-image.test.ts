@@ -81,4 +81,29 @@ describe('the relay container image', () => {
     );
     expect(required.filter(({ path }) => uncopied(path)).map(({ name }) => name)).toEqual([]);
   });
+
+  it('installs the pinned Corepack before the build stage first runs corepack, since Node no longer ships it', () => {
+    const commands = operandsOf('RUN');
+    const install = commands.findIndex((command) =>
+      command.startsWith('node scripts/ci/install-corepack.ts'),
+    );
+    const firstUse = commands.findIndex((command) => /(?:^|[\s;&|(])corepack\s/u.test(command));
+
+    expect({ installed: install !== -1, beforeFirstUse: install <= firstUse }).toEqual({
+      installed: true,
+      beforeFirstUse: true,
+    });
+  });
+
+  it('builds and runs on the Node version that .nvmrc pins, in both stages', () => {
+    const nodeVersion = readFileSync(join(root, '.nvmrc'), 'utf8').trim();
+    const stageImages = [
+      ...readFileSync(join(root, dockerfilePath), 'utf8').matchAll(/^FROM (\S+)/gmu),
+    ].map((match) => match[1]?.split('@')[0]);
+
+    expect(stageImages).toEqual([
+      `node:${nodeVersion}-bookworm-slim`,
+      `node:${nodeVersion}-bookworm-slim`,
+    ]);
+  });
 });

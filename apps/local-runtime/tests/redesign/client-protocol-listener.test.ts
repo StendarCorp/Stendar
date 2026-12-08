@@ -62,7 +62,7 @@ import {
   otherFixturePrincipal,
 } from '../fixtures/redesign/client-protocol-fixture.js';
 import { encodeInstallationCertificate } from '../../src/adapters/installation-certificate.js';
-import { createProtectedSecretCustodyResource } from '../../src/adapters/protected-secret-custody.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
 import {
   largeAnswerOverrides,
   listenerTestOptions,
@@ -2255,6 +2255,26 @@ describe('client protocol listener', () => {
         exchange.write(ceremonyRequest() + ceremonyRequest());
         await expect(exchange.statuses(2, 2000)).resolves.toEqual([200, 200]);
         exchange.close();
+      },
+    );
+  });
+
+  it('answers a malformed request pipelined behind one still being handled with 400 Bad Request and closes the connection', async () => {
+    let calls = 0;
+    await withListener(
+      listenerTestOptions({
+        ceremony: () => {
+          calls += 1;
+          return new Promise<never>(() => undefined);
+        },
+      }),
+      async (server) => {
+        const exchange = rawHttpExchange(server);
+        exchange.write(ceremonyRequest());
+        await expect.poll(() => calls, { timeout: 2000 }).toBe(1);
+        exchange.write('NOT A REQUEST\r\n\r\n');
+        await expect(exchange.closedWithin(2000)).resolves.toBeDefined();
+        expect(exchange.text()).toBe('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
       },
     );
   });

@@ -351,6 +351,8 @@ function endedTerminalRead(
     : undefined;
 }
 
+const bufferedReader = 'readEveryBufferedByte';
+
 function enclosingFunction(node: Node): FunctionNode | undefined {
   for (let current = node.parent; current; current = current.parent) {
     if (functionNode(current)) return current;
@@ -552,6 +554,46 @@ const plugin: Plugin = {
           },
           ForOfStatement(node) {
             if (node.await) check(node, 'a stream iterator');
+          },
+        };
+      },
+    },
+    'whole-buffer-reads': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          unwiped:
+            'Found a read() call outside readEveryBufferedByte. Since Node 26, a stream read() with no size returns one buffered chunk and leaves the bytes after it in the stream, and read(size) joins the buffered chunks into a new buffer and leaves the original chunks unwiped. Only read(0), which takes no bytes, may run elsewhere. Read with readEveryBufferedByte(stream) in interfaces/cli/src/integration/secret-input.ts, which wipes every chunk it takes; a suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        const sourceCode = context.sourceCode;
+        const zeroSize = (node: NodeOf<'CallExpression'>): boolean => {
+          const [size, ...rest] = node.arguments;
+          return rest.length === 0 && size?.type === 'Literal' && size.value === 0;
+        };
+        const insideReader = (node: Node): boolean => {
+          const scope = enclosingFunction(node);
+          if (scope === undefined) return false;
+          const holder = scope.parent;
+          return (
+            holder?.type === 'VariableDeclarator' &&
+            holder.id.type === 'Identifier' &&
+            holder.id.name === bufferedReader
+          );
+        };
+        return {
+          CallExpression(node) {
+            const callee = unwrapped(node.callee);
+            if (
+              callee?.type === 'MemberExpression' &&
+              memberName(callee, sourceCode) === 'read' &&
+              !zeroSize(node) &&
+              !insideReader(node)
+            ) {
+              context.report({ node, messageId: 'unwiped' });
+            }
           },
         };
       },

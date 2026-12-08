@@ -32,7 +32,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 
 const directories: string[] = [];
 const withIdentity = async <A>(

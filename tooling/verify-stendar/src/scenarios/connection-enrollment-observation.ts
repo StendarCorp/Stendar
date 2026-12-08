@@ -1,5 +1,3 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
-
 import { Secret } from '@stendar/control/resources';
 import { listVerificationCustodyHandles } from '@stendar/verification-venue';
 import type { CoinbaseFixtureConfigurationInput } from '@stendar/verification-venue/coinbase';
@@ -22,9 +20,16 @@ import {
   rejectionSuffix,
 } from '../financial-support.js';
 import {
+  coinbaseFixtureReader,
+  generateCoinbaseFixtureKey,
+  rememberCoinbaseFixtureKey,
+} from '../coinbase-fixture-support.js';
+import {
   localRuntimeBindings,
   recordOf,
   isUnparsed,
+  serialized,
+  textOf,
   unparsed,
   verdict,
   verifierUnlockPassphrase,
@@ -52,6 +57,7 @@ const snapshotB: FixtureSnapshot = [
 const changedAsset = 'BTC';
 
 const agentViewFields = [
+  'accountId',
   'accountKind',
   'blockedReason',
   'canTrade',
@@ -122,8 +128,6 @@ export interface ConnectionEnrollmentObservation {
   };
   readonly finalAuditVerified: boolean;
 }
-
-const serialized = (value: unknown): string => JSON.stringify(value);
 
 const balanceTerms = (balances: readonly BalanceView[]) =>
   balances
@@ -314,28 +318,16 @@ export const connectionCustodyInvariant = (handleCount: number): InvariantResult
       : [`custody listed ${handleCount} provider-credential handles after stop, expected none`],
   );
 
-const generatedKey = (() => {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  return {
-    keyName: `organizations/${randomUUID()}/apiKeys/${randomUUID()}`,
-    privateKeyPem: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
-    publicKeyPem: publicKey.export({ format: 'pem', type: 'spki' }).toString(),
-  };
-})();
-
-const keyFingerprint = createHash('sha256')
-  .update(createPublicKey(generatedKey.publicKeyPem).export({ type: 'spki', format: 'der' }))
-  .digest('hex');
+const fixtureKey = generateCoinbaseFixtureKey();
 
 const connectionCoinbaseConfiguration: CoinbaseFixtureConfigurationInput = {
-  keys: [{ keyName: generatedKey.keyName, publicKeyPem: generatedKey.publicKeyPem }],
+  keys: [{ keyName: fixtureKey.keyName, publicKeyPem: fixtureKey.publicKeyPem }],
   portfolio: { uuid: connectionPortfolioUuid, type: 'DEFAULT' },
   permissions: { canView: true, canTrade: true, canTransfer: true },
   balances: [snapshotA, snapshotA, snapshotA, snapshotA, snapshotB],
 };
 
-const missingFixtureMessage =
-  'connection-enrollment-observation needs the Coinbase fixture: its verification-entry daemon declares no coinbaseConfiguration';
+const fixture = coinbaseFixtureReader('connection-enrollment-observation');
 
 const observationPollMilliseconds = 500;
 const observationWaitMilliseconds = 30_000;
@@ -386,8 +378,6 @@ const requestSchema = z
     fulfilledConnectionId: z.string().nullable(),
   })
   .loose();
-
-const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 const issueConnectionsAgent = async (
   context: ScenarioContext,
@@ -490,8 +480,7 @@ const waitForObservationAfter = async (
 };
 
 const fixtureRequestCount = async (context: ScenarioContext): Promise<number> => {
-  if (context.readCoinbaseRecord === undefined) throw new Error(missingFixtureMessage);
-  return (await context.readCoinbaseRecord()).requests.length;
+  return (await fixture.record(context)).requests.length;
 };
 
 const refresh = async (
@@ -521,10 +510,8 @@ const refresh = async (
 const runConnectionEnrollmentObservation = async (
   context: ScenarioContext,
 ): Promise<InvariantResult[]> => {
-  if (context.readCoinbaseRecord === undefined) throw new Error(missingFixtureMessage);
-  context.rememberSecret(generatedKey.privateKeyPem);
-  context.rememberSecret(generatedKey.keyName);
-  context.rememberSecret(keyFingerprint);
+  fixture.requireFixture(context);
+  rememberCoinbaseFixtureKey(context, fixtureKey);
 
   context.writeEvidence('connection-01-enrollment.json', await enroll(context));
   const initialAuditVerified = await auditVerified(context);
@@ -572,14 +559,14 @@ const runConnectionEnrollmentObservation = async (
     'fulfill',
     requestId,
     '--key-name',
-    generatedKey.keyName,
+    fixtureKey.keyName,
     '--key-fd',
     '3',
     '--automation',
   ];
   const keyInput = {
     input: `${context.passphrase}\n`,
-    inputDescriptor: generatedKey.privateKeyPem,
+    inputDescriptor: fixtureKey.privateKeyPem,
   };
   const refused = await context.startCli(fulfillArguments, keyInput).result;
   const refusedResult = recordOf(recordOf(observedStdout(refused))?.result);
@@ -608,11 +595,11 @@ const runConnectionEnrollmentObservation = async (
     await agentOutput(session, 'connections.enrollment-request.read', { requestId }),
   );
   const requestAfter = requestSchema.safeParse(requestRead?.request);
-  const fixtureRequests = (await context.readCoinbaseRecord()).requests.map((entry) => ({
+  const fixtureRequests = (await fixture.record(context)).requests.map((entry) => ({
     endpoint: entry.endpoint,
     status: entry.status,
     jwtVerified: entry.jwtVerified,
-    signedWithGeneratedKey: entry.kid === generatedKey.keyName,
+    signedWithGeneratedKey: entry.kid === fixtureKey.keyName,
   }));
   const fulfillment = {
     exitCode: fulfilled.status,
@@ -732,7 +719,7 @@ export const connectionEnrollmentObservationScenario: ScenarioModule = {
   applicability: {
     local: true,
     ci: ['ubuntu'],
-    build: 'workspace',
+    build: 'any',
     platforms: ['linux'],
     terminal: 'none',
   },

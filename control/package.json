@@ -382,6 +382,10 @@
       "types": "./dist/resources/process-signal.d.ts",
       "import": "./dist/resources/process-signal.js"
     },
+    "./resources/protected-secret-custody": {
+      "types": "./dist/resources/protected-secret-custody.d.ts",
+      "import": "./dist/resources/protected-secret-custody.js"
+    },
     "./resources/state-file": {
       "types": "./dist/resources/state-file.d.ts",
       "import": "./dist/resources/state-file.js"
@@ -404,7 +408,8 @@
   },
   "devDependencies": {
     "@stendar/typescript-config": "workspace:*",
-    "@types/node": "22.19.17",
+    "@types/node": "26.6.11",
+    "better-sqlite3-multiple-ciphers": "13.0.3",
     "fast-check": "4.10.0",
     "typescript": "catalog:",
     "vitest": "catalog:"

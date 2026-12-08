@@ -1,6 +1,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { encodePassphrase } from '@stendar/control/identity';
+import {
+  encodePassphrase,
+  ENROLLMENT_BEGIN_METHOD,
+  ENROLLMENT_CANCEL_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+  ENROLLMENT_RECEIPT_METHOD,
+} from '@stendar/control/identity';
 import {
   ENROLLMENT_MATCHES_UNLOCK_PASSPHRASE,
   SETUP_AUTHORITY_EXPLANATION_REVISION,
@@ -21,12 +27,13 @@ import {
 } from '@stendar/control/contracts/shell-words';
 import {
   agentComputerStateDirectory,
-  resolveInstallationLayout,
+  agentComputerStateLabel,
   unreadableProfileRecordText,
   type InstallationLayout,
   type InstallationProfileRecord,
   type EnrollmentState,
   type RecordedInstallationProfile,
+  LIFECYCLE_STATUS_OPERATION,
 } from '@stendar/control/lifecycle';
 import { exitingOnTermination, TerminationReceived } from '@stendar/control/resources/termination';
 import { Effect, Exit } from 'effect';
@@ -50,8 +57,9 @@ import {
   writeEnrollmentClient,
   type EnrollmentClientFields,
   type EnrollmentClientRecord,
-  systemInstallationPresent,
+  resolveRunningInstallationLayout,
   readInstallationProfileRecord,
+  runningBuild,
 } from '@stendar/client-protocol/installation';
 import {
   beginHumanAuthentication,
@@ -176,16 +184,9 @@ const endpointOf = (runtime: IntegrationRuntime): InstallationEndpoint =>
 
 const layoutOf = (
   runtime: IntegrationRuntime,
-  profileRecord: (
-    configDirectory: string,
-  ) => InstallationProfileRecord = readInstallationProfileRecord,
+  profileRecord?: (configDirectory: string) => InstallationProfileRecord,
 ) =>
-  resolveInstallationLayout({
-    platform: runtime.platform,
-    env: runtime.env,
-    systemInstallation: systemInstallationPresent,
-    profileRecord,
-  });
+  resolveRunningInstallationLayout({ platform: runtime.platform, env: runtime.env, profileRecord });
 
 const pathsRefusalDetail = (endpoint: InstallationEndpoint, layout: InstallationLayout): string =>
   installationPathsDetail(
@@ -201,10 +202,10 @@ const ceremonyCall = async (
   endpoint: LocatedEndpoint,
   body: {
     readonly method:
-      | 'identity.enrollment.begin'
-      | 'identity.enrollment.complete'
-      | 'identity.enrollment.receipt'
-      | 'identity.enrollment.cancel';
+      | typeof ENROLLMENT_BEGIN_METHOD
+      | typeof ENROLLMENT_COMPLETE_METHOD
+      | typeof ENROLLMENT_RECEIPT_METHOD
+      | typeof ENROLLMENT_CANCEL_METHOD;
     readonly payload: unknown;
   },
 ): Promise<{ readonly method: string; readonly payload: unknown }> => {
@@ -366,7 +367,7 @@ const readReceipt = async (input: {
   readonly attemptId: string;
 }): Promise<Record<string, unknown> | undefined> => {
   const result = await ceremonyCall(input.runtime, input.endpoint, {
-    method: 'identity.enrollment.receipt',
+    method: ENROLLMENT_RECEIPT_METHOD,
     payload: {
       attemptId: input.attemptId,
       signature: signatureText(input.key, enrollmentReceiptSigningBytes(input.attemptId)),
@@ -382,7 +383,7 @@ const cancelAttempt = (input: {
   readonly attemptId: string;
 }): Promise<void> =>
   ceremonyCall(input.runtime, input.endpoint, {
-    method: 'identity.enrollment.cancel',
+    method: ENROLLMENT_CANCEL_METHOD,
     payload: {
       attemptId: input.attemptId,
       signature: signatureText(input.key, enrollmentCancelSigningBytes(input.attemptId)),
@@ -408,7 +409,7 @@ const invokeStatus = async (input: {
       body: {},
       requestId: `${input.requestId}-describe`,
     }),
-  ).describe(OperationIdSchema.parse('lifecycle.status'));
+  ).describe(OperationIdSchema.parse(LIFECYCLE_STATUS_OPERATION));
   if (described.kind !== 'operation-described') {
     throw new Error('lifecycle.status is unavailable');
   }
@@ -423,7 +424,7 @@ const invokeStatus = async (input: {
       key: input.key,
       runtimeInstanceId: input.session.runtimeInstanceId,
       sessionId: input.session.sessionId,
-      method: 'lifecycle.status',
+      method: LIFECYCLE_STATUS_OPERATION,
       body: invocation,
       requestId: input.requestId,
     }),
@@ -457,8 +458,7 @@ const readRunningEnrollment = (
   endpoint: LocatedEndpoint,
 ): Effect.Effect<RunningEnrollment> =>
   Effect.tryPromise({
-    try: () =>
-      ceremonyCall(runtime, endpoint, { method: 'identity.enrollment.begin', payload: {} }),
+    try: () => ceremonyCall(runtime, endpoint, { method: ENROLLMENT_BEGIN_METHOD, payload: {} }),
     catch: (cause) => cause,
   }).pipe(
     Effect.match({
@@ -756,7 +756,7 @@ const executeStatus = (
       }
       const enrollment = yield* Effect.tryPromise({
         try: () =>
-          ceremonyCall(runtime, endpoint, { method: 'identity.enrollment.begin', payload: {} }),
+          ceremonyCall(runtime, endpoint, { method: ENROLLMENT_BEGIN_METHOD, payload: {} }),
         catch: (cause) => cause,
       });
       const state = enrollmentStateOf(enrollment.payload);
@@ -1298,8 +1298,7 @@ const executeSetup = (
       );
     }
     const begunOutcome = yield* Effect.tryPromise({
-      try: () =>
-        ceremonyCall(runtime, endpoint, { method: 'identity.enrollment.begin', payload: {} }),
+      try: () => ceremonyCall(runtime, endpoint, { method: ENROLLMENT_BEGIN_METHOD, payload: {} }),
       catch: (cause) => cause,
     }).pipe(
       Effect.match({
@@ -1436,13 +1435,13 @@ const completeAdmittedAttempt = (input: {
             });
             if ('message' in signed) return Promise.reject(new Error(signed.message));
             sentEnrollment = beginChange(
-              { operationId: 'identity.enrollment.complete' },
+              { operationId: ENROLLMENT_COMPLETE_METHOD },
               ({ unknown }) => {
                 lostCompletion(unknown);
               },
             );
             return ceremonyCall(runtime, endpoint, {
-              method: 'identity.enrollment.complete',
+              method: ENROLLMENT_COMPLETE_METHOD,
               payload: {
                 attemptId,
                 signature: signed.signature,
@@ -1475,7 +1474,7 @@ const completeAdmittedAttempt = (input: {
                 if (payload?.kind === 'receipt') {
                   return {
                     kind: 'answered',
-                    answer: { method: 'identity.enrollment.receipt', payload },
+                    answer: { method: ENROLLMENT_RECEIPT_METHOD, payload },
                   };
                 }
                 if (unknown !== undefined) return { kind: 'unknown', unknown };
@@ -1707,7 +1706,7 @@ const keptStateDirectoryNote = (input: {
   readonly home: string;
 }): string =>
   input.stateDirectory.startsWith(`${input.home}/.local/state/`)
-    ? `Stendar keeps its state in ${input.stateDirectory}, where it already is. Some agent computers, such as Grok Bot's, drop ~/.local/state when they update. Back up that directory, or set up again on a fresh install to use ~/stendar/state.`
+    ? `Stendar keeps its state in ${input.stateDirectory}, where it already is. Some agent computers, such as Grok Bot's, drop ~/.local/state when they update. Back up that directory, or set up again on a fresh install to use ${agentComputerStateLabel(runningBuild)}.`
     : `Stendar keeps its state in ${input.stateDirectory}, where it already is.`;
 
 type ProfileState =
@@ -1730,7 +1729,7 @@ const profileStateDirectory = (input: {
     return { kind: 'refused', message: current.message };
   }
   if (current.kind === 'tied') return { kind: 'existing', tied: current.tied };
-  const agentDirectory = agentComputerStateDirectory(input.home);
+  const agentDirectory = agentComputerStateDirectory({ home: input.home, build: runningBuild });
   if (input.wanted !== 'agent-computer') {
     return input.installed ? { kind: 'new', empty: current.empty } : { kind: 'default' };
   }

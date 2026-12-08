@@ -143,7 +143,7 @@ const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   kernelRelease: () => '6.8.0-45-generic',
   mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
   linuxUser: () => 'ada',
-  nodeVersion: () => 'v22.22.2',
+  nodeVersion: () => 'v26.14.0',
   windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
   wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
   bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
@@ -1349,6 +1349,7 @@ describe('stendar install --set-aside-old-data', () => {
     const missingState = path.join(home, 's'.repeat(120));
     const env = baseEnv(home, { STENDAR_LOCAL_RUNTIME_STATE_DIR: missingState });
     const located = resolveInstallationLayout({
+      build: 'release',
       platform: 'linux',
       env,
       systemInstallation: () => false,
@@ -1784,6 +1785,20 @@ describe('stendar install and uninstall while a daemon holds the kept state', ()
       }
     },
   );
+
+  it('refuses stendar uninstall run from a source checkout while the daemon of the installed release runs, because uninstall removes that release', async () => {
+    const { home, state, paths } = await installedHome();
+    removeLaunchers(paths);
+    const held = daemonHolds['the recorded daemon runs'];
+    await held.hold(state);
+    const before = treeSnapshot(home);
+
+    const refused = await run(['uninstall'], { env: baseEnv(home), host: held.host });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({ kind: 'uninstall-refused', ...held.refusal });
+    expect(treeSnapshot(home)).toEqual(before);
+  });
 
   it.each(
     (['install', 'uninstall'] as const).flatMap((command) =>

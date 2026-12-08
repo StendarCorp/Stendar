@@ -58,6 +58,20 @@ export const OBSERVATION_FAILURES = [
 ] as const;
 export const OBSERVATION_HEALTH = ['unobserved', 'healthy', 'failing'] as const;
 export const PRINCIPAL_KINDS = ['human', 'agent', 'automation'] as const;
+export const CONNECTIONS_READ_OPERATION = 'connections.read' as const;
+export const CONNECTIONS_LIST_OPERATION = 'connections.list' as const;
+export const CONNECTIONS_OBSERVE_OPERATION = 'connections.observe' as const;
+export const CONNECTIONS_DISCONNECT_OPERATION = 'connections.disconnect' as const;
+export const ENROLLMENT_REQUEST_CREATE_OPERATION = 'connections.enrollment-request.create' as const;
+export const ENROLLMENT_REQUEST_READ_OPERATION = 'connections.enrollment-request.read' as const;
+export const ENROLLMENT_REQUEST_LIST_OPERATION = 'connections.enrollment-request.list' as const;
+export const ENROLLMENT_REQUEST_WITHDRAW_OPERATION =
+  'connections.enrollment-request.withdraw' as const;
+export const ENROLLMENT_REQUEST_CLAIM_OPERATION = 'connections.enrollment-request.claim' as const;
+export const ENROLLMENT_REQUEST_DECLINE_OPERATION =
+  'connections.enrollment-request.decline' as const;
+export const ENROLLMENT_REQUEST_FULFILL_OPERATION =
+  'connections.enrollment-request.fulfill' as const;
 export const CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE = 'connection-enrollment-request';
 export const CONNECTION_RECORD_TYPE = 'connection';
 export const CONNECTION_CREDENTIAL_ALGORITHM = 'ecdsa-p256';
@@ -254,6 +268,7 @@ export const ConnectionAgentViewSchema = z
     blockedReason: z.enum(CONNECTION_BLOCKING_REASONS).nullable(),
     providerAccountRef: safeToken,
     accountKind: safeToken,
+    accountId: safeToken,
     settlementAsset: z.enum(SETTLEMENT_ASSETS),
     canTrade: z.boolean(),
     version: positiveInteger,
@@ -302,6 +317,7 @@ export const toConnectionAgentView = (record: ConnectionRecord): ConnectionAgent
   blockedReason: record.blockedReason,
   providerAccountRef: record.accountBinding.providerAccountRef,
   accountKind: record.accountBinding.accountKind,
+  accountId: record.accountBinding.booksAccountId,
   settlementAsset: record.settlementAsset,
   canTrade: record.permissions.canTrade,
   version: record.version,

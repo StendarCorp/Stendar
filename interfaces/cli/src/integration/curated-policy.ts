@@ -22,6 +22,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import { POLICY_READ_OPERATION } from '@stendar/control/authority';
 
 export type PolicyCommand =
   | { readonly kind: 'policy-show'; readonly revision: number | undefined }
@@ -88,7 +89,7 @@ const requestPolicyChange = (
   Effect.gen(function* () {
     let expectedRevision = command.expectedRevision;
     if (expectedRevision === undefined) {
-      const read = yield* changeState(connection, succeededOrReported, 'authority.policy.read', {});
+      const read = yield* changeState(connection, succeededOrReported, POLICY_READ_OPERATION, {});
       const current = record(read);
       if (current === undefined || containsSecretField(read)) return malformed(runtime);
       if (current.kind !== 'policy') {
@@ -119,7 +120,7 @@ export const runPolicyCommand = (
       return simple(
         runtime,
         connection,
-        'authority.policy.read',
+        POLICY_READ_OPERATION,
         command.revision === undefined ? {} : { revision: command.revision },
         policySuccessKinds,
       );

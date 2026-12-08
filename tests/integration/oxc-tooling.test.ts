@@ -331,10 +331,114 @@ describe('integration: runtime test syntax through root lint', () => {
       `import { expect as verify } from 'vitest'; it('checks contract', () => { verify(work()).toEqual(verify.stringMatching(/a/u)); });`,
       'typed-matchers',
     ],
+    [
+      'mock of the module the test is named for',
+      `import { it, expect, vi } from 'vitest';\nimport { work } from '../src/contract.ts';\nvi.mock('../src/contract.ts');\nit('checks contract', () => { expect(work()).toBe(1); });`,
+      'mocked-subject',
+    ],
+    [
+      'test that only asserts an export is gone',
+      `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('drops the legacy export', () => { expect('legacy' in api).toBe(false); expect(api).not.toHaveProperty('older'); });`,
+      'absence-only',
+    ],
+    [
+      'test that only asserts a path is gone',
+      `import { it, expect } from 'vitest';\nimport { existsSync } from 'node:fs';\nit('has no legacy folder', () => { expect(existsSync('legacy')).toBe(false); });`,
+      'absence-only',
+    ],
+    [
+      'expected value computed by the code under test',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('adds the fee', () => { expect(total({ amount: 2 })).toEqual(total({ amount: 2 })); });`,
+      'expected-from-subject',
+    ],
+    [
+      'expected value kept in a const computed by the code under test',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('adds the fee', () => { const expected = total({ amount: 2 }); expect(total({ amount: 2 })).toEqual(expected); });`,
+      'expected-from-subject',
+    ],
+    [
+      'doMock of the module the test imports dynamically',
+      `import { it, expect, vi } from 'vitest';\nit('checks contract', async () => { vi.doMock('../src/contract.js'); const { work } = await import('../src/contract.ts'); expect(work()).toBe(1); });`,
+      'mocked-subject',
+    ],
+    [
+      'test that only asserts a module member is gone through Reflect',
+      `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('drops the legacy export', () => { expect(Reflect.has(api, 'legacy')).toBe(false); expect(Object.keys(api)).not.toContain('older'); });`,
+      'absence-only',
+    ],
+    [
+      'child process environment that sets PATH and leaves HOME out',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { PATH: process.env.PATH } }).status).toBe(0); });`,
+      'child-home',
+    ],
+    [
+      'child process environment without HOME kept in a constant',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nconst env = { PATH: '/usr/bin' };\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env }).status).toBe(0); });`,
+      'child-home',
+    ],
+    [
+      'child process environment without HOME in one branch of a fallback',
+      `import { it, expect } from 'vitest';\nimport * as childProcess from 'node:child_process';\nit('runs the tool', () => { const given = process.env.TOOL_ENV === undefined ? undefined : process.env; expect(childProcess.execFileSync('node', ['-v'], { env: given ?? { PATH: '/usr/bin' } }).length).toBeGreaterThan(0); });`,
+      'child-home',
+    ],
   ])('rejects %s syntax', (_name, source, rule) => {
     const result = lintRuntimeFixture(source);
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain(rule);
+  });
+
+  it.each([
+    [
+      'a mock of a boundary the subject depends on',
+      `import { it, expect, vi } from 'vitest';\nimport { work } from '../src/contract.ts';\nvi.mock('../src/clock.ts');\nit('checks contract', () => { expect(work()).toBe(1); });`,
+    ],
+    [
+      'an absence check next to a behavior check',
+      `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('serves the new export in place of the legacy one', () => { expect('legacy' in api).toBe(false); expect(api.work()).toBe(1); });`,
+    ],
+    [
+      'a path check after running the code that removes the path',
+      `import { it, expect } from 'vitest';\nimport { existsSync } from 'node:fs';\nimport { cleanUp } from '../src/contract.ts';\nit('removes the lock file', () => { cleanUp('state'); expect(existsSync('state/lock')).toBe(false); });`,
+    ],
+    [
+      'an expected value written out from the contract',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('adds the fee', () => { expect(total({ amount: 2 })).toBe(3); });`,
+    ],
+    [
+      'a relation between calls on different inputs',
+      `import { it, expect } from 'vitest';\nimport { total } from '../src/contract.ts';\nit('ignores key order', () => { expect(total({ amount: 2, fee: 1 })).toEqual(total({ fee: 1, amount: 2 })); });`,
+    ],
+    [
+      'a path check after a setup hook runs the code that removes the path',
+      `import { it, expect, beforeEach, describe } from 'vitest';\nimport { existsSync } from 'node:fs';\nimport { cleanUp } from '../src/contract.ts';\ndescribe('clean up', () => { beforeEach(() => { cleanUp('state'); }); it('removes the lock file', () => { expect(existsSync('state/lock')).toBe(false); }); });`,
+    ],
+    [
+      'an ordering comparison between two calls',
+      `import { it, expect } from 'vitest';\nimport { nextSequence } from '../src/contract.ts';\nit('issues increasing numbers', () => { const first = nextSequence(); expect(nextSequence()).toBeGreaterThan(first); });`,
+    ],
+    [
+      'a child process environment that spreads the isolated child environment',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nimport { isolatedChildEnvironment } from '../isolated-home.js';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { ...isolatedChildEnvironment(), PATH: process.env.PATH } }).status).toBe(0); });`,
+    ],
+    [
+      'a child process environment taken from a destructured options constant',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nconst options = { env: { ...process.env, HOME: '/tmp/h' }, cwd: '/tmp' };\nconst { env } = options;\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env }).status).toBe(0); });`,
+    ],
+    [
+      'a child process environment that sets HOME to a folder of its own',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nimport { tmpdir } from 'node:os';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { PATH: process.env.PATH, HOME: tmpdir() } }).status).toBe(0); });`,
+    ],
+    [
+      'an environment without HOME handed to code that runs in the test process',
+      `import { it, expect } from 'vitest';\nimport { work } from '../src/contract.ts';\nit('refuses without a home', () => { expect(work({ env: { PATH: '/usr/bin' } })).toBe(1); });`,
+    ],
+    [
+      'a negated comparison between two calls',
+      `import { it, expect } from 'vitest';\nimport { createToken } from '../src/contract.ts';\nit('issues a fresh token each time', () => { const first = createToken(); expect(first).not.toBe(createToken()); });`,
+    ],
+  ])('accepts %s', (_name, source) => {
+    const result = lintRuntimeFixture(source);
+    expect(result.status, result.output).toBe(0);
   });
 
   it('accepts matchers built through tests/matchers', () => {
@@ -795,6 +899,7 @@ describe('integration: control imports through root lint', () => {
         'boundary.ts': `import { readFileSync } from 'node:fs';\nexport const value = readFileSync;`,
       },
     });
+    expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });
@@ -830,6 +935,7 @@ describe('integration: web push encryption through root lint', () => {
         'push.ts': `import { encryptWebPush } from ${webPushModule};\nexport const encrypt = encryptWebPush;`,
       },
     });
+    expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });
@@ -863,6 +969,100 @@ describe('integration: CLI test listeners through root lint', () => {
         'listener.test.ts': `import type { ClientProtocolListenerOptions } from ${listenerModule};\nexport type Options = ClientProtocolListenerOptions;`,
       },
     });
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
+describe('integration: CLI test refusal texts through root lint', () => {
+  it.each([
+    [
+      'a named import of the consent refusal text',
+      "import { consentRefusalText } from '../src/integration/consent-prompt.js';\nexport const text = consentRefusalText('no-terminal');",
+    ],
+    [
+      'a namespace import of the consent refusal text',
+      "import * as consent from '../src/integration/consent-prompt.js';\nexport const text = consent.consentRefusalText('no-terminal');",
+    ],
+    [
+      'the still-arriving message',
+      "import { stillArrivingMessage } from '../src/integration/secret-input.js';\nexport const text = stillArrivingMessage;",
+    ],
+    [
+      'the login refusal table',
+      "import { loginPassphraseRefusals } from '../src/integration/login-passphrase.js';\nexport const text = loginPassphraseRefusals.terminalRequired;",
+    ],
+    [
+      'the still-arriving message from a test two folders down',
+      "import { stillArrivingMessage } from '../../src/integration/secret-input.js';\nexport const text = stillArrivingMessage;",
+    ],
+    [
+      'the forbidden-secret message',
+      "import { forbiddenSecretMessage } from '../src/integration/secret-input.js';\nexport const text = forbiddenSecretMessage;",
+    ],
+    [
+      'the cancelled-answer message',
+      "import { cancelledAnswerMessage } from '../src/integration/secret-input.js';\nexport const text = cancelledAnswerMessage;",
+    ],
+  ])('rejects a CLI test that takes its expected refusal from %s', (_label, source) => {
+    const result = lintWorkspaceFixture({
+      parent: 'interfaces/cli/tests',
+      files: { 'refusal.test.ts': source },
+    });
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('no-restricted-imports');
+  });
+
+  it('bans every exported CLI source constant named as a refusal text: a Message that is not a function, or anything ending in Refusals or RefusalText', () => {
+    const sourceRoot = resolve(REPO_ROOT, 'interfaces/cli/src');
+    const sourceFiles = readdirSync(sourceRoot, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts'))
+      .map((file) => join(sourceRoot, file));
+    const refusalTexts = sourceFiles.flatMap((file) =>
+      ts
+        .createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest)
+        .statements.filter(ts.isVariableStatement)
+        .filter((statement) =>
+          (statement.modifiers ?? []).some(
+            (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+          ),
+        )
+        .flatMap((statement) => [...statement.declarationList.declarations])
+        .flatMap((declaration) => {
+          if (!ts.isIdentifier(declaration.name)) return [];
+          const name = declaration.name.text;
+          const computed =
+            declaration.initializer !== undefined &&
+            (ts.isArrowFunction(declaration.initializer) ||
+              ts.isFunctionExpression(declaration.initializer));
+          return /(?:Refusals|RefusalText)$/u.test(name) || (name.endsWith('Message') && !computed)
+            ? [name]
+            : [];
+        }),
+    );
+    const bannedNames = (value: unknown): readonly string[] => {
+      if (Array.isArray(value)) return value.flatMap(bannedNames);
+      if (typeof value !== 'object' || value === null) return [];
+      const names = 'importNames' in value ? value.importNames : undefined;
+      if (Array.isArray(names) && names.includes('consentRefusalText')) {
+        return names.filter((name) => typeof name === 'string');
+      }
+      return Object.values(value).flatMap(bannedNames);
+    };
+    const banned: unknown = JSON.parse(readRepoFile('.oxlintrc.json'));
+
+    expect([...bannedNames(banned)].toSorted()).toEqual([...new Set(refusalTexts)].toSorted());
+  });
+
+  it('accepts a CLI test that takes only the consent outcome type from the consent prompt', () => {
+    const result = lintWorkspaceFixture({
+      parent: 'interfaces/cli/tests',
+      files: {
+        'refusal.test.ts':
+          "import type { ConsentOutcome } from '../src/integration/consent-prompt.js';\nexport type Outcome = ConsentOutcome;",
+      },
+    });
+    expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
   });
 });

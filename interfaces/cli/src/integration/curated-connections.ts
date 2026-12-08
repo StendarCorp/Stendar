@@ -1,3 +1,15 @@
+import {
+  CONNECTIONS_DISCONNECT_OPERATION,
+  CONNECTIONS_LIST_OPERATION,
+  CONNECTIONS_OBSERVE_OPERATION,
+  CONNECTIONS_READ_OPERATION,
+  ENROLLMENT_REQUEST_CLAIM_OPERATION,
+  ENROLLMENT_REQUEST_CREATE_OPERATION,
+  ENROLLMENT_REQUEST_DECLINE_OPERATION,
+  ENROLLMENT_REQUEST_FULFILL_OPERATION,
+  ENROLLMENT_REQUEST_LIST_OPERATION,
+  ENROLLMENT_REQUEST_READ_OPERATION,
+} from '@stendar/connections';
 import { connectionOperationScopeSources } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
@@ -326,16 +338,16 @@ export const registerConnectionsCommands = (
 const connectorId = 'coinbase-advanced-trade';
 const keyByteLimit = 8_192;
 const operations = {
-  create: 'connections.enrollment-request.create',
-  read: 'connections.enrollment-request.read',
-  list: 'connections.enrollment-request.list',
-  claim: 'connections.enrollment-request.claim',
-  fulfill: 'connections.enrollment-request.fulfill',
-  decline: 'connections.enrollment-request.decline',
-  connectionList: 'connections.list',
-  connectionRead: 'connections.read',
-  observe: 'connections.observe',
-  disconnect: 'connections.disconnect',
+  create: ENROLLMENT_REQUEST_CREATE_OPERATION,
+  read: ENROLLMENT_REQUEST_READ_OPERATION,
+  list: ENROLLMENT_REQUEST_LIST_OPERATION,
+  claim: ENROLLMENT_REQUEST_CLAIM_OPERATION,
+  fulfill: ENROLLMENT_REQUEST_FULFILL_OPERATION,
+  decline: ENROLLMENT_REQUEST_DECLINE_OPERATION,
+  connectionList: CONNECTIONS_LIST_OPERATION,
+  connectionRead: CONNECTIONS_READ_OPERATION,
+  observe: CONNECTIONS_OBSERVE_OPERATION,
+  disconnect: CONNECTIONS_DISCONNECT_OPERATION,
 } as const;
 const acceptedKinds: ReadonlySet<string> = new Set(['accepted']);
 const listedKinds: ReadonlySet<string> = new Set(['listed']);

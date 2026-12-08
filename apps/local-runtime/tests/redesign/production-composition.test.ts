@@ -350,16 +350,19 @@ describe('production composition root', () => {
     }
     expect(layout.trustRecordPath).toBe(located.trustRecordPath);
     expect(layout.socketPath).toBe(located.socketPath);
-    expect(layout.productDatabasePath).toBe('/xdg/state/stendar/product.sqlite');
-    expect(layout.ipcDirectory).toBe('/xdg/state/stendar/ipc');
+    expect(layout.productDatabasePath).toBe('/xdg/state/stendar-dev/product.sqlite');
+    expect(layout.ipcDirectory).toBe('/xdg/state/stendar-dev/ipc');
     expect(ignored).toEqual(layout);
     expect(JSON.stringify(layout)).not.toContain(ignoredToken);
   });
 
   it('reports a fixture that imports a file under the fixture root', async () => {
-    const fixtureEntry = `${fixtureRoot}/redesign/audit-chain.ts`;
+    const fixtureEntry = `${fixtureRoot}/redesign/installation-certificate-v1.ts`;
     const fixture = await graphInputs(
-      writeImportFixture(path.join(repositoryRoot, fixtureEntry), 'exportSignedAuditLines'),
+      writeImportFixture(
+        path.join(repositoryRoot, fixtureEntry),
+        'installationCertificateV1DerHex',
+      ),
     );
     expect(
       entrypointGraphViolations({ inputs: fixture, toolingRoots: loadToolingRoots(), fixtureRoot }),

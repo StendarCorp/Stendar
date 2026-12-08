@@ -1,4 +1,4 @@
-export const failureCode = (cause: unknown): string =>
+const failureCode = (cause: unknown): string =>
   cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
     ? cause.code
     : cause instanceof Error

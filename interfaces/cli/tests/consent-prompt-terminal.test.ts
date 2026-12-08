@@ -10,8 +10,11 @@ import {
   type Size,
   tooSmall,
 } from './consent-terminal-sites.js';
-import { stillArrivingMessage } from '../src/integration/secret-input.js';
-import { cancelledAnswerText, unshownAnswerText } from './passphrase-terminal-harness.js';
+import {
+  cancelledAnswerText,
+  stillArrivingText,
+  unshownAnswerText,
+} from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   bundleHarness,
@@ -343,6 +346,7 @@ const lastAnswerAfterResize = (
 interface ConsentRule {
   readonly rule: string;
   readonly timed: boolean;
+  readonly perSite?: true;
   readonly holds: (site: ConsentSiteCase) => Promise<void>;
 }
 
@@ -646,6 +650,7 @@ const consentRules: readonly ConsentRule[] = [
   {
     rule: 'consents on the expected answers at 80 columns by 24 rows',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {});
 
@@ -657,6 +662,7 @@ const consentRules: readonly ConsentRule[] = [
   {
     rule: 'declines with exit 2, a terminal-too-small reason and no consented call when the terminal is too short for the terms',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, { size: site.shortTerminal });
 
@@ -676,6 +682,7 @@ const consentRules: readonly ConsentRule[] = [
   {
     rule: 'counts the row its typed answer echoes onto, declining when only that row is missing and consenting one row taller',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const { rows, columns } = site.echoTerminal;
       const taller = await consentAtTerminal(site, {
@@ -794,13 +801,14 @@ const consentRules: readonly ConsentRule[] = [
 
         signalledThenExited(send, run, status);
         expect(run.transcript).not.toContain(lastAnswerPrompt(site));
-        expect(run.transcript).not.toContain(stillArrivingMessage);
+        expect(run.transcript).not.toContain(stillArrivingText);
       },
     }),
   ),
   {
     rule: 'declines with exit 2 and no consented call when stderr is redirected away from the terminal',
     timed: false,
+    perSite: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, { stderrToFile: true });
 
@@ -816,7 +824,7 @@ const consentRules: readonly ConsentRule[] = [
 
       declinedWithoutConsent(site, run);
       expect(run.transcript).not.toContain(lastAnswerPrompt(site));
-      expect(run.transcript).toContain(stillArrivingMessage);
+      expect(run.transcript).toContain(stillArrivingText);
     },
   },
 ];
@@ -907,19 +915,24 @@ const callsOf = (run: PtyRun): readonly string[] => {
   return Array.isArray(report.calls) ? report.calls.filter((call) => typeof call === 'string') : [];
 };
 
+const rulesFor = (site: ConsentSiteCase): readonly ConsentRule[] => {
+  const chained = site.answers.length > 1 ? chainedRules : [];
+  const cancelled = site.saysTheAnswerWasCancelled === true ? cancelledAnswerRules : [];
+  if (site.provesThePromptReader !== true) {
+    return [...consentRules.filter((entry) => entry.perSite === true), ...cancelled, ...chained];
+  }
+  return [
+    ...consentRules,
+    ...refusedAnswerRules,
+    ...(site.saysTheAnswerWasCancelled === true ? cancelled : ownRefusalMessageRules),
+    ...chained,
+    ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
+  ];
+};
+
 for (const site of sites) {
   describe(`the ${site.row} consent prompt (${site.site}) on a real terminal`, () => {
-    const rules = [
-      ...consentRules,
-      ...(site.takesEveryAnswer === true ? [] : refusedAnswerRules),
-      ...(site.takesEveryAnswer === true
-        ? []
-        : site.saysTheAnswerWasCancelled === true
-          ? cancelledAnswerRules
-          : ownRefusalMessageRules),
-      ...(site.answers.length > 1 ? chainedRules : []),
-      ...(routedBeforeAskingSites.has(site.site) ? requestDecideRules : []),
-    ];
+    const rules = rulesFor(site);
     for (const { rule, holds } of rules.filter((entry) => !entry.timed)) {
       it.concurrent(
         rule,
@@ -1003,7 +1016,7 @@ describe('the A2 policy consent prompt on a real terminal, across its pages', ()
 
       declinedWithoutConsent(policy, run);
       expect(run.transcript.split(pageEnds)).toHaveLength(2);
-      expect(run.transcript).toContain(stillArrivingMessage);
+      expect(run.transcript).toContain(stillArrivingText);
     },
     testBoundMilliseconds,
   );

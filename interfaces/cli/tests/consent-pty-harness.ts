@@ -26,11 +26,14 @@ import {
   type MessagingCommand,
   type MessagingConnection,
 } from '../src/integration/curated-messaging.ts';
+import { record } from '../src/integration/curated-support.ts';
 import type { IntegrationRuntime } from '../src/integration/execute.ts';
 import { runIntegrationArgv } from '../src/integration/index.ts';
 import { localCredentialStore } from '../src/integration/credential-store.ts';
 import { agentClientDefaultScopes } from '../src/integration/agent-credential-issuance.ts';
 import { runMcpSetupCommand } from '../src/integration/mcp-setup.ts';
+import { nodeMcpClientHost } from '../src/integration/mcp-client-host.ts';
+import { noWindowsMounts } from '../src/integration/host-platform.ts';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
 import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/lifecycle';
 import {
@@ -141,6 +144,7 @@ const capabilityControlsDocument = {
     rollingOrderCount: { kind: 'value', count: 20, windowMilliseconds: 3_600_000 },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const defaultControlsDocument = {
@@ -154,6 +158,7 @@ const defaultControlsDocument = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const matchesAll = {
@@ -295,7 +300,7 @@ const readPrompts: Readonly<Partial<Record<ConsentSite, unknown>>> = {
 
 let routed = false;
 
-const answers = (operationId: string): unknown => {
+const answers = (operationId: string, input: unknown): unknown => {
   switch (operationId) {
     case 'authority.routing.retry':
       routed = true;
@@ -392,6 +397,18 @@ const answers = (operationId: string): unknown => {
       };
     case 'authority.proposal-decision.approve':
       return { kind: 'decided', outcome: 'approved_once', actionId, version: 2 };
+    case 'identity.credentials.list':
+      return record(record(input)?.only)?.kind === 'agent-name'
+        ? { kind: 'credentials-under-name', credentials: [], revokedCredentialsExist: false }
+        : { kind: 'credentials', credentials: [] };
+    case 'authority.card-approval-cap.read':
+      return { kind: 'cap', setting: { kind: 'unset', version: 0 } };
+    case 'authority.agent-card-approvals.set':
+      return {
+        kind: 'set',
+        credentialId: issuedCredentialId,
+        setting: { approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null }, version: 1 },
+      };
     case 'messaging.channels.read':
       return telegramChannels(site);
     case 'messaging.channel.connect':
@@ -427,9 +444,9 @@ const operations: string[] = [];
 
 const connection: CuratedConnection & MessagingConnection = {
   capabilities: async () => ({ kind: 'capabilities' }),
-  invoke: async (operationId: string) => {
+  invoke: async (operationId: string, input?: unknown) => {
     operations.push(operationId);
-    return answers(operationId);
+    return answers(operationId, input);
   },
   wait: async (input) => ({
     kind: 'record-changed',
@@ -697,6 +714,7 @@ const attendanceAsked = async (): Promise<number> => {
           launcher: '/usr/local/bin/stendar-mcp-stdio',
           host: { kind: 'linux' },
           target: { kind: 'own-account' },
+          printOnly: true,
         },
         {
           stdout: process.stdout,
@@ -706,6 +724,10 @@ const attendanceAsked = async (): Promise<number> => {
           credentialStore: (setup) =>
             localCredentialStore(setup.credentialFile, nodeStateFileSystem),
           input: { stdin: process.stdin, stdinIsTTY: process.stdin.isTTY === true },
+          clientConfig: nodeMcpClientHost({
+            env: { HOME: root, PATH: '' },
+            windowsMounts: noWindowsMounts,
+          }),
         },
       ),
     );
@@ -775,6 +797,7 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
           kind: 'proposals-decide',
           actionId,
           decision: { outcome: 'approved_once', pinPolicyRevision: false, approvalValidity: null },
+          cursor: undefined,
         },
         curatedRuntime,
       );

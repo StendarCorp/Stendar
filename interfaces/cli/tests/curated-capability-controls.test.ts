@@ -55,6 +55,7 @@ const defaultDocument = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 
 const enabledDocument = {
@@ -68,6 +69,7 @@ const enabledDocument = {
     rollingOrderCount: { kind: 'value', count: 20, windowMilliseconds: 3_600_000 },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 };
 
 const capture = (observe?: (written: string) => void) => {
@@ -505,6 +507,7 @@ describe('stendar capability-controls show', () => {
         'limits.rollingNotional: 500/1d',
         'limits.rollingOrderCount: 20/1h',
         'weakRecovery: accepted',
+        'worstPriceMargin: 1%',
         '',
       ].join('\n'),
     );
@@ -585,10 +588,11 @@ describe('stendar capability-controls enable-live', () => {
     ]);
     const [read, create, begin, accept] = enabling.calls;
     expect(read?.input).toEqual({ bindingIds: [bindingId] });
+    const { worstPriceMargin: _margin, ...enabledWithoutMargin } = enabledDocument;
     expect(proposalOf(create)).toEqual({
       kind: 'change_capability_controls',
       bindingId,
-      document: { ...enabledDocument, weakRecovery: 'refused' },
+      document: { ...enabledWithoutMargin, weakRecovery: 'refused' },
       expectedVersion: 4,
     });
     const createInput = create?.input as {
@@ -714,6 +718,33 @@ describe('stendar capability-controls enable-live', () => {
       document: { weakRecovery: 'accepted' },
       expectedVersion: 3,
     });
+  });
+
+  it('leaves the worst-price margin out of the proposal when --worst-price-margin is not given, so Stendar keeps the current margin', async () => {
+    const enabling = enableWorld({ current: { ...defaultDocument, worstPriceMargin: '0.02' } });
+
+    const result = await run(enableLive(), enabling.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(proposalOf(enabling.calls[1])?.document).not.toHaveProperty('worstPriceMargin');
+  });
+
+  it.each([
+    ['1%', '0.01'],
+    ['0.25%', '0.0025'],
+    ['99.5%', '0.995'],
+    ['0.02', '0.02'],
+  ])('proposes the worst-price margin %s as %s', async (given, margin) => {
+    const enabling = enableWorld();
+
+    const result = await run(
+      enableLive('--worst-price-margin', given),
+      enabling.client,
+      'enable\n',
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(proposalOf(enabling.calls[1])?.document).toMatchObject({ worstPriceMargin: margin });
   });
 
   it('turns unbounded into the unbounded variant and amount/duration into a value with its window in milliseconds', async () => {
@@ -844,6 +875,36 @@ describe('stendar capability-controls enable-live', () => {
       'a zero rolling order count',
       ['--rolling-orders', '0/1d'],
       '--rolling-orders must use a positive whole count',
+    ],
+    [
+      'a zero worst-price margin',
+      ['--worst-price-margin', '0%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin of 100%',
+      ['--worst-price-margin', '100%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin of 1',
+      ['--worst-price-margin', '1'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin in exponent form',
+      ['--worst-price-margin', '1e-2'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a negative worst-price margin',
+      ['--worst-price-margin', '-1%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
+    ],
+    [
+      'a worst-price margin finer than the decimal scale',
+      ['--worst-price-margin', '0.00000000000000001%'],
+      '--worst-price-margin must be a percent such as 1% or a decimal such as 0.01, above 0 and below 100%.',
     ],
   ])('rejects %s before connecting', async (_name, override, message) => {
     const argv = enableLive();
@@ -1274,7 +1335,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
         'Proposed capability controls',
         'liveExecutionEnabled: true',
         'allowLiveTrading: true',
-        'liveOrderTypes: market',
+        'liveOrderTypes: market; worstPriceMargin: 1%',
         'instruments: any',
         'limits.perOrderNotional: unbounded',
         'limits.rollingNotional: unbounded',
@@ -1288,6 +1349,25 @@ describe('stendar requests decide --accept of a capability controls change', () 
         '',
       ].join('\n'),
     );
+  });
+
+  it('shows the worst-price margin as unchanged when the proposal leaves it out', async () => {
+    const { worstPriceMargin: _margin, ...withoutMargin } = enabledDocument;
+    const deciding = decideWorld(withoutMargin);
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain('\nliveOrderTypes: market; worstPriceMargin: unchanged\n');
+  });
+
+  it('shows a proposed worst-price margin of 0.5 as 50%, so it cannot be read as half a percent', async () => {
+    const deciding = decideWorld({ ...enabledDocument, worstPriceMargin: '0.5' });
+
+    const result = await decide('accepted', deciding.client, 'enable\n');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain('\nliveOrderTypes: market; worstPriceMargin: 50%\n');
   });
 
   it('shows up to eight proposed instruments on the instruments line', async () => {
@@ -1348,6 +1428,8 @@ describe('stendar requests decide --accept of a capability controls change', () 
       deciding: decideWorld(
         {
           ...enabledDocument,
+          liveOrderTypes: ['limit', 'market'],
+          worstPriceMargin: `0.${'9'.repeat(18)}`,
           instruments: { kind: 'list', instrumentIds },
           limits: {
             perOrderNotional: { kind: 'value', notional: largestNotional },
@@ -1369,7 +1451,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
     };
   };
 
-  it('declines with no decision call on an 80x24 terminal when eight of the longest instruments and the largest limits are proposed, since a row that fills all 80 columns is counted as two', async () => {
+  it('declines with no decision call on an 80x24 terminal when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed, since a row that fills all 80 columns is counted as two', async () => {
     const { deciding } = longestControls();
 
     const result = await decide('accepted', deciding.client, 'enable\n');
@@ -1379,7 +1461,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
     expect(result.stderr).toContain('The terminal is too small to show the complete terms');
   });
 
-  it('keeps the binding and every other control on one 80x25 screen when eight of the longest instruments and the largest limits are proposed', async () => {
+  it('keeps the binding and every other control on one 80x25 screen when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed', async () => {
     const { deciding, instrumentIds } = longestControls();
 
     const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 25);
@@ -1895,8 +1977,12 @@ const stateChangingCapabilityControlsCommands = [
   },
 ];
 
-outcomeUnknownCases(stateChangingCapabilityControlsCommands, async (row, failWrite) => {
-  const daemon = failingAt(row.write, row.answers, failWrite);
-  const result = await run(row.argv, connection(daemon.invoke), row.terminal);
-  return { ...result, writeKeys: daemon.writeKeys };
-});
+outcomeUnknownCases(
+  stateChangingCapabilityControlsCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = await run(row.argv, connection(daemon.invoke), row.terminal);
+    return { ...result, writeKeys: daemon.writeKeys };
+  },
+  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+);

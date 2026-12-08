@@ -12,9 +12,9 @@ import {
 } from '../../contracts/domain-envelopes.js';
 import { humanId, OsAccountSchema, type HumanId, type OsAccount } from '../../identity/index.js';
 import {
+  CapabilityControlsChangeDocumentSchema,
+  CapabilityControlsChangeDocumentWireSchema,
   CapabilityControlsDecisionNotesShape,
-  CapabilityControlsDocumentSchema,
-  CapabilityControlsDocumentWireSchema,
   ConnectionBindingIdSchema,
 } from '../capability-controls/index.js';
 import { EmergencyAuthorityProposalSchema } from '../emergency/index.js';
@@ -26,6 +26,14 @@ import {
   StandingAuthorizationDocumentWireSchema,
   canonicalStandingAuthorizationDocument,
 } from '../standing-authorizations/index.js';
+
+export const CONTROL_CHANGE_READ_OPERATION = 'authority.control-change.read' as const;
+export const CONTROL_CHANGE_LIST_OPERATION = 'authority.control-change.list' as const;
+export const CONTROL_CHANGE_WITHDRAW_OPERATION = 'authority.control-change.withdraw' as const;
+export const CONTROL_CHANGE_SAME_TERMS_OPERATION = 'authority.control-change.same-terms' as const;
+export const CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION =
+  'authority.control-change.credential-receipt' as const;
+export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal' as const;
 
 declare const ControlChangeRequestIdTypeId: unique symbol;
 
@@ -148,13 +156,13 @@ const changeCapabilityControlsWire = z
   .object({
     kind: z.literal('change_capability_controls'),
     bindingId: ConnectionBindingIdSchema,
-    document: CapabilityControlsDocumentWireSchema,
+    document: CapabilityControlsChangeDocumentWireSchema,
     expectedVersion: z.number().int().nonnegative(),
   })
   .strict();
 
 const changeCapabilityControls = changeCapabilityControlsWire.extend({
-  document: CapabilityControlsDocumentSchema,
+  document: CapabilityControlsChangeDocumentSchema,
 });
 
 const createStandingAuthorization = createStandingAuthorizationWire.extend({

@@ -8,7 +8,6 @@ import {
   type CuratedRuntime,
 } from '../src/integration/curated.js';
 import { registerEmergencyCommands } from '../src/integration/curated-emergency.js';
-import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
   checkWith,
@@ -22,6 +21,7 @@ import {
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const requestId = `ccr_${'e'.repeat(32)}`;
 const revisionDigest = 'e'.repeat(64);
@@ -134,7 +134,9 @@ const decisionBegun = {
 const previewed = (sameTerms: unknown = null) => ({ kind: 'previewed', sameTerms });
 
 const createAnswering = (created: unknown) =>
-  world((operationId) => (operationId === SAME_TERMS_OPERATION ? previewed() : created));
+  world((operationId) =>
+    operationId === CONTROL_CHANGE_SAME_TERMS_OPERATION ? previewed() : created,
+  );
 
 const grantWorld = (
   assignment: unknown,
@@ -142,7 +144,7 @@ const grantWorld = (
   sameTerms: unknown = null,
 ) =>
   world((operationId) => {
-    if (operationId === SAME_TERMS_OPERATION) return previewed(sameTerms);
+    if (operationId === CONTROL_CHANGE_SAME_TERMS_OPERATION) return previewed(sameTerms);
     if (operationId === 'authority.control-change.create') return createdRequest(assignment);
     if (operationId === 'authority.decision.begin') return decisionBegun;
     if (operationId === 'authority.decision.accept') return decision;
@@ -164,7 +166,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(0);
     expect(granted.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
       'authority.decision.begin',
       'authority.decision.accept',
@@ -207,7 +209,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({ kind: 'emergency-authority-pending', requestId });
@@ -226,7 +228,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(0);
     expect(pending.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual({ kind: 'emergency-authority-pending', requestId });
@@ -243,7 +245,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(2);
     expect(refused.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -253,7 +255,7 @@ describe('stendar emergency authority', () => {
 
   it('prints a refused decision and exits 2 without claiming the grant', async () => {
     const refused = world((operationId) => {
-      if (operationId === SAME_TERMS_OPERATION) return previewed();
+      if (operationId === CONTROL_CHANGE_SAME_TERMS_OPERATION) return previewed();
       if (operationId === 'authority.control-change.create') {
         return createdRequest(assignedTo('human-1'));
       }
@@ -291,7 +293,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(3);
     expect(broken.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -312,7 +314,7 @@ describe('stendar emergency authority', () => {
 
     expect(result.exitCode).toBe(3);
     expect(broken.calls.map((call) => call.operationId)).toEqual([
-      SAME_TERMS_OPERATION,
+      CONTROL_CHANGE_SAME_TERMS_OPERATION,
       'authority.control-change.create',
     ]);
     expect(JSON.parse(result.stdout)).toEqual(
@@ -492,6 +494,61 @@ describe('stendar emergency stop and resume durability', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'not_stopped' }));
+  });
+});
+
+describe('stendar emergency revoke-authority', () => {
+  it('sends the capability and scope with no holder, so the daemon revokes a grant the caller holds, prints the revoked count, and exits 0', async () => {
+    const revoked = world(() => ({ kind: 'revoked', revokedCount: 1 }));
+
+    const result = await run(
+      ['emergency', 'revoke-authority', '--capability', 'resume', '--scope', 'connector:binding-a'],
+      revoked.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(revoked.calls).toEqual([
+      {
+        operationId: 'authority.emergency.grant.revoke',
+        input: { capability: 'resume', scope: { kind: 'connector', bindingId: 'binding-a' } },
+        identity: undefined,
+      },
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual({ kind: 'revoked', revokedCount: 1 });
+  });
+
+  it('names the holder when --human gives another human', async () => {
+    const revoked = world(() => ({ kind: 'revoked', revokedCount: 1 }));
+
+    await run(
+      [
+        'emergency',
+        'revoke-authority',
+        '--capability',
+        'stop',
+        '--scope',
+        'global',
+        '--human',
+        'human-2',
+      ],
+      revoked.client,
+    );
+
+    expect(revoked.calls.map((call) => call.input)).toEqual([
+      { capability: 'stop', scope: { kind: 'global' }, holderHumanId: 'human-2' },
+    ]);
+  });
+
+  it('prints none_active and exits 2 when the holder has no active grant with those terms', async () => {
+    const none = world(() => ({ kind: 'none_active' }));
+
+    const result = await run(
+      ['emergency', 'revoke-authority', '--capability', 'stop', '--scope', 'global'],
+      none.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'none_active' }));
   });
 });
 
@@ -842,8 +899,12 @@ const stateChangingEmergencyCommands = [
   },
 ];
 
-outcomeUnknownCases(stateChangingEmergencyCommands, async (row, failWrite) => {
-  const daemon = failingAt(row.write, row.answers, failWrite);
-  const result = await run(row.argv, connection(daemon.invoke));
-  return { ...result, writeKeys: daemon.writeKeys };
-});
+outcomeUnknownCases(
+  stateChangingEmergencyCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = await run(row.argv, connection(daemon.invoke));
+    return { ...result, writeKeys: daemon.writeKeys };
+  },
+  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+);

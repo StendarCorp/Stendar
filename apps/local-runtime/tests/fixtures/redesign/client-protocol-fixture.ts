@@ -18,7 +18,6 @@ import {
   TraceCorrelationSchema,
   verifiedPrincipalId,
   type DurableRecordReference,
-  type InvocationDispatcher,
   type InvocationDispatchResult,
   type OperationReference,
   type RecordVersion,
@@ -181,10 +180,7 @@ const fixtureDurableDefinition = defineOperation({
   handler: async (intent, context: FixtureHandlerContext) => context.acceptDurable(intent),
 });
 
-export const fixtureOperationDefinitions = [
-  fixtureReadDefinition,
-  fixtureDurableDefinition,
-] as const;
+const fixtureOperationDefinitions = [fixtureReadDefinition, fixtureDurableDefinition] as const;
 
 export const fixtureOperationRegistry = makeOperationRegistry(fixtureOperationDefinitions, {
   mintCatalogRevision: () => 'catalog_m2_fixture_registry',
@@ -234,16 +230,6 @@ const FixtureQueryArgumentsSchema = z
     limit: z.number().int().min(1).max(2).default(1),
   })
   .strict();
-
-export const fixtureDispatcher: InvocationDispatcher = {
-  dispatch: ({ trace }) =>
-    Effect.succeed({
-      revision: 'normalized-invocation-result.v1',
-      kind: 'normalized-result',
-      output: {},
-      trace,
-    }),
-};
 
 interface FixtureRecord {
   readonly reference: DurableRecordReference;

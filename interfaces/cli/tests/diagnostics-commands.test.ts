@@ -11,6 +11,7 @@ import {
   disclosureDiagnosticsPath,
 } from '@stendar/control/lifecycle';
 import { appendDisclosureDiagnostic } from '@stendar/control/lifecycle/assembly';
+import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.ts';
 
 const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
@@ -207,6 +208,21 @@ describe('stendar diagnostics', () => {
     expect(JSON.parse(cleared.out)).toEqual({ kind: 'diagnostics-cleared' });
     expect(shown.code).toBe(2);
     expect(printedField(shown.out, 'result')).toEqual({ kind: 'unknown' });
+  });
+
+  it('deletes the call record and its previous file with exit 0', async () => {
+    const paths = installation();
+    writeFileSync(callRecordPath(paths.stateDirectory), '{"msg":"call"}\n', { mode: 0o600 });
+    writeFileSync(previousCallRecordPath(paths.stateDirectory), '{"msg":"call"}\n', {
+      mode: 0o600,
+    });
+
+    const cleared = await run(['diagnostics', 'clear'], paths.env);
+
+    expect(cleared.code, cleared.err).toBe(0);
+    expect(JSON.parse(cleared.out)).toEqual({ kind: 'diagnostics-cleared' });
+    expect(existsSync(callRecordPath(paths.stateDirectory))).toBe(false);
+    expect(existsSync(previousCallRecordPath(paths.stateDirectory))).toBe(false);
   });
 
   it('clears with exit 0 and creates nothing when the state directory does not exist yet', async () => {

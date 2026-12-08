@@ -15,10 +15,11 @@ import {
 } from './idempotency.js';
 import { generateSecretEffectId, randomHex } from './identifiers.js';
 import {
-  CONNECTIONS_AUDIT_EVENTS,
-  ConnectionIdSchema,
   type ConnectionHumanView,
+  ConnectionIdSchema,
   type ConnectionRecord,
+  CONNECTIONS_AUDIT_EVENTS,
+  CONNECTIONS_DISCONNECT_OPERATION,
   type ConnectionsAuditAppend,
   type ConnectionsPrincipal,
   type ConnectionsTrustedTime,
@@ -100,7 +101,6 @@ interface Eligible {
 }
 
 const providerRevocation = 'required_by_human';
-export const disconnectOperationId = 'connections.disconnect';
 const removalFailureMessage = 'connections disconnect handle removal failed';
 
 const acknowledgmentOf = (actions: ReadonlyArray<OpenAction>): string =>
@@ -166,7 +166,7 @@ export const makeDisconnection = (dependencies: {
       access,
       principal: requester,
       workspaceId: input.principal.workspaceId,
-      operationId: disconnectOperationId,
+      operationId: CONNECTIONS_DISCONNECT_OPERATION,
       idempotencyKey: input.idempotencyKey,
     });
     const idempotency = classifyConnectionsIdempotency(binding, {
@@ -231,7 +231,7 @@ export const makeDisconnection = (dependencies: {
       binding: {
         principal: requester,
         workspaceId: principal.workspaceId,
-        operationId: disconnectOperationId,
+        operationId: CONNECTIONS_DISCONNECT_OPERATION,
         operationContractDigest: input.operationContractDigest,
         idempotencyKey: input.idempotencyKey,
         intentDigest,

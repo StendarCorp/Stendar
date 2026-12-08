@@ -1085,6 +1085,7 @@ describe('Coinbase fixture order configuration', () => {
             baseIncrement: '0.00000001',
             baseMinimumSize: '0.00000001',
             quoteIncrement: '0.01',
+            priceIncrement: '0.01',
           },
         ],
         feeRates: { maker: '0.004', taker: '0.006' },
@@ -1155,6 +1156,7 @@ describe('Coinbase fixture order configuration', () => {
             baseIncrement: '0.01',
             baseMinimumSize: '0.01',
             quoteIncrement: '0.01',
+            priceIncrement: '0.01',
           },
         ],
       },
@@ -1167,6 +1169,7 @@ describe('Coinbase fixture order configuration', () => {
           baseIncrement: '0.01',
           baseMinimumSize: '0.01',
           quoteIncrement: '0.01',
+          priceIncrement: '0.01',
         })),
       },
     ],
@@ -1620,7 +1623,9 @@ describe('Coinbase fixture order behavior', () => {
           clientOrderId: recordMarketClientOrderId,
           productId: 'BTC-USD',
           side: 'BUY',
+          orderType: 'MARKET',
           size: '0.0010',
+          limitPrice: null,
           createdAt: '2026-11-12T16:00:00.000Z',
         },
       ],
@@ -1657,6 +1662,32 @@ describe('Coinbase fixture order behavior', () => {
         { orderId: other, clientOrderId: recordMarketClientOrderId },
       ],
     );
+  });
+
+  it('records the order type and the limit price that each create request sent, with no limit price for a plain market order', async () => {
+    const { fixture, key, stateDirectory } = await orderFixture({
+      overrides: { orders: [filledMarket, filledMarket] },
+    });
+
+    await createdOrderId(fixture, key, recordLimitClientOrderId, {
+      sor_limit_ioc: { base_size: '0.0010', limit_price: '60100.00' },
+    });
+    await createdOrderId(fixture, key, recordMarketClientOrderId, marketConfiguration);
+
+    expect(
+      (await readOrders(stateDirectory)).orders.map(({ clientOrderId, orderType, limitPrice }) => ({
+        clientOrderId,
+        orderType,
+        limitPrice,
+      })),
+    ).toEqual([
+      {
+        clientOrderId: recordLimitClientOrderId,
+        orderType: 'SOR_LIMIT_IOC',
+        limitPrice: '60100.00',
+      },
+      { clientOrderId: recordMarketClientOrderId, orderType: 'MARKET', limitPrice: null },
+    ]);
   });
 
   it('omits the order of the named create call from the configured number of matching searches and then returns it, while the historical read by ID always returns it', async () => {
@@ -1939,6 +1970,7 @@ describe('Coinbase fixture order behavior', () => {
         baseIncrement: '0.00000001',
         baseMinimumSize: '0.00000001',
         quoteIncrement: '0.01',
+        priceIncrement: '0.05',
       },
     ],
     feeRates: { maker: '0.004', taker: '0.006' },
@@ -2058,7 +2090,7 @@ describe('Coinbase fixture order behavior', () => {
     expect((await readOrders(stateDirectory)).orders).toEqual([]);
   });
 
-  it('answers the transaction summary with the configured maker and taker rates and the product read with the configured sizing rules', async () => {
+  it('answers the transaction summary with the configured maker and taker rates and the product read with the configured sizing rules and a price increment apart from the quote increment', async () => {
     const { fixture, key } = await orderFixture({ overrides: pricing });
 
     const summary = await send(
@@ -2082,6 +2114,7 @@ describe('Coinbase fixture order behavior', () => {
       base_increment: '0.00000001',
       base_min_size: '0.00000001',
       quote_increment: '0.01',
+      price_increment: '0.05',
       base_currency_id: 'BTC',
       quote_currency_id: 'USD',
       status: 'online',

@@ -58,7 +58,7 @@ The feature passes when:
 - `connection-observation-coherent-snapshot`: the balances after enrollment are exactly the A balances, each with posture `verification_fixture`.
 - `connection-observation-idempotent`: the first refresh is `accepted`, and the balance rows, including their observation IDs, and the audit event types are unchanged.
 - `connection-observation-change-publishes-once`: the second refresh is `accepted`, the balances equal B, BTC has a new observation, USD keeps its observation, and the audit log gains exactly one `books.connection-observation.published`.
-- `connection-agent-view-limited`: the agent's `connections.read` returns `visible` with view `agent` and exactly the fields `accountKind`, `blockedReason`, `canTrade`, `connectionId`, `connectorId`, `connectorRevision`, `providerAccountRef`, `rail`, `settlementAsset`, `state`, and `version`.
+- `connection-agent-view-limited`: the agent's `connections.read` returns `visible` with view `agent` and exactly the fields `accountId`, `accountKind`, `blockedReason`, `canTrade`, `connectionId`, `connectorId`, `connectorRevision`, `providerAccountRef`, `rail`, `settlementAsset`, `state`, and `version`.
 - `connection-disconnect-removes-key`: the disconnect is `accepted`, the connection reads `disconnected`, and the fixture records no request in the 3 seconds after the disconnect.
 - `audit-intact`: the audit chain verifies at the start and at the end.
 - `connection-custody-empty`: after the daemon stops, custody lists no `provider-credential` handle.
@@ -85,7 +85,7 @@ The evidence records projections, not raw provider-facing output. The fixture re
 
 The Coinbase fixture answers in the formats Coinbase publishes. It proves Stendar's handling of those formats, not compatibility with Coinbase's live API, real keys issued by Coinbase, live rate limits, or production TLS.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after the production group and declares no prerequisites.
+The scenario applies to any build and is a required end state on the workspace and installed builds. On an installed build, the runner starts the verification entry beside the release, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after the production group and declares no prerequisites.
 
 Without a Coinbase fixture configuration on its daemon, the scenario fails every invariant with a message that names the missing fixture. It fails before its first CLI command.
 

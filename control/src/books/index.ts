@@ -4,6 +4,13 @@ import { DecimalSchema, ExecutionPostureSchema } from '../contracts/index.js';
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import type { StorageTransactionError } from '../resources/index.js';
 
+export const BOOKS_BALANCES_LIST_OPERATION = 'books.balances.list' as const;
+export const BOOKS_ORDERS_LIST_OPERATION = 'books.orders.list' as const;
+export const BOOKS_FILLS_LIST_OPERATION = 'books.fills.list' as const;
+export const BOOKS_ACQUISITIONS_LIST_OPERATION = 'books.acquisitions.list' as const;
+export const BOOKS_FEES_LIST_OPERATION = 'books.fees.list' as const;
+export const BOOKS_OBSERVATIONS_LIST_OPERATION = 'books.observations.list' as const;
+
 declare const OrderIdTypeId: unique symbol;
 declare const FillIdTypeId: unique symbol;
 declare const AcquisitionIdTypeId: unique symbol;

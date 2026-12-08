@@ -34,7 +34,7 @@ Evidence:
 
 ## Gotchas
 
-This feature uses top-level `stendar audit verify` and `stendar audit export`. `stendar local audit list` and `stendar local audit verify` remain registered HTTP CLI paths. They are not this feature's proof.
+This feature uses top-level `stendar audit verify` and `stendar audit export`. `stendar local audit` is a retired command that names `stendar audit` and fails.
 
 Do not inspect SQLite directly as the proof. Use the product audit and evidence interfaces.
 

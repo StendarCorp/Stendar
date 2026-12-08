@@ -45,14 +45,20 @@ cd "$ROOT"
 
 node -p "process.version + ' ' + process.execPath + ' modules=' + process.versions.modules" \
   >"$EVIDENCE_ROOT/00-node-runtime.txt"
-node --input-type=module - "$EVIDENCE_ROOT/00-node-runtime.txt" <<'NODE'
+node --input-type=module - "$EVIDENCE_ROOT/00-node-runtime.txt" "$ROOT/.nvmrc" <<'NODE'
 import fs from 'node:fs';
 
 const value = fs.readFileSync(process.argv[2], 'utf8');
-if (!value.startsWith('v22.') || !value.includes('modules=127')) {
-  throw new Error(`verify-stendar requires Node 22 with ABI 127, received ${value.trim()}`);
+const major = fs.readFileSync(process.argv[3], 'utf8').trim().split('.')[0];
+if (!value.startsWith(`v${major}.`)) {
+  throw new Error(`verify-stendar requires Node ${major}, the major version in .nvmrc, received ${value.trim()}`);
 }
 NODE
+
+if ! command -v corepack >/dev/null 2>&1; then
+  echo "verify-stendar: corepack is not on PATH. Node 25 and later do not ship it; run node scripts/ci/install-corepack.ts to install the pinned version." >&2
+  exit 1
+fi
 
 corepack pnpm exec turbo run build \
   --filter=local-runtime \

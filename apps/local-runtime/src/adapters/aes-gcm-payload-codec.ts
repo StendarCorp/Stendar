@@ -6,14 +6,14 @@ import {
   passphraseDerivationProfiles,
 } from '@stendar/control/resources';
 
-export const ENCRYPTED_SECRET_STORE_VERSION = 1;
-export const AES_256_GCM_CIPHER = 'aes-256-gcm';
-export const AES_256_GCM_KEY_LENGTH_BYTES = 32;
-export const AES_256_GCM_IV_LENGTH_BYTES = 12;
-export const AES_256_GCM_AUTH_TAG_LENGTH_BYTES = 16;
-export const AES_256_GCM_SALT_LENGTH_BYTES = 16;
+const ENCRYPTED_SECRET_STORE_VERSION = 1;
+const AES_256_GCM_CIPHER = 'aes-256-gcm';
+const AES_256_GCM_KEY_LENGTH_BYTES = 32;
+const AES_256_GCM_IV_LENGTH_BYTES = 12;
+const AES_256_GCM_AUTH_TAG_LENGTH_BYTES = 16;
+const AES_256_GCM_SALT_LENGTH_BYTES = 16;
 
-export interface ScryptKeyDerivationRecord {
+interface ScryptKeyDerivationRecord {
   readonly name: 'scrypt';
   readonly N: number;
   readonly r: number;
@@ -35,14 +35,14 @@ const verifierProfile = (() => {
   return profile;
 })();
 
-export const ENCRYPTED_SECRET_STORE_KDF: ScryptKeyDerivationRecord = {
+const ENCRYPTED_SECRET_STORE_KDF: ScryptKeyDerivationRecord = {
   name: 'scrypt',
   N: verifierProfile.cost,
   r: verifierProfile.blockSize,
   p: verifierProfile.parallelization,
 };
 
-export class UnreadableEncryptedPayload extends Error {
+class UnreadableEncryptedPayload extends Error {
   constructor(options?: ErrorOptions) {
     super('Encrypted payload is unreadable', options);
     this.name = 'UnreadableEncryptedPayload';

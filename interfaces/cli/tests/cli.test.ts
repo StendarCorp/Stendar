@@ -39,10 +39,7 @@ const createProcessMock = (): { process: { cwd(): string } } => ({
 
 const goldenAuditExportBytes = (): Uint8Array =>
   readFileSync(
-    new URL(
-      '../../../apps/local-runtime/tests/fixtures/redesign/audit-owner-v1.golden.jsonl',
-      import.meta.url,
-    ),
+    new URL('../../../control/tests/fixtures/audit-owner-v1.golden.jsonl', import.meta.url),
   );
 
 const goldenAuditHead = {

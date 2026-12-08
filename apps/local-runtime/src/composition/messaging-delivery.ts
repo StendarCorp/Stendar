@@ -56,7 +56,7 @@ import {
   type TelegramUpdateId,
 } from '@stendar/messaging';
 
-export const MESSAGING_DELIVERY_IDLE_MILLISECONDS = 2_000;
+const MESSAGING_DELIVERY_IDLE_MILLISECONDS = 2_000;
 
 const botCheckTimeoutMilliseconds = 2_000;
 const messageRequestTimeoutMilliseconds = 10_000;

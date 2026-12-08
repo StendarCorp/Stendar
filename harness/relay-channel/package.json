@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@stendar/typescript-config": "workspace:*",
-    "@types/node": "22.19.17",
+    "@types/node": "26.6.11",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

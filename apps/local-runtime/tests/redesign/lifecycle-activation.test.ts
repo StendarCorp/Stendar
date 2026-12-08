@@ -847,9 +847,10 @@ describe('lifecycle activation', () => {
     const child = spawn(
       process.execPath,
       [
+        '--expose-gc',
         '--input-type=module',
         '--eval',
-        `import { Effect } from 'effect'; import { acquireSqliteStateDirectoryOccupancy } from ${JSON.stringify(moduleUrl.href)}; const timer = setInterval(() => {}, 1000); await Effect.runPromise(Effect.scoped(Effect.flatMap(acquireSqliteStateDirectoryOccupancy({ stateDirectory: ${JSON.stringify(state.stateDirectory)}, busyTimeoutMs: 100 }), () => Effect.flatMap(Effect.sync(() => process.stdout.write('locked\\n')), () => Effect.promise(() => new Promise(() => {})))))); clearInterval(timer);`,
+        `import { Effect } from 'effect'; import { acquireSqliteStateDirectoryOccupancy } from ${JSON.stringify(moduleUrl.href)}; const timer = setInterval(() => {}, 1000); await Effect.runPromise(Effect.scoped(Effect.flatMap(acquireSqliteStateDirectoryOccupancy({ stateDirectory: ${JSON.stringify(state.stateDirectory)}, busyTimeoutMs: 100 }), () => Effect.promise(() => new Promise((release) => { globalThis.releaseOccupancy = release; setImmediate(() => { globalThis.gc(); process.stdout.write('locked\\n'); }); }))))); clearInterval(timer);`,
       ],
       {
         cwd: path.dirname(fileURLToPath(import.meta.url)),

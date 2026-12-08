@@ -18,13 +18,18 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import type { ExchangeExecutionBinding } from './binding.js';
+import {
+  ExchangeQuoteSchema,
+  readInstrumentQuote,
+  type ExchangeExecutionBinding,
+} from './binding.js';
 import { ExchangePlanInputV2Schema, type ExchangePlanInputV2 } from './envelope-v2.js';
-import { EXCHANGE_EFFECT_TYPE } from './envelope.js';
+import { EXCHANGE_EFFECT_TYPE, exchangeInstrumentId } from './envelope.js';
 import {
   ExchangePlanBlockerSchema,
   ExchangePreviewV2Schema,
   ExchangeReadinessSchema,
+  exchangePreviewValidUntil,
   planExchangeV2,
   secretShapedAccountIdBlocker,
   type ExchangePlanV2Blocked,
@@ -58,7 +63,7 @@ const exchangePlanOutputSchema = z.discriminatedUnion('kind', [
       planId: z.string().regex(/^pln_[0-9a-f]{32}$/u),
       planDigest: z.string().regex(/^[a-f0-9]{64}$/u),
       preview: ExchangePreviewV2Schema,
-      validUntil: ExchangePreviewV2Schema.shape.validUntil,
+      validUntil: exchangePreviewValidUntil,
       policyExpectation: policyExpectationSchema,
       readiness: ExchangeReadinessSchema,
     })
@@ -117,7 +122,54 @@ export const exchangePlanContract = {
   capabilityFamily: 'exchange-execution',
 };
 
-export const exchangeOperationScopeSources = [exchangePlanContract] as const;
+const exchangeQuoteReadInputSchema = quantityInputs.options[0]
+  .pick({ bindingId: true, accountId: true, baseAsset: true, quoteAsset: true })
+  .strict();
+
+const exchangeQuoteReadOutputSchema = z.discriminatedUnion('kind', [
+  ExchangeQuoteSchema.pick({ instrumentId: true, bid: true, ask: true, observedAt: true })
+    .extend({ kind: z.literal('quote') })
+    .strict(),
+  z.object({ kind: z.literal('blocked'), blocker: blockerSchema }).strict(),
+]);
+
+type ExchangeQuoteReadOutput = z.infer<typeof exchangeQuoteReadOutputSchema>;
+
+export const exchangeQuoteReadContract = {
+  operationId: OperationIdSchema.parse('exchange.quote.read'),
+  owner: 'feature.exchange',
+  contractVersion: 1,
+  description: "Read the venue's current bid and ask for a pair on an execution binding",
+  input: exchangeQuoteReadInputSchema,
+  output: exchangeQuoteReadOutputSchema,
+  sharedEnvelopeRevisions: ['operation-reference.v1'],
+  compatibility: { kind: 'exact' as const },
+  execution: { kind: 'immediate' as const },
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: {
+    audience: 'any' as const,
+    principalClass: 'verified' as const,
+    requiredScopes: [EXCHANGE_PLAN_SCOPE],
+    presence: 'none' as const,
+    disclosureProfile: 'exchange.quote.read.result',
+    sizeBounds: { inputBytes: 4096, outputBytes: 4096 },
+  },
+  lifecycle: {
+    recovery: { kind: 'not-applicable' as const },
+    wait: { kind: 'not-applicable' as const },
+    pagination: { kind: 'not-applicable' as const },
+    freshness: { kind: 'observed-at' as const, staleAfter: 'not-applicable' as const },
+    cancellationRequest: { kind: 'not-applicable' as const },
+    stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES],
+  },
+  capabilityFamily: 'exchange-execution',
+};
+
+export const exchangeOperationScopeSources = [
+  exchangePlanContract,
+  exchangeQuoteReadContract,
+] as const;
 
 export type ExchangeOperationsDependencies = {
   readonly bindingSource: 'static' | 'connections';
@@ -150,6 +202,11 @@ const LIMIT_ORDERS_PAUSED = {
   code: 'ORDER_TYPE_PAUSED',
   message:
     'live limit orders are paused in the beta. Plan a market order with --worst-price instead',
+} as const;
+
+const QUOTE_UNAVAILABLE = {
+  code: 'QUOTE_UNAVAILABLE',
+  message: 'the venue quote for this pair could not be read; retry the read',
 } as const;
 
 const PLAN_REJECTED = {
@@ -254,18 +311,51 @@ export const createExchangeOperations = (dependencies: ExchangeOperationsDepende
     }
   };
 
+  const workspaceOf = (context: unknown, operation: string): string => {
+    const principal = VerifiedPrincipalContextSchema.safeParse(context);
+    if (!principal.success) {
+      throw new TypeError(`${operation} requires a verified principal`);
+    }
+    return principal.data.workspaceId;
+  };
+
+  const readQuote = async (
+    input: z.infer<typeof exchangeQuoteReadInputSchema>,
+    workspaceId: string,
+  ): Promise<ExchangeQuoteReadOutput> => {
+    const accountIdBlocker = secretShapedAccountIdBlocker(input);
+    if (accountIdBlocker !== null) return { kind: 'blocked', blocker: accountIdBlocker };
+    const binding = await Effect.runPromise(
+      dependencies.resolveBinding({ bindingId: input.bindingId, workspaceId }),
+    );
+    if (binding === null) {
+      return { kind: 'blocked', blocker: BINDING_UNKNOWN[dependencies.bindingSource] };
+    }
+    const instrumentId = exchangeInstrumentId(input);
+    const read = await Effect.runPromise(
+      readInstrumentQuote(binding, dependencies.readOnlyAccess(binding.bindingId), {
+        accountId: input.accountId,
+        instrumentId,
+      }),
+    );
+    if (read.kind !== 'quote') return { kind: 'blocked', blocker: QUOTE_UNAVAILABLE };
+    const { bid, ask, observedAt } = read.quote;
+    return { kind: 'quote', instrumentId, bid, ask, observedAt };
+  };
+
   return [
+    defineOperation({
+      contract: exchangeQuoteReadContract,
+      handler: (input, context): Promise<ExchangeQuoteReadOutput> =>
+        readQuote(input, workspaceOf(context, 'exchange quote reads')),
+    }),
     defineOperation({
       contract: exchangePlanContract,
       handler: async (input, context): Promise<ExchangePlanOutput> => {
-        const principal = VerifiedPrincipalContextSchema.safeParse(context);
-        if (!principal.success) {
-          throw new TypeError('exchange planning requires a verified principal');
-        }
+        const workspaceId = workspaceOf(context, 'exchange planning');
         if (input.orderType === 'limit' && input.executionPosture === 'live_rail') {
           return { kind: 'blocked', blocker: LIMIT_ORDERS_PAUSED };
         }
-        const workspaceId = principal.data.workspaceId;
         const accountIdBlocker = secretShapedAccountIdBlocker(input);
         if (accountIdBlocker !== null) return { kind: 'blocked', blocker: accountIdBlocker };
         const binding = await Effect.runPromise(

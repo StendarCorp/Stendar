@@ -1,4 +1,3 @@
-import { consentRefusalText } from '../src/integration/consent-prompt.js';
 import { generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, fstatSync, openSync, writeFileSync } from 'node:fs';
@@ -32,7 +31,6 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { createCli } from '../src/cli.js';
 import {
-  forbiddenSecretMessage,
   integrationExitCodes,
   locateInstallationEndpoint,
   readCommandSecret,
@@ -49,10 +47,7 @@ import {
   reportTransportError,
 } from '../src/integration/execute.js';
 import { acquireOwnedHumanSession } from '../src/integration/human-session.js';
-import {
-  SAME_TERMS_OPERATION,
-  type CuratedConnection,
-} from '../src/integration/curated-support.js';
+import type { CuratedConnection } from '../src/integration/curated-support.js';
 import {
   InvocationOutcomeUnknown,
   LookupFailed,
@@ -91,7 +86,13 @@ import {
 } from './owned-human-harness.js';
 import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
-import { cancelledSecretText } from './passphrase-terminal-harness.js';
+import {
+  cancelledSecretText,
+  forbiddenSecretText,
+  outputNotTerminalText,
+} from './passphrase-terminal-harness.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const jsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
 const printedField = (text: string, ...path: readonly string[]): unknown =>
@@ -142,8 +143,11 @@ class FakeTerminal extends Readable implements SecretInputStream {
 class ScriptedTerminal extends Readable implements SecretInputStream {
   isRaw = false;
 
-  constructor(private readonly chunks: readonly Buffer[]) {
+  private readonly chunks: readonly Buffer[];
+
+  constructor(chunks: readonly Buffer[]) {
     super();
+    this.chunks = chunks;
   }
 
   override _read(): void {}
@@ -162,8 +166,11 @@ class ChunkPerPromptTerminal extends Readable implements SecretInputStream {
   isRaw = false;
   private prompts = 0;
 
-  constructor(private readonly chunks: readonly Buffer[]) {
+  private readonly chunks: readonly Buffer[];
+
+  constructor(chunks: readonly Buffer[]) {
     super();
+    this.chunks = chunks;
   }
 
   override _read(): void {}
@@ -325,7 +332,7 @@ const capturePtyPassphrase = async (input: {
     'python3',
     ['-c', ptyPassphraseCaptureScript, ...input.argv, input.passphrase],
     {
-      env: input.env ?? { PATH: process.env.PATH },
+      env: input.env ?? { ...isolatedChildEnvironment(), PATH: process.env.PATH },
     },
   );
   let output = '';
@@ -519,7 +526,7 @@ describe('client protocol integration commands', () => {
     expect(flagged.code).toBe(2);
     expect(flagged.err).toContain('stdin');
     expect(flagged.err).toContain('--secret-fd');
-    expect(flagged.err).toContain(forbiddenSecretMessage);
+    expect(flagged.err).toContain(forbiddenSecretText);
 
     const environment = await run(['capabilities'], {
       env: { ...paths.env, STENDAR_PASSWORD: 'env-secret-should-not-appear' },
@@ -543,7 +550,7 @@ describe('client protocol integration commands', () => {
         stdin: new ExplodingInput(),
       });
       expect(result.code).toBe(2);
-      expect(result.err).toContain(forbiddenSecretMessage);
+      expect(result.err).toContain(forbiddenSecretText);
       expect(`${result.out}${result.err}`).not.toContain(
         'old-custody-passphrase-should-not-appear',
       );
@@ -1068,7 +1075,7 @@ describe('client protocol integration commands', () => {
         stdin: new ExplodingInput(),
       });
       expect(result.code).toBe(2);
-      expect(result.err).toContain(forbiddenSecretMessage);
+      expect(result.err).toContain(forbiddenSecretText);
       expect(result.err).not.toContain('present');
     } finally {
       await rm(paths.root, { recursive: true, force: true });
@@ -1085,7 +1092,7 @@ describe('client protocol integration commands', () => {
       expect(result.code).toBe(2);
       expect(result.out).not.toContain('supersecret-value');
       expect(result.err).not.toContain('supersecret-value');
-      expect(result.err).toContain(forbiddenSecretMessage);
+      expect(result.err).toContain(forbiddenSecretText);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
     }
@@ -1240,7 +1247,7 @@ describe('client protocol integration commands', () => {
     });
     expect(local.code).toBe(2);
     expect(terminal.sawRawRead).toBe(false);
-    expect(local.err).toContain(consentRefusalText('output-not-terminal'));
+    expect(local.err).toContain(outputNotTerminalText);
     expect(local.err).not.toContain('Credential: ');
     await rm(paths.root, { recursive: true, force: true });
   });
@@ -2381,7 +2388,7 @@ describe('client protocol integration commands', () => {
     }
   }, 30_000);
 
-  it('locates installation trust and socket paths from the platform contract', async () => {
+  it('locates installation trust and socket paths in the dev folders of the platform contract when run from the source tree', async () => {
     expect(
       locateInstallationEndpoint({
         platform: 'linux',
@@ -2389,14 +2396,15 @@ describe('client protocol integration commands', () => {
       }),
     ).toEqual({
       kind: 'located',
-      trustRecordPath: '/cfg/stendar/installation-trust.json',
-      socketPath: '/var/state/stendar/ipc/runtime.sock',
+      trustRecordPath: '/cfg/stendar-dev/installation-trust.json',
+      socketPath: '/var/state/stendar-dev/ipc/runtime.sock',
     });
     expect(locateInstallationEndpoint({ platform: 'darwin', env: { HOME: '/Users/ada' } })).toEqual(
       {
         kind: 'located',
-        trustRecordPath: '/Users/ada/Library/Application Support/Stendar/installation-trust.json',
-        socketPath: '/Users/ada/Library/Application Support/Stendar/ipc/runtime.sock',
+        trustRecordPath:
+          '/Users/ada/Library/Application Support/Stendar Dev/installation-trust.json',
+        socketPath: '/Users/ada/Library/Application Support/Stendar Dev/ipc/runtime.sock',
       },
     );
     expect(
@@ -3088,7 +3096,7 @@ describe('client protocol integration commands', () => {
     });
     const text = `${captured.text().out}${captured.text().err}`;
     expect(text).toContain('Retired local runtime commands');
-    expect(text).not.toContain(forbiddenSecretMessage);
+    expect(text).not.toContain(forbiddenSecretText);
   });
 });
 
@@ -3512,7 +3520,7 @@ describe('a create-and-accept command whose accept answer is lost while the acce
             const operationId = request.operation.operationId;
             const input = request.input as { readonly requestId?: unknown };
             switch (operationId) {
-              case SAME_TERMS_OPERATION:
+              case CONTROL_CHANGE_SAME_TERMS_OPERATION:
                 return normalized(request.requestId, { kind: 'previewed', sameTerms: null });
               case 'authority.control-change.create': {
                 const id = `ccr_${String(requests.length + 1).repeat(32)}`;
@@ -3682,7 +3690,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
   });
   const answers = (operationId: string): unknown => {
     switch (operationId) {
-      case SAME_TERMS_OPERATION:
+      case CONTROL_CHANGE_SAME_TERMS_OPERATION:
         return { kind: 'previewed', sameTerms: null };
       case 'authority.control-change.create':
         return {
@@ -3743,7 +3751,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
     {
       command: 'mcp setup claude-code',
       write: 'authority.decision.accept',
-      argv: async () => ['mcp', 'setup', 'claude-code'],
+      argv: async () => ['mcp', 'setup', 'claude-code', '--print-only'],
       readFor: undefined,
       requestId: createdRequest,
       check: `Check the request with: stendar requests show ${createdRequest}. If it is still pending, reject it with: stendar requests decide ${createdRequest} --reject. If it was accepted, it issued an agent credential whose secret this command did not write. ${credentialReceiptSteps(createdRequest)}`,
@@ -4017,6 +4025,12 @@ describe('every CLI command in the command registry, classified by what a lost a
     },
     'credential list': read,
     'credential revoke': fixed('credential', 'revoke', `ncr_${'a'.repeat(32)}`),
+    'credential card-approvals': fixed(
+      'credential',
+      'card-approvals',
+      `ncr_${'a'.repeat(32)}`,
+      '--off',
+    ),
     'requests list': read,
     'requests show': read,
     'requests receipt': read,
@@ -4092,6 +4106,10 @@ describe('every CLI command in the command registry, classified by what a lost a
       '--scope',
       'global',
     ),
+    'emergency revoke-authority': {
+      ...fixed('emergency', 'revoke-authority', '--capability', 'resume', '--scope', 'global'),
+      rerunByDesign: 'Run the same stendar emergency revoke-authority command again.',
+    },
     'emergency self-stop': {
       ...fixed(
         'emergency',
@@ -4355,7 +4373,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     'connections show': read,
     'connections refresh': fixed('connections', 'refresh', connectionId),
     'connections disconnect': fixed('connections', 'disconnect', connectionId),
-    'mcp setup': fixed('mcp', 'setup', 'claude-code'),
+    'mcp setup': fixed('mcp', 'setup', 'claude-code', '--print-only'),
     'mcp remote add': {
       kind: 'change',
       argv: async (root, descriptors) => [
@@ -4470,6 +4488,7 @@ describe('every CLI command in the command registry, classified by what a lost a
                 rollingOrderCount: { kind: 'unset' },
               },
           weakRecovery: enabled ? 'accepted' : 'refused',
+          worstPriceMargin: '0.01',
         },
       },
     ],
@@ -4553,6 +4572,10 @@ describe('every CLI command in the command registry, classified by what a lost a
   > = {
     'credential issue': { change: 'authority.control-change.create' },
     'credential revoke': { change: 'identity.credential.revoke' },
+    'credential card-approvals': {
+      change: 'authority.agent-card-approvals.set',
+      reads: { 'authority.agent-card-approvals.list': { kind: 'listed', agents: [], expired: [] } },
+    },
     'requests decide': {
       change: 'authority.decision.decline',
       reads: {
@@ -4628,6 +4651,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     'emergency stop': { change: 'authority.emergency.stop' },
     'emergency resume': { change: 'authority.emergency.resume' },
     'emergency authority': { change: 'authority.control-change.create' },
+    'emergency revoke-authority': { change: 'authority.emergency.grant.revoke' },
     'emergency self-stop': { change: 'authority.emergency.self-stop.enable' },
     'approval-settings set': {
       change: 'authority.approval-settings.set',
@@ -5019,7 +5043,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     await writeEnrollmentRecord(paths.config);
     const human = humanSessionFixture();
     const reads: Readonly<Record<string, unknown>> = {
-      [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
+      [CONTROL_CHANGE_SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
       ...input.reads,
     };
     const descriptors: number[] = [];
@@ -5146,7 +5170,13 @@ describe('every CLI command in the command registry, classified by what a lost a
     ).toEqual([]);
   };
 
-  it.each(changes.flatMap((row) => failures.map((failure) => ({ ...row, ...failure }))))(
+  const connectionLostOnly = failures.filter((failure) => failure.code === 'CONNECTION_LOST');
+
+  it.each(
+    changes.flatMap((row, index) =>
+      (index === 0 ? failures : connectionLostOnly).map((failure) => ({ ...row, ...failure })),
+    ),
+  )(
     '$command reports a $code on $change, its first daemon change after the reads it needs, through the shared outcome-unknown report with no advice to repeat a change outside the repeats made by design, and exits 6',
     async ({
       command,

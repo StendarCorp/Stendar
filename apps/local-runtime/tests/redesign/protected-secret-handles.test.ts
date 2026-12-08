@@ -27,7 +27,7 @@ import {
   relayCredentialCustody,
   type ProtectedSecretCustodyAdapter,
   type ProtectedSecretValueStore,
-} from '../../src/adapters/protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 import {
   ProtectedSecretAlreadyExists,
   ProtectedSecretMissing,

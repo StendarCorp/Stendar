@@ -243,6 +243,8 @@ const decideOnContext = (context: TransactionContext, step: StopStep): Emergency
     scope: step.scope,
   });
   if (auditWorkspace === null) return unknownStop;
+  const replay = lookupStop(context, step);
+  if (replay !== null) return replay;
   const authority =
     step.authority ??
     resolveStopAuthority(context, {
@@ -260,9 +262,7 @@ const decideOnContext = (context: TransactionContext, step: StopStep): Emergency
   ) {
     return step.actor.principalKind === 'human' ? forbiddenStop : unknownStop;
   }
-  return (
-    lookupStop(context, step) ?? stopOnContext(context, { ...step, auditWorkspace }, authority)
-  );
+  return stopOnContext(context, { ...step, auditWorkspace }, authority);
 };
 
 export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): EmergencyStop => {

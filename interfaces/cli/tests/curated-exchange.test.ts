@@ -171,6 +171,9 @@ const preview = (overrides: Readonly<Record<string, unknown>> = {}) => ({
   quantity: '0.99',
   orderType: 'market',
   priceBound: '101',
+  priceBoundSetBy: 'caller',
+  priceBoundQuote: null,
+  priceBoundMargin: null,
   estimatedPrice: '100.5',
   feeBound: '0.59994',
   worstCaseNotional: '100.58994',
@@ -274,6 +277,34 @@ describe('stendar exchange plan', () => {
     ]);
   });
 
+  it('sends a market plan without --worst-price with no worstPrice, so Stendar sets it from the live price', async () => {
+    const exchange = world(() => planned());
+
+    const result = await run(
+      [
+        ...marketBuy.filter((entry) => entry !== '--worst-price' && entry !== '101'),
+        '--quantity',
+        '1',
+        '--posture',
+        'live_rail',
+      ],
+      exchange.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(exchange.calls[0]?.input).toEqual({
+      bindingId,
+      accountId: 'coinbase:portfolio-1',
+      side: 'buy',
+      baseAsset: 'BTC',
+      quoteAsset: 'USD',
+      quantity: '1',
+      orderType: 'market',
+      timeInForce: 'immediate_or_cancel',
+      executionPosture: 'live_rail',
+    });
+  });
+
   it('sends a limit plan with --quantity, --limit-price, and --validity as quantity, limitPrice, and validityMilliseconds', async () => {
     const exchange = world(() => planned());
 
@@ -347,18 +378,7 @@ describe('stendar exchange plan', () => {
     [
       'a market order with --limit-price',
       [...marketBuy, '--quantity', '1', '--limit-price', '99', '--posture', 'live_rail'],
-      'A market order takes --worst-price and no --limit-price.',
-    ],
-    [
-      'a market order without --worst-price',
-      [
-        ...marketBuy.filter((entry) => entry !== '--worst-price' && entry !== '101'),
-        '--quantity',
-        '1',
-        '--posture',
-        'live_rail',
-      ],
-      'A market order takes --worst-price and no --limit-price.',
+      'A market order takes no --limit-price. Give --worst-price, or leave it out and Stendar sets it from the live price.',
     ],
     [
       'a limit order without --limit-price',
@@ -448,6 +468,25 @@ describe('stendar exchange plan', () => {
         'Provider preview: estimated fee 0.59',
         '',
       ].join('\n'),
+    );
+  });
+
+  it('follows the price bound with the quote and margin Stendar set the worst price from when the plan gave no worst price', async () => {
+    const result = await run(
+      [...marketBuy, '--quote-notional', '100', '--posture', 'live_rail'],
+      world(() =>
+        planned({
+          priceBound: '101.5',
+          priceBoundSetBy: 'stendar',
+          priceBoundQuote: '100.5',
+          priceBoundMargin: '0.01',
+        }),
+      ).client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain(
+      'Price bound: 101.5\nWorst price set by: Stendar, from the ask of 100.5 USD plus a 1% margin\nFee asset: USDC\n',
     );
   });
 
@@ -576,6 +615,14 @@ describe('stendar exchange plan', () => {
       }),
     ],
     ['a preview of another revision', planned({ revision: 'exchange-preview.v1' })],
+    [
+      'a preview saying Stendar set the worst price without its quote and margin',
+      planned({ priceBoundSetBy: 'stendar' }),
+    ],
+    [
+      'a preview saying the caller set the worst price with a quote and margin',
+      planned({ priceBoundQuote: '100.5', priceBoundMargin: '0.01' }),
+    ],
   ])('reports %s as a malformed response with exit 3', async (_case, response) => {
     const result = await run(
       [...marketBuy, '--quantity', '1', '--posture', 'live_rail'],
@@ -1111,8 +1158,12 @@ const stateChangingExchangeCommands = [
   },
 ];
 
-outcomeUnknownCases(stateChangingExchangeCommands, async (row, failWrite) => {
-  const daemon = failingAt(row.write, row.answers, failWrite);
-  const result = await run(row.argv, connection(daemon.invoke));
-  return { ...result, writeKeys: daemon.writeKeys };
-});
+outcomeUnknownCases(
+  stateChangingExchangeCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = await run(row.argv, connection(daemon.invoke));
+    return { ...result, writeKeys: daemon.writeKeys };
+  },
+  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+);

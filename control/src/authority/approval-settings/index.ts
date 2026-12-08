@@ -1,5 +1,17 @@
 import { z } from 'zod';
-import { DecimalSchema, compareDecimal, type Decimal } from '../../contracts/index.js';
+import {
+  CREDENTIAL_ID_PATTERN,
+  DecimalSchema,
+  compareDecimal,
+  type Decimal,
+} from '../../contracts/index.js';
+import {
+  ClockUncertaintyReportSchema,
+  type ClockUncertaintyReport,
+} from '../../lifecycle/index.js';
+
+export const APPROVAL_SETTINGS_READ_OPERATION = 'authority.approval-settings.read' as const;
+export const APPROVAL_SETTINGS_SET_OPERATION = 'authority.approval-settings.set' as const;
 
 export const EXCHANGE_APPROVAL_VALIDITY_DEFAULT_MILLISECONDS = 900_000;
 
@@ -92,15 +104,244 @@ export const CARD_APPROVAL_CAP_KINDS = CardApprovalCapSchema.options.map(
   (option) => option.shape.kind.value,
 );
 
-export type CardApprovalCapSetting =
-  | { readonly kind: 'unset'; readonly version: 0 }
-  | { readonly kind: 'set'; readonly cap: CardApprovalCap; readonly version: number };
+const storedVersion = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
+export const CardApprovalCapSettingSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('unset'), version: z.literal(0) }).strict(),
+  z
+    .object({
+      kind: z.literal('set'),
+      cap: CardApprovalCapSchema,
+      version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    })
+    .strict(),
+]);
+
+export type CardApprovalCapSetting = z.infer<typeof CardApprovalCapSettingSchema>;
 
 export const cardApprovalCapAllows = (input: {
-  readonly setting: CardApprovalCapSetting;
+  readonly cap: CardApprovalCap;
   readonly worstCaseNotional: Decimal;
-}): boolean => {
-  if (input.setting.kind === 'unset') return true;
-  const { cap } = input.setting;
-  return cap.kind === 'unbounded' || compareDecimal(input.worstCaseNotional, cap.amount) <= 0;
+}): boolean =>
+  input.cap.kind === 'unbounded' || compareDecimal(input.worstCaseNotional, input.cap.amount) <= 0;
+
+export const AgentCardCapSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('none') }).strict(),
+  z.object({ kind: z.literal('bounded'), amount: DecimalSchema }).strict(),
+]);
+
+export type AgentCardCap = z.infer<typeof AgentCardCapSchema>;
+
+export const AGENT_CARD_CAP_KINDS = AgentCardCapSchema.options.map(
+  (option) => option.shape.kind.value,
+);
+
+const agentCardEndSchema = z.iso.datetime();
+
+export const AgentCardApprovalsSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('off') }).strict(),
+  z
+    .object({
+      kind: z.literal('on'),
+      cap: AgentCardCapSchema,
+      endsAt: agentCardEndSchema.nullable(),
+    })
+    .strict(),
+]);
+
+export type AgentCardApprovals = z.infer<typeof AgentCardApprovalsSchema>;
+
+export const AGENT_CARD_APPROVALS_KINDS = AgentCardApprovalsSchema.options.map(
+  (option) => option.shape.kind.value,
+);
+
+export const AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS = 365 * 86_400_000;
+
+export const AgentCardApprovalsDurationSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('no_end') }).strict(),
+  z
+    .object({
+      kind: z.literal('milliseconds'),
+      milliseconds: z.number().int().positive().max(AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS),
+    })
+    .strict(),
+  z.object({ kind: z.literal('until'), endsAt: agentCardEndSchema }).strict(),
+]);
+
+export type AgentCardApprovalsDuration = z.infer<typeof AgentCardApprovalsDurationSchema>;
+
+export const AgentCardApprovalsRequestSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('off') }).strict(),
+  z
+    .object({
+      kind: z.literal('on'),
+      cap: AgentCardCapSchema,
+      duration: AgentCardApprovalsDurationSchema,
+    })
+    .strict(),
+]);
+
+export type AgentCardApprovalsRequest = z.infer<typeof AgentCardApprovalsRequestSchema>;
+
+export const AGENT_CARD_APPROVALS_STATES = ['on', 'off', 'ended', 'unknown'] as const;
+
+export type AgentCardApprovalsState = (typeof AGENT_CARD_APPROVALS_STATES)[number];
+
+export const AGENT_CARD_APPROVALS_LIST_OPERATION = 'authority.agent-card-approvals.list' as const;
+export const AGENT_CARD_APPROVALS_SET_OPERATION = 'authority.agent-card-approvals.set' as const;
+export const CARD_APPROVAL_CAP_READ_OPERATION = 'authority.card-approval-cap.read' as const;
+export const CARD_APPROVAL_CAP_SET_OPERATION = 'authority.card-approval-cap.set' as const;
+
+export const AgentCardCredentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
+
+const agentCardApprovalsListMaximumCredentials = 64;
+
+export const AgentCardApprovalsListInputSchema = z
+  .object({
+    credentialIds: z
+      .array(AgentCardCredentialIdSchema)
+      .min(1)
+      .max(agentCardApprovalsListMaximumCredentials)
+      .optional(),
+  })
+  .strict();
+
+export type AgentCardApprovalsListInput = z.infer<typeof AgentCardApprovalsListInputSchema>;
+
+export const AgentCardApprovalsCarriedFromSchema = z
+  .array(z.object({ credentialId: AgentCardCredentialIdSchema, version: storedVersion }).strict())
+  .min(1)
+  .max(agentCardApprovalsListMaximumCredentials);
+
+export type AgentCardApprovalsCarriedFrom = z.infer<typeof AgentCardApprovalsCarriedFromSchema>;
+
+export const AgentCardApprovalsSetInputSchema = z
+  .object({
+    credentialId: AgentCardCredentialIdSchema,
+    approvals: AgentCardApprovalsRequestSchema,
+    expectedVersion: storedVersion,
+    carriedFrom: AgentCardApprovalsCarriedFromSchema.optional(),
+  })
+  .strict();
+
+export type AgentCardApprovalsSetInput = z.infer<typeof AgentCardApprovalsSetInputSchema>;
+
+export const AgentCardApprovalsSettingSchema = z
+  .object({ approvals: AgentCardApprovalsSchema, version: storedVersion })
+  .strict();
+
+export type AgentCardApprovalsSetting = z.infer<typeof AgentCardApprovalsSettingSchema>;
+
+export const AgentCardApprovalsEntrySchema = z
+  .object({
+    credentialId: AgentCardCredentialIdSchema,
+    displayName: z.string().min(1).max(256),
+    approvals: AgentCardApprovalsSchema,
+    version: storedVersion,
+    state: z.enum(AGENT_CARD_APPROVALS_STATES),
+  })
+  .strict();
+
+export type AgentCardApprovalsEntry = z.infer<typeof AgentCardApprovalsEntrySchema>;
+
+export const AgentCardApprovalsListedSchema = z
+  .object({
+    kind: z.literal('listed'),
+    agents: z.array(AgentCardApprovalsEntrySchema),
+    expired: z.array(AgentCardApprovalsEntrySchema),
+  })
+  .strict();
+
+export type AgentCardApprovalsListed = z.infer<typeof AgentCardApprovalsListedSchema>;
+
+export type CardApprovalClock =
+  | { readonly kind: 'trusted'; readonly nowMilliseconds: number }
+  | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
+
+export const AgentCardApprovalsSetResultSchema = z.union([
+  z
+    .object({
+      kind: z.enum(['set', 'version_conflict']),
+      credentialId: AgentCardCredentialIdSchema,
+      setting: AgentCardApprovalsSettingSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.enum([
+        'unknown_credential',
+        'not_eligible',
+        'end_time_out_of_range',
+        'replaced_changed',
+      ]),
+    })
+    .strict(),
+  z.object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema }).strict(),
+]);
+
+export type AgentCardApprovalsSetResult = z.infer<typeof AgentCardApprovalsSetResultSchema>;
+
+export const agentCardApprovalsState = (input: {
+  readonly approvals: AgentCardApprovals;
+  readonly clock: CardApprovalClock;
+}): AgentCardApprovalsState => {
+  const { approvals, clock } = input;
+  if (approvals.kind === 'off') return 'off';
+  if (clock.kind === 'clock_uncertain') return 'unknown';
+  return approvals.endsAt !== null && Date.parse(approvals.endsAt) <= clock.nowMilliseconds
+    ? 'ended'
+    : 'on';
+};
+
+export const agentCardApprovalsText = (input: {
+  readonly approvals: AgentCardApprovals;
+  readonly state: AgentCardApprovalsState;
+}): string => {
+  const { approvals } = input;
+  if (approvals.kind === 'off') return 'card approvals off';
+  if (input.state === 'ended' && approvals.endsAt !== null) {
+    return `card approvals ended at ${approvals.endsAt}`;
+  }
+  const cap =
+    approvals.cap.kind === 'none' ? 'no agent cap' : `agent cap ${approvals.cap.amount} per card`;
+  const end = approvals.endsAt === null ? 'no end time' : `until ${approvals.endsAt}`;
+  const paused = input.state === 'unknown' ? ', paused until the clock is trusted' : '';
+  return `card approvals on, ${cap}, ${end}${paused}`;
+};
+
+export const lowerAgentCardCap = (left: AgentCardCap, right: AgentCardCap): AgentCardCap => {
+  if (left.kind === 'none') return right;
+  if (right.kind === 'none') return left;
+  return compareDecimal(right.amount, left.amount) < 0 ? right : left;
+};
+
+export const lowerCardApprovalCap = (input: {
+  readonly shared: CardApprovalCapSetting;
+  readonly agent: AgentCardCap;
+}): CardApprovalCap => {
+  const shared: AgentCardCap =
+    input.shared.kind === 'set' && input.shared.cap.kind === 'bounded'
+      ? input.shared.cap
+      : { kind: 'none' };
+  const lower = lowerAgentCardCap(shared, input.agent);
+  return lower.kind === 'none' ? { kind: 'unbounded' } : lower;
+};
+
+export type CardApprovalLimit =
+  | { readonly kind: 'off' }
+  | { readonly kind: 'on'; readonly cap: CardApprovalCap };
+
+export const cardApprovalLimit = (input: {
+  readonly shared: CardApprovalCapSetting;
+  readonly agent: AgentCardApprovals;
+  readonly clock: CardApprovalClock;
+}): CardApprovalLimit => {
+  const { agent } = input;
+  if (
+    agent.kind === 'off' ||
+    agentCardApprovalsState({ approvals: agent, clock: input.clock }) !== 'on'
+  ) {
+    return { kind: 'off' };
+  }
+  return { kind: 'on', cap: lowerCardApprovalCap({ shared: input.shared, agent: agent.cap }) };
 };

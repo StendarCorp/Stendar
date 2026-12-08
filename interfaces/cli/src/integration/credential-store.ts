@@ -202,7 +202,7 @@ export type TokenReplacement =
 
 export const remoteFiles = ['token', 'credential'] as const;
 
-export type RemoteFile = (typeof remoteFiles)[number];
+type RemoteFile = (typeof remoteFiles)[number];
 
 export interface RemoteCredentialStore extends CredentialStore {
   readonly currentCredential: () => Promise<PreviousFile>;
@@ -210,7 +210,7 @@ export interface RemoteCredentialStore extends CredentialStore {
   readonly removeFile: (file: RemoteFile) => Promise<FileRemoval>;
 }
 
-export const unwritableMessage = (cause: unknown): string =>
+const unwritableMessage = (cause: unknown): string =>
   cause instanceof CredentialFileUnwritable || cause instanceof StateFileShortWrite
     ? cause.message
     : errorCode(cause);

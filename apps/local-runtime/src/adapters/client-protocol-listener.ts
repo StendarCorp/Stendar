@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import { chmod, lstat, mkdir, rm } from 'node:fs/promises';
@@ -23,7 +24,6 @@ import {
   LivenessSchema,
   ProtocolErrorSchema,
   QueryRequestSchema,
-  QueryResultSchema,
   RecoveryRequestSchema,
   RecoveryResultSchema,
   WaitRequestSchema,
@@ -47,8 +47,20 @@ import {
   OperationIdSchema,
   type Blocker,
   type OperationReference,
+  type TraceCorrelation,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
+import {
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
+  AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_OPERATION,
+  AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
+  ENROLLMENT_BEGIN_METHOD,
+  ENROLLMENT_CANCEL_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+  ENROLLMENT_RECEIPT_METHOD,
+} from '@stendar/control/identity';
 import {
   peerAccounts,
   type PeerAccount,
@@ -74,6 +86,50 @@ interface ScopedOperationListing {
 }
 
 type InvocationExecutionShape = 'immediate' | 'durable' | 'contract-mismatch' | 'unresolved';
+
+type CallAnswer =
+  | 'ok'
+  | 'accepted'
+  | 'described'
+  | 'changed'
+  | 'wait-ended'
+  | 'recovered'
+  | 'record-unknown';
+
+export type CallOutcome =
+  | { readonly kind: 'answered'; readonly answer: CallAnswer }
+  | { readonly kind: 'refused'; readonly code: string }
+  | { readonly kind: 'client-closed' }
+  | { readonly kind: 'failed' };
+
+type CallSubject =
+  | {
+      readonly facility: 'describe' | 'invoke' | 'query' | 'recover';
+      readonly operation: string | null;
+    }
+  | {
+      readonly facility: 'wait';
+      readonly record: { readonly recordType: string; readonly recordId: string } | null;
+    };
+
+type ClientReceivedError = 'MALFORMED_RESPONSE' | 'REQUEST_TIMEOUT';
+
+export type ListenerCall = CallSubject & {
+  readonly principal: {
+    readonly kind:
+      | 'human'
+      | Extract<
+          VerifiedPrincipalContext,
+          { readonly kind: 'non-human-credential' }
+        >['principalKind'];
+    readonly id: string;
+  };
+  readonly outcome: CallOutcome;
+  readonly durationMs: number;
+  readonly requestId: string | null;
+  readonly traceId: string | null;
+  readonly clientReceived: ClientReceivedError | null;
+};
 
 export interface ClientProtocolListenerOptions {
   readonly authenticate: (
@@ -124,6 +180,7 @@ export interface ClientProtocolListenerOptions {
   readonly shutdownBoundMs?: number;
   readonly startupNonce?: string;
   readonly peerAccount?: (socket: Socket) => PeerAccount;
+  readonly recordCall?: (call: ListenerCall) => void;
 }
 
 export interface ClientProtocolAuthenticationRequest {
@@ -134,7 +191,7 @@ export interface ClientProtocolAuthenticationRequest {
   readonly peer?: PeerAccount;
 }
 
-export type LocalIpcSocketAccess = 'owner' | 'owner-and-group';
+type LocalIpcSocketAccess = 'owner' | 'owner-and-group';
 
 export interface TlsLocalIpcClientProtocolListenerOptions extends Omit<
   ClientProtocolListenerOptions,
@@ -185,13 +242,15 @@ const responseLimitError = {
 } as const;
 const minimumResponseBytes = Buffer.byteLength(JSON.stringify(responseLimitError));
 
+type SentAnswer = 'body' | 'response-limit-error' | 'already-ended';
+
 const sendJson = (
   response: ServerResponse,
   status: number,
   body: unknown,
   responseBytes: number,
-): void => {
-  if (response.writableEnded) return;
+): SentAnswer => {
+  if (response.writableEnded) return 'already-ended';
   const bytes = Buffer.from(JSON.stringify(body));
   if (bytes.byteLength > responseBytes) {
     const errorBytes = Buffer.from(JSON.stringify(responseLimitError));
@@ -200,13 +259,14 @@ const sendJson = (
       'content-length': errorBytes.byteLength,
     });
     response.end(errorBytes);
-    return;
+    return 'response-limit-error';
   }
   response.writeHead(status, {
     'content-type': 'application/json',
     'content-length': bytes.byteLength,
   });
   response.end(bytes);
+  return 'body';
 };
 
 const protocolError = (
@@ -223,7 +283,7 @@ const protocolError = (
     | 'UNSUPPORTED_PROTOCOL_MAJOR',
   message: string,
   responseBytes: number,
-): void => {
+): SentAnswer =>
   sendJson(
     response,
     status,
@@ -234,7 +294,6 @@ const protocolError = (
     }),
     responseBytes,
   );
-};
 
 const invocationRejected = (
   requestId: string,
@@ -364,20 +423,11 @@ const authenticationCredential = (request: IncomingMessage): AuthenticationResul
   return { kind: 'credential', credential };
 };
 
-const listenPath = (server: Server | NetServer, path: string): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const onError = (cause: Error) => {
-      server.off('listening', onListening);
-      reject(cause);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      resolve();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(path);
-  });
+const listenPath = async (server: Server | NetServer, path: string): Promise<void> => {
+  const listening = once(server, 'listening');
+  server.listen(path);
+  await listening;
+};
 
 const close = (server: Server | NetServer): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -775,19 +825,19 @@ const requestHandler =
   };
 
 const preSessionCeremonyMethods = new Set<CeremonyRequest['method']>([
-  'identity.enrollment.begin',
-  'identity.enrollment.complete',
-  'identity.enrollment.receipt',
-  'identity.enrollment.cancel',
-  'identity.authentication.begin',
-  'identity.authentication.complete',
-  'identity.authenticator.recovery.begin',
-  'identity.authenticator.recover',
-  'identity.authenticator.recovery.receipt',
+  ENROLLMENT_BEGIN_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+  ENROLLMENT_RECEIPT_METHOD,
+  ENROLLMENT_CANCEL_METHOD,
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
+  AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+  AUTHENTICATOR_RECOVERY_OPERATION,
+  AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
 ]);
 
 const disclosedCeremonyResult = (result: CeremonyResult): CeremonyResult => {
-  if (result.method !== 'identity.enrollment.begin') return result;
+  if (result.method !== ENROLLMENT_BEGIN_METHOD) return result;
   const payload = result.payload;
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return result;
   if (!('kind' in payload) || typeof payload.kind !== 'string') return result;
@@ -796,6 +846,353 @@ const disclosedCeremonyResult = (result: CeremonyResult): CeremonyResult => {
     method: result.method,
     payload: { kind: payload.kind },
   };
+};
+
+type RecordedFacility = ListenerCall['facility'];
+
+const operationPrefix = '/stendar/v1/operations/';
+
+const recordedFacilityPaths: ReadonlyMap<string, RecordedFacility> = new Map([
+  ['/stendar/v1/invocations', 'invoke'],
+  ['/stendar/v1/queries', 'query'],
+  ['/stendar/v1/recoveries', 'recover'],
+  ['/stendar/v1/waits', 'wait'],
+]);
+
+const recordedFacility = (
+  method: string | undefined,
+  pathname: string,
+): RecordedFacility | undefined => {
+  if (method !== 'POST') return undefined;
+  if (pathname.startsWith(operationPrefix)) return 'describe';
+  return recordedFacilityPaths.get(pathname);
+};
+
+const malformedFrameMessages: Readonly<Record<RecordedFacility, string>> = {
+  describe: 'operation identifier framing is malformed',
+  invoke: 'invocation request framing is malformed',
+  query: 'query request framing is malformed',
+  recover: 'recovery request framing is malformed',
+  wait: 'wait request framing is malformed',
+};
+
+type FacilityRequest =
+  | { readonly facility: 'describe'; readonly operationId: string }
+  | { readonly facility: 'invoke'; readonly request: InvocationRequest }
+  | { readonly facility: 'query'; readonly request: QueryRequest }
+  | { readonly facility: 'recover'; readonly request: RecoveryRequest }
+  | { readonly facility: 'wait'; readonly request: WaitRequest };
+
+type FacilityFrame =
+  | { readonly kind: 'malformed' }
+  | { readonly kind: 'parsed'; readonly request: FacilityRequest };
+
+const malformedFrame: FacilityFrame = { kind: 'malformed' };
+
+const parsedFrame = (request: FacilityRequest): FacilityFrame => ({ kind: 'parsed', request });
+
+const facilityFrame = (
+  facility: RecordedFacility,
+  pathname: string,
+  body: unknown,
+): FacilityFrame => {
+  switch (facility) {
+    case 'describe': {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(pathname.slice(operationPrefix.length));
+      } catch {
+        return malformedFrame;
+      }
+      const operationId = OperationIdSchema.safeParse(decoded);
+      return operationId.success
+        ? parsedFrame({ facility, operationId: operationId.data })
+        : malformedFrame;
+    }
+    case 'invoke': {
+      const parsed = InvocationRequestSchema.safeParse(body);
+      return parsed.success ? parsedFrame({ facility, request: parsed.data }) : malformedFrame;
+    }
+    case 'query': {
+      const parsed = QueryRequestSchema.safeParse(body);
+      return parsed.success ? parsedFrame({ facility, request: parsed.data }) : malformedFrame;
+    }
+    case 'recover': {
+      const parsed = RecoveryRequestSchema.safeParse(body);
+      return parsed.success ? parsedFrame({ facility, request: parsed.data }) : malformedFrame;
+    }
+    case 'wait': {
+      const parsed = WaitRequestSchema.safeParse(body);
+      return parsed.success ? parsedFrame({ facility, request: parsed.data }) : malformedFrame;
+    }
+  }
+};
+
+const callSubject = (facility: RecordedFacility, frame: FacilityFrame): CallSubject => {
+  if (frame.kind === 'malformed') {
+    return facility === 'wait' ? { facility, record: null } : { facility, operation: null };
+  }
+  const parsed = frame.request;
+  switch (parsed.facility) {
+    case 'describe':
+      return { facility: parsed.facility, operation: parsed.operationId };
+    case 'invoke':
+      return { facility: parsed.facility, operation: parsed.request.operation.operationId };
+    case 'query':
+      return { facility: parsed.facility, operation: parsed.request.queryKind };
+    case 'recover':
+      return { facility: parsed.facility, operation: parsed.request.operationId };
+    case 'wait':
+      return {
+        facility: parsed.facility,
+        record: {
+          recordType: parsed.request.record.recordType,
+          recordId: parsed.request.record.recordId,
+        },
+      };
+  }
+};
+
+const requestedId = (frame: FacilityFrame): string | null =>
+  frame.kind === 'malformed' || frame.request.facility === 'describe'
+    ? null
+    : (frame.request.request.requestId ?? null);
+
+const callPrincipal = (principal: VerifiedPrincipalContext): ListenerCall['principal'] =>
+  principal.kind === 'human-session'
+    ? { kind: 'human', id: principal.humanId }
+    : { kind: principal.principalKind, id: principal.principalId };
+
+interface AnsweredCall {
+  readonly outcome: CallOutcome;
+  readonly clientReceived?: ClientReceivedError;
+  readonly trace?: TraceCorrelation;
+}
+
+const answered = (answer: CallAnswer): CallOutcome => ({ kind: 'answered', answer });
+const refused = (code: string): CallOutcome => ({ kind: 'refused', code });
+
+const failedAnswer = (response: ServerResponse): ClientReceivedError | null => {
+  if (response.writableEnded) return 'REQUEST_TIMEOUT';
+  return response.destroyed ? null : 'MALFORMED_RESPONSE';
+};
+
+const sentAnswer = (
+  sent: SentAnswer,
+  outcome: CallOutcome,
+): Pick<AnsweredCall, 'outcome' | 'clientReceived'> => {
+  switch (sent) {
+    case 'body':
+      return { outcome };
+    case 'response-limit-error':
+      return { outcome, clientReceived: 'MALFORMED_RESPONSE' };
+    case 'already-ended':
+      return { outcome, clientReceived: 'REQUEST_TIMEOUT' };
+  }
+};
+
+const listenerRejection = (
+  invocation: InvocationRequest,
+  executionShape: InvocationExecutionShape | undefined,
+): InvocationResult | undefined => {
+  if (executionShape === undefined) {
+    return invocationRejected(
+      invocation.requestId ?? 'unknown-operation',
+      'OPERATION_UNAVAILABLE',
+      ['operation'],
+      'operation is not available',
+    );
+  }
+  if (executionShape === 'contract-mismatch') {
+    return invocationRejected(
+      invocation.requestId ?? 'contract-mismatch',
+      'OPERATION_CONTRACT_MISMATCH',
+      ['operation'],
+      'operation contract does not match the accepted contract',
+    );
+  }
+  if (executionShape !== 'durable') return undefined;
+  const missingField =
+    invocation.idempotencyKey === undefined
+      ? 'idempotencyKey'
+      : invocation.requestId === undefined
+        ? 'requestId'
+        : undefined;
+  return missingField === undefined
+    ? undefined
+    : invocationRejected(
+        invocation.requestId ?? 'missing-request-id',
+        'DURABLE_IDENTITY_REQUIRED',
+        [missingField],
+        `${missingField} is required for durable acceptance`,
+      );
+};
+
+const invocationAnswer = (
+  response: ServerResponse,
+  result: InvocationResult,
+  success: 'ok' | 'accepted',
+  responseBytes: number,
+): AnsweredCall => ({
+  ...sentAnswer(
+    sendJson(response, 200, result, responseBytes),
+    result.kind === 'normalized-result' ? answered(success) : refused(result.code),
+  ),
+  trace: result.trace,
+});
+
+const answerWait = async (
+  waitRequest: WaitRequest,
+  principal: VerifiedPrincipalContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ClientProtocolListenerOptions,
+): Promise<AnsweredCall> => {
+  const boundedWait = {
+    ...waitRequest,
+    durationMs: Math.min(waitRequest.durationMs, options.maximumWaitMs),
+  };
+  const abort = new AbortController();
+  const abortOnDisconnect = (): void => {
+    if (!response.writableEnded) {
+      abort.abort();
+    }
+  };
+  request.once('aborted', abortOnDisconnect);
+  response.once('close', abortOnDisconnect);
+  try {
+    const result = await options.wait(boundedWait, principal, abort.signal);
+    if (abort.signal.aborted) return { outcome: { kind: 'client-closed' } };
+    const parsed = WaitResultSchema.parse(result);
+    const sent = sendJson(response, 200, parsed, options.responseBytes);
+    if (parsed.kind === 'invocation-rejected') {
+      return { ...sentAnswer(sent, refused(parsed.code)), trace: parsed.trace };
+    }
+    return {
+      ...sentAnswer(sent, answered(parsed.kind === 'record-changed' ? 'changed' : 'wait-ended')),
+    };
+  } finally {
+    request.off('aborted', abortOnDisconnect);
+    response.off('close', abortOnDisconnect);
+  }
+};
+
+const answerFacilityRequest = async (
+  parsed: FacilityRequest,
+  principal: VerifiedPrincipalContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ClientProtocolListenerOptions,
+): Promise<AnsweredCall> => {
+  switch (parsed.facility) {
+    case 'describe': {
+      const description = options.describe(parsed.operationId, principal);
+      const sent = sendJson(
+        response,
+        200,
+        DescribeResultSchema.parse(
+          description === undefined
+            ? {
+                kind: 'operation-unavailable',
+              }
+            : {
+                kind: 'operation-described',
+                contract: description.contract,
+                artifact: description.artifact,
+                availability: description.availability ?? 'available',
+                restoringUnit: description.restoringUnit ?? null,
+                blocker: description.blocker ?? null,
+              },
+        ),
+        options.responseBytes,
+      );
+      return {
+        ...sentAnswer(
+          sent,
+          description === undefined ? refused('OPERATION_UNAVAILABLE') : answered('described'),
+        ),
+      };
+    }
+    case 'invoke': {
+      const executionShape = options.invocationExecutionShape(parsed.request.operation, principal);
+      const result = InvocationResultSchema.parse(
+        listenerRejection(parsed.request, executionShape) ??
+          (await options.invoke(parsed.request, principal)),
+      );
+      return invocationAnswer(
+        response,
+        result,
+        executionShape === 'durable' ? 'accepted' : 'ok',
+        options.responseBytes,
+      );
+    }
+    case 'query':
+      return invocationAnswer(
+        response,
+        InvocationResultSchema.parse(await options.query(parsed.request, principal)),
+        'ok',
+        options.responseBytes,
+      );
+    case 'recover': {
+      const result = RecoveryResultSchema.parse(await options.recover(parsed.request, principal));
+      return {
+        ...sentAnswer(
+          sendJson(response, 200, result, options.responseBytes),
+          answered(result.kind === 'record-recovered' ? 'recovered' : 'record-unknown'),
+        ),
+      };
+    }
+    case 'wait':
+      return answerWait(parsed.request, principal, request, response, options);
+  }
+};
+
+const answerRecordedCall = async (call: {
+  readonly facility: RecordedFacility;
+  readonly pathname: string;
+  readonly body: unknown;
+  readonly principal: VerifiedPrincipalContext;
+  readonly request: IncomingMessage;
+  readonly response: ServerResponse;
+  readonly options: ClientProtocolListenerOptions;
+  readonly startedAt: number;
+}): Promise<void> => {
+  const frame = facilityFrame(call.facility, call.pathname, call.body);
+  let answer: AnsweredCall | undefined;
+  try {
+    answer =
+      frame.kind === 'malformed'
+        ? {
+            ...sentAnswer(
+              protocolError(
+                call.response,
+                400,
+                'MALFORMED_FRAME',
+                malformedFrameMessages[call.facility],
+                call.options.responseBytes,
+              ),
+              refused('MALFORMED_FRAME'),
+            ),
+          }
+        : await answerFacilityRequest(
+            frame.request,
+            call.principal,
+            call.request,
+            call.response,
+            call.options,
+          );
+  } finally {
+    call.options.recordCall?.({
+      ...callSubject(call.facility, frame),
+      principal: callPrincipal(call.principal),
+      outcome: answer?.outcome ?? { kind: 'failed' },
+      durationMs: Math.round(performance.now() - call.startedAt),
+      requestId: answer?.trace?.requestId ?? requestedId(frame),
+      traceId: answer?.trace?.traceId ?? null,
+      clientReceived:
+        answer === undefined ? failedAnswer(call.response) : (answer.clientReceived ?? null),
+    });
+  }
 };
 
 const handleRequest = async (
@@ -810,6 +1207,7 @@ const handleRequest = async (
   acceptAuthenticatedRequest: () => boolean,
   admitAuthentication: () => (() => void) | undefined,
 ): Promise<void> => {
+  const startedAt = performance.now();
   const url = new URL(request.url ?? '/', `http://${requestOriginHost}`);
   const isPublicLive = request.method === 'GET' && url.pathname === '/stendar/v1/live';
   const authentication = isPublicLive ? undefined : authenticationCredential(request);
@@ -1023,6 +1421,20 @@ const handleRequest = async (
     );
     return;
   }
+  const facility = recordedFacility(request.method, url.pathname);
+  if (facility !== undefined) {
+    await answerRecordedCall({
+      facility,
+      pathname: url.pathname,
+      body: body.body,
+      principal,
+      request,
+      response,
+      options,
+      startedAt,
+    });
+    return;
+  }
   if (request.method === 'POST' && url.pathname === '/stendar/v1/capabilities') {
     sendJson(
       response,
@@ -1043,205 +1455,6 @@ const handleRequest = async (
       }),
       options.responseBytes,
     );
-    return;
-  }
-  const operationPrefix = '/stendar/v1/operations/';
-  if (request.method === 'POST' && url.pathname.startsWith(operationPrefix)) {
-    let operationId: string;
-    try {
-      operationId = decodeURIComponent(url.pathname.slice(operationPrefix.length));
-    } catch {
-      protocolError(
-        response,
-        400,
-        'MALFORMED_FRAME',
-        'operation identifier framing is malformed',
-        options.responseBytes,
-      );
-      return;
-    }
-    if (!OperationIdSchema.safeParse(operationId).success) {
-      protocolError(
-        response,
-        400,
-        'MALFORMED_FRAME',
-        'operation identifier framing is malformed',
-        options.responseBytes,
-      );
-      return;
-    }
-    const description = options.describe(operationId, principal);
-    sendJson(
-      response,
-      200,
-      DescribeResultSchema.parse(
-        description === undefined
-          ? {
-              kind: 'operation-unavailable',
-            }
-          : {
-              kind: 'operation-described',
-              contract: description.contract,
-              artifact: description.artifact,
-              availability: description.availability ?? 'available',
-              restoringUnit: description.restoringUnit ?? null,
-              blocker: description.blocker ?? null,
-            },
-      ),
-      options.responseBytes,
-    );
-    return;
-  }
-  if (request.method === 'POST' && url.pathname === '/stendar/v1/invocations') {
-    const invocation = InvocationRequestSchema.safeParse(body.body);
-    if (!invocation.success) {
-      protocolError(
-        response,
-        400,
-        'MALFORMED_FRAME',
-        'invocation request framing is malformed',
-        options.responseBytes,
-      );
-      return;
-    }
-    const executionShape = options.invocationExecutionShape(invocation.data.operation, principal);
-    if (executionShape === undefined) {
-      sendJson(
-        response,
-        200,
-        InvocationResultSchema.parse(
-          invocationRejected(
-            invocation.data.requestId ?? 'unknown-operation',
-            'OPERATION_UNAVAILABLE',
-            ['operation'],
-            'operation is not available',
-          ),
-        ),
-        options.responseBytes,
-      );
-      return;
-    }
-    if (executionShape === 'contract-mismatch') {
-      sendJson(
-        response,
-        200,
-        InvocationResultSchema.parse(
-          invocationRejected(
-            invocation.data.requestId ?? 'contract-mismatch',
-            'OPERATION_CONTRACT_MISMATCH',
-            ['operation'],
-            'operation contract does not match the accepted contract',
-          ),
-        ),
-        options.responseBytes,
-      );
-      return;
-    }
-    if (executionShape === 'durable') {
-      const missingField =
-        invocation.data.idempotencyKey === undefined
-          ? 'idempotencyKey'
-          : invocation.data.requestId === undefined
-            ? 'requestId'
-            : undefined;
-      if (missingField !== undefined) {
-        sendJson(
-          response,
-          200,
-          InvocationResultSchema.parse(
-            invocationRejected(
-              invocation.data.requestId ?? 'missing-request-id',
-              'DURABLE_IDENTITY_REQUIRED',
-              [missingField],
-              `${missingField} is required for durable acceptance`,
-            ),
-          ),
-          options.responseBytes,
-        );
-        return;
-      }
-    }
-    sendJson(
-      response,
-      200,
-      InvocationResultSchema.parse(await options.invoke(invocation.data, principal)),
-      options.responseBytes,
-    );
-    return;
-  }
-  if (request.method === 'POST' && url.pathname === '/stendar/v1/queries') {
-    const query = QueryRequestSchema.safeParse(body.body);
-    if (!query.success) {
-      protocolError(
-        response,
-        400,
-        'MALFORMED_FRAME',
-        'query request framing is malformed',
-        options.responseBytes,
-      );
-      return;
-    }
-    sendJson(
-      response,
-      200,
-      QueryResultSchema.parse(await options.query(query.data, principal)),
-      options.responseBytes,
-    );
-    return;
-  }
-  if (request.method === 'POST' && url.pathname === '/stendar/v1/recoveries') {
-    const recovery = RecoveryRequestSchema.safeParse(body.body);
-    if (!recovery.success) {
-      protocolError(
-        response,
-        400,
-        'MALFORMED_FRAME',
-        'recovery request framing is malformed',
-        options.responseBytes,
-      );
-      return;
-    }
-    sendJson(
-      response,
-      200,
-      RecoveryResultSchema.parse(await options.recover(recovery.data, principal)),
-      options.responseBytes,
-    );
-    return;
-  }
-  if (request.method === 'POST' && url.pathname === '/stendar/v1/waits') {
-    const wait = WaitRequestSchema.safeParse(body.body);
-    if (!wait.success) {
-      protocolError(
-        response,
-        400,
-        'MALFORMED_FRAME',
-        'wait request framing is malformed',
-        options.responseBytes,
-      );
-      return;
-    }
-    const boundedWait = {
-      ...wait.data,
-      durationMs: Math.min(wait.data.durationMs, options.maximumWaitMs),
-    };
-    const abort = new AbortController();
-    const abortOnDisconnect = (): void => {
-      if (!response.writableEnded) {
-        abort.abort();
-      }
-    };
-    request.once('aborted', abortOnDisconnect);
-    response.once('close', abortOnDisconnect);
-    try {
-      const result = await options.wait(boundedWait, principal, abort.signal);
-      if (!abort.signal.aborted) {
-        sendJson(response, 200, WaitResultSchema.parse(result), options.responseBytes);
-      }
-    } finally {
-      request.off('aborted', abortOnDisconnect);
-      response.off('close', abortOnDisconnect);
-    }
     return;
   }
   if (request.method === 'POST' && url.pathname === '/stendar/v1/ceremonies') {

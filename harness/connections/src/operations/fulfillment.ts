@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { defineOperation } from '@stendar/control/contracts';
+import { defineOperation, grantsReversedBy, reversedBy } from '@stendar/control/contracts';
 import {
   DurableRecordReferenceWireSchema,
   RecordVersionSchema,
@@ -12,6 +12,8 @@ import {
   CONNECTION_KEY_NAME_MAXIMUM_CHARACTERS,
   CONNECTION_RECORD_TYPE,
   ConnectionsIdempotencyBindingSchema,
+  CONNECTIONS_DISCONNECT_OPERATION,
+  ENROLLMENT_REQUEST_FULFILL_OPERATION,
   EnrollmentClaimIdSchema,
   EnrollmentRequestIdSchema,
   EnrollmentRequestSchema,
@@ -28,7 +30,6 @@ import {
   durableLifecycle,
 } from './shared.js';
 
-const fulfillOperation = 'connections.enrollment-request.fulfill';
 const privateKeyPemMaximumCharacters = 8_192;
 
 type RejectionReason<Result> = Result extends {
@@ -69,7 +70,7 @@ const referenceTo = <RecordType extends string>(recordType: RecordType) =>
 
 export const enrollmentRequestFulfillContract = {
   ...contractBase(
-    fulfillOperation,
+    ENROLLMENT_REQUEST_FULFILL_OPERATION,
     'Fulfill a claimed new-connection enrollment request with a provider key that custody imports and the connector verifies before the connection becomes active, refusing a key that can transfer funds unless the human accepts the withdrawal risk, and marking the first live connection of the installation for the one-time risk notice',
     fulfillInput,
     z.union([
@@ -97,9 +98,9 @@ export const enrollmentRequestFulfillContract = {
   ),
   execution: durableExecution,
   stateEffect: { kind: 'authority-change' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(CONNECTIONS_DISCONNECT_OPERATION)),
   access: {
-    ...accessFor(fulfillOperation, 'human', 'human-session', []),
+    ...accessFor(ENROLLMENT_REQUEST_FULFILL_OPERATION, 'human', 'human-session', []),
     secretInputFields: ['privateKeyPem'],
   },
   lifecycle: durableLifecycle('not-applicable'),
@@ -143,7 +144,7 @@ export const createFulfillmentOperations = (dependencies: {
           privateKeyPem: input.privateKeyPem,
           idempotencyKey: input.idempotencyKey,
           callerRequestId: input.callerRequestId,
-          operationContractDigest: contractDigest(fulfillOperation),
+          operationContractDigest: contractDigest(ENROLLMENT_REQUEST_FULFILL_OPERATION),
           confirmedSettlementAsset: input.confirmedSettlementAsset ?? null,
           acceptWithdrawalRisk: input.acceptWithdrawalRisk === true,
         }),

@@ -14,9 +14,9 @@ export const MCP_HTTP_PATH = AGENT_REMOTE_MCP_PATH;
 export const MAXIMUM_BODY_BYTES = 1_048_576;
 export { DEFAULT_MAX_TOOL_INPUT_ELEMENTS };
 export const MAXIMUM_CONCURRENT_REQUESTS = 16;
-export const MAXIMUM_SUBSCRIPTION_STREAMS = 4;
+const MAXIMUM_SUBSCRIPTION_STREAMS = 4;
 export const FAILURE_LIMIT = 10;
-export const FAILURE_WINDOW_MS = 60_000;
+const FAILURE_WINDOW_MS = 60_000;
 export const LOCKOUT_MS = 60_000;
 
 export type BearerCheck = 'accepted' | 'denied';

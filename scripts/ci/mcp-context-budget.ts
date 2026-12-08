@@ -1,0 +1,127 @@
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+
+export const BUDGET_PATH = 'ai/mcp/context-budget.json';
+
+export type ContextBudget = Readonly<Record<string, number>>;
+
+const TRAILER = /^Context-Budget-Raised:[ \t]*\S.*$/gmu;
+
+export interface Verdict {
+  readonly passed: boolean;
+  readonly text: string;
+}
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new TypeError(`${BUDGET_PATH} must be a JSON object of whole byte counts`, {
+      cause: error,
+    });
+  }
+};
+
+export const parseContextBudget = (text: string): ContextBudget => {
+  const value = parseJson(text);
+  const entries =
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? Object.entries(value)
+      : [];
+  if (
+    entries.length === 0 ||
+    !entries.every(([, bytes]) => Number.isSafeInteger(bytes) && Number(bytes) >= 0)
+  )
+    throw new TypeError(`${BUDGET_PATH} must be a JSON object of whole byte counts`);
+  return Object.fromEntries(entries.map(([name, bytes]) => [name, Number(bytes)]));
+};
+
+export const budgetVerdict = ({
+  base,
+  head,
+  commitMessages,
+}: {
+  readonly base: ContextBudget;
+  readonly head: ContextBudget;
+  readonly commitMessages: readonly string[];
+}): Verdict => {
+  const grown = Object.entries(head).flatMap(([name, bytes]) => {
+    const before = base[name];
+    if (before === undefined) return [`  ${name}: none -> ${String(bytes)}`];
+    return bytes > before ? [`  ${name}: ${String(before)} -> ${String(bytes)}`] : [];
+  });
+  if (grown.length === 0)
+    return { passed: true, text: `${BUDGET_PATH} did not grow against the base.` };
+  const reasons = commitMessages.flatMap((message) =>
+    [...message.matchAll(TRAILER)].map(([line]) => `  ${line}`),
+  );
+  if (reasons.length > 0)
+    return {
+      passed: true,
+      text: [
+        `${BUDGET_PATH} grew against the base:`,
+        ...grown,
+        'A commit of this change gives the reason:',
+        ...reasons,
+      ].join('\n'),
+    };
+  return {
+    passed: false,
+    text: [
+      `${BUDGET_PATH} grew against the base:`,
+      ...grown,
+      'Every agent that connects to the Stendar MCP server reads this tool list and these instructions.',
+      'Cut the text back, or keep the larger number, add a "Context-Budget-Raised: <reason>" trailer',
+      'to a commit, and give the same reason in the pull request description.',
+      'An update of @modelcontextprotocol/* or zod can change the generated schemas without a text change.',
+      'Name that update in the reason.',
+    ].join('\n'),
+  };
+};
+
+const git = (args: readonly string[]) => {
+  const run = spawnSync('git', args, { encoding: 'utf8' });
+  if (run.error) throw run.error;
+  return run;
+};
+
+const committed = (commit: string): string | null => {
+  const run = git(['show', `${commit}:${BUDGET_PATH}`]);
+  return run.status === 0 ? run.stdout : null;
+};
+
+const main = ([base, head]: readonly (string | undefined)[]): Verdict => {
+  if (!base || !head) throw new Error('usage: node scripts/ci/mcp-context-budget.ts <base> <head>');
+  const forkPoint = git(['merge-base', base, head]);
+  if (forkPoint.status !== 0)
+    throw new Error(`git merge-base ${base} ${head} failed: ${forkPoint.stderr}`);
+  const from = forkPoint.stdout.trim();
+  const headText = committed(head);
+  if (headText === null)
+    return {
+      passed: false,
+      text: `${BUDGET_PATH} is missing at the head. Restore it: the pull request check compares it with the base.`,
+    };
+  const baseText = committed(from);
+  if (baseText === null)
+    return {
+      passed: true,
+      text: `${BUDGET_PATH} is new in this change, so no base number limits it.`,
+    };
+  const messages = git(['log', '--first-parent', '--format=%B%x00', `${from}..${head}`]);
+  if (messages.status !== 0) throw new Error(`git log ${from}..${head} failed: ${messages.stderr}`);
+  return budgetVerdict({
+    base: parseContextBudget(baseText),
+    head: parseContextBudget(headText),
+    commitMessages: messages.stdout.split('\0'),
+  });
+};
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const verdict = main(process.argv.slice(2));
+  if (verdict.passed) process.stdout.write(`${verdict.text}\n`);
+  else {
+    process.stderr.write(`${verdict.text}\n`);
+    process.exitCode = 1;
+  }
+}

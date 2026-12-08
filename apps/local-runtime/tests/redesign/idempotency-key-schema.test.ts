@@ -13,7 +13,11 @@ const idempotencyTables = (): readonly TableKeys[] => {
   const database = new Database(':memory:');
   try {
     for (const definition of PRODUCTION_PERSISTENCE_DEFINITIONS) {
-      database.exec(definition.createStatement);
+      for (const statement of 'createStatement' in definition
+        ? [definition.createStatement]
+        : definition.statements) {
+        database.exec(statement);
+      }
     }
     const tables = database
       .prepare<[], { name: string }>(

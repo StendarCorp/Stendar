@@ -23,7 +23,13 @@
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
     { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
     { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" },
-    { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" }
+    { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" },
+    { "name": "pagination-policy", "specifier": "./scripts/lint/pagination-policy.ts" },
+    { "name": "operation-id-policy", "specifier": "./scripts/lint/operation-id-policy.ts" },
+    {
+      "name": "decision-challenge-policy",
+      "specifier": "./scripts/lint/decision-challenge-policy.ts"
+    }
   ],
   "env": {
     "builtin": true,
@@ -52,6 +58,8 @@
   ],
   "rules": {
     "no-console": "warn",
+    "no-empty": "error",
+    "no-lone-blocks": "error",
     "suppression-policy/no-suppression": "error",
     "input-policy/bounded-regex-repeat": "error",
     "pnpm-policy/pinned-pnpm": "error",
@@ -63,6 +71,7 @@
     "prefer-const": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-floating-promises": "error",
+    "typescript/no-import-type-side-effects": "error",
     "typescript/no-misused-promises": "error",
     "typescript/await-thenable": "error",
     "typescript/consistent-return": "off",
@@ -369,6 +378,10 @@
             "context": "source",
             "owners": [
               {
+                "path": "apps/local-runtime/src/adapters/call-record.ts",
+                "reason": "checks each second for held wait answers whose minute has ended and writes them to the call record"
+              },
+              {
                 "path": "apps/local-runtime/src/adapters/client-protocol-listener.ts",
                 "reason": "bounds each client request and closes a stalled socket on its deadline"
               },
@@ -469,6 +482,10 @@
                 "reason": "bounds human session cleanup with a deadline"
               },
               {
+                "path": "interfaces/cli/src/integration/mcp-client-host.ts",
+                "reason": "bounds each AI client command, and the output pipes its background processes hold, with a deadline"
+              },
+              {
                 "path": "interfaces/cli/src/integration/process-lock.ts",
                 "reason": "waits between process lock attempts"
               },
@@ -533,6 +550,10 @@
           "error",
           {
             "owners": [
+              {
+                "path": "apps/local-runtime/src/adapters/call-record.ts",
+                "reason": "appends lines to the call record, an append-only log that only the daemon writes, and renames the full file over the previous one"
+              },
               {
                 "path": "apps/local-runtime/src/composition/lifecycle-activation.ts",
                 "reason": "copies the database and its SQLite companion files into a private temporary directory to read the schema, and database files are outside this rule"
@@ -680,7 +701,8 @@
     {
       "files": ["control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
-        "stored-json/one-owner": "error"
+        "stored-json/one-owner": "error",
+        "decision-challenge-policy/settle-before-refusing": "error"
       }
     },
     {
@@ -717,6 +739,28 @@
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "exit-policy/shared-exit-codes": "error"
+      }
+    },
+    {
+      "files": [
+        "interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "operation-id-policy/one-writer": "error"
+      }
+    },
+    {
+      "files": [
+        "interfaces/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "ai/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "sdk/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "tooling/verify-stendar/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "pagination-policy/counted-cursor-pages": "error",
+        "pagination-policy/counted-cursor-recursion": "error"
       }
     },
     {
@@ -850,6 +894,10 @@
         "test-policy/typed-matchers": "error",
         "test-policy/cli-tree-once": "error",
         "test-policy/compiler-at-module-scope": "error",
+        "test-policy/mocked-subject": "error",
+        "test-policy/absence-only": "error",
+        "test-policy/expected-from-subject": "error",
+        "test-policy/child-home": "error",
         "suppression-policy/no-suppression": [
           "error",
           {
@@ -1094,6 +1142,12 @@
       }
     },
     {
+      "files": ["interfaces/cli/src/integration/**/secret-input.ts"],
+      "rules": {
+        "input-policy/whole-buffer-reads": "error"
+      }
+    },
+    {
       "files": ["interfaces/cli/tests/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "no-restricted-imports": [
@@ -1104,6 +1158,26 @@
                 "group": ["**/client-protocol-listener.js", "**/client-protocol-listener"],
                 "importNames": ["createTlsLocalIpcClientProtocolListener"],
                 "message": "Start a CLI test listener with fixtureListener from tests/owned-human-harness.ts, which describes a published operation only with the answer its real registration gives."
+              },
+              {
+                "group": ["**/src/**"],
+                "importNames": [
+                  "approvalRefusalText",
+                  "cancelledAnswerMessage",
+                  "cancelledSecretMessage",
+                  "consentRefusalText",
+                  "forbiddenSecretMessage",
+                  "inputEndedMessage",
+                  "invalidUnicodeSecretMessage",
+                  "invalidUnlockDescriptorMessage",
+                  "loginPassphraseRefusals",
+                  "setupWhileDaemonRunsMessage",
+                  "stillArrivingMessage",
+                  "terminalRuleRefusals",
+                  "unreadableSecretDescriptorMessage",
+                  "unshownAnswerMessage"
+                ],
+                "message": "Compare a refusal with its text written out, such as terminalTooSmallText from tests/passphrase-terminal-harness.ts. An expected value taken from the production text passes whatever that text says."
               }
             ]
           }
@@ -1113,6 +1187,23 @@
     {
       "files": ["interfaces/cli/tests/owned-human-harness.ts"],
       "rules": { "no-restricted-imports": "off" }
+    },
+    {
+      "files": ["tests/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}", "scripts/**/*.test.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/check-licenses.ts", "**/check-licenses.js", "**/check-licenses"],
+                "importNames": ["readRecord", "readCompiledNotices"],
+                "message": "A test passes its own licence and compiled-notice records, so the next dependency bump cannot break it. Build a RecordedLicenses or CompiledNotices value in the test, or call licenseCheck with a repository root to check the live records."
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "files": [

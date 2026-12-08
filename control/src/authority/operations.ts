@@ -38,13 +38,24 @@ import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
+  kindsWithShape,
+  reversedBy,
+  reversedBySelf,
+  type OperationContract,
+  type OperationReversal,
 } from '../contracts/operation-contract.js';
+import { identityCredentialRevokeContract } from '../identity/operations.js';
+import {
+  CAPABILITY_CONTROLS_NARROW_OPERATION,
+  VALUATION_PARITY_DISABLE_OPERATION,
+} from './provider-operations.js';
 import { humanId } from '../identity/index.js';
 import {
   sealCredentialSecret,
   type RevealedCredentialSecret,
 } from '../identity/credentials/assembly.js';
-import { SessionTransitionError, type HumanSessionService } from '../identity/sessions/assembly.js';
+import type { HumanSessionService } from '../identity/sessions/assembly.js';
 import type { TransactionContext } from '../resources/index.js';
 import {
   CONTROL_CHANGE_CATEGORIES,
@@ -55,11 +66,16 @@ import {
   routeMutationMaterial,
   type RouteFallback,
   type RouteMutation,
+  EMERGENCY_GRANT_REVOKE_OPERATION,
+  ROUTING_RETRY_OPERATION,
+  ROUTES_LIST_OPERATION,
+  ROUTES_HISTORY_OPERATION,
+  ROUTES_REPLACE_OPERATION,
+  GRANTS_READ_OPERATION,
 } from './index.js';
 import {
   routeAuditRecord,
   runRouteChange,
-  RouteWriteRejected,
   type AuthorityPersistenceAccess,
   type createAuthorityOwner,
 } from './assembly.js';
@@ -72,7 +88,14 @@ import {
   ControlChangeProposalV2WireSchema,
   ControlChangeSameTermsWireSchema,
   controlChangeRequestId,
+  type ControlChangeKindV2,
   type ControlChangeRequestV2,
+  CONTROL_CHANGE_READ_OPERATION,
+  CONTROL_CHANGE_LIST_OPERATION,
+  CONTROL_CHANGE_WITHDRAW_OPERATION,
+  CONTROL_CHANGE_SAME_TERMS_OPERATION,
+  CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
+  ISSUANCE_SECRET_REVEAL_OPERATION,
 } from './control-changes/index.js';
 import type { ControlChangeOwner } from './control-changes/assembly.js';
 import {
@@ -80,11 +103,17 @@ import {
   decisionChallengeFromHex,
   HexDecisionChallengeSchema,
   hexDecisionChallenge,
+  DECISION_BEGIN_OPERATION,
+  DECISION_DECLINE_OPERATION,
 } from './decisions/index.js';
-import { discardSecret, type createDecisionOwner } from './decisions/assembly.js';
+import {
+  DECISION_BEGIN_SHAPES,
+  discardSecret,
+  type createDecisionOwner,
+} from './decisions/assembly.js';
+import { STANDING_AUTHORIZATION_REVOKE_OPERATION } from './standing-authorizations/index.js';
 
 export const AUTHORITY_CONTROL_CHANGE_RECORD_TYPE = 'authority.control-change-request';
-export const ISSUANCE_SECRET_REVEAL_OPERATION = 'authority.issuance-secret.reveal';
 export const ISSUANCE_SECRET_REVEALED_EVENT = 'authority.issuance-secret.revealed';
 export const ISSUANCE_SECRET_REVEAL_WINDOW_MILLISECONDS = 120_000;
 
@@ -384,16 +413,16 @@ const fallbackView = (fallback: RouteFallback) =>
         delayMilliseconds: fallback.delayMilliseconds,
       };
 
-class AuthorityRouteClockUncertain extends Error {
-  constructor() {
-    super('clock-uncertain');
-    this.name = 'AuthorityRouteClockUncertain';
-  }
-}
-
-const isClockUncertain = (error: unknown): boolean =>
-  error instanceof AuthorityRouteClockUncertain ||
-  (error instanceof Error && error.name === 'AuthorityRouteClockUncertain');
+const CONTROL_CHANGE_REVERSALS = {
+  issue_credential: reversedBy(identityCredentialRevokeContract.operationId),
+  change_credential_scopes: reversedBy(identityCredentialRevokeContract.operationId),
+  change_route_management_grant: reversedBySelf,
+  create_standing_authorization: reversedBy(STANDING_AUTHORIZATION_REVOKE_OPERATION),
+  change_policy: reversedBySelf,
+  grant_emergency_authority: reversedBy(EMERGENCY_GRANT_REVOKE_OPERATION),
+  change_valuation_settings: reversedBy(VALUATION_PARITY_DISABLE_OPERATION),
+  change_capability_controls: reversedBy(CAPABILITY_CONTROLS_NARROW_OPERATION),
+} as const satisfies Readonly<Record<ControlChangeKindV2, OperationReversal>>;
 
 const requestOperationContracts = <View, Prompt, ReadPrompt>(
   contract: RequestContract<View, Prompt, ReadPrompt>,
@@ -440,12 +469,12 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     operationId: string,
     description: string,
     input: z.ZodType<Input>,
-    authorityEffect: 'grants' | 'reduces',
+    authorityEffect: OperationContract['authorityEffect'],
   ) => ({
     ...contractBase(operationId, description, input, decisionOutput, ['operation-reference.v1']),
     execution: { kind: 'immediate' as const },
     stateEffect: { kind: 'human-decision' as const },
-    authorityEffect: { kind: authorityEffect },
+    authorityEffect,
     access: accessFor('human', 'human-session', `${operationId}.result`, 'fresh-human-presence'),
     lifecycle: immediateLifecycle('not-applicable'),
   });
@@ -453,7 +482,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
   return {
     read: {
       ...contractBase(
-        'authority.control-change.read',
+        CONTROL_CHANGE_READ_OPERATION,
         'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null. For a pending standing authorization, emergency grant or credential, the assignee also gets sameTerms: the active grants and the other pending requests with the same terms, and whether Stendar refuses to accept the request while one of those grants is active.',
         requestIdSchema,
         z.union([
@@ -478,7 +507,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     list: {
       ...contractBase(
-        'authority.control-change.list',
+        CONTROL_CHANGE_LIST_OPERATION,
         'List control-change requests visible to the requester or assignee',
         z
           .object({
@@ -516,7 +545,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     withdraw: {
       ...contractBase(
-        'authority.control-change.withdraw',
+        CONTROL_CHANGE_WITHDRAW_OPERATION,
         'Withdraw a pending control-change request for its requester',
         requestIdSchema,
         z.union([
@@ -539,7 +568,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     },
     begin: {
       ...contractBase(
-        'authority.decision.begin',
+        DECISION_BEGIN_OPERATION,
         'Begin a human decision challenge for the assigned control-change request',
         z
           .object({
@@ -558,17 +587,10 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
               prompt: contract.prompt,
             })
             .strict(),
-          z.object({ kind: z.literal('unknown') }).strict(),
-          z.object({ kind: z.literal('authentication_required') }).strict(),
-          z.object({ kind: z.literal('clock_uncertain') }).strict(),
+          z.object({ kind: z.enum(kindsWithShape(DECISION_BEGIN_SHAPES, 'bare')) }).strict(),
           z
             .object({
-              kind: z.enum([
-                'approval_expired',
-                'requester_withdrawn',
-                'already_decided',
-                'assignment_stale',
-              ]),
+              kind: z.enum(kindsWithShape(DECISION_BEGIN_SHAPES, 'with-request')),
               request: contract.view,
             })
             .strict(),
@@ -590,17 +612,20 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       CONTROL_CHANGE_ACCEPT_OPERATION,
       'Accept a control-change request as its assigned human. The answer is action_stale when the request has moved on since the prompt, which includes an active grant that already has the terms of a standing authorization or emergency grant request, because Stendar accepts no second one while that grant stays active.',
       acceptInput,
-      'grants',
+      grantsReversedBy(
+        CONTROL_CHANGE_REVERSALS.issue_credential,
+        ...Object.values(CONTROL_CHANGE_REVERSALS),
+      ),
     ),
     decline: decisionContract(
-      'authority.decision.decline',
+      DECISION_DECLINE_OPERATION,
       'Reject a control-change request or request changes to it as its assigned human',
       z.object({ ...decisionInput, outcome: z.enum(['rejected', 'changes_requested']) }).strict(),
-      'reduces',
+      { kind: 'reduces' },
     ),
     retry: {
       ...contractBase(
-        'authority.routing.retry',
+        ROUTING_RETRY_OPERATION,
         'Retry routing for an unassigned control-change request',
         z
           .object({
@@ -647,7 +672,7 @@ const issuanceSecretSchema = z.string().regex(FORMATTED_CREDENTIAL_SECRET_PATTER
 
 export const routesHistoryContract = {
   ...contractBase(
-    'authority.routes.history',
+    ROUTES_HISTORY_OPERATION,
     'Read approval route revision history',
     z.object({ selector: RouteSelectorSchema }).strict(),
     z.union([
@@ -690,7 +715,7 @@ export const routesHistoryContract = {
 
 export const grantsReadContract = {
   ...contractBase(
-    'authority.grants.read',
+    GRANTS_READ_OPERATION,
     'Read approval-routing grants for the human principal',
     z.object({}).strict(),
     z
@@ -758,7 +783,7 @@ export const issuanceSecretRevealContract = {
 
 export const controlChangeCredentialReceiptContract = {
   ...contractBase(
-    'authority.control-change.credential-receipt',
+    CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
     'Name the exact credential that an accepted credential request issued, for a human who can read the request. A pending request is reported as pending, so no credential is named while the decision can still change.',
     requestIdSchema,
     z.discriminatedUnion('kind', [
@@ -793,7 +818,7 @@ export const controlChangeCredentialReceiptContract = {
 
 export const routesListContract = {
   ...contractBase(
-    'authority.routes.list',
+    ROUTES_LIST_OPERATION,
     'List active approval routes',
     z.object({}).strict(),
     z
@@ -826,7 +851,7 @@ export const routesListContract = {
 
 export const routesReplaceContract = {
   ...contractBase(
-    'authority.routes.replace',
+    ROUTES_REPLACE_OPERATION,
     'Replace an approval route with a fresh human challenge',
     z
       .object({
@@ -877,7 +902,7 @@ export const routesReplaceContract = {
   ),
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: 'authority-change' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(
     'human',
     'human-session',
@@ -964,7 +989,7 @@ export const controlChangeCreateContract = {
 
 export const controlChangeSameTermsContract = {
   ...contractBase(
-    'authority.control-change.same-terms',
+    CONTROL_CHANGE_SAME_TERMS_OPERATION,
     'Report the active grants and the pending requests that already have the terms of a proposed standing authorization, emergency grant or credential, for the human session that would create the request. The answer creates nothing and writes nothing. A proposal with no grant terms, and every caller that is not a human session, get sameTerms: null.',
     z.object({ proposal: ControlChangeCreateProposalWireSchema }).strict(),
     z.union([
@@ -1470,62 +1495,53 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       const material = routeMutationMaterial(mutation);
       if (!('digest0' in material)) return material;
       const signature = decodeBytes(input.signature);
-      try {
-        const result = await Effect.runPromise(
-          runRouteChange({
-            routeTransaction: dependencies.sessions.resource,
-            access: dependencies.access,
-            mutation,
-            challenge: {
-              challengeId: input.challengeId,
-              humanId: actor,
-              operation: mutation.operation,
-              materialVersions: material,
-            },
-            consumeChallenge: (transaction, evidence) => {
-              try {
-                dependencies.sessions.consumeDecisionChallenge(transaction, {
-                  challengeId: evidence.challengeId,
-                  signature,
-                  operation: evidence.operation,
-                  materialVersions: evidence.materialVersions,
-                  humanId: evidence.humanId,
-                });
-              } catch (error) {
-                if (error instanceof SessionTransitionError && error.reason === 'clock-uncertain') {
-                  throw new AuthorityRouteClockUncertain();
-                }
-                if (error instanceof SessionTransitionError) {
-                  throw new RouteWriteRejected('authentication-required');
-                }
-                throw error;
-              }
-            },
-            appendAudit: dependencies.appendRouteAudit,
-            recordedAt: new Date(now).toISOString(),
-          }),
-        );
-        if (result.kind === 'replaced') {
-          return {
-            kind: 'replaced' as const,
-            selectorKey: result.selectorKey,
-            revision: result.revision,
-          };
-        }
-        if (result.kind === 'rejected' && result.reason === 'missing-grant') {
-          return { kind: 'forbidden' as const };
-        }
-        if (result.kind === 'rejected' && result.reason === 'authentication-required') {
-          return { kind: 'authentication_required' as const };
-        }
-        if (result.kind === 'removed') {
-          throw new Error('route replace returned removal');
-        }
-        return result;
-      } catch (error) {
-        if (isClockUncertain(error)) return { kind: 'clock_uncertain' as const };
-        throw error;
+      const result = await Effect.runPromise(
+        runRouteChange({
+          routeTransaction: dependencies.sessions.resource,
+          access: dependencies.access,
+          mutation,
+          challenge: {
+            challengeId: input.challengeId,
+            humanId: actor,
+            operation: mutation.operation,
+            materialVersions: material,
+          },
+          consumeChallenge: (transaction, evidence) =>
+            dependencies.sessions.consumeDecisionChallenge(transaction, {
+              challengeId: evidence.challengeId,
+              signature,
+              operation: evidence.operation,
+              materialVersions: evidence.materialVersions,
+              humanId: evidence.humanId,
+              sessionId: caller.sessionId,
+              callerClock: 'transaction-only',
+            }),
+          appendAudit: dependencies.appendRouteAudit,
+          recordedAt: new Date(now).toISOString(),
+        }),
+      );
+      if (result.kind === 'challenge-refused') {
+        return result.reason === 'clock-uncertain'
+          ? { kind: 'clock_uncertain' as const }
+          : { kind: 'authentication_required' as const };
       }
+      if (result.kind === 'replaced') {
+        return {
+          kind: 'replaced' as const,
+          selectorKey: result.selectorKey,
+          revision: result.revision,
+        };
+      }
+      if (result.kind === 'rejected' && result.reason === 'missing-grant') {
+        return { kind: 'forbidden' as const };
+      }
+      if (result.kind === 'rejected' && result.reason === 'authentication-required') {
+        return { kind: 'authentication_required' as const };
+      }
+      if (result.kind === 'removed') {
+        throw new Error('route replace returned removal');
+      }
+      return result;
     },
   });
 

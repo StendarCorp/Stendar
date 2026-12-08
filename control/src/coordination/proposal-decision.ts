@@ -17,12 +17,13 @@ import {
   proposalAssignmentEverExisted,
   readActiveProposalAssignment,
   readLatestProposalAssignment,
+  proposalChallengeHeldMaterial,
   recordProposalDecision,
   resolveProposalRoute,
-  verifyProposalDecisionChallenge,
+  settleProposalDecisionChallenge,
   type ProposalAssignmentRecord,
   type ProposalChallengeBeginResult,
-  type ProposalChallengeVerification,
+  type ProposalChallengeSettlement,
 } from '../authority/proposals/assembly.js';
 import {
   DecisionMaterialSchema,
@@ -130,7 +131,7 @@ export type ProposalDecisionResult =
       PolicyExpectation,
       'revision' | 'ruleName' | 'control'
     >)
-  | Exclude<ProposalChallengeVerification, { readonly kind: 'verified' }>;
+  | Exclude<ProposalChallengeSettlement, { readonly kind: 'settled' }>;
 
 export interface ProposalDecisionPrograms {
   readonly beginProposalDecision: (
@@ -524,17 +525,19 @@ const decideOnContext = (
     readonly dependencies: ProposalDecisionDependencies;
     readonly appendAudit: (context: TransactionContext, record: AuditRecordInput) => void;
     readonly proposal: AwaitingProposal;
-    readonly session: HumanSession;
+    readonly humanId: HumanId;
+    readonly session: HumanSession | null;
+    readonly settlement: ProposalChallengeSettlement;
     readonly request: ProposalDecisionInput;
     readonly nowMilliseconds: number;
     readonly recordedAt: string;
   },
 ): ProposalDecisionResult => {
-  const { dependencies, proposal, session, request } = input;
+  const { dependencies, proposal, session, settlement, request } = input;
   const precondition = proposalDecisionPreconditions(context, {
     dependencies,
     proposal,
-    humanId: session.humanId,
+    humanId: input.humanId,
     outcome: request.outcome,
     pinPolicyRevision: request.pinPolicyRevision,
     expected: {
@@ -545,16 +548,11 @@ const decideOnContext = (
     nowMilliseconds: input.nowMilliseconds,
   });
   if (precondition.kind !== 'ready') return precondition;
-  const verification = verifyProposalDecisionChallenge(context, {
-    sessions: dependencies.sessions,
-    session,
-    challengeId: request.challengeId,
-    challenge: request.challenge,
-    signature: request.signature,
-    material: challengeMaterial(proposal),
-    humanId: session.humanId,
-  });
-  if (verification.kind !== 'verified') return verification;
+  if (session === null) return { kind: 'authentication_required' };
+  if (settlement.kind !== 'settled') return settlement;
+  if (!proposalChallengeHeldMaterial(settlement, challengeMaterial(proposal))) {
+    return { kind: 'challenge_expired' };
+  }
   const committed = commitProposalDecision(context, {
     dependencies,
     appendAudit: input.appendAudit,
@@ -563,7 +561,7 @@ const decideOnContext = (
     outcome: request.outcome,
     approvalValidity: request.approvalValidity,
     pinnedPolicyRevision: precondition.pinnedPolicyRevision,
-    humanId: session.humanId,
+    humanId: input.humanId,
     proof: {
       kind: 'session',
       sessionId: session.sessionId,
@@ -654,6 +652,17 @@ export const makeProposalDecision = (
       return sessions.resource.write((context) =>
         Effect.gen(function* () {
           const now = yield* financialNow(context, { clock, access });
+          const settlement = yield* attempt(() =>
+            settleProposalDecisionChallenge(context, {
+              sessions,
+              challengeId: request.challengeId,
+              challenge: request.challenge,
+              signature: request.signature,
+              humanId: humanId(principal.humanId),
+              sessionId: request.sessionId,
+              callerClock: now.kind === 'clock_uncertain' ? 'uncertain' : 'trusted',
+            }),
+          );
           if (now.kind === 'clock_uncertain') {
             return { kind: 'clock_uncertain' } satisfies ProposalDecisionResult;
           }
@@ -666,15 +675,14 @@ export const makeProposalDecision = (
             humanId: humanId(principal.humanId),
             nowMilliseconds: now.nowMilliseconds,
           });
-          if (session === null) {
-            return { kind: 'authentication_required' } satisfies ProposalDecisionResult;
-          }
           return yield* attempt(() =>
             decideOnContext(context, {
               dependencies,
               appendAudit,
               proposal: review,
+              humanId: humanId(principal.humanId),
               session,
+              settlement,
               request,
               nowMilliseconds: now.nowMilliseconds,
               recordedAt: now.recordedAt,

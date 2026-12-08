@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 export const modulesPath = 'scripts/ci/modules.json';
 
-export interface Registration {
+interface Registration {
   readonly namespace: string;
   readonly sourcePath: string;
   readonly targetInterface: string;
@@ -193,6 +193,12 @@ const testRoot = /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|\.test\.[cm]?[jt]sx?$/;
 export function moneyPathSourceRoots(modules: readonly Module[]): string[] {
   return modules
     .filter((entry) => entry.moneyPath === true)
+    .flatMap((entry) => entry.roots.filter((root) => !testRoot.test(root)));
+}
+
+export function custodySourceRoots(modules: readonly Module[]): string[] {
+  return modules
+    .filter((entry) => entry.custody === true)
     .flatMap((entry) => entry.roots.filter((root) => !testRoot.test(root)));
 }
 

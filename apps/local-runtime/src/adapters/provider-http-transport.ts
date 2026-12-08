@@ -20,7 +20,7 @@ import {
 } from '@stendar/control/resources';
 import { Effect } from 'effect';
 
-export interface ProviderBearerHeader {
+interface ProviderBearerHeader {
   readonly slot: string;
   readonly name: string;
 }

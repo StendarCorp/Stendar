@@ -234,6 +234,19 @@ describe('an echoed answer read after its prompt edits and bounds the typed answ
     ).toEqual({ kind: 'answered', answer: 'yes' });
   });
 
+  it('takes an answer whose characters arrive in separate reads', async () => {
+    expect(
+      (
+        await echoedAnswer({
+          typed: [Buffer.from('y')],
+          after: (terminal) => {
+            terminal.push(Buffer.from('es\r'));
+          },
+        })
+      ).answer,
+    ).toEqual({ kind: 'answered', answer: 'yes' });
+  });
+
   it('removes a whole multi-byte character on backspace and takes the corrected answer, without redrawing a line that never showed it', async () => {
     expect(await echoedAnswer({ typed: [Buffer.from(`yeé${backspace}s\r`)] })).toEqual({
       answer: { kind: 'answered', answer: 'yes' },
@@ -359,18 +372,32 @@ describe('an echoed answer read after its prompt leaves no copy of what was type
   const answer = 'qzxwv';
 
   it.each([
-    ['answered', [`${answer}\r`], undefined],
-    ['refused as not shown', [`${answer}${answer}\r`], undefined],
-    ['declined with Ctrl-C', [`${answer}\u0003`], undefined],
-    ['declined when the input ends', [answer], 'end'],
-    ['unreadable when the input fails', [answer], 'fail'],
-  ] as const)('when the answer is %s', async (_outcome, typed, ending) => {
+    ['answered', [`${answer}\r`], undefined, 8, 'answered'],
+    [
+      'refused as longer than its byte limit',
+      [`${answer}${answer}\r`],
+      undefined,
+      8,
+      'answer-not-shown',
+    ],
+    [
+      'refused as longer than the prompt shows',
+      [`${answer}${answer}\r`],
+      undefined,
+      64,
+      'answer-not-shown',
+    ],
+    ['declined with Ctrl-C', [`${answer}\u0003`], undefined, 8, 'declined'],
+    ['declined when the input ends', [answer], 'end', 8, 'declined'],
+    ['unreadable when the input fails', [answer], 'fail', 8, 'unreadable'],
+  ] as const)('when the answer is %s', async (_outcome, typed, ending, byteLimit, kind) => {
     const chunks = typed.map((text) => Buffer.from(text));
     const arrays = trackTypedByteArrays(answer);
+    let read: Awaited<ReturnType<typeof echoedAnswer>>;
     try {
-      await echoedAnswer({
+      read = await echoedAnswer({
         typed: chunks,
-        byteLimit: 8,
+        byteLimit,
         ...(ending === undefined
           ? {}
           : {
@@ -385,10 +412,11 @@ describe('an echoed answer read after its prompt leaves no copy of what was type
     }
     const counts = arrays.counts();
 
-    expect({ chunks: chunks.every(zeroed), unwiped: counts.unwiped }).toEqual({
-      chunks: true,
-      unwiped: 0,
-    });
+    expect({
+      kind: read.answer.kind,
+      chunks: chunks.every(zeroed),
+      unwiped: counts.unwiped,
+    }).toEqual({ kind, chunks: true, unwiped: 0 });
     expect(counts.tracked).toBeGreaterThan(0);
   });
 });

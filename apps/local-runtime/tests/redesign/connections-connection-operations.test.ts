@@ -77,7 +77,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 import { Secret } from '@stendar/control/resources';
 import { matching } from '../../../../tests/matchers.js';
 
@@ -762,6 +762,7 @@ describe('connections connection read, list, observe, and disconnect operations'
           state: 'active',
           blockedReason: null,
           providerAccountRef: portfolioFor(1),
+          accountId: `example:live:${portfolioFor(1)}`,
           accountKind: 'DEFAULT',
           settlementAsset: 'USDC',
           canTrade: true,

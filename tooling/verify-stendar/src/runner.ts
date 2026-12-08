@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import {
   appendFileSync,
@@ -11,7 +10,6 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -55,6 +53,11 @@ import {
   waitForProcessGone,
   type OwnedDaemonProof,
 } from './process-ownership.js';
+import {
+  releaseDaemonLaunch,
+  stageReleaseVerificationEntry,
+  type VerificationEntryLaunch,
+} from './release-verification-entry.js';
 import { productionScenarios } from './scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from './terminal-driver.js';
 import { inheritedProcessEnvironment } from './process-environment.js';
@@ -125,13 +128,6 @@ function launchedEntry(launch: ProductLaunch): string {
   return launch.args[0] ?? launch.command;
 }
 
-function installedDaemonLaunch(releaseRoot: string): ProductLaunch {
-  return {
-    command: join(releaseRoot, 'node', 'bin', 'node'),
-    args: [createRequire(join(releaseRoot, 'lib', 'cli', 'package.json')).resolve('local-runtime')],
-  };
-}
-
 function resolvedPath(path: string): string | undefined {
   try {
     return realpathSync(path);
@@ -174,7 +170,7 @@ function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
   try {
     daemon =
       input.daemonEntry === undefined
-        ? installedDaemonLaunch(releaseRoot)
+        ? releaseDaemonLaunch(releaseRoot)
         : entryLaunch(resolve(input.root, input.daemonEntry));
   } catch (cause) {
     return refused(
@@ -188,6 +184,26 @@ function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
     daemon,
     installedRelease: { bin, root: releaseRoot },
   };
+}
+
+function verificationEntryLaunch(
+  input: RunVerifierInput,
+  entrypoints: ResolvedEntrypoints,
+  scenarioScratch: string,
+): VerificationEntryLaunch {
+  if (input.verificationDaemonEntry !== undefined || entrypoints.installedRelease === undefined) {
+    return {
+      kind: 'ready',
+      launch: entryLaunch(
+        resolve(input.root, input.verificationDaemonEntry ?? builtVerificationDaemonEntry),
+      ),
+    };
+  }
+  return stageReleaseVerificationEntry({
+    workspaceRoot: input.root,
+    releaseRoot: entrypoints.installedRelease.root,
+    stagingRoot: join(scenarioScratch, 'release-entry'),
+  });
 }
 
 function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
@@ -267,12 +283,6 @@ function reservePort(): Promise<number> {
 export function scenarioDeclarationFailures(registry: readonly ScenarioModule[]): string[] {
   const kinds = new Map(registry.map((scenario) => [scenario.name, scenario.daemon.kind]));
   return registry.flatMap((scenario) => [
-    ...(scenario.daemon.kind === 'verification-entry' &&
-    scenario.applicability.build !== 'workspace'
-      ? [
-          `${scenario.name} launches the verification entry and must declare workspace build applicability`,
-        ]
-      : []),
     ...(scenario.daemon.kind === 'verification-entry' && scenario.prerequisites.length > 0
       ? [`${scenario.name} launches the verification entry and must declare no prerequisites`]
       : []),
@@ -1137,13 +1147,16 @@ function runProgram(
           { mode: 0o600 },
         );
       }
+      const launch = verificationEntryLaunch(input, entrypoints, scenarioScratch);
+      if (launch.kind === 'refused') {
+        failScenario(scenario, launch.detail, scenarioResults, true);
+        continue;
+      }
       const verification = yield* runGroup(run, {
         kind: 'verification-entry',
         scenarios: [scenario],
         scratchRoot: scenarioScratch,
-        launch: entryLaunch(
-          resolve(input.root, input.verificationDaemonEntry ?? builtVerificationDaemonEntry),
-        ),
+        launch: launch.launch,
         protocol: input.verificationDaemonEntry === undefined ? 'composed-ipc' : 'test-http',
         logName: `${scenario.name}.daemon`,
         startupNonce: randomUUID(),
@@ -1396,8 +1409,4 @@ function assertArtifacts(
       throw new Error(`missing evidence artifact ${artifact}`);
     }
   }
-}
-
-export function readSummary(evidenceRoot: string): VerifierSummary {
-  return summarySchema.parse(JSON.parse(readFileSync(join(evidenceRoot, 'summary.json'), 'utf8')));
 }

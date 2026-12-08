@@ -24,14 +24,22 @@ import { createInstallationClient } from '@stendar/client-protocol/installation'
 import type { SpawnDaemon } from './daemon-launch.js';
 import type { SystemHost } from './system-install.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
-import { encodePassphrase } from '@stendar/control/identity';
 import {
-  DisclosureFailureSchema,
+  encodePassphrase,
+  AUTHENTICATION_BEGIN_METHOD,
+  AUTHENTICATION_COMPLETE_METHOD,
+  ENROLLMENT_COMPLETE_METHOD,
+} from '@stendar/control/identity';
+import {
   DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION,
+  DisclosureFailureSchema,
+  FIELD_ISSUE_ENVELOPE_REVISION,
+  INVOCATION_REJECTED_ENVELOPE_REVISION,
   InvocationRejectedSchema,
   OPERATION_REFERENCE_ENVELOPE_REVISION,
   OperationIdSchema,
   RECORD_VERSION_ENVELOPE_REVISION,
+  TRACE_CORRELATION_ENVELOPE_REVISION,
 } from '@stendar/control/contracts/domain-envelopes';
 import {
   authenticationChallengeSigningBytes,
@@ -43,8 +51,13 @@ import {
   type ClockUncertaintyReport,
   type RecordedInstallationProfile,
   type TrustedTimeUncertainty,
+  LIFECYCLE_STATUS_OPERATION,
 } from '@stendar/control/lifecycle';
-import { OperationLifecycleSchema, OperationStateEffectSchema } from '@stendar/control/contracts';
+import {
+  OperationLifecycleSchema,
+  OperationStateEffectSchema,
+  recoversByIdempotencyKey,
+} from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { runtimeInstanceId } from '@stendar/control/resources';
 import { TerminationReceived } from '@stendar/control/resources/termination';
@@ -61,6 +74,7 @@ import {
   type OpenControllingTerminal,
 } from './login-passphrase.js';
 import { secretReadLimit, type SecretInputStream } from './secret-input.js';
+import type { ResultOutput } from './result-view.js';
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
 import {
@@ -88,6 +102,9 @@ export const integrationExitCodes = {
   doctorNeedsAction: 5,
   outcomeUnknown: 6,
 } as const;
+
+export const firstFailure = (...codes: readonly number[]): number =>
+  codes.find((code) => code !== integrationExitCodes.success) ?? integrationExitCodes.success;
 
 const protocolIdentifier = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,255}$/u;
 
@@ -147,7 +164,7 @@ export interface PreparedCommand {
 
 export interface IntegrationRuntime {
   readonly stdin: SecretInputStream;
-  readonly stdout: Writable;
+  readonly stdout: ResultOutput;
   readonly stderr: Writable;
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
@@ -197,7 +214,7 @@ const notSentText: Readonly<
     `Stendar could not encode the request, so it was not sent, and ${changed}.`,
 };
 
-export interface ConnectionFailureReport {
+interface ConnectionFailureReport {
   readonly code: string;
   readonly text: string;
 }
@@ -378,9 +395,9 @@ const methodFor = (command: IntegrationCommand): string => {
     case 'recover':
       return command.operationId;
     case 'setup':
-      return 'identity.enrollment.complete';
+      return ENROLLMENT_COMPLETE_METHOD;
     case 'status':
-      return 'lifecycle.status';
+      return LIFECYCLE_STATUS_OPERATION;
   }
 };
 
@@ -589,7 +606,7 @@ const settleDispatch = (
 
 type HumanAuthenticationChallenge = NonNullable<ReturnType<typeof parseChallenge>>;
 
-export class DaemonClockUncertain extends Error {
+class DaemonClockUncertain extends Error {
   public readonly clock: ClockUncertaintyReport;
 
   public constructor(clock: ClockUncertaintyReport) {
@@ -645,7 +662,7 @@ export const beginHumanAuthentication = (input: {
       ...(input.humanId === undefined ? {} : { humanId: input.humanId }),
     };
     const beginBody = {
-      method: 'identity.authentication.begin' as const,
+      method: AUTHENTICATION_BEGIN_METHOD,
       payload: beginPayload,
     };
     const beginResult = yield* Effect.tryPromise({
@@ -691,7 +708,7 @@ export const completeHumanAuthentication = (input: {
       ).toString('base64url'),
     };
     const completeBody = {
-      method: 'identity.authentication.complete' as const,
+      method: AUTHENTICATION_COMPLETE_METHOD,
       payload: completePayload,
     };
     const completeResult = yield* Effect.tryPromise({
@@ -872,13 +889,13 @@ const takesSecretInput = (described: unknown): boolean => {
 
 const unknownOperationRejection = (requestId: string) =>
   InvocationRejectedSchema.parse({
-    revision: 'invocation-rejected.v1',
+    revision: INVOCATION_REJECTED_ENVELOPE_REVISION,
     kind: 'invocation-rejected',
     code: 'OPERATION_UNKNOWN',
     retryable: false,
     fieldIssues: [
       {
-        revision: 'field-issue.v1',
+        revision: FIELD_ISSUE_ENVELOPE_REVISION,
         kind: 'field-issue',
         path: ['operation'],
         code: 'OPERATION_UNKNOWN',
@@ -887,7 +904,7 @@ const unknownOperationRejection = (requestId: string) =>
     ],
     nextActions: [],
     trace: {
-      revision: 'trace-correlation.v1',
+      revision: TRACE_CORRELATION_ENVELOPE_REVISION,
       kind: 'trace-correlation',
       traceId: `trace_${createHash('sha256').update(requestId).digest('hex')}`,
       requestId,
@@ -907,7 +924,7 @@ export const changedOperation = (
   return {
     operationId,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    recoverable: lifecycle.success && lifecycle.data.recovery.kind === 'idempotency-binding',
+    recoverable: lifecycle.success && recoversByIdempotencyKey(lifecycle.data),
   };
 };
 

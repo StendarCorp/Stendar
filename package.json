@@ -27,6 +27,7 @@
     "check:workflow-hardening": "node scripts/security/check-workflow-hardening.ts",
     "check:public-intake": "node scripts/security/check-public-intake.ts",
     "check:agent-reads": "node scripts/security/check-agent-reads.ts",
+    "check:unused-code": "node scripts/ci/check-unused-code.ts",
     "check:advised-commands": "turbo run build --filter=@stendar/cli... && pnpm --filter @stendar/cli exec vitest run tests/advised-commands.test.ts",
     "check:open-source-readiness": "node scripts/open-source/check-readiness-classifications.ts",
     "check:docs-style": "node scripts/open-source/check-docs-style.ts",
@@ -47,7 +48,6 @@
   },
   "devDependencies": {
     "@csstools/css-tokenizer": "4.0.0",
-    "@modelcontextprotocol/client": "^2.3.0",
     "@stendar/cli": "workspace:*",
     "@stendar/client-protocol": "workspace:*",
     "@stendar/connections": "workspace:*",
@@ -61,11 +61,12 @@
     "@stryker-mutator/core": "catalog:",
     "@stryker-mutator/vitest-runner": "catalog:",
     "@types/js-yaml": "4.0.9",
-    "@types/node": "22.19.17",
+    "@types/node": "26.6.11",
     "@vitest/coverage-v8": "catalog:",
     "effect": "4.0.0-rc.112",
     "istanbul-lib-coverage": "^3.2.2",
     "js-yaml": "4.3.2",
+    "knip": "catalog:",
     "local-runtime": "workspace:*",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-gfm": "3.1.0",
@@ -81,7 +82,94 @@
     "yaml": "2.8.4"
   },
   "engines": {
-    "node": ">=22.23.4"
+    "node": ">=26.14.0"
   },
-  "packageManager": "pnpm@11.28.9"
+  "packageManager": "pnpm@11.28.9",
+  "knip": {
+    "ignoreBinaries": [
+      "gcc",
+      "java",
+      "pwsh",
+      "script"
+    ],
+    "workspaces": {
+      ".": {
+        "entry": [
+          "scripts/ci/mutation/vitest.config.ts"
+        ],
+        "ignore": [
+          ".agents/skills/poteto-mode/scripts/**",
+          ".agents/skills/statechart/scripts/**"
+        ],
+        "ignoreDependencies": [
+          "@stendar/cli",
+          "@stendar/connections",
+          "@stendar/mcp",
+          "@stendar/verification-venue",
+          "@stendar/verify-stendar",
+          "local-runtime"
+        ]
+      },
+      "ai/mcp": {
+        "entry": [
+          "tests/fixtures/*-compile-fail/*.ts"
+        ]
+      },
+      "apps/local-runtime": {
+        "entry": [
+          "tests/fixtures/redesign/compile-fail/*.ts",
+          "tests/redesign/*-child.ts",
+          "tests/redesign/assert-native-bindings-load.ts"
+        ]
+      },
+      "apps/phone-page": {
+        "entry": [
+          "src/index.ts",
+          "src/service-worker.ts"
+        ]
+      },
+      "control": {
+        "entry": [
+          "tests/fixtures/*-compile-fail/*.ts",
+          "tests/fixtures/dispatcher-interface.ts"
+        ]
+      },
+      "docs": {
+        "entry": [
+          "functions/**/*.ts",
+          "src/starlight-discovery.ts"
+        ]
+      },
+      "harness/connections": {
+        "entry": [
+          "tests/fixtures/*-compile-fail/*.ts"
+        ]
+      },
+      "interfaces/cli": {
+        "entry": [
+          "tests/fixtures/*-compile-fail/*.ts"
+        ],
+        "ignoreDependencies": [
+          "local-runtime",
+          "tsx"
+        ],
+        "ignoreIssues": {
+          "src/integration/curated-proposals.ts": [
+            "exports"
+          ]
+        }
+      },
+      "sdk/provider-coinbase": {
+        "entry": [
+          "tests/fixtures/*-compile-fail/*.ts"
+        ]
+      },
+      "tooling/verify-stendar": {
+        "entry": [
+          "tests/fake-*.ts",
+          "tests/*-harness.ts"
+        ]
+      }
+    }
+  }
 }

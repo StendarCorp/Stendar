@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { inScratch } from './check-gitleaks-coverage.ts';
 import { findScannerCaseProblems } from './check-scanner-fixtures.ts';
 import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
 const scannerCase = (finds: string | null, reported: readonly string[]) => ({
   name: 'The fixture "sample"',
@@ -21,7 +22,7 @@ const checker = fileURLToPath(new URL('./check-scanner-fixtures.ts', import.meta
 const runFixtureChecker = (scanner: string, gitleaks: string) =>
   spawnSync(process.execPath, [checker, scanner], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, SCANNER_BINARY: gitleaks },
+    env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, SCANNER_BINARY: gitleaks },
   });
 
 describe('scanner fixture check', () => {

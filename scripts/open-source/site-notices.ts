@@ -18,7 +18,7 @@ import {
   slashRelative,
 } from './check-licenses.ts';
 
-export const siteNoticesFile = 'third-party-notices.txt';
+const siteNoticesFile = 'third-party-notices.txt';
 export const viteLicenseFile = 'bundled-licenses.md';
 
 const separator = '='.repeat(80);
@@ -29,7 +29,7 @@ export interface BundledPackage {
   readonly license: string;
 }
 
-export interface SiteComponent {
+interface SiteComponent {
   readonly name: string;
   readonly version: string;
   readonly license?: string | undefined;
@@ -37,7 +37,7 @@ export interface SiteComponent {
   readonly failure?: undefined;
 }
 
-export type ResolvedPackage =
+type ResolvedPackage =
   | SiteComponent
   | { readonly name: string | undefined; readonly failure: string };
 
@@ -51,7 +51,7 @@ type PackageNotice =
   | { readonly failure: string }
   | { readonly failure?: undefined; readonly section: string };
 
-export const copiedSiteFiles = [
+const copiedSiteFiles = [
   {
     pattern: /^pagefind\//u,
     packages: [
@@ -114,7 +114,7 @@ function recordedAssetsByName(assets: JsonRecord): Map<string, string[]> {
   return byName;
 }
 
-export const licenseTextSources = new Map([['@pagefind/default-ui', 'pagefind']]);
+const licenseTextSources = new Map([['@pagefind/default-ui', 'pagefind']]);
 
 export function bundledPackages(markdown: string): BundledPackage[] {
   return [...markdown.matchAll(/^## (\S+) - (\S+) \(([^)\n]+)\)$/gmu)].map(
@@ -124,11 +124,7 @@ export function bundledPackages(markdown: string): BundledPackage[] {
 
 const storeName = (name: string): string => name.replace('/', '+');
 
-export function storeDirectory(
-  repositoryRoot: string,
-  name: string,
-  version: string,
-): string | undefined {
+function storeDirectory(repositoryRoot: string, name: string, version: string): string | undefined {
   const store = join(repositoryRoot, 'node_modules', '.pnpm');
   const prefix = `${storeName(name)}@${version}`;
   return readdirSync(store)
@@ -146,7 +142,7 @@ const dependencyDirectory = (from: string, name: string): string | undefined => 
   return undefined;
 };
 
-export function resolvedPackage(siteRoot: string, chain: readonly string[]): ResolvedPackage {
+function resolvedPackage(siteRoot: string, chain: readonly string[]): ResolvedPackage {
   let directory: string | undefined = siteRoot;
   for (const name of chain) {
     directory = dependencyDirectory(directory, name);

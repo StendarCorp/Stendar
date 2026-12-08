@@ -61,6 +61,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
       - name: Install selection tools
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - name: Select work
@@ -145,7 +147,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gitleaks git --config .gitleaks.toml --redact --ignore-gitleaks-allow --no-banner --log-opts="--all"
+          node scripts/security/check-secret-path-policy.ts --history-config > "${RUNNER_TEMP}/gitleaks-history.toml"
+          gitleaks git --config "${RUNNER_TEMP}/gitleaks-history.toml" --redact --ignore-gitleaks-allow --no-banner --log-opts="--all"
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15
@@ -173,6 +176,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -204,6 +209,9 @@ jobs:
       - name: Check workflow hardening
         run: corepack pnpm check:workflow-hardening
 
+      - name: Check that the MCP tool list and server instructions did not grow
+        run: node scripts/ci/mcp-context-budget.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+
       - name: Check public intake
         run: corepack pnpm check:public-intake
 
@@ -224,6 +232,9 @@ jobs:
 
       - name: Scan the repository for supply-chain IOCs
         run: corepack pnpm security:ioc
+
+      - name: Check for unused files, exports and dependencies
+        run: corepack pnpm check:unused-code
 
       - name: Lint workspace
         run: node scripts/ci/select-scope.ts --check lint
@@ -305,6 +316,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -382,26 +395,40 @@ jobs:
   pull-request-checks:
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: Pull request checks
-    needs: [pull-request-static, pull-request-unit-tests, pull-request-model]
+    needs:
+      [
+        pull-request-static,
+        pull-request-unit-tests,
+        pull-request-model,
+        integration-test,
+        verify-stendar,
+      ]
     runs-on: ubuntu-slim
     permissions: {}
-    timeout-minutes: 5
+    timeout-minutes: 2
     steps:
-      - name: Require every fast-lane job to pass
+      - name: Require fast checks and merge-group verification to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          STATIC_RESULT: ${{ needs.pull-request-static.result }}
+          UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
+          MODEL_RESULT: ${{ needs.pull-request-model.result }}
+          INTEGRATION_RESULT: ${{ needs.integration-test.result }}
+          SOURCE_VERIFIER_RESULT: ${{ needs.verify-stendar.result }}
         shell: bash
         run: |
           set -euo pipefail
-          echo "Fast-lane results: ${RESULTS}"
-          if [ -z "${RESULTS}" ]; then
-            exit 1
+          require_success() {
+            printf '%s: %s\n' "$1" "${2:-missing}"
+            test "$2" = success
+          }
+
+          require_success pull-request-static "$STATIC_RESULT"
+          require_success pull-request-unit-tests "$UNIT_RESULT"
+          require_success pull-request-model "$MODEL_RESULT"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            require_success integration-test "$INTEGRATION_RESULT"
+            require_success source-end-states "$SOURCE_VERIFIER_RESULT"
           fi
-          for result in ${RESULTS}; do
-            if [ "${result}" != success ]; then
-              exit 1
-            fi
-          done
 
   static-analysis:
     name: Static analysis
@@ -428,6 +455,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Check open-source readiness classifications
         shell: bash
@@ -532,6 +561,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -610,6 +641,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 35
 
   verify-stendar:
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}
     name: Verify Stendar end states (ubuntu-latest)
     needs: scope
     runs-on: ubuntu-latest
@@ -632,6 +664,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -732,6 +766,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install report tools
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
@@ -763,6 +799,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 10
 
   integration-test:
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}
     name: Integration tests (ubuntu-latest)
     needs: scope
     runs-on: ubuntu-latest
@@ -788,6 +825,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
@@ -857,6 +896,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         run: |
@@ -871,7 +912,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
+          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --channel nightly --repository "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/release"
 
       - name: Check the release tarball contents
         shell: bash
@@ -960,6 +1001,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Locate the pnpm store
         id: pnpm-store

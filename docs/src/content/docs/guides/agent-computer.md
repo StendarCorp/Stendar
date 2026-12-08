@@ -69,11 +69,11 @@ tar -xzf stendar-<version>-linux-x64.tar.gz
 stendar setup --profile agent-computer
 ```
 
-Setup starts the daemon. Run `stendar daemon status` and check for `"runState":"running"`. Then [connect the Coinbase key](/guides/coinbase/) from the terminal while you control the computer.
+Setup starts the daemon. Run `stendar daemon status` and check that its `runState` line says `running`. Then [connect the Coinbase key](/guides/coinbase/) from the terminal while you control the computer.
 
 ## Connect the agent
 
-While you control the computer, run `stendar mcp setup <client>` for the agent's MCP client and add the entry it prints to the client. The [Grok Bot example](#connect-grok-bot) shows the steps for one hosted agent.
+While you control the computer, run `stendar mcp setup <client>` for the agent's MCP client. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For an app that setup cannot change, add `--print-only` and add the entry it prints to the app. The [Grok Bot example](#connect-grok-bot) shows the steps for one hosted agent.
 
 On this profile, Stendar asks for no approval card, because the credential lacks `actions:approve-on-card`. When your policy requires approval and no standing authorization covers a proposal, it waits for your decision until it expires.
 
@@ -88,9 +88,9 @@ stendar relay devices list --credential <name>
 stendar messaging status --credential <name>
 ```
 
-Each command reads as that agent credential and prints what the same command prints for you. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` is refused too.
+Each command reads as that agent credential and prints what the same command prints for you. An agent that parses the result adds `--json`, so it gets one JSON line even when its tool runs the command in a terminal. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` is refused too.
 
-A credential without `messaging:read` gets `The agent credential <name> lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup <client> --name <name>` again while you control the computer, as in [Connect the agent](#connect-the-agent).
+A credential without `messaging:read` gets `The agent credential <name> lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup <client> --name <name>` again with the other flags you first gave it, such as `--print-only`, while you control the computer, as in [Connect the agent](#connect-the-agent).
 
 ## Unlock and approve while you control the computer
 
@@ -183,10 +183,10 @@ Follow [Install and set up](#install-and-set-up). An update brings back `/worksp
 Grok Bot's MCP client names itself Cursor when it connects, so set it up as Cursor during Take control:
 
 ```sh
-stendar mcp setup cursor --name grok-bot
+stendar mcp setup cursor --name grok-bot --print-only
 ```
 
-The command asks for the login passphrase and prints an `mcpServers` entry. The `~/.cursor/mcp.json` path and install link in the output are for Cursor. In the Grok Bot desktop app:
+The command asks for the login passphrase and prints an `mcpServers` entry. `--print-only` keeps it from writing `~/.cursor/mcp.json`, which Grok Bot does not read. The `~/.cursor/mcp.json` path and install link in the output are for Cursor. In the Grok Bot desktop app:
 
 1. Open **Connect apps**, choose **Add a custom connector**, and select **Command**.
 2. Copy the absolute path to `stendar-mcp-stdio` from the printed entry into **Command**.

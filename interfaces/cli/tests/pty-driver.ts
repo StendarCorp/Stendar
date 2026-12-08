@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 import { widenTerminalQuietWindow } from '../src/integration/secret-input.js';
+import { childNodeOptions, harnessLoadedChannel } from './child-instrumentation.ts';
 
 const tsxDirectory = fileURLToPath(new URL('../../../apps/local-runtime/', import.meta.url));
 const bundleDirectory = fileURLToPath(new URL('../node_modules/.cache/', import.meta.url));
@@ -122,6 +124,7 @@ export const holdUntilReleased = (): void => {
 const loadedAtVariable = 'STENDAR_HARNESS_LOADED_AT';
 
 export const harnessLoaded = (): void => {
+  channel(harnessLoadedChannel).publish(undefined);
   const loadedAt = process.env[loadedAtVariable];
   if (loadedAt !== undefined) writeFileSync(loadedAt, '');
 };
@@ -146,7 +149,7 @@ export interface TypedAnswer {
   readonly immediately?: boolean;
 }
 
-export interface TypingOptions {
+interface TypingOptions {
   readonly now?: boolean;
   readonly releasesHarness?: boolean;
   readonly written?: () => void;
@@ -231,10 +234,10 @@ const processSnapshot = (pid: number): string => {
   return `${String(pid)} ${name} ${state} ${sleepingIn}`;
 };
 
-export const terminalProcessSnapshot = (terminalPid: number): string =>
+const terminalProcessSnapshot = (terminalPid: number): string =>
   [terminalPid, ...descendantProcesses(terminalPid)].map(processSnapshot).join('; ');
 
-export const terminalWaitsForInput = (terminalPid: number): boolean => {
+const terminalWaitsForInput = (terminalPid: number): boolean => {
   const descendants = descendantProcesses(terminalPid);
   return descendants.length > 0 && descendants.every((pid) => processWaitingOrGone(pid));
 };
@@ -614,6 +617,7 @@ export const runHarnessAtTerminal = async (input: {
           ...(input.streamed === undefined && input.widensQuietWindow !== true
             ? {}
             : { [wideQuietVariable]: '1' }),
+          ...childNodeOptions(process.env),
           PATH: process.env.PATH,
           SHELL: '/bin/sh',
           TERM: 'dumb',

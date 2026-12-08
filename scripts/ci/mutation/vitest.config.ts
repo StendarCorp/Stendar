@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { configDefaults, defineConfig } from 'vitest/config';
-import { selectedMutationSlice } from './slices.ts';
+import { selectedMutationSlice, testsReloadingModules } from './slices.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const manifestSchema = Schema.Struct({
@@ -26,12 +26,19 @@ export default defineConfig({
   root,
   resolve: { alias: slice.sourcePackages.flatMap(sourceAliases) },
   test: {
+    globalSetup: [fileURLToPath(new URL('../../../tests/isolated-home.ts', import.meta.url))],
     globals: false,
     environment: 'node',
     env: { TZ: 'UTC' },
     testTimeout: 30000,
     hookTimeout: 30000,
     include: [...slice.tests],
-    exclude: [...configDefaults.exclude, '**/*.e2e.test.ts', ...slice.testsInstrumentationBreaks],
+    setupFiles: ['scripts/ci/mutation/child-processes.ts'],
+    exclude: [
+      ...configDefaults.exclude,
+      '**/*.e2e.test.ts',
+      ...slice.testsInstrumentationBreaks,
+      ...testsReloadingModules(slice),
+    ],
   },
 });

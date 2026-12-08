@@ -32,7 +32,7 @@ import {
   commitEnrollmentRecoverySet,
   generateRecoveryCodeMaterial,
   passphraseStrengthOverrideAcknowledgment,
-  recoverySetId,
+  recoveryCodeSetId,
   type RecoveryCodeRecord,
 } from '../identity/recovery/assembly.js';
 import {
@@ -247,7 +247,7 @@ export const completeFirstEnrollment = (input: {
                 access: input.access,
                 choice: input.request.recoveryCodeChoice,
                 humanId: enrolledHuman,
-                setId: recoverySetId(`rcs_${randomBytes(16).toString('hex')}`),
+                setId: recoveryCodeSetId(`rcs_${randomBytes(16).toString('hex')}`),
                 createdAt: recordedAt,
                 records,
               });

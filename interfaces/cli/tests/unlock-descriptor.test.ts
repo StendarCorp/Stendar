@@ -17,6 +17,7 @@ import {
 } from '../src/integration/secret-input.js';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { trackSecretBuffers } from './passphrase-terminal-harness.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const builtCli = fileURLToPath(new URL('../dist/bin/stendar.js', import.meta.url));
 const harness = fileURLToPath(new URL('./unlock-descriptor-harness.ts', import.meta.url));
@@ -112,7 +113,7 @@ const throughShell = (script: string, values: readonly string[]): Promise<Bounde
       ['-c', script, 'unlock-descriptor', process.execPath, harness, ...values],
       {
         cwd: tsxDirectory,
-        env: { PATH: process.env.PATH },
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -515,6 +516,36 @@ describe('the caller descriptor check', () => {
     const facts = simulatedProcess({ platform: 'darwin', descriptors, listing });
     expect(callerDescriptorRefusal(3, facts)).toBeUndefined();
     expect(callerDescriptorRefusal(4, facts)).toBeUndefined();
+  });
+
+  it('counts only a pipe at the peer address of a macOS caller pipe as its write end', () => {
+    const descriptors = new Map([
+      [3, stats({ kind: 'fifo', ino: 0x61 })],
+      [7, stats({ kind: 'fifo', ino: 0x99 })],
+      [8, stats({ kind: 'file', ino: 0xa1 })],
+    ]);
+    const listing = [
+      'p4242',
+      'f3',
+      'tPIPE',
+      'd0x61',
+      'n->0x62, cnt=1',
+      'f7',
+      'tPIPE',
+      'd0x99',
+      'n->0x98, cnt=1',
+      'f8',
+      'tREG',
+      'd0x62',
+      'n/tmp/notes.txt',
+      '',
+    ].join('\n');
+    expect(
+      callerDescriptorRefusal(
+        3,
+        simulatedProcess({ platform: 'darwin', descriptors, writable: [7, 8], listing }),
+      ),
+    ).toBeUndefined();
   });
 
   it('accepts a macOS pipe whose writer has already closed', () => {

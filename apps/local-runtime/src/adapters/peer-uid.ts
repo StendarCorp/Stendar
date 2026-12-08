@@ -13,7 +13,7 @@ export class PeerUidUnavailable extends Data.TaggedError('PeerUidUnavailable')<{
   readonly cause?: Error;
 }> {}
 
-export const peerUidAddonPath = (): string =>
+const peerUidAddonPath = (): string =>
   fileURLToPath(new URL('../../dist/native/peer-uid.node', import.meta.url));
 
 const isUid = (value: unknown): value is number =>

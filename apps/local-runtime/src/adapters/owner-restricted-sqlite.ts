@@ -3,7 +3,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
 
-export const sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'] as const;
+const sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'] as const;
 export const ownerDirectoryMode = 0o700;
 export const ownerFileMode = 0o600;
 

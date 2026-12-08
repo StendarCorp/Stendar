@@ -21,6 +21,7 @@ type SecretPathPolicy = {
   readonly credentialSecretPrefixes: readonly string[];
   readonly credentialSecretFixtures: readonly CredentialSecretFixture[];
   readonly scannerFixtures: readonly ScannerFixture[];
+  readonly historyScannerFixtures: readonly ScannerFixture[];
 };
 
 const globFields = [
@@ -29,7 +30,12 @@ const globFields = [
   'environmentTemplates',
   'credentialSecretPrefixes',
 ];
-const fields = [...globFields, 'credentialSecretFixtures', 'scannerFixtures'];
+const fields = [
+  ...globFields,
+  'credentialSecretFixtures',
+  'scannerFixtures',
+  'historyScannerFixtures',
+];
 const fixturePath = /^(?!\.\.?(?:\/|$))(?!.*\/\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const matchPart = /^[!#-&(-~]+$/;
 const exactParts = (parts: unknown): parts is readonly string[] =>
@@ -87,6 +93,9 @@ const isSecretPathPolicy = (value: unknown): value is SecretPathPolicy =>
   'scannerFixtures' in value &&
   Array.isArray(value.scannerFixtures) &&
   value.scannerFixtures.every(isScannerFixture) &&
+  'historyScannerFixtures' in value &&
+  Array.isArray(value.historyScannerFixtures) &&
+  value.historyScannerFixtures.every(isScannerFixture) &&
   !value.environmentTemplates.some((name) => name.includes('*'));
 
 const parsedPolicy: unknown = JSON.parse(
@@ -95,7 +104,7 @@ const parsedPolicy: unknown = JSON.parse(
 
 if (!isSecretPathPolicy(parsedPolicy)) {
   throw new Error(
-    'Secret path policy requires basename globs, literal environment templates and exact scanner fixtures. In scripts/security/secret-path-policy.json, keep each glob field a non-empty array of lowercase globs, list environment templates without *, give each credential fixture only a repository file path and matchParts, give each scanner fixture only a plain description, a non-empty list of repository file paths and matchParts, and write each matchParts as at least two parts of printable ASCII without spaces or quotes that join into the secret.',
+    'Secret path policy requires basename globs, literal environment templates and exact scanner fixtures. In scripts/security/secret-path-policy.json, keep each glob field a non-empty array of lowercase globs, list environment templates without *, give each credential fixture only a repository file path and matchParts, give each scanner fixture and history scanner fixture only a plain description, a non-empty list of repository file paths and matchParts, and write each matchParts as at least two parts of printable ASCII without spaces or quotes that join into the secret.',
   );
 }
 
@@ -153,11 +162,26 @@ export function isForbiddenBasename(name: string): boolean {
 export function findFixtureProblems({
   files,
   read,
+  inHistory,
 }: {
   readonly files: readonly string[];
   readonly read: (path: string) => string;
+  readonly inHistory?: ((path: string, secret: string) => boolean) | undefined;
 }): string[] {
   const tracked = new Set(files);
+  const historyProblems = policy.historyScannerFixtures.flatMap((fixture) =>
+    fixture.paths.flatMap((path) => {
+      if (tracked.has(path))
+        return [
+          `${path} is a tracked file, but its fixture is a history scanner fixture, which only the git history scan reads. Build the secret at run time in that file, or move the fixture to scannerFixtures`,
+        ];
+      return !inHistory || inHistory(path, fixture.matchParts.join(''))
+        ? []
+        : [
+            `${path} never held the secret its history scanner fixture names in the history of HEAD. Remove the fixture`,
+          ];
+    }),
+  );
   const fixtures = [
     ...policy.credentialSecretFixtures.map((fixture) => ({
       paths: [fixture.path],
@@ -168,7 +192,7 @@ export function findFixtureProblems({
       secret: fixture.matchParts.join(''),
     })),
   ];
-  return fixtures.flatMap(({ paths, secret }) =>
+  const currentProblems = fixtures.flatMap(({ paths, secret }) =>
     paths.flatMap((path) => {
       if (!tracked.has(path))
         return [
@@ -181,6 +205,7 @@ export function findFixtureProblems({
           ];
     }),
   );
+  return [...currentProblems, ...historyProblems];
 }
 
 function replaceLeadingParagraph({
@@ -289,16 +314,42 @@ export function renderSecretPathConfigs({
   };
 }
 
+export const renderHistoryScanConfig = (): string =>
+  renderSecretPathConfigs({
+    gitignore: '\n\n',
+    scannerFixtures: [...policy.scannerFixtures, ...policy.historyScannerFixtures],
+  }).gitleaks;
+
+const heldInHistory = (path: string, secret: string): boolean => {
+  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {
+    cwd: fileURLToPath(root),
+    encoding: 'utf8',
+  });
+  if (shallow.stdout.trim() !== 'false') {
+    throw new Error(
+      'The secret path policy names history scanner fixtures, and this checkout lacks the full history that proves them. Fetch the full history with git fetch --unshallow, or check out with fetch-depth: 0, then run the check again',
+    );
+  }
+  const found = spawnSync(
+    'git',
+    ['log', '--format=%H', '--max-count=1', `-S${secret}`, 'HEAD', '--', path],
+    { cwd: fileURLToPath(root), encoding: 'utf8' },
+  );
+  if (found.status !== 0) throw new Error(`git log failed: ${found.stderr}`);
+  return found.stdout.trim() !== '';
+};
+
 function main(): void {
   const args = process.argv.slice(2);
-  if (args.length > 1 || (args.length === 1 && args[0] !== '--write')) {
-    throw new Error('Usage: node scripts/security/check-secret-path-policy.ts [--write]');
+  if (
+    args.length > 1 ||
+    (args.length === 1 && !['--write', '--history-config'].includes(args[0] ?? ''))
+  ) {
+    throw new Error(
+      'Usage: node scripts/security/check-secret-path-policy.ts [--write | --history-config]',
+    );
   }
-  const inputs = {
-    gitignore: readFileSync(new URL('.gitignore', root), 'utf8'),
-    gitleaks: readFileSync(new URL('.gitleaks.toml', root), 'utf8'),
-  };
-  const generated = renderSecretPathConfigs(inputs);
+  const historyConfig = args[0] === '--history-config';
   const listed = spawnSync('git', ['ls-files', '-z'], {
     cwd: fileURLToPath(root),
     encoding: 'utf8',
@@ -307,11 +358,21 @@ function main(): void {
   const problems = findFixtureProblems({
     files: listed.stdout.split('\0').filter(Boolean),
     read: (path) => readFileSync(new URL(path, root), 'utf8'),
+    inHistory: historyConfig ? heldInHistory : undefined,
   });
   for (const problem of problems) {
     console.error(`Secret path policy: ${problem}.`);
     process.exitCode = 1;
   }
+  if (historyConfig) {
+    if (problems.length === 0) process.stdout.write(renderHistoryScanConfig());
+    return;
+  }
+  const inputs = {
+    gitignore: readFileSync(new URL('.gitignore', root), 'utf8'),
+    gitleaks: readFileSync(new URL('.gitleaks.toml', root), 'utf8'),
+  };
+  const generated = renderSecretPathConfigs(inputs);
   for (const [key, path] of [
     ['gitignore', '.gitignore'],
     ['gitleaks', '.gitleaks.toml'],

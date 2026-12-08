@@ -1,6 +1,6 @@
-import { createPublicKey, verify } from 'node:crypto';
-import { Cause, Effect, Exit } from 'effect';
+import { Effect } from 'effect';
 import { canonicalJsonBytes } from '../../contracts/index.js';
+import type { ResultShapes } from '../../contracts/operation-contract.js';
 import {
   VerifiedPrincipalContextSchema,
   type SessionMethodClass,
@@ -8,6 +8,7 @@ import {
 } from '../../contracts/domain-envelopes.js';
 import { readHumanAuthority } from '../../identity/assembly.js';
 import {
+  CredentialChangeRejected,
   applyAcceptedCredentialChange,
   type CredentialDisclosure,
   credentialId,
@@ -17,15 +18,14 @@ import {
 } from '../../identity/credentials/assembly.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
-  SessionTransitionError,
-  decisionChallengeSigningBytes,
-  type HumanSession,
+  decisionChallengeMaterialCanonical,
   type HumanSessionService,
   type SessionProof,
   type SessionRejection,
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
 import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
 import {
   GrantChangeRejected,
@@ -98,7 +98,10 @@ export class ControlChangeAcceptanceRejected extends Error {
 export type DecisionBeginResult =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'authentication_required' }
+  | { readonly kind: 'challenge_limit' }
+  | { readonly kind: 'challenge_capacity' }
   | { readonly kind: 'clock_uncertain' }
+  | { readonly kind: 'material_changed'; readonly request: ControlChangeRequestV2 }
   | { readonly kind: 'approval_expired'; readonly request: ControlChangeRequestV2 }
   | { readonly kind: 'requester_withdrawn'; readonly request: ControlChangeRequestV2 }
   | { readonly kind: 'already_decided'; readonly request: ControlChangeRequestV2 }
@@ -110,6 +113,20 @@ export type DecisionBeginResult =
       readonly expiresAt: string;
       readonly prompt: ReturnType<typeof controlChangeDecisionPrompt>;
     };
+
+export const DECISION_BEGIN_SHAPES: ResultShapes<DecisionBeginResult, 'request', 'begun'> = {
+  begun: 'begun',
+  unknown: 'bare',
+  authentication_required: 'bare',
+  challenge_limit: 'bare',
+  challenge_capacity: 'bare',
+  clock_uncertain: 'bare',
+  material_changed: 'with-request',
+  approval_expired: 'with-request',
+  requester_withdrawn: 'with-request',
+  already_decided: 'with-request',
+  assignment_stale: 'with-request',
+};
 
 export type DecisionResult =
   | { readonly kind: 'unknown' }
@@ -130,16 +147,6 @@ export type DecisionResult =
   | { readonly kind: 'challenge_expired'; readonly request: ControlChangeRequestV2 }
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'clock_uncertain' };
-
-export class DecisionAttemptError extends Error {
-  readonly result: DecisionResult;
-
-  constructor(result: DecisionResult) {
-    super(result.kind);
-    this.name = 'DecisionAttemptError';
-    this.result = result;
-  }
-}
 
 interface ClockSample {
   readonly now: number;
@@ -220,7 +227,11 @@ export type DecisionChallengeRejection =
   | 'clock_uncertain'
   | 'challenge_expired';
 
-export type DecisionBeginRejection = Exclude<DecisionChallengeRejection, 'challenge_expired'>;
+export type DecisionBeginRejection =
+  | Exclude<DecisionChallengeRejection, 'challenge_expired'>
+  | 'challenge_limit'
+  | 'challenge_capacity'
+  | 'material_changed';
 
 const challengeResult = (
   reason: SessionTransitionReason,
@@ -251,6 +262,7 @@ export const decisionChallengeRejection = (
     case 'inactive-human':
     case 'credential-replaced':
     case 'released':
+    case 'presented-session':
       return 'authentication_required';
     case 'clock-uncertain':
       return 'clock_uncertain';
@@ -278,7 +290,20 @@ const beginRejection = (
   request: ControlChangeRequestV2,
 ): DecisionBeginResult => {
   const kind = decisionBeginRejection(rejection);
-  return kind === 'assignment_stale' ? { kind, request } : { kind };
+  switch (kind) {
+    case 'assignment_stale':
+    case 'material_changed':
+      return { kind, request };
+    case 'authentication_required':
+    case 'challenge_limit':
+    case 'challenge_capacity':
+    case 'clock_uncertain':
+      return { kind };
+    default: {
+      const unreachable: never = kind;
+      throw new TypeError(`unknown decision begin result ${String(unreachable)}`);
+    }
+  }
 };
 
 export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeginRejection => {
@@ -288,6 +313,13 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
       return 'clock_uncertain';
     case 'authority-epoch':
       return 'assignment_stale';
+    case 'challenge-limit':
+      return 'challenge_limit';
+    case 'challenge-capacity':
+      return 'challenge_capacity';
+    case 'payload-digest':
+      return 'material_changed';
+    case 'material':
     case 'malformed':
     case 'expired':
     case 'consumed':
@@ -296,7 +328,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
     case 'client-key':
     case 'invalid-signature':
     case 'invalid-client-key':
-    case 'challenge-limit':
     case 'session-limit':
     case 'released':
     case 'wrong-secret':
@@ -304,7 +335,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
     case 'credential-stale':
     case 'admission-limited':
     case 'inactive-human':
-    case 'payload-digest':
     case 'payload-bounds':
     case 'request-replay':
     case 'request-limit':
@@ -315,7 +345,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
     case 'credential-replaced':
     case 'method':
     case 'operation':
-    case 'material':
     case 'human':
     case 'lifetime-bounds':
     case 'stale-version':
@@ -325,50 +354,6 @@ export const decisionBeginRejection = (rejection: SessionRejection): DecisionBeg
       const unreachable: never = rejection.reason;
       throw new TypeError(`unknown decision begin result ${String(unreachable)}`);
     }
-  }
-};
-
-export const sessionSignedChallenge = (input: {
-  readonly session: HumanSession;
-  readonly challengeId: string;
-  readonly challenge: Uint8Array;
-  readonly material: Readonly<Record<string, number>>;
-  readonly signature: Uint8Array;
-  readonly operation?: string;
-}): boolean => {
-  if (
-    input.challenge.byteLength !== 32 ||
-    input.signature.byteLength !== 64 ||
-    input.session.clientPublicKey.byteLength !== 32
-  ) {
-    return false;
-  }
-  try {
-    return verify(
-      null,
-      Buffer.from(
-        decisionChallengeSigningBytes({
-          challengeId: input.challengeId,
-          challenge: input.challenge,
-          operation: input.operation ?? CONTROL_CHANGE_DECIDE_OPERATION,
-          materialVersions: input.material,
-          humanId: input.session.humanId,
-          admissionEpoch: input.session.admissionEpoch,
-          runtimeInstanceId: input.session.runtimeInstanceId,
-        }),
-      ),
-      createPublicKey({
-        key: Buffer.concat([
-          Buffer.from('302a300506032b6570032100', 'hex'),
-          Buffer.from(input.session.clientPublicKey),
-        ]),
-        format: 'der',
-        type: 'spki',
-      }),
-      Buffer.from(input.signature),
-    );
-  } catch {
-    return false;
   }
 };
 
@@ -383,9 +368,6 @@ export const discardSecret = (secret: RevealedCredentialSecret | undefined): voi
     return;
   }
 };
-
-const credentialRejection = (error: unknown): boolean =>
-  error instanceof TypeError && error.message.startsWith('credential change rejected:');
 
 const positiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
@@ -494,6 +476,7 @@ const applyAcceptedChange = (
     readonly humanId: HumanId;
     readonly recordedAt: string;
     readonly disclosure: CredentialDisclosure;
+    readonly appendAudit: (context: TransactionContext, record: DecisionAuditRecord) => void;
   },
 ): void => {
   const proposal = input.request.proposal;
@@ -532,6 +515,14 @@ const applyAcceptedChange = (
       });
       return;
     case 'change_credential_scopes':
+      turnAgentCardApprovalsOffOnCardScopeChange(context, {
+        access: input.access,
+        humanId: input.humanId,
+        credentialId: proposal.credentialId,
+        scopes: proposal.scopes,
+        recordedAt: input.recordedAt,
+        appendAudit: input.appendAudit,
+      });
       applyAcceptedCredentialChange(context, {
         owner: input.credentials,
         disclosure: input.disclosure,
@@ -648,17 +639,6 @@ export const createDecisionOwner = (input: {
     if (!assignedHuman(request, id)) return { kind: 'unknown' };
     return terminalResult(request);
   };
-  const hiddenDecision = (
-    request: ControlChangeRequestV2 | null,
-    id: HumanId,
-  ): DecisionResult | null => {
-    if (request === null) return { kind: 'unknown' };
-    if (request.state === 'pending') {
-      return activeAssignment(request, id) ? null : { kind: 'forbidden' };
-    }
-    if (!assignedHuman(request, id)) return { kind: 'forbidden' };
-    return terminalResult(request);
-  };
   return {
     readPrompt: (request: ControlChangeRequestV2) =>
       Effect.map(capabilityControlsBaseline(request), (baseline) =>
@@ -735,18 +715,11 @@ export const createDecisionOwner = (input: {
         if (!principal.success) return { kind: 'unknown' as const };
         const parsed = principal.data;
         if (parsed.kind !== 'human-session') return { kind: 'unknown' as const };
-        const time = yield* sampleClock(input.clock);
-        const preview = yield* openRequest(time, request.requestId);
-        const human = humanId(parsed.humanId);
-        const hidden = hiddenDecision(preview, human);
-        if (hidden !== null) return hidden;
-        if (!time.trusted) return { kind: 'clock_uncertain' as const };
-        const session = yield* sessionFor(human, request.sessionId, time);
-        if (session === null) return { kind: 'authentication_required' as const };
-        const exit = yield* Effect.exit(
-          input.sessions.resource.write((context) =>
+        return yield* input.sessions.resource.write(
+          (context, refuse: (value: DecisionResult) => never) =>
             Effect.sync(() =>
               decideInTransaction(context, {
+                refuse,
                 access: input.access,
                 credentials: input.credentials,
                 sessions: input.sessions,
@@ -758,12 +731,7 @@ export const createDecisionOwner = (input: {
                 request,
               }),
             ),
-          ),
         );
-        if (Exit.isSuccess(exit)) return exit.value;
-        const failure = Cause.squash(exit.cause);
-        if (failure instanceof DecisionAttemptError) return failure.result;
-        return yield* Effect.failCause(exit.cause);
       }),
     reassign: (): Effect.Effect<{ readonly kind: 'unsupported' }> =>
       Effect.succeed({ kind: 'unsupported' as const }),
@@ -781,6 +749,7 @@ const decideInTransaction = (
     readonly appliers: ControlChangeAcceptanceAppliers;
     readonly activeGrants: ControlChangeActiveGrantReaders;
     readonly principal: Extract<VerifiedPrincipalContext, { readonly kind: 'human-session' }>;
+    readonly refuse: (value: DecisionResult) => never;
     readonly request: {
       readonly requestId: string;
       readonly expectedRecordVersion: number;
@@ -794,6 +763,16 @@ const decideInTransaction = (
     };
   },
 ): DecisionResult => {
+  const human = humanId(input.principal.humanId);
+  const settled = input.sessions.spendDecisionChallenge(context, {
+    challengeId: input.request.challengeId,
+    challenge: input.request.challenge,
+    signature: input.request.signature,
+    operation: CONTROL_CHANGE_DECIDE_OPERATION,
+    humanId: human,
+    sessionId: input.request.sessionId,
+    callerClock: 'transaction-only',
+  });
   const transactionClock = input.sessions.readTransactionClock(context);
   if (transactionClock.kind !== 'trusted' || !Number.isSafeInteger(transactionClock.now)) {
     return { kind: 'clock_uncertain' };
@@ -810,7 +789,6 @@ const decideInTransaction = (
     runtimeInstanceId: input.runtimeInstanceId,
     requestId: input.request.requestId,
   });
-  const human = humanId(input.principal.humanId);
   if (opened === null) return { kind: 'unknown' };
   if (opened.state === 'pending' && !activeAssignment(opened, human)) return { kind: 'forbidden' };
   if (!assignedHuman(opened, human)) return { kind: 'forbidden' };
@@ -862,29 +840,12 @@ const decideInTransaction = (
   ) {
     return { kind: 'action_stale', request: opened };
   }
-  const material = decisionChallengeMaterial(opened);
+  if (settled.kind !== 'spent') return challengeResult(settled.reason, opened);
   if (
-    !sessionSignedChallenge({
-      session,
-      challengeId: input.request.challengeId,
-      challenge: input.request.challenge,
-      material,
-      signature: input.request.signature,
-    })
+    settled.materialCanonical !==
+    decisionChallengeMaterialCanonical(decisionChallengeMaterial(opened))
   ) {
     return { kind: 'challenge_expired', request: opened };
-  }
-  try {
-    input.sessions.consumeDecisionChallenge(context, {
-      challengeId: input.request.challengeId,
-      signature: input.request.signature,
-      operation: CONTROL_CHANGE_DECIDE_OPERATION,
-      materialVersions: material,
-      humanId: human,
-    });
-  } catch (error) {
-    if (error instanceof SessionTransitionError) return challengeResult(error.reason, opened);
-    throw error;
   }
   const disclosure: CredentialDisclosure = {};
   try {
@@ -904,6 +865,7 @@ const decideInTransaction = (
         humanId: human,
         recordedAt: time.recordedAt,
         disclosure,
+        appendAudit: input.appendAudit,
       });
     }
     recordAuthorityDecision(context, {
@@ -975,14 +937,14 @@ const decideInTransaction = (
   } catch (error) {
     discardSecret(disclosure.secret);
     if (error instanceof ControlChangeDecisionRejected) {
-      throw new DecisionAttemptError(racedResult(error.request));
+      return input.refuse(racedResult(error.request));
     }
     if (
       error instanceof GrantChangeRejected ||
       error instanceof ControlChangeAcceptanceRejected ||
-      credentialRejection(error)
+      error instanceof CredentialChangeRejected
     ) {
-      throw new DecisionAttemptError({ kind: 'action_stale', request: opened });
+      return input.refuse({ kind: 'action_stale', request: opened });
     }
     throw error;
   }

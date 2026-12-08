@@ -74,6 +74,7 @@ const usdcSettlementContext = {
   feeRate: parseDecimal('0.006'),
   baseIncrement: parseDecimal('0.00000001'),
   baseMinimumSize: parseDecimal('0.00000001'),
+  priceIncrement: parseDecimal('0.01'),
 } as const satisfies ExchangePlanningContext;
 
 const openControls: CapabilityControlsDocument = {
@@ -87,6 +88,7 @@ const openControls: CapabilityControlsDocument = {
     rollingOrderCount: { kind: 'unbounded' },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: parseDecimal('0.01'),
 };
 
 const parity: ValuationBasis = {
@@ -1225,5 +1227,23 @@ describe('version 2 exchange planning values a sell at no less than the venue bi
 
     expect(interpretation.status).toBe('succeeded');
     expect(interpretation.financialResult?.incurredFees).toBe('3.5994');
+  });
+});
+
+describe('exchange preview price-bound source', () => {
+  it.each([
+    [
+      'says the caller set the worst price but names a quote and margin',
+      { priceBoundQuote: '60010', priceBoundMargin: '0.01' },
+    ],
+    [
+      'says Stendar set the worst price but names no quote or margin',
+      { priceBoundSetBy: 'stendar' },
+    ],
+  ])('the preview schema rejects a preview that %s', async (_case, source) => {
+    const { binding } = connectionBinding({ events: [] });
+    const { preview } = planned(await prepare({ binding }));
+
+    expect(ExchangePreviewV2Schema.safeParse({ ...preview, ...source }).success).toBe(false);
   });
 });

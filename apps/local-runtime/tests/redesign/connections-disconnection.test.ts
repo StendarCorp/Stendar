@@ -73,7 +73,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 
 const waitForCustody = { timeout: 10_000 };
 
@@ -1311,6 +1311,7 @@ const permittingControls = CapabilityControlsDocumentSchema.parse({
     rollingOrderCount: { kind: 'value', count: 10, windowMilliseconds: 86_400_000 },
   },
   weakRecovery: 'accepted',
+  worstPriceMargin: '0.01',
 });
 
 const disabledControls: CapabilityControlsDocument = {

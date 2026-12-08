@@ -18,6 +18,9 @@ import type {
   ControlChangeRequestV2,
 } from '../control-changes/index.js';
 
+export const DECISION_BEGIN_OPERATION = 'authority.decision.begin' as const;
+export const DECISION_DECLINE_OPERATION = 'authority.decision.decline' as const;
+
 export const CONTROL_CHANGE_DECIDE_OPERATION = 'authority.control-change.decide' as const;
 
 export const CONTROL_CHANGE_ACCEPT_OPERATION = 'authority.decision.accept' as const;

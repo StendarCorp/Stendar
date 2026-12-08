@@ -438,6 +438,44 @@ const replayedAction = (
   return { kind: 'accepted', action: read.action, replayed: true };
 };
 
+const boundKeyAnswer = (
+  context: TransactionContext,
+  input: {
+    readonly dependencies: ProposalAcceptanceDependencies;
+    readonly principal: VerifiedPrincipalContext;
+    readonly body: ProposalAcceptanceBody;
+  },
+): ProposalAcceptanceResult | null => {
+  const { dependencies, principal, body } = input;
+  const binding = lookupIdempotencyBinding(context, {
+    access: dependencies.access,
+    principal: actionPrincipal(principal),
+    workspaceId: principal.workspaceId,
+    operationId: ACTION_PROPOSE_OPERATION,
+    idempotencyKey: body.idempotencyKey,
+  });
+  const classification = classifyIdempotency(binding, {
+    operationContractDigest: body.operationContractDigest,
+    intentDigest: body.planDigest,
+  });
+  switch (classification.kind) {
+    case 'new':
+      return null;
+    case 'conflict':
+      return { kind: 'rejected', reason: 'idempotency-mismatch' };
+    case 'replay':
+      if (classification.target.kind !== 'action') {
+        throw new ActionsStoredFactError({ fact: 'idempotency_binding', id: body.idempotencyKey });
+      }
+      return replayedAction(context, {
+        dependencies,
+        principal,
+        actionId: classification.target.id,
+        idempotencyKey: body.idempotencyKey,
+      });
+  }
+};
+
 const acceptOnContext = (
   context: TransactionContext,
   input: {
@@ -452,31 +490,6 @@ const acceptOnContext = (
   const { dependencies, principal, body, recordedAt } = input;
   const { access } = dependencies;
   const proposer = actionPrincipal(principal);
-  const binding = lookupIdempotencyBinding(context, {
-    access,
-    principal: proposer,
-    workspaceId: principal.workspaceId,
-    operationId: ACTION_PROPOSE_OPERATION,
-    idempotencyKey: body.idempotencyKey,
-  });
-  const classification = classifyIdempotency(binding, {
-    operationContractDigest: body.operationContractDigest,
-    intentDigest: body.planDigest,
-  });
-  if (classification.kind === 'conflict') {
-    return { kind: 'rejected', reason: 'idempotency-mismatch' };
-  }
-  if (classification.kind === 'replay') {
-    if (classification.target.kind !== 'action') {
-      throw new ActionsStoredFactError({ fact: 'idempotency_binding', id: body.idempotencyKey });
-    }
-    return replayedAction(context, {
-      dependencies,
-      principal,
-      actionId: classification.target.id,
-      idempotencyKey: body.idempotencyKey,
-    });
-  }
   const planIdentity = StoredPlanSchema.shape.id.safeParse(body.planId);
   if (!planIdentity.success) return { kind: 'rejected', reason: 'unknown-plan' };
   const plan = readStoredPlanForPrincipal(context, {
@@ -593,6 +606,10 @@ export const makeProposalAcceptance = (
 ): ProposalAcceptance => {
   const { resource, access, clock } = dependencies;
   const appendAudit = financialAuditAppender({ resource, access });
+  const asStorageError = (cause: unknown): StorageTransactionError =>
+    cause instanceof StorageTransactionError
+      ? cause
+      : new StorageTransactionError({ kind: 'operation-failed', cause });
   return {
     acceptProposal: ({ principal, body }) =>
       resource.write((context) =>
@@ -601,6 +618,11 @@ export const makeProposalAcceptance = (
             try: () => VerifiedPrincipalContextSchema.parse(principal),
             catch: (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
           });
+          const bound = yield* Effect.try({
+            try: () => boundKeyAnswer(context, { dependencies, principal: parsedPrincipal, body }),
+            catch: asStorageError,
+          });
+          if (bound !== null) return bound;
           const now = yield* financialNow(context, { clock, access });
           if (now.kind === 'clock_uncertain') {
             return {
@@ -619,10 +641,7 @@ export const makeProposalAcceptance = (
                 nowMilliseconds: now.nowMilliseconds,
                 recordedAt: now.recordedAt,
               }),
-            catch: (cause) =>
-              cause instanceof StorageTransactionError
-                ? cause
-                : new StorageTransactionError({ kind: 'operation-failed', cause }),
+            catch: asStorageError,
           });
         }),
       ),

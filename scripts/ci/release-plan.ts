@@ -7,8 +7,29 @@ const mainRef = 'refs/remotes/origin/main';
 const stableTagPattern = /^v0\.1\.0-beta\.([1-9][0-9]{0,8})$/;
 const nightlyTagPattern = /^nightly-0\.1\.0-beta\.([1-9][0-9]{0,8})$/;
 
-export const nightlyTag = (beta: string): string => `nightly-0.1.0-beta.${beta}`;
-export const stableTag = (beta: string): string => `v0.1.0-beta.${beta}`;
+export function releaseVersion(beta: string): string {
+  if (!/^[1-9][0-9]{0,8}$/.test(beta)) {
+    throw new Error(
+      'the beta number must be a positive integer without leading zeros. Pass --beta with the next beta number, such as --beta 3.',
+    );
+  }
+  return `0.1.0-beta.${beta}`;
+}
+
+export const nightlyTag = (beta: string): string => `nightly-${releaseVersion(beta)}`;
+export const stableTag = (beta: string): string => `v${releaseVersion(beta)}`;
+
+export type ReleaseChannel = 'nightly' | 'stable';
+
+export const releaseChannels: readonly ReleaseChannel[] = ['nightly', 'stable'];
+
+export const releaseTag = (channel: ReleaseChannel, beta: string): string =>
+  channel === 'nightly' ? nightlyTag(beta) : stableTag(beta);
+
+export const releaseTopLevel = (beta: string): string => `stendar-${releaseVersion(beta)}`;
+
+export const releaseTarballName = (beta: string): string =>
+  `${releaseTopLevel(beta)}-linux-x64.tar.gz`;
 
 const git = (repositoryRoot: string, args: readonly string[]): string =>
   execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8' }).trim();

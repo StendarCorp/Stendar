@@ -99,14 +99,14 @@ const connectRuntime = async (input: {
   return socket;
 };
 
-export interface ReceivedPasskey {
+interface ReceivedPasskey {
   readonly credentialId: string;
   readonly publicKey: string;
   readonly algorithm: number;
   readonly origin: string;
 }
 
-export interface RecordedDecision {
+interface RecordedDecision {
   readonly actionId: string;
   readonly outcome: 'approved_once' | 'rejected';
 }
@@ -123,7 +123,7 @@ export interface PairingAttempt {
   readonly decline: () => void;
 }
 
-export interface LinkTargetFor {
+interface LinkTargetFor {
   readonly relayUrl: string;
   readonly responderKey: Uint8Array;
   readonly deviceToken: RelayToken;

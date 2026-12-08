@@ -6,22 +6,32 @@ import {
   type RestartHoldSetting,
 } from '../actions/assembly.js';
 import {
+  listAgentCardApprovals,
   readApprovalSettings,
   readCardApprovalCap,
+  setAgentCardApprovals,
   setApprovalSetting,
   setCardApprovalCap,
 } from '../authority/approval-settings/assembly.js';
 import type {
+  AgentCardApprovalsCarriedFrom,
+  AgentCardApprovalsListInput,
+  AgentCardApprovalsRequest,
   ApprovalSettingValue,
   CardApprovalCap,
 } from '../authority/approval-settings/index.js';
-import type { EmergencyScope, EmergencySelfScope } from '../authority/emergency/index.js';
+import type {
+  EmergencyCapability,
+  EmergencyScope,
+  EmergencySelfScope,
+} from '../authority/emergency/index.js';
 import {
   configureSelfStop,
   listActiveRestrictions,
   listEmergencyGrants,
   readSelfStopSetting,
   resumeScope,
+  revokeEmergencyGrants,
 } from '../authority/emergency/assembly.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
@@ -181,6 +191,36 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         write: (context, { recordedAt, appendAudit }) =>
           setCardApprovalCap(context, { access, ...input, recordedAt, appendAudit }),
       }),
+    listAgentCardApprovals: (input: AgentCardApprovalsListInput = {}) =>
+      resource.read((context) =>
+        Effect.map(financialNow(context, { clock, access }), (now) => ({
+          kind: 'listed' as const,
+          ...listAgentCardApprovals(context, {
+            ...input,
+            access,
+            recordedAt: now.recordedAt,
+            clock: now,
+          }),
+        })),
+      ),
+    setAgentCardApprovals: (input: {
+      readonly humanId: HumanId;
+      readonly credentialId: string;
+      readonly request: AgentCardApprovalsRequest;
+      readonly expectedVersion: number;
+      readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
+    }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit, now }) =>
+          setAgentCardApprovals(context, {
+            access,
+            ...input,
+            clock: now,
+            recordedAt,
+            appendAudit,
+          }),
+      }),
     listStandingAuthorizations: (request: StandingAuthorizationPageRequest) =>
       resource.read((context) =>
         Effect.gen(function* () {
@@ -240,6 +280,18 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         requireTrustedTime: false,
         write: (context, { recordedAt, appendAudit }) =>
           configureSelfStop(context, { access, ...input, recordedAt, appendAudit }),
+      }),
+    revokeEmergencyGrants: (input: {
+      readonly humanId: HumanId;
+      readonly workspaceId: string;
+      readonly holderHumanId: HumanId;
+      readonly capability: EmergencyCapability;
+      readonly scope: EmergencyScope;
+    }) =>
+      runSingleOwnerWrite({
+        requireTrustedTime: false,
+        write: (context, { recordedAt, appendAudit }) =>
+          revokeEmergencyGrants(context, { access, ...input, recordedAt, appendAudit }),
       }),
     readApprovalSettings: () =>
       resource.read((context) => Effect.sync(() => readApprovalSettings(context, { access }))),

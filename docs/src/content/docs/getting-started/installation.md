@@ -20,6 +20,8 @@ Other glibc distributions may work, with no support promise. WSL 1, linux-arm64,
 
 Each release tarball has a GitHub build attestation. `gh attestation verify` checks that the file matches the artifact named in the attestation and identifies the signing workflow and source commit. Use the commit linked from the release page to inspect or rebuild the source. Review the [software risks](https://github.com/StendarCorp/Stendar#risks) before connecting an account.
 
+Each release also has an `install.sh` with its own attestation. The script holds the SHA-256 of the release tarball and refuses any other tarball. Verifying the script therefore also pins the tarball it installs. [Install with one command](/getting-started/#install-with-one-command) shows how to run and check it.
+
 GitHub Actions builds and publishes nightly prereleases. The stable release workflow accepts a commit that already passed a nightly build. The `.sha256` file beside each tarball lets you check the download with `sha256sum --check`. Use the attestation to check who built it.
 
 ## What the install writes
@@ -40,10 +42,14 @@ GitHub Actions builds and publishes nightly prereleases. The stable release work
 
 | Path                     | What it holds                                                                                                       |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `~/.local/state/stendar` | The daemon's state, including the audit log, the books, and the daemon log                                          |
+| `~/.local/state/stendar` | The daemon's state, including the audit log, the books, the daemon log, and the call record                         |
 | `~/.config/stendar`      | The installation's configuration, the encrypted secret file, and the agent credential files in `agent-credentials/` |
 
 `XDG_STATE_HOME` and `XDG_CONFIG_HOME` replace `~/.local/state` and `~/.config`. `STENDAR_LOCAL_RUNTIME_STATE_DIR` and `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` set either directory directly, as an absolute path. Keep both in the Linux file system. Setup and `stendar daemon start` refuse a directory on a Windows drive mount such as `/mnt/c`, because those mounts cannot keep files owner-only.
+
+A `stendar` command or daemon that you run from a source checkout, rather than from an installed release, uses `~/.local/state/stendar-dev` and `~/.config/stendar-dev` instead, so it keeps apart from the data of the installed release. A build is an installed release when it holds the `lib/cli/release.json` stamp. The two variables above still set the directories of either build, and a system install, which every `stendar` command on the computer uses, comes before both. From a source checkout, `stendar mcp setup` and `stendar mcp remote` refuse unless both builds resolve the same config directory, state directory and socket, such as when you set both `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` and `STENDAR_LOCAL_RUNTIME_STATE_DIR`, because the entries and services they write start the installed release. `stendar uninstall` removes the installed release from either build, so it checks that release's daemon first.
+
+`stendar mcp setup <client>` also adds the `stendar` entry to the AI client's own configuration. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, which write `~/.claude.json` and `~/.codex/config.toml`. For Cursor it writes `~/.cursor/mcp.json`. When they are missing, it creates `~/.cursor` with mode 0700 and the file with mode 0600. It keeps the old file as `mcp.json.stendar-backup` beside it, or beside the file the link names when `mcp.json` is a symbolic link. [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) gives the details.
 
 The release sends nothing to Stendar Corp. unless you turn on the Stendar-operated relay for a [paired phone](/guides/paired-phones/), which forwards end-to-end encrypted traffic that it cannot read and sees connection metadata such as IP addresses. It has no telemetry, crash upload, update check, or diagnostic submission. When you want help, run `stendar support-bundle <file>`, read the file it writes, and email it to support@stendar.com if you choose to. [Troubleshooting](/guides/troubleshooting/#share-the-report-with-support) describes what the file holds.
 
@@ -63,7 +69,7 @@ sudo stendar setup --system
 | `/opt/stendar/releases/<version>`, `/opt/stendar/current`                                       | root, writable by root only                | The release                                                                                  |
 | `/usr/local/bin/stendar`, `/usr/local/bin/stendar-mcp-stdio`, `/usr/local/bin/stendar-mcp-http` | root                                       | Links to the launchers under `current`                                                       |
 | `/etc/stendar`                                                                                  | `stendar`, `0700`                          | The configuration and the encrypted secret file                                              |
-| `/var/lib/stendar`                                                                              | `stendar`, `0700`                          | The daemon's state, including the audit log and the daemon log                               |
+| `/var/lib/stendar`                                                                              | `stendar`, `0700`                          | The daemon's state, including the audit log, the daemon log, and the call record             |
 | `/run/stendar`                                                                                  | `stendar`, group `stendar-clients`, `0750` | The socket, and copies of the trust record and the enrollment record, while the service runs |
 | `/etc/systemd/system/stendar.service`                                                           | root                                       | The service unit                                                                             |
 | `/etc/credstore.encrypted/stendar.unlock-key`                                                   | root, `0600`                               | The unlock key that systemd-creds sealed, when the service starts unattended                 |
@@ -83,6 +89,7 @@ Run each agent as its own OS account, outside `sudo`, `wheel`, `adm`, `docker` a
 - It refuses root and the `stendar` account.
 - It refuses an account in one of those groups, since an agent running as it can become root, unless you add `--accept-privileged-account`.
 - It asks whether a person watches the client. `--ssh <agent-user>@<host>` prints entries for a client on another computer, as [Connect an AI client](/guides/mcp/#on-a-system-service) explains.
+- It prints the entry for the agent's client and changes no AI client file, because the client belongs to another account.
 
 Start the MCP server as the agent's account, never with `sudo -u stendar`, which would give the agent the service's files. For an agent that runs on another platform, such as a hosted bot, `sudo stendar mcp remote add <name> --for-user <account>` gives the account a token for `stendar-mcp-http`, as the [remote agents guide](/guides/remote-agents/) explains.
 

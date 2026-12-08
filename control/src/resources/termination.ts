@@ -136,6 +136,8 @@ export class TerminationReceived extends Error {
   }
 }
 
+export const receivedSignal = (): TerminationSignal | undefined => received;
+
 const throwIfTerminated = (): void => {
   if (received !== undefined) throw new TerminationReceived(received);
 };

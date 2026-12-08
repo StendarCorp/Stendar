@@ -50,7 +50,7 @@ Stendar applies policy and limits to agents that use its interfaces. A hostile a
 
 ### What holds
 
-- The MCP server's eight agent tools read, plan, propose, request, cancel, and stop. Planning places no order. A control-change request grants nothing until a human accepts it. An agent's app can return an approval card answer if the agent's credential holds `actions:approve-on-card`. The accepted beta risks below describe what Stendar trusts when it accepts that answer.
+- The MCP server's eight agent tools read, plan, propose, request, cancel, and stop. Planning places no order. A control-change request grants nothing until a human accepts it. An agent's app can return an approval card answer if the agent's credential holds `actions:approve-on-card` and card approvals are on for that credential. The accepted beta risks below describe what Stendar trusts when it accepts that answer.
 - Stendar applies policy and live controls to each proposal. The default policy is `approval_required`. An eligible proposal can proceed without a separate decision when a policy rule allows it, or when approval is required and a standing authorization you accepted covers it. A policy denial takes precedence over a standing authorization.
 - A human-only operation needs a human session. A session comes from the login passphrase, is bound to an in-memory client key, and expires after ten minutes by default. A daemon restart ends every session.
 - Live trading is off until you turn it on. Every capability control is off until you turn it on, and an unset limit denies every live proposal.
@@ -98,7 +98,7 @@ An agent that runs elsewhere, such as a hosted bot, reaches Stendar's MCP tools 
 The agent's host holds the remote token, and with it any staff or code that can read that host's configuration. Whoever holds the token and reaches the tunnel acts as that agent:
 
 - It can read, plan, propose, request, cancel, and stop like a local agent with the same credential. An eligible proposal can proceed automatically when policy allows it or when a standing authorization covers the approval it needs.
-- The remote token grants agent access only. `stendar mcp remote add` leaves `actions:approve-on-card` off the credential unless you name it. With that scope, the token holder can answer its own approval card. See [Accepted beta risks](#accepted-beta-risks).
+- The remote token grants agent access only. `stendar mcp remote add` leaves card approvals off for a new name unless you pass `--allow-card-approvals`. When it runs again for the same name without that flag, it gives the new credential the strictest card setting among the credentials it replaces. It finds those credentials and reads their settings from the daemon before it revokes them, so an agent that deletes or rewrites its credential file cannot loosen the setting. It asks the daemon for the credentials under that name and account, so the credentials of your other agents never crowd that answer out. When Stendar cannot read those credentials or their settings, card approvals stay off and the command exits `3`. The request names the version of each setting it read, and the daemon refuses it when one has moved since, so a setting you tightened while the command ran is not carried over. It issues `actions:approve-on-card` so that you can turn them on later without a new token, except on an agent's own computer, where it leaves the scope off. While card approvals are on, the token holder can answer its own approval card. See [Accepted beta risks](#accepted-beta-risks).
 - The exchange key is the hard limit. A key that can trade but not transfer, restricted to a portfolio of its own that holds only what you are willing to lose, bounds what a stolen token can cost.
 
 The server stops a token in these ways:
@@ -205,10 +205,10 @@ Stendar accepts these risks for the beta:
 - An agent can use any standing authorization within its limits. When it creates one with `stendar standing-authorizations request`, it can pass the `--confirm-no-*` flags that a no-limit grant needs without a terminal. Accepting a standing-authorization request with `stendar requests decide` needs a terminal.
 - On WSL, any Windows process can become root in the distribution, so WSL adds no separation from Windows programs.
 - Agents on one OS account can borrow each other's credentials. Agent credentials label agents and let you revoke them. They do not separate agents that share an account, and audit can record the wrong agent. To separate an agent you trust less, run it where it cannot reach your OS account's files.
-- An agent whose credential holds `actions:approve-on-card` can answer its own approval card. The card's answer is trusted because it comes back through the agent's app, and the app's name is self-reported, so an agent with a shell can run its own MCP client, claim any app name, declare form elicitation or MCP Apps, and approve, and an app hook can answer a form card without showing it. Stendar records that answer as the human's. Standing-authorization limits, the optional card approval cap (off by default), and the exchange key and the portfolio it is restricted to bound the loss. Leaving the scope off the credential removes the card route.
+- An agent whose credential holds `actions:approve-on-card` can answer its own approval card. The card's answer is trusted because it comes back through the agent's app, and the app's name is self-reported, so an agent with a shell can run its own MCP client, claim any app name, declare form elicitation or MCP Apps, and approve, and an app hook can answer a form card without showing it. Stendar records that answer as the human's. Standing-authorization limits, the lower of the optional shared card cap and the agent's own card cap, both off by default, an optional end time for the agent's card approvals, and the exchange key and the portfolio it is restricted to bound the loss. Turning card approvals off for the credential, or leaving the scope off it, removes the card route. Agents on one OS account can read each other's credential files, so an agent with a shell can answer cards as the agent with the loosest card setting. The shared card cap bounds every card whichever credential answers it.
 - Stendar does not detect a rolled-back `product.sqlite`. Restoring an older copy, alone or together with the config directory, goes undetected.
 - Recovery codes restore the login passphrase authenticator only. If you forget the unlock passphrase, you lose access to stored secrets. A fresh setup starts with a new audit log and books.
-- A remote agent's token lives on the agent's host, which Stendar cannot see or protect. If you issue the credential with the card scope, the holder can answer its own card. The exchange key bounds what the holder can trade. See [Remote agents over a tunnel](#remote-agents-over-a-tunnel).
+- A remote agent's token lives on the agent's host, which Stendar cannot see or protect. If you turn card approvals on for its credential, the holder can answer its own card. The exchange key bounds what the holder can trade. See [Remote agents over a tunnel](#remote-agents-over-a-tunnel).
 - Each beta build requires a fresh installation, because `stendar install` refuses to install one build over another.
 
 ### Terminal prompt limits
@@ -270,6 +270,10 @@ The publishing job attests to the tarball's build provenance on GitHub. Before u
 ## Supply-chain controls
 
 - Use frozen lockfile installs in CI and keep lockfile integrity fields committed.
+- Node 25 and later do not ship Corepack, so CI jobs and the relay image install
+  it from the npm registry outside the lockfile. `scripts/ci/install-corepack.ts`
+  installs only the version that `scripts/security/node-artifacts.json` pins, and
+  only after the tarball's SHA-512 matches the integrity pinned beside it.
 - Use reviewed registry dependencies. Do not add git URL dependencies, tarball URLs,
   or install lifecycle scripts without a documented security review. That review
   does not waive current forbidden dependency sources or package constraints;
@@ -309,7 +313,7 @@ Each review here is the documented security review that the supply-chain control
 
 ### better-sqlite3-multiple-ciphers 13.0.3
 
-Reviewed on 30 October 2026. Local-runtime and the verification venue use it in place of `better-sqlite3` 12.10.0. Both package manifests pin the exact version.
+Reviewed on 30 October 2026. Local-runtime and the verification venue use it in place of `better-sqlite3` 12.10.0. Control's tests use it as a development dependency for their test database. Each of the three package manifests pins the exact version.
 
 - **Maintainers.** The npm package has one maintainer, `m4heshd`, Mahesh Bandara Wijerathna. It is a fork of `better-sqlite3`, whose npm package also has one maintainer. SQLite3MultipleCiphers, the encryption extension it bundles, has one maintainer, Ulrich Telle, who publishes its releases as `utelle`.
 - **Provenance.** GitHub Actions published 13.0.3 on 7 August 2026 through npm trusted publishing. Its SLSA v1 provenance attestation names the workflow `.github/workflows/build-and-publish.yml` in `m4heshd/better-sqlite3-multiple-ciphers` at tag `v13.0.3`, commit `227825029b1bbf80917d5a26a37ac9c00bf5e0d3`. The lockfile records the tarball integrity `sha512-UYabM82r1J84TLWc/SszoHs6XopWpl/2HCg3Nui1JUaFXg/VLswzkPowYiRhK/4CftI8dgtikwyZQecMldrGxQ==`. This review read the attestation from the npm registry. It did not verify the attestation signature, because `npm audit signatures` could not download the registry keys in the reviewing session.

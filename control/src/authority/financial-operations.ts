@@ -13,19 +13,46 @@ import {
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
+  kindsWithShape,
+  reversedBy,
+  reversedBySelf,
+  type ResultShapes,
 } from '../contracts/operation-contract.js';
-import { humanId, type HumanId } from '../identity/index.js';
-import type { ClockUncertaintyReport } from '../lifecycle/index.js';
+import {
+  humanId,
+  IDENTITY_ID_MAXIMUM_CHARACTERS,
+  IDENTITY_ID_PATTERN,
+  type HumanId,
+} from '../identity/index.js';
+import { ClockUncertaintyReportSchema, type ClockUncertaintyReport } from '../lifecycle/index.js';
 import type { SessionProof } from '../identity/sessions/assembly.js';
 import {
+  AGENT_CARD_APPROVALS_LIST_OPERATION,
+  AGENT_CARD_APPROVALS_SET_OPERATION,
+  AgentCardApprovalsListedSchema,
+  AgentCardApprovalsListInputSchema,
+  AgentCardApprovalsSetInputSchema,
+  AgentCardApprovalsSetResultSchema,
+  type AgentCardApprovalsCarriedFrom,
+  type AgentCardApprovalsEntry,
+  type AgentCardApprovalsListed,
+  type AgentCardApprovalsListInput,
+  type AgentCardApprovalsRequest,
+  type AgentCardApprovalsSetResult,
   ApprovalSettingValueSchema,
   ApprovalValiditySchema,
+  CARD_APPROVAL_CAP_READ_OPERATION,
+  CARD_APPROVAL_CAP_SET_OPERATION,
   CardApprovalCapSchema,
+  CardApprovalCapSettingSchema,
   type CardApprovalCap,
   type CardApprovalCapSetting,
   EXCHANGE_APPROVAL_VALIDITY_DEFAULT_MILLISECONDS,
   type ApprovalSettingValue,
   type ApprovalValidity,
+  APPROVAL_SETTINGS_READ_OPERATION,
+  APPROVAL_SETTINGS_SET_OPERATION,
 } from './approval-settings/index.js';
 import {
   EmergencyCapabilitySchema,
@@ -59,6 +86,9 @@ import {
   ProposalDecisionPromptSchema,
   type ProposalDecisionOutcome,
   type ProposalDecisionPrompt,
+  PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+  PROPOSAL_DECISION_APPROVE_OPERATION,
+  PROPOSAL_DECISION_DECLINE_OPERATION,
 } from './proposals/index.js';
 import {
   decisionChallengeFromHex,
@@ -74,11 +104,16 @@ import {
   StandingAuthorizationDocumentWireSchema,
   standingAuthorizationId,
   type StandingAuthorizationId,
+  STANDING_AUTHORIZATION_LIST_OPERATION,
+  STANDING_AUTHORIZATION_REVOKE_OPERATION,
 } from './standing-authorizations/index.js';
-
-export const PROPOSAL_ASSIGNMENTS_LIST_OPERATION = 'authority.proposal-assignments.list' as const;
-export const PROPOSAL_DECISION_APPROVE_OPERATION = 'authority.proposal-decision.approve' as const;
-export const PROPOSAL_DECISION_DECLINE_OPERATION = 'authority.proposal-decision.decline' as const;
+import {
+  EMERGENCY_LIST_OPERATION,
+  EMERGENCY_SELF_STOP_ENABLE_OPERATION,
+  EMERGENCY_SELF_STOP_DISABLE_OPERATION,
+  EMERGENCY_GRANT_REVOKE_OPERATION,
+  POLICY_READ_OPERATION,
+} from './index.js';
 
 const PROPOSAL_DECISION_DECLINE_OUTCOMES = [
   'changes_requested',
@@ -91,6 +126,7 @@ const outputByteBudget = 65_536;
 const cursorCharacters = 1_024;
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 const token = z.string().min(1).max(256);
+const humanIdInput = z.string().max(IDENTITY_ID_MAXIMUM_CHARACTERS).regex(IDENTITY_ID_PATTERN);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const timestamp = z.string().min(1).max(64);
 const encodedBytes = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/u);
@@ -141,6 +177,19 @@ const nextCursorSchema = z.string().min(1).max(cursorCharacters).nullable();
 
 const bareKinds = <const Kinds extends readonly [string, ...string[]]>(kinds: Kinds) =>
   z.object({ kind: z.enum(kinds) }).strict();
+
+const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action', 'begun'> = {
+  begun: 'begun',
+  unknown: 'bare',
+  forbidden: 'bare',
+  authentication_required: 'bare',
+  challenge_limit: 'bare',
+  challenge_capacity: 'bare',
+  clock_uncertain: 'bare',
+  material_changed: 'bare',
+  assignment_stale: 'bare',
+  action_stale: 'with-action',
+};
 
 const accessFor = (operationId: string, presence: 'none' | 'fresh-human-presence') => ({
   audience: 'human' as const,
@@ -219,14 +268,13 @@ export const proposalDecisionBeginContract = {
             .strict(),
         })
         .strict(),
-      bareKinds([
-        'unknown',
-        'forbidden',
-        'authentication_required',
-        'clock_uncertain',
-        'assignment_stale',
-      ]),
-      actionStaleSchema,
+      bareKinds(kindsWithShape(PROPOSAL_BEGIN_SHAPES, 'bare')),
+      z
+        .object({
+          kind: z.enum(kindsWithShape(PROPOSAL_BEGIN_SHAPES, 'with-action')),
+          ...actionShape,
+        })
+        .strict(),
     ]),
     ['operation-reference.v1', 'proposal-decision-prompt.v1'],
   ),
@@ -409,22 +457,9 @@ export const proposalOperationScopeSources = [
 
 export const EMERGENCY_STOP_OPERATION = 'authority.emergency.stop' as const;
 export const EMERGENCY_RESUME_OPERATION = 'authority.emergency.resume' as const;
-export const EMERGENCY_LIST_OPERATION = 'authority.emergency.list' as const;
-export const EMERGENCY_SELF_STOP_ENABLE_OPERATION = 'authority.emergency.self-stop.enable' as const;
-export const EMERGENCY_SELF_STOP_DISABLE_OPERATION =
-  'authority.emergency.self-stop.disable' as const;
-export const APPROVAL_SETTINGS_READ_OPERATION = 'authority.approval-settings.read' as const;
-export const APPROVAL_SETTINGS_SET_OPERATION = 'authority.approval-settings.set' as const;
-export const POLICY_READ_OPERATION = 'authority.policy.read' as const;
-export const STANDING_AUTHORIZATION_LIST_OPERATION =
-  'authority.standing-authorization.list' as const;
-export const STANDING_AUTHORIZATION_REVOKE_OPERATION =
-  'authority.standing-authorization.revoke' as const;
 export const STANDING_AUTHORIZATIONS_READ_SCOPE = 'standing-authorizations:read' as const;
 export const PROPOSAL_CARD_READ_OPERATION = 'authority.proposal-card.read' as const;
 export const PROPOSAL_CARD_ANSWER_OPERATION = 'authority.proposal-card.answer' as const;
-export const CARD_APPROVAL_CAP_READ_OPERATION = 'authority.card-approval-cap.read' as const;
-export const CARD_APPROVAL_CAP_SET_OPERATION = 'authority.card-approval-cap.set' as const;
 
 export type FinancialAuthorityDurableOperation =
   | typeof EMERGENCY_STOP_OPERATION
@@ -477,13 +512,6 @@ const approvalSettingSchema = z
     settingKey,
     value: ApprovalSettingValueSchema,
     version,
-  })
-  .strict();
-
-const clockUncertaintySchema = z
-  .object({
-    state: z.enum(['stabilizing', 'behind-last-trusted']),
-    retryAfterMilliseconds: z.number().int().nonnegative(),
   })
   .strict();
 
@@ -558,7 +586,7 @@ export const emergencyResumeContract = {
   ),
   execution: durableExecution,
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_STOP_OPERATION)),
   access: accessFor(EMERGENCY_RESUME_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
@@ -624,7 +652,7 @@ export const emergencySelfStopEnableContract = {
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_SELF_STOP_DISABLE_OPERATION)),
   access: accessFor(EMERGENCY_SELF_STOP_ENABLE_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
@@ -654,6 +682,29 @@ export const emergencySelfStopDisableContract = {
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(EMERGENCY_SELF_STOP_DISABLE_OPERATION, 'none'),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
+export const emergencyGrantRevokeContract = {
+  ...contractBase(
+    EMERGENCY_GRANT_REVOKE_OPERATION,
+    'Revoke every active emergency grant that one human holds for a capability and scope. The holder is the caller unless holderHumanId names another human. Any human may revoke any grant',
+    z
+      .object({
+        holderHumanId: humanIdInput.optional(),
+        capability: EmergencyCapabilitySchema,
+        scope: EmergencyScopeSchema,
+      })
+      .strict(),
+    z.union([
+      z.object({ kind: z.literal('revoked'), revokedCount: positiveInteger }).strict(),
+      bareKinds(['none_active']),
+    ]),
+    ['operation-reference.v1'],
+  ),
+  stateEffect: { kind: 'mutation' as const },
+  authorityEffect: { kind: 'reduces' as const },
+  access: accessFor(EMERGENCY_GRANT_REVOKE_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -700,7 +751,7 @@ export const approvalSettingsSetContract = {
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(APPROVAL_SETTINGS_SET_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
@@ -743,7 +794,9 @@ export const standingAuthorizationListContract = {
           nextCursor: nextCursorSchema,
         })
         .strict(),
-      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
+      z
+        .object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema })
+        .strict(),
       z.object({ kind: z.literal('invalid-request') }).strict(),
     ]),
     ['operation-reference.v1', 'pagination.v1'],
@@ -851,7 +904,9 @@ export const proposalCardAnswerContract = {
           action: proposalCardActionSchema,
         })
         .strict(),
-      z.object({ kind: z.literal('clock_uncertain'), clock: clockUncertaintySchema }).strict(),
+      z
+        .object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema })
+        .strict(),
       bareKinds(['unknown']),
     ]),
     ['operation-reference.v1'],
@@ -862,19 +917,12 @@ export const proposalCardAnswerContract = {
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
-const cardApprovalCapSettingSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('unset'), version: z.literal(0) }).strict(),
-  z
-    .object({ kind: z.literal('set'), cap: CardApprovalCapSchema, version: positiveInteger })
-    .strict(),
-]);
-
 export const cardApprovalCapReadContract = {
   ...contractBase(
     CARD_APPROVAL_CAP_READ_OPERATION,
     "Read the card approval cap: the largest worst-case notional that an approval card in the agent's app may approve. Unset means no cap",
     emptyInput,
-    z.object({ kind: z.literal('cap'), setting: cardApprovalCapSettingSchema }).strict(),
+    z.object({ kind: z.literal('cap'), setting: CardApprovalCapSettingSchema }).strict(),
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'read' as const },
@@ -891,14 +939,42 @@ export const cardApprovalCapSetContract = {
     z
       .object({
         kind: z.enum(['set', 'version_conflict']),
-        setting: cardApprovalCapSettingSchema,
+        setting: CardApprovalCapSettingSchema,
       })
       .strict(),
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(CARD_APPROVAL_CAP_SET_OPERATION, 'none'),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
+export const agentCardApprovalsListContract = {
+  ...contractBase(
+    AGENT_CARD_APPROVALS_LIST_OPERATION,
+    "List each active agent credential that holds the card scope, with its card approval setting: whether an approval card in that agent's app may approve, its cap per card, and its end time. While the daemon's clock is untrusted, a setting that is on has the state unknown. Expired lists each unrevoked credential with the card scope that has expired, with the setting it held, so that a credential that replaces it can keep that setting; no card from an expired credential approves anything. Given credential IDs, the list holds only those credentials, so that a caller can read a few settings when the whole list would pass the output bound",
+    AgentCardApprovalsListInputSchema,
+    AgentCardApprovalsListedSchema,
+    ['operation-reference.v1'],
+  ),
+  stateEffect: { kind: 'read' as const },
+  authorityEffect: { kind: 'neither' as const },
+  access: accessFor(AGENT_CARD_APPROVALS_LIST_OPERATION, 'none'),
+  lifecycle: immediateLifecycle('not-applicable'),
+};
+
+export const agentCardApprovalsSetContract = {
+  ...contractBase(
+    AGENT_CARD_APPROVALS_SET_OPERATION,
+    'Turn card approvals on or off for one agent credential at its expected version. On takes an optional cap per card and an optional duration or end time; the daemon sets or checks the end time against trusted time and refuses an end time that has passed or lies beyond the longest duration. Carried from names the credentials a caller read a setting from, each with the version it read, and the daemon refuses the change when one of those settings has moved since, so that a setting carried to a new credential cannot outlive the setting it came from',
+    AgentCardApprovalsSetInputSchema,
+    AgentCardApprovalsSetResultSchema,
+    ['operation-reference.v1'],
+  ),
+  stateEffect: { kind: 'mutation' as const },
+  authorityEffect: grantsReversedBy(reversedBySelf),
+  access: accessFor(AGENT_CARD_APPROVALS_SET_OPERATION, 'none'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -908,6 +984,7 @@ export const financialAuthorityOperationScopeSources = [
   emergencyListContract,
   emergencySelfStopEnableContract,
   emergencySelfStopDisableContract,
+  emergencyGrantRevokeContract,
   approvalSettingsReadContract,
   approvalSettingsSetContract,
   policyReadContract,
@@ -917,6 +994,8 @@ export const financialAuthorityOperationScopeSources = [
   proposalCardAnswerContract,
   cardApprovalCapReadContract,
   cardApprovalCapSetContract,
+  agentCardApprovalsListContract,
+  agentCardApprovalsSetContract,
 ] as const;
 
 interface ProposalActionRow {
@@ -925,32 +1004,36 @@ interface ProposalActionRow {
 
 type ProgramResult<Result> = Effect.Effect<Result, unknown>;
 
+export type ProposalDecisionBeginResult =
+  | {
+      readonly kind: 'begun';
+      readonly challengeId: string;
+      readonly challenge: Uint8Array;
+      readonly expiresAt: string;
+      readonly prompt: ProposalDecisionPrompt;
+      readonly expected: {
+        readonly actionVersion: number;
+        readonly planDigest: string;
+        readonly assignmentVersion: number;
+      };
+    }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'forbidden' }
+  | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
+  | { readonly kind: 'authentication_required' }
+  | { readonly kind: 'challenge_limit' }
+  | { readonly kind: 'challenge_capacity' }
+  | { readonly kind: 'clock_uncertain' }
+  | { readonly kind: 'material_changed' }
+  | { readonly kind: 'assignment_stale' };
+
 export interface ProposalOperationDependencies {
   readonly beginProposalDecision: (input: {
     readonly principal: unknown;
     readonly actionId: string;
     readonly sessionId: string;
     readonly proof: SessionProof;
-  }) => ProgramResult<
-    | {
-        readonly kind: 'begun';
-        readonly challengeId: string;
-        readonly challenge: Uint8Array;
-        readonly expiresAt: string;
-        readonly prompt: ProposalDecisionPrompt;
-        readonly expected: {
-          readonly actionVersion: number;
-          readonly planDigest: string;
-          readonly assignmentVersion: number;
-        };
-      }
-    | { readonly kind: 'unknown' }
-    | { readonly kind: 'forbidden' }
-    | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
-    | { readonly kind: 'authentication_required' }
-    | { readonly kind: 'clock_uncertain' }
-    | { readonly kind: 'assignment_stale' }
-  >;
+  }) => ProgramResult<ProposalDecisionBeginResult>;
   readonly decideProposal: (input: {
     readonly principal: unknown;
     readonly actionId: string;
@@ -1115,7 +1198,10 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           return { kind: result.kind, ...actionView(result.action) };
         case 'assignment_stale':
         case 'authentication_required':
+        case 'challenge_limit':
+        case 'challenge_capacity':
         case 'clock_uncertain':
+        case 'material_changed':
         case 'forbidden':
         case 'unknown':
         default:
@@ -1279,6 +1365,15 @@ export interface FinancialAuthorityOperationDependencies {
       }
     | { readonly kind: 'unknown' }
   >;
+  readonly revokeEmergencyGrants: (input: {
+    readonly humanId: HumanId;
+    readonly workspaceId: string;
+    readonly holderHumanId: HumanId;
+    readonly capability: EmergencyCapability;
+    readonly scope: EmergencyScope;
+  }) => ProgramResult<
+    { readonly kind: 'revoked'; readonly revokedCount: number } | { readonly kind: 'none_active' }
+  >;
   readonly readApprovalSettings: () => ProgramResult<readonly ApprovalSettingView[]>;
   readonly setApprovalSetting: (input: {
     readonly humanId: HumanId;
@@ -1360,6 +1455,16 @@ export interface FinancialAuthorityOperationDependencies {
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
   }>;
+  readonly listAgentCardApprovals: (
+    input: AgentCardApprovalsListInput,
+  ) => ProgramResult<AgentCardApprovalsListed>;
+  readonly setAgentCardApprovals: (input: {
+    readonly humanId: HumanId;
+    readonly credentialId: string;
+    readonly request: AgentCardApprovalsRequest;
+    readonly expectedVersion: number;
+    readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
+  }) => ProgramResult<AgentCardApprovalsSetResult>;
   readonly now: () => number;
 }
 
@@ -1375,13 +1480,20 @@ const approvalSettingView = (setting: ApprovalSettingView) => ({
   version: setting.version,
 });
 
-const humanCallerId = (context: unknown) => {
+const humanSessionCaller = (context: unknown) => {
   const caller = verifiedCaller(context);
   if (caller.kind !== 'human-session') {
     throw new TypeError('a human-only financial authority operation requires a human session');
   }
-  return humanId(caller.humanId);
+  return caller;
 };
+
+const humanCallerId = (context: unknown) => humanId(humanSessionCaller(context).humanId);
+
+const clockView = (clock: ClockUncertaintyReport) => ({
+  state: clock.state,
+  retryAfterMilliseconds: clock.retryAfterMilliseconds,
+});
 
 const verifiedCaller = (context: unknown) => VerifiedPrincipalContextSchema.parse(context);
 
@@ -1430,13 +1542,7 @@ const standingAuthorizationListOperation = (
         }),
       );
       if (result.kind === 'clock_uncertain') {
-        return {
-          kind: result.kind,
-          clock: {
-            state: result.clock.state,
-            retryAfterMilliseconds: result.clock.retryAfterMilliseconds,
-          },
-        };
+        return { kind: result.kind, clock: clockView(result.clock) };
       }
       const grants = result.grants.map((grant) => ({
         id: grant.id,
@@ -1604,6 +1710,21 @@ export const createFinancialAuthorityOperations = (
     },
   }),
   defineOperation({
+    contract: emergencyGrantRevokeContract,
+    handler: async (input, context) => {
+      const caller = humanSessionCaller(context);
+      return Effect.runPromise(
+        dependencies.revokeEmergencyGrants({
+          humanId: humanId(caller.humanId),
+          workspaceId: caller.workspaceId,
+          holderHumanId: humanId(input.holderHumanId ?? caller.humanId),
+          capability: input.capability,
+          scope: input.scope,
+        }),
+      );
+    },
+  }),
+  defineOperation({
     contract: approvalSettingsSetContract,
     handler: async (input, context) => {
       const result = await Effect.runPromise(
@@ -1676,13 +1797,7 @@ export const createFinancialAuthorityOperations = (
         case 'decided':
           return { kind: result.kind, outcome: result.outcome, action: actionView(result.action) };
         case 'clock_uncertain':
-          return {
-            kind: result.kind,
-            clock: {
-              state: result.clock.state,
-              retryAfterMilliseconds: result.clock.retryAfterMilliseconds,
-            },
-          };
+          return { kind: result.kind, clock: clockView(result.clock) };
         case 'unknown':
           return { kind: result.kind };
         case 'above_cap':
@@ -1713,6 +1828,55 @@ export const createFinancialAuthorityOperations = (
         }),
       );
       return { kind: result.kind, setting: result.setting };
+    },
+  }),
+  defineOperation({
+    contract: agentCardApprovalsListContract,
+    handler: async (input, context) => {
+      humanCallerId(context);
+      const result = await Effect.runPromise(dependencies.listAgentCardApprovals(input));
+      const entryView = (agent: AgentCardApprovalsEntry) => ({
+        credentialId: agent.credentialId,
+        displayName: agent.displayName,
+        approvals: agent.approvals,
+        version: agent.version,
+        state: agent.state,
+      });
+      return {
+        kind: result.kind,
+        agents: result.agents.map(entryView),
+        expired: result.expired.map(entryView),
+      };
+    },
+  }),
+  defineOperation({
+    contract: agentCardApprovalsSetContract,
+    handler: async (input, context) => {
+      const result = await Effect.runPromise(
+        dependencies.setAgentCardApprovals({
+          humanId: humanCallerId(context),
+          credentialId: input.credentialId,
+          request: input.approvals,
+          expectedVersion: input.expectedVersion,
+          ...(input.carriedFrom === undefined ? {} : { carriedFrom: input.carriedFrom }),
+        }),
+      );
+      switch (result.kind) {
+        case 'set':
+        case 'version_conflict':
+          return {
+            kind: result.kind,
+            credentialId: result.credentialId,
+            setting: { approvals: result.setting.approvals, version: result.setting.version },
+          };
+        case 'unknown_credential':
+        case 'not_eligible':
+        case 'end_time_out_of_range':
+        case 'replaced_changed':
+          return { kind: result.kind };
+        case 'clock_uncertain':
+          return { kind: result.kind, clock: clockView(result.clock) };
+      }
     },
   }),
   defineOperation({

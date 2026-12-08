@@ -31,6 +31,7 @@ import {
 } from './outcome-unknown.js';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { matching } from '../../../tests/matchers.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const watchedDigests = vi.hoisted(() => ({
   hex: new Set<string>(),
@@ -65,7 +66,6 @@ import { setupReleaseRecordPath, setupReleaseRecordText } from '@stendar/control
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.ts';
 import { createCli } from '../src/cli.ts';
 import { setupAgainFor } from '../src/integration/ceremony.ts';
-import { consentRefusalText } from '../src/integration/consent-prompt.ts';
 import { openInstallationClient } from '../src/integration/execute.ts';
 import { defaultHostFacts } from '../src/integration/host-platform.ts';
 import {
@@ -73,10 +73,7 @@ import {
   type IntegrationRuntime,
   type SecretInputStream,
 } from '../src/integration/index.ts';
-import {
-  loginPassphraseRefusals,
-  terminalPromptWaitMilliseconds,
-} from '../src/integration/login-passphrase.ts';
+import { terminalPromptWaitMilliseconds } from '../src/integration/login-passphrase.ts';
 import type { ProcessSessionKey } from '../src/integration/session-key.ts';
 import { systemPaths } from '../src/integration/system-install.ts';
 import { drainLimitMilliseconds } from './streaming-terminal.js';
@@ -88,6 +85,8 @@ import {
   stallsAfterItsPrompt,
 } from './pty-driver.ts';
 import {
+  loginRefusalTexts,
+  noTerminalText,
   onceTheCommandReads,
   StuckTerminal,
   trackSecretAllocations,
@@ -168,8 +167,11 @@ const secretStdin = (value: string): SecretInputStream =>
 class TtySecretInput extends Readable implements SecretInputStream {
   isRaw = false;
 
-  constructor(private readonly secret: string) {
+  private readonly secret: string;
+
+  constructor(secret: string) {
     super();
+    this.secret = secret;
   }
 
   override _read(): void {}
@@ -197,12 +199,16 @@ class AnsweringTerminal extends Readable implements SecretInputStream {
   isRaw = false;
   private prompts = 0;
   private pending: Buffer | undefined;
+  private readonly answers: readonly string[];
+  private readonly typed: 'after-prompt' | 'ahead-of-prompt';
 
   constructor(
-    private readonly answers: readonly string[],
-    private readonly typed: 'after-prompt' | 'ahead-of-prompt' = 'after-prompt',
+    answers: readonly string[],
+    typed: 'after-prompt' | 'ahead-of-prompt' = 'after-prompt',
   ) {
     super();
+    this.answers = answers;
+    this.typed = typed;
   }
 
   override _read(): void {}
@@ -262,12 +268,11 @@ const stalledMilliseconds = 150;
 
 class TypingOnAfterTheAnswer extends AnsweringTerminal {
   private answered = 0;
+  private readonly afterTheAnswer: () => void;
 
-  constructor(
-    answers: readonly string[],
-    private readonly afterTheAnswer: () => void = () => undefined,
-  ) {
+  constructor(answers: readonly string[], afterTheAnswer: () => void = () => undefined) {
     super(answers);
+    this.afterTheAnswer = afterTheAnswer;
   }
 
   override setRawMode(mode: boolean): this {
@@ -693,7 +698,7 @@ const onTerminal = async (
     'python3',
     ['-I', '-c', ptyDriver, JSON.stringify({ ...launch, steps, seconds: 150 })],
     {
-      env: { PATH: process.env.PATH },
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
       stdio: [
         'ignore',
         'pipe',
@@ -844,7 +849,7 @@ describe('setup and login ceremonies', () => {
       const stdin = new StuckTerminal();
       const refused = await run(['setup'], { env: paths.env, stdin, stdinIsTTY: true });
       expect(refused.code, refused.err).toBe(2);
-      expect(refused.err.trim()).toBe(loginPassphraseRefusals.terminalRequired);
+      expect(refused.err.trim()).toBe(loginRefusalTexts.terminalRequired);
       expect(refused.err).not.toContain('--secret-fd');
       expect(stdin.reads).toBe(0);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
@@ -2474,7 +2479,7 @@ describe('setup and login ceremonies', () => {
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).toContain('Route otherwise unmatched approvals');
       expect(setup.err).not.toContain('Create recovery codes?');
-      expect(setup.err).toContain(loginPassphraseRefusals.terminalTimeout);
+      expect(setup.err).toContain(loginRefusalTexts.terminalTimeout);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -2559,7 +2564,7 @@ describe('setup and login ceremonies', () => {
       const setup = await pending;
       expect(setup.code, setup.err).toBe(2);
       expect(setup.err).toContain('Route otherwise unmatched approvals');
-      expect(setup.err).toContain(loginPassphraseRefusals.terminalTimeout);
+      expect(setup.err).toContain(loginRefusalTexts.terminalTimeout);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -2893,8 +2898,9 @@ describe('setup and login ceremonies', () => {
         /^stendar_credential_ncr_[0-9a-f]{32}_\S+\n$/u,
       );
       expect(decided.output).not.toContain('stendar_credential_');
-      const result = decided.output.slice(decided.output.lastIndexOf('{"kind":"decided"'));
-      expect(JSON.parse(result.trim())).toMatchObject({ kind: 'decided', outcome: 'accepted' });
+      expect(decided.output).toMatch(
+        /^kind: +decided\r\n(?:(?!kind:).+\r\n)*?outcome: +accepted\r$/mu,
+      );
     } finally {
       await release(paths);
     }
@@ -4012,8 +4018,8 @@ describe("the agent's own computer profile", () => {
   it('takes the typing that follows a confirmed profile change before it refuses an unreadable state directory, so a later read finds none of it', async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
-      await mkdir(join(paths.home, 'stendar'));
+      const state = join(paths.home, 'stendar-dev', 'state');
+      await mkdir(join(paths.home, 'stendar-dev'));
       await symlink(state, state);
       const stdin = new AnsweringTerminal([`yes\r${typedAfterAnAnswer}`]);
 
@@ -4094,7 +4100,7 @@ describe("the agent's own computer profile", () => {
     },
   );
 
-  it('records the agent computer profile once the person types yes to its four statements, with its state in ~/stendar/state', async () => {
+  it('records the agent computer profile once the person types yes to its four statements, with its state in ~/stendar-dev/state', async () => {
     const paths = await agentHome();
     try {
       await mkdir(join(paths.home, '.local', 'state', 'stendar'), { recursive: true, mode: 0o700 });
@@ -4115,7 +4121,7 @@ describe("the agent's own computer profile", () => {
         expect(setup.err).toContain(statement);
       }
       expect(setup.err).toContain("Type yes to use the agent's own computer profile: ");
-      const stateDirectory = join(paths.home, 'stendar', 'state');
+      const stateDirectory = join(paths.home, 'stendar-dev', 'state');
       expect(await recorded(paths.record)).toEqual({
         version: 'install-profile.v1',
         profile: 'agent-computer',
@@ -4147,7 +4153,7 @@ describe("the agent's own computer profile", () => {
         "The install profile did not change. To use the agent's own computer profile, run stendar setup --profile agent-computer again and type yes.",
       );
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(consentRefusalText('no-terminal'));
+      expect(piped.err).toContain(noTerminalText);
       expect(existsSync(paths.record)).toBe(false);
     } finally {
       await rm(paths.root, { recursive: true, force: true });
@@ -4157,7 +4163,7 @@ describe("the agent's own computer profile", () => {
   it('switches an enrolled install between profiles in one step and keeps its state directory', async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, '.local', 'state', 'stendar');
+      const state = join(paths.home, '.local', 'state', 'stendar-dev');
       await mkdir(state, { recursive: true, mode: 0o700 });
       await writeFile(join(state, 'product.sqlite'), '');
       await writeFile(join(paths.config, 'installation-trust.json'), '{}\n');
@@ -4203,10 +4209,10 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it('finds ~/stendar/state again when an enrolled install records the agent computer profile after its record was removed, even when the default directory exists', async () => {
+  it('finds ~/stendar-dev/state again when an enrolled install records the agent computer profile after its record was removed, even when the default directory exists', async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
+      const state = join(paths.home, 'stendar-dev', 'state');
       await mkdir(state, { recursive: true, mode: 0o700 });
       await writeFile(join(state, 'product.sqlite'), '');
       await mkdir(join(paths.home, '.local', 'state', 'stendar'), { recursive: true, mode: 0o700 });
@@ -4262,7 +4268,7 @@ describe("the agent's own computer profile", () => {
       });
 
       expect(piped.code).toBe(2);
-      expect(piped.err).toContain(consentRefusalText('no-terminal'));
+      expect(piped.err).toContain(noTerminalText);
       expect(declined.code).toBe(2);
       expect(declined.err).toContain('The install profile did not change.');
       expect(await readFile(paths.record, 'utf8')).toBe(record);
@@ -4310,11 +4316,11 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it("refuses the agent's own computer profile and records nothing when it cannot check ~/stendar/state for a database", async () => {
+  it("refuses the agent's own computer profile and records nothing when it cannot check ~/stendar-dev/state for a database", async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
-      await mkdir(join(paths.home, 'stendar'));
+      const state = join(paths.home, 'stendar-dev', 'state');
+      await mkdir(join(paths.home, 'stendar-dev'));
       await symlink(state, state);
 
       const setup = await run(['setup', '--profile', 'agent-computer'], {
@@ -4334,10 +4340,10 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it("refuses the agent's own computer profile and records nothing when ~/stendar/state holds a database that no record in the fresh config ties to this install", async () => {
+  it("refuses the agent's own computer profile and records nothing when ~/stendar-dev/state holds a database that no record in the fresh config ties to this install", async () => {
     const paths = await agentHome();
     try {
-      const state = join(paths.home, 'stendar', 'state');
+      const state = join(paths.home, 'stendar-dev', 'state');
       await mkdir(state, { recursive: true, mode: 0o700 });
       await writeFile(join(state, 'product.sqlite'), '');
 
@@ -5203,7 +5209,7 @@ describe('setup custody and the unlock passphrase', () => {
           { env: paths.env, stdin: new UnreadInput() },
         );
         expect(refused.code, refused.err).toBe(2);
-        expect(refused.err).toContain(loginPassphraseRefusals.terminalRequired);
+        expect(refused.err).toContain(loginRefusalTexts.terminalRequired);
       }
     } finally {
       await release(paths);
@@ -5237,7 +5243,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       const setup = await setupOnTerminal(paths, interactiveSetup(strongPassphrase));
       expect(setup.code, setup.output).toBe(0);
       expect(setup.answered).toBe(6);
-      expect(setup.output).toContain('"kind":"enrolled"');
+      expect(setup.output).toMatch(/^ *kind: +enrolled\r$/mu);
       expect(setup.output).not.toContain(strongPassphrase);
       expect(setup.output).not.toContain(unlockPassphrase);
     } finally {
@@ -5337,7 +5343,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       ]);
       expect(setup.code, setup.output).toBe(0);
       expect(setup.answered).toBe(7);
-      expect(setup.output).toContain('"kind":"enrolled"');
+      expect(setup.output).toMatch(/^ *kind: +enrolled\r$/mu);
     } finally {
       await release(paths);
     }
@@ -5402,7 +5408,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       expect(status.out).toContain('"runState":"stopped"');
       const again = await setupOnTerminal(paths, interactiveSetup(strongPassphrase));
       expect(again.code, again.output).toBe(0);
-      expect(again.output).toContain('"kind":"enrolled"');
+      expect(again.output).toMatch(/^ *kind: +enrolled\r$/mu);
     } finally {
       await release(paths);
     }
@@ -5420,7 +5426,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       expect(interrupted.answered).toBe(5);
       const again = await setupOnTerminal(paths, interactiveSetup(strongPassphrase));
       expect(again.code, again.output).toBe(0);
-      expect(again.output).toContain('"kind":"enrolled"');
+      expect(again.output).toMatch(/^ *kind: +enrolled\r$/mu);
     } finally {
       await release(paths);
     }

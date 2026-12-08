@@ -70,8 +70,8 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
-import { noActiveGrants } from './control-change-no-active-grants.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -341,6 +341,7 @@ const requestPolicyChange = async (
 ): Promise<ControlChangeRequestV2> => {
   const owner = createControlChangeOwner({
     activeGrants: noActiveGrants,
+    proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
     clock: ownerClock,

@@ -14,6 +14,22 @@ stendar --help
 stendar --version
 ```
 
+## How results print
+
+A command prints its result on stdout and its messages to you on stderr. When stdout is a terminal, the result shows one field per line, as `name: value`. A field that holds a list or an object shows its entries under its name, one level deeper, and each list entry starts with `-`. An empty list shows as `[]`, an empty object as `{}`, and empty text as `""`. Field names, codes, and values keep the spelling of the JSON form. A name or a text value made of printable ASCII with no space, quote, or backslash shows as it is, unless it is spelled like a JSON number, `true`, `false`, or `null`, or starts with `[` or `{`. Any other name or text value shows in double quotes, with JSON escapes for line breaks, quotes, backslashes, and every character outside printable ASCII. So a value cannot add a line, move the cursor, or change the terminal, and quotes show where a text value with spaces starts and ends. Past 32 levels of nesting, the entry says to run the command with `--json`.
+
+```text
+kind:         daemon-status
+runState:     running
+bootIdentity: known
+```
+
+When stdout is a pipe or a file, or when you pass `--json`, each result is one JSON line, as an agent or a script reads it. An agent or a script that parses a result passes `--json`, because some agent tools run commands in a terminal. The guides write results in that JSON form. At a terminal, `{"kind":"paired","channelId":"mch_..."}` shows as a `kind` line that says `paired` and a `channelId` line. `stendar evidence verify` prints its report as indented JSON in every case.
+
+```bash
+stendar daemon status --json
+```
+
 ## Enroll the first human
 
 ```bash
@@ -86,7 +102,19 @@ The issued secret appears once, on stderr when stderr is a terminal or on the de
 - `requests decide --accept` also needs stderr on a terminal to show the terms, so `--output-fd` does not let it accept with stderr redirected.
 - If the secret cannot be shown after acceptance, the command exits `3` and prints the credential ID and `stendar credential revoke <credential-id>`. Revoke it and issue a new credential.
 
-JSON output and audit records contain the credential ID, not the secret.
+Command results and audit records contain the credential ID, not the secret.
+
+### Turn card approvals on or off
+
+```bash
+stendar credential card-approvals <credential-id> --on
+stendar credential card-approvals <credential-id> --on --cap 100 --for 8h
+stendar credential card-approvals <credential-id> --off
+```
+
+The command changes whether an approval card in the agent's app can decide for one agent credential. Give exactly one of `--on` and `--off`. `--cap <amount>` and `--for <duration>` go only with `--on`. `--for` takes the same durations as `--expires-in`, up to `365d`. Before the setting turns on, the command prints a warning that says what the credential's holder could approve and until when. It prints `{"kind": "set"}` with the new setting and exits `0`. `--off` works for any unrevoked, unexpired credential, with or without the card scope, and whatever the daemon's clock says. The command reads only that credential's setting from the daemon, so it works however many agent credentials the daemon lists. When card approvals are already off, `--off` prints the stored setting with no new version. `--on` for a credential without the card scope gets `not_eligible`. A revoked, expired, or unknown credential gets `unknown_credential`, and a change made by another command in between gets `version_conflict`. While the daemon's clock is not trusted, `--on` reads `clock_uncertain` and says when to run it again. Each of these exits `2` and changes nothing. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) explains the setting.
+
+`stendar credential list` adds `cardApprovals` to each unrevoked credential, except an expired credential that holds the card scope. Its `state` is `not_eligible` for a credential without the card scope. Otherwise `state` is `on`, `off`, `ended`, or `unknown`, and `approvals` and `version` hold the stored setting. `approvals` is either `{"kind": "off"}`, or `on` with the agent's `cap` and its `endsAt` time. The state is `unknown` when the setting is on and the daemon's clock is not trusted, because the daemon cannot tell whether the end time has passed. When the CLI cannot read the settings, the state is `not_checked` and stderr says so.
 
 ### Accept a request at the terminal
 
@@ -110,7 +138,7 @@ When the summary and the rows after it do not fit on one screen, the command sho
 
 A screen is the terminal's size, up to 80 columns and 24 rows. When the terminal reports no usable size, the command uses 80 columns and 24 rows. It chooses the screens for the terminal's size when it shows the first one.
 
-At a terminal, the command then asks you to type `yes`, and anything else leaves the request undecided. The prompt follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal). `--reject` needs no terminal. `stendar requests show <request-id>` prints the full request as JSON.
+At a terminal, the command then asks you to type `yes`, and anything else leaves the request undecided. The prompt follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal). `--reject` needs no terminal. `stendar requests show <request-id>` prints the full request.
 
 In each of these cases, the command exits `2` with `requests-decide-declined` and leaves the request undecided:
 
@@ -134,7 +162,7 @@ stendar mcp remote rotate <name>
 stendar mcp remote revoke <name>
 ```
 
-`stendar mcp setup` connects an AI client that starts `stendar-mcp-stdio` on this machine. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
+`stendar mcp setup` connects an AI client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. When `setup` or `remote add` runs again for a name, it revokes every unrevoked credential that the daemon lists with that name for the same OS account. Its result lists the ones other than the credential file's in `replacedCredentials`. It revokes the credential file's credential only when the daemon lists it under that name and account, and it exits `3` when it cannot list them. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
 
 ## Connect a provider account
 
@@ -186,7 +214,7 @@ stendar recovery-codes invalidate
 stendar recover
 ```
 
-Replacing the set invalidates every prior recovery code. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
+Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
 
 ## Read and export audit evidence
 
@@ -214,7 +242,7 @@ stendar diagnostics clear
 - An entry never contains the refused value.
 - A path keeps only field names that the operation's output contract declares. Any other key, such as an account ID or a file path used as a key, appears as `[redacted]`, and so does a declared name that looks like a secret or exceeds 128 characters.
 - An unknown reference exits `2`. When no readable entry has the reference and some entry in the file cannot be read, the command says so and exits `3`, because the entry may be the unreadable one.
-- The file keeps the newest 1,000 entries. `stendar diagnostics clear` deletes it.
+- The file keeps the newest 1,000 entries. `stendar diagnostics clear` deletes it, empties the daemon log, and deletes the [call record](/guides/troubleshooting/#check-what-the-daemon-answered-an-agent).
 
 The daemon writes these entries to `diagnostics.v1.jsonl` in the state directory, readable only by your OS account, and also writes each entry to its stderr log. A failed write to the file does not change the result the client receives.
 
@@ -382,6 +410,7 @@ Stderr says to run the command again only when a second run cannot make the chan
 - `stendar recovery-codes replace` replaces the set again, so you end with a set you have seen.
 - `stendar recovery-codes invalidate` leaves the set invalid.
 - `stendar emergency self-stop` enables or disables self-stop for the same principal again, so the setting ends as you asked.
+- `stendar emergency revoke-authority` changes nothing once the grant is revoked and answers `none_active`.
 - `stendar recover` with the same recovery code cannot recover twice, because the first recovery used up the code.
 - `stendar setup` answers `Already initialized` and enrolls no second human when the enrollment completed.
 
@@ -439,9 +468,9 @@ stendar doctor --secret-fd <fd>
 
 When the relay is on, doctor also [fetches the phone page files from the relay](/guides/troubleshooting/#phone-page). Doctor keeps the report on your machine. The login records its usual state, such as the login throttle. Doctor applies no fixes.
 
-Stdout carries the report as one JSON line, `{"kind":"doctor","parts":[...]}`. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
+Stdout carries the report `{"kind":"doctor","parts":[...]}`, which a terminal shows one field per line, as [How results print](#how-results-print) describes. Each part has its `kind`, `state`, typed `cause`, and `needsAction`, and a part with a next step carries one `step`. A part can also carry `subjectId`, `subjectLabel`, `count`, and `ageSeconds`.
 
-Stderr carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.` A report longer than 4,000 characters adds a line that suggests email to support@stendar.com instead of the contact form.
+On the agent's own computer profile, stderr starts with the install profile lines. Stderr then carries one `<kind> <cause>: <step>` line for each part that needs action, without the step when the part has none, then `Review this report before you send it to anyone.`
 
 Doctor exits `0` only when it read the daemon's parts and no part needs action. Otherwise it exits `5` and prints the report as the `result` of the `{"requestId", "result"}` envelope. A daemon that is down always gives `5`, because doctor cannot read its parts.
 

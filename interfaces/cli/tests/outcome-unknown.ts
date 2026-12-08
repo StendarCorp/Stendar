@@ -6,9 +6,9 @@ import {
 } from '@stendar/client-protocol';
 import { describe, expect, it } from 'vitest';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
-import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import { InvocationOutcomeUnknown } from '../src/integration/outcome-unknown.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const listenerStatus = {
   MALFORMED_RESPONSE: 500,
@@ -85,7 +85,7 @@ export const enrollmentRequest = (requestId: string, createdHere: boolean): Next
     `${createdHere ? `This command created enrollment request ${requestId}. Do not run stendar connections add coinbase again: that creates a second enrollment request. ` : ''}Check the request with: stendar connections requests. If request ${requestId} still waits for its key, finish it with: stendar connections fulfill ${requestId}. A request is fulfilled at most once.`,
   );
 
-export const recordedUnderKey = (operationId: string, idempotencyKey: string): string =>
+const recordedUnderKey = (operationId: string, idempotencyKey: string): string =>
   `Stendar also keeps a record of this change under its idempotency key: read it with: stendar operation-recover ${operationId} ${idempotencyKey} --login. An answer of record-unknown does not show that it failed.`;
 
 export const decideCreatedRequest = (requestId: string, also?: string): NextStep =>
@@ -103,7 +103,7 @@ export const credentialReceiptCheck = (requestId: string): string =>
 export const createdRequestId = `ccr_${'d'.repeat(32)}`;
 
 const noSameTermsAnswer: Readonly<Record<string, unknown>> = {
-  [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
+  [CONTROL_CHANGE_SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
 };
 
 export const createdRequestAnswers: Readonly<Record<string, unknown>> = {
@@ -255,36 +255,59 @@ const lifecycles = [
   { recoverable: true, lifecycle: 'a recovery record under its key' },
 ] as const;
 
+type Lifecycle = (typeof lifecycles)[number];
+
 export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
   rows: readonly Row[],
   runCommand: (row: Row, failWrite: WriteFailure) => Promise<ObservedWrite>,
-  attempts: 1 | 2 = 1,
+  table: {
+    readonly attempts: 1 | 2;
+    readonly firstRow: 'proves-the-shared-report' | 'one-test-like-the-rest';
+  },
 ): void => {
-  describe.each(rows)('$command', (row) => {
-    describe.each(lifecycles)('when its change has $lifecycle', ({ recoverable }) => {
-      it.each(postHandlerAnswers)(
-        attempts === 1
-          ? 'reports a $status $code on its change as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6'
-          : 'retries its change once with the same identity, then reports a second $status $code as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6',
-        async (answer) => {
-          const observed = await runCommand(row, (operationId, identity) =>
-            outcomeUnknownAt(answer, operationId, identity, recoverable),
-          );
+  const { attempts } = table;
+  const reportsTheLostAnswer = (
+    tableRows: readonly Row[],
+    shown: {
+      readonly lifecycles: readonly Lifecycle[];
+      readonly answers: readonly PostHandlerAnswer[];
+    },
+  ): void => {
+    describe.each(tableRows)('$command', (row) => {
+      describe.each(shown.lifecycles)('when its change has $lifecycle', ({ recoverable }) => {
+        it.each(shown.answers)(
+          attempts === 1
+            ? 'reports a $status $code on its change as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6'
+            : 'retries its change once with the same identity, then reports a second $status $code as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6',
+          async (answer) => {
+            const observed = await runCommand(row, (operationId, identity) =>
+              outcomeUnknownAt(answer, operationId, identity, recoverable),
+            );
 
-          expect(observed.writeKeys).toHaveLength(attempts);
-          expect(new Set(observed.writeKeys).size).toBe(1);
-          expectOutcomeUnknown(observed, {
-            answer,
-            operationId: row.write,
-            idempotencyKey: observed.writeKeys[0] ?? null,
-            next: row.next,
-            recoverable,
-            ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
-          });
-        },
-      );
+            expect(observed.writeKeys).toHaveLength(attempts);
+            expect(new Set(observed.writeKeys).size).toBe(1);
+            expectOutcomeUnknown(observed, {
+              answer,
+              operationId: row.write,
+              idempotencyKey: observed.writeKeys[0] ?? null,
+              next: row.next,
+              recoverable,
+              ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
+            });
+          },
+        );
+      });
     });
+  };
 
+  const reportRows = table.firstRow === 'proves-the-shared-report' ? rows.slice(0, 1) : [];
+  reportsTheLostAnswer(reportRows, { lifecycles, answers: postHandlerAnswers });
+  reportsTheLostAnswer(rows.slice(reportRows.length), {
+    lifecycles: lifecycles.filter((entry) => entry.recoverable),
+    answers: postHandlerAnswers.slice(0, 1),
+  });
+
+  describe.each(reportRows)('$command', (row) => {
     it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as command-failed PROTOCOL_ERROR', async () => {
       const observed = await runCommand(row, refusedBeforeHandler);
 

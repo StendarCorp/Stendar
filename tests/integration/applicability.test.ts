@@ -3,12 +3,17 @@ import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { withWorkspaceFixture } from '../workspace-fixture.js';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const REPO_ROOT = resolve(process.cwd());
 
 function ciLaneFixtureEnv(lane: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { CI: 'true', STENDAR_TEST_LANE: lane };
-  for (const name of ['PATH', 'HOME', 'TMPDIR', 'PNPM_HOME'] as const) {
+  const env: NodeJS.ProcessEnv = {
+    ...isolatedChildEnvironment(),
+    CI: 'true',
+    STENDAR_TEST_LANE: lane,
+  };
+  for (const name of ['PATH', 'TMPDIR'] as const) {
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }

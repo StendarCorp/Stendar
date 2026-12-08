@@ -1,8 +1,16 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { importedSourceFile } from './owner-modules.ts';
 import type { Context, Definition, Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
-import { binding, nameOrValue } from './scope-binding.ts';
+import {
+  binding,
+  calleePath,
+  hasDescendant,
+  namedCall,
+  nameOrValue,
+  staticString,
+  unwrapped,
+} from './scope-binding.ts';
 
 const applicabilityModule = resolve(import.meta.dirname, '../../tests/applicability');
 const testContext = Symbol('test context');
@@ -30,6 +38,15 @@ const testNames: ReadonlySet<unknown> = new Set([
   'fdescribe',
 ]);
 const conditionalMethods: ReadonlySet<unknown> = new Set(['skipIf', 'runIf']);
+const childProcessCalls: ReadonlySet<unknown> = new Set([
+  'spawn',
+  'spawnSync',
+  'exec',
+  'execSync',
+  'execFile',
+  'execFileSync',
+  'fork',
+]);
 const forbiddenMethods: ReadonlySet<unknown> = new Set(['only', 'skip', 'todo']);
 
 const testCallees: ReadonlySet<unknown> = new Set(['it', 'test']);
@@ -661,9 +678,329 @@ function unbudgetedCompile(node: Node, sourceCode: SourceCode): boolean {
   return enclosing !== undefined;
 }
 
+interface Matcher {
+  readonly negated: boolean;
+  readonly name: unknown;
+  readonly arguments: readonly Node[];
+}
+
+function matcherOf(assertion: NodeOf<'CallExpression'>): Matcher | undefined {
+  let current: Node = assertion;
+  const names: unknown[] = [];
+  while (current.parent?.type === 'MemberExpression' && current.parent.object === current) {
+    current = current.parent;
+    names.push(memberName(current));
+  }
+  const call = current.parent;
+  if (call?.type !== 'CallExpression' || call.callee !== current) return undefined;
+  const negated = names.slice(0, -1).filter((name) => name === 'not').length % 2 === 1;
+  return { negated, name: names.at(-1), arguments: call.arguments };
+}
+
+const equalityMatchers: ReadonlySet<unknown> = new Set([
+  'toBe',
+  'toEqual',
+  'toStrictEqual',
+  'toMatchObject',
+]);
+
+const setupHooks: ReadonlySet<unknown> = new Set(['beforeAll', 'beforeEach']);
+
+function hookedSuite(test: Node, sourceCode: SourceCode): boolean {
+  for (let current = test.parent; current; current = current.parent) {
+    const body =
+      current.type === 'Program'
+        ? current.body
+        : functionExpression(current) && current.body.type === 'BlockStatement'
+          ? current.body.body
+          : [];
+    const hooked = body.some(
+      (statement) =>
+        statement.type === 'ExpressionStatement' &&
+        statement.expression.type === 'CallExpression' &&
+        setupHooks.has(frameworkReference(statement.expression.callee, sourceCode)[0]),
+    );
+    if (hooked) return true;
+  }
+  return false;
+}
+
+function enclosingTest(node: Node, sourceCode: SourceCode): Node | undefined {
+  for (let current = node.parent; current; current = current.parent) {
+    if (testCallback(current, sourceCode)) return current;
+  }
+  return undefined;
+}
+
+function moduleNamespace(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  const current = unwrapped(node);
+  if (current?.type !== 'Identifier') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  if (definition?.type === 'ImportBinding')
+    return definition.node.type === 'ImportNamespaceSpecifier';
+  if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
+    return false;
+  const init = unwrapped(definition.node.init);
+  return init?.type === 'AwaitExpression' && unwrapped(init.argument)?.type === 'ImportExpression';
+}
+
+function booleanLiteral(node: Node | undefined): unknown {
+  return node?.type === 'Literal' && typeof node.value === 'boolean' ? node.value : undefined;
+}
+
+function assertsFalse(matcher: Matcher): boolean {
+  if (matcher.name === 'toBeFalsy') return !matcher.negated;
+  if (matcher.name === 'toBeTruthy') return matcher.negated;
+  if (matcher.name !== 'toBe' && matcher.name !== 'toEqual' && matcher.name !== 'toStrictEqual')
+    return false;
+  return booleanLiteral(matcher.arguments[0]) === matcher.negated;
+}
+
+const inspectionCalls: ReadonlySet<unknown> = new Set(['Object.keys', 'Reflect.has']);
+
+function inspectionCall(
+  node: Node | null | undefined,
+  name: string,
+): NodeOf<'CallExpression'> | undefined {
+  const current = unwrapped(node);
+  return current?.type === 'CallExpression' && calleePath(current.callee) === name
+    ? current
+    : undefined;
+}
+
+function assertsAbsence(assertion: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean {
+  const matcher = matcherOf(assertion);
+  const subject = unwrapped(assertion.arguments[0]);
+  if (!matcher || !subject) return false;
+  if (namedCall(subject, 'existsSync')) return assertsFalse(matcher);
+  const has = inspectionCall(subject, 'Reflect.has');
+  if (has) return moduleNamespace(has.arguments[0], sourceCode) && assertsFalse(matcher);
+  if (subject.type === 'BinaryExpression' && subject.operator === 'in')
+    return moduleNamespace(subject.right, sourceCode) && assertsFalse(matcher);
+  if (matcher.name === 'toContain')
+    return (
+      matcher.negated &&
+      moduleNamespace(inspectionCall(subject, 'Object.keys')?.arguments[0], sourceCode)
+    );
+  if (matcher.name === 'toHaveProperty')
+    return matcher.negated && moduleNamespace(subject, sourceCode);
+  if (matcher.name === 'toBeUndefined')
+    return (
+      !matcher.negated &&
+      subject.type === 'MemberExpression' &&
+      moduleNamespace(subject.object, sourceCode)
+    );
+  return false;
+}
+
+function assertionHelper(node: NodeOf<'CallExpression'>, names: readonly unknown[]): boolean {
+  const path = calleePath(node.callee) ?? names[0];
+  return typeof path === 'string' && /^(?:assert|expect)/u.test(path);
+}
+
+const pathModules: ReadonlySet<unknown> = new Set(
+  ['fs', 'fs/promises', 'path', 'url'].flatMap((name) => [name, `node:${name}`]),
+);
+
+function inspection(callee: Node, sourceCode: SourceCode): boolean {
+  if (inspectionCalls.has(calleePath(callee))) return true;
+  const root = callee.type === 'MemberExpression' ? unwrapped(callee.object) : callee;
+  if (root?.type !== 'Identifier') return false;
+  const definition = binding(root, sourceCode)?.defs[0];
+  return (
+    definition?.type === 'ImportBinding' &&
+    definition.parent?.type === 'ImportDeclaration' &&
+    pathModules.has(definition.parent.source.value)
+  );
+}
+
+function productionImport(definition: Definition, filename: string): boolean {
+  if (definition.type !== 'ImportBinding' || definition.parent?.type !== 'ImportDeclaration')
+    return false;
+  const specifier = definition.parent.source.value;
+  if (specifier.startsWith('@stendar/')) return true;
+  return /[/\\]src[/\\]/u.test(importedSourceFile(specifier, filename) ?? '');
+}
+
+function productionVariable(node: Node | null | undefined, context: Context) {
+  const callee = unwrapped(node);
+  if (callee?.type !== 'Identifier') return undefined;
+  const variable = binding(callee, context.sourceCode);
+  const definition = variable?.defs[0];
+  return definition && productionImport(definition, context.filename) ? variable : undefined;
+}
+
+function productionCall(
+  node: Node | null | undefined,
+  context: Context,
+  visited: Set<Node> = new Set(),
+) {
+  let current = unwrapped(node);
+  if (current?.type === 'AwaitExpression') current = unwrapped(current.argument);
+  if (!current || visited.has(current)) return undefined;
+  visited.add(current);
+  if (current.type === 'Identifier') {
+    const definition = binding(current, context.sourceCode)?.defs[0];
+    if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
+      return undefined;
+    if (definition.parent?.type !== 'VariableDeclaration' || definition.parent.kind !== 'const')
+      return undefined;
+    return productionCall(definition.node.init, context, visited);
+  }
+  if (current.type !== 'CallExpression') return undefined;
+  const variable = productionVariable(current.callee, context);
+  return variable ? { variable, call: current } : undefined;
+}
+
+function sameArguments(
+  left: NodeOf<'CallExpression'>,
+  right: NodeOf<'CallExpression'>,
+  sourceCode: SourceCode,
+): boolean {
+  return (
+    left.arguments.length === right.arguments.length &&
+    left.arguments.every(
+      (argument, index) =>
+        sourceCode.getText(argument) === sourceCode.getText(right.arguments[index]),
+    )
+  );
+}
+
+function sourceStem(specifier: unknown, filename: string): string | undefined {
+  return importedSourceFile(specifier, filename)?.replace(/\.[cm]?[jt]sx?$/u, '');
+}
+
+function testSubject(filename: string): string {
+  return basename(filename).replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/u, '');
+}
+
 const plugin: Plugin = {
   meta: { name: 'test-policy' },
   rules: {
+    'mocked-subject': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          mocked:
+            'Found vi.{{method}} of {{specifier}}, the module this test file is named for, while the file imports it. The test then checks the mock, not the code. Drive the real module through its interface, and replace only a declared boundary it depends on, such as the clock, the file system or the network. A suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        const subject = testSubject(context.filename);
+        const imported = new Set<string>();
+        const mocks: {
+          node: NodeOf<'CallExpression'>;
+          method: 'mock' | 'doMock';
+          specifier: string;
+          stem: string;
+        }[] = [];
+        const remember = (specifier: unknown) => {
+          const stem = sourceStem(specifier, context.filename);
+          if (stem !== undefined) imported.add(stem);
+        };
+        return {
+          ImportDeclaration(node) {
+            if (node.importKind !== 'type') remember(node.source.value);
+          },
+          ImportExpression(node) {
+            remember(staticString(node.source, context.sourceCode));
+          },
+          CallExpression(node) {
+            const names = frameworkReference(node.callee, context.sourceCode);
+            const method = names[1];
+            if (names[0] !== 'vi' || (method !== 'mock' && method !== 'doMock')) return;
+            const specifier = staticString(node.arguments[0], context.sourceCode);
+            const stem = sourceStem(specifier, context.filename);
+            if (typeof specifier === 'string' && stem !== undefined)
+              mocks.push({ node, method, specifier, stem });
+          },
+          'Program:exit'() {
+            for (const mock of mocks) {
+              if (!imported.has(mock.stem) || basename(mock.stem) !== subject) continue;
+              context.report({
+                node: mock.node,
+                messageId: 'mocked',
+                data: { method: mock.method, specifier: mock.specifier },
+              });
+            }
+          },
+        };
+      },
+    },
+    'absence-only': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          absent:
+            'Found a test that runs no code under test and only asserts that a path, export or module member does not exist. Bringing removed code back would be a decision, not a regression, so this test guards nothing. Delete it, or assert the behavior that callers rely on instead, such as the result of the code that replaced it. A suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        const tests = new Map<Node, { absent: number; other: number; actions: number }>();
+        return {
+          CallExpression(node) {
+            const test = enclosingTest(node, context.sourceCode);
+            if (!test) return;
+            const counts = tests.get(test) ?? { absent: 0, other: 0, actions: 0 };
+            tests.set(test, counts);
+            const names = frameworkReference(node.callee, context.sourceCode);
+            if (names[0] === 'expect') {
+              if (names.length > 2 || (names.length === 2 && names[1] !== 'soft')) return;
+              if (assertsAbsence(node, context.sourceCode)) counts.absent += 1;
+              else counts.other += 1;
+            } else if (assertionHelper(node, names)) counts.other += 1;
+            else if (!inspection(node.callee, context.sourceCode)) counts.actions += 1;
+          },
+          'Program:exit'() {
+            for (const [test, counts] of tests) {
+              if (counts.absent === 0 || counts.other > 0 || counts.actions > 0) continue;
+              if (!hookedSuite(test, context.sourceCode))
+                context.report({ node: test, messageId: 'absent' });
+            }
+          },
+        };
+      },
+    },
+    'expected-from-subject': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          derived:
+            'Found an expected value that calls {{name}} with the same arguments as the asserted value. A wrong result then matches itself. Write the expected value out as a literal from the contract, a protocol or an independent example. To prove a relation such as order independence, compare calls on different inputs. A suppression comment is not the fix.',
+        },
+      },
+      create(context) {
+        return {
+          CallExpression(node) {
+            const names = frameworkReference(node.callee, context.sourceCode);
+            if (names[0] !== 'expect' || names.length !== 1) return;
+            const matcher = matcherOf(node);
+            if (!matcher || matcher.negated || !equalityMatchers.has(matcher.name)) return;
+            const actual = productionCall(node.arguments[0], context);
+            if (!actual) return;
+            const recomputes = (current: Node) => {
+              const expected = productionCall(current, context);
+              return (
+                expected !== undefined &&
+                expected.call !== actual.call &&
+                expected.variable === actual.variable &&
+                sameArguments(expected.call, actual.call, context.sourceCode)
+              );
+            };
+            const argument = matcher.arguments.find((entry) => hasDescendant(entry, recomputes));
+            if (!argument) return;
+            context.report({
+              node: argument,
+              messageId: 'derived',
+              data: { name: context.sourceCode.getText(actual.call.callee) },
+            });
+          },
+        };
+      },
+    },
     'cli-tree-once': {
       meta: {
         type: 'problem',
@@ -765,6 +1102,66 @@ const plugin: Plugin = {
               messageId: 'untyped',
               data: { name: [...modifiers, names.at(-1)].join('.') },
             });
+          },
+        };
+      },
+    },
+    'child-home': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          homeless:
+            "Found a child process environment that sets neither HOME nor a spread environment. The child then finds the developer's real home from the account database, outside the temporary home that tests/isolated-home.ts gives the run, and can reach the real Stendar install. Spread isolatedChildEnvironment() from tests/isolated-home.ts into it. A suppression comment is not the fix.",
+        },
+      },
+      create(context) {
+        const sourceCode = context.sourceCode;
+        const environments = (node: Node | null | undefined, seen: Set<Node>): Node[] => {
+          const current = unwrapped(node);
+          if (!current || seen.has(current)) return [];
+          seen.add(current);
+          if (current.type === 'ObjectExpression') return [current];
+          if (current.type === 'LogicalExpression')
+            return [...environments(current.left, seen), ...environments(current.right, seen)];
+          if (current.type === 'ConditionalExpression')
+            return [
+              ...environments(current.consequent, seen),
+              ...environments(current.alternate, seen),
+            ];
+          if (current.type !== 'Identifier') return [];
+          const definition = binding(current, sourceCode)?.defs[0];
+          return definition?.type === 'Variable' &&
+            definition.parent?.type === 'VariableDeclaration' &&
+            definition.parent.kind === 'const' &&
+            definition.node.type === 'VariableDeclarator' &&
+            definition.node.id.type === 'Identifier'
+            ? environments(definition.node.init, seen)
+            : [];
+        };
+        const homeless = (environment: Node): boolean =>
+          environment.type === 'ObjectExpression' &&
+          environment.properties.every(
+            (property) =>
+              property.type !== 'SpreadElement' &&
+              (property.computed || nameOrValue(property.key) !== 'HOME'),
+          );
+        return {
+          CallExpression(node) {
+            if (!childProcessCalls.has(calleePath(node.callee)?.split('.').at(-1))) return;
+            for (const argument of node.arguments) {
+              const options = unwrapped(argument);
+              if (options?.type !== 'ObjectExpression') continue;
+              for (const property of options.properties) {
+                if (property.type === 'SpreadElement' || property.computed) continue;
+                if (nameOrValue(property.key) !== 'env') continue;
+                const value = property.shorthand ? property.key : property.value;
+                for (const environment of environments(value, new Set())) {
+                  if (homeless(environment))
+                    context.report({ node: environment, messageId: 'homeless' });
+                }
+              }
+            }
           },
         };
       },

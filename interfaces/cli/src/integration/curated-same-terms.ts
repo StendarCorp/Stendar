@@ -93,7 +93,7 @@ export const withdrawalOutcome = (input: {
   }
 };
 
-export type SameTermsDeclinedResult =
+type SameTermsDeclinedResult =
   | { readonly kind: 'same-terms-grant-active'; readonly sameTermsActive: readonly string[] }
   | {
       readonly kind: 'requests-decide-declined';

@@ -14,6 +14,7 @@ const families = {
   'authority.emergency.list': 'authority',
   'authority.emergency.self-stop.enable': 'authority',
   'authority.emergency.self-stop.disable': 'authority',
+  'authority.emergency.grant.revoke': 'authority',
   'authority.approval-settings.read': 'authority',
   'authority.approval-settings.set': 'authority',
   'authority.policy.read': 'policy',
@@ -23,23 +24,28 @@ const families = {
   'authority.proposal-card.answer': 'authority',
   'authority.card-approval-cap.read': 'authority',
   'authority.card-approval-cap.set': 'authority',
+  'authority.agent-card-approvals.list': 'authority',
+  'authority.agent-card-approvals.set': 'authority',
 } as const;
 
 const humanOnly = [
   'authority.emergency.resume',
   'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
+  'authority.emergency.grant.revoke',
   'authority.approval-settings.read',
   'authority.approval-settings.set',
   'authority.standing-authorization.revoke',
   'authority.card-approval-cap.read',
   'authority.card-approval-cap.set',
+  'authority.agent-card-approvals.list',
+  'authority.agent-card-approvals.set',
 ];
 
 const agentOnly = ['authority.proposal-card.read', 'authority.proposal-card.answer'];
 
 describe('financial authority operation contracts', () => {
-  it('pass the operation contract boundary schema for the fourteen canonical financial authority operations', () => {
+  it('pass the operation contract boundary schema for the seventeen canonical financial authority operations', () => {
     expect(financialAuthorityOperationScopeSources.map((contract) => contract.operationId)).toEqual(
       Object.keys(families).map((operationId) => OperationIdSchema.parse(operationId)),
     );
@@ -90,7 +96,7 @@ describe('financial authority operation contracts', () => {
     });
   });
 
-  it('restrict resume, settings, the card cap, and revocation to a human session, and the card operations to an agent, while every other operation admits any verified principal', () => {
+  it('restrict resume, settings, the card cap, agent card approvals, and revocation to a human session, and the card operations to an agent, while every other operation admits any verified principal', () => {
     for (const contract of financialAuthorityOperationScopeSources) {
       const access = humanOnly.includes(contract.operationId)
         ? { audience: 'human', principalClass: 'human-session' }

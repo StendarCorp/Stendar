@@ -7,14 +7,12 @@ import { requireLane } from '../../../tests/applicability.js';
 import { matching } from '../../../tests/matchers.js';
 import { Secret } from '@stendar/control/resources';
 import {
-  cancelledAnswerMessage,
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
   rawTerminalAvailable,
   readCommandSecret,
   readProtectedLine,
   readRawTerminalLine,
-  stillArrivingMessage,
   wipedOnFailure,
   withProtectedTerminalPrompt,
   type ProtectedTerminalMode,
@@ -26,19 +24,21 @@ import {
   refusedWithNothingUnread,
   typedAheadRuling,
 } from '../src/integration/secret-input.js';
-import { mismatchedLoginPassphraseMessage } from '../src/integration/login-passphrase.js';
 import {
-  inputEndedText,
-  nothingUnread,
+  cancelledAnswerText,
   cancelledSecretText,
+  inputEndedText,
+  mismatchedLoginPassphraseText,
+  nothingUnread,
+  onceTheCommandReads,
   PipedInput,
+  stillArrivingText,
   trackSecretAllocations,
   trackSecretBuffers,
   trackTypedByteArrays,
   TypedTerminal,
   UnreadInput,
   UnrestorableTerminal,
-  onceTheCommandReads,
   unreadAfterTheCommand,
   unshownAnswerText,
   written,
@@ -107,11 +107,13 @@ type ModeStep = 'switches' | 'ignores' | 'throws';
 class ModeTerminal extends UnreadInput {
   readonly rawModes: boolean[] = [];
   isRaw: boolean;
+  private readonly steps: { readonly enter: ModeStep; readonly restore: ModeStep };
   constructor(
-    private readonly steps: { readonly enter: ModeStep; readonly restore: ModeStep },
+    steps: { readonly enter: ModeStep; readonly restore: ModeStep },
     initiallyRaw = false,
   ) {
     super();
+    this.steps = steps;
     this.isRaw = initiallyRaw;
   }
   setRawMode(mode: boolean): this {
@@ -170,10 +172,14 @@ describe('the protected terminal secret prompt', () => {
     expect(shown.text()).toBe('Credential: \n');
   });
 
-  it.each(['ignores', 'throws'] as const)(
-    'refuses with the protected-terminal refusal, writes no prompt, leaves the typing unread, and restores the prior mode when the terminal %s the switch to raw mode',
-    async (enter) => {
-      const terminal = new ModeTerminal({ enter, restore: 'switches' });
+  it.each([
+    ['ignores', 'switches'],
+    ['throws', 'switches'],
+    ['throws', 'throws'],
+  ] as const)(
+    'refuses with the protected-terminal refusal, writes no prompt, leaves the typing unread, and leaves the terminal in its prior mode when the terminal %s the switch to raw mode and %s the switch back',
+    async (enter, restore) => {
+      const terminal = new ModeTerminal({ enter, restore });
       const output = rawStateAtEachWrite(terminal);
 
       const read = await readAtTerminal(terminal, output.stream);
@@ -472,7 +478,7 @@ describe('a protected terminal line read while typed-ahead input keeps arriving'
       const line = await advancedPastDrainLimit(rawLine(terminal, prompted.stream, 'discard'));
 
       expect({ line, prompt: prompted.text(), closed: terminal.destroyed }).toEqual({
-        line: `rejected: ${stillArrivingMessage}`,
+        line: `rejected: ${stillArrivingText}`,
         prompt: '',
         closed: true,
       });
@@ -529,6 +535,30 @@ describe('the protected terminal secret prompt when the terminal mode cannot be 
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     expect(tracking.counts().tracked).toBeGreaterThan(1);
     expect(tracking.counts().unwiped).toBe(0);
+  });
+
+  it('dies with only the restore failure when restoring the prior mode throws after Ctrl-C cancelled the read', async () => {
+    const exit = await Effect.runPromiseExit(
+      readCommandSecret({
+        stdin: new UnrestorableTerminal(['\u0003']),
+        stderr: written().stream,
+        stdinIsTTY: true,
+        secretFd: undefined,
+        login: true,
+        prompt: 'Login passphrase: ',
+        readFileDescriptor: () => {
+          throw new Error('this read uses the terminal');
+        },
+        readLimit: 8192,
+        typedAhead: typedAheadRuling('keep'),
+      }),
+    );
+
+    expect(
+      Exit.isFailure(exit)
+        ? exit.cause.reasons.filter(Cause.isDieReason).map((reason) => String(reason.defect))
+        : [],
+    ).toEqual(['Error: the terminal mode could not be restored']);
   });
 
   it('hands the completed read to discard and still dies when restoring the prior mode throws', async () => {
@@ -809,7 +839,7 @@ const mismatchRows = [
   {
     caller: 'login',
     prompts: ['Login passphrase: ', 'Confirm login passphrase: '],
-    refusal: mismatchedLoginPassphraseMessage,
+    refusal: mismatchedLoginPassphraseText,
   },
   {
     caller: 'unlock',
@@ -856,7 +886,7 @@ describe('two passphrase entries that do not match on a real terminal', () => {
 
       expect(run.report, run.transcript).toEqual({
         kind: 'rejected',
-        message: cancelledAnswerMessage,
+        message: cancelledAnswerText,
       });
       expect(run.leftoverAfterExit, run.transcript).toBe('');
       expect(run.code, run.transcript).toBe(0);
@@ -1154,6 +1184,26 @@ describe('the bounds of a command secret', () => {
     );
 
     expect(secretBytes(read)).toEqual([...Buffer.from(atBound)]);
+  });
+
+  it('refuses a secret typed at the terminal one byte past its bound as too long', async () => {
+    const read = await Effect.runPromise(
+      readCommandSecret({
+        stdin: new TypedTerminal([`${atBound}k`]),
+        stderr: written().stream,
+        stdinIsTTY: true,
+        secretFd: undefined,
+        login: true,
+        prompt: 'Login passphrase: ',
+        readFileDescriptor: () => {
+          throw new Error('this read uses the terminal');
+        },
+        readLimit: 16,
+        typedAhead: typedAheadRuling('keep'),
+      }),
+    );
+
+    expect(read).toEqual({ kind: 'rejected', message: 'invalid-secret: too-long' });
   });
 });
 
@@ -1571,6 +1621,94 @@ describe('the protected terminal secret prompt with a prompt timeout', () => {
     });
   });
 
+  it('leaves no copy of a passphrase, and no timer running, when its line ends after the wait ran out', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+    const started = Buffer.from('k');
+    const finished = Buffer.from(`${typedSecret}\r`);
+    const tracking = trackSecretBuffers(typedSecret);
+    let holding: number;
+    let read: unknown;
+    try {
+      const reading = waitedRead(terminal, 1000);
+      await vi.advanceTimersByTimeAsync(990);
+      terminal.push(started);
+      await vi.advanceTimersByTimeAsync(200);
+      terminal.push(finished);
+      await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
+      read = await reading;
+      holding = tracking.holding();
+    } finally {
+      tracking.stop();
+    }
+
+    expect({ read, holding, timers: vi.getTimerCount() }).toEqual({
+      read: { kind: 'rejected', message: 'timed out' },
+      holding: 0,
+      timers: 0,
+    });
+  });
+
+  it.each([
+    ['too long', 'p'.repeat(9000), 'invalid-secret: too-long'],
+    ['ended', null, inputEndedText],
+  ] as const)(
+    'refuses a passphrase as %s, not as timed out, when that happens after the wait ran out',
+    async (_ending, typedAfterTheWait, message) => {
+      fakeStreamingTimers();
+      const terminal = new TypedTerminal([]);
+
+      const read = waitedRead(terminal, 1000);
+      await vi.advanceTimersByTimeAsync(990);
+      terminal.push(Buffer.from('k'));
+      await vi.advanceTimersByTimeAsync(200);
+      terminal.push(typedAfterTheWait === null ? null : Buffer.from(`${typedAfterTheWait}\r`));
+      await vi.advanceTimersByTimeAsync(terminalQuietMilliseconds * 2);
+
+      expect(await read).toEqual({ kind: 'rejected', message });
+    },
+  );
+
+  it('refuses a passphrase typed past its limit after the wait ran out, as still arriving rather than timed out, when keys keep arriving after its Enter', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+    let settled = false;
+
+    const read = waitedRead(terminal, 1000);
+    void read.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(990);
+    terminal.push(Buffer.from('k'));
+    await vi.advanceTimersByTimeAsync(200);
+    terminal.push(Buffer.from(`${'p'.repeat(9000)}\r`));
+    for (let typed = 0; typed < 200; typed += 1) {
+      if (settled) break;
+      terminal.push(Buffer.from('k'));
+      await vi.advanceTimersByTimeAsync(20);
+    }
+    const settledWhileKeysArrived = settled;
+
+    expect({ settledWhileKeysArrived, read: await read }).toEqual({
+      settledWhileKeysArrived: true,
+      read: { kind: 'rejected', message: stillArrivingText },
+    });
+  });
+
+  it('takes a line typed before the wait runs out even when the typing pauses for more than a second', async () => {
+    fakeStreamingTimers();
+    const terminal = new TypedTerminal([]);
+
+    const reading = waitedRead(terminal, 60_000);
+    await vi.advanceTimersByTimeAsync(5);
+    terminal.push(Buffer.from(typedSecret.slice(0, 4)));
+    await vi.advanceTimersByTimeAsync(2000);
+    terminal.push(Buffer.from(`${typedSecret.slice(4)}\r`));
+    const read = await reading;
+
+    expect(read.kind === 'secret' && read.reveal((text) => text)).toBe(typedSecret);
+  });
+
   it('keeps reading for one second of quiet after the wait runs out when a key was typed before it, then refuses with its timeout message and leaves nothing for the shell', async () => {
     fakeStreamingTimers();
     const terminal = new TypedTerminal([]);
@@ -1710,7 +1848,7 @@ describe('draining typed-ahead input from a terminal', () => {
   });
 
   const settledState = async (terminal: TypedTerminal) => {
-    for (let turn = 0; turn < 100 && !terminal.isPaused(); turn += 1) {
+    for (let turn = 0; turn < 100 && !terminal.isPaused() && !terminal.destroyed; turn += 1) {
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -1721,10 +1859,11 @@ describe('draining typed-ahead input from a terminal', () => {
       end: terminal.listenerCount('end'),
       error: terminal.listenerCount('error'),
       paused: terminal.isPaused(),
+      destroyed: terminal.destroyed,
     };
   };
 
-  const quietState = { timers: 0, readable: 0, end: 0, error: 0, paused: true };
+  const listenersGone = { timers: 0, readable: 0, end: 0, error: 0 };
 
   it('settles once the terminal is quiet, then leaves no timer running and stops listening', async () => {
     fakeStreamingTimers();
@@ -1736,7 +1875,7 @@ describe('draining typed-ahead input from a terminal', () => {
 
     expect({ drained: await draining, state: await settledState(terminal) }).toEqual({
       drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
-      state: quietState,
+      state: { ...listenersGone, paused: true, destroyed: false },
     });
   });
 
@@ -1751,7 +1890,7 @@ describe('draining typed-ahead input from a terminal', () => {
 
     expect({ drained, state: await settledState(terminal) }).toEqual({
       drained: matching.objectContaining({ kind: 'settled', typedAheadShown: true }),
-      state: quietState,
+      state: matching.objectContaining({ ...listenersGone, destroyed: true }),
     });
   });
 
@@ -1813,6 +1952,46 @@ describe('an echoed protected terminal line that did not show every character', 
 
     expect({ read, holding, typed: zeroed(typed) }).toEqual({
       read: { kind: 'rejected', message: unshownAnswerText },
+      holding: 0,
+      typed: true,
+    });
+  });
+});
+
+describe('an echoed protected terminal line whose echo fails partway through a chunk', () => {
+  it('refuses the line as unreadable and leaves no copy of the characters after the failed echo', async () => {
+    const answer = randomBytes(8).toString('hex');
+    const typed = Buffer.from(`k${answer}\r`);
+    const terminal = new TypedTerminal([]);
+    const tracking = trackSecretBuffers(answer);
+    let read: unknown;
+    let holding: number;
+    try {
+      const prompted = written((chunk) => {
+        if (chunk === 'k') throw new Error('the echo could not be written');
+        if (chunk !== 'Answer: ') return;
+        onceTheCommandReads(terminal, () => {
+          terminal.push(typed);
+        });
+      });
+      read = await Effect.runPromise(
+        readRawTerminalLine({
+          stream: terminal,
+          output: prompted.stream,
+          prompt: 'Answer: ',
+          shownAs: { kind: 'echoed', limit: 64, laidOutWidth: 200, currentWidth: () => 200 },
+          limit: 64,
+          wait: undefined,
+          refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+        }),
+      );
+      holding = tracking.holding();
+    } finally {
+      tracking.stop();
+    }
+
+    expect({ read, holding, typed: zeroed(typed) }).toEqual({
+      read: { kind: 'rejected', message: 'unreadable' },
       holding: 0,
       typed: true,
     });
