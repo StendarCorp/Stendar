@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import {
   loginPassphrasePrompt,
   markerConfirmationPhrase,
@@ -480,54 +481,70 @@ const sampledPid = 4242;
 
 const sleepingStat = `${String(sampledPid)} (sampled) S 1 1 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777`;
 
-const selectWaitChannel = 'do_select';
-const timerSleepWaitChannel = 'hrtimer_nanosleep\n';
+interface SleepingProcessSample {
+  readonly waitChannel: string;
+  readonly switchAfter?: 'stat' | 'wchan';
+}
 
 const contextSwitchStatus = (voluntary: number): string =>
   `Name:\tsampled\nvoluntary_ctxt_switches:\t${String(voluntary)}\nnonvoluntary_ctxt_switches:\t3\n`;
 
-const sleepingProcessReads = (
-  switchesAfter: 'stat' | 'wchan' | undefined,
-  waitChannel = selectWaitChannel,
-) => {
+const sleepingProcessReads = ({ waitChannel, switchAfter }: SleepingProcessSample) => {
   let voluntary = 10;
   return (path: string): string => {
     if (path.endsWith('/status')) return contextSwitchStatus(voluntary);
     const file = path.slice(path.lastIndexOf('/') + 1);
-    if (file === switchesAfter) voluntary += 1;
+    if (file === switchAfter) voluntary += 1;
     return file === 'stat' ? sleepingStat : waitChannel;
   };
 };
 
 const pythonSleepingProcessReads = `
-import json
-def _scripted_reads(switches_after, wait_channel):
-    voluntary = [10]
-    def read(path):
-        if path.endswith('/status'):
-            return 'Name:\\tsampled\\nvoluntary_ctxt_switches:\\t%d\\nnonvoluntary_ctxt_switches:\\t3\\n' % voluntary[0]
+import json, sys
+from io import StringIO
+from unittest.mock import patch
+def _scripted_open(sample):
+    voluntary = 10
+    def open_proc(path):
+        nonlocal voluntary
         file = path[path.rindex('/') + 1:]
-        if file == switches_after:
-            voluntary[0] += 1
-        return ${JSON.stringify(sleepingStat)} if file == 'stat' else wait_channel
-    return read
+        if file == 'children':
+            return StringIO('')
+        if file == 'status':
+            return StringIO('Name:\\tsampled\\nvoluntary_ctxt_switches:\\t%d\\nnonvoluntary_ctxt_switches:\\t3\\n' % voluntary)
+        if file == sample.get('switchAfter'):
+            voluntary += 1
+        return StringIO(${JSON.stringify(sleepingStat)} if file == 'stat' else sample['waitChannel'])
+    return open_proc
 sampled = {}
-for name, switches_after, wait_channel in (
-    ('switchedAfterState', 'stat', ${JSON.stringify(selectWaitChannel)}),
-    ('switchedAfterWaitChannel', 'wchan', ${JSON.stringify(selectWaitChannel)}),
-    ('stayedInSelect', None, ${JSON.stringify(selectWaitChannel)}),
-    ('timerSleep', None, ${JSON.stringify(timerSleepWaitChannel)}),
-):
-    _read_of_live_process = _scripted_reads(switches_after, wait_channel)
-    sampled[name] = _process_waiting_or_gone(${String(sampledPid)})
+for name, sample in json.loads(sys.argv[1]).items():
+    with patch('builtins.open', side_effect=_scripted_open(sample)):
+        sampled[name] = waits_for_input(${String(sampledPid)})
 print(json.dumps(sampled))
 `;
 
-const sampledAsWaiting = {
-  switchedAfterState: false,
-  switchedAfterWaitChannel: false,
-  stayedInSelect: true,
-  timerSleep: false,
+const sampleTerminalWaits = (samples: Readonly<Record<string, SleepingProcessSample>>) => {
+  const run = spawnSync(
+    'python3',
+    [
+      '-I',
+      '-c',
+      `${pythonTerminalWaitsForInput}${pythonSleepingProcessReads}`,
+      JSON.stringify(samples),
+    ],
+    { encoding: 'utf8', env: isolatedChildEnvironment() },
+  );
+  expect(run.stderr).toBe('');
+  const python: unknown = JSON.parse(run.stdout);
+  return {
+    typeScript: Object.fromEntries(
+      Object.entries(samples).map(([name, sample]) => [
+        name,
+        processWaitingOrGone(sampledPid, sleepingProcessReads(sample)),
+      ]),
+    ),
+    python,
+  };
 };
 
 const recordedReading = (path: string, value: string | undefined): string => {
@@ -569,26 +586,27 @@ describe('the real-terminal driver', () => {
       waking.kill('SIGKILL');
     }
   });
-  it('takes a stable select wait as input-ready and rejects timer sleep and changing context-switch counts', () => {
-    expect({
-      switchedAfterState: processWaitingOrGone(sampledPid, sleepingProcessReads('stat')),
-      switchedAfterWaitChannel: processWaitingOrGone(sampledPid, sleepingProcessReads('wchan')),
-      stayedInSelect: processWaitingOrGone(sampledPid, sleepingProcessReads(undefined)),
-      timerSleep: processWaitingOrGone(
-        sampledPid,
-        sleepingProcessReads(undefined, timerSleepWaitChannel),
-      ),
-    }).toEqual(sampledAsWaiting);
+  it('takes a select wait as input-ready only while the context-switch counts stay stable in both drivers', () => {
+    const waitChannel = 'do_select';
+    const expected = {
+      switchedAfterState: false,
+      switchedAfterWaitChannel: false,
+      stayedInSelect: true,
+    };
+    expect(
+      sampleTerminalWaits({
+        switchedAfterState: { waitChannel, switchAfter: 'stat' },
+        switchedAfterWaitChannel: { waitChannel, switchAfter: 'wchan' },
+        stayedInSelect: { waitChannel },
+      }),
+    ).toEqual({ typeScript: expected, python: expected });
   });
-  it('takes a stable select wait as input-ready and rejects timer sleep and changing context-switch counts in Python', () => {
-    const sampled = spawnSync(
-      'python3',
-      ['-I', '-c', `${pythonTerminalWaitsForInput}${pythonSleepingProcessReads}`],
-      { encoding: 'utf8' },
-    );
-
-    expect(sampled.stderr).toBe('');
-    expect(JSON.parse(sampled.stdout)).toEqual(sampledAsWaiting);
+  it('rejects timer sleep as an input wait in both drivers', () => {
+    const expected = { timerSleep: false };
+    expect(sampleTerminalWaits({ timerSleep: { waitChannel: 'hrtimer_nanosleep\n' } })).toEqual({
+      typeScript: expected,
+      python: expected,
+    });
   });
   it('stops rechecking and drops a queued write once the terminal has closed', async (context) => {
     requireLane(context, {
