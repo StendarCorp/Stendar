@@ -4,6 +4,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
+import {
+  sampledProcess,
+  sleepingProcessReads,
+  sleepingStat,
+  timerSleepSample,
+  type SleepingProcessSample,
+} from '../../../tests/fixtures/terminal-wait.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import {
   loginPassphrasePrompt,
@@ -477,28 +484,6 @@ const waitingSamples = 5000;
 
 const closedRecheckWindowMilliseconds = 50;
 
-const sampledPid = 4242;
-
-const sleepingStat = `${String(sampledPid)} (sampled) S 1 1 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777`;
-
-interface SleepingProcessSample {
-  readonly waitChannel: string;
-  readonly switchAfter?: 'stat' | 'wchan';
-}
-
-const contextSwitchStatus = (voluntary: number): string =>
-  `Name:\tsampled\nvoluntary_ctxt_switches:\t${String(voluntary)}\nnonvoluntary_ctxt_switches:\t3\n`;
-
-const sleepingProcessReads = ({ waitChannel, switchAfter }: SleepingProcessSample) => {
-  let voluntary = 10;
-  return (path: string): string => {
-    if (path.endsWith('/status')) return contextSwitchStatus(voluntary);
-    const file = path.slice(path.lastIndexOf('/') + 1);
-    if (file === switchAfter) voluntary += 1;
-    return file === 'stat' ? sleepingStat : waitChannel;
-  };
-};
-
 const pythonSleepingProcessReads = `
 import json, sys
 from io import StringIO
@@ -519,7 +504,7 @@ def _scripted_open(sample):
 sampled = {}
 for name, sample in json.loads(sys.argv[1]).items():
     with patch('builtins.open', side_effect=_scripted_open(sample)):
-        sampled[name] = waits_for_input(${String(sampledPid)})
+        sampled[name] = waits_for_input(${String(sampledProcess.pid)})
 print(json.dumps(sampled))
 `;
 
@@ -540,7 +525,7 @@ const sampleTerminalWaits = (samples: Readonly<Record<string, SleepingProcessSam
     typeScript: Object.fromEntries(
       Object.entries(samples).map(([name, sample]) => [
         name,
-        processWaitingOrGone(sampledPid, sleepingProcessReads(sample)),
+        processWaitingOrGone(sampledProcess.pid, sleepingProcessReads(sample)),
       ]),
     ),
     python,
@@ -603,7 +588,7 @@ describe('the real-terminal driver', () => {
   });
   it('rejects timer sleep as an input wait in both drivers', () => {
     const expected = { timerSleep: false };
-    expect(sampleTerminalWaits({ timerSleep: { waitChannel: 'hrtimer_nanosleep\n' } })).toEqual({
+    expect(sampleTerminalWaits({ timerSleep: timerSleepSample })).toEqual({
       typeScript: expected,
       python: expected,
     });

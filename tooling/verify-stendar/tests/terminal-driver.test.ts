@@ -7,6 +7,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { requireLane } from '../../../tests/applicability.js';
+import {
+  sampledProcess,
+  sleepingProcessReads,
+  timerSleepSample,
+} from '../../../tests/fixtures/terminal-wait.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
 import { processCommandLine, waitingOrGone } from '../src/process-ownership.js';
 import { terminationGraceMs } from '../src/product-command.js';
@@ -643,23 +648,6 @@ const idleProcessSource = 'setInterval(() => undefined, 1000); process.stdout.wr
 
 const waitingSamples = 5000;
 
-const sampledProcess = { pid: 4242, startTime: '777' };
-
-const sleepingStat = '4242 (sampled) S 1 1 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777';
-
-const contextSwitchStatus = (voluntary: number): string =>
-  `Name:\tsampled\nvoluntary_ctxt_switches:\t${String(voluntary)}\nnonvoluntary_ctxt_switches:\t3\n`;
-
-const sleepOutsideFutexReads = (switchesAfter: 'stat' | 'wchan' | undefined) => {
-  let voluntary = 10;
-  return (path: string): string => {
-    if (path.endsWith('/status')) return contextSwitchStatus(voluntary);
-    const file = path.slice(path.lastIndexOf('/') + 1);
-    if (file === switchesAfter) voluntary += 1;
-    return file === 'stat' ? sleepingStat : 'do_select';
-  };
-};
-
 const recordedReading = (path: string, value: string): string => {
   if (path.endsWith('/status')) return (value.match(/ctxt_switches:\s*\d+/gu) ?? []).join(' ');
   if (path.endsWith('/stat'))
@@ -699,12 +687,22 @@ describe('verify-stendar process waiting check', () => {
       waking.kill('SIGKILL');
     }
   });
-  it('takes a process sleeping outside a futex as waiting only when it did not switch between its first and last state read', () => {
+  it('takes a select wait as input-ready only while the context-switch counts stay stable', () => {
+    const waitChannel = 'do_select';
     expect({
-      switchedAfterState: waitingOrGone(sampledProcess, sleepOutsideFutexReads('stat')),
-      switchedAfterWaitChannel: waitingOrGone(sampledProcess, sleepOutsideFutexReads('wchan')),
-      stayedAsleep: waitingOrGone(sampledProcess, sleepOutsideFutexReads(undefined)),
+      switchedAfterState: waitingOrGone(
+        sampledProcess,
+        sleepingProcessReads({ waitChannel, switchAfter: 'stat' }),
+      ),
+      switchedAfterWaitChannel: waitingOrGone(
+        sampledProcess,
+        sleepingProcessReads({ waitChannel, switchAfter: 'wchan' }),
+      ),
+      stayedAsleep: waitingOrGone(sampledProcess, sleepingProcessReads({ waitChannel })),
     }).toEqual({ switchedAfterState: false, switchedAfterWaitChannel: false, stayedAsleep: true });
+  });
+  it('rejects timer sleep as an input wait', () => {
+    expect(waitingOrGone(sampledProcess, sleepingProcessReads(timerSleepSample))).toBe(false);
   });
   it('takes an idle process that waits in its event loop as waiting for input', async (context) => {
     requireLane(context, {
