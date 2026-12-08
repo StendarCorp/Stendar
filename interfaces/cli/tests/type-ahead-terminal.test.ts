@@ -480,24 +480,28 @@ const sampledPid = 4242;
 
 const sleepingStat = `${String(sampledPid)} (sampled) S 1 1 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777`;
 
-const sleepOutsideFutex = 'do_select';
+const selectWaitChannel = 'do_select';
+const timerSleepWaitChannel = 'hrtimer_nanosleep\n';
 
 const contextSwitchStatus = (voluntary: number): string =>
   `Name:\tsampled\nvoluntary_ctxt_switches:\t${String(voluntary)}\nnonvoluntary_ctxt_switches:\t3\n`;
 
-const sleepOutsideFutexReads = (switchesAfter: 'stat' | 'wchan' | undefined) => {
+const sleepingProcessReads = (
+  switchesAfter: 'stat' | 'wchan' | undefined,
+  waitChannel = selectWaitChannel,
+) => {
   let voluntary = 10;
   return (path: string): string => {
     if (path.endsWith('/status')) return contextSwitchStatus(voluntary);
     const file = path.slice(path.lastIndexOf('/') + 1);
     if (file === switchesAfter) voluntary += 1;
-    return file === 'stat' ? sleepingStat : sleepOutsideFutex;
+    return file === 'stat' ? sleepingStat : waitChannel;
   };
 };
 
-const pythonSleepOutsideFutexReads = `
+const pythonSleepingProcessReads = `
 import json
-def _scripted_reads(switches_after):
+def _scripted_reads(switches_after, wait_channel):
     voluntary = [10]
     def read(path):
         if path.endswith('/status'):
@@ -505,11 +509,16 @@ def _scripted_reads(switches_after):
         file = path[path.rindex('/') + 1:]
         if file == switches_after:
             voluntary[0] += 1
-        return ${JSON.stringify(sleepingStat)} if file == 'stat' else ${JSON.stringify(sleepOutsideFutex)}
+        return ${JSON.stringify(sleepingStat)} if file == 'stat' else wait_channel
     return read
 sampled = {}
-for name, switches_after in (('switchedAfterState', 'stat'), ('switchedAfterWaitChannel', 'wchan'), ('stayedAsleep', None)):
-    _read_of_live_process = _scripted_reads(switches_after)
+for name, switches_after, wait_channel in (
+    ('switchedAfterState', 'stat', ${JSON.stringify(selectWaitChannel)}),
+    ('switchedAfterWaitChannel', 'wchan', ${JSON.stringify(selectWaitChannel)}),
+    ('stayedInSelect', None, ${JSON.stringify(selectWaitChannel)}),
+    ('timerSleep', None, ${JSON.stringify(timerSleepWaitChannel)}),
+):
+    _read_of_live_process = _scripted_reads(switches_after, wait_channel)
     sampled[name] = _process_waiting_or_gone(${String(sampledPid)})
 print(json.dumps(sampled))
 `;
@@ -517,7 +526,8 @@ print(json.dumps(sampled))
 const sampledAsWaiting = {
   switchedAfterState: false,
   switchedAfterWaitChannel: false,
-  stayedAsleep: true,
+  stayedInSelect: true,
+  timerSleep: false,
 };
 
 const recordedReading = (path: string, value: string | undefined): string => {
@@ -559,17 +569,21 @@ describe('the real-terminal driver', () => {
       waking.kill('SIGKILL');
     }
   });
-  it('takes a process sleeping outside a futex as waiting only when it did not switch between its first and last state read', () => {
+  it('takes a stable select wait as input-ready and rejects timer sleep and changing context-switch counts', () => {
     expect({
-      switchedAfterState: processWaitingOrGone(sampledPid, sleepOutsideFutexReads('stat')),
-      switchedAfterWaitChannel: processWaitingOrGone(sampledPid, sleepOutsideFutexReads('wchan')),
-      stayedAsleep: processWaitingOrGone(sampledPid, sleepOutsideFutexReads(undefined)),
+      switchedAfterState: processWaitingOrGone(sampledPid, sleepingProcessReads('stat')),
+      switchedAfterWaitChannel: processWaitingOrGone(sampledPid, sleepingProcessReads('wchan')),
+      stayedInSelect: processWaitingOrGone(sampledPid, sleepingProcessReads(undefined)),
+      timerSleep: processWaitingOrGone(
+        sampledPid,
+        sleepingProcessReads(undefined, timerSleepWaitChannel),
+      ),
     }).toEqual(sampledAsWaiting);
   });
-  it('takes a process sleeping outside a futex as waiting in the Python driver only when it did not switch between its first and last state read', () => {
+  it('takes a stable select wait as input-ready and rejects timer sleep and changing context-switch counts in Python', () => {
     const sampled = spawnSync(
       'python3',
-      ['-I', '-c', `${pythonTerminalWaitsForInput}${pythonSleepOutsideFutexReads}`],
+      ['-I', '-c', `${pythonTerminalWaitsForInput}${pythonSleepingProcessReads}`],
       { encoding: 'utf8' },
     );
 
