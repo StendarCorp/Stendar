@@ -10,7 +10,12 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
 } from '../contracts/operation-contract.js';
-import type { AuditService } from './index.js';
+import {
+  AUDIT_EXPORT_OPERATION,
+  AUDIT_READ_OPERATION,
+  AUDIT_VERIFY_OPERATION,
+  type AuditService,
+} from './index.js';
 
 const cursorWindowMs = 600_000;
 
@@ -142,7 +147,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
   });
   return defineOperation({
     contract: {
-      operationId: OperationIdSchema.parse('audit.read'),
+      operationId: OperationIdSchema.parse(AUDIT_READ_OPERATION),
       owner: 'control.audit',
       contractVersion: 1,
       description: 'Read disclosed audit records for the verified principal',
@@ -232,7 +237,7 @@ const verificationBreakSchema = z
 export const makeAuditVerifyOperation = (dependencies: { readonly service: AuditService }) =>
   defineOperation({
     contract: {
-      operationId: OperationIdSchema.parse('audit.verify'),
+      operationId: OperationIdSchema.parse(AUDIT_VERIFY_OPERATION),
       owner: 'control.audit',
       contractVersion: 1,
       description: 'Verify the audit chain and return safe references only',
@@ -305,7 +310,7 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
   }
   return defineOperation({
     contract: {
-      operationId: OperationIdSchema.parse('audit.export'),
+      operationId: OperationIdSchema.parse(AUDIT_EXPORT_OPERATION),
       owner: 'control.audit',
       contractVersion: 1,
       description: 'Write a signed audit export and return file references',

@@ -1,6 +1,7 @@
 import { approvalCardScenario } from './approval-card.js';
 import { auditEvidenceScenario } from './audit-evidence.js';
 import { coinbaseExchangeLifecycleScenario } from './coinbase-exchange-lifecycle.js';
+import { coinbaseMarketOrderScenario } from './coinbase-market-order.js';
 import { connectionEnrollmentObservationScenario } from './connection-enrollment-observation.js';
 import { credentialRevocationScenario } from './credential-revocation.js';
 import { daemonAndDoctorScenario } from './daemon-and-doctor.js';
@@ -43,6 +44,7 @@ export const productionScenarios: readonly ScenarioModule[] = [
   mcpStdioSliceScenario,
   approvalCardScenario,
   connectionEnrollmentObservationScenario,
+  coinbaseMarketOrderScenario,
   coinbaseExchangeLifecycleScenario,
 ];
 

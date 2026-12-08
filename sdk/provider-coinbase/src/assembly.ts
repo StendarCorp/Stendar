@@ -272,6 +272,7 @@ export const makeCoinbaseReadClient = (input: {
         const accounts: CoinbaseAccount[] = [];
         const listedAccountUuids = new Set<string>();
         let cursor: string | null = null;
+        let accountCount = 0;
         do {
           const page: CoinbaseAccountsPage = yield* accountsPage(
             portfolioUuid,
@@ -282,13 +283,12 @@ export const makeCoinbaseReadClient = (input: {
           for (const account of page.accounts) {
             listedAccountUuids.add(listedAccountUuid(account));
           }
-          if (accounts.length > COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS) {
-            return yield* Effect.fail(
-              new CoinbaseSnapshotTooLarge({ accountCount: accounts.length }),
-            );
-          }
+          accountCount += page.accounts.length;
           cursor = page.hasNext ? page.cursor : null;
-        } while (cursor !== null);
+        } while (cursor !== null && accountCount <= COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS);
+        if (accountCount > COINBASE_SNAPSHOT_MAXIMUM_ACCOUNTS) {
+          return yield* Effect.fail(new CoinbaseSnapshotTooLarge({ accountCount }));
+        }
         return recordReadClientListing({ rail, portfolioUuid, accounts });
       }),
     firstAccountsPage: ({ portfolioUuid }) =>
@@ -547,6 +547,7 @@ export const makeCoinbaseTradeClient = (input: {
         const fills: CoinbaseFill[] = [];
         const listedEntryIds = new Set<string>();
         let cursor: string | null = null;
+        let fillCount = 0;
         do {
           const pageCursor = cursor;
           const request = yield* Effect.sync(() =>
@@ -569,11 +570,12 @@ export const makeCoinbaseTradeClient = (input: {
           for (const pageFill of page.fills) {
             listedEntryIds.add(pageFill.entryId);
           }
-          if (fills.length > COINBASE_MAXIMUM_FILLS_PER_ORDER) {
-            return yield* Effect.fail(new CoinbaseFillsLimitExceeded({ fillCount: fills.length }));
-          }
+          fillCount += page.fills.length;
           cursor = page.cursor;
-        } while (cursor !== null);
+        } while (cursor !== null && fillCount <= COINBASE_MAXIMUM_FILLS_PER_ORDER);
+        if (fillCount > COINBASE_MAXIMUM_FILLS_PER_ORDER) {
+          return yield* Effect.fail(new CoinbaseFillsLimitExceeded({ fillCount }));
+        }
         const listed: ReadonlyArray<CoinbaseFill> = fills;
         return listed;
       }),

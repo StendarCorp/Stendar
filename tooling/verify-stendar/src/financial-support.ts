@@ -31,7 +31,7 @@ export const trustedClockDeadlineMilliseconds = TRUSTED_TIME_STABILITY_WINDOW_MI
 
 const randomHex = (): string => randomBytes(8).toString('hex');
 
-export const kindSchema = z.object({ kind: z.string() }).loose();
+const kindSchema = z.object({ kind: z.string() }).loose();
 const issueSchema = z.object({
   kind: z.literal('credential-issued'),
   credentialId: z.string().min(1),
@@ -218,8 +218,38 @@ export const runHuman = async (
   return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
-export const proposalApprovalPrompt = 'Approve this proposal? Type yes to continue: ';
-export const proposalPagePrompt = 'Press Enter to see more of the proposal, or type no to stop: ';
+export const waitFor = async <Value>(
+  label: string,
+  read: () => Promise<Value>,
+  done: (value: Value) => boolean,
+  timeoutMilliseconds: number,
+): Promise<Value> => {
+  const deadline = Date.now() + timeoutMilliseconds;
+  for (;;) {
+    const value = await read();
+    if (done(value)) return value;
+    if (Date.now() >= deadline) throw new Error(`${label} after ${timeoutMilliseconds} ms`);
+    await delay(actionPollMilliseconds);
+  }
+};
+
+export const booksItems = async (
+  context: Pick<ScenarioContext, 'runCliResult' | 'passphrase'>,
+  name: string,
+) => {
+  const { result, output } = await runHuman(context, ['books', name]);
+  const listed = z
+    .object({ kind: z.literal('listed'), items: z.array(z.record(z.string(), z.unknown())) })
+    .loose()
+    .safeParse(output);
+  if (result.status !== 0 || !listed.success) {
+    throw new Error(`stendar books ${name} did not list items`);
+  }
+  return { evidence: commandEvidence(result), items: listed.data.items };
+};
+
+const proposalApprovalPrompt = 'Approve this proposal? Type yes to continue: ';
+const proposalPagePrompt = 'Press Enter to see more of the proposal, or type no to stop: ';
 
 export const approveAtTerminal = async (
   context: Pick<
@@ -237,7 +267,7 @@ export const approveAtTerminal = async (
   return { result, output: jsonStdoutWhenPrinted(result) };
 };
 
-export const proposalReviewPrompt =
+const proposalReviewPrompt =
   'Type yes to approve, reject to reject, changes to request changes, or press Enter to skip: ';
 
 export const reviewAtTerminal = async (
@@ -552,23 +582,29 @@ export const waitForTrustedClock = async (
   }
 };
 
+const auditReadPageLimit = 50;
+const auditReadMaximumPages = 40;
+
 export const auditEventTypes = async (context: ScenarioContext): Promise<string[]> => {
   const eventTypes: string[] = [];
   let cursor: string | null = null;
-  do {
+  for (let pageCount = 0; pageCount < auditReadMaximumPages; pageCount += 1) {
     const { result, output } = await runHuman(context, [
       'audit',
       'read',
       '--limit',
-      '50',
+      String(auditReadPageLimit),
       ...(cursor === null ? [] : ['--cursor', cursor]),
     ]);
     if (result.status !== 0) throw new Error('audit read failed');
     const page = auditPageSchema.parse(output);
     eventTypes.push(...page.records.map((record) => record.eventType));
     cursor = page.nextCursor;
-  } while (cursor !== null);
-  return eventTypes;
+    if (cursor === null) return eventTypes;
+  }
+  throw new Error(
+    `audit read named a cursor on every one of ${auditReadMaximumPages} pages of ${auditReadPageLimit} records`,
+  );
 };
 
 export const auditVerified = async (context: ScenarioContext): Promise<boolean> => {

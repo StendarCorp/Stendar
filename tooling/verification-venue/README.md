@@ -90,7 +90,7 @@ The `./coinbase` export, `@stendar/verification-venue/coinbase`, holds a Coinbas
 - `balances`: one or more snapshots. Each snapshot is a list of `currency`, `available`, and `hold`, with each currency at most once. Amounts are non-negative decimal strings, and the fixture returns them unchanged.
 - `pageSize`: accounts per page, from 1 to 250, default 250.
 - `faults`: default `[]`. Each entry has `endpoint`, `key_permissions`, `accounts`, `create_order`, or `search_orders`. A `key_permissions` or `accounts` entry has `occurrence`, `kind`, and, for `accounts` only, `page`. A `create_order` entry has `occurrence` and `kind`. A `search_orders` entry has `kind` `hide_from_search`, `createOccurrence`, and `searches`.
-- `products`: default `[]`. Each entry has `productId`, such as `BTC-USD`, `baseIncrement`, `baseMinimumSize`, and `quoteIncrement`. Product IDs are unique.
+- `products`: default `[]`. Each entry has `productId`, such as `BTC-USD`, `baseIncrement`, `baseMinimumSize`, `quoteIncrement`, and `priceIncrement`. The product read serves `quoteIncrement` as `quote_increment` and `quote_min_size`, and `priceIncrement` as `price_increment`. Product IDs are unique.
 - `feeRates`: optional `maker` and `taker` decimal rates.
 - `tickers`: default `{}`. An object keyed by product ID, each value with `bid` and `ask`.
 - `orders`: default `[]`. Order outcomes, applied in the order the fixture creates orders. Each outcome has `fills`, a list of `size`, `price`, `commission`, and `tradeType`, which defaults to `FILL`, and `finalStatus`, `FILLED`, `OPEN`, or `CANCELLED`. An `OPEN` outcome may add `lateFillAfterCancel`, one fill in the same shape. An order created after the outcomes run out stays `OPEN` with no fills.

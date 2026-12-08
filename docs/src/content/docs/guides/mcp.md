@@ -11,32 +11,77 @@ Before you start, [install Stendar and run setup](/getting-started/) so that the
 
 ## Choose an AI client
 
-The beta supports five AI clients: Claude Code, Codex CLI, Cursor, Claude Desktop, and the ChatGPT desktop app. Each one starts `stendar-mcp-stdio --credential <name>` with absolute paths. To connect one:
-
-1. Run `stendar mcp setup <client>` at a terminal, with the client's setup name from the table below. The command asks for your login passphrase.
-2. Add the entry it prints in the place the table names for your client.
+The beta supports five AI clients: Claude Code, Codex CLI, Cursor, Claude Desktop, and the ChatGPT desktop app. Each one starts `stendar-mcp-stdio --credential <name>` with absolute paths. To connect one, run `stendar mcp setup <client>` at a terminal, with the client's setup name from the table below. The command asks for your login passphrase, issues the credential, and adds the `stendar` entry to the client.
 
 Use `codex` for both Codex CLI and the ChatGPT desktop app, which reads Codex's configuration, so one entry serves both.
 
-| Client              | Setup name       | Linux                                                          | Windows                                                   |
-| ------------------- | ---------------- | -------------------------------------------------------------- | --------------------------------------------------------- |
-| Claude Code         | `claude-code`    | `~/.claude.json`, written by `claude mcp add`                  | `%USERPROFILE%\.claude.json`, written by `claude mcp add` |
-| Codex CLI           | `codex`          | `~/.codex/config.toml`                                         | `%USERPROFILE%\.codex\config.toml`                        |
-| ChatGPT desktop app | `codex`          | No Linux app                                                   | Shares Codex's `config.toml`                              |
-| Claude Desktop      | `claude-desktop` | `claude_desktop_config.json` in the app's configuration folder | `%APPDATA%\Claude\claude_desktop_config.json`             |
-| Cursor              | `cursor`         | `~/.cursor/mcp.json`                                           | `%USERPROFILE%\.cursor\mcp.json`                          |
+| Client              | Setup name       | On Linux, setup                                                   | Windows file                                  |
+| ------------------- | ---------------- | ----------------------------------------------------------------- | --------------------------------------------- |
+| Claude Code         | `claude-code`    | Runs `claude mcp add --scope user`, which writes `~/.claude.json` | `%USERPROFILE%\.claude.json`                  |
+| Codex CLI           | `codex`          | Runs `codex mcp add`, which writes `~/.codex/config.toml`         | `%USERPROFILE%\.codex\config.toml`            |
+| ChatGPT desktop app | `codex`          | Has no Linux app to set up                                        | Shares Codex's `config.toml`                  |
+| Claude Desktop      | `claude-desktop` | Prints the entry for `claude_desktop_config.json`                 | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Cursor              | `cursor`         | Writes `~/.cursor/mcp.json`                                       | `%USERPROFILE%\.cursor\mcp.json`              |
 
-Claude Code and Codex take the printed `claude mcp add` or `codex mcp add` command, so you do not edit their files by hand. `CODEX_HOME` moves Codex's configuration directory when you set it. Anthropic's Claude Desktop documentation names no Linux folder for this file, so `stendar mcp setup` names only the file on Linux. The Microsoft Store build of Claude Desktop on Windows reads `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\claude_desktop_config.json` instead, so check which file your build reads.
+Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor or reload its MCP servers. `CLAUDE_CONFIG_DIR` moves Claude Code's `.claude.json`, and `CODEX_HOME` moves Codex's configuration directory, when you set them. Anthropic's Claude Desktop documentation names no Linux folder for its file, so setup prints the entry for Claude Desktop and changes no file. The Microsoft Store build of Claude Desktop on Windows reads `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\claude_desktop_config.json` instead, so check which file your build reads.
 
-### What the setup command prints
+### What the setup command changes
 
-The command prints the file path, the expiry, and the entry for the client. Each entry names the server `stendar` and starts `~/.local/bin/stendar-mcp-stdio --credential <name>` by its absolute path. The entry depends on the client:
+Before it issues a credential, setup reads the client's current `stendar` entry:
+
+- For Claude Code, it finds `claude` on PATH and reads `~/.claude.json`.
+- For Codex, it finds `codex` on PATH and runs `codex mcp get stendar --json`.
+- For Cursor, it reads `~/.cursor/mcp.json`. A missing file counts as an empty one.
+
+Setup looks in each PATH folder for a regular file it may run, and runs `claude` and `codex` by that absolute path with no shell and a 30-second limit. At the limit it stops the program and the processes the program started in its process group. The program runs in its own process group, so Ctrl-C reaches setup, not the program. When setup gets `SIGINT`, `SIGTERM`, or `SIGHUP` while the program runs, it stops that process group the same way. After the signal it starts no other `claude` or `codex` command, not even `claude mcp add-json` to put back an entry that `claude mcp remove` took out. It prints its result, with that entry as `clientConfig.previous`, before it exits. The program gets only these variables from your environment: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`. A variable set to an empty value counts as unset, both for the program and for the file setup reads.
+
+Under WSL, setup reads the mount table and skips a PATH folder on a Windows drive mount, such as `/mnt/c`, and a program that is a symbolic link to a file on such a mount, so it never runs a Windows program. A Windows drive mount is a `drvfs`, `9p`, or `virtiofs` mount, or one whose source or options name a Windows drive or share. When it cannot read the mount table, it runs no client program and refuses with `MCP_CLIENT_NOT_FOUND` before it issues a credential.
+
+After it issues the credential, setup adds the entry. The entry names the server `stendar` and starts `~/.local/bin/stendar-mcp-stdio --credential <name>` by its absolute path:
+
+- For Claude Code, setup runs `claude mcp remove --scope user stendar` when an entry exists, then `claude mcp add --scope user stendar -- <path> --credential <name>`. When either command fails, setup reads `~/.claude.json` again and goes by what the file holds, since a command can change the file before it fails. When the file holds the new entry, the change counts as written. When the old entry is gone, setup puts it back with `claude mcp add-json --scope user stendar '<old entry>'` and reads the file again to check. When setup cannot read the file again, it runs no `claude mcp add-json`, and the message gives the read error.
+- For Codex, setup runs `codex mcp add stendar -- <path> --credential <name>`, which replaces an existing entry. Then it runs `codex mcp get stendar --json` again, even when the add failed, and counts the change as written when the entry starts the new server. When that `codex mcp get` fails, the message gives its error.
+- For Cursor, setup sets `mcpServers.stendar` to the `command` and `args` and keeps every other key in the file. It writes the file with two-space indents through a temporary file and a rename, and keeps the file's permissions. It writes through a symbolic link to the file the link names. When they are missing, it creates `~/.cursor` with mode 0700 and the file with mode 0600. Before it changes an existing file, it copies the file, with the same permissions, to a backup beside it whose name adds `.stendar-backup`, such as `~/.cursor/mcp.json.stendar-backup`. When `mcp.json` is a symbolic link, the backup sits beside the file the link names.
+
+The client has one `stendar` entry, so a setup with `--name` points that entry at the new credential. Add `--print-only` to issue another credential and leave the entry as it is. When the entry already starts the same command with the same arguments and is turned on, setup changes nothing. Setup rewrites a Codex entry with `enabled = false` or a Cursor entry with `"disabled": true`, which turns it back on. After a change, setup reads the entry again to check it. The result's `clientConfig` says what happened:
+
+- `{"kind":"written","change":"added"}`, `"updated"` or `"unchanged"`, with `via`. `via` is `{"kind":"client-command","program":<path>}` for Claude Code and Codex, or `{"kind":"file","file":<path>}` for Cursor, with `backup` when setup kept a copy. An `updated` result holds the old entry as `previous`.
+- `{"kind":"printed","reason":...}` when setup changed nothing and printed the entry, as [Print the entry instead](#print-the-entry-instead) describes.
+- `{"kind":"not-written","reason":...,"message":...}` when the change failed after setup issued the credential. When the old Claude Code entry was gone after the failure, or setup could not read `.claude.json` again, the result also holds that entry as `previous`, and the message says whether setup put it back. A Codex result holds the old entry as `previous` whenever one existed.
+
+### When setup cannot add the entry
+
+When setup cannot read the client's entry, it exits `2` and issues nothing. The message says what to fix and gives the `--print-only` form of the command. Stendar never rewrites a file it cannot parse, so fix the file or move it aside, then run setup again.
+
+When the change fails after setup issued the credential, setup keeps the credential and its file, prints the entry to add yourself, and exits `2`. `clientConfig` then has `kind` `not-written`, a `reason`, and the `message`. When a step that handles the credential itself also failed, its code wins over that `2`, so setup exits `3` when the card approval step failed and `6` when that step's answer was lost.
+
+| Code before issuing            | `clientConfig.reason` after issuing | Cause                                                                                                                                                                                                      |
+| ------------------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_CLIENT_NOT_FOUND`         | `client-not-found`                  | No `claude` or `codex` program on PATH, or under WSL a mount table that setup cannot read                                                                                                                  |
+| `MCP_CLIENT_CONFIG_UNREADABLE` | `config-unreadable`                 | The file is not valid JSON, its top level or its `mcpServers` is not a JSON object, a symbolic link names no readable file, or `codex mcp get` could not load its configuration, such as on a TOML error   |
+| `MCP_CLIENT_COMMAND_FAILED`    | `client-command-failed`             | `claude` or `codex` did not start, exited non-zero, printed no JSON for `codex mcp get`, did not finish within 30 seconds, was stopped by a signal, or was not started because setup had received a signal |
+| None                           | `config-unwritable`                 | Stendar could not create `~/.cursor`, copy the file to its backup, or write the file. A failed backup leaves the file unchanged.                                                                           |
+| None                           | `not-confirmed`                     | The change finished, but the entry did not read back as the one setup added, or setup could not read it back                                                                                               |
+
+`client-not-found` and `config-unreadable` appear after issuing only when the program or the file changed between the read and the write.
+
+### Print the entry instead
+
+Setup prints the entry and changes no client file in these cases. `clientConfig.reason` names the case:
+
+- `print-only` when you add `--print-only`. Use it to connect another app, or to add the entry yourself.
+- `other-account` when `--for-user` names another account on a [system service](#on-a-system-service).
+- `ssh` when `--ssh` sets up a client on another computer.
+- `windows-app` for Cursor and Claude Desktop under WSL, because those apps run on Windows.
+- `config-path-unknown` for Claude Desktop on Linux.
+
+The printed entry depends on the client:
 
 - Claude Code gets a `claude mcp add --scope user` command.
 - Codex gets a `codex mcp add` command and the `[mcp_servers.stendar]` table for `~/.codex/config.toml`.
 - Claude Desktop and Cursor get the `mcpServers` entry, with an install link for Cursor.
 
-Under WSL, the Windows form starts `wsl.exe -d <distribution> -u <linux user> --cd ~ --exec <path> --credential <name>` with no environment variable. The Windows commands are for PowerShell, and they put any word that needs quoting in single quotes, including `~`, so `$`, backticks, and `~` stay literal. Claude Desktop and Cursor get only that form, and Claude Code and Codex get both forms. Stendar edits no client file.
+Under WSL, the Windows form starts `wsl.exe -d <distribution> -u <linux user> --cd ~ --exec <path> --credential <name>` with no environment variable. The Windows commands are for PowerShell, and they put any word that needs quoting in single quotes, including `~`, so `$`, backticks, and `~` stay literal. Claude Desktop and Cursor get only that form. For Claude Code and Codex, setup adds the Linux entry in WSL and prints the Windows form, so you can add it to the Windows app too.
 
 On Windows, the client starts the server inside your WSL distribution through `wsl.exe`. The server then uses the Linux installation, socket, and credential file, and it must run as the same Linux user as the daemon. Cursor 3.x's Agents Window does not run MCP servers from WSL. Use Cursor's Editor Window, which does.
 
@@ -61,31 +106,41 @@ Your agent can follow these steps once your client is connected. They check the 
 
    In `structuredContent.result.tools`, check that `stendar_exchange_plan` has `availability` set to `available`. If the call fails or the tool is unavailable, show the user the returned status and stop.
 
-2. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+2. Find the connection to trade on. Call `stendar_query` with `kind` set to `connections.list` and empty `arguments`. Each item gives the `connectionId` that a plan names as `bindingId` and the `accountId` that it names as `accountId`. Use an item whose `state` is `active` and whose `canTrade` is `true`. The query needs the `connections:read` scope, which `stendar mcp setup` grants by default. A credential that setup wrote before it granted that scope gets `MISSING_SCOPE`. Run `stendar mcp setup <client>` again with the flags you first gave it, such as `--name`, `--unattended`, or `--print-only`, to write the credential with it. Setup printed that exact command when it wrote the credential, after `Run` in the line that gives the expiry. A credential that `stendar mcp remote add` wrote before then lacks the scope too. Run `stendar mcp remote add <name>` again, with sudo and `--for-user <account>` on a system install and the flags you first gave it, follow the commands it prints, and give the new token to the agent's host. `stendar mcp remote rotate` keeps the old credential, so it does not add the scope. If you first gave `--scope`, add `connections:read` to that list.
 
-   Replace `<connection-id>` with the ID from `stendar connections list`. Use the account shown by `stendar books balances --connection <connection-id>` for `accountId`.
+   ```json
+   {
+     "name": "stendar_query",
+     "arguments": { "kind": "connections.list", "arguments": {} }
+   }
+   ```
+
+3. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+
+   Replace `<connectionId>` and `<accountId>` with the values from step 2.
 
    ```json
    {
      "name": "stendar_exchange_plan",
      "arguments": {
-       "bindingId": "<connection-id>",
-       "accountId": "coinbase:live:<portfolio-uuid>",
+       "bindingId": "<connectionId>",
+       "accountId": "<accountId>",
        "baseAsset": "BTC",
        "quoteAsset": "USD",
        "side": "buy",
        "orderType": "market",
        "timeInForce": "immediate_or_cancel",
        "executionPosture": "live_rail",
-       "quoteNotional": "50",
-       "worstPrice": "62000"
+       "quoteNotional": "50"
      }
    }
    ```
 
-   This example sizes a BTC buy from 50 USD at a worst price of 62,000 USD per BTC. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
+   This example sizes a BTC buy from 50 USD. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
 
-3. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
+   The example gives no `worstPrice`, so Stendar sets it from Coinbase's live ask plus the connection's [`worstPriceMargin`](/guides/live-controls/#capability-controls), 1% by default, and sizes the order from it. The preview's `priceBound` is that worst price, its `priceBoundSetBy` is `stendar`, and its `priceBoundQuote` and `priceBoundMargin` give the quote and the margin. These fields are in the tool's structured result and its text result. When the plan gives a `worstPrice`, `priceBoundSetBy` is `caller` and the other two are `null`. The approval terms and `stendar exchange plan` show the same source in a `Worst price set by` line. To choose the worst price yourself, add `worstPrice`. To answer a question such as "what is BTC at?", call `stendar_query` with `kind` set to `exchange.quote.read` and the `bindingId`, `accountId`, `baseAsset`, and `quoteAsset` arguments. It returns the bid, the ask, and when Coinbase gave them, and stores nothing.
+
+4. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
 
 To check an existing action, call `stendar_query` with `kind` set to `action.read` and pass the action ID as `arguments.actionId`. If a decision is pending or a proposal response was lost, see [where a decision waits](#find-where-a-decision-waits) and [lost-answer recovery](#lost-answers).
 
@@ -106,11 +161,11 @@ The server registers nine tools. Every agent gets the eight in this table, and t
 
 `stendar_capabilities` and `stendar_query` create no state. The other tools each call one operation.
 
-Every durable tool takes an `idempotencyKey`, and the same key returns the same record. Give each call a new key. A key starts with a letter or digit and holds only letters, digits, `.`, `_`, `:`, `@`, or `-`, because the check after a lost answer names the call by it. It has at most 128 characters for a proposal, a cancellation, or a connection request, and at most 256 for a control request or a stop. After a lost answer, check the call with `stendar_query` instead of calling again, as [lost answers](#lost-answers) describes. A repeat after a Stendar upgrade changed that operation's contract is refused as a reused `idempotencyKey` and records nothing new.
+Every durable tool takes an `idempotencyKey`, and the same key returns the same record. Give each new change a new key. A key starts with a letter or digit and holds only letters, digits, `.`, `_`, `:`, `@`, or `-`, because the check after a lost answer names the call by it. It has at most 128 characters for a proposal, a cancellation, or a connection request, and at most 256 for a control request or a stop. After a lost answer, check the call with `stendar_query`, or repeat it with the same arguments and the same key, as [lost answers](#lost-answers) describes. A repeat after a Stendar upgrade changed that operation's contract is refused as a reused `idempotencyKey` and records nothing new.
 
 A stored plan also makes at most one action. Proposing a plan that already has an action under a new key returns that action with `replayed: true`, even after the plan expired, and records nothing new apart from the key. Policy is not evaluated again, so a denied action stays denied. To trade again, store a new plan.
 
-`stendar_query` keeps no list of kinds, and the runtime decides which kinds an agent can read. Common kinds are `action.read`, `action.list`, `authority.control-change.read`, `connections.enrollment-request.read`, `connections.enrollment-request.list`, `authority.standing-authorization.list`, `authority.policy.read`, `authority.emergency.list`, `books.orders.list`, `books.fills.list`, `audit.read`, `audit.verify`, and `doctor.read`. A human-only kind returns `OPERATION_UNKNOWN`. To read the next page, call `stendar_query` again with the same `kind` and `arguments` and pass the result's `nextCursor` as `arguments.cursor`. A wait lasts at most the runtime's `maximumWaitMs`, which is 1,000 ms in production, and the result carries a continuation for the next wait.
+`stendar_query` keeps no list of kinds, and the runtime decides which kinds an agent can read. Common kinds are `action.read`, `action.list`, `connections.list`, `exchange.quote.read`, `authority.control-change.read`, `connections.enrollment-request.read`, `connections.enrollment-request.list`, `authority.standing-authorization.list`, `authority.policy.read`, `authority.emergency.list`, `books.orders.list`, `books.fills.list`, `audit.read`, `audit.verify`, and `doctor.read`. For a pair's current price, `exchange.quote.read` takes `bindingId` set to a `connections.list` entry's `connectionId`, that entry's `accountId`, and the pair's `baseAsset` and `quoteAsset`, and returns the venue's bid and ask. Both the `stendar_query` and `stendar_exchange_plan` descriptions point agents to it. A human-only kind returns `OPERATION_UNKNOWN`. To read the next page, call `stendar_query` again with the same `kind` and `arguments` and pass the result's `nextCursor` as `arguments.cursor`. A wait lasts at most the runtime's `maximumWaitMs`, which is 1,000 ms in production, and the result carries a continuation for the next wait.
 
 Every tool declares all four annotation hints. The hints serve the client's own confirmation prompt and grant no authority. The server registers no prompts, sampling, or Tasks. Its one resource is the approval card app at `ui://stendar/approval-card`, and its one elicitation is the approval card that `stendar_plan_propose` can show as a form. No other MCP input counts as approval.
 
@@ -130,7 +185,7 @@ A messaging channel never decides a control change, and an enrollment needs the 
 
 ## Approve on a card
 
-When a proposal waits for you and no pending reason holds it, `stendar_plan_propose` can ask you on an approval card in the app. It asks only when the credential holds `actions:approve-on-card` and the app declared, when it connected, that it shows a card. The card shows Stendar's terms for the trade and offers Approve and Reject. Above your card approval cap it offers only Reject. Declining or dismissing the card decides nothing.
+When a proposal waits for you and no pending reason holds it, `stendar_plan_propose` can ask you on an approval card in the app. It asks only when the credential holds `actions:approve-on-card`, card approvals are on for that credential, and the app declared, when it connected, that it shows a card. The card shows Stendar's terms for the trade and offers Approve and Reject. Above the lower of your shared card cap and the agent's own card cap, it offers only Reject. Declining or dismissing the card decides nothing.
 
 Stendar picks the card from what the app declared when it connected:
 
@@ -153,12 +208,14 @@ ChatGPT shows MCP Apps from servers it reaches over the web, as the [MCP Apps AP
 The result then adds `card`, which takes one of these forms:
 
 - `{"kind":"decided","outcome":"approved_once"}` or `"rejected"` means your answer decided the action. It carries the action's ID, version, and state after the decision, and `next` is `null`, so the agent follows the action with `stendar_query`.
-- `{"kind":"not_decided","reason":...}` means nothing was decided, and `next` names where you decide instead. The reason is `dismissed`, `not_sent` when the answer never reached the runtime, `stale` when the proposal changed after the card was shown, `above_cap`, or another answer from the runtime.
+- `{"kind":"not_decided","reason":...}` means nothing was decided, and `next` names where you decide instead. The reason is `dismissed`, `not_sent` when the answer never reached the runtime, `stale` when the proposal changed after the card was shown, `above_cap`, `unknown` when card approvals turned off or ended after the card was shown, or another answer from the runtime.
 - `{"kind":"outcome_unknown"}` means the answer was sent but its result was lost, so it may have been recorded. The agent then reads the action with `stendar_query` before it does anything else.
 
 The answer is bound to the action, plan digest, terms digest, and assignment the card showed, and the audit chain records the app's reported name and version with it. See [Approve on a card in your agent's app](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) for the cap and for what a card answer trusts.
 
 On the app card, `stendar_plan_propose` returns at once with `next` naming the card and the decide command, and the card's terms and a sealed card token ride in the result's `_meta`, which the app does not add to the agent's context. `stendar_approval_card_answer` returns the same `card` outcomes. It decides nothing, and reads `{"kind":"not_decided","reason":"not_shown"}`, when the connection did not declare MCP Apps, the token is missing, more than ten minutes old, or from another server process, or the action ID or a digest differs from the card the token seals.
+
+On a same-user install, every agent runs as your OS account. An agent that can run shell commands could read another agent's credential file and answer cards with that agent's looser setting, such as one with no agent cap or no end time. The shared card cap applies to every card, whichever credential answers it, so it is the limit that still holds. Set it to the most you would let any card approve, as [Cap what a card can approve](/guides/financial-controls/#cap-what-a-card-can-approve) shows.
 
 ## Ask a human to connect Coinbase
 
@@ -170,18 +227,20 @@ A durable state such as `denied`, `cancelled`, `failed`, or `reconciliation_requ
 
 Stendar never sends an order again on its own. An action that ends `failed` or `cancelled` before a fill moved no money: nothing was charged and its reserved capacity is free again, so a new plan for the same trade, once proposed, is a new order that counts once against your limits. Proposing the old plan again only returns the ended action. An action in `reconciliation_required` may have executed. Its exposure stays reserved until Stendar learns the outcome, and a new plan for the same trade, once proposed, is a second order that may execute too. Limits count both, so the two together stay within them, apart from any uncertainty allowance you set.
 
-When local-runtime answers but records nothing for the call, the result is `isError: true` with outcome `refused`. `result` holds the runtime's complete answer, and `next` is `null`. The answer's `kind`, with its `reason` when it has one, is the stable code. A blocked plan, a proposal of an expired plan that has no action, and a reused `idempotencyKey` are refused. So is a cancellation of an action that already ended. An emergency stop at a scope the agent may not stop returns `unknown` and is refused too. A call that local-runtime rejects returns `isError: true` with its stable code, whether a retry helps, its field issues, and at most one next step.
+When local-runtime answers but records nothing for the call, the result is `isError: true` with outcome `refused`. `result` holds the runtime's complete answer, and `next` is `null`. The answer's `kind`, with its `reason` when it has one, is the stable code. A blocked plan, a proposal of an expired plan that has no action, and an `idempotencyKey` reused with different arguments are refused, on every tool. So is a cancellation of an action that already ended. An emergency stop at a scope the agent may not stop returns `unknown` and is refused too. A reused key on `stendar_emergency_stop` is handled as a new stop in two cases. In the first, a human has lifted a stop at the scope the new call names. In the second, a human had lifted a stop at the first call's scope before the first call. A call that local-runtime rejects returns `isError: true` with its stable code, whether a retry helps, its field issues, and at most one next step.
 
 ### Lost answers
 
-If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: false`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself, and the agent does not call the tool again, with the same key or a new one.
+If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: true`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself.
+
+The agent may repeat the call with the same arguments and the same `idempotencyKey`. Local-runtime looks up the key in the same write that records the call, so the repeat makes no second change, even while the first call still runs. When the first call took effect, the repeat returns that call's record. That holds only for the same `idempotencyKey`. A repeat under a new key starts a new call. For `stendar_control_request_create` and `stendar_connection_request_create`, that new call can record a second request, and for `stendar_emergency_stop` it can record a second stop. `stendar_emergency_stop` is the exception to the same-key rule. A repeat with the same key returns the first stop, but after you lift that stop, a repeat with that key stops the scope again.
 
 For `stendar_plan_propose`, `stendar_control_request_create`, `stendar_connection_request_create`, and `stendar_action_cancel`, the check is `stendar_query` with the call's operation ID as `kind` and `recover: {"idempotencyKey": ...}`. It asks local-runtime for the record that key made and invokes nothing. The check returns one of two answers:
 
 - `record-recovered` names the record, its version, and a continuation that waits on it.
-- `not-found-yet` means local-runtime has no record for the key yet. The call may still be running, so it does not show that the call never took effect.
+- `not-found-yet` means local-runtime has no record for the key yet. The call may still be running, so it does not show that the call never took effect. Its guidance gives the same advice about a repeat.
 
-For `stendar_emergency_stop`, which local-runtime cannot look up by key, the check is `stendar_query` of `authority.emergency.list`. A check that still finds nothing goes to you, not to a new call.
+For `stendar_emergency_stop`, which local-runtime cannot look up by key, the check is `stendar_query` of `authority.emergency.list`. A `recover` check of the stop, or of any other operation that local-runtime cannot look up by key, is rejected with `INPUT_INVALID` and a field issue at `recover`.
 
 A connection that fails before the server sent the call, such as a missing socket, a refused connection, or a reset while connecting, returns `runtime_unreachable` instead. A failed TLS handshake returns `runtime_trust_invalid`. Nothing happened, because local-runtime never received such a call.
 
@@ -216,9 +275,11 @@ A replaced file takes effect on the next call, so you rotate the credential by r
 
 `stendar mcp setup <client>` writes this file for you. `<client>` is `claude-code`, `codex`, `claude-desktop`, or `cursor`, and the `codex` entry also serves the ChatGPT desktop app. The command needs your login passphrase. It issues an agent credential named after the client, or after `--name`, with the scopes that the nine tools use and a 90-day lifetime. `--scope` narrows the scopes and `--expires-in` shortens the lifetime. `--scope` also accepts `messaging:read`, which lets the agent run the read-only relay and messaging status commands with `--credential <name>`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes. Setup grants `messaging:read` without `--scope` only on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer).
 
-It writes the file through a temporary file and a rename, then revokes the credential the file held before, so running it again rotates the credential. It checks the credential directory and takes a lock file beside the credential file before it issues anything. Only one setup for a name runs at a time: a second one exits 2 and issues nothing, and if the lock file is unreadable or cannot be taken, setup exits 3 and names it.
+It writes the file through a temporary file and a rename, then revokes every unrevoked credential that the daemon lists with the same name for the same OS account, expired ones included, so running it again rotates the credential. The daemon's list decides which credentials setup replaces. The file is only a hint, so a deleted or rewritten file leaves no old credential behind. Setup asks the daemon for the credentials under that name and account, so the credentials of your other agents never crowd that answer out. The daemon answers with the unrevoked ones alone and says whether a revoked one is left under that name, so the credentials that earlier runs revoked never crowd it out, however many times you run setup for one name. Setup revokes the credential the old file names only when the daemon lists it under that name and account. When the daemon lists it for another name or account, does not list it, or does not answer about it, setup neither revokes it nor carries its card setting over, exits `3`, and names it to check with `stendar credential list`.
 
-If the file is in place but its directory cannot be synced to disk, the command keeps the new credential, revokes the old one, exits 3, and names the new credential. If the system restarts before the disk catches up, revoke that credential, then run the setup command it prints, which keeps your `--name`, `--scope`, and `--expires-in`. The expiry reminder and the message about a missing route print that same command. It carries no environment variable, so set `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` again if you used it. If setup cannot read a credential from the old file, it revokes nothing and tells you to find the old credential with `stendar credential list`.
+When one of the credentials it replaces cannot be revoked, setup exits `3` and names it, and when it cannot tell whether one was revoked, it exits `6`. When setup cannot read the credentials under the name from the daemon, it revokes nothing, exits `3`, says that it may have left credentials under the name unrevoked, and names `stendar credential list`. It checks the credential directory and takes a lock file beside the credential file before it issues anything. Only one setup for a name runs at a time: a second one exits 2 and issues nothing, and if the lock file is unreadable or cannot be taken, setup exits 3 and names it.
+
+If the file is in place but its directory cannot be synced to disk, the command keeps the new credential, revokes the old one, exits 3, and names the new credential. If the system restarts before the disk catches up, revoke that credential, then run the setup command it prints, which keeps your `--name`, `--scope`, `--expires-in`, and `--print-only`. The expiry reminder and the message about a missing route print that same command. It carries no environment variable, so set `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` again if you used it. If setup cannot read a credential from the old file, it still revokes the credentials that the daemon lists under the name, and stderr names each one it revoked. For a credential the old file held that the daemon does not list under the name, stderr tells you to find it with `stendar credential list`.
 
 If the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` after it may have started issuing the credential, setup writes no file, prints `outcome-unknown` and exits `6`. When the lost answer came after setup created its request, stderr names the request. Check it with `stendar requests show <request-id>`. While it is still pending, reject it with `stendar requests decide <request-id> --reject`. Within that case:
 
@@ -233,26 +294,38 @@ When setup cannot tell whether it revoked the credential the file held before, i
 
 On a [system service](/getting-started/installation/) install, run `sudo stendar mcp setup <client> --for-user <account>`, naming the OS account the agent runs as. Setup needs `--for-user` there, and refuses it on any other install. It adds the account to `stendar-clients`, binds the credential to the account, and writes the file as that account to `~/.config/stendar/agent-credentials/<name>.credential` in the account's home.
 
-It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. The entry it prints starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
+It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. Setup changes no AI client file in another account, so it prints the entry for you to add to the agent's client. The entry starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
 
-When setup replaces a credential, it revokes the old one only when the daemon lists it as bound to that account, since the account can change the file. Otherwise it revokes nothing, exits `3`, and names the old credential to check with `stendar credential list`. Never start the server with `sudo -u stendar`. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the whole setup.
+The account can change the file, so setup revokes the credential the file names only when the daemon lists it with the same name for that account. Otherwise it leaves that credential, exits `3`, and names it to check with `stendar credential list`. The credentials that the daemon lists with the same name for that account are revoked either way. Never start the server with `sudo -u stendar`. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the whole setup.
 
 Setup there asks whether a person watches the client and answers Stendar's approval cards in it. Enter answers unattended, and so does a run with no terminal. `--watched` or `--unattended` answers without the question. Other installs do not ask:
 
 - On [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer), setup sets up every client as unattended, and refuses `--watched` and `--scope actions:approve-on-card`.
 - On any other install, setup treats the client as watched, and `--unattended` still leaves out the card scope.
 
-A watched client gets the default scopes, including `actions:approve-on-card`, so a card answer from it counts as your approval. An unattended client cannot approve a trade by card. If a proposal needs your decision, review it with `stendar proposals` or decide it in another place you configured, such as Telegram. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The JSON report gives the answer as `attendance`, `watched` or `unattended`.
+A watched client gets the default scopes, including `actions:approve-on-card`. Setup then prints a warning that says what a card from the client could approve, turns card approvals on for its credential with no agent cap and no end time, and prints that setting. A card answer from the client then counts as your approval. The result gives the setting as `cardApprovals`. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) shows how to add a cap or an end time, or turn them off. An unattended client cannot approve a trade by card. If a proposal needs your decision, review it with `stendar proposals` or decide it in another place you configured, such as Telegram. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The result gives the answer as `attendance`, `watched` or `unattended`.
 
-When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no AI client file and no SSH file. In the JSON report these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
+Setup uses the watched default only when the daemon lists no credential with that name for that OS account, revoked ones included. When it replaces credentials, it reads the card setting of each one from the daemon before it revokes them, so the credential file does not decide the setting. An expired credential that was never revoked counts too, so renewing an expired credential keeps its setting. The new credential gets the strictest setting among them:
+
+- If any was off, card approvals stay off.
+- Otherwise they turn on with the lowest agent cap and the earliest end time.
+- If that end time has passed, card approvals stay off, setup says that the setting ended, and it still exits `0`.
+- If Stendar cannot read a replaced credential's setting from the daemon, card approvals stay off and setup exits `3`.
+- If one of those settings changes while setup runs, the daemon refuses the carry. Card approvals stay off, setup exits `3`, and it asks you to run the command again.
+
+Card approvals also stay off when every credential that the daemon lists under the name is revoked, so an agent that revokes its own credential does not get the watched default back. When setup cannot read the credentials under the name from the daemon, card approvals stay off and setup exits `3`. Setup prints the setting and the reason either way. When card approvals stay off, it also prints the `stendar credential card-approvals <credentialId> --on` command that turns them on.
+
+Setup sets card approvals after it writes the credential file. When that step fails, setup keeps the new credential and exits `3`. Stderr says why card approvals did not turn on, prints the stored setting, and names the `stendar credential card-approvals <credentialId> --on` command for the setting it tried. That command repeats `--cap` and, for a setting it carried over, gives `--for` the time left until the carried end time, which stderr also names. When the answer to that step is lost, setup cannot tell whether card approvals turned on. It exits `6`, names `stendar credential list`, which shows the setting, and prints the command that turns them on if they are off.
+
+When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no AI client file and no SSH file. In the result these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
 
 To approve proposals away from a system installation's terminal, set up another place to decide: a watched client, Telegram, or a paired phone. Without one, setup warns once and `stendar doctor` shows `no_off_host_approval_route`. You can still decide a waiting proposal at the terminal before it expires. These count as a place to decide away from the terminal:
 
-- A watched client, which here means an unrevoked, unexpired credential of yours that holds `actions:approve-on-card`.
+- A watched client, which here means an unrevoked, unexpired credential that holds `actions:approve-on-card` while its card approvals are on and have not ended.
 - A messaging channel that is active in `approve-and-reject` mode, while no conflict pauses it.
 - A paired phone, once it holds a passkey, and only while the relay is on.
 
-The JSON report of `mcp setup` gives the result as `offHostRoute`:
+The result of `mcp setup` gives the result as `offHostRoute`:
 
 - `present` when at least one of those places exists.
 - `none` when none exists.
@@ -310,14 +383,16 @@ The command prints the server command to run, `stendar-mcp-http --credential <na
 - `--port <port>` makes the server listen on `127.0.0.1:<port>`, from 1024 to 65535, instead of `7341`, so each remote agent's server can have a port of its own.
 - `--service` writes a service file that starts that command and keeps it running: a systemd user unit at `~/.config/systemd/user/stendar-mcp-http-<name>.service` on Linux. Run the printed `systemctl` commands to start or stop the service. When another service file in that directory already starts `stendar-mcp-http` on the same port, counting an `ExecStart=` that a `systemctl edit` drop-in sets, `add` exits `2` with `MCP_REMOTE_PORT_IN_USE`, names that file, and issues nothing, since two servers cannot listen on one port. Name another port with `--port`. When a word the file would hold, such as the launcher path, the home directory or a `STENDAR_LOCAL_RUNTIME_*` directory, holds a control character, `add` exits `2` with `MCP_REMOTE_SERVICE_UNWRITABLE` and issues nothing.
 
-The credential gets the scopes `stendar mcp setup` gives, except `actions:approve-on-card`, because Stendar cannot tell whether the remote app shows the approval card. `--scope` picks scopes from that default set, and naming `actions:approve-on-card` there adds the card. The credential lasts 90 days. `--expires-in` sets the token's lifetime, 30 days by default and never past the credential's expiry. `stendar mcp remote rotate <name>` takes the same option.
+The credential gets the scopes `stendar mcp setup` gives, including `actions:approve-on-card`. On [the agent's own computer](/guides/agent-computer/), it leaves that scope out. `--scope` picks scopes from that default set. Card approvals start off, because Stendar cannot tell whether the remote app shows the approval card or who answers it. `add` prints a line that says so and names the command that turns them on. To turn them on in the same step, add `--allow-card-approvals`. `add` then prints a warning that says what a card from the agent could approve before it turns them on. `--card-cap <amount>` adds the agent's own cap per card, and `--card-for <duration>` an end time, as [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) describes. The result gives the setting as `cardApprovals`. The credential lasts 90 days. `--expires-in` sets the token's lifetime, 30 days by default and never past the credential's expiry. `stendar mcp remote rotate <name>` takes the same option.
+
+When `add` replaces credentials and you give no card flag, the new credential gets the strictest setting among the credentials it replaces, which it reads from the daemon, as [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) describes. Like setup, `add` revokes every unrevoked credential that the daemon lists with the same name for the same OS account, and treats the old file as a hint. When `add` cannot read the credentials under the name from the daemon, card approvals stay off even with `--allow-card-approvals`, and `add` exits `3`. Stderr then names the turn-on command, with `--cap` and `--for` for the `--card-cap` and `--card-for` you gave. When the card step fails after `add` writes the credential and the token, `add` keeps both and exits `3`. Stderr says why card approvals did not turn on, prints the stored setting, and names the `stendar credential card-approvals <credentialId> --on` command for the setting it tried, with its `--cap` and `--for`. When the answer to the card step is lost, `add` exits `6`, names `stendar credential list`, which shows the setting, and prints the command that turns them on if they are off.
 
 `stendar mcp remote rotate <name>` writes a new token, and the old one stops working on the next request. The new token never outlives the credential. When it would expire with the credential, `add` and `rotate` say so and name `stendar mcp remote add <name>` instead of `rotate`, since only a new credential lasts longer. When the credential is revoked, expired or missing, the command exits `2` with `MCP_REMOTE_CREDENTIAL_INACTIVE` and keeps the old token.
 
-`stendar mcp remote revoke <name>` deletes the token file first, so the server refuses the token at once. It then revokes the credential and deletes its file. `stendar mcp remote list` prints each remote agent's token expiry and its credential's state and scopes, never a token. `stendar doctor` shows each remote token with its credential, its expiry and whether the credential holds the card scope, and asks you to rotate a token that expires within 7 days.
+`stendar mcp remote revoke <name>` deletes the token file first, so the server refuses the token at once. It then revokes the credential and deletes its file. `stendar mcp remote list` prints each remote agent's token expiry and its credential's state, scopes, and `cardApprovals` setting, never a token. `stendar doctor` shows each remote token with its credential and its expiry, and asks you to rotate a token that expires within 7 days. Its `agent_card_approvals` part shows each agent's card setting.
 
 On a system install, `stendar-mcp-http` runs as the agent's own OS account and reads the credential and the token from that account's home, as `stendar-mcp-stdio` does. Run each `stendar mcp remote` command with `sudo` and `--for-user <account>`. `add` checks the account as `stendar mcp setup --for-user` does: it refuses root and the `stendar` account, refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, and adds the account to `stendar-clients`. The credential is bound to that account. The account itself writes both files, `~/.config/stendar/agent-credentials/<name>.credential` and `<name>.remote-token`, so they are owned by it and readable by it alone.
 
-With `--service`, `add` writes `/etc/systemd/system/stendar-mcp-http-<name>_<account>.service`, named after the account too because each account names its remotes in its own home, which runs the server as that account, never as `stendar`. The agent's account can change the files in its home, so `revoke`, and an `add` that replaces a credential, revoke the credential a file names only when the daemon lists it as bound to that account. Otherwise they revoke nothing, exit `3`, and name the credential to check with `stendar credential list`. Without `--for-user`, every `stendar mcp remote` command on a system install exits `2` and changes nothing.
+With `--service`, `add` writes `/etc/systemd/system/stendar-mcp-http-<name>_<account>.service`, named after the account too because each account names its remotes in its own home, which runs the server as that account, never as `stendar`. The agent's account can change the files in its home, so `revoke` revokes the credential a file names only when the daemon lists it as bound to that account, and `add` revokes it only when the daemon lists it with the same name for that account. Otherwise the command leaves that credential, exits `3`, and names it to check with `stendar credential list`. Without `--for-user`, every `stendar mcp remote` command on a system install exits `2` and changes nothing.
 
 The server reads the token file on every request. It refuses a missing, wrong or expired token with `401`, and after 10 refused tokens in a minute it answers every request with `429` for a minute. It refuses a `Host` other than the loopback address and its port, or a name given with `--allowed-host`, such as your tunnel's hostname. It also refuses a body over 1 MiB with `413` and more than 16 requests at once with `503`.

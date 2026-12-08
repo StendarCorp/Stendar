@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TraceCorrelationSchema } from '@stendar/control/contracts/domain-envelopes';
 import { runIntegrationArgv } from '../src/integration/index.js';
-import { SAME_TERMS_OPERATION } from '../src/integration/curated-support.js';
 import {
   digest,
   fixtureListener,
@@ -19,6 +18,7 @@ import {
   writeTrust,
 } from './owned-human-harness.js';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const policyRead = {
   kind: 'policy',
@@ -104,7 +104,7 @@ const enrollmentId = `cer_${'f'.repeat(32)}`;
 const credentialId = `ncr_${'7'.repeat(32)}`;
 
 const answers: Readonly<Record<string, unknown>> = {
-  [SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
+  [CONTROL_CHANGE_SAME_TERMS_OPERATION]: { kind: 'previewed', sameTerms: null },
   'authority.control-change.create': {
     kind: 'accepted',
     sameTerms: null,
@@ -297,7 +297,7 @@ describe('a registered command that a second stop signal cuts off at a later cha
     },
     {
       command: 'mcp setup',
-      argv: () => ['mcp', 'setup', 'claude-code'],
+      argv: () => ['mcp', 'setup', 'claude-code', '--print-only'],
       step: 'authority.decision.accept',
       names: requestId,
     },
@@ -335,7 +335,7 @@ describe('a registered command that a second stop signal cuts off at a later cha
 
   it.each([
     { command: 'credential issue', argv: credentialIssue },
-    { command: 'mcp setup', argv: () => ['mcp', 'setup', 'claude-code'] },
+    { command: 'mcp setup', argv: () => ['mcp', 'setup', 'claude-code', '--print-only'] },
   ])(
     '$command stopped while it reveals the issued secret names that credential once, says its secret cannot be shown again, tells how to revoke it, and exits 143',
     async ({ argv }) => {

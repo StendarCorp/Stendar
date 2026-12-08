@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
@@ -12,6 +21,7 @@ import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import { matching } from '../matchers.js';
+import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const root = process.cwd();
 const releaseBuildWorkflow = 'release-build.yml';
@@ -61,6 +71,7 @@ const workflowStep = Schema.Struct({
   id: Schema.optionalKey(Schema.String),
   name: Schema.optionalKey(Schema.String),
   if: Schema.optionalKey(Schema.Unknown),
+  'continue-on-error': Schema.optionalKey(Schema.Unknown),
   run: Schema.optionalKey(Schema.String),
   uses: Schema.optionalKey(Schema.String),
   env: Schema.optionalKey(mapping),
@@ -88,7 +99,11 @@ function securitySuiteFiles(): string[] {
   );
   const expanded = spawnSync('bash', ['-c', 'eval "set -- $STENDAR_SCRIPT"; printf "%s\\0" "$@"'], {
     cwd: root,
-    env: { PATH: process.env.PATH, STENDAR_SCRIPT: scripts['test:security'] ?? '' },
+    env: {
+      ...isolatedChildEnvironment(),
+      PATH: process.env.PATH,
+      STENDAR_SCRIPT: scripts['test:security'] ?? '',
+    },
     encoding: 'utf8',
   });
   const [runner, mode, flag, config, ...files] = expanded.stdout.split('\0').slice(0, -1);
@@ -356,7 +371,7 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
-  it('runs the secret scan and fast lane on pull requests and merge groups, and the slow lane on push to main, nightly, and dispatch', () => {
+  it('runs the secret scan and fast lane on pull requests and merge groups, and the other slow jobs on push to main, nightly, and dispatch', () => {
     for (const [file, content] of workflows()) {
       expect(content, file).not.toContain('CI_PROFILE');
       expect(content, file).not.toContain('pull_request.draft');
@@ -394,8 +409,6 @@ describe('workflow security and required CI contracts', () => {
     for (const name of [
       'static-analysis',
       'build-test',
-      'verify-stendar',
-      'integration-test',
       'release-installed',
       'supply-chain-firewall',
       'dependency-audit',
@@ -556,6 +569,12 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
+  it('checks for unused code in the fast lane, so a change that leaves a dead file, export or dependency fails its pull request', () => {
+    expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
+      'corepack pnpm check:unused-code',
+    );
+  });
+
   it('checks test discovery in the fast lane, so a shard that finds no tests cannot hide a lost test file', () => {
     expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
       'corepack pnpm check:test-discovery',
@@ -578,24 +597,78 @@ describe('workflow security and required CI contracts', () => {
     });
   });
 
-  it('reports one fast-lane result that fails unless every fast-lane job passed', () => {
-    const ci = workflow('ci.yml');
-    const result = job(ci, 'pull-request-checks');
-    const [step] = jobSteps('pull-request-checks');
+  it('runs Integration and source verification on a merge group even when scope is skipped and waits for both', () => {
+    const { jobs } = parsedWorkflow('ci.yml');
+    const integration = jobs['integration-test'];
+    const verifier = jobs['verify-stendar'];
+    const required = jobs['pull-request-checks'];
 
-    expect(result).toContain('name: Pull request checks');
-    expect(result).toContain(
-      'needs: [pull-request-static, pull-request-unit-tests, pull-request-model]',
+    for (const job of [integration, verifier]) {
+      expect(job?.needs).toBe('scope');
+      expect(job?.if).toBe(
+        "${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}",
+      );
+      expect(job?.['continue-on-error'] ?? false).toBe(false);
+    }
+    expect(required?.needs).toHaveLength(5);
+    expect(new Set(required?.needs)).toEqual(
+      new Set([
+        'pull-request-static',
+        'pull-request-unit-tests',
+        'pull-request-model',
+        'integration-test',
+        'verify-stendar',
+      ]),
     );
-    expect(step?.env?.RESULTS).toBe("${{ join(needs.*.result, ' ') }}");
-    expect(step?.run).toContain('if [ "${result}" != success ]; then');
-    expect(step?.run).toContain('exit 1');
+    expect(required?.['continue-on-error'] ?? false).toBe(false);
+    expect(job(workflow('ci.yml'), 'pull-request-checks')).toContain('name: Pull request checks');
   });
 
-  it('fails the fast-lane result when it receives no job results', () => {
+  it('requires explicit success from every fast job and both merge-group jobs', () => {
     const [step] = jobSteps('pull-request-checks');
+    const fast = { STATIC_RESULT: 'success', UNIT_RESULT: 'success', MODEL_RESULT: 'success' };
 
-    expect(step?.run).toContain('if [ -z "${RESULTS}" ]; then\n  exit 1\nfi\n');
+    assert(step?.run);
+    expect(step.if).toBeUndefined();
+    expect(step['continue-on-error'] ?? false).toBe(false);
+    expect(step.env).toEqual({
+      STATIC_RESULT: '${{ needs.pull-request-static.result }}',
+      UNIT_RESULT: '${{ needs.pull-request-unit-tests.result }}',
+      MODEL_RESULT: '${{ needs.pull-request-model.result }}',
+      INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
+      SOURCE_VERIFIER_RESULT: '${{ needs.verify-stendar.result }}',
+    });
+    const run = step.run;
+    const status = (event: string, overrides = {}) =>
+      spawnSync('bash', ['-c', run], {
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: event,
+          INTEGRATION_RESULT: 'success',
+          SOURCE_VERIFIER_RESULT: 'success',
+          ...fast,
+          ...overrides,
+        },
+      }).status;
+
+    expect(
+      status('pull_request', { INTEGRATION_RESULT: 'skipped', SOURCE_VERIFIER_RESULT: 'skipped' }),
+    ).toBe(0);
+    expect(status('merge_group')).toBe(0);
+    for (const result of ['failure', 'skipped', 'cancelled', '']) {
+      for (const name of ['INTEGRATION_RESULT', 'SOURCE_VERIFIER_RESULT']) {
+        expect(
+          status('merge_group', { [name]: result }),
+          `${name} = ${JSON.stringify(result)}`,
+        ).toBe(1);
+      }
+      for (const name of Object.keys(fast)) {
+        for (const event of ['pull_request', 'merge_group']) {
+          expect(status(event, { [name]: result }), `${event}: ${name} = ${result}`).toBe(1);
+        }
+      }
+    }
   });
 
   it('fails a fast-lane test that its lane promises instead of skipping it', () => {
@@ -604,11 +677,13 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('leaves integration tests, the verifier, and the installed release to the slow lane', () => {
+  it('keeps the integration workload, the verifier, and the installed release out of fast jobs', () => {
     for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-checks']) {
-      expect(job(workflow('ci.yml'), name), name).not.toMatch(
-        /test:integration|verify-stendar|release-tarball/,
-      );
+      for (const step of jobSteps(name)) {
+        expect([step.run, step.uses].join('\n'), name).not.toMatch(
+          /test:integration|verify-stendar|release-tarball/,
+        );
+      }
     }
   });
 
@@ -745,6 +820,8 @@ describe('workflow security and required CI contracts', () => {
       'pull-request-static',
       'pull-request-unit-tests',
       'pull-request-model',
+      'integration-test',
+      'verify-stendar',
     ]) {
       const checkout = jobSteps(name).find((step) => step.name === 'Checkout');
 
@@ -819,8 +896,18 @@ describe('workflow security and required CI contracts', () => {
 
   it('runs integration contracts in their own job, beside build-test', () => {
     const ci = workflow('ci.yml');
-    expect(job(ci, 'integration-test')).toContain('corepack pnpm turbo run test:integration');
-    expect(job(ci, 'integration-test')).toContain('needs: scope');
+    const steps = jobSteps('integration-test');
+    const build = steps.findIndex((step) => step.run === 'corepack pnpm turbo build');
+    const integration = steps.findIndex(
+      (step) => step.run === 'corepack pnpm turbo run test:integration',
+    );
+
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(integration).toBeGreaterThan(build);
+    for (const index of [build, integration]) {
+      expect(steps[index]?.if).toBeUndefined();
+      expect(steps[index]?.['continue-on-error'] ?? false).toBe(false);
+    }
     expect(job(ci, 'build-test')).not.toContain('test:integration');
     expect(job(ci, 'build-test')).toContain('corepack pnpm check:test-discovery');
     expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
@@ -872,14 +959,35 @@ describe('workflow security and required CI contracts', () => {
     expect(unbudgeted).toEqual([]);
   });
 
-  it('runs the workspace verify-stendar run in gate mode', () => {
+  it('runs the source verifier in gate mode and returns its failure even when diagnostics succeeds', () => {
     const verify = jobSteps('verify-stendar').find(
       (step) => step.name === 'Verify Stendar end states',
     );
 
-    expect(verify?.run).toMatch(
+    expect(verify?.if).toBeUndefined();
+    expect(verify?.['continue-on-error'] ?? false).toBe(false);
+    assert(verify?.run);
+    expect(verify.run).toMatch(
       /^\s*bash \.agents\/skills\/verify-stendar\/helpers\/verify-stendar\.sh --gate >"\$helper_output" 2>&1$/m,
     );
+    const scratch = mkdtempSync(join(tmpdir(), 'stendar-verifier-step-'));
+    try {
+      const helpers = join(scratch, '.agents/skills/verify-stendar/helpers');
+      const diagnostics = join(scratch, 'scripts/ci');
+      mkdirSync(helpers, { recursive: true });
+      mkdirSync(diagnostics, { recursive: true });
+      writeFileSync(join(diagnostics, 'verification-diagnostics.ts'), 'process.exitCode = 0;\n');
+      for (const code of [0, 7]) {
+        writeFileSync(join(helpers, 'verify-stendar.sh'), `exit ${String(code)}\n`);
+        const result = spawnSync('bash', ['-c', verify.run], {
+          cwd: scratch,
+          env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, RUNNER_TEMP: scratch },
+        });
+        expect(result.status).toBe(code);
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   it('builds the release tarball nightly, installs it into a temporary home, and then runs verify-stendar in installed mode against its bin directory', () => {
@@ -930,6 +1038,7 @@ const parsedWorkflow = (name: string) =>
         Schema.Struct({
           needs: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
           if: Schema.optionalKey(Schema.Unknown),
+          'continue-on-error': Schema.optionalKey(Schema.Unknown),
           uses: Schema.optionalKey(Schema.String),
           with: Schema.optionalKey(mapping),
           environment: Schema.optionalKey(Schema.Unknown),
@@ -966,7 +1075,7 @@ describe('linux-x64 release build contracts', () => {
     expect(order.verify).toBeGreaterThan(order.install);
   });
 
-  it('runs only when a release workflow calls it, with the release commit and number as required inputs', () => {
+  it('runs only when a release workflow calls it, with the release commit, number and channel as required inputs', () => {
     const parsed = parsedWorkflow(releaseBuildWorkflow);
     const { inputs } = Schema.decodeUnknownSync(Schema.Struct({ inputs: mapping }))(
       parsed.on.workflow_call,
@@ -976,6 +1085,7 @@ describe('linux-x64 release build contracts', () => {
     expect(inputs).toMatchObject({
       commit: { required: true, type: 'string' },
       beta: { required: true, type: 'string' },
+      channel: { required: true, type: 'string' },
     });
   });
 
@@ -1004,7 +1114,7 @@ describe('linux-x64 release build contracts', () => {
     expect(steps.some((step) => step.uses?.startsWith('actions/cache'))).toBe(false);
   });
 
-  it('builds the tarball, checks its contents, boots it, and only then uploads the tarball and its SHA-256 file', () => {
+  it('builds the tarball, checks its contents, boots it, and only then uploads the tarball, its SHA-256 file and its install script', () => {
     const steps = releaseSteps();
     const build = steps.findIndex((step) =>
       /\bnode scripts\/ci\/release-tarball\.ts\b/.test(step.run ?? ''),
@@ -1025,7 +1135,9 @@ describe('linux-x64 release build contracts', () => {
     expect(upload).toBeGreaterThan(boot);
     expect(installedRunOrder(steps).verify).toBeLessThan(upload);
     expect(steps[upload]?.with).toMatchObject({
-      path: stringMatching(/\.tar\.gz\n.*\.tar\.gz\.sha256\n.*-phone-page\.sha256\n?$/s),
+      path: stringMatching(
+        /\.tar\.gz\n.*\.tar\.gz\.sha256\n.*-phone-page\.sha256\n.*\/install\.sh\n?$/s,
+      ),
       'if-no-files-found': 'error',
     });
   });
@@ -1048,8 +1160,11 @@ describe('linux-x64 release build contracts', () => {
 describe('nightly and stable release contracts', () => {
   const publishSteps = (name: string) => parsedWorkflow(name).jobs.publish?.steps ?? [];
 
-  it('plans, builds through the shared release build, and only then publishes', () => {
-    for (const name of [nightlyWorkflow, stableWorkflow]) {
+  it('plans, builds its own channel through the shared release build, and only then publishes', () => {
+    for (const [name, channel] of [
+      [nightlyWorkflow, 'nightly'],
+      [stableWorkflow, 'stable'],
+    ] as const) {
       const { jobs } = parsedWorkflow(name);
 
       expect(Object.keys(jobs), name).toEqual(['plan', 'build', 'publish']);
@@ -1058,6 +1173,7 @@ describe('nightly and stable release contracts', () => {
       expect(jobs.build?.with, name).toEqual({
         commit: '${{ needs.plan.outputs.commit }}',
         beta: '${{ needs.plan.outputs.beta }}',
+        channel,
       });
       expect(jobs.publish?.needs, name).toEqual(['plan', 'build']);
     }
@@ -1092,7 +1208,7 @@ describe('nightly and stable release contracts', () => {
     expect(publish?.run).not.toMatch(/--prerelease/);
   });
 
-  it('checks the SHA-256, attests the tarball, and publishes it with its source commit, in that order', () => {
+  it('checks the SHA-256, attests the tarball and its install script, and publishes them with their source commit, in that order', () => {
     for (const name of [nightlyWorkflow, stableWorkflow]) {
       const steps = publishSteps(name);
       const check = steps.findIndex((step) =>
@@ -1106,7 +1222,9 @@ describe('nightly and stable release contracts', () => {
       expect(check, name).toBeGreaterThan(0);
       expect(attest, name).toBe(check + 1);
       expect(publish, name).toBe(attest + 1);
-      expect(steps[attest]?.with?.['subject-path'], name).toMatch(/linux-x64\.tar\.gz$/);
+      expect(steps[attest]?.with?.['subject-path'], name).toMatch(
+        /linux-x64\.tar\.gz\n.*\/release\/install\.sh\n?$/s,
+      );
       expect(steps[publish]?.run, name).toContain(
         'Source: https://github.com/${GITHUB_REPOSITORY}/tree/${RELEASE_COMMIT}.',
       );
@@ -1137,12 +1255,32 @@ describe('nightly and stable release contracts', () => {
       )?.run;
 
       expect(run, name).toMatch(
-        /gh release create "\$RELEASE_TAG" "\$tarball" "\$\{tarball\}\.sha256" "\$phone_page" \\/,
+        /gh release create "\$RELEASE_TAG" "\$tarball" "\$\{tarball\}\.sha256" "\$phone_page" install\.sh \\/,
       );
       expect(run, name).toContain(
         'phone_page="stendar-0.1.0-beta.${RELEASE_BETA}-phone-page.sha256"',
       );
       expect(run, name).toContain('stendar --version');
+    }
+  });
+});
+
+describe('release install command contracts', () => {
+  it('gives in the release notes the curl and wget commands that install the release through its own attested install script', () => {
+    for (const name of [nightlyWorkflow, stableWorkflow]) {
+      const run = parsedWorkflow(name).jobs.publish?.steps?.find((step) =>
+        /\bgh release create\b/.test(step.run ?? ''),
+      )?.run;
+
+      expect(run, name).toContain(
+        "curl --proto '=https' --tlsv1.2 -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/install.sh | sh",
+      );
+      expect(run, name).toContain(
+        'wget -qO- https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/install.sh | sh',
+      );
+      expect(run, name).toContain(
+        `gh attestation verify install.sh --repo \${GITHUB_REPOSITORY} --signer-workflow \${GITHUB_REPOSITORY}/.github/workflows/${name}`,
+      );
     }
   });
 });
@@ -1157,5 +1295,26 @@ describe('nightly release tarball contents contracts', () => {
     expect(contents).toBe(order.build + 1);
     expect(steps[contents]?.env).toEqual({ STENDAR_TEST_LANE: 'release-tarball' });
     expect(order.install).toBeGreaterThan(contents);
+  });
+});
+
+describe('Corepack install contracts', () => {
+  it('installs the pinned Corepack after Node and before any step that runs corepack, in every job of every workflow', () => {
+    const unprepared = [...workflows().keys()].flatMap((name) =>
+      Object.entries(parsedWorkflow(name).jobs).flatMap(([job, entry]) => {
+        const steps = entry.steps ?? [];
+        const node = steps.findIndex((step) => step.uses?.startsWith('actions/setup-node@'));
+        const install = steps.findIndex(
+          (step) => step.run?.trim() === 'node scripts/ci/install-corepack.ts',
+        );
+        const firstUse = steps.findIndex((step) =>
+          /(?:^|[\s;&|(])corepack\s/u.test(step.run ?? ''),
+        );
+        const prepared = node !== -1 && node < install && install < firstUse;
+        return firstUse === -1 || prepared ? [] : [`${name} ${job}`];
+      }),
+    );
+
+    expect(unprepared).toEqual([]);
   });
 });

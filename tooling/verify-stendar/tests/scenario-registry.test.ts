@@ -741,6 +741,7 @@ const passingConnection: ConnectionEnrollmentObservation = {
     kind: 'visible',
     view: 'agent',
     fields: [
+      'accountId',
       'accountKind',
       'blockedReason',
       'canTrade',
@@ -767,7 +768,7 @@ describe('connection-enrollment-observation scenario', () => {
   it('declares a registered verification-entry scenario on the base venue with a Coinbase fixture for a key that can transfer funds, whose five snapshots are A, A, A, A, and a B that changes one asset, and one P-256 public key that the fixture schema accepts', () => {
     expect(scenarioDeclarationFailures([connectionEnrollmentObservationScenario])).toEqual([]);
     expect(productionScenarios).toContain(connectionEnrollmentObservationScenario);
-    expect(connectionEnrollmentObservationScenario.applicability.build).toBe('workspace');
+    expect(connectionEnrollmentObservationScenario.applicability.build).toBe('any');
     const { daemon } = connectionEnrollmentObservationScenario;
     expect(daemon.kind).toBe('verification-entry');
     if (daemon.kind !== 'verification-entry') return;

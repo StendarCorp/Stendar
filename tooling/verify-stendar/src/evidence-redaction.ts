@@ -14,7 +14,7 @@ export function forbiddenEvidenceMaterial(
   return unregisteredEvidenceForms.find((form) => SECRET_FORMS[form].test(text));
 }
 
-export const secretFragmentBytes = 16;
+const secretFragmentBytes = 16;
 
 export function rememberExactSecrets(values: readonly string[]): readonly string[] {
   return [...new Set(values.filter((value) => value.length >= secretFragmentBytes))];

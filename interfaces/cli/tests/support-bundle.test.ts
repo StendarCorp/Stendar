@@ -68,7 +68,7 @@ const host: HostFacts = {
   kernelRelease: () => '6.8.0-45-generic',
   mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
   linuxUser: () => 'ada',
-  nodeVersion: () => 'v22.22.2',
+  nodeVersion: () => 'v26.14.0',
   windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'interop is disabled' }),
   wslVersion: async () => ({ kind: 'unavailable', reason: 'interop is disabled' }),
   bootIdentity: () => ({ kind: 'unknown' }),
@@ -222,7 +222,7 @@ describe('stendar support-bundle contents', () => {
     expect(bundleOf(installed.bundle)).toMatchObject({
       kind: 'stendar-support-bundle',
       stendarVersion: '0.0.0 (development build, no release stamp)',
-      platform: { os: 'linux', kernelRelease: '6.8.0-45-generic', node: 'v22.22.2', wsl: false },
+      platform: { os: 'linux', kernelRelease: '6.8.0-45-generic', node: 'v26.14.0', wsl: false },
     });
     expect(readFileSync(installed.bundle, 'utf8')).not.toContain(hostname());
   });

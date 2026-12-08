@@ -463,7 +463,7 @@ export function hasBlockingFindings(
   );
 }
 
-export function parseAllowBuilds(workspaceYaml: string): Set<string> {
+function parseAllowBuilds(workspaceYaml: string): Set<string> {
   const reviewedPackages = new Set<string>();
   const lines = workspaceYaml.split(/\r?\n/);
   let inAllowBuilds = false;

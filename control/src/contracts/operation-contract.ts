@@ -79,8 +79,46 @@ export const OperationStateEffectSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('authority-change') }).strict(),
 ]);
 
-export const OperationAuthorityEffectSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('grants') }).strict(),
+const OperationReversalSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('self') }).strict(),
+  z.object({ kind: z.literal('operation'), operationId: OperationIdSchema }).strict(),
+]);
+
+export type OperationReversal = z.infer<typeof OperationReversalSchema>;
+
+export const reversedBySelf = { kind: 'self' } as const satisfies OperationReversal;
+
+export const reversedBy = (operationId: string): OperationReversal => ({
+  kind: 'operation',
+  operationId: OperationIdSchema.parse(operationId),
+});
+
+const reversalTarget = (reversal: OperationReversal): string =>
+  reversal.kind === 'self' ? reversal.kind : reversal.operationId;
+export const grantsReversedBy = (
+  first: OperationReversal,
+  ...rest: OperationReversal[]
+): { kind: 'grants'; reversals: [OperationReversal, ...OperationReversal[]] } => ({
+  kind: 'grants',
+  reversals: [
+    first,
+    ...new Map(
+      rest
+        .filter((reversal) => reversalTarget(reversal) !== reversalTarget(first))
+        .map((reversal) => [reversalTarget(reversal), reversal]),
+    ).values(),
+  ],
+});
+
+const OperationAuthorityEffectSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('grants'),
+      reversals: z
+        .tuple([OperationReversalSchema], OperationReversalSchema)
+        .refine((reversals) => new Set(reversals.map(reversalTarget)).size === reversals.length),
+    })
+    .strict(),
   z.object({ kind: z.literal('uses') }).strict(),
   z.object({ kind: z.literal('reduces') }).strict(),
   z.object({ kind: z.literal('neither') }).strict(),
@@ -167,6 +205,20 @@ export const OperationLifecycleSchema = z
   })
   .strict();
 
+export type OperationLifecycle = z.infer<typeof OperationLifecycleSchema>;
+
+export interface KeyRecoveryLifecycle {
+  readonly recovery: Extract<
+    OperationLifecycle['recovery'],
+    { readonly kind: 'idempotency-binding' }
+  >;
+}
+
+export const recoversByIdempotencyKey = <Lifecycle extends Pick<OperationLifecycle, 'recovery'>>(
+  lifecycle: Lifecycle,
+): lifecycle is Lifecycle & KeyRecoveryLifecycle =>
+  lifecycle.recovery.kind === 'idempotency-binding';
+
 export const OperationContractBoundarySchema = z
   .object({
     operationId: OperationIdSchema,
@@ -222,4 +274,38 @@ export const defineOperation = <Input, Output, Context = unknown>(
     handlerOrigins.set(definition.handler, callerModulePath());
   }
   return definition;
+};
+
+type ResultFields<Result, Kind extends string> = Exclude<
+  keyof Extract<Result, { readonly kind: Kind }>,
+  'kind'
+>;
+
+export type ResultShapes<
+  Result extends { readonly kind: string },
+  Payload extends string,
+  Begun extends Result['kind'],
+> = {
+  readonly [Kind in Result['kind']]: Kind extends Begun
+    ? 'begun'
+    : [ResultFields<Result, Kind>] extends [never]
+      ? 'bare'
+      : [ResultFields<Result, Kind>] extends [Payload]
+        ? `with-${Payload}`
+        : never;
+};
+
+export const kindsWithShape = <Kind extends string, Shape extends string>(
+  shapes: Readonly<Record<Kind, Shape>>,
+  shape: Shape,
+): readonly [Kind, ...Kind[]] => {
+  const named = (value: string): value is Kind => value in shapes;
+  const matching = Object.keys(shapes)
+    .filter(named)
+    .filter((kind) => shapes[kind] === shape);
+  const first = matching.at(0);
+  if (first === undefined) {
+    throw new TypeError(`no result kind answers with the shape ${shape}`);
+  }
+  return [first, ...matching.slice(1)];
 };

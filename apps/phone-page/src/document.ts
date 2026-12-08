@@ -3,7 +3,7 @@ import { pagePalette } from './style.js';
 
 const DIRECTIVE_SEPARATOR = '; ';
 
-export const metaContentSecurityPolicy = (relayPolicy: string): string =>
+const metaContentSecurityPolicy = (relayPolicy: string): string =>
   relayPolicy
     .split(DIRECTIVE_SEPARATOR)
     .filter((directive) => !directive.startsWith('frame-ancestors '))

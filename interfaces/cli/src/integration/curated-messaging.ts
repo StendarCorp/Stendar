@@ -42,10 +42,16 @@ import {
   type DecisionSettingsChannel,
 } from './decision-settings.js';
 import {
+  MESSAGING_CHANNELS_READ_OPERATION,
+  MESSAGING_CHANNEL_CANCEL_OPERATION,
+  MESSAGING_CHANNEL_CONFIRM_OPERATION,
+  MESSAGING_CHANNEL_CONNECT_OPERATION,
+  MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION,
+  MESSAGING_CHANNEL_DISCONNECT_OPERATION,
   MessagingChannelIdSchema,
+  type MessagingDecisionSettings,
   MessagingDecisionSettingsSchema,
   MessagingReplaceRequestIdSchema,
-  type MessagingDecisionSettings,
 } from '@stendar/control/authority/messaging';
 
 export type MessagingCommand =
@@ -294,12 +300,14 @@ const follow = (
       if (waited?.kind === 'record-unchanged') continue;
       if (waited?.kind !== 'record-changed') return { kind: 'wait_failed' as const };
       const channel = channelOf(
-        yield* invoke(runtime, 'messaging.channels.read', {}),
+        yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {}),
         started.channelId,
       );
       if (channel === undefined) {
         const ended = channelOf(
-          yield* invoke(runtime, 'messaging.channels.read', { channelId: started.channelId }),
+          yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {
+            channelId: started.channelId,
+          }),
           started.channelId,
         );
         return { kind: 'ended' as const, end: record(ended?.end) };
@@ -319,7 +327,7 @@ const cancelPending = (
   exitCode: number,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const cancelled = yield* invoke(runtime, 'messaging.channel.cancel', { channelId });
+    const cancelled = yield* invoke(runtime, MESSAGING_CHANNEL_CANCEL_OPERATION, { channelId });
     line(runtime, { ...outcome, cancelled: cancelled?.kind === 'cancelled' });
     return exitCode;
   });
@@ -374,7 +382,9 @@ const connect = (
       return rejectedExitCode;
     }
     const result = yield* Effect.ensuring(
-      token.reveal((botToken) => invoke(runtime, 'messaging.channel.connect', { botToken })),
+      token.reveal((botToken) =>
+        invoke(runtime, MESSAGING_CHANNEL_CONNECT_OPERATION, { botToken }),
+      ),
       Effect.sync(() => token.wipe()),
     );
     if (result === undefined) return malformedResponse(runtime);
@@ -427,7 +437,7 @@ const connect = (
     if (decision !== 'confirmed') {
       return yield* cancelPending(runtime, started.channelId, { kind: decision }, rejectedExitCode);
     }
-    const confirmed = yield* invoke(runtime, 'messaging.channel.confirm', {
+    const confirmed = yield* invoke(runtime, MESSAGING_CHANNEL_CONFIRM_OPERATION, {
       channelId: started.channelId,
       platformUserId: followed.account.platformUserId,
     });
@@ -477,7 +487,9 @@ const decisions = (
   runtime: MessagingRuntime,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const channel = activeTelegramChannel(yield* invoke(runtime, 'messaging.channels.read', {}));
+    const channel = activeTelegramChannel(
+      yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {}),
+    );
     if (channel.kind === 'malformed') return malformedResponse(runtime);
     if (channel.kind === 'none') {
       line(runtime, { kind: 'command-failed', code: 'NO_ACTIVE_MESSAGING_CHANNEL' });
@@ -532,7 +544,7 @@ const followAfterLostReply = (
     const pause = runtime.pause ?? ((milliseconds: number) => Effect.sleep(milliseconds));
     let observed = fromVersion;
     for (;;) {
-      const read = yield* invoke(runtime, 'messaging.channels.read', { channelId }).pipe(
+      const read = yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, { channelId }).pipe(
         Effect.map((value) => ({ answered: true, channel: channelOf(value, channelId) })),
         Effect.catch(() => Effect.succeed({ answered: false, channel: undefined })),
       );
@@ -604,7 +616,9 @@ const tokenReplace = (
   runtime: MessagingRuntime,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const channel = openTelegramChannel(yield* invoke(runtime, 'messaging.channels.read', {}));
+    const channel = openTelegramChannel(
+      yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {}),
+    );
     if (channel.kind === 'malformed') return malformedResponse(runtime);
     if (channel.kind === 'none' || channel.state !== 'active') {
       line(runtime, { kind: 'command-failed', code: 'NO_ACTIVE_MESSAGING_CHANNEL' });
@@ -622,7 +636,7 @@ const tokenReplace = (
     const replied = yield* Effect.exit(
       Effect.ensuring(
         token.reveal((botToken) =>
-          invoke(runtime, 'messaging.channel.credential.replace', {
+          invoke(runtime, MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION, {
             channelId: channel.channelId,
             botToken,
             replaceRequestId,
@@ -670,14 +684,18 @@ const tokenReplace = (
 
 const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const channel = openTelegramChannel(yield* invoke(runtime, 'messaging.channels.read', {}));
+    const channel = openTelegramChannel(
+      yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {}),
+    );
     if (channel.kind === 'malformed') return malformedResponse(runtime);
     if (channel.kind === 'none') {
       line(runtime, { kind: 'command-failed', code: 'NO_MESSAGING_CHANNEL' });
       return rejectedExitCode;
     }
     const operationId =
-      channel.state === 'active' ? 'messaging.channel.disconnect' : 'messaging.channel.cancel';
+      channel.state === 'active'
+        ? MESSAGING_CHANNEL_DISCONNECT_OPERATION
+        : MESSAGING_CHANNEL_CANCEL_OPERATION;
     const replied = yield* Effect.exit(
       invoke(runtime, operationId, { channelId: channel.channelId }),
     );
@@ -716,7 +734,7 @@ const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =
 
 const status = (runtime: MessagingReadRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const read = yield* invoke(runtime, 'messaging.channels.read', {});
+    const read = yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {});
     if (read === undefined) return malformedResponse(runtime);
     line(runtime, read);
     for (const channel of Array.isArray(read.channels) ? read.channels : []) {

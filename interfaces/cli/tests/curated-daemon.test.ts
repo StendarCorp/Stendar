@@ -80,7 +80,7 @@ const linuxHost = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   kernelRelease: () => '6.8.0-45-generic',
   mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
   linuxUser: () => 'ada',
-  nodeVersion: () => 'v22.22.2',
+  nodeVersion: () => 'v26.14.0',
   windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
   wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
   bootIdentity: () => ({ kind: 'known', id: recordedBoot }),

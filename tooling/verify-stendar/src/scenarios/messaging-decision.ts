@@ -74,7 +74,7 @@ export interface MessagingDecisionsObservation {
   };
 }
 
-export interface MessagingRestartObservation {
+interface MessagingRestartObservation {
   readonly noticeBeforeRestart: MessagingNoticeObservation | null;
   readonly oldAnswer: string | null;
   readonly stateAfterOldTap: string | null;
@@ -85,7 +85,7 @@ export interface MessagingRestartObservation {
   readonly terminalCause: string | null;
 }
 
-export interface MessagingConflictObservation {
+interface MessagingConflictObservation {
   readonly noticeBeforeConflict: MessagingNoticeObservation | null;
   readonly oldNoticeAfterConflict: MessagingNoticeObservation | null;
   readonly pausedNotice: MessagingNoticeObservation | null;
@@ -103,7 +103,7 @@ export interface MessagingConflictObservation {
   readonly terminalCause: string | null;
 }
 
-export interface MessagingDisconnectObservation {
+interface MessagingDisconnectObservation {
   readonly noticeBeforeDisconnect: MessagingNoticeObservation | null;
   readonly disconnectExitCode: number | null;
   readonly disconnectKind: string;

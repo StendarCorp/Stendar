@@ -110,7 +110,7 @@ describe('integration: CLI terminal input only through the shared helpers', () =
 
   it('accepts type-only readline imports and the shared consent helper in a command module', () => {
     const result = lintFixture(`
-      import { type Interface } from 'node:readline';
+      import type { Interface } from 'node:readline';
       import { askConsent } from '../consent-prompt.js';
       export type Lines = Interface;
       export { askConsent };
@@ -257,5 +257,43 @@ describe('integration: regular expressions in source use bounded counted repeats
   it('leaves open-ended repeats to test files', () => {
     const result = lintNamedFixture('shapes.test.ts', 'export const shape = /[a-z]{8,}/u;');
     expect(result.output).not.toContain('bounded-regex-repeat');
+  });
+});
+
+describe('integration: secret input reads every buffered byte', () => {
+  const lintSecretInput = (source: string) =>
+    lintWorkspaceFixture({
+      parent: 'interfaces/cli/src/integration',
+      files: { 'secret-input.ts': `import type { Readable } from 'node:stream'; ${source}` },
+    });
+
+  it.each([
+    ['no size', 'stream.read()'],
+    ['an undefined size', 'stream.read(undefined)'],
+    ['a void size', 'stream.read(void 0)'],
+    ['a literal size', 'stream.read(16)'],
+    ['the buffered length as its size', 'stream.read(stream.readableLength)'],
+    ['a variable size', 'stream.read(limit)'],
+  ])('rejects a read with %s outside the reader that wipes every chunk', (_size, read) => {
+    const result = lintSecretInput(
+      `export const take = (stream: Readable, limit: number): unknown => ${read};`,
+    );
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('input-policy(whole-buffer-reads)');
+    expect(result.output).toContain('readEveryBufferedByte');
+  });
+
+  it('accepts a read with no size inside the reader that wipes every chunk', () => {
+    const result = lintSecretInput(
+      'export const readEveryBufferedByte = (stream: Readable): unknown => stream.read();',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a read of no bytes, which leaves every buffered chunk in place', () => {
+    const result = lintSecretInput(
+      'export const wake = (stream: Readable): unknown => stream.read(0);',
+    );
+    expect(result.status, result.output).toBe(0);
   });
 });

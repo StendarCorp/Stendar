@@ -6,14 +6,14 @@ import { derivePackageExportMaps, deriveWorkspacePackages, isRecord } from './re
 
 const maximumMemoizedVariants = 8;
 
-export type ObservationSignature = boolean | string | null;
+type ObservationSignature = boolean | string | null;
 
-export interface ObservationSnapshot {
+interface ObservationSnapshot {
   readonly identity: string;
   readonly signatures: ReadonlyMap<string, ObservationSignature>;
 }
 
-export interface PreviousResolutionSnapshot {
+interface PreviousResolutionSnapshot {
   readonly observations: ObservationSnapshot;
   readonly changedPaths: readonly string[];
 }
@@ -50,20 +50,20 @@ export type ImportEdge =
   | { readonly kind: 'nonliteral-dynamic'; readonly expression: string; readonly typeOnly: boolean }
   | { readonly kind: 'path-literal'; readonly specifier: string; readonly line: number };
 
-export type StaticValue =
+type StaticValue =
   | { readonly kind: 'string'; readonly value: string }
   | { readonly kind: 'unknown' }
   | { readonly kind: 'import'; readonly file: string; readonly exportName: string }
   | { readonly kind: 'array'; readonly elements: readonly StaticValue[] }
   | { readonly kind: 'object'; readonly properties: ReadonlyMap<string, StaticValue> };
 
-export interface StaticCall {
+interface StaticCall {
   readonly file: string;
   readonly line: number;
   readonly arguments: readonly StaticValue[];
 }
 
-export interface StaticCallee {
+interface StaticCallee {
   readonly name: string;
   readonly file: string;
 }
@@ -341,7 +341,7 @@ const observationNames: ReadonlySet<string> = new Set<ObservationName>([
   'readFile',
 ]);
 
-export class TypeScriptResolutionError extends Error {
+class TypeScriptResolutionError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = 'TypeScriptResolutionError';

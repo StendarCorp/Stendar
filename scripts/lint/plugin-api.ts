@@ -1,6 +1,6 @@
 import type { RuleTester } from 'oxlint/plugins-dev';
 
-export type Rule = Parameters<RuleTester['run']>[1];
+type Rule = Parameters<RuleTester['run']>[1];
 type CreateRule = Exclude<Rule, { createOnce: unknown }>;
 export type Context = Parameters<CreateRule['create']>[0];
 export type Visitor = ReturnType<CreateRule['create']>;

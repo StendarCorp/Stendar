@@ -118,7 +118,7 @@ export const recordTcpConnections = (): {
   };
 };
 
-export interface PhoneSocket {
+interface PhoneSocket {
   readonly notices: () => Promise<RelayNotice>;
   readonly frames: () => Promise<Uint8Array>;
   readonly closed: Promise<number>;
@@ -169,7 +169,7 @@ export type DeviceRegistration =
   | { readonly kind: 'registered'; readonly socket: PhoneSocket; readonly peer: string }
   | { readonly kind: 'refused'; readonly closeCode: number };
 
-export const registerDevice = async (
+const registerDevice = async (
   relayUrl: string,
   tokens: { readonly token: RelayToken; readonly peerTokenHash: RelayTokenHash },
 ): Promise<DeviceRegistration> => {

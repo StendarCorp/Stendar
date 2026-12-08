@@ -377,7 +377,7 @@ const withEnrollmentOwner = async (
           makeDoctorReadOperation({
             sources: makeDoctorPartSources({
               systemInstall: false,
-              readHumanCredentials: async () => [],
+              readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
               clock,
               readEnrollmentState: () => service.readState(),
               activations: [],

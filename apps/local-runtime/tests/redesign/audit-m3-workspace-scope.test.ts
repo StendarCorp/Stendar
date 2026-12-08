@@ -78,17 +78,17 @@ import {
   interpretExchangeEvidence,
   type ExchangeEnvelopeV2,
 } from '@stendar/feature-exchange';
-import { createProtectedSecretCustodyResource } from '../../src/adapters/protected-secret-custody.js';
-import type { ProtectedSecretValueStore } from '../../src/adapters/protected-secret-custody.js';
-import { writeEnrolledEvidenceSigningLineage } from '../fixtures/redesign/audit-chain.js';
+import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
+import type { ProtectedSecretValueStore } from '@stendar/control/resources/protected-secret-custody';
+import { writeEnrolledEvidenceSigningLineage } from '../../../../control/tests/support/audit-chain.js';
 import {
   enrolledHuman,
   financialStart,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;

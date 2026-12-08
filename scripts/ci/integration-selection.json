@@ -19,6 +19,7 @@
       "tests/integration/decision-material-renderers.test.ts",
       "tests/integration/log-redaction-secret-shapes.test.ts",
       "tests/integration/mcp-setup-default-scopes.test.ts",
+      "tests/integration/operation-id-published.test.ts",
       "tests/integration/packed-install-launch.test.ts",
       "tests/integration/publish-hardening.test.ts",
       "tests/integration/verifier-diagnostics-catalog.test.ts",

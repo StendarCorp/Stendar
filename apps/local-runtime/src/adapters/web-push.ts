@@ -10,12 +10,12 @@ import { fromBase64url } from '@stendar/paired-phone-protocol';
 import type { ProviderHttpRequest, ProviderHttpTransport } from '@stendar/control/resources';
 import { defectOnRejection } from '@stendar/control/resources';
 import { Effect } from 'effect';
-import type { WebPushKey } from './protected-secret-custody.js';
+import type { WebPushKey } from '@stendar/control/resources/protected-secret-custody';
 
-export const WEB_PUSH_RECORD_SIZE = 4_096;
-export const WEB_PUSH_TIME_TO_LIVE_SECONDS = 3_600;
-export const WEB_PUSH_TOPIC = 'proposal-waiting';
-export const VAPID_TOKEN_LIFETIME_SECONDS = 43_200;
+const WEB_PUSH_RECORD_SIZE = 4_096;
+const WEB_PUSH_TIME_TO_LIVE_SECONDS = 3_600;
+const WEB_PUSH_TOPIC = 'proposal-waiting';
+const VAPID_TOKEN_LIFETIME_SECONDS = 43_200;
 const WEB_PUSH_TIMEOUT_MILLISECONDS = 10_000;
 const SALT_BYTES = 16;
 const PADDING_DELIMITER = 0x02;
@@ -114,7 +114,7 @@ export const encryptWebPush = (input: WebPushEncryptionInput): SealedPush => {
   return sealWebPush({ ...input, sender, salt: randomBytes(SALT_BYTES) });
 };
 
-export const vapidAuthorization = (input: {
+const vapidAuthorization = (input: {
   readonly key: WebPushKey;
   readonly audience: string;
   readonly contact: string;

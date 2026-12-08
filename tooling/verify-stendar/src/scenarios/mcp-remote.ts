@@ -4,7 +4,7 @@ import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { CREDENTIAL_SECRET_PREFIX } from '@stendar/control/contracts';
+import { CREDENTIAL_ID_PATTERN, CREDENTIAL_SECRET_PREFIX } from '@stendar/control/contracts';
 import { AGENT_REMOTE_TOKEN_PATTERN, AGENT_REMOTE_TOKEN_PREFIX } from '@stendar/control/lifecycle';
 import { z } from 'zod';
 
@@ -34,6 +34,7 @@ export const mcpRemoteInvariants = [
   'mcp-remote-revoke-cuts-access',
   'mcp-remote-service-unit-starts-server',
   'mcp-remote-doctor-lists-token',
+  'mcp-remote-card-approvals-default-off',
 ] as const;
 
 const capabilitiesSchema = z.object({
@@ -55,7 +56,7 @@ const doctorEnvelopeSchema = z.object({ result: doctorPartsSchema });
 
 type CommandRun = Pick<ProductCommandResult, 'status' | 'stdout' | 'stderr'>;
 
-export type Probe = number | { readonly error: string } | undefined;
+type Probe = number | { readonly error: string } | undefined;
 
 const probeText = (probe: Probe): string =>
   typeof probe === 'object' ? probe.error : String(probe);
@@ -234,11 +235,50 @@ const doctorFailures = (observed: McpRemoteObservation): string[] => {
     (part) =>
       part.cause === 'remote_token_active' &&
       part.subjectLabel?.startsWith(`${remoteName}: token until `) === true &&
-      part.subjectLabel.endsWith('card scope off'),
+      /, credential ncr_[0-9a-f]{32} until \d{4}-\d{2}-\d{2}$/u.test(part.subjectLabel),
   );
   return listed
     ? []
     : [`doctor did not list ${remoteName}'s active token: ${JSON.stringify(rows)}`];
+};
+
+const cardApprovalsOffPrefix = `Card approvals are off for ${remoteName}, so a card answer from its app decides nothing. To turn them on, run: `;
+
+const namesTurnOnCommand = (stderr: string): boolean =>
+  stderr.split('\n').some((line) => {
+    if (!line.startsWith(cardApprovalsOffPrefix)) return false;
+    const words = line.slice(cardApprovalsOffPrefix.length).split(' ');
+    const [program, group, command, credentialId, flag] = words;
+    return (
+      words.length === 5 &&
+      program === 'stendar' &&
+      group === 'credential' &&
+      command === 'card-approvals' &&
+      CREDENTIAL_ID_PATTERN.test(credentialId ?? '') &&
+      flag === '--on'
+    );
+  });
+
+const cardApprovalsFailures = (observed: McpRemoteObservation): string[] => {
+  const failures: string[] = [];
+  if (!namesTurnOnCommand(observed.add.stderr)) {
+    failures.push(`add did not say that card approvals are off for ${remoteName}`);
+  }
+  if (observed.doctor === undefined) return [...failures, 'doctor did not run'];
+  const parts = doctorPartsOf(observed.doctor.stdout);
+  if (parts === undefined) return [...failures, 'doctor printed no report'];
+  const rows = parts.filter((part) => part.kind === 'agent_card_approvals');
+  const off = rows.some(
+    (part) =>
+      part.cause === 'agent_card_approvals_off' &&
+      part.subjectLabel === `${remoteName}: card approvals off`,
+  );
+  return off
+    ? failures
+    : [
+        ...failures,
+        `doctor did not list card approvals off for ${remoteName}: ${JSON.stringify(rows)}`,
+      ];
 };
 
 export const mcpRemoteResults = (observed: McpRemoteObservation): readonly InvariantResult[] => [
@@ -248,6 +288,7 @@ export const mcpRemoteResults = (observed: McpRemoteObservation): readonly Invar
   verdict('mcp-remote-revoke-cuts-access', revokeFailures(observed)),
   verdict('mcp-remote-service-unit-starts-server', serviceFailures(observed)),
   verdict('mcp-remote-doctor-lists-token', doctorFailures(observed)),
+  verdict('mcp-remote-card-approvals-default-off', cardApprovalsFailures(observed)),
 ];
 
 const notReached = (detail: string): readonly InvariantResult[] =>

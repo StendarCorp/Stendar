@@ -9,6 +9,10 @@ import type {
   TransactionContext,
 } from '../resources/index.js';
 
+export const AUDIT_READ_OPERATION = 'audit.read' as const;
+export const AUDIT_VERIFY_OPERATION = 'audit.verify' as const;
+export const AUDIT_EXPORT_OPERATION = 'audit.export' as const;
+
 export {
   canonicalJsonBytes,
   canonicalJsonSha256,

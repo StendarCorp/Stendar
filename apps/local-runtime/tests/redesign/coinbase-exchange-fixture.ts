@@ -26,17 +26,17 @@ export const coinbaseConnectorId = 'coinbase-advanced-trade';
 export const fixtureHost = 'coinbase.verification.invalid';
 export const brokerage = '/api/v3/brokerage';
 export const tickerPath = '/market-data/products/BTC-USD/ticker';
-export const keyName = 'organizations/org-663/apiKeys/key-663';
+const keyName = 'organizations/org-663/apiKeys/key-663';
 export const portfolioUuid = '0c6a3b1e-5d2f-4a7b-9c8e-1f2a3b4c5d6e';
 export const otherPortfolioUuid = '9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b';
-export const fixtureAccountId = `coinbase:fixture:${portfolioUuid}`;
+const fixtureAccountId = `coinbase:fixture:${portfolioUuid}`;
 export const json = (status: number, body: unknown): ProviderHttpResponse => ({
   status,
   headers: {},
   body: JSON.stringify(body),
 });
 
-export const accountBody = (currency: string, available: string) => ({
+const accountBody = (currency: string, available: string) => ({
   uuid: randomUUID(),
   name: `${currency} Wallet`,
   currency,
@@ -58,7 +58,7 @@ export interface CoinbaseFixture extends ProviderHttpTransport {
   readonly answer: (method: string, requestPath: string, response: ProviderHttpResponse) => void;
 }
 
-export const coinbaseFixture = (): CoinbaseFixture => {
+const coinbaseFixture = (): CoinbaseFixture => {
   const requests: ProviderHttpRequest[] = [];
   const state = { rejected: false };
   const answers = new Map<string, ProviderHttpResponse>();
@@ -97,6 +97,7 @@ export const coinbaseFixture = (): CoinbaseFixture => {
           base_increment: '0.00000001',
           base_min_size: '0.00000001',
           quote_increment: '0.01',
+          price_increment: '0.01',
           status: 'online',
         });
       case `${brokerage}/orders/preview`:
@@ -125,7 +126,7 @@ export const coinbaseFixture = (): CoinbaseFixture => {
   };
 };
 
-export const startFixtureDaemon = (layout: CompositionLayout, transport: ProviderHttpTransport) =>
+const startFixtureDaemon = (layout: CompositionLayout, transport: ProviderHttpTransport) =>
   startInProcessDaemon({
     layout,
     lineagePosture: 'verification_fixture',
@@ -211,7 +212,7 @@ export const waitFor = async (condition: () => boolean | Promise<boolean>, failu
   );
 };
 
-export const databasePath = (layout: CompositionLayout) =>
+const databasePath = (layout: CompositionLayout) =>
   path.join(layout.stateDirectory, 'product.sqlite');
 
 export const withDatabase = <A>(

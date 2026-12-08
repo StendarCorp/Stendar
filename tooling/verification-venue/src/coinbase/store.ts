@@ -176,7 +176,9 @@ const ordersRecordSchema = z
             clientOrderId: z.string(),
             productId: z.string(),
             side: z.enum(orderSides),
+            orderType: z.enum(orderTypes),
             size: z.string(),
+            limitPrice: z.string().nullable(),
             createdAt: z.string(),
           })
           .strict(),
@@ -188,7 +190,6 @@ const ordersRecordSchema = z
 
 export type CoinbaseFixtureOrderRow = z.output<typeof orderRow>;
 export type CoinbaseFixtureFillRow = z.output<typeof fillRow>;
-export type CoinbaseFixtureFill = z.output<z.ZodObject<typeof fillFields>>;
 export type CoinbaseFixtureOrdersRecord = z.output<typeof ordersRecordSchema>;
 
 const counterRows = z
@@ -209,10 +210,9 @@ const recordSchema = z
   .object({ requests: z.array(requestRow).readonly(), counters: counterRows })
   .strict();
 
-export type CoinbaseFixtureRequest = z.output<typeof requestRow>;
 export type CoinbaseFixtureRecord = z.output<typeof recordSchema>;
 
-export interface CoinbaseFixtureLogEntry {
+interface CoinbaseFixtureLogEntry {
   readonly endpoint: CoinbaseFixtureEndpoint | null;
   readonly method: string;
   readonly path: string;
@@ -455,7 +455,8 @@ const readOrdersRecord = (databasePath: string): CoinbaseFixtureOrdersRecord => 
         orders: database
           .prepare(
             `SELECT order_id AS orderId, client_order_id AS clientOrderId, product_id AS productId,
-                side, base_size AS size, created_at AS createdAt
+                side, order_type AS orderType, base_size AS size, limit_price AS limitPrice,
+                created_at AS createdAt
               FROM coinbase_orders ORDER BY sequence`,
           )
           .all(),

@@ -11,6 +11,10 @@ on:
         description: Release number n for the version 0.1.0-beta.n
         required: true
         type: string
+      channel:
+        description: Release channel, nightly or stable, whose tag the install script downloads from
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -26,6 +30,7 @@ jobs:
     env:
       RELEASE_COMMIT: ${{ inputs.commit }}
       RELEASE_BETA: ${{ inputs.beta }}
+      RELEASE_CHANNEL: ${{ inputs.channel }}
     steps:
       - name: Checkout the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -40,6 +45,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
         run: |
@@ -54,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/release-digest.txt"
+          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --channel "$RELEASE_CHANNEL" --repository "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/release-digest.txt"
           {
             echo '### Release tarball SHA-256'
             echo
@@ -103,7 +110,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload the tarball, its SHA-256 and the phone page SHA-256
+      - name: Upload the tarball, its SHA-256, the phone page SHA-256 and the install script
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: stendar-0.1.0-beta.${{ inputs.beta }}-linux-x64
@@ -111,4 +118,5 @@ jobs:
             ${{ runner.temp }}/release/stendar-*-linux-x64.tar.gz
             ${{ runner.temp }}/release/stendar-*-linux-x64.tar.gz.sha256
             ${{ runner.temp }}/release/stendar-*-phone-page.sha256
+            ${{ runner.temp }}/release/install.sh
           if-no-files-found: error

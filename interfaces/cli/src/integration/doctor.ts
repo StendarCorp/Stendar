@@ -10,12 +10,13 @@ import {
   type ReadDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
-  doctorRowsByCause,
-  renderDoctorPart,
+  DOCTOR_READ_OPERATION,
   type DoctorCauseRow,
   type DoctorPart,
   type DoctorPartObservation,
   type DoctorStep,
+  doctorRowsByCause,
+  renderDoctorPart,
 } from '@stendar/control/doctor';
 import {
   RELAY_STATUS_READ_OPERATION,
@@ -63,6 +64,7 @@ import {
   type ClientAccountReport,
   type ClientAccountsReport,
 } from './agent-account.js';
+import { IDENTITY_CREDENTIALS_LIST_OPERATION } from '@stendar/control/identity';
 
 const hostRow = (row: Omit<DoctorCauseRow, 'agent'>): DoctorCauseRow => ({
   ...row,
@@ -127,7 +129,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'profile_record_unreadable',
     needsAction: true,
     step: plainStep(
-      "Repair `install-profile.json` in the config directory, or remove it. On the agent's own computer profile, run `stendar setup --profile agent-computer` after you remove it, so Stendar finds its state in `~/stendar/state` again. Then run `stendar doctor` again.",
+      "Repair `install-profile.json` in the config directory, or remove it. On the agent's own computer profile, run `stendar setup --profile agent-computer` after you remove it, so Stendar finds the state folder of that profile again. Then run `stendar doctor` again.",
     ),
   }),
   hostRow({
@@ -850,7 +852,7 @@ const readCredentials = (connection: DoctorConnection) =>
       refused: () => Effect.succeed(undefined),
       outcomeUnknown: () => Effect.succeed(undefined),
     },
-    'identity.credentials.list',
+    IDENTITY_CREDENTIALS_LIST_OPERATION,
     {},
   ).pipe(Effect.orElseSucceed(() => undefined));
 
@@ -862,7 +864,7 @@ export const readDoctorDaemonParts = (connection: DoctorConnection): Effect.Effe
       refused: () => Effect.succeed<DaemonParts>({ kind: 'unread' }),
       outcomeUnknown: () => Effect.succeed<DaemonParts>({ kind: 'unread' }),
     },
-    'doctor.read',
+    DOCTOR_READ_OPERATION,
     {},
   ).pipe(Effect.orElseSucceed((): DaemonParts => ({ kind: 'unread' })));
 
@@ -1004,9 +1006,6 @@ export const registerDoctorCommand = (
 };
 
 const reviewNotice = 'Review this report before you send it to anyone.';
-const contactFormLimit = 4000;
-const emailSuggestion =
-  'This report is longer than 4,000 characters, which the contact form does not accept. Send it by email to support@stendar.com instead.';
 
 const actionLine = (part: DoctorPart): string =>
   part.step === undefined
@@ -1041,7 +1040,6 @@ export const writeDoctorReport = (input: {
           ...agentComputerShortStatements,
         ]),
     ...input.parts.filter((part) => part.needsAction).map(actionLine),
-    ...(line.trimEnd().length > contactFormLimit ? [emailSuggestion] : []),
     reviewNotice,
   ];
   input.runtime.stderr.write(`${lines.join('\n')}\n`);

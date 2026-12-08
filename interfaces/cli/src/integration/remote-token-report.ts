@@ -7,7 +7,6 @@ import {
 } from '@stendar/control/lifecycle';
 import { readAgentRemoteToken, type RemoteTokenRead } from '@stendar/client-protocol/installation';
 import type { DoctorPartObservation } from '@stendar/control/doctor';
-import { approveOnCardScope } from './agent-credential-issuance.js';
 import { credentialFileState, errorCode, type PreviousFile } from './credential-store.js';
 import { credentialState, type ListedCredential } from './listed-credentials.js';
 
@@ -80,7 +79,7 @@ export const surveyRemoteTokens = async (
   return { kind: 'read', entries };
 };
 
-export const remoteTokenWarningMilliseconds = 7 * 86_400_000;
+const remoteTokenWarningMilliseconds = 7 * 86_400_000;
 
 const day = (instant: string): string => instant.slice(0, 10);
 
@@ -107,13 +106,13 @@ const credentialFinding = (
 const credentialText = (finding: CredentialFinding): string => {
   switch (finding.kind) {
     case 'active':
-      return `credential ${finding.credential.id} until ${day(finding.credential.expiresAt)}, card scope ${finding.credential.scopes.includes(approveOnCardScope) ? 'on' : 'off'}`;
+      return `credential ${finding.credential.id} until ${day(finding.credential.expiresAt)}`;
     case 'inactive':
       return ['credential', finding.credentialId, finding.state]
         .filter((word) => word !== undefined)
         .join(' ');
     case 'unchecked':
-      return `credential ${finding.credentialId} not checked, card scope unknown`;
+      return `credential ${finding.credentialId} not checked`;
   }
 };
 

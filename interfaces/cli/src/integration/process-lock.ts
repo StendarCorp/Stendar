@@ -20,7 +20,7 @@ const delay = async (milliseconds: number): Promise<void> => {
   });
 };
 
-export class ProcessLockUnreadable extends Error {
+class ProcessLockUnreadable extends Error {
   override readonly name = 'ProcessLockUnreadable';
   readonly path: string;
   readonly fault: string;

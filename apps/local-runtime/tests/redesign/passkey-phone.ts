@@ -5,12 +5,12 @@ import {
 } from '@stendar/control/contracts/paired-phone';
 
 export const USER_PRESENT_FLAG = 0x01;
-export const USER_VERIFIED_FLAG = 0x04;
-export const ATTESTED_CREDENTIAL_DATA_FLAG = 0x40;
+const USER_VERIFIED_FLAG = 0x04;
+const ATTESTED_CREDENTIAL_DATA_FLAG = 0x40;
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
-export const base64url = (bytes: Uint8Array): string => {
+const base64url = (bytes: Uint8Array): string => {
   let text = '';
   for (let at = 0; at < bytes.length; at += 3) {
     const first = bytes[at] ?? 0;

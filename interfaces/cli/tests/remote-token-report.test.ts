@@ -54,7 +54,14 @@ describe('the remote token doctor rows', () => {
     credential: { kind: 'held', credentialId: 'cred-1' },
   });
   const credential = (expiresAt: string, revoked = false) => [
-    { id: 'cred-1', scopes: ['actions:read'], expiresAt, revoked, osAccountUid: undefined },
+    {
+      id: 'cred-1',
+      principalId: undefined,
+      scopes: ['actions:read'],
+      expiresAt,
+      revoked,
+      osAccountUid: undefined,
+    },
   ];
   const causeOf = (tokenExpiresAt: string, credentials: ReturnType<typeof credential>) =>
     remoteTokenObservations({ kind: 'read', entries: [entry(tokenExpiresAt)] }, credentials, now)

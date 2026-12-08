@@ -18,12 +18,14 @@ export type CoordinatedTransitionInputs<Operations extends readonly AnyWriteOper
 };
 
 export class CoordinatedTransition<Operations extends readonly AnyWriteOperation[]> {
+  readonly id: string;
+  readonly operations: readonly AnyWriteOperation[];
   declare private readonly operationTypes: Operations;
 
-  private constructor(
-    readonly id: string,
-    readonly operations: readonly AnyWriteOperation[],
-  ) {}
+  private constructor(id: string, operations: readonly AnyWriteOperation[]) {
+    this.id = id;
+    this.operations = operations;
+  }
 
   static define<
     const Operations extends readonly [

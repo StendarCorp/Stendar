@@ -21,6 +21,12 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import {
+  EMERGENCY_GRANT_REVOKE_OPERATION,
+  EMERGENCY_LIST_OPERATION,
+  EMERGENCY_SELF_STOP_DISABLE_OPERATION,
+  EMERGENCY_SELF_STOP_ENABLE_OPERATION,
+} from '@stendar/control/authority';
 
 type SelfStopPrincipalKind = 'agent' | 'automation';
 
@@ -51,6 +57,12 @@ export type EmergencyCommand =
       readonly scope: EmergencyScope;
     }
   | {
+      readonly kind: 'emergency-revoke-authority';
+      readonly capability: EmergencyCapability;
+      readonly scope: EmergencyScope;
+      readonly holderHumanId: string | undefined;
+    }
+  | {
       readonly kind: 'emergency-self-stop';
       readonly principalKind: SelfStopPrincipalKind;
       readonly principalId: string;
@@ -63,6 +75,7 @@ const emergencyCommandKinds: ReadonlySet<string> = new Set<EmergencyCommand['kin
   'emergency-stop',
   'emergency-resume',
   'emergency-authority',
+  'emergency-revoke-authority',
   'emergency-self-stop',
 ]);
 
@@ -74,6 +87,7 @@ const emergencySuccessKinds: ReadonlySet<string> = new Set([
   'emergency',
   'stopped',
   'resumed',
+  'revoked',
   'set',
 ]);
 
@@ -178,6 +192,26 @@ export const registerEmergencyCommands = (
   );
   bind(
     emergency
+      .command('revoke-authority')
+      .requiredOption('--capability <stop|resume>')
+      .requiredOption('--scope <scope>')
+      .option('--human <humanId>')
+      .option('--secret-fd <fd>'),
+    (options) => {
+      const source = record(options) ?? {};
+      return {
+        command: {
+          kind: 'emergency-revoke-authority',
+          capability: capabilityFromText(source.capability),
+          scope: scopeFromText(source.scope),
+          holderHumanId: text(source.human),
+        },
+        secretFd: secretFd(options),
+      };
+    },
+  );
+  bind(
+    emergency
       .command('self-stop')
       .requiredOption('--principal-kind <agent|automation>')
       .requiredOption('--principal-id <id>')
@@ -254,7 +288,7 @@ const configureSelfStop = (
       changeState(
         connection,
         succeededOrReported,
-        enabled ? 'authority.emergency.self-stop.enable' : 'authority.emergency.self-stop.disable',
+        enabled ? EMERGENCY_SELF_STOP_ENABLE_OPERATION : EMERGENCY_SELF_STOP_DISABLE_OPERATION,
         { principalKind, principalId, expectedVersion },
       );
     const first = yield* configure(command.expectedVersion ?? 0);
@@ -274,13 +308,25 @@ export const runEmergencyCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'emergency-list':
-      return simple(runtime, connection, 'authority.emergency.list', {}, emergencySuccessKinds);
+      return simple(runtime, connection, EMERGENCY_LIST_OPERATION, {}, emergencySuccessKinds);
     case 'emergency-stop':
       return durableScopeChange(runtime, connection, 'stop', command.scope);
     case 'emergency-resume':
       return durableScopeChange(runtime, connection, 'resume', command.scope);
     case 'emergency-authority':
       return grantAuthority(command, runtime, connection);
+    case 'emergency-revoke-authority':
+      return simple(
+        runtime,
+        connection,
+        EMERGENCY_GRANT_REVOKE_OPERATION,
+        {
+          capability: command.capability,
+          scope: command.scope,
+          ...(command.holderHumanId === undefined ? {} : { holderHumanId: command.holderHumanId }),
+        },
+        emergencySuccessKinds,
+      );
     case 'emergency-self-stop':
       return configureSelfStop(command, runtime, connection);
   }

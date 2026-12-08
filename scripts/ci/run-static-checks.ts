@@ -90,6 +90,7 @@ export const notChecks = {
     Checkout: setup,
     'Setup pnpm': setup,
     'Setup Node.js': setup,
+    'Install the pinned Corepack': setup,
     'Restore the pnpm store': setup,
     'Install Linux native dependency headers': setup,
     'Locate the pnpm store': setup,

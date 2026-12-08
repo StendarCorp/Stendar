@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest';
 import { AUDIT_READ_SCOPE, AUDIT_VERIFY_SCOPE } from '../../control/src/audit/operations.ts';
 import { agentClientDefaultScopes } from '../../interfaces/cli/src/integration/agent-credential-issuance.ts';
 import { enrollmentRequestCreateContract } from '../../harness/connections/src/index.ts';
+import { CONNECTIONS_READ_SCOPE } from '../../harness/connections/src/operations/shared.ts';
 
 const toolContracts = [
   exchangePlanContract,
@@ -34,6 +35,7 @@ const queryReadScopes = [
   AUDIT_READ_SCOPE,
   AUDIT_VERIFY_SCOPE,
   BOOKS_READ_SCOPE,
+  CONNECTIONS_READ_SCOPE,
   STANDING_AUTHORIZATIONS_READ_SCOPE,
 ];
 

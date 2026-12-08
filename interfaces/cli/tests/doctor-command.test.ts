@@ -141,7 +141,7 @@ const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   kernelRelease: () => '6.8.0-45-generic',
   mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid 0 0\n',
   linuxUser: () => 'ada',
-  nodeVersion: () => 'v22.22.2',
+  nodeVersion: () => 'v26.14.0',
   windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'interop is disabled' }),
   wslVersion: async () => ({ kind: 'unavailable', reason: 'interop is disabled' }),
   bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
@@ -249,12 +249,12 @@ const partsOf = (report: unknown): readonly Record<string, unknown>[] => {
 };
 
 describe('stendar doctor host checks', () => {
-  it('reports the Node version in use against the CLI package engines range of >=22.12.0, with the install step below it', async () => {
+  it('reports the Node version in use against the CLI package engines range of >=26.14.0, with the install step below it', async () => {
     const installed = installation();
     await writeValidTrustRecord(installed.trustRecordPath);
 
     const observed = await Promise.all(
-      ['v22.12.0', 'v23.0.0', 'v22.11.9', 'v21.99.0'].map(async (version) => {
+      ['v26.14.0', 'v27.0.0', 'v26.13.9', 'v25.99.0'].map(async (version) => {
         const { out } = await run(['doctor'], {
           env: installed.env,
           host: host({ nodeVersion: () => version }),
@@ -275,20 +275,20 @@ describe('stendar doctor host checks', () => {
     expect(observed).toEqual([
       {
         kind: 'node',
-        subjectLabel: 'v22.12.0',
+        subjectLabel: 'v26.14.0',
         state: 'supported',
         cause: 'node_supported',
         needsAction: false,
       },
       {
         kind: 'node',
-        subjectLabel: 'v23.0.0',
+        subjectLabel: 'v27.0.0',
         state: 'supported',
         cause: 'node_supported',
         needsAction: false,
       },
-      unsupported('v22.11.9'),
-      unsupported('v21.99.0'),
+      unsupported('v26.13.9'),
+      unsupported('v25.99.0'),
     ]);
   });
 
@@ -773,25 +773,6 @@ describe('the doctor report on stderr', () => {
     return text;
   };
 
-  const emailLine =
-    'This report is longer than 4,000 characters, which the contact form does not accept. Send it by email to support@stendar.com instead.';
-
-  it('suggests email before the review notice when the report line is longer than 4,000 characters', () => {
-    const { out, err } = written(
-      Array.from({ length: 40 }, (_, index) => ({ subjectId: `family-${String(index)}` })),
-    );
-
-    expect(out.length).toBeGreaterThan(4001);
-    expect(err).toBe(`${emailLine}\n${reviewNotice}\n`);
-  });
-
-  it('suggests no email when the report line fits in 4,000 characters', () => {
-    const { out, err } = written([{ subjectId: 'lifecycle' }]);
-
-    expect(out.length).toBeLessThan(4000);
-    expect(err).toBe(`${reviewNotice}\n`);
-  });
-
   it('exits 5 when doctor read the daemon parts and one part needs action', () => {
     const { code } = written([
       { subjectId: 'lifecycle' },
@@ -818,7 +799,7 @@ describe('stendar doctor with the daemon down', () => {
       "The HTTP server refuses this token. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install), and give the new token to the agent's host.";
     expect(partsOf(envelopeOf(out).result)).toContainEqual({
       kind: 'remote_token',
-      subjectLabel: `grok-bot: token until ${isoDay(expired)}, credential ${remoteCredentialId('1')} not checked, card scope unknown`,
+      subjectLabel: `grok-bot: token until ${isoDay(expired)}, credential ${remoteCredentialId('1')} not checked`,
       state: 'expired',
       cause: 'remote_token_expired',
       needsAction: true,
@@ -1508,7 +1489,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
     }).toEqual({ fetched: [], pageParts: [] });
   }, 30_000);
 
-  it('lists each remote token with its credential, expiry and card scope, and warns about one that expires within 7 days', async () => {
+  it('lists each remote token with its credential and expiry, and warns about one that expires within 7 days', async () => {
     if (live === undefined) throw new Error('the live daemon did not start');
     const configDirectory = String(live.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
     const soon = daysFromNow(3);
@@ -1551,7 +1532,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
       expect(parts.filter((part) => part.kind === 'remote_token')).toEqual([
         {
           kind: 'remote_token',
-          subjectLabel: `grok-bot: token until ${isoDay(soon)}, credential ${remoteCredentialId('1')} until ${isoDay(credentialEnd)}, card scope on`,
+          subjectLabel: `grok-bot: token until ${isoDay(soon)}, credential ${remoteCredentialId('1')} until ${isoDay(credentialEnd)}`,
           state: 'expiring',
           cause: 'remote_token_expiring',
           needsAction: true,
@@ -1559,7 +1540,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
         },
         {
           kind: 'remote_token',
-          subjectLabel: `web-agent: token until ${isoDay(later)}, credential ${remoteCredentialId('2')} until ${isoDay(credentialEnd)}, card scope off`,
+          subjectLabel: `web-agent: token until ${isoDay(later)}, credential ${remoteCredentialId('2')} until ${isoDay(credentialEnd)}`,
           state: 'active',
           cause: 'remote_token_active',
           needsAction: false,

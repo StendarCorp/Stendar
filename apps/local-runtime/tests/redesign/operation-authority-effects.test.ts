@@ -15,8 +15,24 @@ import {
 } from '@stendar/connections/assembly';
 import { providerAuthorityOperationScopeSources } from '@stendar/control/authority/provider-operations';
 import { booksBalanceOperationScopeSources } from '@stendar/control/books/operations';
-import { OperationContractBoundarySchema } from '@stendar/control/contracts';
-import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
+import {
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  OperationContractBoundarySchema,
+  defineOperation,
+  grantsReversedBy,
+  reversedBy,
+  reversedBySelf,
+  type OperationContract,
+} from '@stendar/control/contracts';
+import {
+  assessOperationAvailability,
+  makeOperationRegistry,
+  type CapabilityActivationRecord,
+} from '@stendar/control/contracts/assembly';
+import {
+  HumanSessionPrincipalContextSchema,
+  OperationIdSchema,
+} from '@stendar/control/contracts/domain-envelopes';
 import { DAEMON_CLIENT_PROTOCOL_LIMITS } from '../../src/composition/daemon.js';
 import {
   authedClient,
@@ -75,6 +91,156 @@ const violationsOf = (operationId: string, candidate: unknown): readonly string[
   const violation = ruleViolation(parsed.data);
   return violation === undefined ? [] : [`${operationId}: ${violation}`];
 };
+
+const ReversibleContractSchema = z
+  .object({
+    authorityEffect: declared.authorityEffect,
+    access: z
+      .object({
+        audience: declared.access.shape.audience,
+        principalClass: declared.access.shape.principalClass,
+        requiredScopes: z.array(z.string()),
+      })
+      .loose(),
+  })
+  .loose();
+
+interface HumanView {
+  readonly operationId: string;
+  readonly artifact: unknown;
+  readonly availability: string;
+}
+
+const humanCannotCall = (access: z.infer<typeof ReversibleContractSchema>['access']): boolean =>
+  access.audience === 'non-human' || access.principalClass === 'agent-or-automation';
+
+const reversalViolations = (operations: readonly HumanView[]): readonly string[] => {
+  const parsed = operations.map((operation) => ({
+    ...operation,
+    contract: ReversibleContractSchema.safeParse(operation.artifact),
+  }));
+  const unreadable = parsed.flatMap(({ operationId, contract }) =>
+    contract.success ? [] : [`${operationId}: no readable authority effect and access`],
+  );
+  const byId = new Map(
+    parsed.flatMap(({ contract, ...operation }) =>
+      contract.success ? [[operation.operationId, { ...operation, contract: contract.data }]] : [],
+    ),
+  );
+  return [
+    ...unreadable,
+    ...[...byId.values()].flatMap((grant) => {
+      if (grant.contract.authorityEffect.kind !== 'grants') return [];
+      return grant.contract.authorityEffect.reversals.flatMap((reversal) => {
+        if (reversal.kind === 'self') return [];
+        const named = `${grant.operationId}: reversal ${reversal.operationId}`;
+        const target = byId.get(reversal.operationId);
+        if (target === undefined) return [`${named} is not an operation`];
+        if (target.contract.authorityEffect.kind !== 'reduces') {
+          return [`${named} does not reduce authority`];
+        }
+        if (humanCannotCall(target.contract.access))
+          return [`${named} cannot be called by a human`];
+        const extraScopes = target.contract.access.requiredScopes.filter(
+          (scope) => !grant.contract.access.requiredScopes.includes(scope),
+        );
+        if (extraScopes.length > 0) {
+          return [`${named} requires scopes the grant does not: ${extraScopes.join(', ')}`];
+        }
+        if (grant.availability === 'available' && target.availability !== 'available') {
+          return [`${named} is ${target.availability} while the grant is available`];
+        }
+        return [];
+      });
+    }),
+  ];
+};
+
+const constructedHuman = HumanSessionPrincipalContextSchema.parse({
+  kind: 'human-session',
+  humanId: 'human_01',
+  authenticator: { methodClass: 'secret-knowledge', strength: 'single-factor' },
+  runtimeInstanceId: 'runtime_01',
+  sessionId: 'session_01',
+  authenticatedAt: '2026-09-24T00:00:00.000Z',
+  authorityEpoch: 1,
+  workspaceId: 'workspace_01',
+  scopes: ['fixture:write'],
+});
+
+const constructedContract = (input: {
+  readonly operationId: string;
+  readonly authorityEffect: OperationContract['authorityEffect'];
+  readonly audience?: OperationContract['access']['audience'];
+  readonly requiredScopes?: readonly string[];
+  readonly capabilityFamily?: string;
+}): OperationContract => ({
+  operationId: OperationIdSchema.parse(input.operationId),
+  owner: 'control.fixture',
+  contractVersion: 1,
+  input: z.object({}).strict(),
+  output: z.object({ kind: z.literal('done') }).strict(),
+  sharedEnvelopeRevisions: ['operation-reference.v1'],
+  compatibility: { kind: 'exact' },
+  execution: { kind: 'immediate' },
+  stateEffect: { kind: 'mutation' },
+  authorityEffect: input.authorityEffect,
+  access: {
+    audience: input.audience ?? 'human',
+    principalClass: input.audience === 'non-human' ? 'agent-or-automation' : 'verified',
+    requiredScopes: [...(input.requiredScopes ?? [])],
+    presence: 'none',
+    disclosureProfile: `${input.operationId}.result`,
+    sizeBounds: { inputBytes: 1024, outputBytes: 1024 },
+  },
+  lifecycle: {
+    recovery: { kind: 'not-applicable' },
+    wait: { kind: 'not-applicable' },
+    pagination: { kind: 'not-applicable' },
+    freshness: { kind: 'not-applicable' },
+    cancellationRequest: { kind: 'not-applicable' },
+    stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES],
+  },
+  ...(input.capabilityFamily === undefined ? {} : { capabilityFamily: input.capabilityFamily }),
+});
+
+const constructedRegistryViews = (
+  contracts: readonly OperationContract[],
+  activations: readonly CapabilityActivationRecord[] = [],
+): readonly HumanView[] => {
+  const registry = makeOperationRegistry(
+    contracts.map((contract) =>
+      defineOperation({ contract, handler: () => Promise.resolve({ kind: 'done' }) }),
+    ),
+  );
+  return registry.snapshot.operations.flatMap(({ operationId }) => {
+    const definition = registry.resolve(operationId);
+    const published = registry.describe(operationId);
+    if (definition === undefined || published === undefined) return [];
+    return [
+      {
+        operationId,
+        artifact: published.artifact,
+        availability: assessOperationAvailability(
+          constructedHuman,
+          definition.contract,
+          activations,
+        ).kind,
+      },
+    ];
+  });
+};
+
+const fixtureGrant = (
+  reversal: ReturnType<typeof reversedBy>,
+  family?: string,
+): OperationContract =>
+  constructedContract({
+    operationId: 'fixture.authority.raise',
+    authorityEffect: grantsReversedBy(reversal),
+    requiredScopes: ['fixture:write'],
+    ...(family === undefined ? {} : { capabilityFamily: family }),
+  });
 
 const AGENT_ONLY_SCOPES = ['actions:approve-on-card'];
 
@@ -151,6 +317,7 @@ const describedProductionOperations = async (label: string) => {
     readonly operationId: string;
     readonly contract: unknown;
     readonly artifact: unknown;
+    readonly availability: string;
   }[] = [];
   for (const operationId of discovered) {
     const result = await describePastTheListenerRateLimit({
@@ -159,7 +326,12 @@ const describedProductionOperations = async (label: string) => {
       clientForAttempt: agentOnly.includes(operationId) ? () => agent : humanClient,
     });
     if (result.kind === 'operation-described') {
-      described.push({ operationId, contract: result.contract, artifact: result.artifact });
+      described.push({
+        operationId,
+        contract: result.contract,
+        artifact: result.artifact,
+        availability: result.availability,
+      });
     } else {
       coverageViolations.push(`${operationId}: not described to the human or an agent`);
     }
@@ -237,6 +409,110 @@ describe('operation authority effects', () => {
     }
     expect(violations).toEqual([]);
   }, 180_000);
+});
+
+describe('grant reversals', () => {
+  it('every operation that grants authority names reversals that exist, reduce authority, need no scope the grant does not, and that the human can call whenever the human can call the grant', async () => {
+    const { described, coverageViolations } = await describedProductionOperations('reversals');
+    expect([...coverageViolations, ...reversalViolations(described)]).toEqual([]);
+  }, 180_000);
+
+  it('accepts a grant whose reversal reduces authority in the same capability family, and a grant that reverses itself', () => {
+    const views = constructedRegistryViews([
+      fixtureGrant(reversedBy('fixture.authority.lower'), 'fixture'),
+      constructedContract({
+        operationId: 'fixture.authority.lower',
+        authorityEffect: { kind: 'reduces' },
+        capabilityFamily: 'fixture',
+      }),
+      constructedContract({
+        operationId: 'fixture.setting.set',
+        authorityEffect: grantsReversedBy(reversedBySelf),
+      }),
+    ]);
+    expect(reversalViolations(views)).toEqual([]);
+  });
+
+  it.each([
+    {
+      case: 'a reversal that is not an operation',
+      reversal: constructedContract({
+        operationId: 'fixture.authority.other',
+        authorityEffect: { kind: 'reduces' },
+      }),
+      violation: 'fixture.authority.raise: reversal fixture.authority.lower is not an operation',
+    },
+    {
+      case: 'a reversal that does not reduce authority',
+      reversal: constructedContract({
+        operationId: 'fixture.authority.lower',
+        authorityEffect: { kind: 'neither' },
+      }),
+      violation:
+        'fixture.authority.raise: reversal fixture.authority.lower does not reduce authority',
+    },
+    {
+      case: 'a reversal only an agent or automation can call',
+      reversal: constructedContract({
+        operationId: 'fixture.authority.lower',
+        authorityEffect: { kind: 'reduces' },
+        audience: 'non-human',
+      }),
+      violation:
+        'fixture.authority.raise: reversal fixture.authority.lower cannot be called by a human',
+    },
+    {
+      case: 'a reversal that needs a scope the grant does not',
+      reversal: constructedContract({
+        operationId: 'fixture.authority.lower',
+        authorityEffect: { kind: 'reduces' },
+        requiredScopes: ['fixture:write', 'fixture:admin'],
+      }),
+      violation:
+        'fixture.authority.raise: reversal fixture.authority.lower requires scopes the grant does not: fixture:admin',
+    },
+  ])('reports $case', ({ reversal, violation }) => {
+    const views = constructedRegistryViews([
+      fixtureGrant(reversedBy('fixture.authority.lower')),
+      reversal,
+    ]);
+    expect(reversalViolations(views)).toEqual([violation]);
+  });
+
+  it('reports a reversal whose capability family is unavailable while the grant is available', () => {
+    const views = constructedRegistryViews(
+      [
+        fixtureGrant(reversedBy('fixture.authority.lower'), 'fixture'),
+        constructedContract({
+          operationId: 'fixture.authority.lower',
+          authorityEffect: { kind: 'reduces' },
+          capabilityFamily: 'fixture-revocation',
+        }),
+      ],
+      [
+        { family: 'fixture', status: 'active', restoringUnit: null },
+        { family: 'fixture-revocation', status: 'unavailable', restoringUnit: 'M9' },
+      ],
+    );
+    expect(reversalViolations(views)).toEqual([
+      'fixture.authority.raise: reversal fixture.authority.lower is unavailable while the grant is available',
+    ]);
+  });
+
+  it('reports a described operation whose artifact names a grant without reversals instead of skipping it', () => {
+    expect(
+      reversalViolations([
+        {
+          operationId: 'fixture.authority.raise',
+          artifact: {
+            authorityEffect: { kind: 'grants' },
+            access: { audience: 'human', principalClass: 'human-session', requiredScopes: [] },
+          },
+          availability: 'available',
+        },
+      ]),
+    ).toEqual(['fixture.authority.raise: no readable authority effect and access']);
+  });
 });
 
 describe('published operation fixtures', () => {

@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/StendarCorp/Stendar/main/.github/stendar-logo.png" alt="Stendar logo" width="120"></p>
+<p align="center"><picture><img src="https://raw.githubusercontent.com/StendarCorp/Stendar/main/.github/stendar-readme-logo.png" alt="Stendar logo" width="160" height="160"></picture></p>
 
 # Stendar
 
@@ -33,17 +33,50 @@ Stendar Corp. builds and maintains Stendar. See [Licence](#licence) for the lice
 
 The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Apart from that relay, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
 
+- [Privacy Notice](https://stendar.com/legal/privacy/)
+- [Terms](https://stendar.com/legal/terms)
+- [Risk](https://stendar.com/legal/risk)
+
 <a name="install-the-alpha"></a>
 
 ## Install the beta
 
-Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). Choose the stable release marked **Latest** when one is available. If GitHub lists only prereleases, choose the newest nightly. Under **Assets**, download `stendar-<version>-linux-x64.tar.gz`. The tarball includes Node, the `stendar` command, the local daemon, and both MCP servers. A user install needs no root or network. You can install Stendar and connect an AI client without an exchange account.
+Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). Choose the stable release marked **Latest** when one is available. If GitHub lists only prereleases, choose the newest nightly. Install it with [one command](#install-with-one-command), or by hand from `stendar-<version>-linux-x64.tar.gz` under **Assets**. The tarball includes Node, the `stendar` command, the local daemon, and both MCP servers. A user install needs no root or network. You can install Stendar and connect an AI client without an exchange account.
 
 Beta versions use `0.1.0-beta.<n>`. Each new build needs a fresh installation with fresh data. The installer refuses to install one build over another.
 
 The release tarball ships the text of the GNU Affero General Public License, version 3 only, in `LICENSE`, its additional permission in `LICENSE-ADDITIONAL-PERMISSION`, and the licences of the bundled third-party software in `THIRD_PARTY_NOTICES.txt`. Setup prints the licence path.
 
 The complete corresponding source of each build is public in [StendarCorp/Stendar](https://github.com/StendarCorp/Stendar) at the commit that its release page names. `stendar --version` prints a link to that commit.
+
+### Install with one command
+
+Each release page gives one command that installs that release. For nightly `0.1.0-beta.394` it reads:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+```
+
+Without `curl`, use `wget`:
+
+```sh
+wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+```
+
+`install.sh` downloads the release tarball from the same release page and checks it against the SHA-256 written into the script. It runs nothing from a tarball that does not match. It then unpacks the tarball, runs `stendar install`, and deletes the download. It asks no questions, so an agent can run it for you.
+
+GitHub attests `install.sh` the same way as the tarball, and because the script pins the tarball's SHA-256, checking the script also checks the tarball it installs. To check the script before it runs, download it and verify it with the [GitHub CLI](https://cli.github.com/). Run `gh auth login` first if you have not used the GitHub CLI in this Linux environment.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh
+gh attestation verify install.sh --repo StendarCorp/Stendar \
+  --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
+sh install.sh
+```
+
+For a stable release, use `--signer-workflow StendarCorp/Stendar/.github/workflows/release.yml`.
+
+Then continue at [step 3](#3-put-localbin-on-path). To install by hand instead, follow steps 1 and 2.
 
 ### 1. Check the tarball
 
@@ -100,7 +133,7 @@ Under WSL, setup prints the `.wslconfig` setting below before it asks anything. 
 
 ### 5. Check the daemon
 
-Setup leaves the daemon running. Check that it reports `"runState":"running"`.
+Setup leaves the daemon running. Check that its `runState` line says `running`.
 
 ```sh
 stendar daemon status
@@ -114,7 +147,7 @@ If the daemon stops, run `stendar daemon start` and enter your unlock passphrase
 stendar mcp setup claude-code
 ```
 
-Use `claude-code`, `codex`, `claude-desktop`, or `cursor`. The `codex` entry also serves the ChatGPT desktop app. The command asks for your login passphrase, writes the client's credential to an owner-only file, and prints the command or configuration entry to add to that client. Stendar edits no client file.
+Use `claude-code`, `codex`, `claude-desktop`, or `cursor`. The `codex` entry also serves the ChatGPT desktop app. The command asks for your login passphrase, writes the client's credential to an owner-only file, and adds the `stendar` entry to the client. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, and writes `~/.cursor/mcp.json` for Cursor. Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor. For Claude Desktop, or with `--print-only`, the command prints the entry for you to add and changes no client file.
 
 ### Keep WSL running
 

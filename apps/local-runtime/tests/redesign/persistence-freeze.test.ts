@@ -133,7 +133,7 @@ describe('frozen persistence schema', () => {
 
   it('an in-place edit of a released create statement names the unit and the append route', async () => {
     const edited = PRODUCTION_PERSISTENCE_DEFINITIONS.map((definition, index) =>
-      index === humansPosition
+      index === humansPosition && 'createStatement' in definition
         ? {
             factId: definition.factId,
             createStatement: definition.createStatement.replace(

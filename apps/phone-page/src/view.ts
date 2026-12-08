@@ -16,15 +16,15 @@ const LEGAL_LINKS = [
   { label: 'Terms', href: 'https://stendar.com/legal/terms' },
 ] as const;
 
-export type StoredState = 'none' | 'unusable' | 'paired';
+type StoredState = 'none' | 'unusable' | 'paired';
 
-export type LinkProblem = 'none' | 'invalid' | 'unsupported';
+type LinkProblem = 'none' | 'invalid' | 'unsupported';
 
 export type LinkOffer =
   | { readonly kind: 'new-pairing' }
   | { readonly kind: 'other-relay'; readonly relayHost: string };
 
-export type ProposalList =
+type ProposalList =
   | { readonly kind: 'loading' | 'refused' }
   | { readonly kind: 'listed'; readonly proposals: readonly WaitingProposalSummary[] };
 
@@ -48,7 +48,7 @@ export type DecisionFailure =
   | 'refused'
   | 'unanswered';
 
-export type DecisionView =
+type DecisionView =
   | { readonly kind: 'none' }
   | {
       readonly kind: 'deciding';
@@ -68,16 +68,16 @@ export type DecisionView =
       readonly reason: DecisionFailure;
     };
 
-export type StopView =
+type StopView =
   | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
   | { readonly kind: 'stopped'; readonly cancelled: number }
   | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
 
-export type PasskeyView =
+type PasskeyView =
   | { readonly kind: 'missing' | 'registering' | 'registered' }
   | { readonly kind: 'failed'; readonly reason: PasskeyFailure };
 
-export type NotificationsProblem = SubscribeFailure | 'refused' | 'unanswered';
+type NotificationsProblem = SubscribeFailure | 'refused' | 'unanswered';
 
 export type NotificationsView =
   | { readonly kind: 'reading' | 'changing' }

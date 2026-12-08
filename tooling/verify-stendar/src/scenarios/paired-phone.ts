@@ -31,7 +31,7 @@ import type { TerminalResult } from '../terminal-driver.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { builtCliEntry, builtDaemonEntry } from '../types.js';
 
-export const pairedPhoneInvariants = [
+const pairedPhoneInvariants = [
   'paired-phone-relay-enabled',
   'paired-phone-pairing-needs-a-terminal',
   'paired-phone-paired-at-terminal',

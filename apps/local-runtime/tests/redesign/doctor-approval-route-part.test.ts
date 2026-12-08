@@ -6,12 +6,11 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { RelayUrlSchema, type RelayStatusView } from '@stendar/control/authority/messaging';
-import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import {
   NO_OFF_HOST_APPROVAL_ROUTE_NOTICE,
   type ApprovalRouteChannel,
-  type ApprovalRouteCredential,
 } from '@stendar/control/authority/proposals';
+import type { AgentCardApprovalsState } from '@stendar/control/authority/approval-settings';
 import { makeDoctorApprovalRoutePart } from '../../src/composition/doctor-approval-route-part.js';
 import { matching } from '../../../../tests/matchers.js';
 
@@ -21,18 +20,6 @@ const enabledRelay: RelayStatusView['relay'] = {
   connection: 'connected',
   admission: 'none',
   lastRefusal: null,
-};
-
-const now = Date.parse('2026-11-24T12:00:00.000Z');
-
-const clock: TrustedClockResource = {
-  monotonicEpoch: () => Effect.succeed(monotonicEpoch('approval-route-epoch')),
-  monotonicNow: () => Effect.succeed(now),
-  wallClockNow: () => Effect.succeed(now),
-  withCheckpoint(observe) {
-    return observe(() => this.readCheckpoint());
-  },
-  readCheckpoint: () => Effect.succeed(null),
 };
 
 const human = VerifiedPrincipalContextSchema.parse({
@@ -58,20 +45,10 @@ const agent = VerifiedPrincipalContextSchema.parse({
   scopes: ['actions:read'],
 });
 
-const cardScopes = ['actions:approve-on-card', 'actions:propose'];
-const unattendedScopes = ['actions:propose'];
-
-const credentialWith = (fields: Partial<ApprovalRouteCredential>): ApprovalRouteCredential => ({
-  scopes: cardScopes,
-  revoked: false,
-  expiresAt: '2027-01-01T00:00:00.000Z',
-  ...fields,
-});
-
 const reportFor = async (
   setting: {
     readonly systemInstall?: boolean;
-    readonly credentials?: readonly ApprovalRouteCredential[];
+    readonly agentCards?: readonly AgentCardApprovalsState[];
     readonly channels?: readonly ApprovalRouteChannel[];
     readonly relay?: RelayStatusView['relay'];
   },
@@ -81,9 +58,25 @@ const reportFor = async (
     sources: [
       makeDoctorApprovalRoutePart({
         systemInstall: setting.systemInstall ?? true,
-        clock,
         readMessagingChannels: () => Effect.succeed(setting.channels ?? []),
-        readHumanCredentials: async () => setting.credentials ?? [],
+        readAgentCardApprovals: () =>
+          Effect.succeed({
+            kind: 'listed' as const,
+            agents: (setting.agentCards ?? []).map((state, index) => ({
+              credentialId: `ncr_${String(index).repeat(32)}`,
+              displayName: `agent ${String(index)}`,
+              approvals:
+                state === 'off'
+                  ? { kind: 'off' as const }
+                  : {
+                      kind: 'on' as const,
+                      cap: { kind: 'none' as const },
+                      endsAt: state === 'ended' ? '2026-11-24T11:00:00.000Z' : null,
+                    },
+              version: state === 'off' ? 0 : 1,
+              state,
+            })),
+          }),
         readRelayStatus: () =>
           Effect.succeed({ kind: 'status', relay: setting.relay ?? enabledRelay, phones: [] }),
       }),
@@ -93,13 +86,9 @@ const reportFor = async (
 };
 
 describe('the off-host approval route doctor part', () => {
-  it('shows No off-host approval route on a system install with only unattended, revoked or expired clients and no messaging channel that can approve', async () => {
+  it('shows No off-host approval route on a system install when every agent has card approvals off or ended and no messaging channel can approve', async () => {
     const report = await reportFor({
-      credentials: [
-        credentialWith({ scopes: unattendedScopes }),
-        credentialWith({ revoked: true }),
-        credentialWith({ expiresAt: '2026-11-24T11:59:59.000Z' }),
-      ],
+      agentCards: ['off', 'ended'],
       channels: [
         { channelKind: 'telegram', state: 'disconnected', decisionSettings: null },
         { channelKind: 'telegram', state: 'active', decisionSettings: { kind: 'notify' } },
@@ -156,7 +145,7 @@ describe('the off-host approval route doctor part', () => {
   });
 
   it.each([
-    ['a watched client', { credentials: [credentialWith({})] }],
+    ['an agent with card approvals on', { agentCards: ['off', 'on'] as const }],
     [
       'an active Telegram channel that can approve',
       {
@@ -186,6 +175,10 @@ describe('the off-host approval route doctor part', () => {
     ['a same-user install', { systemInstall: false }],
   ])('shows nothing with %s', async (_label, setting) => {
     expect((await reportFor(setting)).parts).toEqual([]);
+  });
+
+  it('shows nothing while an agent has card approvals on and the clock is uncertain, because it cannot tell whether they have ended', async () => {
+    expect((await reportFor({ agentCards: ['off', 'unknown'] })).parts).toEqual([]);
   });
 
   it('shows the part to a human only, not to an agent', async () => {

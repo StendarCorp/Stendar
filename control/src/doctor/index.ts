@@ -1,5 +1,7 @@
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 
+export const DOCTOR_READ_OPERATION = 'doctor.read' as const;
+
 export const DOCTOR_SECRET_STEP_TEXT =
   'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
 

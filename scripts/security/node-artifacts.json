@@ -1,6 +1,10 @@
 {
-  "version": "22.23.5",
+  "version": "26.14.0",
+  "corepack": {
+    "version": "0.36.0",
+    "integrity": "sha512-SiiJsBhZqdBiPHTEl6OT3sASrRrKIcYTQMsVGXx6EE/gM8WFMwYjeIX8Tt8RiU4Iv2J6LbT8KpGfCOsBpRWB/w=="
+  },
   "checksums": {
-    "linux_x64": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
+    "linux_x64": "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1"
   }
 }

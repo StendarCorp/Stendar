@@ -46,7 +46,7 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
-import { exportSignedAuditLines } from '../fixtures/redesign/audit-chain.js';
+import { exportSignedAuditLines } from '../../../../control/tests/support/audit-chain.js';
 import {
   startTlsLocalIpcTestListener,
   type TlsLocalIpcTestListener,
@@ -63,7 +63,7 @@ import {
   createIdentityGovernanceSurface,
   identityGovernancePersistenceStatements,
 } from '../../src/composition/identity-governance-operations.js';
-import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const directories: string[] = [];
@@ -761,7 +761,7 @@ describe('identity and governance operations', () => {
       });
       expect(stale).toMatchObject({
         kind: 'normalized-result',
-        output: { kind: 'rejected', reason: 'stale-version' },
+        output: { kind: 'authentication_required' },
       });
       expect(await dispatch(surface, human, 'identity.self.read', {})).toMatchObject({
         output: { recoveryCodeCount: 0 },

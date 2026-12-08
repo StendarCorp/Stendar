@@ -6,6 +6,7 @@ import {
   type DisclosureProfileBuilder,
   type RecordVersionWaitResult,
 } from '@stendar/control/contracts/assembly';
+import { recoversByIdempotencyKey } from '@stendar/control/contracts';
 import type { OperationDefinition } from '@stendar/control/contracts';
 import {
   DurableRecordReferenceSchema,
@@ -131,7 +132,7 @@ export const makeConnectionsOperationComposition = (dependencies: {
     }
     publishedDigests.set(operationId, published.contractDigest);
     if (
-      definition.contract.lifecycle.recovery.kind === 'idempotency-binding' &&
+      recoversByIdempotencyKey(definition.contract.lifecycle) &&
       !recoversOperation(operationId)
     ) {
       throw new Error(`connections recovery lists no binding targets for: ${operationId}`);
@@ -153,7 +154,7 @@ export const makeConnectionsOperationComposition = (dependencies: {
       const definition = registry.resolve(parsedOperationId.data);
       if (
         definition === undefined ||
-        definition.contract.lifecycle.recovery.kind !== 'idempotency-binding' ||
+        !recoversByIdempotencyKey(definition.contract.lifecycle) ||
         !principalCanSeeOperation(principal.data, definition.contract) ||
         !holdsScopes(principal.data, definition.contract.access.requiredScopes)
       ) {

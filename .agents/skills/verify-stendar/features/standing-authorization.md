@@ -81,6 +81,6 @@ The grant uses the live smoke's shape on the venue, so the live smoke rehearses 
 
 The venue is a verification fixture, not evidence that any provider works. Paper and live rails, provider protocols and reconciliation, wallet signing, and chain submission remain unproven.
 
-The scenario declares workspace build applicability because installed packages exclude the verification entrypoint. It runs on its own daemon after `exchange-lifecycle` and declares no prerequisites.
+The scenario declares workspace build applicability, so an installed run skips it, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after `exchange-lifecycle` and declares no prerequisites.
 
 The feature does not race revocation, emergency stop, or cancellation against a standing commitment. The root integration tests prove those races through the real daemon.

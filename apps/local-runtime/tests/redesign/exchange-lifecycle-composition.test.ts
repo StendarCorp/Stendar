@@ -114,6 +114,7 @@ const RELAY_SETTINGS_MIGRATION_COUNT = 1;
 
 const PAIRED_PHONE_CHALLENGE_MIGRATION_COUNT = 2;
 const SAME_TERMS_MIGRATION_COUNT = 3;
+const AGENT_CARD_APPROVALS_MIGRATION_COUNT = 1;
 
 const M2_BUILD_MIGRATION_COUNT = 39;
 
@@ -238,6 +239,7 @@ const M3_OPERATION_IDS = [
   'authority.emergency.list',
   'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
+  'authority.emergency.grant.revoke',
   'authority.approval-settings.read',
   'authority.approval-settings.set',
   'authority.policy.read',
@@ -245,6 +247,8 @@ const M3_OPERATION_IDS = [
   'authority.standing-authorization.revoke',
   'authority.card-approval-cap.read',
   'authority.card-approval-cap.set',
+  'authority.agent-card-approvals.list',
+  'authority.agent-card-approvals.set',
   'books.orders.list',
   'books.fills.list',
   'books.acquisitions.list',
@@ -409,7 +413,8 @@ describe('exchange lifecycle composition', () => {
           CREDENTIAL_OS_ACCOUNT_MIGRATION_COUNT +
           RELAY_SETTINGS_MIGRATION_COUNT +
           PAIRED_PHONE_CHALLENGE_MIGRATION_COUNT +
-          SAME_TERMS_MIGRATION_COUNT,
+          SAME_TERMS_MIGRATION_COUNT +
+          AGENT_CARD_APPROVALS_MIGRATION_COUNT,
       ),
     );
     expect(tableNames(layout)).toEqual(matching.arrayContaining(M3_TABLES));

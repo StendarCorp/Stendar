@@ -73,10 +73,10 @@ sudo stendar mcp setup <client> --for-user <agent-user>
 
 Setup then asks whether a person watches the client and answers its approval cards. Answer for each agent:
 
-- **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card, and your answer on the card counts as your approval. `--watched` answers without the question.
+- **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and setup turns card approvals on for its credential, so your answer on the card counts as your approval. `--watched` answers without the question.
 - **Unattended.** An agent nobody watches, such as a bot or a scheduled job on the server. It never gets the card scope, so a card answer from it decides nothing. Enter, `--unattended`, and a run with no terminal all choose this.
 
-Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an AI client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
+Setup prints the client entry and changes no AI client file, because the client belongs to the agent's account. Add the entry to the agent's client as that account. Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an AI client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
 
 For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/remote-agents/). It connects through your tunnel to an MCP server that runs as the agent's Linux account.
 
@@ -100,7 +100,7 @@ restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public 
 
 `restrict` turns off forwarding and the terminal for this key, and `command` runs the MCP server whatever command the client sends, as [sshd(8)](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) describes under AUTHORIZED_KEYS FILE FORMAT. The key can start Stendar's server and nothing else. Stendar edits no app file and no SSH file.
 
-The card trusts the computer where the app runs. An agent there that runs shell commands as you can use the same SSH key, start its own MCP client and answer the card, as [What a card trusts](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains. Bound it the same way: keep standing authorizations and the card cap small.
+The card trusts the computer where the app runs. An agent there that runs shell commands as you can use the same SSH key, start its own MCP client and answer the card, as [What a card trusts](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains. Bound it the same way: keep standing authorizations and the card caps small. To give this client a cap of its own or an end time, use `stendar credential card-approvals`, as [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) describes.
 
 If you run the app on the server itself, in an SSH session as the agent's account, answer `--watched` and leave out `--ssh`.
 

@@ -6,13 +6,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
   loginPassphrasePrompt,
-  loginPassphraseRefusals,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
   markerNotice,
 } from '../src/integration/login-passphrase.js';
 import { noLimitPhrasePrompt } from '../src/integration/no-limit-confirmation.js';
-import { stillArrivingMessage, unshownAnswerMessage } from '../src/integration/secret-input.js';
+import {
+  loginRefusalTexts,
+  stillArrivingText,
+  unshownAnswerText,
+} from './passphrase-terminal-harness.js';
 import {
   answerInOrder,
   harnessTestBound,
@@ -169,7 +172,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       expect(run.code, run.transcript).toBe(0);
       expect(run.report).toEqual({
         kind: 'rejected',
-        message: loginPassphraseRefusals.confirmationMismatch,
+        message: loginRefusalTexts.confirmationMismatch,
       });
     },
     testBoundMilliseconds,
@@ -262,7 +265,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
       });
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report).toEqual({ kind: 'rejected', message: unshownAnswerMessage });
+      expect(run.report).toEqual({ kind: 'rejected', message: unshownAnswerText });
       expect(run.leftoverAfterExit, run.transcript).toBe('');
       expect(run.transcript).not.toContain(passphraseTypedNext);
     },
@@ -430,7 +433,7 @@ describe('a typed confirmation on a real terminal is refused while typed-ahead i
       expect(run.code, run.transcript).toBe(0);
       expect(run.report, run.transcript).toEqual({
         kind: 'rejected',
-        message: stillArrivingMessage,
+        message: stillArrivingText,
       });
       expect(run.transcript).not.toContain(markerConfirmationPrompt);
     },
@@ -449,7 +452,7 @@ describe('a typed confirmation on a real terminal is refused while typed-ahead i
       const run = await streamedAtTerminal('marker-passphrase', 'typed-before-the-notice\r');
 
       expect(run.code, run.transcript).toBe(0);
-      expect(run.report, run.transcript).toEqual({ read: `rejected: ${stillArrivingMessage}` });
+      expect(run.report, run.transcript).toEqual({ read: `rejected: ${stillArrivingText}` });
       expect(run.transcript).not.toContain(loginPassphrasePrompt);
     },
     testBoundMilliseconds,

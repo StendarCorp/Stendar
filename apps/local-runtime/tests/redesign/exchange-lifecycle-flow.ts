@@ -31,7 +31,7 @@ export const M3_AGENT_SCOPES = [
 
 export const venueBindingId = 'verification-venue';
 
-export const limitBuy = {
+const limitBuy = {
   accountId: 'acct_1',
   baseAsset: 'VTK',
   quoteAsset: 'USD',
@@ -130,7 +130,7 @@ export const planAndPropose = async (
   };
 };
 
-export const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 
 export const numberField = (value: unknown, field: string): number => {
   const fieldValue = recordOf(value)?.[field];
@@ -139,7 +139,11 @@ export const numberField = (value: unknown, field: string): number => {
   return fieldValue;
 };
 
-export const approveProposal = async (daemon: DaemonEndpoints, human: Human, actionId: string) => {
+export const beginProposalDecision = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  actionId: string,
+) => {
   const listed = await invokeOperation(
     daemon,
     human.privateKey,
@@ -195,6 +199,11 @@ export const approveProposal = async (daemon: DaemonEndpoints, human: Human, act
   const challenge = recordOf(recordOf(begun)?.output);
   if (challenge?.kind !== 'begun')
     throw new Error(`expected a begun decision ${JSON.stringify(begun)}`);
+  return { material, challenge };
+};
+
+export const approveProposal = async (daemon: DaemonEndpoints, human: Human, actionId: string) => {
+  const { material, challenge } = await beginProposalDecision(daemon, human, actionId);
   const expected = recordOf(challenge.expected);
   const challengeId = textField(challenge, 'challengeId');
   const challengeBytes = textField(challenge, 'challenge');

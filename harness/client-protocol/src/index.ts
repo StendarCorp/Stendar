@@ -184,8 +184,6 @@ export const QueryRequestSchema = z
   })
   .strict();
 
-export const QueryResultSchema = InvocationResultSchema;
-
 export const RecoveryRequestSchema = z
   .object({
     operationId: OperationIdSchema,
@@ -264,7 +262,7 @@ export type DescribeResult = z.infer<typeof DescribeResultSchema>;
 export type InvocationRequest = z.infer<typeof InvocationRequestSchema>;
 export type InvocationResult = z.infer<typeof InvocationResultSchema>;
 export type QueryRequest = z.infer<typeof QueryRequestSchema>;
-export type QueryResult = z.infer<typeof QueryResultSchema>;
+export type QueryResult = InvocationResult;
 export type RecoveryRequest = z.infer<typeof RecoveryRequestSchema>;
 export type RecoveryResult = z.infer<typeof RecoveryResultSchema>;
 export type WaitRequest = z.infer<typeof WaitRequestSchema>;
@@ -527,7 +525,7 @@ export const createClientProtocolClient = (input: {
         protocolMajor: input.protocolMajor,
         query,
       }),
-      QueryResultSchema,
+      InvocationResultSchema,
     ),
   recover: async (recovery) =>
     parseResponse(

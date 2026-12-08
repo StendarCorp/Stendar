@@ -1,4 +1,5 @@
 import type { DoctorPartSource } from '@stendar/control/doctor';
+import { makeDoctorAgentCardApprovalsPart } from './doctor-agent-card-approvals-part.js';
 import { makeDoctorApprovalRoutePart } from './doctor-approval-route-part.js';
 import { makeDoctorCapabilityParts } from './doctor-capability-parts.js';
 import { makeDoctorClockPart } from './doctor-clock-part.js';
@@ -14,7 +15,8 @@ export const makeDoctorPartSources = (
     Parameters<typeof makeDoctorConnectionParts>[0] &
     Parameters<typeof makeDoctorMessagingPart>[0] &
     Parameters<typeof makeDoctorRelayPart>[0] &
-    Parameters<typeof makeDoctorApprovalRoutePart>[0],
+    Parameters<typeof makeDoctorApprovalRoutePart>[0] &
+    Parameters<typeof makeDoctorAgentCardApprovalsPart>[0],
 ): readonly DoctorPartSource[] => [
   makeDoctorClockPart(input),
   makeDoctorEnrollmentPart(input),
@@ -23,4 +25,5 @@ export const makeDoctorPartSources = (
   makeDoctorMessagingPart(input),
   makeDoctorRelayPart(input),
   makeDoctorApprovalRoutePart(input),
+  makeDoctorAgentCardApprovalsPart(input),
 ];

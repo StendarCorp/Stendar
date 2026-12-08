@@ -473,7 +473,7 @@ describe('the complete M4 connection lifecycle, run step by step in order over o
   );
 
   it(
-    "the agent's connections.read returns exactly the agent view, with the fixture portfolio and trade capability but no key name, credential handle, fingerprint, warnings, observation, or balances",
+    "the agent's connections.read returns exactly the agent view, with the fixture portfolio, the account a plan names, and trade capability but no key name, credential handle, fingerprint, warnings, observation, or balances",
     async () => {
       const connectionId = connectionIdOf();
       const humanRead = await asHuman('connections.read', { connectionId });
@@ -492,6 +492,7 @@ describe('the complete M4 connection lifecycle, run step by step in order over o
           blockedReason: null,
           providerAccountRef: portfolioUuid,
           accountKind: 'DEFAULT',
+          accountId: `coinbase:fixture:${portfolioUuid}`,
           settlementAsset: 'USD',
           canTrade: true,
           version: recordOf(humanRead.connection)?.version,

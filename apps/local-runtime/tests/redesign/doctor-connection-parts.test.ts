@@ -60,7 +60,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
-} from './coordination-financial-harness.js';
+} from '../../../../control/tests/support/coordination-financial-harness.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const noOpenActions = (context: TransactionContext): Unchanged<'connection_open_actions'> => {
@@ -392,7 +392,7 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
           makeDoctorReadOperation({
             sources: makeDoctorPartSources({
               systemInstall: false,
-              readHumanCredentials: async () => [],
+              readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
               clock: doctorClock(options.clock ?? 'trusted'),
               readEnrollmentState: () =>
                 Effect.die(new Error('the connection parts read no enrollment')),

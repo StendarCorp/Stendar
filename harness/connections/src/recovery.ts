@@ -1,20 +1,20 @@
 import { Effect } from 'effect';
 import type { ProductDatabaseResource, StorageTransactionError } from '@stendar/control/resources';
-import { claimOperationId } from './claim-programs.js';
 import { readEnrollmentClaim } from './claims.js';
-import { disconnectOperationId } from './disconnection-programs.js';
-import { fulfillOperationId } from './fulfillment-programs.js';
 import { lookupConnectionsIdempotencyBinding } from './idempotency.js';
 import {
   CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,
   CONNECTION_RECORD_TYPE,
+  CONNECTIONS_DISCONNECT_OPERATION,
+  CONNECTIONS_OBSERVE_OPERATION,
   ConnectionIdSchema,
+  ENROLLMENT_REQUEST_CLAIM_OPERATION,
+  ENROLLMENT_REQUEST_FULFILL_OPERATION,
   ConnectionsStoredFactError,
   EnrollmentRequestIdSchema,
   type ConnectionsIdempotencyTarget,
   type ConnectionsPrincipal,
 } from './index.js';
-import { refreshOperationId } from './observation-programs.js';
 import type { ConnectionsPersistenceAccess } from './persistence.js';
 import type { ConnectionReads } from './read-programs.js';
 import {
@@ -35,10 +35,10 @@ const targetKindsByOperation = new Map<string, readonly TargetKind[]>([
   ...enrollmentRequestOperationIds.map(
     (operationId) => [operationId, ['enrollment_request']] as const,
   ),
-  [claimOperationId, ['claim']],
-  [fulfillOperationId, ['enrollment_request', 'connection']],
-  [refreshOperationId, ['connection']],
-  [disconnectOperationId, ['connection']],
+  [ENROLLMENT_REQUEST_CLAIM_OPERATION, ['claim']],
+  [ENROLLMENT_REQUEST_FULFILL_OPERATION, ['enrollment_request', 'connection']],
+  [CONNECTIONS_OBSERVE_OPERATION, ['connection']],
+  [CONNECTIONS_DISCONNECT_OPERATION, ['connection']],
 ]);
 
 export const recoversOperation = (operationId: string): boolean =>

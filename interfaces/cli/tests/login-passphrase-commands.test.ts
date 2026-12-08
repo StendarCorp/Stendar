@@ -13,7 +13,6 @@ import cliPackage from '../package.json' with { type: 'json' };
 import { createCli } from '../src/cli.js';
 import {
   automationFlag,
-  loginPassphraseRefusals,
   markerConfirmationPhrase,
   type ControllingTerminal,
 } from '../src/integration/login-passphrase.js';
@@ -26,6 +25,7 @@ import { runIntegrationArgv } from '../src/integration/register.js';
 import type { SecretInputStream } from '../src/integration/secret-input.js';
 import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
 import {
+  loginRefusalTexts,
   separateTerminal,
   trackSecretAllocations,
   TypedTerminal,
@@ -85,8 +85,10 @@ const scratch = (prefix: string) => {
 
 class CountedInput extends Readable implements SecretInputStream {
   reads = 0;
-  constructor(private readonly content: string) {
+  private readonly content: string;
+  constructor(content: string) {
     super();
+    this.content = content;
   }
   override _read(): void {
     this.reads += 1;
@@ -189,6 +191,7 @@ interface LoginCommand {
   readonly unlockLines?: readonly string[];
   readonly confirmsTypedPassphrase?: boolean;
   readonly typedPassphraseRefusal?: { readonly code: number; readonly message: string };
+  readonly provesTheReadPath?: true;
 }
 
 const enrolled = (
@@ -199,10 +202,13 @@ const enrolled = (
   argv: () => [...commandPath, ...extra()],
   installation: 'enrolled',
   login: 'message',
-  typedPassphraseRefusal: { code: 3, message: 'authentication was rejected' },
 });
 
-const terminalOnlyLoginCommands: readonly LoginCommand[] = [enrolled(['proposals', 'review'])];
+const loginRejected = { code: 3, message: 'authentication was rejected' } as const;
+
+const terminalOnlyLoginCommands: readonly LoginCommand[] = [
+  { ...enrolled(['proposals', 'review']), typedPassphraseRefusal: loginRejected },
+];
 
 const terminalOnlyRefusal =
   'proposals review reads the login passphrase and every answer at a terminal. Run it at a terminal without --secret-fd.';
@@ -214,19 +220,25 @@ const setupLoginCommand: LoginCommand = {
   login: 'message',
   unlockArgv: ['--unlock-secret-fd', String(unlockDescriptor)],
   unlockLines: [unlockPassphrase, unlockPassphrase],
+  provesTheReadPath: true,
 };
 
 const loginCommands: readonly LoginCommand[] = [
-  enrolled(['credential', 'issue'], () => [
-    '--kind',
-    'agent',
-    '--name',
-    'Table reader',
-    '--scope',
-    'audit:read',
-  ]),
+  {
+    ...enrolled(['credential', 'issue'], () => [
+      '--kind',
+      'agent',
+      '--name',
+      'Table reader',
+      '--scope',
+      'audit:read',
+    ]),
+    typedPassphraseRefusal: loginRejected,
+    provesTheReadPath: true,
+  },
   enrolled(['credential', 'list']),
   enrolled(['credential', 'revoke'], () => ['cred_table']),
+  enrolled(['credential', 'card-approvals'], () => ['cred_table', '--off']),
   enrolled(['requests', 'list']),
   enrolled(['requests', 'show'], () => ['ccr_table']),
   enrolled(['requests', 'receipt'], () => ['ccr_table']),
@@ -240,6 +252,7 @@ const loginCommands: readonly LoginCommand[] = [
     ...enrolled(['recover'], () => ['--code-fd', String(codeDescriptor)]),
     confirmsTypedPassphrase: true,
     typedPassphraseRefusal: { code: 2, message: 'Recovery input is invalid.' },
+    provesTheReadPath: true,
   },
   enrolled(['audit', 'read']),
   enrolled(['audit', 'verify']),
@@ -248,11 +261,13 @@ const loginCommands: readonly LoginCommand[] = [
     ...enrolled(['doctor']),
     login: 'doctor-part',
     typedPassphraseRefusal: { code: 5, message: 'login_refused' },
+    provesTheReadPath: true,
   },
   {
     ...enrolled(['support-bundle'], () => [freshBundleFile()]),
     login: 'doctor-part',
     typedPassphraseRefusal: { code: 0, message: 'the login was refused' },
+    provesTheReadPath: true,
   },
   enrolled(['actions', 'list']),
   enrolled(['actions', 'show'], () => [actionId]),
@@ -266,6 +281,7 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['emergency', 'stop'], () => ['--scope', 'global']),
   enrolled(['emergency', 'resume'], () => ['--scope', 'global']),
   enrolled(['emergency', 'authority'], () => ['--capability', 'stop', '--scope', 'global']),
+  enrolled(['emergency', 'revoke-authority'], () => ['--capability', 'stop', '--scope', 'global']),
   enrolled(['emergency', 'self-stop'], () => [
     '--principal-kind',
     'agent',
@@ -368,7 +384,11 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['mcp', 'remote', 'rotate'], () => ['grok-bot', '--output-fd', '1']),
   enrolled(['mcp', 'remote', 'revoke'], () => ['grok-bot']),
   enrolled(['mcp', 'remote', 'list']),
-  enrolled(['capabilities'], () => ['--login']),
+  {
+    ...enrolled(['capabilities'], () => ['--login']),
+    typedPassphraseRefusal: loginRejected,
+    provesTheReadPath: true,
+  },
   enrolled(['describe'], () => ['audit.read', '--login']),
   enrolled(['invoke'], () => [
     'audit.read',
@@ -580,7 +600,7 @@ const admitted = (
   command: LoginCommand,
   result: { readonly code: number; readonly err: string },
 ): void => {
-  for (const refusal of Object.values(loginPassphraseRefusals)) {
+  for (const refusal of Object.values(loginRefusalTexts)) {
     expect(result.err).not.toContain(refusal);
   }
   if (command.login === 'message') expect(result.err).toContain(tooLong);
@@ -625,10 +645,19 @@ describe('every command that reads the login passphrase follows the terminal rul
           channel: { stdin, stdinIsTTY: false, descriptor: false },
           descriptors,
         });
-        refused(result, loginPassphraseRefusals.terminalRequired, command);
+        refused(result, loginRefusalTexts.terminalRequired, command);
         expect(stdin.reads).toBe(0);
       });
+    },
+  );
 
+  describe.each(
+    loginCommands
+      .filter((command) => command.provesTheReadPath === true)
+      .map((command) => [command.path.join(' '), command] as const),
+  )(
+    'stendar %s, for every command that reads the login passphrase the way it does',
+    (_name, command) => {
       it('refuses a login passphrase descriptor without the automation flag and leaves it unread', async () => {
         const result = await run({
           argv: withChannel(command, 'descriptor'),
@@ -636,8 +665,19 @@ describe('every command that reads the login passphrase follows the terminal rul
           channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
           descriptors,
         });
-        refused(result, loginPassphraseRefusals.terminalRequired, command);
+        refused(result, loginRefusalTexts.terminalRequired, command);
         expect(result.descriptorReads).not.toContain(loginDescriptor);
+      });
+
+      it('reads a login passphrase descriptor with the automation flag when no marker is set', async () => {
+        const result = await run({
+          argv: [...withChannel(command, 'descriptor'), automationFlag],
+          env: envFor(command),
+          channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
+          descriptors,
+        });
+        admitted(command, result);
+        expect(result.descriptorReads).toContain(loginDescriptor);
       });
 
       it('reads a piped login passphrase with the automation flag when no marker is set', async () => {
@@ -652,17 +692,6 @@ describe('every command that reads the login passphrase follows the terminal rul
         expect(stdin.reads).toBeGreaterThan(0);
       });
 
-      it('reads a login passphrase descriptor with the automation flag when no marker is set', async () => {
-        const result = await run({
-          argv: [...withChannel(command, 'descriptor'), automationFlag],
-          env: envFor(command),
-          channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: true },
-          descriptors,
-        });
-        admitted(command, result);
-        expect(result.descriptorReads).toContain(loginDescriptor);
-      });
-
       it('refuses with the automation flag when a marker is set and no terminal can confirm it', async () => {
         const stdin = new CountedInput(overLimit);
         const result = await run({
@@ -671,7 +700,7 @@ describe('every command that reads the login passphrase follows the terminal rul
           channel: { stdin, stdinIsTTY: false, descriptor: true },
           descriptors,
         });
-        refused(result, loginPassphraseRefusals.confirmationUnavailable, command);
+        refused(result, loginRefusalTexts.confirmationUnavailable, command);
         expect(result.descriptorReads).not.toContain(loginDescriptor);
       });
 
@@ -705,7 +734,7 @@ describe('every command that reads the login passphrase follows the terminal rul
           },
           descriptors,
         });
-        refused(result, loginPassphraseRefusals.confirmationMismatch, command);
+        refused(result, loginRefusalTexts.confirmationMismatch, command);
         expect(result.descriptorReads).not.toContain(loginDescriptor);
       });
 
@@ -735,7 +764,7 @@ describe.each(
       channel: { stdin, stdinIsTTY: false, descriptor: false },
       descriptors,
     });
-    refused(result, loginPassphraseRefusals.terminalRequired, command);
+    refused(result, loginRefusalTexts.terminalRequired, command);
     expect(stdin.reads).toBe(0);
   });
 
@@ -829,7 +858,7 @@ const unlockRefused = (
 };
 
 const unlockRead = (result: { readonly err: string }): void => {
-  for (const refusal of Object.values(loginPassphraseRefusals)) {
+  for (const refusal of Object.values(loginRefusalTexts)) {
     expect(result.err).not.toContain(refusal);
   }
   expect(result.err).toContain(unlockTooLong);
@@ -859,7 +888,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
           channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: false },
           descriptors: unlockDescriptors,
         });
-        unlockRefused(result, loginPassphraseRefusals.terminalRequired);
+        unlockRefused(result, loginRefusalTexts.terminalRequired);
         expect(result.descriptorReads).not.toContain(unlockDescriptor);
       });
 
@@ -882,7 +911,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
           channel: { stdin, stdinIsTTY: false, descriptor: false },
           descriptors: unlockDescriptors,
         });
-        unlockRefused(result, loginPassphraseRefusals.terminalRequired);
+        unlockRefused(result, loginRefusalTexts.terminalRequired);
         expect(result.descriptorReads).not.toContain(unlockDescriptor);
         expect(stdin.reads).toBe(0);
       });
@@ -894,7 +923,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
           channel: { stdin: new CountedInput(''), stdinIsTTY: false, descriptor: false },
           descriptors: unlockDescriptors,
         });
-        unlockRefused(result, loginPassphraseRefusals.confirmationUnavailable);
+        unlockRefused(result, loginRefusalTexts.confirmationUnavailable);
         expect(result.descriptorReads).not.toContain(unlockDescriptor);
       });
 
@@ -926,7 +955,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
           },
           descriptors: unlockDescriptors,
         });
-        unlockRefused(result, loginPassphraseRefusals.confirmationMismatch);
+        unlockRefused(result, loginRefusalTexts.confirmationMismatch);
         expect(result.descriptorReads).not.toContain(unlockDescriptor);
       });
 
@@ -980,7 +1009,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
       descriptors: unlockDescriptors,
     });
     expect(result.code, result.err).toBe(2);
-    expect(result.err).toContain(loginPassphraseRefusals.terminalRequired);
+    expect(result.err).toContain(loginRefusalTexts.terminalRequired);
     expect(result.err).not.toContain('Unlock passphrase: ');
     expect(terminal.rawModes).toEqual([]);
   });
@@ -995,10 +1024,10 @@ describe('stendar setup applies the terminal rule to its own login passphrase re
       channel: { stdin: terminal, stdinIsTTY: true, descriptor: true },
       descriptors,
     });
-    refused(result, loginPassphraseRefusals.terminalRequired, setupLoginCommand);
+    refused(result, loginRefusalTexts.terminalRequired, setupLoginCommand);
     expect(terminal.rawModes).toEqual([true, false, true, false]);
     expect(result.err.indexOf('Confirm unlock passphrase: ')).toBeLessThan(
-      result.err.indexOf(loginPassphraseRefusals.terminalRequired),
+      result.err.indexOf(loginRefusalTexts.terminalRequired),
     );
     expect(result.descriptorReads).not.toContain(loginDescriptor);
   });
@@ -1036,7 +1065,7 @@ describe("terminal warnings on the agent's own computer profile", () => {
     expect(result.err.startsWith(`${agentComputerApproveWarning}\n`), result.err).toBe(true);
     expect(result.err.split(agentComputerApproveWarning)).toHaveLength(2);
     expect(result.code, result.err).toBe(2);
-    expect(result.err).toContain(loginPassphraseRefusals.terminalRequired);
+    expect(result.err).toContain(loginRefusalTexts.terminalRequired);
     expect(stdin.reads).toBe(0);
   });
 
@@ -1049,7 +1078,7 @@ describe("terminal warnings on the agent's own computer profile", () => {
     });
 
     expect(result.err.startsWith(`${agentComputerApproveWarning}\n`), result.err).toBe(true);
-    for (const refusal of Object.values(loginPassphraseRefusals)) {
+    for (const refusal of Object.values(loginRefusalTexts)) {
       expect(result.err).not.toContain(refusal);
     }
     expect(result.err).toContain(tooLong);
@@ -1071,7 +1100,7 @@ describe("terminal warnings on the agent's own computer profile", () => {
     });
 
     expect(result.err).not.toContain(agentComputerApproveWarning);
-    expect(result.err).toContain(loginPassphraseRefusals.terminalRequired);
+    expect(result.err).toContain(loginRefusalTexts.terminalRequired);
   });
 
   it('prints the warning once before proposals review reads the login passphrase', async () => {

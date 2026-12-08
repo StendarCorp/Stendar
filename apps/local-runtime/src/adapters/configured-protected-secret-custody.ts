@@ -35,7 +35,7 @@ import {
   createProtectedSecretCustodyResource,
   type ProtectedSecretCustodyAdapter,
   type ProtectedSecretValueStore,
-} from './protected-secret-custody.js';
+} from '@stendar/control/resources/protected-secret-custody';
 
 export {
   decryptScryptAesGcmPayload,

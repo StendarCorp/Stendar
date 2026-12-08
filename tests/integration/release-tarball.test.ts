@@ -22,10 +22,10 @@ import {
   acquireNode,
   confirmReleaseCommit,
   publishPhonePageHash,
-  releaseVersion,
   writeLaunchers,
 } from '../../scripts/ci/release-tarball.ts';
 import type { NodeArtifact } from '../../scripts/ci/release-tarball.ts';
+import { releaseVersion } from '../../scripts/ci/release-plan.ts';
 
 const scratchRoots: string[] = [];
 

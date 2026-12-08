@@ -94,14 +94,14 @@ import {
 } from '@stendar/relay-protocol';
 import type { RelaySocket, RelayTransport } from '../adapters/relay-websocket.js';
 
-export const RELAY_RECONNECT_BASE_MILLISECONDS = 1_000;
+const RELAY_RECONNECT_BASE_MILLISECONDS = 1_000;
 export const RELAY_RECONNECT_CAP_MILLISECONDS = 60_000;
-export const RELAY_STABLE_LINK_MILLISECONDS = 30_000;
+const RELAY_STABLE_LINK_MILLISECONDS = 30_000;
 export const RELAY_TEXT_MAXIMUM_LENGTH = 4_096;
 export const RELAY_LINK_QUEUE_DEPTH = 32;
 export const PHONE_INITIATIONS_PER_MINUTE = 6;
 export const PHONE_REQUESTS_PER_MINUTE = 60;
-export const PHONE_CONTACT_WRITE_INTERVAL_MILLISECONDS = 60_000;
+const PHONE_CONTACT_WRITE_INTERVAL_MILLISECONDS = 60_000;
 const minuteMilliseconds = 60_000;
 const maximumBackoffExponent = 16;
 const maximumRememberedPairings = 16;
@@ -116,7 +116,7 @@ export const relayReconnectDelay = (attempt: number, random: () => number): numb
       ),
   );
 
-export class RelayStaticKeyUnavailable extends Data.TaggedError('RelayStaticKeyUnavailable')<{
+class RelayStaticKeyUnavailable extends Data.TaggedError('RelayStaticKeyUnavailable')<{
   readonly cause: unknown;
 }> {}
 

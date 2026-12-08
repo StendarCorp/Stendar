@@ -15,7 +15,7 @@ import {
   withLocalDiagnosticsLock,
 } from '@stendar/control/lifecycle/assembly';
 
-const fileErrorCode = (cause: unknown): string | undefined =>
+export const fileErrorCode = (cause: unknown): string | undefined =>
   cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
     ? cause.code
     : undefined;

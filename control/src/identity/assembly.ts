@@ -258,7 +258,6 @@ const strengthReasons = (normalized: string): readonly ('short' | 'common')[] =>
 export const passphraseStrengthFindings = (
   normalizedSecret: string,
 ): readonly ('short' | 'common')[] => strengthReasons(normalizedSecret);
-export const passphraseStrengthReasons = passphraseStrengthFindings;
 
 interface PassphraseRecord {
   readonly profileId: PassphraseProfileId;

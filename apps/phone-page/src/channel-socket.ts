@@ -22,7 +22,7 @@ export type ChannelEvent =
   | { readonly kind: 'closed'; readonly refusal: RelayRefusalCode | null }
   | { readonly kind: 'failed'; readonly error: unknown };
 
-export type Sent = 'sent' | 'no-session' | 'seal-failed';
+type Sent = 'sent' | 'no-session' | 'seal-failed';
 
 export interface ChannelSocket {
   readonly send: (request: PhoneRequest) => Promise<Sent>;

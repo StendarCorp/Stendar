@@ -21,7 +21,6 @@ import {
   commandResultLine,
   output,
   record,
-  SAME_TERMS_OPERATION,
   unavailableDiscoveryResult,
 } from '../src/integration/curated-support.js';
 import type { NotPromise } from '../src/integration/execute.js';
@@ -39,6 +38,7 @@ import {
 } from './outcome-unknown.js';
 import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
+import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 
 const requestIds = {
   first: `ccr_${'1'.repeat(32)}`,
@@ -129,7 +129,7 @@ const acceptingRuntime = (connection: CuratedConnection) => {
 const previewing =
   (sameTerms: unknown, invoke: CuratedConnection['invoke']): CuratedConnection['invoke'] =>
   (...call) =>
-    call[0] === SAME_TERMS_OPERATION
+    call[0] === CONTROL_CHANGE_SAME_TERMS_OPERATION
       ? Promise.resolve({ kind: 'previewed', sameTerms })
       : invoke(...call);
 
@@ -308,7 +308,7 @@ describe('curated command presentation', () => {
       program.commands
         .find((entry) => entry.name() === 'emergency')
         ?.commands.map((entry) => entry.name()),
-    ).toEqual(['list', 'stop', 'resume', 'authority', 'self-stop']);
+    ).toEqual(['list', 'stop', 'resume', 'authority', 'revoke-authority', 'self-stop']);
     expect(
       program.commands
         .find((entry) => entry.name() === 'approval-settings')
@@ -350,7 +350,7 @@ describe('curated command presentation', () => {
       program.commands
         .find((entry) => entry.name() === 'credential')
         ?.commands.map((entry) => entry.name()),
-    ).toEqual(['issue', 'list', 'revoke']);
+    ).toEqual(['issue', 'list', 'revoke', 'card-approvals']);
     const routes = program.commands.find((entry) => entry.name() === 'routes');
     expect(routes?.commands.map((entry) => entry.name())).toEqual(['list', 'set', 'history']);
     expect(
@@ -722,6 +722,59 @@ describe('curated command presentation', () => {
       'authority.decision.accept',
       matching.objectContaining({ signature: 'signed' }),
     );
+  });
+
+  it.each([
+    ['challenge_limit', { kind: 'challenge_limit' }],
+    [
+      'material_changed',
+      { kind: 'material_changed', request: { id: requestIds.third, recordVersion: 10 } },
+    ],
+  ])('requests decide reports a begin answered %s and decides nothing', async (kind, answer) => {
+    const decisionSignature = vi.fn(() => 'signed');
+    const invoke = vi.fn(async (operationId: string) => {
+      if (operationId === 'authority.control-change.read') {
+        return {
+          kind: 'visible',
+          request: {
+            id: requestIds.third,
+            recordVersion: 9,
+            revisionDigest: 'c'.repeat(64),
+            decisionEpoch: 1,
+            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 1 },
+            proposal: {
+              kind: 'change_credential_scopes',
+              credentialId: 'cred_assigned',
+              scopes: ['audit:read'],
+              expectedCredentialVersion: 1,
+            },
+          },
+          prompt: null,
+          sameTerms: null,
+        };
+      }
+      if (operationId === 'authority.decision.begin') return answer;
+      return { kind: 'decided', outcome: 'accepted', credentialId: null };
+    });
+    const result = acceptingRuntime(connection(invoke, { decisionSignature }));
+
+    await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.third,
+        outcome: 'accepted',
+        secretOutput: { kind: 'terminal' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(JSON.parse(result.stdout.value())).toEqual({
+      requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
+      result: { ...answer, kind },
+    });
+    expect(decisionSignature).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenLastCalledWith('authority.decision.begin', matching.anything());
   });
 
   it('requests decide assigns a declined-route pending issuance after routes set and reveals the parked secret once', async () => {
@@ -1552,8 +1605,13 @@ describe('curated command presentation', () => {
     let parsed: Awaited<ReturnType<typeof parseCurated>>;
     let wroteFile: boolean;
     try {
-      parsed = await parseCurated(['mcp', 'setup', 'claude-code'], { HOME: home });
-      wroteFile = existsSync(join(home, '.config', 'stendar', 'agent-credentials'));
+      const config = join(home, '.config', 'stendar');
+      parsed = await parseCurated(['mcp', 'setup', 'claude-code'], {
+        HOME: home,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: join(home, 'state'),
+      });
+      wroteFile = existsSync(join(config, 'agent-credentials'));
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -2131,14 +2189,18 @@ const stateChangingCuratedCommands: readonly {
   },
 ];
 
-outcomeUnknownCases(stateChangingCuratedCommands, async (row, failWrite) => {
-  const daemon = failingAt(row.write, row.answers, failWrite);
-  const result = (row.accepting === true ? acceptingRuntime : runtime)(connection(daemon.invoke));
-  const exitCode = await executeCuratedCommand(row.input, result.value);
-  return {
-    exitCode,
-    stdout: result.stdout.value(),
-    stderr: result.stderr.value(),
-    writeKeys: daemon.writeKeys,
-  };
-});
+outcomeUnknownCases(
+  stateChangingCuratedCommands,
+  async (row, failWrite) => {
+    const daemon = failingAt(row.write, row.answers, failWrite);
+    const result = (row.accepting === true ? acceptingRuntime : runtime)(connection(daemon.invoke));
+    const exitCode = await executeCuratedCommand(row.input, result.value);
+    return {
+      exitCode,
+      stdout: result.stdout.value(),
+      stderr: result.stderr.value(),
+      writeKeys: daemon.writeKeys,
+    };
+  },
+  { attempts: 1, firstRow: 'proves-the-shared-report' },
+);

@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
 import { stopChild } from '../control/src/resources/process-signal.js';
 
-export const browserExecutables = [
+const browserExecutables = [
   'google-chrome',
   'google-chrome-stable',
   'chromium',
@@ -91,7 +91,7 @@ addEventListener('securitypolicyviolation', (event) => {
   globalThis.__stendarViolations.push(event.violatedDirective + ' ' + event.blockedURI);
 });`;
 
-export interface PageResponse {
+interface PageResponse {
   readonly url: string;
   readonly headers: Readonly<Record<string, unknown>>;
 }
@@ -357,6 +357,7 @@ export const chromeStartupPhases = {
   spawnRequested: 'browser spawn requested',
   devtoolsListening: 'DevTools listening',
   devtoolsConnected: 'DevTools connected',
+  pageReady: 'page ready',
 } as const;
 
 type ChromeStartupPhase = (typeof chromeStartupPhases)[keyof typeof chromeStartupPhases];
@@ -403,5 +404,7 @@ export const openChromePage = async (options: {
     readiness.abort();
   }
   options.onStartupPhase?.(chromeStartupPhases.devtoolsConnected);
-  return pageFromSocket(pageSocket, output, waits);
+  const page = await pageFromSocket(pageSocket, output, waits);
+  options.onStartupPhase?.(chromeStartupPhases.pageReady);
+  return page;
 };

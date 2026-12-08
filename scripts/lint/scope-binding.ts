@@ -191,3 +191,16 @@ export function boundTo(
     ) || variable.references.some((reference) => holds(reference.writeExpr))
   );
 }
+
+const childNodes = (node: Node): Node[] =>
+  Object.entries(node).flatMap(([key, value]: [string, unknown]) => {
+    if (key === 'parent') return [];
+    const values: unknown[] = Array.isArray(value) ? value : [value];
+    return values.filter(
+      (entry): entry is Node =>
+        typeof entry === 'object' && entry !== null && 'type' in entry && 'range' in entry,
+    );
+  });
+
+export const hasDescendant = (node: Node, holds: (child: Node) => boolean): boolean =>
+  holds(node) || childNodes(node).some((child) => hasDescendant(child, holds));

@@ -7,6 +7,7 @@ import { RELAY_PATH } from '@stendar/relay-protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import { openPeer, pairing } from './relay-harness.js';
 
 const bin = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'main.js');
@@ -32,7 +33,7 @@ afterEach(() => {
 
 const launch = (environment: Record<string, string>): RelayProcess => {
   const child = spawn(process.execPath, [bin], {
-    env: environment,
+    env: { ...isolatedChildEnvironment(), ...environment },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   children.push(child);

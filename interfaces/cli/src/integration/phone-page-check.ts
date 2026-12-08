@@ -8,7 +8,7 @@ import {
 import type { ExpectedPhonePage } from './release-stamp.js';
 
 export const PHONE_PAGE_FILE_BYTE_LIMIT = 4 * 1024 * 1024;
-export const PHONE_PAGE_FETCH_MILLISECONDS = 15_000;
+const PHONE_PAGE_FETCH_MILLISECONDS = 15_000;
 
 export type PageFileRead =
   | { readonly kind: 'read'; readonly bytes: Uint8Array }

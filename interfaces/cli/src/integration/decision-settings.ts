@@ -34,7 +34,7 @@ import {
 import { integrationExitCodes } from './execute.js';
 import { escaped, joined, literal, type TermsText } from './terminal-terms.js';
 
-export type DecisionSettingsConsentStep =
+type DecisionSettingsConsentStep =
   | { readonly kind: 'yes-no'; readonly prompt: TermsText }
   | { readonly kind: 'phrase'; readonly prompt: TermsText; readonly phrase: string };
 

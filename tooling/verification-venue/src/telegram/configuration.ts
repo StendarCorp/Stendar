@@ -11,7 +11,7 @@ export const TELEGRAM_FIXTURE_METHODS = [
   'answerCallbackQuery',
 ] as const;
 export const TELEGRAM_FIXTURE_RESPONSE_FAULT_KINDS = ['status_429', 'drop_response'] as const;
-export const TELEGRAM_FIXTURE_CONDITION_KINDS = [
+const TELEGRAM_FIXTURE_CONDITION_KINDS = [
   'webhook_set',
   'webhook_delete',
   'competing_poller_start',

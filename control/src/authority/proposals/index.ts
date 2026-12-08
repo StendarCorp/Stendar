@@ -9,6 +9,7 @@ import {
 import { decisionPromptShape, type SessionMethodClass } from '../../contracts/domain-envelopes.js';
 import { canonicalJsonSha256, type EffectFacts } from '../../contracts/index.js';
 import { humanId, type HumanId } from '../../identity/index.js';
+import type { AgentCardApprovalsState } from '../approval-settings/index.js';
 import type {
   MessagingChannelId,
   MessagingReferenceChannelKind,
@@ -16,6 +17,10 @@ import type {
   PairedPhoneName,
 } from '../messaging/index.js';
 import type { RouteFallback } from '../index.js';
+
+export const PROPOSAL_ASSIGNMENTS_LIST_OPERATION = 'authority.proposal-assignments.list' as const;
+export const PROPOSAL_DECISION_APPROVE_OPERATION = 'authority.proposal-decision.approve' as const;
+export const PROPOSAL_DECISION_DECLINE_OPERATION = 'authority.proposal-decision.decline' as const;
 
 export const PROPOSAL_DECISION_BEGIN_OPERATION = 'authority.proposal-decision.begin' as const;
 export const PROPOSAL_DECISION_DECIDE_OPERATION = 'authority.proposal-decision.decide' as const;
@@ -62,11 +67,8 @@ export type ProposalDecisionProof =
 
 export const ACTIONS_APPROVE_ON_CARD_SCOPE = 'actions:approve-on-card' as const;
 
-export interface ApprovalRouteCredential {
-  readonly scopes: readonly string[];
-  readonly revoked: boolean;
-  readonly expiresAt: string;
-}
+export const holdsCardScope = (scopes: readonly string[]): boolean =>
+  scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE);
 
 export type ApprovalRouteChannelKind =
   | { readonly channelKind: 'telegram' }
@@ -84,25 +86,27 @@ const canConfirmApproval = (channel: ApprovalRouteChannel, relayEnabled: boolean
 export const NO_OFF_HOST_APPROVAL_ROUTE_NOTICE =
   'No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`.';
 
-export const offHostApprovalRouteExists = (input: {
-  readonly credentials: readonly ApprovalRouteCredential[];
+export type OffHostApprovalRoute = 'present' | 'none' | 'unknown';
+
+export const offHostApprovalRoute = (input: {
+  readonly agentCards: readonly AgentCardApprovalsState[];
   readonly channels: readonly ApprovalRouteChannel[];
   readonly relayEnabled: boolean;
-  readonly nowMilliseconds: number;
-}): boolean =>
-  input.channels.some(
-    (channel) =>
-      channel.state === 'active' &&
-      channel.conflict?.kind !== 'detected' &&
-      channel.decisionSettings?.kind === 'approve_and_reject' &&
-      canConfirmApproval(channel, input.relayEnabled),
-  ) ||
-  input.credentials.some(
-    (credential) =>
-      !credential.revoked &&
-      Date.parse(credential.expiresAt) > input.nowMilliseconds &&
-      credential.scopes.includes(ACTIONS_APPROVE_ON_CARD_SCOPE),
-  );
+}): OffHostApprovalRoute => {
+  if (
+    input.agentCards.includes('on') ||
+    input.channels.some(
+      (channel) =>
+        channel.state === 'active' &&
+        channel.conflict?.kind !== 'detected' &&
+        channel.decisionSettings?.kind === 'approve_and_reject' &&
+        canConfirmApproval(channel, input.relayEnabled),
+    )
+  ) {
+    return 'present';
+  }
+  return input.agentCards.includes('unknown') ? 'unknown' : 'none';
+};
 
 export const CARD_ANSWERS = ['approve', 'reject'] as const;
 

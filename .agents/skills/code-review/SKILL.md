@@ -70,12 +70,14 @@ For a delegated review, launch the two read-only reviewers in parallel with no n
 
 - The pinned review target and its evidence from step 1.
 - The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full — the sub-agent has no other access to it.
+- The reason in every `Fix-Proof-Exemption` trailer of the target's commits, with this addition to the brief: "Check that each fix-proof exemption reason holds. It holds when the fix must change an interface that its regression test needs, so no test written against the base's interface can fail by assertion there. It also holds when the proof is a script check rather than a Vitest test. Report a reason that does not hold as a hard violation."
 - The brief: "Report — per file/hunk where relevant — (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls — documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces, unless it slipped past the check meant to catch it; then the finding is against that check. For each hard violation, name the deterministic check that would ban its class and the other places the class already occurs, or say why no check can. Under 400 words."
 
 **Spec review brief** — include:
 
 - The same pinned review target and evidence.
 - The recorded spec or original task from step 2.
+- If an existing command starts creating, changing, or removing a retained local file, check that the verification map links to a test for that side effect or marks it unverified.
 - The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep), not counting a check and sweep that fix a bug class at its source; (c) requirements that look implemented but where the implementation looks wrong, each with the deterministic check that would ban its class and the other places the class already occurs, or why no check can. Quote the spec line for each finding. Under 400 words."
 
 If the spec is missing, do not launch a Spec reviewer. Report that axis as unverified in either execution mode.

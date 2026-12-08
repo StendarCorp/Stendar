@@ -1,8 +1,6 @@
 export const fieldOf = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null && key in value ? Reflect.get(value, key) : undefined;
 
-export const errorCode = (error: unknown): unknown => fieldOf(error, 'code');
-
 export const textOf = (value: unknown): string => {
   if (typeof value === 'string') return value;
   if (

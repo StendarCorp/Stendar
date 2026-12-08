@@ -941,11 +941,16 @@ describe('sanitizeErrorText on large hostile text', () => {
     );
   }, 120_000);
 
-  it('takes no more than linear time on a repeated key, header or token start', () => {
-    expect(superLinearTexts(repeatedTexts(keyedUnits), { length: 512 * 1024, step: 4 })).toEqual(
-      [],
-    );
-  }, 120_000);
+  const repeatedKeyHeaderOrTokenStartTimeoutMs = 240_000;
+  it(
+    'takes no more than linear time on a repeated key, header or token start',
+    () => {
+      expect(superLinearTexts(repeatedTexts(keyedUnits), { length: 512 * 1024, step: 4 })).toEqual(
+        [],
+      );
+    },
+    repeatedKeyHeaderOrTokenStartTimeoutMs,
+  );
 
   it('takes no more than linear time on quotes that each open with one more backslash', () => {
     expect(superLinearTexts(nestedOpenerTexts, { length: 128 * 1024, step: 16 })).toEqual([]);

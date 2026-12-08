@@ -17,11 +17,64 @@ import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { findForbiddenPaths, isForbiddenPath } from './check-forbidden-paths.ts';
-import { findFixtureProblems, renderSecretPathConfigs } from './check-secret-path-policy.ts';
+import {
+  findFixtureProblems,
+  renderHistoryScanConfig,
+  renderSecretPathConfigs,
+} from './check-secret-path-policy.ts';
+import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
 
 const CHECKER_CLI_PATH = fileURLToPath(new URL('./check-forbidden-paths.ts', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+const fixtureIdentity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com'];
+const fixtureEnvironment = (): NodeJS.ProcessEnv => ({
+  ...isolatedChildEnvironment(),
+  PATH: process.env.PATH,
+});
+
+function checkOutPolicy(
+  workDir: string,
+  configs: { readonly gitignore: string; readonly gitleaks: string },
+  { seedHistory = 'none' }: { readonly seedHistory?: 'none' | 'one' | 'all' } = {},
+) {
+  const policyPath = 'scripts/security/secret-path-policy.json';
+  const policy = JSON.parse(readFileSync(join(REPO_ROOT, policyPath), 'utf8')) as {
+    credentialSecretFixtures: { path: string }[];
+    scannerFixtures: { paths: string[] }[];
+    historyScannerFixtures: { paths: string[]; matchParts: string[] }[];
+  };
+  const fixtures = [
+    ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
+    ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
+  ];
+  for (const path of ['scripts/security/check-secret-path-policy.ts', policyPath, ...fixtures]) {
+    mkdirSync(join(workDir, path, '..'), { recursive: true });
+    copyFileSync(join(REPO_ROOT, path), join(workDir, path));
+  }
+  writeFileSync(join(workDir, '.gitignore'), configs.gitignore);
+  writeFileSync(join(workDir, '.gitleaks.toml'), configs.gitleaks);
+  copyFileSync(join(REPO_ROOT, '.oxfmtrc.json'), join(workDir, '.oxfmtrc.json'));
+  const env = fixtureEnvironment();
+  const git = (args: string[]) => spawnSync('git', args, { cwd: workDir, env });
+  expect(git(['init', '--quiet']).status).toBe(0);
+  const history = policy.historyScannerFixtures.flatMap(({ paths, matchParts }) =>
+    paths.map((path) => ({ path, matchParts })),
+  );
+  const count = { none: 0, one: 1, all: history.length }[seedHistory];
+  const seededHistory = history.slice(0, count);
+  for (const { path, matchParts } of seededHistory) {
+    mkdirSync(join(workDir, path, '..'), { recursive: true });
+    writeFileSync(join(workDir, path), `value = '${matchParts.join('')}'\n`);
+    expect(git(['add', path]).status).toBe(0);
+    expect(git([...fixtureIdentity, 'commit', '--quiet', '-m', 'held']).status).toBe(0);
+    expect(git(['rm', '--quiet', path]).status).toBe(0);
+  }
+  expect(git(['add', '-A']).status).toBe(0);
+  return { fixtures, unseededHistory: history.slice(seededHistory.length).map(({ path }) => path) };
+}
 const RELATIVE_CHECKER_PATH = 'scripts/security/check-forbidden-paths.ts';
 const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
 const PRE_MERGE_COMMIT_HOOK = fileURLToPath(
@@ -160,11 +213,13 @@ describe('generated secret filename policy', () => {
     const read = (path: string) => contents.get(path) ?? '';
     const [missing, emptied] = [...contents.keys()];
     if (!missing || !emptied) throw new Error('The policy names fewer than two fixture files');
-    expect(findFixtureProblems({ files: [...contents.keys()], read })).toEqual([]);
+    const inHistory = () => true;
+    expect(findFixtureProblems({ files: [...contents.keys()], read, inHistory })).toEqual([]);
     expect(
       findFixtureProblems({
         files: [...contents.keys()].filter((path) => path !== missing),
         read: (path: string) => (path === emptied ? 'nothing\n' : read(path)),
+        inHistory,
       }),
     ).toEqual([
       `${missing} is not a tracked file. Point the fixture at the files that hold its secret, or remove it`,
@@ -199,41 +254,98 @@ describe('generated secret filename policy', () => {
             .map((fixture) => fixture.matchParts.join(''))
             .join('\n');
 
-    expect(findFixtureProblems({ files, read })).toEqual([
+    expect(findFixtureProblems({ files, read, inHistory: () => true })).toEqual([
       `${shared} does not hold the secret its fixture names. Update the fixture's paths or matchParts, or remove it`,
     ]);
+  });
+
+  it('accepts a history scanner fixture only while its path is untracked and the history of HEAD held its secret there', () => {
+    const policy = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'scripts/security/secret-path-policy.json'), 'utf8'),
+    ) as {
+      credentialSecretFixtures: { path: string; matchParts: string[] }[];
+      scannerFixtures: { paths: string[]; matchParts: string[] }[];
+      historyScannerFixtures: { paths: string[]; matchParts: string[] }[];
+    };
+    const [history] = policy.historyScannerFixtures;
+    const [moved] = history?.paths ?? [];
+    if (!history || moved === undefined) throw new Error('The policy names no history fixture');
+    const current = [...policy.credentialSecretFixtures, ...policy.scannerFixtures];
+    const files = [
+      ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
+      ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
+    ];
+    const read = () => current.map((fixture) => fixture.matchParts.join('')).join('\n');
+    const heldThere = (path: string, held: string) =>
+      policy.historyScannerFixtures.some(
+        (fixture) => fixture.paths.includes(path) && fixture.matchParts.join('') === held,
+      );
+
+    expect(findFixtureProblems({ files, read, inHistory: heldThere })).toEqual([]);
+    expect(findFixtureProblems({ files: [...files, moved], read, inHistory: heldThere })).toEqual([
+      `${moved} is a tracked file, but its fixture is a history scanner fixture, which only the git history scan reads. Build the secret at run time in that file, or move the fixture to scannerFixtures`,
+    ]);
+    expect(findFixtureProblems({ files, read, inHistory: () => false })).toEqual(
+      policy.historyScannerFixtures
+        .flatMap((fixture) => fixture.paths)
+        .map(
+          (path) =>
+            `${path} never held the secret its history scanner fixture names in the history of HEAD. Remove the fixture`,
+        ),
+    );
+  });
+
+  it('lets the git history scan pass a history fixture secret at its old path while the working-tree configuration still reports it', () => {
+    const policy = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'scripts/security/secret-path-policy.json'), 'utf8'),
+    ) as { historyScannerFixtures: { paths: string[]; matchParts: string[] }[] };
+    const [history] = policy.historyScannerFixtures;
+    const [moved] = history?.paths ?? [];
+    if (!history || moved === undefined) throw new Error('The policy names no history fixture');
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-history-scan-'));
+    try {
+      const git = (...args: string[]) =>
+        spawnSync(
+          'git',
+          ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args],
+          { cwd: workDir, encoding: 'utf8' },
+        );
+      expect(git('init', '--quiet').status).toBe(0);
+      mkdirSync(join(workDir, moved, '..'), { recursive: true });
+      writeFileSync(
+        join(workDir, moved),
+        `const binding = { idempotencyKey: '${history.matchParts.join('')}' };\n`,
+      );
+      expect(git('add', '-A').status).toBe(0);
+      expect(git('commit', '--quiet', '-m', 'add').status).toBe(0);
+      expect(git('rm', '--quiet', moved).status).toBe(0);
+      expect(git('commit', '--quiet', '-m', 'move').status).toBe(0);
+      const scan = (config: string) => {
+        const path = join(workDir, '.git', 'scan.toml');
+        writeFileSync(path, config);
+        return spawnSync(
+          resolveGitleaksBinary(),
+          ['git', '--config', path, '--redact', '--ignore-gitleaks-allow', '--no-banner', workDir],
+          { encoding: 'utf8' },
+        ).status;
+      };
+
+      expect(scan(renderHistoryScanConfig())).toBe(0);
+      expect(scan(renderSecretPathConfigs({ gitignore: '\n\n' }).gitleaks)).toBe(1);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 
   it('fails the parity CLI on drift or a dead fixture and repairs only generated configuration when requested', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'secret-path-parity-'));
     try {
-      const policyPath = 'scripts/security/secret-path-policy.json';
-      const policy = JSON.parse(readFileSync(join(REPO_ROOT, policyPath), 'utf8')) as {
-        credentialSecretFixtures: { path: string }[];
-        scannerFixtures: { paths: string[] }[];
-      };
-      const fixtures = [
-        ...policy.credentialSecretFixtures.map((fixture) => fixture.path),
-        ...policy.scannerFixtures.flatMap((fixture) => fixture.paths),
-      ];
-      for (const path of [
-        'scripts/security/check-secret-path-policy.ts',
-        policyPath,
-        ...fixtures,
-      ]) {
-        mkdirSync(join(workDir, path, '..'), { recursive: true });
-        copyFileSync(join(REPO_ROOT, path), join(workDir, path));
-      }
       const ignore = readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8');
       const leaks = readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8');
-      writeFileSync(join(workDir, '.gitignore'), `incorrect-pattern\n${ignore}`);
-      writeFileSync(
-        join(workDir, '.gitleaks.toml'),
-        `${leaks}\n[[allowlists]]\npaths = ['''.*''']\n`,
-      );
-      copyFileSync(join(REPO_ROOT, '.oxfmtrc.json'), join(workDir, '.oxfmtrc.json'));
-      expect(spawnSync('git', ['init', '--quiet', workDir]).status).toBe(0);
-      expect(spawnSync('git', ['add', '-A'], { cwd: workDir }).status).toBe(0);
+      const { fixtures } = checkOutPolicy(workDir, {
+        gitignore: `incorrect-pattern\n${ignore}`,
+        gitleaks: `${leaks}\n[[allowlists]]\npaths = ['''.*''']\n`,
+      });
       const script = join(workDir, 'scripts/security/check-secret-path-policy.ts');
       const drift = spawnSync(process.execPath, [script], { encoding: 'utf8' });
       expect(drift.status).toBe(1);
@@ -258,6 +370,121 @@ describe('generated secret filename policy', () => {
     }
   });
 
+  it('checks a fresh Git root without emitting unproven history scan allowances', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-snapshot-'));
+    try {
+      checkOutPolicy(workDir, {
+        gitignore: readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8'),
+        gitleaks: readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8'),
+      });
+      const env = fixtureEnvironment();
+      expect(
+        spawnSync('git', [...fixtureIdentity, 'commit', '--quiet', '-m', 'snapshot'], {
+          cwd: workDir,
+          env,
+        }).status,
+      ).toBe(0);
+      const script = join(workDir, 'scripts/security/check-secret-path-policy.ts');
+      const workingTree = spawnSync(process.execPath, [script], {
+        encoding: 'utf8',
+        env,
+      });
+      expect(workingTree.status, workingTree.stderr).toBe(0);
+      const missingHistory = spawnSync(process.execPath, [script, '--history-config'], {
+        encoding: 'utf8',
+        env,
+      });
+      expect(missingHistory.status).toBe(1);
+      expect(missingHistory.stdout).toBe('');
+      expect(missingHistory.stderr).toContain(
+        'never held the secret its history scanner fixture names',
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('withholds history scan configuration when only one fixture is proven', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-partial-history-'));
+    try {
+      const { unseededHistory } = checkOutPolicy(
+        workDir,
+        {
+          gitignore: readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8'),
+          gitleaks: readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8'),
+        },
+        { seedHistory: 'one' },
+      );
+      const [unproven] = unseededHistory;
+      if (!unproven) throw new Error('The policy needs at least two history fixture paths');
+      const env = fixtureEnvironment();
+      expect(
+        spawnSync('git', [...fixtureIdentity, 'commit', '--quiet', '-m', 'tree'], {
+          cwd: workDir,
+          env,
+        }).status,
+      ).toBe(0);
+      const script = join(workDir, 'scripts/security/check-secret-path-policy.ts');
+      const missingHistory = spawnSync(process.execPath, [script, '--history-config'], {
+        encoding: 'utf8',
+        env,
+      });
+      expect(missingHistory.status).toBe(1);
+      expect(missingHistory.stdout).toBe('');
+      expect(missingHistory.stderr).toContain(
+        `${unproven} never held the secret its history scanner fixture names`,
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prints the history scan configuration only with proven fixture history', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-history-'));
+    const shallowDir = `${workDir}-shallow`;
+    try {
+      checkOutPolicy(
+        workDir,
+        {
+          gitignore: readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8'),
+          gitleaks: readFileSync(join(REPO_ROOT, '.gitleaks.toml'), 'utf8'),
+        },
+        { seedHistory: 'all' },
+      );
+      const env = fixtureEnvironment();
+      expect(
+        spawnSync('git', [...fixtureIdentity, 'commit', '--quiet', '-m', 'tree'], {
+          cwd: workDir,
+          env,
+        }).status,
+      ).toBe(0);
+      const script = 'scripts/security/check-secret-path-policy.ts';
+      const printed = spawnSync(process.execPath, [join(workDir, script), '--history-config'], {
+        encoding: 'utf8',
+        env,
+      });
+      expect(printed.status).toBe(0);
+      expect(printed.stdout).toBe(renderHistoryScanConfig());
+      expect(
+        spawnSync('git', ['clone', '--quiet', '--depth', '1', `file://${workDir}`, shallowDir], {
+          env,
+        }).status,
+      ).toBe(0);
+      const shallow = spawnSync(process.execPath, [join(shallowDir, script), '--history-config'], {
+        encoding: 'utf8',
+        env,
+      });
+      expect(shallow.status).toBe(1);
+      expect(shallow.stdout).toBe('');
+      expect(shallow.stderr).toContain(
+        'this checkout lacks the full history that proves them. Fetch the full history with git fetch --unshallow',
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(shallowDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     [
       'a quote in a credential fixture part',
@@ -271,6 +498,7 @@ describe('generated secret filename policy', () => {
     ['a parent path segment', 'scannerFixtures', 'paths', ['control/../.npmrc']],
     ['a quote in a description', 'scannerFixtures', 'description', 'x" regexTarget = "line'],
     ['an extra scanner fixture key', 'scannerFixtures', 'regexTarget', 'line'],
+    ['a quote in a history fixture part', 'historyScannerFixtures', 'matchParts', ['x"', 'y']],
     ['an extra credential fixture key', 'credentialSecretFixtures', 'regexTarget', 'line'],
   ])('refuses a policy with %s before it writes any configuration', (_case, field, key, value) => {
     const workDir = mkdtempSync(join(tmpdir(), 'secret-path-refusal-'));

@@ -22,6 +22,8 @@ import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
+  reversedBy,
 } from '../contracts/operation-contract.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import {
@@ -446,7 +448,7 @@ export const actionRestartHoldClearContract = {
   ),
   execution: { kind: 'immediate' as const },
   stateEffect: { kind: 'mutation' as const },
-  authorityEffect: { kind: 'grants' as const },
+  authorityEffect: grantsReversedBy(reversedBy(ACTION_RESTART_HOLD_SET_OPERATION)),
   access: accessFor(ACTION_RESTART_HOLD_CLEAR_OPERATION, 'human', 'human-session', []),
   lifecycle: immediateLifecycle('not-applicable'),
 };

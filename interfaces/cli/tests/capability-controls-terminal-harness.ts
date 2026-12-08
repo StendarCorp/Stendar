@@ -25,6 +25,7 @@ const proposedDocument = {
     rollingOrderCount: { kind: 'value', count: 20, windowMilliseconds: 3_600_000 },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 const defaultDocument = {
   liveExecutionEnabled: false,
@@ -37,6 +38,7 @@ const defaultDocument = {
     rollingOrderCount: { kind: 'unset' },
   },
   weakRecovery: 'refused',
+  worstPriceMargin: '0.01',
 };
 const pendingRequest = {
   id: requestId,

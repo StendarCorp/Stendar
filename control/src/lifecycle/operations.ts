@@ -6,7 +6,13 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
 } from '../contracts/operation-contract.js';
-import type { EnrollmentState } from './index.js';
+import {
+  GOVERNANCE_REVIEW_OPERATION,
+  LIFECYCLE_STATUS_OPERATION,
+  WALLET_CUSTODY_OPERATION,
+  WORKFLOW_RUN_OPERATION,
+  type EnrollmentState,
+} from './index.js';
 
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 const restoringUnit = z.string().regex(/^M[1-9][0-9]?$/);
@@ -73,16 +79,22 @@ const placeholder = (
   });
 
 export const lifecyclePlaceholderOperations = [
-  placeholder('workflow.run', 'Workflow run is not active', 'workflows', 'human', 'human-session'),
   placeholder(
-    'wallet.custody',
+    WORKFLOW_RUN_OPERATION,
+    'Workflow run is not active',
+    'workflows',
+    'human',
+    'human-session',
+  ),
+  placeholder(
+    WALLET_CUSTODY_OPERATION,
     'Wallet custody is not active',
     'wallets',
     'human',
     'human-session',
   ),
   placeholder(
-    'governance.review',
+    GOVERNANCE_REVIEW_OPERATION,
     'Governance review is not active',
     'access-review',
     'human',
@@ -117,7 +129,7 @@ const statusOutput = z
   .strict();
 
 export const lifecycleStatusContract = readContract(
-  'lifecycle.status',
+  LIFECYCLE_STATUS_OPERATION,
   'Report enrollment, clock, occupancy, and capability activation',
   'any',
   'verified',

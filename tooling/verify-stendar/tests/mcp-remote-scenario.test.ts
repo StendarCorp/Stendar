@@ -55,14 +55,22 @@ const doctorReport = (parts: readonly object[]) => JSON.stringify(doctorResult(p
 const activeRow = {
   kind: 'remote_token',
   cause: 'remote_token_active',
-  subjectLabel: `grok-bot: token until 2027-02-21, credential ncr_${'1'.repeat(32)} until 2027-02-21, card scope off`,
+  subjectLabel: `grok-bot: token until 2027-02-21, credential ncr_${'1'.repeat(32)} until 2027-02-21`,
 };
+
+const cardsOffRow = {
+  kind: 'agent_card_approvals',
+  cause: 'agent_card_approvals_off',
+  subjectLabel: 'grok-bot: card approvals off',
+};
+
+const cardsOffLine = `Card approvals are off for grok-bot, so a card answer from its app decides nothing. To turn them on, run: stendar credential card-approvals ncr_${'1'.repeat(32)} --on\n`;
 
 const passing: McpRemoteObservation = {
   add: {
     status: 0,
     stdout: printed(firstToken, 'mcp-remote-added'),
-    stderr: 'Wrote the unit. Stendar starts nothing itself.\n',
+    stderr: `Wrote the unit. Stendar starts nothing itself.\n${cardsOffLine}`,
   },
   rotate: { status: 0, stdout: printed(secondToken, 'mcp-remote-rotated'), stderr: '' },
   revoke: {
@@ -76,7 +84,7 @@ const passing: McpRemoteObservation = {
   afterRevoke: { status: 401, tokenFilePresent: false, credentialFilePresent: false },
   serverLog: 'stendar-mcp-http listening on http://127.0.0.1:40000/mcp\n',
   serviceUnit: unit,
-  doctor: { status: 0, stdout: doctorReport([activeRow]), stderr: '' },
+  doctor: { status: 0, stdout: doctorReport([activeRow, cardsOffRow]), stderr: '' },
 };
 
 const failedIds = (observed: McpRemoteObservation) =>
@@ -181,9 +189,12 @@ describe('mcp-remote verifier scenario', () => {
     ]);
   });
 
-  it('fails the doctor invariant unless doctor lists the token as active with the card scope off', () => {
+  it('fails the doctor invariant unless doctor lists the token as active with its credential', () => {
     expect(
-      failedIds({ ...passing, doctor: { status: 0, stdout: doctorReport([]), stderr: '' } }),
+      failedIds({
+        ...passing,
+        doctor: { status: 0, stdout: doctorReport([cardsOffRow]), stderr: '' },
+      }),
     ).toEqual(['mcp-remote-doctor-lists-token']);
     expect(
       failedIds({
@@ -191,7 +202,11 @@ describe('mcp-remote verifier scenario', () => {
         doctor: {
           status: 0,
           stdout: doctorReport([
-            { ...activeRow, subjectLabel: activeRow.subjectLabel.replace('off', 'on') },
+            {
+              ...activeRow,
+              subjectLabel: 'grok-bot: token until 2027-02-21, credential not checked',
+            },
+            cardsOffRow,
           ]),
           stderr: '',
         },
@@ -202,11 +217,40 @@ describe('mcp-remote verifier scenario', () => {
         ...passing,
         doctor: {
           status: 5,
-          stdout: JSON.stringify({ requestId: 'req', result: doctorResult([activeRow]) }),
+          stdout: JSON.stringify({
+            requestId: 'req',
+            result: doctorResult([activeRow, cardsOffRow]),
+          }),
           stderr: '',
         },
       }),
     ).toEqual([]);
+  });
+
+  it('fails only the card approvals invariant when add leaves card approvals on or doctor shows them on', () => {
+    expect(
+      failedIds({
+        ...passing,
+        add: { ...passing.add, stderr: 'Wrote the unit. Stendar starts nothing itself.\n' },
+      }),
+    ).toEqual(['mcp-remote-card-approvals-default-off']);
+    expect(
+      failedIds({
+        ...passing,
+        doctor: {
+          status: 0,
+          stdout: doctorReport([
+            activeRow,
+            {
+              ...cardsOffRow,
+              cause: 'agent_card_approvals_on',
+              subjectLabel: 'grok-bot: card approvals on, no agent cap, no end time',
+            },
+          ]),
+          stderr: '',
+        },
+      }),
+    ).toEqual(['mcp-remote-card-approvals-default-off']);
   });
 
   it('fails every invariant after add when add wrote nothing and nothing later ran', () => {

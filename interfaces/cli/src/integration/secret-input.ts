@@ -128,8 +128,6 @@ export const integrationCommands = {
   status: 'status',
 } as const;
 
-const integrationCommandNames = new Set<string>(Object.values(integrationCommands));
-
 export const commandTokens = (
   argv: readonly string[] | undefined,
   options: { readonly from?: string } | undefined,
@@ -358,8 +356,7 @@ const isIntegrationCommand = (command: string): command is keyof typeof integrat
 const isIntegrationOptionKey = (key: string): key is IntegrationOptionKey =>
   Object.hasOwn(integrationOptionDefinitions, key);
 
-const inlineValueFlags = (command: string): ReadonlySet<string> => {
-  if (!isIntegrationCommand(command)) return new Set();
+const inlineValueFlags = (command: keyof typeof integrationCommandOptions): ReadonlySet<string> => {
   const options = integrationCommandOptions[command];
   return new Set(
     options
@@ -430,9 +427,7 @@ export const rejectsSecretChannel = (
     return true;
   }
   const allowed =
-    command !== undefined && integrationCommandNames.has(command)
-      ? inlineValueFlags(command)
-      : undefined;
+    command !== undefined && isIntegrationCommand(command) ? inlineValueFlags(command) : undefined;
   if (allowed !== undefined && tokens.some(bareSecretFlag)) return true;
   if (inlineValueOutsideCommandOptions(tokens, allowed)) return true;
   return allowed !== undefined && !helpRequested(tokens) && forbiddenEnvironment(env);
@@ -756,6 +751,27 @@ const finish = (input: {
 const chunkBytes = (chunk: unknown): Buffer =>
   Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
 
+const readEveryBufferedByte = (stream: Readable): Buffer | null => {
+  let unread = stream.readableLength;
+  const chunks: Buffer[] = [];
+  try {
+    do {
+      const chunk: unknown = stream.read();
+      if (chunk === null) break;
+      const bytes = chunkBytes(chunk);
+      chunks.push(bytes);
+      unread -= typeof chunk === 'string' ? chunk.length : bytes.byteLength;
+    } while (unread > 0);
+    if (chunks.length === 0) return null;
+    const owned = Buffer.alloc(chunks.reduce((total, bytes) => total + bytes.byteLength, 0));
+    let offset = 0;
+    for (const bytes of chunks) offset += bytes.copy(owned, offset);
+    return owned;
+  } finally {
+    for (const bytes of chunks) bytes.fill(0);
+  }
+};
+
 export const readBounded = (
   stream: Readable,
   limit: number,
@@ -928,12 +944,11 @@ export const readOwnedChunk = (input: {
     const take = () => {
       if (settled) return;
       try {
-        const chunk: unknown = stream.read();
-        if (chunk === null) {
+        const bytes = readEveryBufferedByte(stream);
+        if (bytes === null) {
           observeDestruction();
           return;
         }
-        const bytes = chunkBytes(chunk);
         if (settled) {
           bytes.fill(0);
           return;
@@ -1668,8 +1683,11 @@ const loopTurn = Effect.callback<void>((resume) => {
 const zeroedBuffered = (stream: Readable): 'settled' | 'interrupted' => {
   discardUnreadTerminalBytes(stream);
   let interrupted = false;
-  for (let chunk: unknown = stream.read(); chunk !== null; chunk = stream.read()) {
-    const bytes = chunkBytes(chunk);
+  for (
+    let bytes = readEveryBufferedByte(stream);
+    bytes !== null;
+    bytes = readEveryBufferedByte(stream)
+  ) {
     if (bytes.includes(interruptByte)) interrupted = true;
     bytes.fill(0);
   }
@@ -1735,7 +1753,7 @@ const protectedTerminalPrompt = <A, B>(input: {
   readonly discard: (read: A) => void;
 }): Effect.Effect<A | B> =>
   Effect.suspend(() => {
-    const { stream } = input;
+    const { stream, read: readAnswer } = input;
     let completed: { readonly read: A } | undefined;
     return whileTerminalPromptOpen(
       stream,
@@ -1747,7 +1765,7 @@ const protectedTerminalPrompt = <A, B>(input: {
             ? Effect.succeed({ kind: 'read', value: input.refusal })
             : promptedRead({
                 ...input,
-                read: Effect.tap(input.read(held), (read) =>
+                read: Effect.tap(readAnswer(held), (read) =>
                   Effect.sync(() => {
                     completed = { read };
                   }),
@@ -2092,8 +2110,11 @@ const untilQuiet = (
   const settle = (): void =>
     finish({ kind: 'settled', typedAheadShown, nothingUnread: nothingUnreadByTheRead });
   const drain = (): void => {
-    for (let chunk: unknown = stream.read(); chunk !== null; chunk = stream.read()) {
-      const bytes = chunkBytes(chunk);
+    for (
+      let bytes = readEveryBufferedByte(stream);
+      bytes !== null;
+      bytes = readEveryBufferedByte(stream)
+    ) {
       if (bytes.includes(interruptByte)) interrupted = true;
       if (bytes.byteLength > 0) typedAheadShown = true;
       bytes.fill(0);

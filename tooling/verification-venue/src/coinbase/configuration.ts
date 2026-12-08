@@ -4,8 +4,8 @@ import { z } from 'zod';
 export const COINBASE_FIXTURE_CONFIGURATION_VARIABLE = 'STENDAR_VERIFICATION_COINBASE_CONFIG';
 export const COINBASE_FIXTURE_STATE_FILE = 'verification-coinbase.sqlite';
 export const COINBASE_FIXTURE_HOST = 'coinbase.verification.invalid';
-export const COINBASE_FIXTURE_ACCOUNT_ENDPOINTS = ['key_permissions', 'accounts'] as const;
-export const COINBASE_FIXTURE_ORDER_ENDPOINTS = [
+const COINBASE_FIXTURE_ACCOUNT_ENDPOINTS = ['key_permissions', 'accounts'] as const;
+const COINBASE_FIXTURE_ORDER_ENDPOINTS = [
   'preview_order',
   'create_order',
   'historical_order',
@@ -20,31 +20,26 @@ export const COINBASE_FIXTURE_ENDPOINTS = [
   ...COINBASE_FIXTURE_ACCOUNT_ENDPOINTS,
   ...COINBASE_FIXTURE_ORDER_ENDPOINTS,
 ] as const;
-export const COINBASE_FIXTURE_RESPONSE_FAULT_KINDS = [
+const COINBASE_FIXTURE_RESPONSE_FAULT_KINDS = [
   'hold',
   'reset_after_write',
   'status_401',
   'status_500',
 ] as const;
-export const COINBASE_FIXTURE_FAULT_KINDS = [
+const COINBASE_FIXTURE_FAULT_KINDS = [
   ...COINBASE_FIXTURE_RESPONSE_FAULT_KINDS,
   'portfolio_change',
 ] as const;
-export const COINBASE_PORTFOLIO_TYPES = ['UNDEFINED', 'DEFAULT', 'CONSUMER', 'INTX'] as const;
-export const COINBASE_FIXTURE_CREATE_FAULT_KINDS = [
+const COINBASE_PORTFOLIO_TYPES = ['UNDEFINED', 'DEFAULT', 'CONSUMER', 'INTX'] as const;
+const COINBASE_FIXTURE_CREATE_FAULT_KINDS = [
   'drop_response',
   'drop_request',
   'reject',
   'hold',
 ] as const;
-export const COINBASE_FIXTURE_SEARCH_FAULT_KINDS = ['hide_from_search'] as const;
+const COINBASE_FIXTURE_SEARCH_FAULT_KINDS = ['hide_from_search'] as const;
 export const COINBASE_FIXTURE_ORDER_STATUSES = ['FILLED', 'OPEN', 'CANCELLED'] as const;
-export const COINBASE_FIXTURE_CANCELLATION_MODES = [
-  'confirm',
-  'hold',
-  'already_done',
-  'reject',
-] as const;
+const COINBASE_FIXTURE_CANCELLATION_MODES = ['confirm', 'hold', 'already_done', 'reject'] as const;
 export const COINBASE_FIXTURE_TRADE_TYPES = [
   'FILL',
   'REVERSAL',
@@ -62,11 +57,8 @@ export const COINBASE_FIXTURE_LOGGED_FAULT_KINDS = [
 
 export type CoinbaseFixtureEndpoint = (typeof COINBASE_FIXTURE_ENDPOINTS)[number];
 export type CoinbaseFixtureAccountEndpoint = (typeof COINBASE_FIXTURE_ACCOUNT_ENDPOINTS)[number];
-export type CoinbaseFixtureFaultKind = (typeof COINBASE_FIXTURE_FAULT_KINDS)[number];
 export type CoinbaseFixtureLoggedFaultKind = (typeof COINBASE_FIXTURE_LOGGED_FAULT_KINDS)[number];
 export type CoinbaseFixtureCreateFaultKind = (typeof COINBASE_FIXTURE_CREATE_FAULT_KINDS)[number];
-export type CoinbaseFixtureOrderStatus = (typeof COINBASE_FIXTURE_ORDER_STATUSES)[number];
-export type CoinbaseFixtureTradeType = (typeof COINBASE_FIXTURE_TRADE_TYPES)[number];
 export type CoinbaseFixtureResponseFaultKind =
   (typeof COINBASE_FIXTURE_RESPONSE_FAULT_KINDS)[number];
 
@@ -110,7 +102,13 @@ const snapshot = z
 const occurrence = z.number().int().positive();
 
 const productEntry = z
-  .object({ productId, baseIncrement: amount, baseMinimumSize: amount, quoteIncrement: amount })
+  .object({
+    productId,
+    baseIncrement: amount,
+    baseMinimumSize: amount,
+    quoteIncrement: amount,
+    priceIncrement: amount,
+  })
   .strict();
 
 const fillEntry = z

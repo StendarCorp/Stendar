@@ -5,7 +5,7 @@
 ## Sub-features
 
 - A new owner-only file at the path the user names, never a replacement for an existing file
-- The Stendar version, the platform, and the `stendar doctor` report with the human view of `doctor.read`
+- The Stendar version, the platform, and the `stendar doctor` report with the human view of `doctor.read`, without its remote token and phone page rows
 - The newest daemon log lines after the shared log redaction
 - The event types and times of the newest audit records among the oldest 5,000, without amounts, addresses, or account identifiers
 - Stderr that says Stendar sent nothing and names the support address the user may email the file to
@@ -30,6 +30,8 @@ Evidence:
 
 ## Gotchas
 
-The scenario proves the user-facing command and its contents. The CLI unit tests in `interfaces/cli/tests/support-bundle.test.ts` prove that the command opens no network connection, looks up no host name, and starts no child process, and that a planted secret, private key, and account number never reach the file.
+The scenario checks the command and the bundle fields listed above. The CLI unit tests in `interfaces/cli/tests/support-bundle.test.ts` prove that the command opens no network connection, looks up no host name, and starts no child process, and that a planted secret, private key, and account number never reach the file.
+
+The bundle excludes the local call record by design. The verification scenario and CLI bundle tests do not directly assert that exclusion. See [Call record and diagnostics cleanup](README.md#call-record-and-diagnostics-cleanup) for the focused tests that cover that record.
 
 The evidence file holds the command's output and counts from the bundle, not the bundle itself.

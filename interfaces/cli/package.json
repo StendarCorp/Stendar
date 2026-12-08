@@ -39,7 +39,7 @@
   },
   "devDependencies": {
     "@stendar/typescript-config": "workspace:*",
-    "@types/node": "^22.10.0",
+    "@types/node": "26.6.11",
     "fast-check": "4.10.0",
     "smol-toml": "^1.9.1",
     "tsx": "^4.22.4",
@@ -47,6 +47,6 @@
     "vitest": "catalog:"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=26.14.0"
   }
 }

@@ -57,9 +57,9 @@ describe('money-path helper', { timeout: 30_000 }, () => {
   });
 
   it('answers yes for a change to a custody module', () => {
-    const file = 'apps/local-runtime/src/adapters/protected-secret-custody.ts';
+    const file = 'control/src/resources/protected-secret-custody.ts';
     expect(touchesOf([file])).toEqual([
-      { module: 'local-runtime-adapters', kinds: ['custody'], file, importedBy: null },
+      { module: 'control-resources', kinds: ['custody'], file, importedBy: null },
     ]);
   });
 

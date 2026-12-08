@@ -18,13 +18,14 @@ import {
 import { generateEnrollmentClaimId, randomHex } from './identifiers.js';
 import {
   CONNECTIONS_AUDIT_EVENTS,
-  EnrollmentClaimIdSchema,
-  EnrollmentRequestIdSchema,
   type ConnectionsAuditAppend,
   type ConnectionsPrincipal,
   type ConnectionsTrustedTime,
+  ENROLLMENT_REQUEST_CLAIM_OPERATION,
   type EnrollmentClaim,
+  EnrollmentClaimIdSchema,
   type EnrollmentRequest,
+  EnrollmentRequestIdSchema,
 } from './index.js';
 import type { ConnectionsPersistenceAccess } from './persistence.js';
 import { endActiveClaim, expireRequest, requesterOf, type TrustedNow } from './request-programs.js';
@@ -61,8 +62,6 @@ export interface EnrollmentClaims {
   readonly claim: (input: ClaimInput) => Effect.Effect<ClaimResult, StorageTransactionError>;
   readonly expireDue: () => Effect.Effect<{ readonly expired: number }, StorageTransactionError>;
 }
-
-export const claimOperationId = 'connections.enrollment-request.claim';
 
 const effectiveClaim = (
   claim: EnrollmentClaim,
@@ -171,7 +170,7 @@ export const makeEnrollmentClaims = (dependencies: {
         access,
         principal: requesterOf(input.principal),
         workspaceId: input.principal.workspaceId,
-        operationId: claimOperationId,
+        operationId: ENROLLMENT_REQUEST_CLAIM_OPERATION,
         idempotencyKey: input.idempotencyKey,
       }),
       { operationContractDigest: input.operationContractDigest, intentDigest },
@@ -239,7 +238,7 @@ export const makeEnrollmentClaims = (dependencies: {
           binding: {
             principal: requesterOf(principal),
             workspaceId: principal.workspaceId,
-            operationId: claimOperationId,
+            operationId: ENROLLMENT_REQUEST_CLAIM_OPERATION,
             operationContractDigest: input.operationContractDigest,
             idempotencyKey: input.idempotencyKey,
             intentDigest,

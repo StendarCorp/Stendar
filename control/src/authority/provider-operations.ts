@@ -14,8 +14,9 @@ import type {
   CapabilityControlsRead,
 } from './capability-controls/assembly.js';
 import {
+  CapabilityControlsChangeDocumentWireSchema,
   CapabilityControlsDocumentWireSchema,
-  type CapabilityControlsDocument,
+  type CapabilityControlsChangeDocument,
 } from './capability-controls/index.js';
 import type { ValuationParityDisableResult } from './valuation-settings/assembly.js';
 import { ValuationSettingSchema, type ValuationSetting } from './valuation-settings/index.js';
@@ -145,7 +146,7 @@ export const capabilityControlsNarrowContract = {
         idempotencyKey: token,
         callerRequestId: token,
         bindingId: connectionBindingId,
-        document: CapabilityControlsDocumentWireSchema,
+        document: CapabilityControlsChangeDocumentWireSchema,
         expectedVersion: version,
       })
       .strict(),
@@ -189,7 +190,7 @@ export interface ProviderAuthorityOperationDependencies {
   readonly narrowCapabilityControls: (input: {
     readonly bindingId: string;
     readonly workspaceId: string;
-    readonly document: CapabilityControlsDocument;
+    readonly document: CapabilityControlsChangeDocument;
     readonly expectedVersion: number;
     readonly humanId: HumanId;
   }) => ProgramResult<CapabilityControlsNarrowResult>;

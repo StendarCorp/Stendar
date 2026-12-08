@@ -652,4 +652,9 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'identity.non-human-principals',
     definitionChecksum: 'cdba1e326a2e4852c5049af1f0a999e7fc58995f280e6fa8c12b9533ff0ab9e8',
   },
+  {
+    unitId: 'production-composition-106',
+    factId: 'authority.agent-card-approvals',
+    definitionChecksum: '704c2463882b2c906c26819d31acbfaaa9955df477a486e675682b3709258477',
+  },
 ];

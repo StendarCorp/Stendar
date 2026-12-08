@@ -90,7 +90,7 @@ export const generateCoinbaseKey = (): GeneratedCoinbaseKey => {
   };
 };
 
-export const generateEd25519Key = (): GeneratedCoinbaseKey => {
+const generateEd25519Key = (): GeneratedCoinbaseKey => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   return {
     keyName: `organizations/${randomUUID()}/apiKeys/${randomUUID()}`,
@@ -384,7 +384,7 @@ export const invokeAsHuman = async (
 ): Promise<Readonly<Record<string, unknown>>> =>
   requiredOutput(input.operationId, await invokeRawAsHuman(input));
 
-export const recoverAsHuman = async (input: {
+const recoverAsHuman = async (input: {
   readonly daemon: FixtureDaemon;
   readonly human: HumanSession;
   readonly operationId: string;
@@ -456,7 +456,7 @@ export const waitForTrustedTimeAsAgent = (daemon: FixtureDaemon, secret: string)
     invokeAsAgent({ daemon, secret, operationId: 'lifecycle.status', operationInput: {} }),
   );
 
-export const fixtureRequestInput = {
+const fixtureRequestInput = {
   kind: 'new_connection',
   connectorId: coinbaseConnectorId,
   rail: 'verification_fixture',
@@ -1102,7 +1102,7 @@ const launchBuiltCli = (input: {
   inputReady: Promise.resolve(),
 });
 
-export const runBuiltCli = (input: {
+const runBuiltCli = (input: {
   readonly layout: TemporaryLayout;
   readonly args: readonly string[];
   readonly descriptors: readonly DescriptorInput[];
