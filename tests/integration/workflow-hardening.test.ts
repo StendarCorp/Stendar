@@ -343,33 +343,26 @@ describe('workflow security and required CI contracts', () => {
     expect(securitySuiteWorkspaceImports).toEqual([]);
   });
 
-  it('prepares Linux libsecret source builds before dependency installation in the fast lane, static analysis, build-test, verify-stendar, and integration-test', () => {
-    for (const name of [
-      'pull-request-static',
-      'pull-request-unit-tests',
-      'static-analysis',
-      'build-test',
-      'verify-stendar',
-      'integration-test',
-    ]) {
-      const steps = jobSteps(name);
-      const headers = steps.findIndex(
-        (step) => step.name === 'Install Linux native dependency headers',
-      );
-      const dependencies = steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''));
-
-      expect(headers, `${name}: source builds need native prerequisites`).toBeGreaterThanOrEqual(0);
-      expect(
-        dependencies,
-        `${name}: install dependencies after native prerequisites`,
-      ).toBeGreaterThan(headers);
-      expect(steps[headers]?.if, name).toBe("runner.os == 'Linux'");
-      if (name === 'verify-stendar') continue;
-      expect(steps[headers]?.run, name).toMatch(/\bapt-get update\b/);
-      expect(steps[headers]?.run, name).toMatch(
-        /\bapt-get install -y libsecret-1-0 libsecret-1-dev pkg-config\b/,
-      );
-    }
+  it.each([
+    'pull-request-static',
+    'pull-request-unit-tests',
+    'static-analysis',
+    'build-test',
+    'verify-stendar',
+    'integration-test',
+    'release-installed',
+  ])('%s uses bounded native dependency setup before installing workspace dependencies', (name) => {
+    const helper = 'scripts/ci/install-verifier-native-dependencies.sh';
+    const steps = jobSteps(name);
+    const headers = steps.filter((step) => step.name === 'Install Linux native dependency headers');
+    expect(headers).toHaveLength(1);
+    expect(headers[0]?.run).toBe(`bash ${helper} /etc/apt/sources.list.d/ubuntu.sources`);
+    expect(headers[0]?.if).toBe(name === 'release-installed' ? undefined : "runner.os == 'Linux'");
+    expect(steps.filter((step) => step.run?.includes(helper))).toEqual(headers);
+    expect(steps.map((step) => step.run).join('\n')).not.toContain('apt-get');
+    expect(steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''))).toBeGreaterThan(
+      steps.findIndex((step) => step === headers[0]),
+    );
   });
 
   it('runs the secret scan and fast lane on pull requests and merge groups, and the other slow jobs on push to main, nightly, and dispatch', () => {

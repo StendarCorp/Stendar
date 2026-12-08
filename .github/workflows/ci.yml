@@ -181,10 +181,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -321,10 +318,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -466,10 +460,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -566,10 +557,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -827,10 +815,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -897,10 +882,7 @@ jobs:
         run: node scripts/ci/install-corepack.ts
 
       - name: Install Linux native dependency headers
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-0 libsecret-1-dev pkg-config
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
 
       - name: Install dependencies
         run: corepack pnpm install --frozen-lockfile
