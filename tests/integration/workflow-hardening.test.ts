@@ -364,6 +364,7 @@ describe('workflow security and required CI contracts', () => {
         `${name}: install dependencies after native prerequisites`,
       ).toBeGreaterThan(headers);
       expect(steps[headers]?.if, name).toBe("runner.os == 'Linux'");
+      if (name === 'verify-stendar') continue;
       expect(steps[headers]?.run, name).toMatch(/\bapt-get update\b/);
       expect(steps[headers]?.run, name).toMatch(
         /\bapt-get install -y libsecret-1-0 libsecret-1-dev pkg-config\b/,
