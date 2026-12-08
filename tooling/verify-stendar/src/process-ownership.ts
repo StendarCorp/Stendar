@@ -28,7 +28,9 @@ export function waitingOrGone(
   if (stat.state !== 'S') return false;
   const sleepingIn = read(`/proc/${owned.pid}/wchan`);
   if (sleepingIn === undefined) return true;
-  if (sleepingIn === '0' || sleepingIn.includes('futex')) return false;
+  const waitChannel = sleepingIn.trim();
+  if (waitChannel === '0' || waitChannel.includes('futex') || waitChannel === 'hrtimer_nanosleep')
+    return false;
   const statusAfter = read(statusPath);
   if (statusAfter === undefined) return true;
   return switchesBefore.length > 0 && contextSwitches(statusAfter) === switchesBefore;

@@ -5,6 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import {
+  sampledProcess,
+  sleepingProcessReads,
+  sleepingStat,
+  timerSleepSample,
+  type SleepingProcessSample,
+} from '../../../tests/fixtures/terminal-wait.js';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
+import {
   loginPassphrasePrompt,
   markerConfirmationPhrase,
   markerConfirmationPrompt,
@@ -476,48 +484,52 @@ const waitingSamples = 5000;
 
 const closedRecheckWindowMilliseconds = 50;
 
-const sampledPid = 4242;
-
-const sleepingStat = `${String(sampledPid)} (sampled) S 1 1 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777`;
-
-const sleepOutsideFutex = 'do_select';
-
-const contextSwitchStatus = (voluntary: number): string =>
-  `Name:\tsampled\nvoluntary_ctxt_switches:\t${String(voluntary)}\nnonvoluntary_ctxt_switches:\t3\n`;
-
-const sleepOutsideFutexReads = (switchesAfter: 'stat' | 'wchan' | undefined) => {
-  let voluntary = 10;
-  return (path: string): string => {
-    if (path.endsWith('/status')) return contextSwitchStatus(voluntary);
-    const file = path.slice(path.lastIndexOf('/') + 1);
-    if (file === switchesAfter) voluntary += 1;
-    return file === 'stat' ? sleepingStat : sleepOutsideFutex;
-  };
-};
-
-const pythonSleepOutsideFutexReads = `
-import json
-def _scripted_reads(switches_after):
-    voluntary = [10]
-    def read(path):
-        if path.endswith('/status'):
-            return 'Name:\\tsampled\\nvoluntary_ctxt_switches:\\t%d\\nnonvoluntary_ctxt_switches:\\t3\\n' % voluntary[0]
+const pythonSleepingProcessReads = `
+import json, sys
+from io import StringIO
+from unittest.mock import patch
+def _scripted_open(sample):
+    voluntary = 10
+    def open_proc(path):
+        nonlocal voluntary
         file = path[path.rindex('/') + 1:]
-        if file == switches_after:
-            voluntary[0] += 1
-        return ${JSON.stringify(sleepingStat)} if file == 'stat' else ${JSON.stringify(sleepOutsideFutex)}
-    return read
+        if file == 'children':
+            return StringIO('')
+        if file == 'status':
+            return StringIO('Name:\\tsampled\\nvoluntary_ctxt_switches:\\t%d\\nnonvoluntary_ctxt_switches:\\t3\\n' % voluntary)
+        if file == sample.get('switchAfter'):
+            voluntary += 1
+        return StringIO(${JSON.stringify(sleepingStat)} if file == 'stat' else sample['waitChannel'])
+    return open_proc
 sampled = {}
-for name, switches_after in (('switchedAfterState', 'stat'), ('switchedAfterWaitChannel', 'wchan'), ('stayedAsleep', None)):
-    _read_of_live_process = _scripted_reads(switches_after)
-    sampled[name] = _process_waiting_or_gone(${String(sampledPid)})
+for name, sample in json.loads(sys.argv[1]).items():
+    with patch('builtins.open', side_effect=_scripted_open(sample)):
+        sampled[name] = waits_for_input(${String(sampledProcess.pid)})
 print(json.dumps(sampled))
 `;
 
-const sampledAsWaiting = {
-  switchedAfterState: false,
-  switchedAfterWaitChannel: false,
-  stayedAsleep: true,
+const sampleTerminalWaits = (samples: Readonly<Record<string, SleepingProcessSample>>) => {
+  const run = spawnSync(
+    'python3',
+    [
+      '-I',
+      '-c',
+      `${pythonTerminalWaitsForInput}${pythonSleepingProcessReads}`,
+      JSON.stringify(samples),
+    ],
+    { encoding: 'utf8', env: isolatedChildEnvironment() },
+  );
+  expect(run.stderr).toBe('');
+  const python: unknown = JSON.parse(run.stdout);
+  return {
+    typeScript: Object.fromEntries(
+      Object.entries(samples).map(([name, sample]) => [
+        name,
+        processWaitingOrGone(sampledProcess.pid, sleepingProcessReads(sample)),
+      ]),
+    ),
+    python,
+  };
 };
 
 const recordedReading = (path: string, value: string | undefined): string => {
@@ -559,22 +571,27 @@ describe('the real-terminal driver', () => {
       waking.kill('SIGKILL');
     }
   });
-  it('takes a process sleeping outside a futex as waiting only when it did not switch between its first and last state read', () => {
-    expect({
-      switchedAfterState: processWaitingOrGone(sampledPid, sleepOutsideFutexReads('stat')),
-      switchedAfterWaitChannel: processWaitingOrGone(sampledPid, sleepOutsideFutexReads('wchan')),
-      stayedAsleep: processWaitingOrGone(sampledPid, sleepOutsideFutexReads(undefined)),
-    }).toEqual(sampledAsWaiting);
+  it('takes a select wait as input-ready only while the context-switch counts stay stable in both drivers', () => {
+    const waitChannel = 'do_select';
+    const expected = {
+      switchedAfterState: false,
+      switchedAfterWaitChannel: false,
+      stayedInSelect: true,
+    };
+    expect(
+      sampleTerminalWaits({
+        switchedAfterState: { waitChannel, switchAfter: 'stat' },
+        switchedAfterWaitChannel: { waitChannel, switchAfter: 'wchan' },
+        stayedInSelect: { waitChannel },
+      }),
+    ).toEqual({ typeScript: expected, python: expected });
   });
-  it('takes a process sleeping outside a futex as waiting in the Python driver only when it did not switch between its first and last state read', () => {
-    const sampled = spawnSync(
-      'python3',
-      ['-I', '-c', `${pythonTerminalWaitsForInput}${pythonSleepOutsideFutexReads}`],
-      { encoding: 'utf8' },
-    );
-
-    expect(sampled.stderr).toBe('');
-    expect(JSON.parse(sampled.stdout)).toEqual(sampledAsWaiting);
+  it('rejects timer sleep as an input wait in both drivers', () => {
+    const expected = { timerSleep: false };
+    expect(sampleTerminalWaits({ timerSleep: timerSleepSample })).toEqual({
+      typeScript: expected,
+      python: expected,
+    });
   });
   it('stops rechecking and drops a queued write once the terminal has closed', async (context) => {
     requireLane(context, {

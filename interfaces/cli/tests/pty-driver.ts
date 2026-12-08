@@ -180,6 +180,7 @@ export const typedInTwoBursts = (
 };
 
 const goneProcessCodes: readonly unknown[] = ['ENOENT', 'ESRCH'];
+const timerSleepWaitChannel = 'hrtimer_nanosleep';
 
 const readOfLiveProcess = (path: string): string | undefined => {
   try {
@@ -218,7 +219,9 @@ export const processWaitingOrGone = (
   if (state !== 'S') return false;
   const sleepingIn = read(`/proc/${String(pid)}/wchan`);
   if (sleepingIn === undefined) return true;
-  if (sleepingIn === '0' || sleepingIn.includes('futex')) return false;
+  const waitChannel = sleepingIn.trim();
+  if (waitChannel === '0' || waitChannel.includes('futex') || waitChannel === timerSleepWaitChannel)
+    return false;
   const statusAfter = read(statusPath);
   if (statusAfter === undefined) return true;
   const switchesBefore = contextSwitches(statusBefore);
@@ -269,7 +272,8 @@ def _process_waiting_or_gone(pid):
     sleeping_in = _read_of_live_process('/proc/%d/wchan' % pid)
     if sleeping_in is None:
         return True
-    if sleeping_in == '0' or 'futex' in sleeping_in:
+    wait_channel = sleeping_in.strip()
+    if wait_channel == '0' or 'futex' in wait_channel or wait_channel == ${JSON.stringify(timerSleepWaitChannel)}:
         return False
     status_after = _read_of_live_process('/proc/%d/status' % pid)
     if status_after is None:
