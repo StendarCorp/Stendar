@@ -1,10 +1,22 @@
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
+import type { ControlChangeCredentialReceipt } from '@stendar/control/authority/control-changes';
+import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
 import { waitSchema, waitThroughDecision } from '../decision-wait.js';
-import { failed, passed, runCliAtTerminal, terminalEvidence } from '../scenario-support.js';
+import { forbiddenEvidenceMaterial, holdsSecretFragment } from '../evidence-redaction.js';
+import {
+  failed,
+  isUnparsed,
+  parsedJson,
+  passed,
+  runCliAtTerminal,
+  terminalEvidence,
+  verdict,
+} from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { TerminalResult } from '../terminal-driver.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
@@ -39,6 +51,7 @@ const invocationRejectionSchema = z.object({
 const issueSchema = z.object({
   kind: z.literal('credential-issued'),
   credentialId: z.string().min(1),
+  requestId: z.string().min(1),
 });
 const verifiedAuditSchema = z.object({
   kind: z.literal('verified'),
@@ -114,6 +127,61 @@ export function rejectedDecisionFailures(input: {
 
 const commandEvidence = (result: CommandOutput): string =>
   JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr });
+
+const receiptArtifacts = {
+  issued: '53-request-receipt-issued.json',
+  pending: '54-request-receipt-pending.json',
+  'not-issued': '55-request-receipt-not-issued.json',
+} as const;
+
+export const checkCredentialReceipt = async (input: {
+  readonly context: Pick<
+    ScenarioContext,
+    'runCliResult' | 'writeEvidence' | 'passphrase' | 'daemonToken'
+  >;
+  readonly requestId: string;
+  readonly expected: Exclude<ControlChangeCredentialReceipt, { readonly kind: 'unknown' }>;
+  readonly credentialSecretSuffix: string;
+}): Promise<string | undefined> => {
+  const { context, requestId, expected } = input;
+  const label = `requests receipt for the ${expected.kind} fixture`;
+  let command: CommandOutput;
+  try {
+    command = await context.runCliResult(
+      ['requests', 'receipt', requestId, '--automation'],
+      `${context.passphrase}\n`,
+    );
+  } catch {
+    return `${label} could not read command output`;
+  }
+  const { status, stdout, stderr } = command;
+  const output = `${stdout}\n${stderr}`;
+  if (
+    forbiddenEvidenceMaterial(output) !== undefined ||
+    holdsSecretFragment(output, [
+      input.credentialSecretSuffix,
+      context.passphrase,
+      context.daemonToken,
+    ])
+  ) {
+    return `${label} exposed secret material`;
+  }
+  if (status !== 0) return `${label} exited ${String(status)}`;
+  const receipt = parsedJson(stdout);
+  if (isUnparsed(receipt)) return `${label} returned invalid JSON`;
+  if (!isDeepStrictEqual(receipt, expected)) {
+    return `${label} did not match the fixture record`;
+  }
+  try {
+    context.writeEvidence(
+      receiptArtifacts[expected.kind],
+      JSON.stringify({ requestId, status, expected, receipt }),
+    );
+  } catch {
+    return `${label} could not retain evidence`;
+  }
+  return undefined;
+};
 
 const describe = async (input: {
   readonly context: ScenarioContext;
@@ -364,6 +432,7 @@ export const requestDecisionScenario: ScenarioModule = {
     'human-decides',
     'wait-observes-decision',
     'scope-applied',
+    'credential-issuance-receipt',
   ],
   prerequisites: ['credential-revocation'],
   entrypoints: [builtDaemonEntry, builtCliEntry],
@@ -388,6 +457,7 @@ export const requestDecisionScenario: ScenarioModule = {
     '50-request-wait-rejected.json',
     '51-request-read-rejected.json',
     '52-scope-verify-after-rejection.json',
+    ...Object.values(receiptArtifacts),
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'production-entry' },
@@ -412,9 +482,22 @@ export const requestDecisionScenario: ScenarioModule = {
         ],
         `${context.passphrase}\n`,
       );
-      const issue = issueSchema.parse(JSON.parse(issued.stdout));
       const secret = issued.descriptor.trim();
       context.rememberSecret(secret);
+      if (issued.status !== 0) throw new Error('fixture credential issue failed');
+      const issue = issueSchema.parse(JSON.parse(issued.stdout));
+      const [, secretCredentialId, credentialSecretSuffix] =
+        FORMATTED_CREDENTIAL_SECRET_PATTERN.exec(secret) ?? [];
+      if (secretCredentialId !== issue.credentialId || credentialSecretSuffix === undefined) {
+        throw new Error('fixture credential issue did not reveal its secret through descriptor 3');
+      }
+      context.rememberSecret(credentialSecretSuffix);
+      const issuedReceiptFailure = await checkCredentialReceipt({
+        context,
+        requestId: issue.requestId,
+        expected: { kind: 'issued', credentialId: issue.credentialId },
+        credentialSecretSuffix,
+      });
       const createOperation = await describe({
         context,
         operationId: 'authority.control-change.create',
@@ -553,6 +636,13 @@ export const requestDecisionScenario: ScenarioModule = {
           '48-request-create-rejected.json',
           commandEvidence(rejectedCreation.result),
         );
+        const rejectedRequestId = rejectedCreation.created.request.id;
+        const pendingReceiptFailure = await checkCredentialReceipt({
+          context,
+          requestId: rejectedRequestId,
+          expected: { kind: 'pending' },
+          credentialSecretSuffix,
+        });
         const { waited: rejectedWaitResult, decided: humanRejected } =
           await waitThroughHumanDecision({
             context,
@@ -597,6 +687,20 @@ export const requestDecisionScenario: ScenarioModule = {
         ) {
           rejectedFailures.push('human rejection command failed');
         }
+        const notIssuedReceiptFailure = await checkCredentialReceipt({
+          context,
+          requestId: rejectedRequestId,
+          expected: { kind: 'not-issued', state: 'rejected' },
+          credentialSecretSuffix,
+        });
+        results.push(
+          verdict(
+            'credential-issuance-receipt',
+            [issuedReceiptFailure, pendingReceiptFailure, notIssuedReceiptFailure].filter(
+              (failure) => failure !== undefined,
+            ),
+          ),
+        );
         return applyRejectionFailures(results, rejectedFailures);
       } catch (error) {
         const detail = error instanceof Error ? error.message : 'rejected decision path failed';

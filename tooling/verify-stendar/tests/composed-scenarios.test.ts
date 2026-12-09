@@ -20,6 +20,7 @@ import {
   acceptedDecisionFailures,
   auditVerificationSucceeded,
   applyRejectionFailures,
+  checkCredentialReceipt,
   rejectedDecisionFailures,
   termsShownBeforeAccept,
   waitThroughHumanDecision,
@@ -724,6 +725,43 @@ const track = <T>(promise: Promise<T>) => {
   );
   return () => state;
 };
+
+describe('verify-stendar request-decision receipt reporting', () => {
+  const pendingReceipt = { kind: 'pending' } as const;
+  const receiptOutput = { status: 0, stdout: JSON.stringify(pendingReceipt), stderr: '' };
+  const unavailable = () => {
+    throw new Error('fixture I/O failed');
+  };
+
+  it.each([
+    {
+      action: 'reading the receipt',
+      runCliResult: async () => unavailable(),
+      writeEvidence: () => undefined,
+      detail: 'requests receipt for the pending fixture could not read command output',
+    },
+    {
+      action: 'retaining the receipt',
+      runCliResult: async () => receiptOutput,
+      writeEvidence: unavailable,
+      detail: 'requests receipt for the pending fixture could not retain evidence',
+    },
+  ])('returns a receipt-specific failure when $action fails', async (failure) => {
+    await expect(
+      checkCredentialReceipt({
+        context: {
+          runCliResult: failure.runCliResult,
+          writeEvidence: failure.writeEvidence,
+          passphrase: '',
+          daemonToken: '',
+        },
+        requestId: 'fixture-request',
+        expected: pendingReceipt,
+        credentialSecretSuffix: '',
+      }),
+    ).resolves.toBe(failure.detail);
+  });
+});
 
 describe('verify-stendar request-decision human acceptance at a terminal', () => {
   const prompt = 'Accept this request? Type yes to continue: ';
