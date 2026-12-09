@@ -12,6 +12,7 @@ An agent can create a control-change request to widen its own scopes. It cannot 
 - Accepted `audit:verify` scope works
 - Human reject
 - Rejected scope change leaves prior scope intact
+- Human receipt reads for issued, pending, and rejected requests
 
 ## How to get to it (user POV)
 
@@ -20,6 +21,7 @@ Issue an `audit:read` agent credential, then:
 ```bash
 stendar invoke authority.control-change.create ...
 stendar requests list
+stendar requests receipt <id>
 stendar wait authority.control-change-request:<id> --after <version> --for 5s
 stendar requests decide <id> --accept
 stendar requests decide <id> --reject
@@ -30,6 +32,8 @@ stendar requests decide <id> --reject
 The helper issues a second agent credential scoped to `audit:read`. That credential creates a request to add `audit:verify`. The human CLI lists the pending request. The agent invoke of `authority.decision.accept` returns `OPERATION_UNKNOWN` before and after the human decision. The helper starts `stendar wait` on the request record, then the human accepts at a pseudo-terminal: it types the login passphrase and then `yes` after the CLI shows the proposed credential scopes. After the accepted wait, the credential can invoke `audit.verify`. A second request tries to drop back to `audit:read` only; the human rejects it, and `audit.verify` still works.
 
 The feature passes when the pending request appears in the human list, both agent decisions are unknown, the accept transcript shows the `Proposed credential scopes` header and every requested scope before the accept prompt, the accept exits `0`, the accepted wait reports `record-changed` with an advanced version, the request reaches `accepted`, the added scope verifies the audit chain, the reject prints `decided`, the rejected wait reports `record-changed` with an advanced version, the rejected request reaches `rejected`, and the prior accepted scope still works.
+
+The helper reads the generated credential's request with `stendar requests receipt`. The receipt must say `issued` and name the exact credential ID returned by `stendar credential issue`. The helper reads the second scope request before and after rejection. Its receipt must say `pending` before rejection and `not-issued` with state `rejected` afterward. The helper checks stdout and stderr for secret material and retains only the checked receipt fields, fixture IDs, and exit status.
 
 Evidence:
 
@@ -46,6 +50,9 @@ Evidence:
 - `50-request-wait-rejected.json`
 - `51-request-read-rejected.json`
 - `52-scope-verify-after-rejection.json`
+- `53-request-receipt-issued.json`
+- `54-request-receipt-pending.json`
+- `55-request-receipt-not-issued.json`
 
 ## Gotchas
 
