@@ -301,6 +301,20 @@ describe('static MCP launcher flag coverage', () => {
       path: httpLauncher,
       source: httpFixture.replace(
         "credential: { type: 'string' }",
+        "credential: { type: 'string' }, demoMode",
+      ),
+    },
+    {
+      path: httpLauncher,
+      source: httpFixture.replace(
+        "credential: { type: 'string' }",
+        "credential: { type: 'string' }, ['demo-mode']: { type: 'boolean' }",
+      ),
+    },
+    {
+      path: httpLauncher,
+      source: httpFixture.replace(
+        "credential: { type: 'string' }",
         "credential: { type: 'string' }, 'demo-mode': { type: 'boolean' }",
       ),
     },
@@ -336,7 +350,7 @@ describe('static MCP launcher flag coverage', () => {
     expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
   });
 
-  it('uses the existing map, scenario, or explicit exemption path without relaxing it', () => {
+  it('requires both coverage files unless the commit supplies an explicit exemption', () => {
     const repo = repository();
     repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
     repo.write(featureMap, '# Demo\n');

@@ -80,6 +80,7 @@ export interface FeatureVerification {
 }
 
 const maxBuffer = 64 * 1024 * 1024;
+const launcherFlagPrefix = 'launcher flag ';
 
 function isProductSource(path: string): boolean {
   return (
@@ -235,8 +236,15 @@ function httpLauncherFlags(source: ts.SourceFile): string[] {
           )
             continue;
           for (const option of property.initializer.properties) {
-            if (!ts.isPropertyAssignment(option)) continue;
-            const name = nameOf(option.name);
+            if (!ts.isPropertyAssignment(option) && !ts.isShorthandPropertyAssignment(option))
+              continue;
+            const key = option.name;
+            const name = ts.isComputedPropertyName(key)
+              ? ts.isStringLiteral(key.expression) ||
+                ts.isNoSubstitutionTemplateLiteral(key.expression)
+                ? key.expression.text
+                : undefined
+              : nameOf(key);
             if (name !== undefined) flags.push(`--${name}`);
           }
         }
@@ -296,7 +304,7 @@ function interfaceDeclarations({
       : path === policy.launcherPaths.stdio
         ? stdioLauncherFlags(parsed)
         : [];
-  for (const flag of flags) counts.set(`launcher flag ${flag}`, 1);
+  for (const flag of flags) counts.set(`${launcherFlagPrefix}${flag}`, 1);
   return counts;
 }
 
@@ -326,10 +334,7 @@ function interfacesAt(
     const surface = surfaces.find(({ roots }) => roots.some((root) => contains(root, path)));
     if (surface === undefined) continue;
     interfaces.set(path, {
-      kind:
-        path === policy.launcherPaths.http || path === policy.launcherPaths.stdio
-          ? 'MCP launcher flag'
-          : surface.kind,
+      kind: surface.kind,
       declarations: interfaceDeclarations({
         path,
         source: readAt(revision, path),
@@ -404,9 +409,11 @@ export function featureChanges({
   for (const path of changedPaths) {
     const surface = after.interfaces.get(path) ?? before.interfaces.get(path);
     if (!surface) continue;
-    if (changedDeclarations(before.interfaces.get(path), after.interfaces.get(path)).length > 0) {
+    const changed = changedDeclarations(before.interfaces.get(path), after.interfaces.get(path));
+    if (changed.some((declaration) => declaration.startsWith(launcherFlagPrefix)))
+      changes.push(`MCP launcher flag declarations in ${path}`);
+    if (changed.some((declaration) => !declaration.startsWith(launcherFlagPrefix)))
       changes.push(`${surface.kind} declarations in ${path}`);
-    }
   }
   return changes;
 }
