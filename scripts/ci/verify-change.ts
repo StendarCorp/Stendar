@@ -841,10 +841,17 @@ export function isVerifyChangeEntrypoint({
   readonly invokedPath: string | undefined;
   readonly module: Pick<ImportMeta, 'main' | 'url'>;
 }): boolean {
-  return invokedPath ? resolve(invokedPath) === fileURLToPath(module.url) : false;
+  if (!module.main) return false;
+  if (!invokedPath || realpathSync(invokedPath) !== realpathSync(fileURLToPath(module.url))) {
+    throw new Error('verify:change: could not confirm the CLI entry point');
+  }
+  return true;
 }
 
-const isEntrypoint = isVerifyChangeEntrypoint({ invokedPath: process.argv[1], module: import.meta });
+const isEntrypoint = isVerifyChangeEntrypoint({
+  invokedPath: process.argv[1],
+  module: import.meta,
+});
 if (isEntrypoint && corepackMissing()) {
   process.stderr.write(
     'verify:change: corepack is not on PATH. Node 25 and later do not ship it; run node scripts/ci/install-corepack.ts to install the pinned version.\n',
