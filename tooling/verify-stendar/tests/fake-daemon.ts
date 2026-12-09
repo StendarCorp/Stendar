@@ -9,6 +9,8 @@ const pidFile = process.env.STENDAR_VERIFY_DAEMON_PID_FILE;
 const signalLog = process.env.STENDAR_VERIFY_DAEMON_SIGNAL_LOG;
 const listenFile = process.env.STENDAR_VERIFY_LISTEN_FILE;
 const listenDelayMs = Number(process.env.STENDAR_VERIFY_LISTEN_DELAY_MS ?? '0');
+const unavailableHealthProbeFile = process.env.STENDAR_VERIFY_UNAVAILABLE_HEALTH_PROBE_FILE;
+const enableHealthFile = process.env.STENDAR_VERIFY_ENABLE_HEALTH_FILE;
 const ignoreTerm = process.env.STENDAR_VERIFY_IGNORE_SIGTERM === '1';
 const termExitDelayMs = Number(process.env.STENDAR_VERIFY_SIGTERM_EXIT_DELAY_MS ?? '0');
 const environmentLog = process.env.STENDAR_VERIFY_DAEMON_ENV_LOG;
@@ -27,8 +29,20 @@ function healthNonce() {
   return override && override.length > 0 ? override : startupNonce;
 }
 
+function publishPid(path: string) {
+  writeFileSync(`${path}.partial`, `${process.pid}\n`);
+  renameSync(`${path}.partial`, path);
+}
+
 const server = createServer((request, response) => {
   if (request.url === '/local/health') {
+    if (enableHealthFile && !existsSync(enableHealthFile)) {
+      response.writeHead(503).end();
+      if (unavailableHealthProbeFile && !existsSync(unavailableHealthProbeFile)) {
+        publishPid(unavailableHealthProbeFile);
+      }
+      return;
+    }
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ status: 'ok', startupNonce: healthNonce() }));
     return;
@@ -69,7 +83,4 @@ process.on('SIGTERM', () => {
   }, termExitDelayMs);
 });
 
-if (pidFile) {
-  writeFileSync(`${pidFile}.partial`, `${process.pid}\n`);
-  renameSync(`${pidFile}.partial`, pidFile);
-}
+if (pidFile) publishPid(pidFile);

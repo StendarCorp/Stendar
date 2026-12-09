@@ -47,7 +47,6 @@ import {
 const packageRoot = join(import.meta.dirname, '..');
 const fakeDaemon = join(packageRoot, 'tests', 'fake-daemon.ts');
 const fakeCli = join(packageRoot, 'tests', 'fake-cli.ts');
-const daemonStartMilliseconds = 15_000;
 const dirs: string[] = [];
 const pids: RecordedProcess[] = [];
 
@@ -976,38 +975,58 @@ describe('verify-stendar scenario runner', () => {
     const scratch = temporaryDirectory();
     const pidFile = join(evidence, 'daemon.pid');
     const signalLog = join(evidence, 'signals.log');
-    const listenFile = join(evidence, 'listen');
+    const unavailableHealthProbeFile = join(evidence, 'unavailable-health-probe.pid');
+    const enableHealthFile = join(evidence, 'enable-health');
     const controller = new AbortController();
+    let ran = false;
     const running = runVerifier({
       ...baseInput(packageRoot, evidence, scratch),
       signal: controller.signal,
       startupTimeoutMs: 20_000,
       startupIntervalMs: 5_000,
-      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => {
+          ran = true;
+          return [passed('alpha-ready')];
+        }),
+      ],
       daemonEnvironment: {
         STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
         STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
-        STENDAR_VERIFY_LISTEN_FILE: listenFile,
-        STENDAR_VERIFY_LISTEN_DELAY_MS: '200',
+        STENDAR_VERIFY_UNAVAILABLE_HEALTH_PROBE_FILE: unavailableHealthProbeFile,
+        STENDAR_VERIFY_ENABLE_HEALTH_FILE: enableHealthFile,
       },
     });
-    const daemonPid = await waitForPid(pidFile);
-    remember(daemonPid);
-    const started = Date.now();
-    while (!recordProcess(daemonPid)?.startTime) {
-      if (Date.now() - started > daemonStartMilliseconds) {
-        throw new Error('daemon start time was not proved');
+    const observeStartup = async () => {
+      try {
+        const daemonPid = await waitForPid(pidFile);
+        const probePid = await waitForPid(unavailableHealthProbeFile);
+        return { daemonPid, probePid };
+      } finally {
+        controller.abort();
+        writeFileSync(enableHealthFile, '1');
       }
-      await new Promise((resolve) => {
-        setTimeout(resolve, 10);
-      });
+    };
+    const [observed, verified] = await Promise.allSettled([observeStartup(), running]);
+    const recorded = readDaemonRunRecord(join(scratch, 'state'));
+    if (
+      recorded.kind === 'present' &&
+      'pid' in recorded.record &&
+      recorded.record.end.kind === 'started'
+    ) {
+      const owned = recordProcess(recorded.record.pid);
+      if (owned?.startTime === recorded.record.startTimeTicks) pids.push(owned);
     }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 50);
-    });
-    writeFileSync(listenFile, '1');
-    controller.abort();
-    const result = await running;
+    if (verified.status === 'rejected') {
+      throw new Error('verifier failed during startup abort', { cause: verified.reason });
+    }
+    if (observed.status === 'rejected') {
+      throw new Error('daemon startup observation failed', { cause: observed.reason });
+    }
+    const { daemonPid, probePid } = observed.value;
+    const result = verified.value;
+    expect(probePid).toBe(daemonPid);
+    expect(ran).toBe(false);
     expect(existsSync(signalLog) ? readFileSync(signalLog, 'utf8') : '').toContain(
       `SIGTERM ${daemonPid}`,
     );
