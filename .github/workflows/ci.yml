@@ -150,6 +150,12 @@ jobs:
           node scripts/security/check-secret-path-policy.ts --history-config > "${RUNNER_TEMP}/gitleaks-history.toml"
           gitleaks git --config "${RUNNER_TEMP}/gitleaks-history.toml" --redact --ignore-gitleaks-allow --no-banner --log-opts="--all"
 
+      - name: Check workflow action version tags
+        timeout-minutes: 1
+        env:
+          WORKFLOW_ACTIONS_TOKEN: ${{ github.token }}
+        run: node scripts/security/check-workflow-action-tags.ts
+
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15
 

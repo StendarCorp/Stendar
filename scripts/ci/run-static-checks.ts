@@ -83,6 +83,8 @@ export const notChecks = {
     'Run the indicator-of-compromise scanner and gitleaks on their fixtures':
       'the step needs gitleaks on PATH, and verify:change runs the same fixtures with the pinned gitleaks in scripts/security/scanner-fixtures.test.ts',
     'Scan git history': gitleaks,
+    'Check workflow action version tags':
+      'the live lookup uses the built-in workflow token, and verify:change runs the offline checks in scripts/security/check-workflow-action-tags.test.ts',
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-static': {
