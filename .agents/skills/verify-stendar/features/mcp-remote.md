@@ -58,4 +58,6 @@ The verifier passes the run's config and state directories to the server it star
 
 `add --allow-card-approvals` with `--card-cap` and `--card-for` is covered by the `@stendar/cli` tests in `interfaces/cli/tests/mcp-remote.test.ts`. The [approval card](approval-card.md) scenario drives card approvals on and off through `stendar credential card-approvals`.
 
+The [MCP operator guide](../../../../docs/src/content/docs/guides/mcp.md#reach-stendar-from-an-agent-that-runs-elsewhere) documents `--max-tool-input-elements` for `stendar-mcp-http`. The [HTTP launcher tests](../../../../ai/mcp/tests/bin/streamable-http.test.ts) check invalid values, warnings above the default, and enforcement of the selected limit. The installed `mcp-remote` scenario does not check this option. The stdio launcher has no equivalent flag.
+
 CI cannot check a real Cloudflare Tunnel or Tailscale in front of the endpoint. The endpoint's Host and Origin checks are covered by the `@stendar/mcp` tests.
