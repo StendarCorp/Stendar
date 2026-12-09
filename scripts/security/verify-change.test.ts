@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { dump } from 'js-yaml';
 import { afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -25,6 +26,7 @@ import { resolveTypeScriptImports } from '../ci/typescript-import-resolver.ts';
 import type { FixProof, ProveFixInput } from '../ci/prove-fix.ts';
 import {
   integrationSelection,
+  isVerifyChangeEntrypoint,
   runFormat,
   runTypecheck,
   selectIntegrationFiles,
@@ -35,6 +37,44 @@ import { exitedProcess } from '../../tests/processes.js';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
 const scratch: string[] = [];
+
+describe('change verification entry point', () => {
+  it('recognizes the same entry file through a filesystem alias', () => {
+    const root = mkdtempSync(join(tmpdir(), 'entrypoint-identity-'));
+    scratch.push(root);
+    const file = join(root, 'entry');
+    const alias = join(root, 'alias');
+    writeFileSync(file, 'entry fixture\n');
+    symlinkSync(file, alias);
+    const module = { main: true, url: pathToFileURL(file).href };
+
+    expect(isVerifyChangeEntrypoint({ invokedPath: file, module })).toBe(true);
+    expect(isVerifyChangeEntrypoint({ invokedPath: alias, module })).toBe(true);
+  });
+
+  it('ignores import mode and rejects unresolved or different main files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'entrypoint-identity-'));
+    scratch.push(root);
+    const file = join(root, 'entry');
+    const unrelated = join(root, 'unrelated');
+    const missing = join(root, 'missing');
+    writeFileSync(file, 'entry fixture\n');
+    writeFileSync(unrelated, 'unrelated fixture\n');
+    const url = pathToFileURL(file).href;
+    const module = { main: true, url };
+
+    expect(isVerifyChangeEntrypoint({ invokedPath: file, module: { main: false, url } })).toBe(
+      false,
+    );
+    expect(isVerifyChangeEntrypoint({ invokedPath: missing, module: { main: false, url } })).toBe(
+      false,
+    );
+    expect(() => isVerifyChangeEntrypoint({ invokedPath: unrelated, module })).toThrow(
+      'verify:change: could not confirm the CLI entry point',
+    );
+    expect(() => isVerifyChangeEntrypoint({ invokedPath: missing, module })).toThrow('ENOENT');
+  });
+});
 
 const evidencePath = (path: string | null): string => {
   assert(path !== null, 'expected an evidence path');
