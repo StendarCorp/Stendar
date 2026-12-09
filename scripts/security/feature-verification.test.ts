@@ -13,6 +13,13 @@ import { matching } from '../../tests/matchers.js';
 const featureMap = '.agents/skills/verify-stendar/features/demo.md';
 const scenario = 'tooling/verify-stendar/src/scenarios/demo.ts';
 const repositories: string[] = [];
+const httpLauncher = 'ai/mcp/src/bin/streamable-http.ts';
+const stdioLauncher = 'ai/mcp/src/bin/stdio.ts';
+const httpFixture = [
+  "import { parseArgs } from 'node:util';",
+  "parseArgs({ strict: true, options: { credential: { type: 'string' } } });",
+].join('\n');
+const stdioFixture = "const CREDENTIAL_FLAG = '--credential';\n";
 
 afterEach(() => {
   for (const repository of repositories.splice(0)) rmSync(repository, { recursive: true });
@@ -76,6 +83,8 @@ function repository(
   write('interfaces/cli/src/integration/register.ts', register);
   write('interfaces/cli/src/integration/tests/register.test.ts', "program.command('fixture');\n");
   write('ai/mcp/src/server.ts', server);
+  write(httpLauncher, httpFixture);
+  write(stdioLauncher, stdioFixture);
   const base = commit();
   const check = (head: string) =>
     runFeatureVerificationCheck({
@@ -279,6 +288,72 @@ describe('feature changes the runtime verifier must cover', () => {
     );
     expect(repo.check(head)).toMatchObject({
       exemptions: ['demo prints a constant and touches no state'],
+      failures: [],
+    });
+  });
+});
+
+describe('static MCP launcher flag coverage', () => {
+  it.each([
+    { path: httpLauncher, source: httpFixture.replace('credential:', "'demo-mode':") },
+    { path: stdioLauncher, source: stdioFixture.replace('--credential', '--demo-mode') },
+    {
+      path: httpLauncher,
+      source: httpFixture.replace(
+        "credential: { type: 'string' }",
+        "credential: { type: 'string' }, 'demo-mode': { type: 'boolean' }",
+      ),
+    },
+    {
+      path: stdioLauncher,
+      source: stdioFixture + "const DEMO_FLAG = '--demo-mode';\n",
+    },
+  ])(
+    'requires verifier coverage when a launcher flag name changes in $path',
+    ({ path, source }) => {
+      const repo = repository();
+      repo.write(path, source);
+      expect(repo.check(repo.commit())).toMatchObject({
+        changes: [`MCP launcher flag declarations in ${path}`],
+        failures: [matching.stringContaining('without telling the runtime verifier')],
+      });
+    },
+  );
+
+  it('ignores non-name edits and unrelated properties or string constants', () => {
+    const repo = repository();
+    repo.write(
+      httpLauncher,
+      httpFixture.replace("type: 'string'", "type: 'boolean'") +
+        '\nconst example = { options: { unrelated: true } };\n',
+    );
+    repo.write(
+      stdioLauncher,
+      stdioFixture.replace("'--credential'", '"--credential"') +
+        "const LABEL = '--example';\nconst GENERATED_FLAG = `${CREDENTIAL_FLAG}=`;\n",
+    );
+    repo.write('ai/mcp/src/bin/logger.ts', "const LOG_FLAG = '--silent';\n");
+    expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
+  });
+
+  it('uses the existing map, scenario, or explicit exemption path without relaxing it', () => {
+    const repo = repository();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\n');
+    expect(repo.check(repo.commit()).failures).toHaveLength(1);
+    repo.write(scenario, 'export const demo = 0;\n');
+    expect(repo.check(repo.commit()).failures).toEqual([]);
+
+    const exempt = repository();
+    exempt.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    expect(
+      exempt.check(
+        exempt.commit(
+          'fixture\n\nVerifier-Exemption: Existing case covers the renamed fixture flag.',
+        ),
+      ),
+    ).toMatchObject({
+      changes: [`MCP launcher flag declarations in ${stdioLauncher}`],
       failures: [],
     });
   });
