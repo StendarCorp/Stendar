@@ -14,6 +14,7 @@ const policySchema = Schema.Struct({
   exemptionTrailer: Schema.String,
   excludedRoots: Schema.Array(Schema.String),
   excludedSegments: Schema.Array(Schema.String),
+  launcherPaths: Schema.Struct({ http: Schema.String, stdio: Schema.String }),
   interfaceSurfaces: Schema.Array(
     Schema.Struct({
       kind: Schema.String,
@@ -200,6 +201,75 @@ function declarationOf(
   }
 }
 
+function httpLauncherFlags(source: ts.SourceFile): string[] {
+  const parseArgsImports = new Set<string>();
+  for (const statement of source.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.moduleSpecifier.text !== 'node:util'
+    )
+      continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings === undefined || !ts.isNamedImports(bindings)) continue;
+    for (const specifier of bindings.elements) {
+      if ((specifier.propertyName ?? specifier.name).text === 'parseArgs')
+        parseArgsImports.add(specifier.name.text);
+    }
+  }
+
+  const flags: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      parseArgsImports.has(node.expression.text)
+    ) {
+      const config = node.arguments[0];
+      if (config !== undefined && ts.isObjectLiteralExpression(config)) {
+        for (const property of config.properties) {
+          if (
+            !ts.isPropertyAssignment(property) ||
+            nameOf(property.name) !== 'options' ||
+            !ts.isObjectLiteralExpression(property.initializer)
+          )
+            continue;
+          for (const option of property.initializer.properties) {
+            if (!ts.isPropertyAssignment(option)) continue;
+            const name = nameOf(option.name);
+            if (name !== undefined) flags.push(`--${name}`);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return flags;
+}
+
+function stdioLauncherFlags(source: ts.SourceFile): string[] {
+  const flags: string[] = [];
+  for (const statement of source.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      (statement.declarationList.flags & ts.NodeFlags.Const) === 0
+    )
+      continue;
+    for (const { name, initializer } of statement.declarationList.declarations) {
+      if (
+        ts.isIdentifier(name) &&
+        name.text.endsWith('_FLAG') &&
+        initializer !== undefined &&
+        (ts.isStringLiteral(initializer) || ts.isNoSubstitutionTemplateLiteral(initializer)) &&
+        /^--[a-z][a-z0-9-]*$/.test(initializer.text)
+      )
+        flags.push(initializer.text);
+    }
+  }
+  return flags;
+}
+
 function interfaceDeclarations({
   path,
   source,
@@ -220,6 +290,13 @@ function interfaceDeclarations({
     ts.forEachChild(node, visit);
   };
   visit(parsed);
+  const flags =
+    path === policy.launcherPaths.http
+      ? httpLauncherFlags(parsed)
+      : path === policy.launcherPaths.stdio
+        ? stdioLauncherFlags(parsed)
+        : [];
+  for (const flag of flags) counts.set(`launcher flag ${flag}`, 1);
   return counts;
 }
 
@@ -249,7 +326,10 @@ function interfacesAt(
     const surface = surfaces.find(({ roots }) => roots.some((root) => contains(root, path)));
     if (surface === undefined) continue;
     interfaces.set(path, {
-      kind: surface.kind,
+      kind:
+        path === policy.launcherPaths.http || path === policy.launcherPaths.stdio
+          ? 'MCP launcher flag'
+          : surface.kind,
       declarations: interfaceDeclarations({
         path,
         source: readAt(revision, path),
