@@ -91,9 +91,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     expect(names).toContain(
       'pull-request-static: Check agent instructions for the names and phrases the pstack manifest forbids',
     );
-    expect(names).toContain(
-      'pull-request-model: Check each formal model changed with the code it describes',
-    );
+    expect(names).toContain('pull-request-static: Check the proposed formal model mapping');
     expect(names).not.toContain('pull-request-static: Lint workspace');
     expect(names).not.toContain('pull-request-static: Check the generated daemon log error names');
     expect(names).not.toContain('secret-scan: Scan git history');

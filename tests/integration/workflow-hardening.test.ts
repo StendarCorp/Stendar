@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,12 +10,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
 import { assert, describe, expect, it } from 'vitest';
 
+import { MODELLED_PATHS, MODEL_PATHS } from '../../formal/drift.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
@@ -700,7 +702,7 @@ describe('workflow security and required CI contracts', () => {
       assert(prepare);
       git('checkout', '-q', '--detach', head);
       const checks = legacy.filter((step) => step.run?.startsWith('node "${STENDAR_FORMAL_DIR'));
-      expect(checks).toHaveLength(3);
+      expect(checks).toHaveLength(2);
       const bootstrapRun = spawnSync(
         'bash',
         [
@@ -724,7 +726,8 @@ describe('workflow security and required CI contracts', () => {
         },
       );
       expect(bootstrapRun.status, bootstrapRun.stderr).toBe(0);
-      for (const driver of drivers) expect(bootstrapRun.stdout).toContain('protected ' + driver);
+      for (const driver of drivers.slice(1))
+        expect(bootstrapRun.stdout).toContain('protected ' + driver);
       expect(bootstrapRun.stdout).toContain('candidate');
       const accepted = run(base, head);
       expect(accepted.status, accepted.stderr).toBe(0);
@@ -750,6 +753,99 @@ describe('workflow security and required CI contracts', () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checks renamed modelled paths against the mapping that owns each tree', () => {
+    const protectedChecks = jobSteps('review-plan').find(
+      (step) => step.name === 'Verify the models in the protected plan',
+    )?.run;
+    assert(protectedChecks);
+    const directory = mkdtempSync(join(tmpdir(), 'model-drift-rename-'));
+    const repo = join(directory, 'source');
+    const oldPath = 'apps/phone-page/src/pairing.ts';
+    const newPath = 'apps/phone-page/src/pairing-flow.ts';
+    const model = 'formal/Pairing.tla';
+    const mapping = 'formal/drift.ts';
+    try {
+      mkdirSync(repo);
+      const write = (file: string, contents: string) => {
+        mkdirSync(join(repo, dirname(file)), { recursive: true });
+        writeFileSync(join(repo, file), contents);
+      };
+      const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH };
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=fixture',
+            '-c',
+            'user.email=fixture@localhost',
+            '-c',
+            'commit.gpgSign=false',
+            ...args,
+          ],
+          { cwd: repo, encoding: 'utf8', env },
+        ).trim();
+      const commit = (message: string) => {
+        git('add', '.');
+        git('commit', '-qm', message);
+        return git('rev-parse', 'HEAD');
+      };
+      git('init', '-q');
+      for (const path of [...MODELLED_PATHS, ...MODEL_PATHS]) write(path, path);
+      copyFileSync(join(root, mapping), join(repo, mapping));
+      write('scripts/ci/run-planned-models.ts', 'console.log("after protected drift");');
+      const original = readFileSync(join(repo, mapping), 'utf8');
+      const base = commit('protected model inventory');
+      git('mv', oldPath, newPath);
+      write(mapping, original.replace(oldPath, newPath));
+      const moved = commit('rename mapped source');
+      git('commit', '--allow-empty', '-qm', 'Model-Unchanged: preserves the pairing flow');
+      const explained = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '--detach', moved);
+      write(model, 'updated model');
+      const updated = commit('update its model');
+      write(mapping, original.replace(oldPath, newPath + '.missing'));
+      const missing = commit('declare a missing target');
+      const run = (tree: string, head: string, command: string) => {
+        git('checkout', '-q', '--detach', tree);
+        return spawnSync('bash', ['-ec', command], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            ...env,
+            RUNNER_TEMP: directory,
+            GITHUB_WORKSPACE: repo,
+            TURBO_SCM_BASE: base,
+            TURBO_SCM_HEAD: head,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+          },
+        });
+      };
+      for (const status of ['planned', 'bootstrap']) {
+        writeFileSync(
+          join(directory, 'stendar-review-plan.json'),
+          JSON.stringify({ status, models: [] }),
+        );
+        const accepted = run(base, updated, protectedChecks);
+        expect(accepted.status, accepted.stderr).toBe(0);
+        expect(run(base, explained, protectedChecks).status).toBe(0);
+        const refusal = run(base, moved, protectedChecks);
+        expect(refusal.status).not.toBe(0);
+        expect(refusal.stderr).toContain('but not formal/Pairing.tla');
+      }
+      const candidateCheck = jobSteps('pull-request-static').find(
+        (step) => step.name === 'Check the proposed formal model mapping',
+      )?.run;
+      assert(candidateCheck);
+      expect(run(updated, updated, candidateCheck).status).toBe(0);
+      const invalid = run(missing, missing, candidateCheck);
+      expect(invalid.status).not.toBe(0);
+      expect(invalid.stderr).toContain(newPath + '.missing');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -1011,9 +1107,6 @@ describe('workflow security and required CI contracts', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);
 
-    expect(runs).toContain(
-      'node "${STENDAR_FORMAL_DIR:-formal}/drift.ts" "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
-    );
     expect(runs).toContain(
       'node "${STENDAR_FORMAL_DIR:-formal}/check.ts" --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
     );

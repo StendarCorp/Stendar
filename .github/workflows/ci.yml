@@ -148,12 +148,11 @@ jobs:
         run: |
           set -euo pipefail
           plan="$RUNNER_TEMP/stendar-review-plan.json"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.renames GIT_CONFIG_VALUE_0=false \
+            node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
           if jq -e '.status == "bootstrap"' "$plan" >/dev/null; then
             echo 'First rollout uses the existing model check.'
           else
-            candidate="$RUNNER_TEMP/model-drift-tree"
-            git worktree add --quiet --detach "$candidate" "$TURBO_SCM_HEAD"
-            (cd "$candidate" && node "$GITHUB_WORKSPACE/formal/drift.ts" "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD")
             node scripts/ci/run-planned-models.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" "$plan"
             jq -r 'if (.models | length) == 0 then "No formal models selected." else "Verified models for \(.head): \(.models | join(", "))." end' "$plan" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -347,6 +346,9 @@ jobs:
       - name: Check the generated daemon log error names
         run: corepack pnpm check:log-error-names
 
+      - name: Check the proposed formal model mapping
+        run: node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+
       - name: Check test discovery
         run: corepack pnpm check:test-discovery
 
@@ -491,9 +493,6 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
-
-      - name: Check each formal model changed with the code it describes
-        run: node "${STENDAR_FORMAL_DIR:-formal}/drift.ts" "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
       - name: Model-check each formal model whose model or modelled code changed
         run: node "${STENDAR_FORMAL_DIR:-formal}/check.ts" --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"

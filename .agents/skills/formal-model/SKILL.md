@@ -198,7 +198,7 @@ The model describes the code only while the two agree. Two checks keep them toge
 
 The replay drives a worker pass for each start-to-outcome run and for each cancellation attempt with its outcome, because the worker runs those in one pass. It skips the states inside a pass. Venue steps decide what the scripted port reports next.
 
-Pull requests and merge candidates run the protected drift check, selected models and conformance checks in the `review-plan` job. The local change verifier replays all three commands against the merged tree. The model check runs the configurations of each model whose code the change touches, and every configuration when it touches `formal/`. The trace check runs only for `MoneyActions.tla`. The pairing model has no conformance traces. Its repro configurations and the pairing tests in `apps/local-runtime/tests/redesign` and `harness/relay-channel/tests` tie it to the code.
+Pull requests and merge candidates run the protected drift check, selected models and conformance checks in the `review-plan` job. The protected drift check uses the base mapping and counts both sides of a rename. The static job also checks the proposed mapping against its checkout. The local change verifier replays the proposed-tree drift, model and conformance checks on the merged tree. The model check runs the configurations of each model whose code the change touches, and every configuration when it touches `formal/`. The trace check runs only for `MoneyActions.tla`. The pairing model has no conformance traces. Its repro configurations and the pairing tests in `apps/local-runtime/tests/redesign` and `harness/relay-channel/tests` tie it to the code.
 
 ## What the model leaves out
 
