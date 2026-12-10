@@ -21,10 +21,6 @@ const markdownReadersByReason = new Map([
   ],
   ['.agents/skills/statechart/scripts/backends/report.ts', 'writes fenced Markdown and reads none'],
   [
-    'scripts/security/ioc-rules.ts',
-    'refuses a reviewed SECURITY.md section that holds any fence, so it never reads one',
-  ],
-  [
     'scripts/skills/check-skill-references.ts',
     'greps skill names in plain text before any install, reading no Markdown structure',
   ],
