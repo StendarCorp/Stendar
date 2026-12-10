@@ -1,0 +1,2 @@
+patchPath	sha256	reviewCommit
+patches/better-sqlite3-multiple-ciphers@13.0.3.patch	0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3	2dbcb8e8b7d9547eb1628f07431c23b4f49d0ab4

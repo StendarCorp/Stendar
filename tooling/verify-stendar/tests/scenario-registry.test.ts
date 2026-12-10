@@ -9,7 +9,8 @@ import { CoinbaseFixtureConfigurationSchema } from '@stendar/verification-venue/
 import { describe, expect, it } from 'vitest';
 
 import { baseVenueConfiguration } from '../src/financial-support.js';
-import { scenarioDeclarationFailures } from '../src/runner.js';
+import { requiredEndStates } from '../src/required-end-states.js';
+import { scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
 import {
   connectionCustodyInvariant,
   connectionEnrollmentObservationInvariants,
@@ -44,43 +45,22 @@ describe('verify-stendar scenario registry', () => {
     expect(unregistered).toEqual([]);
   });
 
-  it('matches the scenario lists in the verify-stendar skill', () => {
-    const skill = readFileSync(
-      fileURLToPath(new URL('../../../.agents/skills/verify-stendar/SKILL.md', import.meta.url)),
-      'utf8',
-    );
-    const named = (pattern: RegExp) => {
-      const match = pattern.exec(skill);
-      expect(match, String(pattern)).not.toBeNull();
-      return [...(match?.[1] ?? '').matchAll(/`([a-z-]+)`/gu)].map((name) => name[1]).sort();
-    };
-    const registered = (keep: (scenario: (typeof productionScenarios)[number]) => boolean) =>
-      productionScenarios
-        .filter(keep)
-        .map((scenario) => scenario.name)
-        .sort();
-
-    expect(named(/Scenarios on the production entry are (.*?), plus /u)).toEqual(
-      registered(
-        (scenario) =>
-          scenario.daemon.kind === 'production-entry' &&
-          scenario.applicability.build !== 'installed',
-      ),
-    );
-    expect(named(/, plus (.*?) on an installed build\./u)).toEqual(
-      registered(
-        (scenario) =>
-          scenario.daemon.kind === 'production-entry' &&
-          scenario.applicability.build === 'installed',
-      ),
-    );
-    expect(named(/Scenarios on the verification entry are (.*?)\. /u)).toEqual(
-      registered((scenario) => scenario.daemon.kind === 'verification-entry'),
-    );
-    expect(
-      named(/launchers and its bundled Node, plus (.*?), which apply only to installed builds/u),
-    ).toEqual(registered((scenario) => scenario.applicability.build === 'installed'));
-  });
+  it.each(['workspace', 'installed'] as const)(
+    'schedules every required Linux end state for a %s CI run against its declared daemon',
+    (build) => {
+      const selection = selectScenarios({ context: 'ci', os: 'linux', build, root: '.' });
+      const required = requiredEndStates.filter(
+        (entry) => entry.builds.includes(build) && entry.platforms.includes('linux'),
+      );
+      expect(required.length).toBeGreaterThan(0);
+      expect(scenarioDeclarationFailures(selection.registry)).toEqual([]);
+      for (const entry of required) {
+        const matching = selection.selected.filter((scenario) => scenario.name === entry.name);
+        expect(matching, entry.name).toHaveLength(1);
+        expect(matching[0]?.invariantIds.length, entry.name).toBeGreaterThan(0);
+      }
+    },
+  );
 });
 
 const passingNotice: MessagingNoticeObservation = {

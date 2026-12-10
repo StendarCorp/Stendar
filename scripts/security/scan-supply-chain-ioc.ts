@@ -89,7 +89,7 @@ function printResult(title: string, result: IocScanResult<object>): void {
 const repoRootRemedy =
   'Pass --repo-root the root of a Stendar checkout, the directory that holds package.json, pnpm-workspace.yaml and pnpm-lock.yaml.';
 const blockingFindingRemedy =
-  'Blocking IOC findings are incident-response blockers: do not merge, install or run the flagged code. Follow the incident response order in SECURITY.md: remove rogue hooks, MCP servers and persistence units first, then rotate credentials. Remove the flagged dependency, patch or script, or move to a clean version. Only a gypfile finding on a pnpm patch can pass, and only with a reviewed patch hash in the SECURITY.md dependency reviews. Do not add an allow list entry or skip this scan.';
+  'Blocking IOC findings are incident-response blockers: do not merge, install or run the flagged code. Follow the incident response order in SECURITY.md: remove rogue hooks, MCP servers and persistence units first, then rotate credentials. Remove the flagged dependency, patch or script, or move to a clean version. Only a gypfile finding on a pnpm patch can pass, and only with its exact path and hash in scripts/security/reviewed-gypfile-patches.tsv. Do not add an allow list entry or skip this scan.';
 
 function main(): void {
   let options;

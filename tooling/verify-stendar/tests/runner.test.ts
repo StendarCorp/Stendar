@@ -2666,10 +2666,7 @@ describe('verify-stendar runner process exit', () => {
 
 describe('verify-stendar shell preparation', () => {
   it('keeps the helper executable', () => {
-    const helper = join(
-      packageRoot,
-      '../../.agents/skills/verify-stendar/helpers/verify-stendar.sh',
-    );
+    const helper = join(packageRoot, 'verify-stendar.sh');
     const stat = spawnSync('test', ['-x', helper]);
     expect(stat.status).toBe(0);
   });

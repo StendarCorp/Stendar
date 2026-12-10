@@ -1,6 +1,4 @@
 {
-  "featureMapRoot": ".agents/skills/verify-stendar/features",
-  "featureMapIndex": "README.md",
   "scenarioRoot": "tooling/verify-stendar/src/scenarios",
   "exemptionTrailer": "Verifier-Exemption",
   "excludedRoots": ["tooling"],

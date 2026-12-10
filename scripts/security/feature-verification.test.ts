@@ -1,16 +1,17 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  checkFeatureVerification,
-  featureChanges,
-  runFeatureVerificationCheck,
-} from '../ci/feature-verification.ts';
+import { featureChanges, runFeatureVerificationCheck } from '../ci/feature-verification.ts';
 import { matching } from '../../tests/matchers.js';
 
-const featureMap = '.agents/skills/verify-stendar/features/demo.md';
+const registry = 'tooling/verify-stendar/src/scenarios/registry.ts';
+const registration =
+  "import { demoScenario } from './demo.js';\nexport const productionScenarios = [demoScenario];\n";
+const originalScenario =
+  "const observe = async (context) => context.runCli(['status']);\nexport const demoScenario = { name: 'demo', phases: { mutation: observe } };\n";
 const scenario = 'tooling/verify-stendar/src/scenarios/demo.ts';
 const repositories: string[] = [];
 const httpLauncher = 'ai/mcp/src/bin/streamable-http.ts';
@@ -85,6 +86,8 @@ function repository(
   write('ai/mcp/src/server.ts', server);
   write(httpLauncher, httpFixture);
   write(stdioLauncher, stdioFixture);
+  write(registry, registration);
+  write(scenario, originalScenario);
   const base = commit();
   const check = (head: string) =>
     runFeatureVerificationCheck({
@@ -96,11 +99,11 @@ function repository(
         .split('\n')
         .filter(Boolean),
     });
-  return { write, commit, check };
+  return { cwd, base, write, commit, check };
 }
 
 describe('feature changes the runtime verifier must cover', () => {
-  it('fails a new CLI command that adds no feature map or scenario', () => {
+  it('fails a new CLI command that adds no executable scenario change', () => {
     const repo = repository();
     repo.write(
       'interfaces/cli/src/integration/register.ts',
@@ -110,7 +113,7 @@ describe('feature changes the runtime verifier must cover', () => {
       changes: ['CLI command declarations in interfaces/cli/src/integration/register.ts'],
       failures: [
         matching.stringContaining(
-          'with the maintain-verification-skill skill, or give the reason the verifier needs no change in a "Verifier-Exemption: <reason>" commit trailer.',
+          'or give the reason the verifier needs no change in a "Verifier-Exemption: <reason>" commit trailer.',
         ),
       ],
     });
@@ -262,19 +265,30 @@ describe('feature changes the runtime verifier must cover', () => {
     expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
   });
 
-  it('passes a new command that adds both a feature map and a scenario', () => {
+  it('passes a new command exercised in a registered scenario phase helper', () => {
     const repo = repository();
     repo.write(
       'interfaces/cli/src/integration/register.ts',
       commandsV1.replace("--json');", "--json');\n  program.command('demo');"),
     );
-    repo.write(featureMap, '# Demo\n');
-    repo.write(scenario, 'export const demoScenario = {};\n');
+    repo.write(scenario, originalScenario.replace("['status']", "['demo']"));
     expect(repo.check(repo.commit())).toMatchObject({
-      featureMapChanged: true,
-      scenarioChanged: true,
+      changedScenarios: [scenario],
       failures: [],
     });
+  });
+
+  it('exits unsuccessfully for an uncovered CI revision and successfully after a registered phase exercises the change', () => {
+    const repo = repository();
+    const cli = fileURLToPath(new URL('../ci/feature-verification.ts', import.meta.url));
+    const run = (head: string) =>
+      spawnSync(process.execPath, [cli, repo.base, head], { cwd: repo.cwd, encoding: 'utf8' });
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    const uncovered = run(repo.commit());
+    expect(uncovered.status).toBe(1);
+    expect(uncovered.stderr).toContain('MCP launcher flag declarations');
+    repo.write(scenario, originalScenario.replace("['status']", "['--demo-mode']"));
+    expect(run(repo.commit()).status).toBe(0);
   });
 
   it('passes a new command whose commit gives a reason the verifier needs no change', () => {
@@ -350,54 +364,32 @@ describe('static MCP launcher flag coverage', () => {
     expect(repo.check(repo.commit())).toMatchObject({ changes: [], failures: [] });
   });
 
-  it('requires both coverage files unless the commit supplies an explicit exemption', () => {
+  it.each([
+    { path: scenario, source: originalScenario.replace("name: 'demo'", "name: 'renamed'") },
+    { path: scenario, source: originalScenario + 'const unused = () => true;\n' },
+    { path: scenario, source: originalScenario.replace("['status']", '[ "status", ]') },
+    { path: 'tooling/verify-stendar/src/scenarios/unregistered.ts', source: originalScenario },
+    { path: 'docs/coverage.md', source: 'The demo command is covered.' },
+  ])(
+    'rejects $path changes that leave the registered scenario phase unchanged',
+    ({ path, source }) => {
+      const repo = repository();
+      repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+      repo.write(path, source);
+      expect(repo.check(repo.commit()).failures).toHaveLength(1);
+    },
+  );
+
+  it('does not count a changed scenario that the production registry no longer executes', () => {
     const repo = repository();
     repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
-    repo.write(featureMap, '# Demo\n');
+    repo.write(scenario, originalScenario.replace("['status']", "['demo']"));
+    repo.write(registry, registration.replace('= [demoScenario]', '= []'));
     expect(repo.check(repo.commit()).failures).toHaveLength(1);
-    repo.write(scenario, 'export const demo = 0;\n');
-    expect(repo.check(repo.commit()).failures).toEqual([]);
-
-    const exempt = repository();
-    exempt.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
-    expect(
-      exempt.check(
-        exempt.commit(
-          'fixture\n\nVerifier-Exemption: Existing case covers the renamed fixture flag.',
-        ),
-      ),
-    ).toMatchObject({
-      changes: [`MCP launcher flag declarations in ${stdioLauncher}`],
-      failures: [],
-    });
   });
 });
 
 describe('feature verification coverage', () => {
-  const changes = ['operation contract doctor.repair'];
-
-  it('requires a scenario as well as a feature map', () => {
-    expect(
-      checkFeatureVerification({ changedPaths: [featureMap], changes, exemptions: [] }).failures,
-    ).toHaveLength(1);
-  });
-
-  it('does not count the feature map index alone as a feature map', () => {
-    expect(
-      checkFeatureVerification({
-        changedPaths: ['.agents/skills/verify-stendar/features/README.md', scenario],
-        changes,
-        exemptions: [],
-      }).failures,
-    ).toHaveLength(1);
-  });
-
-  it('requires a feature map as well as a scenario', () => {
-    expect(
-      checkFeatureVerification({ changedPaths: [scenario], changes, exemptions: [] }).failures,
-    ).toHaveLength(1);
-  });
-
   it('counts an operation contract whose registration entry changed', () => {
     const entry = (sourcePath: string) =>
       new Map([['doctor.read', JSON.stringify({ sourcePath })]]);

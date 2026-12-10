@@ -204,7 +204,7 @@ const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
   ),
   verify: steps.findIndex(
     (step) =>
-      step.run === 'bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate' &&
+      step.run === 'bash tooling/verify-stendar/verify-stendar.sh --gate' &&
       step.env?.STENDAR_VERIFY_BUILD === 'installed' &&
       step.env.STENDAR_VERIFY_INSTALLED_BIN ===
         '${{ runner.temp }}/release-installed-home/.local/bin',
@@ -771,8 +771,7 @@ describe('workflow security and required CI contracts', () => {
     const steps = performance.jobs['performance-budgets']?.steps;
     assert(steps, 'performance.yml must define steps for performance-budgets');
     const measured = steps.findIndex(
-      (step) =>
-        step.run === 'bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --performance',
+      (step) => step.run === 'bash tooling/verify-stendar/verify-stendar.sh --performance',
     );
     const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
 
@@ -904,7 +903,7 @@ describe('workflow security and required CI contracts', () => {
     }
     expect(job(ci, 'build-test')).not.toContain('test:integration');
     expect(job(ci, 'build-test')).toContain('corepack pnpm check:test-discovery');
-    expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
+    expect(ci).toContain('tooling/verify-stendar/verify-stendar.sh');
   });
 
   it("pins Node from .nvmrc before any step runs a TypeScript script with node, because a runner's default Node may not strip types", () => {
@@ -962,11 +961,11 @@ describe('workflow security and required CI contracts', () => {
     expect(verify?.['continue-on-error'] ?? false).toBe(false);
     assert(verify?.run);
     expect(verify.run).toMatch(
-      /^\s*bash \.agents\/skills\/verify-stendar\/helpers\/verify-stendar\.sh --gate >"\$helper_output" 2>&1$/m,
+      /^\s*bash tooling\/verify-stendar\/verify-stendar\.sh --gate >"\$helper_output" 2>&1$/m,
     );
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-verifier-step-'));
     try {
-      const helpers = join(scratch, '.agents/skills/verify-stendar/helpers');
+      const helpers = join(scratch, 'tooling/verify-stendar');
       const diagnostics = join(scratch, 'scripts/ci');
       mkdirSync(helpers, { recursive: true });
       mkdirSync(diagnostics, { recursive: true });

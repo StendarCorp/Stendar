@@ -32,7 +32,10 @@ const COMMITTED_PATCHES_PATH = fileURLToPath(new URL('../../patches', import.met
 const COMMITTED_WORKSPACE_PATH = fileURLToPath(
   new URL('../../pnpm-workspace.yaml', import.meta.url),
 );
-const COMMITTED_SECURITY_PATH = fileURLToPath(new URL('../../SECURITY.md', import.meta.url));
+const REVIEW_FILE = 'scripts/security/reviewed-gypfile-patches.tsv';
+const COMMITTED_REVIEWS_PATH = fileURLToPath(
+  new URL('./reviewed-gypfile-patches.tsv', import.meta.url),
+);
 const GYPFILE_PATCH = `diff --git a/package.json b/package.json
 --- a/package.json
 +++ b/package.json
@@ -324,7 +327,7 @@ packages:
   it('raises no finding for the pnpm patches committed under patches/ and named in patchedDependencies', async () => {
     const repoRoot = await createFixtureRepo();
     fs.cpSync(COMMITTED_PATCHES_PATH, path.join(repoRoot, 'patches'), { recursive: true });
-    fs.copyFileSync(COMMITTED_SECURITY_PATH, path.join(repoRoot, 'SECURITY.md'));
+    await writePatchReview(repoRoot, fs.readFileSync(COMMITTED_REVIEWS_PATH, 'utf8'));
     const configuration = parseDependencyConfiguration(
       fs.readFileSync(COMMITTED_WORKSPACE_PATH, 'utf8'),
     );
@@ -639,7 +642,7 @@ packages:
    },
 `,
         expected: [patchLifecycleFinding({ scriptName, patchedPath: 'package.json' })],
-        securityText: undefined,
+        reviewText: undefined,
         unreadableReview: false,
       })),
       ...(
@@ -680,156 +683,63 @@ packages:
             patchText.includes('::$DATA') ? 'lib/Package.JSON::$DATA.' : 'package.json',
           ),
         ],
-        securityText: undefined,
+        reviewText: undefined,
         unreadableReview: false,
       })),
       ...(
         [
           ['gypfile with a mismatched review hash', patchReview('0'.repeat(64)), false],
           [
-            'gypfile with review-like text but no section heading',
-            patchReviewFor(GYPFILE_PATCH).replace('## Dependency reviews', 'Dependency reviews'),
+            'gypfile with an approval for a different path',
+            patchReviewFor(GYPFILE_PATCH).replace('pkg@1.0.0.patch', 'other@1.0.0.patch'),
             false,
           ],
           [
-            'gypfile with a hash outside Dependency reviews',
-            patchReviewFor(GYPFILE_PATCH).replace('## Dependency reviews', '## Other reviews'),
+            'gypfile with no review commit',
+            patchReviewFor(GYPFILE_PATCH).replace('f'.repeat(40), ''),
             false,
           ],
           [
-            'gypfile with a hash after Dependency reviews ends',
-            '## Dependency reviews\n\n## Other reviews\n' +
-              patchReviewFor(GYPFILE_PATCH).replace('## Dependency reviews\n', ''),
+            'gypfile with a malformed approval header',
+            patchReviewFor(GYPFILE_PATCH).replace('reviewCommit', 'comment'),
             false,
           ],
           [
-            'gypfile with a malformed hash line',
-            patchReviewFor(GYPFILE_PATCH).replace('SHA-256:', 'SHA-256: '),
+            'gypfile with a duplicate approval',
+            patchReviewFor(GYPFILE_PATCH) + patchReviewFor(GYPFILE_PATCH).split('\n')[1] + '\n',
             false,
           ],
           [
-            'gypfile with no review entry',
-            patchReviewFor(GYPFILE_PATCH).replace('### Fixture\n', ''),
+            'gypfile with a malformed sibling approval',
+            patchReviewFor(GYPFILE_PATCH) + 'truncated entry\n',
             false,
           ],
           [
-            'gypfile with no Patch bullet',
-            patchReviewFor(GYPFILE_PATCH).replace('- **Patch.** Fixture patch.\n', ''),
-            false,
-          ],
-          [
-            'gypfile with a fenced review',
-            '```md\n' + patchReviewFor(GYPFILE_PATCH) + '```\n',
-            false,
-          ],
-          [
-            'gypfile with an unclosed fence after a byte order mark',
-            '\uFEFF```\n' + patchReviewFor(GYPFILE_PATCH),
-            false,
-          ],
-          [
-            'gypfile with review-like text in an HTML block',
-            '<pre>\n' + patchReviewFor(GYPFILE_PATCH) + '</pre>\n',
-            false,
-          ],
-          [
-            'gypfile with a commented review',
-            '<!--\n' + patchReviewFor(GYPFILE_PATCH) + '-->\n',
-            false,
-          ],
-          [
-            'gypfile with an oversized review',
+            'gypfile with an oversized approval file',
             patchReviewFor(GYPFILE_PATCH) + 'x'.repeat(1024 * 1024),
             false,
           ],
-          ['gypfile with an unreadable review', patchReviewFor(GYPFILE_PATCH), true],
-          [
-            'gypfile with a duplicate Dependency reviews section',
-            patchReviewFor(GYPFILE_PATCH) + '\n## Dependency reviews\n',
-            false,
-          ],
-          ...[
-            ['a setext level-2 heading', 'Not reviews\n-----------\n\n'],
-            ['a setext level-1 heading', 'Not reviews\n===========\n\n'],
-            ['a level-1 heading', '# Elsewhere\n\n'],
-            ['a tab-separated level-2 heading', '##\tOther\n\n'],
-            ['an indented level-2 heading', ' ## Other\n\n'],
-            ['an indented level-3 heading', ' ### Other\n\n'],
-            ['a level-1 heading in a list item', '- Item\n\n    # Elsewhere\n\n'],
-          ].map(([heading, headingText]): [string, string, boolean] => [
-            `gypfile with a hash after ${heading} inside the review entry`,
-            patchReviewFor(GYPFILE_PATCH).replace(
-              '### Fixture\n\n',
-              `### Fixture\n\n${headingText}`,
-            ),
-            false,
-          ]),
-          ...[
-            ['a lone carriage return', '\r'],
-            ['a next-line character', '\u0085'],
-          ].map(([lineBreak, character]): [string, string, boolean] => [
-            `gypfile with ${lineBreak} in the Patch bullet`,
-            patchReviewFor(GYPFILE_PATCH).replace(
-              'Fixture patch.\n',
-              `Fixture patch.${character}# Elsewhere\n`,
-            ),
-            false,
-          ]),
-          ...[
-            ['a line separator', '\u2028'],
-            ['a paragraph separator', '\u2029'],
-          ].map(([lineBreak, character]): [string, string, boolean] => [
-            `gypfile with ${lineBreak} before Dependency reviews`,
-            `## Reporting\n\nSee the notes.${character}${patchReviewFor(GYPFILE_PATCH)}`,
-            false,
-          ]),
-          ...[
-            ['a no-break space', '\u00A0'],
-            ['one space', ' '],
-          ].map(([start, character]): [string, string, boolean] => [
-            `gypfile with a hash after a paragraph that starts with ${start}`,
-            patchReviewFor(GYPFILE_PATCH).replace(
-              'Fixture patch.\n',
-              `Fixture patch.\n\n${character}Outside the bullet.\n`,
-            ),
-            false,
-          ]),
-          ...(
-            [
-              ['an indented HTML block', 'Fixture patch.\n    <details>\n\n'],
-              ['an indented fence', 'Fixture patch.\n    ```\n\n'],
-              ['a quote that the hash line continues', 'Fixture patch.\n\n  > Quote\n'],
-            ] satisfies (readonly [string, string])[]
-          ).map(([block, bulletText]): [string, string, boolean] => [
-            `gypfile with ${block} in the Patch bullet`,
-            patchReviewFor(GYPFILE_PATCH).replace('Fixture patch.\n\n', bulletText),
-            false,
-          ]),
-          [
-            'gypfile with a hash line that heads a table in the Patch bullet',
-            `${patchReviewFor(GYPFILE_PATCH)}  | - |\n`,
-            false,
-          ],
+          ['gypfile with an unreadable approval file', patchReviewFor(GYPFILE_PATCH), true],
         ] satisfies [string, string, boolean][]
-      ).map(([change, securityText, unreadableReview]) => ({
+      ).map(([change, reviewText, unreadableReview]) => ({
         change,
         patchText: GYPFILE_PATCH,
         expected: [nativeBuildFinding('package.json')],
-        securityText,
+        reviewText,
         unreadableReview,
       })),
       {
         change: 'gypfile after a single patch-byte change',
         patchText: `${GYPFILE_PATCH}\n`,
         expected: [nativeBuildFinding('package.json')],
-        securityText: patchReviewFor(GYPFILE_PATCH),
+        reviewText: patchReviewFor(GYPFILE_PATCH),
         unreadableReview: false,
       },
       {
         change: 'gypfile whose review hashes decoded text instead of the raw bytes',
         patchText: RAW_GYPFILE_PATCH,
         expected: [nativeBuildFinding('package.json')],
-        securityText: patchReviewFor(RAW_GYPFILE_PATCH.toString('utf8')),
+        reviewText: patchReviewFor(RAW_GYPFILE_PATCH.toString('utf8')),
         unreadableReview: false,
       },
       ...(
@@ -891,25 +801,40 @@ packages:
         change,
         patchText,
         expected,
-        securityText: patchReviewFor(patchText),
+        reviewText: patchReviewFor(patchText),
         unreadableReview: false,
       })),
     ])(
       'reports $change as a high patch finding',
-      async ({ patchText, expected, securityText, unreadableReview }) => {
+      async ({ patchText, expected, reviewText, unreadableReview }) => {
         const repoRoot = await createFixtureRepo();
         await writePatch(repoRoot, patchText);
-        if (securityText !== undefined) {
-          await writeFile(path.join(repoRoot, 'SECURITY.md'), securityText);
+        if (reviewText !== undefined) {
+          await writePatchReview(repoRoot, reviewText);
         }
         if (unreadableReview) {
-          denyReadsOf(path.join(repoRoot, 'SECURITY.md'));
+          denyReadsOf(path.join(repoRoot, REVIEW_FILE));
         }
 
         expect(scanRepoForIocs(repoRoot).findings).toEqual(expected);
         expect(scanPatchesForIocs(repoRoot).findings).toEqual(expected);
       },
     );
+
+    it('requires the approval record to reside inside the repository', async () => {
+      const repoRoot = await createFixtureRepo();
+      await writePatch(repoRoot, GYPFILE_PATCH);
+      const record = path.join(repoRoot, REVIEW_FILE);
+      const external = await mkdtemp(path.join(tmpdir(), 'stendar-external-review-'));
+      try {
+        await mkdir(path.dirname(record), { recursive: true });
+        await writeFile(path.join(external, 'approval.tsv'), patchReviewFor(GYPFILE_PATCH));
+        await symlink(path.join(external, 'approval.tsv'), record);
+        expect(scanPatchesForIocs(repoRoot).findings).toEqual([nativeBuildFinding('package.json')]);
+      } finally {
+        await rm(external, { recursive: true, force: true });
+      }
+    });
 
     it('reports a patch hunk that changes the value of an existing lifecycle script', async () => {
       const repoRoot = await createFixtureRepo();
@@ -1512,23 +1437,20 @@ rename to lib/addon.gyp
       ['has an exact reviewed raw-byte hash', RAW_GYPFILE_PATCH, patchReviewFor(RAW_GYPFILE_PATCH)],
       ['has an exact reviewed gypfile hash', GYPFILE_PATCH, patchReviewFor(GYPFILE_PATCH)],
       [
-        'has an exact reviewed gypfile hash in CRLF documentation',
+        'has an exact reviewed gypfile hash in a CRLF review record',
         GYPFILE_PATCH,
         patchReviewFor(GYPFILE_PATCH).replaceAll('\n', '\r\n'),
       ],
-    ])(
-      'raises no finding for a patch section that %s',
-      async (_change, patchText, securityText) => {
-        const repoRoot = await createFixtureRepo();
-        await writePatch(repoRoot, patchText);
-        if (securityText !== undefined) {
-          await writeFile(path.join(repoRoot, 'SECURITY.md'), securityText);
-        }
+    ])('raises no finding for a patch section that %s', async (_change, patchText, reviewText) => {
+      const repoRoot = await createFixtureRepo();
+      await writePatch(repoRoot, patchText);
+      if (reviewText !== undefined) {
+        await writePatchReview(repoRoot, reviewText);
+      }
 
-        expect(scanRepoForIocs(repoRoot).findings).toEqual([]);
-        expect(scanPatchesForIocs(repoRoot).findings).toEqual([]);
-      },
-    );
+      expect(scanRepoForIocs(repoRoot).findings).toEqual([]);
+      expect(scanPatchesForIocs(repoRoot).findings).toEqual([]);
+    });
   });
 
   describe.each([
@@ -1722,7 +1644,7 @@ rename to lib/addon.gyp
     it('raises no finding for the committed patches and the committed pnpm-workspace.yaml', async () => {
       const repoRoot = await createFixtureRepo();
       fs.cpSync(COMMITTED_PATCHES_PATH, path.join(repoRoot, 'patches'), { recursive: true });
-      fs.copyFileSync(COMMITTED_SECURITY_PATH, path.join(repoRoot, 'SECURITY.md'));
+      await writePatchReview(repoRoot, fs.readFileSync(COMMITTED_REVIEWS_PATH, 'utf8'));
       fs.copyFileSync(COMMITTED_WORKSPACE_PATH, path.join(repoRoot, 'pnpm-workspace.yaml'));
 
       expect(fs.readdirSync(path.join(repoRoot, 'patches'))).not.toEqual([]);
@@ -3224,15 +3146,14 @@ async function copyScannerWithoutPackages(): Promise<string> {
   return path.join(scannerDirectory, 'scan-supply-chain-ioc.ts');
 }
 
+async function writePatchReview(root: string, record: string) {
+  const file = path.join(root, REVIEW_FILE);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, record);
+}
+
 function patchReview(hash: string) {
-  return `## Dependency reviews
-
-### Fixture
-
-- **Patch.** Fixture patch.
-
-  Reviewed patch SHA-256: \`${hash}\`
-`;
+  return `patchPath\tsha256\treviewCommit\npatches/pkg@1.0.0.patch\t${hash}\t${'f'.repeat(40)}\n`;
 }
 
 function patchReviewFor(patchText: string | Uint8Array) {

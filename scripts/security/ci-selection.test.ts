@@ -168,7 +168,6 @@ describe('CI selection preserves checks for shared inputs', () => {
     ['AGENTS.md', []],
     ['.github/PULL_REQUEST_TEMPLATE.md', []],
     ['tests/integration/exchange-lifecycle-harness.ts', []],
-    ['.agents/skills/verify-stendar/helpers/verify-stendar.sh', ['@stendar/verify-stendar']],
     ['scripts/ci/modules.json', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/registration-inventory.ts', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/select-scope.ts', ['local-runtime']],
@@ -187,7 +186,6 @@ describe('CI selection preserves checks for shared inputs', () => {
       pullRequest(
         [
           'scripts/ci/modules.json',
-          '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
           'scripts/ci/registration-inventory.ts',
           'sdk/core/src/index.ts',
         ],
@@ -196,7 +194,7 @@ describe('CI selection preserves checks for shared inputs', () => {
     ).toEqual({
       affected: true,
       runtime: true,
-      packages: ['@stendar/verification-venue', '@stendar/verify-stendar', 'local-runtime'],
+      packages: ['@stendar/verification-venue', 'local-runtime'],
     });
   });
 
@@ -204,8 +202,8 @@ describe('CI selection preserves checks for shared inputs', () => {
     expect(
       selectCiScope({
         event: 'pull_request',
-        changed: ['.agents/skills/verify-stendar/helpers/verify-stendar.sh'],
-        packages: packages.filter((pkg) => pkg.name !== '@stendar/verify-stendar'),
+        changed: ['scripts/ci/modules.json'],
+        packages: packages.filter((pkg) => pkg.name !== '@stendar/verification-venue'),
         affectedPackages: [],
       }),
     ).toEqual({ affected: false, runtime: true, packages: [] });

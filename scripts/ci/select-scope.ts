@@ -39,10 +39,6 @@ const rootFileReaders = [
     reads: (file: string) => registrationInventoryInputs.includes(file),
     packages: ['local-runtime', '@stendar/verification-venue'],
   },
-  {
-    reads: (file: string) => file.startsWith('.agents/skills/verify-stendar/'),
-    packages: ['@stendar/verify-stendar'],
-  },
 ];
 
 const productSourceRoots = new Set([

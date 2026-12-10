@@ -215,6 +215,9 @@ jobs:
       - name: Check that the MCP tool list and server instructions did not grow
         run: node scripts/ci/mcp-context-budget.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
+      - name: Check executable verification for changed interfaces
+        run: node scripts/ci/feature-verification.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+
       - name: Check public intake
         run: corepack pnpm check:public-intake
 
@@ -698,7 +701,7 @@ jobs:
           set +e
           started=$SECONDS
           helper_output=$(mktemp "$RUNNER_TEMP/stendar-verifier-output.XXXXXXXX" 2>/dev/null) || helper_output=/dev/null
-          bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate >"$helper_output" 2>&1
+          bash tooling/verify-stendar/verify-stendar.sh --gate >"$helper_output" 2>&1
           verifier_exit=$?
           node scripts/ci/verification-diagnostics.ts --record-execution "$verifier_exit" "$(((SECONDS - started) * 1000))" 2>/dev/null
           record_exit=$?
@@ -921,7 +924,7 @@ jobs:
           STENDAR_VERIFY_INSTALLED_BIN: ${{ runner.temp }}/release-installed-home/.local/bin
           STENDAR_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/stendar-installed-verifier-evidence
         shell: bash
-        run: bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate
+        run: bash tooling/verify-stendar/verify-stendar.sh --gate
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15

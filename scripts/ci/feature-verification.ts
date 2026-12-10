@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
@@ -8,8 +9,6 @@ import { contains, modulesPath, parseModules } from './modules.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
-  featureMapRoot: Schema.String,
-  featureMapIndex: Schema.String,
   scenarioRoot: Schema.String,
   exemptionTrailer: Schema.String,
   excludedRoots: Schema.Array(Schema.String),
@@ -73,8 +72,7 @@ export interface FeatureSurface {
 
 export interface FeatureVerification {
   readonly changes: readonly string[];
-  readonly featureMapChanged: boolean;
-  readonly scenarioChanged: boolean;
+  readonly changedScenarios: readonly string[];
   readonly exemptions: readonly string[];
   readonly failures: readonly string[];
 }
@@ -418,30 +416,92 @@ export function featureChanges({
   return changes;
 }
 
-export function checkFeatureVerification({
-  changedPaths,
-  changes,
-  exemptions,
-}: {
-  readonly changedPaths: readonly string[];
-  readonly changes: readonly string[];
-  readonly exemptions: readonly string[];
-}): FeatureVerification {
-  const featureMapChanged = changedPaths.some(
-    (path) =>
-      contains(policy.featureMapRoot, path) &&
-      path.endsWith('.md') &&
-      path !== `${policy.featureMapRoot}/${policy.featureMapIndex}`,
-  );
-  const scenarioChanged = changedPaths.some((path) => contains(policy.scenarioRoot, path));
-  const satisfied =
-    changes.length === 0 || (featureMapChanged && scenarioChanged) || exemptions.length > 0;
-  const failures = satisfied
-    ? []
-    : [
-        `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Add or update its feature map under ${policy.featureMapRoot}/ and its scenario under ${policy.scenarioRoot}/ with the maintain-verification-skill skill, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
-      ];
-  return { changes, featureMapChanged, scenarioChanged, exemptions, failures };
+function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
+  const file = policy.scenarioRoot + '/registry.ts';
+  const source = parseScript(file, readAt(revision, file) ?? '');
+  const modules = new Map<string, { path: string; exported: string }>();
+  const included = new Map<string, string>();
+  if (!source) return included;
+  for (const node of source.statements) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const bindings = node.importClause?.namedBindings;
+      const module = /^\.\/([a-z0-9-]+)\.js$/u.exec(node.moduleSpecifier.text)?.[1];
+      if (module && bindings && ts.isNamedImports(bindings)) {
+        for (const item of bindings.elements) {
+          modules.set(item.name.text, {
+            path: policy.scenarioRoot + '/' + module + '.ts',
+            exported: (item.propertyName ?? item.name).text,
+          });
+        }
+      }
+    }
+  }
+  for (const node of source.statements) {
+    if (!ts.isVariableStatement(node)) continue;
+    for (const decl of node.declarationList.declarations) {
+      if (
+        nameOf(decl.name) !== 'productionScenarios' ||
+        !decl.initializer ||
+        !ts.isArrayLiteralExpression(decl.initializer)
+      )
+        continue;
+      for (const element of decl.initializer.elements) {
+        const binding = ts.isIdentifier(element) ? modules.get(element.text) : undefined;
+        if (binding) included.set(binding.path, binding.exported);
+      }
+    }
+  }
+  return included;
+}
+
+function scenarioBody(revision: Revision, path: string, exported: string): string | undefined {
+  const code = readAt(revision, path);
+  const source = code === undefined ? undefined : parseScript(path, code);
+  if (!source) return undefined;
+  const definitions = new Map<string, ts.Node>();
+  for (const node of source.statements) {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body)
+      definitions.set(node.name.text, node);
+    if (ts.isVariableStatement(node)) {
+      for (const decl of node.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer)
+          definitions.set(decl.name.text, decl.initializer);
+      }
+    }
+  }
+  const scenario = definitions.get(exported);
+  const phases =
+    scenario && ts.isObjectLiteralExpression(scenario)
+      ? scenario.properties.find((prop) => prop.name && nameOf(prop.name) === 'phases')
+      : undefined;
+  if (!phases) return undefined;
+  const bodies = new Map<string, string>();
+  const visit = (current: ts.Node): void => {
+    if (ts.isIdentifier(current) && !bodies.has(current.text)) {
+      const value = definitions.get(current.text);
+      if (value) {
+        bodies.set(current.text, canonicalText(value, source));
+        visit(value);
+      }
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(phases);
+  return JSON.stringify([canonicalText(phases, source), ...bodies]);
+}
+
+function changedScenarioBodies(
+  before: Revision,
+  after: Revision,
+  changedPaths: readonly string[],
+): string[] {
+  const registered = registeredScenarios(after);
+  return changedPaths.filter((path) => {
+    const exported = registered.get(path);
+    if (!exported) return false;
+    const body = scenarioBody(after, path, exported);
+    return body !== undefined && body !== scenarioBody(before, path, exported);
+  });
 }
 
 export function trailerValuesIn({
@@ -481,13 +541,43 @@ export function runFeatureVerificationCheck({
     after: { cwd, commit: head },
     changedPaths,
   });
-  return checkFeatureVerification({
-    changedPaths,
-    changes: featureChanges({ changedPaths, before, after }),
-    exemptions: trailerValuesIn({
-      cwd,
-      commits: `${base}..${head}`,
-      trailer: policy.exemptionTrailer,
-    }),
+  const changes = featureChanges({ changedPaths, before, after });
+  const exemptions = trailerValuesIn({
+    cwd,
+    commits: `${base}..${head}`,
+    trailer: policy.exemptionTrailer,
   });
+  const changedScenarios =
+    changes.length === 0
+      ? []
+      : changedScenarioBodies({ cwd, commit: mergeBase }, { cwd, commit: head }, changedPaths);
+  const failures =
+    changes.length === 0 || changedScenarios.length > 0 || exemptions.length > 0
+      ? []
+      : [
+          `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
+        ];
+  return { changes, changedScenarios, exemptions, failures };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , base, head] = process.argv;
+  if (!base || !head)
+    throw new Error('usage: node scripts/ci/feature-verification.ts <base> <head>');
+  const cwd = process.cwd();
+  const mergeBase = git(cwd, ['merge-base', base, head]).trim();
+  const changedPaths = git(cwd, [
+    'diff',
+    '--no-renames',
+    '--name-only',
+    '-z',
+    mergeBase,
+    head,
+    '--',
+  ])
+    .split('\0')
+    .filter(Boolean);
+  const report = runFeatureVerificationCheck({ cwd, base, mergeBase, head, changedPaths });
+  for (const failure of report.failures) process.stderr.write(failure + '\n');
+  if (report.failures.length > 0) process.exitCode = 1;
 }

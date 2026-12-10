@@ -174,7 +174,7 @@ export function runFullVerifier({
   readonly cwd: string;
   readonly evidenceParent: string;
 }): SpawnSyncReturns<string> {
-  const helper = join(cwd, '.agents/skills/verify-stendar/helpers/verify-stendar.sh');
+  const helper = join(cwd, 'tooling/verify-stendar/verify-stendar.sh');
   return spawnSync('bash', [helper, '--gate'], {
     cwd,
     env: {

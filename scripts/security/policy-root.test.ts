@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { parseDependencyConfiguration } from './ioc-rules.ts';
+import { withoutRepositoryEnvironment } from './git-environment.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -40,5 +42,25 @@ describe('policy-root inventory', () => {
         (patchPath) => !protectedPaths.some((glob) => path.posix.matchesGlob(patchPath, glob)),
       ),
     ).toEqual([]);
+  });
+
+  it('exposes one tracked agent policy at the repository root', () => {
+    const policies = execFileSync(
+      'git',
+      ['ls-files', '-z', '--', ':(glob)**/AGENTS.md', ':(glob)**/AGENTS.override.md'],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        env: withoutRepositoryEnvironment(process.env),
+      },
+    )
+      .split('\0')
+      .filter(Boolean);
+
+    expect(policies).toEqual(['AGENTS.md']);
+  });
+
+  it('loads the root agent policy in Claude Code', () => {
+    expect(readRepoFile('CLAUDE.md').trim()).toBe('@AGENTS.md');
   });
 });

@@ -517,10 +517,7 @@ describe('real verifier setup failure cleanup', () => {
     );
     const execution = spawnSync(
       'bash',
-      [
-        new URL('../../.agents/skills/verify-stendar/helpers/verify-stendar.sh', import.meta.url)
-          .pathname,
-      ],
+      [new URL('../../tooling/verify-stendar/verify-stendar.sh', import.meta.url).pathname],
       {
         cwd: new URL('../../', import.meta.url).pathname,
         encoding: 'utf8',
@@ -576,10 +573,7 @@ describe('real verifier setup failure cleanup', () => {
     }
     const execution = spawnSync(
       'bash',
-      [
-        new URL('../../.agents/skills/verify-stendar/helpers/verify-stendar.sh', import.meta.url)
-          .pathname,
-      ],
+      [new URL('../../tooling/verify-stendar/verify-stendar.sh', import.meta.url).pathname],
       {
         cwd: new URL('../../', import.meta.url).pathname,
         encoding: 'utf8',
@@ -928,7 +922,7 @@ describe('change verification binds decisions to a clean committed comparison', 
   it('forwards an explicit evidence parent to the real helper adapter', () => {
     const repo = repository();
     repo.write(
-      '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
+      'tooling/verify-stendar/verify-stendar.sh',
       [
         'set -eu',
         'EVIDENCE="$(mktemp -d "$STENDAR_VERIFY_EVIDENCE_DIR/helper-XXXXXXXX")"',
@@ -945,7 +939,7 @@ describe('change verification binds decisions to a clean committed comparison', 
     vi.stubEnv('STENDAR_VERIFY_BUILD', 'installed');
     const repo = repository();
     repo.write(
-      '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
+      'tooling/verify-stendar/verify-stendar.sh',
       [
         'set -eu',
         'EVIDENCE="$(mktemp -d "$STENDAR_VERIFY_EVIDENCE_DIR/helper-XXXXXXXX")"',
@@ -977,7 +971,7 @@ describe('change verification binds decisions to a clean committed comparison', 
     writeStaticChecks(repo, ['Check workflow hardening']);
     const base = repo.commit();
     repo.write(
-      '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
+      'tooling/verify-stendar/verify-stendar.sh',
       [
         'set -eu',
         'EVIDENCE="$(mktemp -d "$STENDAR_VERIFY_EVIDENCE_DIR/helper-XXXXXXXX")"',
@@ -2193,7 +2187,7 @@ describe('change verification runs the authored-files check before the full veri
       JSON.parse(readFileSync(evidencePath(result.evidence.featureVerification), 'utf8')),
     ).toMatchObject({
       changes: ['CLI command declarations in cli/register.ts'],
-      failures: [matching.stringContaining('maintain-verification-skill')],
+      failures: [matching.stringContaining('registered runtime scenario')],
     });
   });
 

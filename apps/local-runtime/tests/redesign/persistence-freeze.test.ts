@@ -145,7 +145,7 @@ describe('frozen persistence schema', () => {
     );
 
     expect(await driftOf(edited)).toStrictEqual([
-      `Released migration unit production-composition-${String(humansPosition + 1)} (identity.humans) changed in place. Put the released definition back as it was and append a new migration unit at the end of PRODUCTION_PERSISTENCE_DEFINITIONS, as the persistence rule in AGENTS.md says.`,
+      `Released migration unit production-composition-${String(humansPosition + 1)} (identity.humans) changed in place. Put the released definition back as it was and append a new migration unit at the end of PRODUCTION_PERSISTENCE_DEFINITIONS.`,
     ]);
   });
 

@@ -309,7 +309,7 @@ The publishing job attests to the tarball's build provenance on GitHub. Before u
 
 ## Dependency reviews
 
-Each review here is the documented security review that the supply-chain controls require for a dependency build script. It records the facts of the reviewed version. pnpm 11.27.0 and later put build work that a patch adds through `allowBuilds`, and the root `package.json` pins a version at or above it. A patch that adds or changes a lifecycle script, a `binding.gyp`, the `gypfile` field, or a file under `.hooks/` is a build-script change and needs this review. The IOC scanner suppresses only a reviewed `gypfile` finding, and only when a `###` entry's Patch bullet contains a hash line with a blank line before and after it. The hash line has exactly two leading spaces, then `Reviewed patch SHA-256: `, then the exact patch-byte SHA-256 as 64 lowercase hex digits in backticks. Any heading in this section other than a `### ` entry heading, any line made only of `-` or `=` characters, any less-than sign, or any run of three backticks or three tildes voids every recorded hash. So does a NUL, a carriage return outside a CRLF line ending, U+0085, U+2028, U+2029, U+FEFF, or U+FFFD anywhere in this file before this section ends.
+Each review here is the documented security review that the supply-chain controls require for a dependency build script. It records the facts of the reviewed version. pnpm 11.27.0 and later put build work that a patch adds through `allowBuilds`, and the root `package.json` pins a version at or above it. A patch that adds or changes a lifecycle script, a `binding.gyp`, the `gypfile` field, or a file under `.hooks/` is a build-script change and needs this review. The [patch review records](./scripts/security/reviewed-gypfile-patches.tsv) bind each approved `gypfile` change to its patch path, raw-byte SHA-256 and the commit containing its review.
 
 ### better-sqlite3-multiple-ciphers 13.0.3
 
@@ -325,7 +325,5 @@ Reviewed on 30 October 2026. Local-runtime and the verification venue use it in 
   1. It deletes the eight files under `prebuilds/`, so pnpm compiles the binding from the locked source and `lib/binding.js` loads `build/Release/better_sqlite3.node`.
   2. It changes `exports["."]` from `"./lib/index.js"` to `{ "types": "./index.d.ts", "default": "./lib/index.js" }`, because TypeScript with `moduleResolution: "bundler"` cannot find the shipped `index.d.ts` without the `types` condition. Node ignores that condition, so runtime resolution does not change. Upstream made the same change in 13.0.4-beta.0.
   3. It changes `"gypfile": false` to `"gypfile": true`. Without it, pnpm 11.28.0 and later skip the build without an error, and the package has no binding because part 1 deleted the prebuilt ones. This part was added on 4 November 2026. It changes only the build trigger, and a clean frozen install on the pinned pnpm still compiles the binding from the locked source.
-
-  Reviewed patch SHA-256: `0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3`
 
 - **Bundled SQLite.** 13.0.3 bundles SQLite3MultipleCiphers 2.4.0 and SQLite 3.53.4. The newest upstream release, published in October 2026, is SQLite3MultipleCiphers 2.6.1, based on SQLite 3.54.0. A newer bundle needs a package upgrade and a new review.
