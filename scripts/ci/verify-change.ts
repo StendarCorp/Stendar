@@ -397,7 +397,13 @@ export function runTypecheck({
   });
 }
 
+export const isPrivilegedOperatorGuide = (path: string): boolean =>
+  /^docs\/src\/content\/docs\/(?:getting-started\/first-order|guides\/(?:financial-controls|live-controls|coinbase|connections|paired-phones|remote-agents|security|telegram-decisions))\.md$/.test(
+    path,
+  );
+
 export const isPlainDocumentPath = (path: string): boolean =>
+  !isPrivilegedOperatorGuide(path) &&
   /^docs\/src\/content\/docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) &&
   !/(?:^|\/)(?:AGENTS|CLAUDE|SKILL)\.md$/i.test(path);
 

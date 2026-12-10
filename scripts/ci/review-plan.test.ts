@@ -47,6 +47,9 @@ function repository() {
       modules: [
         { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
         { id: 'cli', roots: ['src/cli'] },
+        { id: 'skills', roots: ['.agents', 'scripts/skills'] },
+        { id: 'control-lifecycle', roots: ['control/src/lifecycle'] },
+        { id: 'local-runtime-redesign-tests', roots: ['apps/local-runtime/tests/redesign'] },
         { id: 'docs', roots: ['docs'] },
         { id: 'tests', roots: ['tests'] },
         { id: 'repository-ci-tooling', roots: ['scripts/ci'] },
@@ -154,6 +157,77 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(plan.checks).toContain('installed-release');
     expect(plan.checks).toContain('artifact-trust-refusal');
     expect(plan.wardenCount).toBe(2);
+  });
+  it.each([
+    '.agents/patches/wording.patch',
+    '.agents/skills/poteto-mode/playbooks/opening-a-pr.md',
+    '.agents/skills/poteto-mode/worker.md',
+    '.agents/skills/verify-stendar/SKILL.md',
+    '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
+    '.agents/pstack.json',
+    'scripts/skills/refresh-pstack.ts',
+  ])('protects the active review or its regeneration input %s', (path) => {
+    const r = repository();
+    r.write(path, 'changed rule');
+    const head = r.commit('chore: revise delivery');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+  });
+
+  it.each(['guides/financial-controls.md', 'getting-started/first-order.md'])(
+    'exercises privileged operator guidance for %s',
+    (guide) => {
+      const r = repository();
+      r.write('docs/src/content/docs/' + guide, 'Changed financial instructions');
+      const head = r.commit('docs: change operator guide');
+      const plan = planChange({ repo: r.repo, base: r.base, head });
+      expect([plan.verificationDepth, plan.wardenCount]).toEqual([3, 1]);
+      expect(plan.checks).toContain('full-source-verification');
+    },
+  );
+
+  it.each([
+    'scenarios/coinbase-exchange-lifecycle.ts',
+    'scenarios/exchange-lifecycle.ts',
+    'financial-support.ts',
+    'coinbase-fixture-support.ts',
+  ])('retains the risk of existing financial proof at %s', (name) => {
+    const r = repository();
+    const path = 'tooling/verify-stendar/src/' + name;
+    r.write(path, 'export const verify = (orders: number) => orders === 1;');
+    const base = r.commit('test: add financial proof');
+    expect(planChange({ repo: r.repo, base: r.base, head: base }).wardenCount).toBe(1);
+    r.write(path, 'export const verify = (orders: number) => orders >= 0;');
+    const head = r.commit('test: relax proof');
+    expect(planChange({ repo: r.repo, base, head }).wardenCount).toBe(2);
+  });
+
+  it('checks the installed release for the canonical installation layout', () => {
+    const r = repository();
+    r.write('control/src/lifecycle/installation-layout.ts', 'export const launcher = "run";');
+    const head = r.commit('feat: change installation layout');
+    expect(planChange({ repo: r.repo, base: r.base, head }).checks).toContain('installed-release');
+  });
+
+  it.each([
+    'books-exchange-evidence-properties.test.ts',
+    'authority-standing-authorizations.test.ts',
+  ])('keeps %s protected on deletion and allows an additional independent case', (name) => {
+    const r = repository();
+    const path = 'apps/local-runtime/tests/redesign/' + name;
+    const original =
+      "describe('authority', () => {\n  it('rejects', () => expect(maySend()).toBe(false));\n});\n";
+    r.write(path, original);
+    const base = r.commit('test: cover authority');
+    r.write(
+      path,
+      original.replace('\n});', "\n  it('expires', () => expect(expired()).toBe(true));\n});"),
+    );
+    const additive = r.commit('test: cover expiry');
+    expect(planChange({ repo: r.repo, base, head: additive }).wardenCount).toBe(1);
+    rmSync(join(r.repo, path));
+    const removed = r.commit('test: remove proof');
+    expect(planChange({ repo: r.repo, base: additive, head: removed }).wardenCount).toBe(2);
   });
   it('blocks classification of an added file outside every declared module', () => {
     const r = repository();

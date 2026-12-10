@@ -21,7 +21,7 @@ Run the hunt in a context that did not write the change. A pipeline reviewer tha
 
 ## When to run
 
-Run the planner from a clean checkout of the protected base. Pass it the repository containing both commits as data:
+The initial PR that installs the planner follows the procedure already on the protected base. For subsequent PRs, run the planner from a clean checkout of that base. Pass it the repository containing both commits as data:
 
 ```sh
 node /path/to/protected-base/scripts/ci/review-plan.ts "$base" "$head" --repo /path/to/repository

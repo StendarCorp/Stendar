@@ -78,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 15
+    timeout-minutes: 45
     outputs:
       installed_release: ${{ steps.plan.outputs.installed_release }}
     steps:
@@ -139,8 +139,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Verify the models in the protected plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/stendar-review-plan.json"
+          if jq -e '.status == "bootstrap"' "$plan" >/dev/null; then
+            echo 'First rollout uses the existing model check.'
+          else
+            node scripts/ci/run-planned-models.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" "$plan"
+            jq -r 'if (.models | length) == 0 then "No formal models selected." else "Verified models for \(.head): \(.models | join(", "))." end' "$plan" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 15
+        run: node scripts/ci/job-time-budget.ts 45
 
   secret-scan:
     name: Secret scan (gitleaks)

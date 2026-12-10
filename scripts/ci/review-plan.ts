@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
 import { runFeatureVerificationCheck } from './feature-verification.ts';
 import { contains, readModules } from './modules.ts';
@@ -13,7 +14,11 @@ import {
   reviewedModuleTouches,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
-import { isPlainDocumentPath, selectIntegrationFiles } from './verify-change.ts';
+import {
+  isPlainDocumentPath,
+  isPrivilegedOperatorGuide,
+  selectIntegrationFiles,
+} from './verify-change.ts';
 
 type Side = 'base' | 'head' | 'change';
 type Depth = 1 | 2 | 3 | 4;
@@ -70,17 +75,17 @@ function treeEntries(repo: string, revision: string) {
 const proofPath = (path: string) =>
   /(?:^|\/)(?:tests?|__tests__)\/|\.(?:spec|test)\.[^/]+$/.test(path);
 const deliveryPolicy = (path: string) =>
-  /^(?:scripts\/(?:ci|security|lint|open-source)\/|patches\/|\.githooks\/|\.github\/(?:actions|workflows)\/|\.agents\/skills\/(?:code-review|warden-check)\/)/.test(
+  /^(?:scripts\/(?:ci|security|lint|open-source|skills)\/|patches\/|\.githooks\/|\.github\/(?:actions|workflows)\/|\.agents\/(?:patches\/|agents\/|docs\/harness\/|(?:pstack|skill-sources)\.json$|skills\/(?:(?:code-review|warden-check|poteto-mode)\/|verify-stendar\/(?:SKILL\.md$|helpers\/))))/.test(
     path,
   ) ||
-  /^(?:AGENTS\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
+  /^(?:AGENTS\.md|CLAUDE\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
     path,
   ) ||
   /^tests\/integration\/(?:workflow-hardening|publish-hardening|merge-queue|secret-scan|supply-chain|release-|vitest\.config\.)/.test(
     path,
   );
 const releaseInput = (path: string) =>
-  /^(?:\.github\/workflows\/release(?:-build)?\.yml|scripts\/ci\/(?:release-|install-)|scripts\/security\/node-artifact|tests\/integration\/(?:release-|packed-install)|tooling\/verify-stendar\/src\/(?:release-verification|scenarios\/release-install)|interfaces\/cli\/src\/integration\/(?:release-(?:stamp|install)|system-install)|control\/src\/lifecycle\/system-installation)/.test(
+  /^(?:\.github\/workflows\/release(?:-build)?\.yml|scripts\/ci\/(?:release-|install-)|scripts\/security\/node-artifact|tests\/integration\/(?:release-|packed-install)|tooling\/verify-stendar\/src\/(?:release-verification|scenarios\/release-install)|interfaces\/cli\/src\/integration\/(?:release-(?:stamp|install)|system-install)|control\/src\/lifecycle\/(?:system-installation|installation-layout))/.test(
     path,
   ) ||
   /^(?:pnpm-lock\.yaml|pnpm-workspace\.yaml)$/.test(path) ||
@@ -122,14 +127,54 @@ const integratedPath = (path: string) =>
   /(?:^|\/)(?:migrations?|persistence|adapters|protocol)(?:\/|\.ts$)/.test(path);
 
 const protectedProof = (path: string) =>
-  /^tooling\/verify-stendar\/src\/(?:runner\.ts|scenarios\/(?:approval-card|audit-evidence|credential-revocation|emergency-stop|standing-authorization|coinbase-market-order|release-install)\.ts)$/.test(
+  /^tooling\/verify-stendar\/src\/(?:(?:runner|financial-support|coinbase-fixture-support|scenario-support)\.ts|scenarios\/(?:coinbase-exchange-lifecycle|exchange-lifecycle|connection-enrollment-observation|request-decision|proposal-decision|paired-phone|terminal-rule|messaging-decision|approval-card|audit-evidence|credential-revocation|emergency-stop|standing-authorization|coinbase-market-order|release-install)\.ts)$/.test(
     path,
   ) ||
   /^tests\/integration\/(?:coinbase-exchange-(?:built-process|conjunction|recovery)|exchange-lifecycle-(?:built-process|faults|races|recovery|standing|storage-fault)|decision-challenge-policy|secret-reader-policy)\.test\.ts$/.test(
     path,
+  ) ||
+  /^apps\/local-runtime\/tests\/redesign\/(?:agent-card-|audit-|authority-|books-|call-record|cipher-|coinbase-|configured-protected-|connection-|connections-|control-change-|coordination-|credential-|exchange-|installation-|operation-authority-|paired-phone-|passphrase-|principal-|protected-secret-|service-credential|trusted-time-)/.test(
+    path,
   );
 const scenarioRegistry = 'tooling/verify-stendar/src/scenarios/registry.ts';
 const requiredRegistry = 'tooling/verify-stendar/src/required-end-states.ts';
+
+function onlyAddsTestCases(repo: string, base: string, head: string, path: string): boolean {
+  if (!/\.test\.[cm]?[jt]sx?$/.test(path)) return false;
+  const previous = git(repo, 'show', `${base}:${path}`);
+  const current = git(repo, 'show', `${head}:${path}`);
+  const source = ts.createSourceFile(path, current, ts.ScriptTarget.Latest, true);
+  const additions: ts.Statement[] = [];
+  function visit(statements: readonly ts.Statement[]) {
+    for (const statement of statements) {
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression))
+        continue;
+      const call = statement.expression;
+      const [title, callback] = call.arguments;
+      if (
+        !ts.isIdentifier(call.expression) ||
+        !title ||
+        !ts.isStringLiteral(title) ||
+        !callback ||
+        !(ts.isFunctionExpression(callback) || ts.isArrowFunction(callback))
+      )
+        continue;
+      if (call.expression.text === 'describe' && ts.isBlock(callback.body))
+        visit(callback.body.statements);
+      if (
+        ['it', 'test'].includes(call.expression.text) &&
+        call.arguments.length === 2 &&
+        !previous.includes(statement.getText(source))
+      )
+        additions.push(statement);
+    }
+  }
+  visit(source.statements);
+  let original = current;
+  for (const added of additions.reverse())
+    original = original.slice(0, added.getFullStart()) + original.slice(added.end);
+  return additions.length > 0 && original === previous;
+}
 
 function onlyAddsRegistrations(repo: string, base: string, head: string, path: string) {
   const previous = git(repo, 'show', `${base}:${path}`).split('\n');
@@ -230,6 +275,12 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
       isPlainDocumentPath(path) &&
       [before, after].every((tree) => !tree.has(path) || tree.get(path) === '100644'),
   );
+  const independentCases = new Set(
+    paths.filter(
+      (path) =>
+        before.has(path) && after.has(path) && onlyAddsTestCases(repo, mergeBase, head, path),
+    ),
+  );
   for (const path of paths) {
     add(
       plainDocs ? 'plain-product-documentation' : 'source-verification',
@@ -239,12 +290,14 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
       0,
       plainDocs ? 'advised-commands' : 'full-source-verification',
     );
+    if (isPrivilegedOperatorGuide(path))
+      add('privileged-operator-guidance', path, 'change', 3, 1, 'integrated-behavior');
     if (deliveryPolicy(path))
       add('review-or-admission-policy', path, 'change', 4, 2, 'admission-policy-tests');
     const registry = path === scenarioRegistry || path === requiredRegistry;
     if (
       before.has(path) &&
-      (protectedProof(path) ||
+      ((protectedProof(path) && !independentCases.has(path)) ||
         (registry && (!after.has(path) || !onlyAddsRegistrations(repo, mergeBase, head, path))))
     ) {
       add('existing-protected-proof', path, 'change', 4, 2, 'invariant-proof');
@@ -303,7 +356,8 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
       trackedFiles: [...tree.keys()],
       importsOf: dependencyReach(repo, tree, targets),
     })) {
-      const addedProof = proofPath(touch.file) && !before.has(touch.file);
+      const addedProof =
+        proofPath(touch.file) && (!before.has(touch.file) || independentCases.has(touch.file));
       add(
         addedProof
           ? 'added-protected-test'

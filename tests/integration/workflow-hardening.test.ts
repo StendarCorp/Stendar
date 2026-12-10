@@ -606,6 +606,10 @@ describe('workflow security and required CI contracts', () => {
     const useBase = steps[checkout + 1]?.run;
     const plan = steps.find((step) => step.id === 'plan')?.run;
     assert(useBase && plan);
+    const executeModels = steps.find(
+      (step) => step.name === 'Verify the models in the protected plan',
+    )?.run;
+    assert(executeModels);
 
     const dir = mkdtempSync(join(tmpdir(), 'review-plan-ci-'));
     const temp = join(dir, 'temp');
@@ -662,20 +666,30 @@ describe('workflow security and required CI contracts', () => {
           const [base, head] = process.argv.slice(2);
           console.log(JSON.stringify({
             version: 1, base, head, mergeBase: base, verificationDepth: 1,
-            checks: ${JSON.stringify(queueChecks)}, reasons: [], wardenCount: 0,
+            checks: ${JSON.stringify(queueChecks)}, models: [], reasons: [], wardenCount: 0,
             ...${JSON.stringify(overrides)},
           }));
         `,
         );
       };
       writePolicy();
+      const modelDriver = join(repo, 'scripts/ci/run-planned-models.ts');
+      writeFileSync(modelDriver, "console.log('used protected model driver');");
       const base = commit('trusted policy');
+      writeFileSync(modelDriver, 'throw new Error("proposed driver executed");');
       writeFileSync(join(repo, path), 'throw new Error("candidate code executed");');
       const head = commit('proposed policy');
       expect(run(initial, head).status).toBe(0);
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=true\n');
       const accepted = run(base, head);
       expect(accepted.status, accepted.stderr).toBe(0);
+      const models = spawnSync('bash', ['-ec', executeModels], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: { ...env, TURBO_SCM_BASE: base, TURBO_SCM_HEAD: head },
+      });
+      expect(models.status, models.stderr).toBe(0);
+      expect(models.stdout).toContain('used protected model driver');
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=false\n');
       writePolicy({ checks: [...queueChecks, 'installed-release'] });
       const selected = commit('require installation');
