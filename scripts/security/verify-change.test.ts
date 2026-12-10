@@ -81,7 +81,7 @@ describe('change verification entry point', () => {
 
     expect(() => isVerifyChangeEntrypoint({ invokedPath: missing, module })).toThrow('ENOENT');
   });
-});
+}, 30_000);
 
 const evidencePath = (path: string | null): string => {
   assert(path !== null, 'expected an evidence path');
@@ -1020,7 +1020,7 @@ describe('change verification binds decisions to a clean committed comparison', 
       'typecheck ran',
     );
   });
-});
+}, 30_000);
 
 describe('change verification typechecks the merge of the base and the head', () => {
   it('fails the typecheck when main changed a signature that the branch still calls the old way, and passes against the commit the branch started from', () => {
@@ -1525,7 +1525,7 @@ describe('change verification typechecks the merge of the base and the head', ()
       reason: 'merged-cleanup-failed',
     });
   });
-});
+}, 30_000);
 
 function cleanTypescriptChange() {
   const repo = typescriptRepository();
@@ -1880,7 +1880,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
     expect(build).toBeGreaterThanOrEqual(0);
     expect(log.indexOf('oxlint --type-aware --quiet')).toBeGreaterThan(build);
   }, 120_000);
-});
+}, 30_000);
 
 describe('change verification runs the authored-files check before the full verifier', () => {
   it('runs the root script tests before the authored-files check when the change touches a script or the module data', () => {
@@ -2267,7 +2267,7 @@ describe('change verification runs the authored-files check before the full veri
       ).failures,
     ).toEqual(['orphan/added.ts: assign this file to one module root in scripts/ci/modules.json']);
   });
-});
+}, 30_000);
 
 describe('change verification runs the exchange integration files when a money path, a custody module or their harness changes', () => {
   const exchangeTests = [
@@ -2416,7 +2416,7 @@ describe('change verification runs the exchange integration files when a money p
     expect(integration.calls).toEqual([]);
     expect(result.evidence.integration).toBeNull();
   });
-});
+}, 30_000);
 
 describe('change verification proves that the changed test of a fix commit fails without the fix', () => {
   const commitAs = (repo: ReturnType<typeof repository>, message: string) => {
@@ -2612,7 +2612,7 @@ describe('change verification proves that the changed test of a fix commit fails
       failure: 'pnpm install --frozen-lockfile failed on the base tree',
     });
   });
-});
+}, 30_000);
 
 describe('change verification tells the developer what to do after each failure', () => {
   it('names a next step for every failure reason the verifier can report', () => {

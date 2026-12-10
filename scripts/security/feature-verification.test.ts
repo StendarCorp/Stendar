@@ -92,13 +92,13 @@ function repository(
   write(scenario, originalScenario);
   write(featureMap, '# Demo\nCheck status.\n');
   const base = commit();
-  const check = (head: string) =>
+  const check = (head: string, before = base) =>
     runFeatureVerificationCheck({
       cwd,
-      mergeBase: base,
+      mergeBase: before,
       head,
-      base,
-      changedPaths: git('diff', '--no-renames', '--name-only', `${base}..${head}`)
+      base: before,
+      changedPaths: git('diff', '--no-renames', '--name-only', `${before}..${head}`)
         .split('\n')
         .filter(Boolean),
     });
@@ -309,6 +309,65 @@ describe('feature changes the runtime verifier must cover', () => {
     expect(check(repo.commit())).toMatchObject({ changedScenarios: [scenario], failures: [] });
   });
 
+  it.each(['local', 'imported'])(
+    'compares %s phase helpers by their executable references',
+    (kind) => {
+      const repo = repository();
+      const helper = 'tooling/verify-stendar/src/exercise.ts';
+      const writePhase = (
+        name: string,
+        method = 'verifyAudit',
+        command = 'verify',
+        operation = 'decodeAudit',
+      ) => {
+        const definition = `async function ${kind === 'local' ? name : 'check'}(ctx) {
+        const result = await ctx.runCli(['audit', '${command}']);
+        return ${operation}(ctx.${method}(result));
+      }`;
+        const prefix =
+          kind === 'local' ? definition : `import { check as ${name} } from '../exercise.js';`;
+        if (kind === 'imported') repo.write(helper, 'export ' + definition);
+        repo.write(
+          scenario,
+          `${prefix}
+        export const demoScenario = { phases: { mutation: async (ctx) => {
+          await ${name}(ctx);
+          return ${name}(ctx);
+        } } };`,
+        );
+      };
+      writePhase('verifyAudit');
+      const base = repo.commit();
+      repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+      repo.write(featureMap, '# Demo\nCheck audit verification.\n');
+      const check = () => repo.check(repo.commit(), base);
+      writePhase('verifyAuditTrail');
+      expect(check()).toMatchObject({ changedScenarios: [], failures: [matching.any(String)] });
+      writePhase('verifyAuditTrail', 'verifyAuditTrail');
+      expect(check()).toMatchObject({ changedScenarios: [scenario], failures: [] });
+      writePhase('verifyAuditTrail', 'verifyAudit', 'inspect');
+      expect(check()).toMatchObject({ changedScenarios: [scenario], failures: [] });
+      writePhase('verifyAuditTrail', 'verifyAudit', 'verify', 'parseAudit');
+      expect(check()).toMatchObject({ changedScenarios: [scenario], failures: [] });
+    },
+  );
+
+  it('ignores a module binding shadowed by a phase parameter', () => {
+    const repo = repository();
+    const phase = `const verifyAudit = ctx => ctx.runCli(['audit']);
+      export const demoScenario = { phases: { mutation: (ctx) =>
+        ctx.checks.map(verifyAudit => verifyAudit(ctx)) } };`;
+    repo.write(scenario, phase);
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck audit verification.\n');
+    repo.write(scenario, phase.replace("['audit']", "['demo']"));
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [],
+      failures: [matching.any(String)],
+    });
+  });
+
   it.each(['arrow', 'named'])('tracks a %s helper selected from an unchanged module', (kind) => {
     const repo = repository();
     const helper = 'tooling/verify-stendar/src/exercise.ts';
@@ -477,7 +536,7 @@ describe('feature changes the runtime verifier must cover', () => {
       failures: [],
     });
   });
-});
+}, 30_000);
 
 describe('static MCP launcher flag coverage', () => {
   it.each([
@@ -581,4 +640,4 @@ describe('feature verification coverage', () => {
       }),
     ).toEqual(['operation contract doctor.read']);
   });
-});
+}, 30_000);

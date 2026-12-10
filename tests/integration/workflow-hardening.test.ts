@@ -251,7 +251,7 @@ function workflowScriptReferences(
       let operands: (string | undefined)[];
       if (command === 'vitest') {
         const { options, filter } = parseCLI([command, ...words]);
-        operands = [options.config, ...filter];
+        operands = options.config ? [options.config, ...filter] : filter;
       } else if (command && /^(?:node|bash|sh|python3?|source|\.)$/u.test(command)) {
         operands = [words.find((word) => !word.startsWith('-'))];
       } else {

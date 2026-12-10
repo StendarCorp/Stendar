@@ -112,7 +112,11 @@ const closingTokens = new Set([
 const isJsDoc = (node: ts.Node): boolean =>
   node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode;
 
-function canonicalText(node: ts.Node, source: ts.SourceFile): string {
+function canonicalText(
+  node: ts.Node,
+  source: ts.SourceFile,
+  reference?: (identifier: ts.Identifier) => string | undefined,
+): string {
   const declarationName = ts.isFunctionDeclaration(node) ? node.name : undefined;
   const tokens: { readonly kind: ts.SyntaxKind; readonly text: string }[] = [];
   const read = (current: ts.Node): void => {
@@ -128,9 +132,10 @@ function canonicalText(node: ts.Node, source: ts.SourceFile): string {
     tokens.push({
       kind: current.kind,
       text:
-        ts.isStringLiteral(current) || ts.isNoSubstitutionTemplateLiteral(current)
+        (ts.isIdentifier(current) ? reference?.(current) : undefined) ??
+        (ts.isStringLiteral(current) || ts.isNoSubstitutionTemplateLiteral(current)
           ? JSON.stringify(current.text)
-          : current.getText(source),
+          : current.getText(source)),
     });
   };
   read(node);
@@ -457,10 +462,28 @@ function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
   return included;
 }
 
+function moduleChecker(source: ts.SourceFile): ts.TypeChecker {
+  const options = { noLib: true, noResolve: true, types: [] };
+  return ts
+    .createProgram([source.fileName], options, {
+      getSourceFile: (name) => (name === source.fileName ? source : undefined),
+      fileExists: (name) => name === source.fileName,
+      readFile: (name) => (name === source.fileName ? source.text : undefined),
+      getDefaultLibFileName: () => '',
+      getCurrentDirectory: () => '/',
+      getCanonicalFileName: (name) => name,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => '\n',
+      writeFile: () => undefined,
+    })
+    .getTypeChecker();
+}
+
 interface PhaseModule {
   readonly source: ts.SourceFile;
+  readonly checker: ts.TypeChecker;
   readonly bindings: Map<string, ts.Node>;
-  readonly imports: Map<string, { path: string; name: string }>;
+  readonly references: Map<ts.Symbol, { path: string; name: string }>;
 }
 
 function phaseModules(revision: Revision, root: string) {
@@ -485,17 +508,24 @@ function phaseModules(revision: Revision, root: string) {
     const loaded: PhaseModule | undefined = source && {
       source,
       bindings: new Map(),
-      imports: new Map(),
+      checker: moduleChecker(source),
+      references: new Map(),
     };
     cache.set(file, loaded);
     if (!loaded) return undefined;
+    const refer = (name: ts.Identifier, path: string, exported: string) => {
+      const symbol = loaded.checker.getSymbolAtLocation(name);
+      if (symbol) loaded.references.set(symbol, { path, name: exported });
+    };
+    const bind = (name: ts.Identifier, value: ts.Node) => {
+      loaded.bindings.set(name.text, value);
+      refer(name, file, name.text);
+    };
     for (const node of loaded.source.statements) {
-      if (ts.isFunctionDeclaration(node) && node.name && node.body)
-        loaded.bindings.set(node.name.text, node);
+      if (ts.isFunctionDeclaration(node) && node.name && node.body) bind(node.name, node);
       if (ts.isVariableStatement(node)) {
         for (const decl of node.declarationList.declarations)
-          if (ts.isIdentifier(decl.name) && decl.initializer)
-            loaded.bindings.set(decl.name.text, decl.initializer);
+          if (ts.isIdentifier(decl.name) && decl.initializer) bind(decl.name, decl.initializer);
       }
       if (
         !ts.isImportDeclaration(node) ||
@@ -510,7 +540,7 @@ function phaseModules(revision: Revision, root: string) {
       const names = node.importClause?.namedBindings;
       if (contains(root, path) && names && ts.isNamedImports(names))
         for (const item of names.elements)
-          loaded.imports.set(item.name.text, { path, name: (item.propertyName ?? item.name).text });
+          refer(item.name, path, (item.propertyName ?? item.name).text);
     }
     return loaded;
   };
@@ -529,26 +559,31 @@ function scenarioBody(
       : undefined;
   if (!owner || !phases) return undefined;
 
-  const seen = new Set<ts.Node>();
-  const bodies = [canonicalText(phases, owner.source)];
-  const visit = (module: PhaseModule, node: ts.Node): void => {
-    if (
-      ts.isIdentifier(node) &&
-      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
-      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)
-    ) {
-      const link = module.imports.get(node.text);
-      const target = link ? load(link.path) : module;
-      const value = target?.bindings.get(link?.name ?? node.text);
-      if (target && value && !seen.has(value)) {
-        seen.add(value);
-        bodies.push(canonicalText(value, target.source));
-        visit(target, value);
-      }
-    }
-    ts.forEachChild(node, (child) => visit(module, child));
-  };
-  visit(owner, phases);
+  const bindings: { module: PhaseModule; node: ts.Node }[] = [{ module: owner, node: phases }];
+  const slots = new Map<ts.Node, number>();
+  const bodies: string[] = [];
+  for (const { module, node } of bindings) {
+    bodies.push(
+      canonicalText(node, module.source, (identifier) => {
+        const { parent, text } = identifier;
+        const shorthand = ts.isShorthandPropertyAssignment(parent);
+        const symbol = shorthand
+          ? module.checker.getShorthandAssignmentValueSymbol(parent)
+          : module.checker.getSymbolAtLocation(identifier);
+        const link = symbol && module.references.get(symbol);
+        const target = link && load(link.path);
+        const value = link && target?.bindings.get(link.name);
+        if (!target || !value) return undefined;
+        let slot = slots.get(value);
+        if (slot === undefined) {
+          slot = bindings.length;
+          slots.set(value, slot);
+          bindings.push({ module: target, node: value });
+        }
+        return (shorthand ? text + ':' : '') + '@' + slot;
+      }),
+    );
+  }
   return JSON.stringify(bodies);
 }
 
