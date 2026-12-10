@@ -146,12 +146,13 @@ type MergeOutcome =
   | { readonly kind: 'conflict' }
   | { readonly kind: 'merged'; readonly commit: string };
 
-const changedIntegrationRoots = (): {
+const changedIntegrationRoots = (
+  modules = readModules(fileURLToPath(new URL('../..', import.meta.url))),
+): {
   readonly changedRoots: readonly string[];
   readonly testPrefixes: readonly string[];
 } => {
   const { harnessRoots, testPrefixes } = readIntegrationSelection();
-  const modules = readModules(fileURLToPath(new URL('../..', import.meta.url)));
   const moneyPathRoots = moneyPathSourceRoots(modules);
   if (moneyPathRoots.length === 0)
     throw new Error('scripts/ci/modules.json marks no money-path source root');
@@ -396,17 +397,25 @@ export function runTypecheck({
   });
 }
 
+export const isPlainDocumentPath = (path: string): boolean =>
+  /^docs\/src\/content\/docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) &&
+  !/(?:^|\/)(?:AGENTS|CLAUDE|SKILL)\.md$/i.test(path);
+
 const underRoot = (path: string, root: string): boolean =>
   path === root || path.startsWith(root.endsWith('-') ? root : `${root}/`);
 
 export function selectIntegrationFiles({
   changedPaths,
   trackedFiles,
+  modules,
 }: {
   readonly changedPaths: readonly string[];
   readonly trackedFiles: readonly string[];
+  readonly modules?: ReturnType<typeof readModules>;
 }): { readonly selected: boolean; readonly files: string[] } {
-  const { changedRoots, testPrefixes } = integrationSelection;
+  const { changedRoots, testPrefixes } = modules
+    ? changedIntegrationRoots(modules)
+    : integrationSelection;
   const selected = changedPaths.some((path) => changedRoots.some((root) => underRoot(path, root)));
   const files = trackedFiles
     .filter(
@@ -626,11 +635,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         fixProofWithoutRuns({ scope: fixScope, base: result.base, head: result.head }),
       );
     const plainDocumentationOnly = paths.every((path) => {
-      if (
-        !/^docs\/src\/content\/docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) ||
-        /(?:^|\/)(?:AGENTS|CLAUDE|SKILL)\.md$/i.test(path)
-      )
-        return false;
+      if (!isPlainDocumentPath(path)) return false;
       return [mergeBase, headCommit].every((commit) => {
         const entry = git('ls-tree', '-z', commit, '--', path);
         return entry === '' || entry.startsWith('100644 blob ');

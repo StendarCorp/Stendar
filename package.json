@@ -16,6 +16,7 @@
     "test:release-contents": "vitest run --config tests/integration/vitest.config.ts tests/integration/publish-hardening.test.ts",
     "test:security": "vitest run --config tests/integration/vitest.config.ts scripts/security/*.test.ts scripts/open-source/*.test.ts tests/integration/workflow-hardening.test.ts",
     "security:ioc": "node scripts/security/scan-supply-chain-ioc.ts",
+    "review:plan": "node scripts/ci/review-plan.ts",
     "verify:change": "node scripts/ci/verify-change.ts",
     "money-path": "node scripts/ci/money-path.ts",
     "check:test-discovery": "node scripts/security/check-test-discovery.ts",

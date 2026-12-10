@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -395,7 +395,12 @@ describe('workflow security and required CI contracts', () => {
     );
     const fastLaneEvent =
       "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
-    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-model']) {
+    for (const name of [
+      'pull-request-static',
+      'pull-request-unit-tests',
+      'pull-request-model',
+      'review-plan',
+    ]) {
       expect(job(ci, name), name).toContain(`    if: ${fastLaneEvent}\n`);
       expect(job(ci, name), name).not.toMatch(/^    needs:/m);
     }
@@ -403,7 +408,6 @@ describe('workflow security and required CI contracts', () => {
     for (const name of [
       'static-analysis',
       'build-test',
-      'release-installed',
       'supply-chain-firewall',
       'dependency-audit',
     ]) {
@@ -591,6 +595,103 @@ describe('workflow security and required CI contracts', () => {
     });
   });
 
+  it('evaluates the base policy against the proposed commits and fails closed on an invalid plan', () => {
+    const steps = jobSteps('review-plan');
+    const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
+    expect(steps[checkout]?.with).toEqual({
+      ref: '${{ env.TURBO_SCM_HEAD }}',
+      'fetch-depth': 0,
+      'persist-credentials': false,
+    });
+    const useBase = steps[checkout + 1]?.run;
+    const plan = steps.find((step) => step.id === 'plan')?.run;
+    assert(useBase && plan);
+
+    const dir = mkdtempSync(join(tmpdir(), 'review-plan-ci-'));
+    const temp = join(dir, 'temp');
+    const repo = join(dir, 'source');
+    const path = 'scripts/ci/review-plan.ts';
+    const queueChecks = ['queue-integration', 'queue-source-end-states'];
+    try {
+      mkdirSync(temp);
+      mkdirSync(repo);
+      const env = {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH,
+        GITHUB_WORKSPACE: repo,
+        RUNNER_TEMP: temp,
+        GITHUB_OUTPUT: join(temp, 'outputs'),
+        GITHUB_STEP_SUMMARY: join(temp, 'summary'),
+      };
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=fixture',
+            '-c',
+            'user.email=fixture@localhost',
+            '-c',
+            'commit.gpgSign=false',
+            ...args,
+          ],
+          { cwd: repo, env, encoding: 'utf8' },
+        ).trim();
+      const commit = (message: string) => {
+        git('add', '.');
+        git('commit', '--allow-empty', '-qm', message);
+        return git('rev-parse', 'HEAD');
+      };
+      git('init', '-q');
+      const initial = commit('initial');
+      const run = (base: string, head: string) => {
+        git('checkout', '-q', '--detach', head);
+        writeFileSync(env.GITHUB_OUTPUT, '');
+        return spawnSync('bash', ['-ec', useBase + '\n' + plan], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: { ...env, TURBO_SCM_BASE: base, TURBO_SCM_HEAD: head },
+        });
+      };
+      expect(run(initial, initial).status).not.toBe(0);
+      mkdirSync(join(repo, 'scripts/ci'), { recursive: true });
+      const writePolicy = (overrides: Readonly<Record<string, unknown>> = {}) => {
+        writeFileSync(
+          join(repo, path),
+          `
+          const [base, head] = process.argv.slice(2);
+          console.log(JSON.stringify({
+            version: 1, base, head, mergeBase: base, verificationDepth: 1,
+            checks: ${JSON.stringify(queueChecks)}, reasons: [], wardenCount: 0,
+            ...${JSON.stringify(overrides)},
+          }));
+        `,
+        );
+      };
+      writePolicy();
+      const base = commit('trusted policy');
+      writeFileSync(join(repo, path), 'throw new Error("candidate code executed");');
+      const head = commit('proposed policy');
+      expect(run(initial, head).status).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=true\n');
+      const accepted = run(base, head);
+      expect(accepted.status, accepted.stderr).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=false\n');
+      writePolicy({ checks: [...queueChecks, 'installed-release'] });
+      const selected = commit('require installation');
+      expect(run(selected, head).status).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=true\n');
+      for (const invalid of [{ wardenCount: 9 }, { head: base }, { checks: [] }]) {
+        writePolicy(invalid);
+        const broken = commit('broken policy');
+        expect(run(broken, head).status).not.toBe(0);
+        expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('runs Integration and source verification on a merge group even when scope is skipped and waits for both', () => {
     const { jobs } = parsedWorkflow('ci.yml');
     const integration = jobs['integration-test'];
@@ -604,14 +705,19 @@ describe('workflow security and required CI contracts', () => {
       );
       expect(job?.['continue-on-error'] ?? false).toBe(false);
     }
-    expect(required?.needs).toHaveLength(5);
+    expect(jobs['release-installed']?.needs).toEqual(['scope', 'review-plan']);
+    expect(jobs['release-installed']?.if).toBe(
+      "${{ !cancelled() && (needs.scope.result == 'success' || (github.event_name == 'merge_group' && needs.review-plan.result == 'success' && needs.review-plan.outputs.installed_release == 'true')) }}",
+    );
     expect(new Set(required?.needs)).toEqual(
       new Set([
         'pull-request-static',
         'pull-request-unit-tests',
         'pull-request-model',
+        'review-plan',
         'integration-test',
         'verify-stendar',
+        'release-installed',
       ]),
     );
     expect(required?.['continue-on-error'] ?? false).toBe(false);
@@ -620,7 +726,12 @@ describe('workflow security and required CI contracts', () => {
 
   it('requires explicit success from every fast job and both merge-group jobs', () => {
     const [step] = jobSteps('pull-request-checks');
-    const fast = { STATIC_RESULT: 'success', UNIT_RESULT: 'success', MODEL_RESULT: 'success' };
+    const fast = {
+      STATIC_RESULT: 'success',
+      UNIT_RESULT: 'success',
+      MODEL_RESULT: 'success',
+      PLAN_RESULT: 'success',
+    };
 
     assert(step?.run);
     expect(step.if).toBeUndefined();
@@ -631,6 +742,9 @@ describe('workflow security and required CI contracts', () => {
       MODEL_RESULT: '${{ needs.pull-request-model.result }}',
       INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
       SOURCE_VERIFIER_RESULT: '${{ needs.verify-stendar.result }}',
+      PLAN_RESULT: '${{ needs.review-plan.result }}',
+      INSTALLED_REQUIRED: '${{ needs.review-plan.outputs.installed_release }}',
+      INSTALLED_RESULT: '${{ needs.release-installed.result }}',
     });
     const run = step.run;
     const status = (event: string, overrides = {}) =>
@@ -639,8 +753,11 @@ describe('workflow security and required CI contracts', () => {
           ...isolatedChildEnvironment(),
           PATH: process.env.PATH,
           GITHUB_EVENT_NAME: event,
+          GITHUB_STEP_SUMMARY: '/dev/null',
           INTEGRATION_RESULT: 'success',
           SOURCE_VERIFIER_RESULT: 'success',
+          INSTALLED_REQUIRED: 'false',
+          INSTALLED_RESULT: 'skipped',
           ...fast,
           ...overrides,
         },
@@ -650,7 +767,31 @@ describe('workflow security and required CI contracts', () => {
       status('pull_request', { INTEGRATION_RESULT: 'skipped', SOURCE_VERIFIER_RESULT: 'skipped' }),
     ).toBe(0);
     expect(status('merge_group')).toBe(0);
+    expect(status('merge_group', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: 'success' })).toBe(
+      0,
+    );
+    expect(
+      status('pull_request', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: 'skipped' }),
+    ).toBe(0);
+    const directory = mkdtempSync(join(tmpdir(), 'ci-summary-'));
+    try {
+      const summary = join(directory, 'summary');
+      expect(
+        status('merge_group', {
+          GITHUB_STEP_SUMMARY: summary,
+          INSTALLED_REQUIRED: 'true',
+          INSTALLED_RESULT: 'failure',
+        }),
+      ).toBe(1);
+      expect(readFileSync(summary, 'utf8')).toContain('| Installed release | failure |');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    expect(status('merge_group', { INSTALLED_REQUIRED: '' })).toBe(1);
     for (const result of ['failure', 'skipped', 'cancelled', '']) {
+      expect(status('merge_group', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: result })).toBe(
+        1,
+      );
       for (const name of ['INTEGRATION_RESULT', 'SOURCE_VERIFIER_RESULT']) {
         expect(
           status('merge_group', { [name]: result }),

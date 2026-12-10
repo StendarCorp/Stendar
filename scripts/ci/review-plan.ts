@@ -1,0 +1,399 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
+import { runFeatureVerificationCheck } from './feature-verification.ts';
+import { contains, readModules } from './modules.ts';
+import {
+  isImportScanned,
+  markedModules,
+  repositoryImports,
+  reviewedModuleTouches,
+} from './money-path.ts';
+import { fixProofScope } from './prove-fix.ts';
+import { isPlainDocumentPath, selectIntegrationFiles } from './verify-change.ts';
+
+type Side = 'base' | 'head' | 'change';
+type Depth = 1 | 2 | 3 | 4;
+type Count = 0 | 1 | 2;
+type Reason = { readonly rule: string; readonly path: string; readonly side: Side };
+
+export interface ReviewPlan {
+  readonly version: 1;
+  readonly base: string;
+  readonly head: string;
+  readonly mergeBase: string;
+  readonly verificationDepth: Depth;
+  readonly wardenCount: Count;
+  readonly checks: readonly string[];
+  readonly models: readonly string[];
+  readonly reasons: readonly Reason[];
+}
+
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.symlinks=false',
+      '-c',
+      'submodule.recurse=false',
+      ...args,
+    ],
+    {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_NO_REPLACE_OBJECTS: '1',
+      },
+    },
+  );
+
+function treeEntries(repo: string, revision: string) {
+  const files = new Map<string, string>();
+  for (const line of git(repo, 'ls-tree', '-rz', revision).split('\0').filter(Boolean)) {
+    const tab = line.indexOf('\t');
+    files.set(line.slice(tab + 1), line.slice(0, 6));
+  }
+  return files;
+}
+
+const proofPath = (path: string) =>
+  /(?:^|\/)(?:tests?|__tests__)\/|\.(?:spec|test)\.[^/]+$/.test(path);
+const deliveryPolicy = (path: string) =>
+  /^(?:scripts\/(?:ci|security|lint|open-source)\/|patches\/|\.githooks\/|\.github\/(?:actions|workflows)\/|\.agents\/skills\/(?:code-review|warden-check)\/)/.test(
+    path,
+  ) ||
+  /^(?:AGENTS\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
+    path,
+  ) ||
+  /^tests\/integration\/(?:workflow-hardening|publish-hardening|merge-queue|secret-scan|supply-chain|release-|vitest\.config\.)/.test(
+    path,
+  );
+const releaseInput = (path: string) =>
+  /^(?:\.github\/workflows\/release(?:-build)?\.yml|scripts\/ci\/(?:release-|install-)|scripts\/security\/node-artifact|tests\/integration\/(?:release-|packed-install)|tooling\/verify-stendar\/src\/(?:release-verification|scenarios\/release-install)|interfaces\/cli\/src\/integration\/(?:release-(?:stamp|install)|system-install)|control\/src\/lifecycle\/system-installation)/.test(
+    path,
+  ) ||
+  /^(?:pnpm-lock\.yaml|pnpm-workspace\.yaml)$/.test(path) ||
+  /(?:^|\/)package\.json$/.test(path) ||
+  /^(?:apps\/(?:local-runtime|phone-page)\/scripts\/build|control\/scripts\/(?:build|publish)|interfaces\/cli\/src\/bin\/stendar\.ts$)/.test(
+    path,
+  );
+const integratedOwners = new Set([
+  'package-verification-venue',
+  'package-verify-stendar',
+  'repository-integration-tests',
+  'client-protocol',
+  'relay',
+  'relay-channel',
+  'relay-protocol',
+  'messaging',
+  'local-runtime-redesign-tests',
+  'local-runtime-redesign-fixtures',
+]);
+const invariantChecks: Readonly<Record<string, readonly string[]>> = {
+  'control-actions': ['financial-boundaries', 'execution-replay'],
+  'control-authority': ['authority-refusal', 'financial-boundaries'],
+  'control-identity': ['authority-refusal'],
+  'control-books': ['record-reconciliation'],
+  'control-audit': ['record-reconciliation'],
+  'control-coordination': ['execution-replay', 'authority-refusal'],
+  'control-resources': ['authority-refusal'],
+  'paired-phone-protocol': ['authority-refusal'],
+  'feature-exchange': ['financial-boundaries', 'execution-replay'],
+  'provider-coinbase': ['financial-boundaries', 'execution-replay'],
+  connections: ['authority-refusal'],
+  'local-runtime-exchange-lifecycle': ['financial-boundaries', 'execution-replay'],
+  'local-runtime-connections': ['authority-refusal'],
+};
+const sharedInvariantChecks = [...new Set(Object.values(invariantChecks).flat())];
+const trustOwners = new Set(['control-audit', 'paired-phone-protocol']);
+const integratedPath = (path: string) =>
+  /^(?:\.agents\/skills\/verify-stendar\/|control\/src\/contracts\/)/.test(path) ||
+  /(?:^|\/)(?:migrations?|persistence|adapters|protocol)(?:\/|\.ts$)/.test(path);
+
+const protectedProof = (path: string) =>
+  /^tooling\/verify-stendar\/src\/(?:runner\.ts|scenarios\/(?:approval-card|audit-evidence|credential-revocation|emergency-stop|standing-authorization|coinbase-market-order|release-install)\.ts)$/.test(
+    path,
+  ) ||
+  /^tests\/integration\/(?:coinbase-exchange-(?:built-process|conjunction|recovery)|exchange-lifecycle-(?:built-process|faults|races|recovery|standing|storage-fault)|decision-challenge-policy|secret-reader-policy)\.test\.ts$/.test(
+    path,
+  );
+const scenarioRegistry = 'tooling/verify-stendar/src/scenarios/registry.ts';
+const requiredRegistry = 'tooling/verify-stendar/src/required-end-states.ts';
+
+function onlyAddsRegistrations(repo: string, base: string, head: string, path: string) {
+  const previous = git(repo, 'show', `${base}:${path}`).split('\n');
+  const current = git(repo, 'show', `${head}:${path}`).split('\n');
+  let oldLine = 0;
+  for (const line of current) {
+    if (line === previous[oldLine]) {
+      oldLine++;
+      continue;
+    }
+    if (path === scenarioRegistry) {
+      if (
+        !/^import \{ [A-Za-z]+Scenario \} from '\.\/[a-z0-9-]+\.js';$|^  [A-Za-z]+Scenario,$/.test(
+          line,
+        ) ||
+        current.indexOf(line) !== current.lastIndexOf(line)
+      )
+        return false;
+    } else {
+      const entry =
+        /^  \{ name: '([a-z0-9-]+)', builds: \['(?:workspace|installed)'(?:, '(?:workspace|installed)')?\], platforms: \['linux'\] \},$/.exec(
+          line,
+        );
+      if (
+        !entry ||
+        current.filter((candidate) => candidate.includes(`name: '${entry[1]}'`)).length !== 1
+      )
+        return false;
+    }
+  }
+  return oldLine === previous.length;
+}
+
+function dependencyReach(
+  repo: string,
+  files: ReadonlyMap<string, string>,
+  changed: readonly string[],
+) {
+  const pending = new Set(changed);
+  const visited = new Set<string>();
+  let importsOf: ReturnType<typeof repositoryImports> | undefined;
+  return (root: string) => {
+    const reached: string[] = [];
+    const stack = [root];
+    while (stack.length && pending.size) {
+      const file = stack.pop()!;
+      if (visited.has(file) || !isImportScanned(file)) continue;
+      visited.add(file);
+      importsOf ??= repositoryImports(repo);
+      for (const dependency of importsOf(file)) {
+        if (!files.has(dependency)) continue;
+        if (pending.delete(dependency)) reached.push(dependency);
+        if (!visited.has(dependency)) stack.push(dependency);
+      }
+    }
+    return reached;
+  };
+}
+
+function classify(repo: string, base: string, head: string): ReviewPlan {
+  const mergeBase = git(repo, 'merge-base', '--all', base, head).trim();
+  if (!/^[\da-f]{40}$/.test(mergeBase)) throw new Error('A unique merge base is required');
+  const paths = git(repo, 'diff', '--no-renames', '--name-only', '-z', mergeBase, head, '--')
+    .split('\0')
+    .filter(Boolean)
+    .sort();
+  if (paths.some((path) => path.includes('\uFFFD')))
+    throw new Error('Changed path has ambiguous encoding');
+  if (!paths.length) throw new Error('No changed paths to classify');
+  const before = treeEntries(repo, mergeBase);
+  const after = treeEntries(repo, head);
+  let verificationDepth: Depth = 1;
+  let wardenCount: Count = 0;
+  const checks = new Set([
+    'pull-request-checks',
+    'secret-scan',
+    'queue-integration',
+    'queue-source-end-states',
+  ]);
+  const reasons: Reason[] = [];
+  const models = new Set<string>();
+  const add = (
+    rule: string,
+    path: string,
+    side: Side,
+    depth: Depth,
+    wardens: Count,
+    ...proofs: string[]
+  ) => {
+    verificationDepth = Math.max(verificationDepth, depth) as Depth;
+    wardenCount = Math.max(wardenCount, wardens) as Count;
+    for (const proof of proofs) checks.add(proof);
+    reasons.push({ rule, path, side });
+  };
+
+  const plainDocs = paths.every(
+    (path) =>
+      isPlainDocumentPath(path) &&
+      [before, after].every((tree) => !tree.has(path) || tree.get(path) === '100644'),
+  );
+  for (const path of paths) {
+    add(
+      plainDocs ? 'plain-product-documentation' : 'source-verification',
+      path,
+      'change',
+      plainDocs ? 1 : 2,
+      0,
+      plainDocs ? 'advised-commands' : 'full-source-verification',
+    );
+    if (deliveryPolicy(path))
+      add('review-or-admission-policy', path, 'change', 4, 2, 'admission-policy-tests');
+    const registry = path === scenarioRegistry || path === requiredRegistry;
+    if (
+      before.has(path) &&
+      (protectedProof(path) ||
+        (registry && (!after.has(path) || !onlyAddsRegistrations(repo, mergeBase, head, path))))
+    ) {
+      add('existing-protected-proof', path, 'change', 4, 2, 'invariant-proof');
+    }
+    if (releaseInput(path))
+      add('installation-or-packaging', path, 'change', 3, 1, 'installed-release');
+    if (
+      /^(?:\.github\/workflows\/release(?:-build)?\.yml|scripts\/ci\/release-(?:install-script|tarball|contents)|scripts\/security\/node-artifact|interfaces\/cli\/src\/integration\/release-install|tooling\/verify-stendar\/src\/release-verification-entry)/.test(
+        path,
+      )
+    )
+      add('release-authenticity', path, 'change', 4, 2, 'artifact-trust-refusal');
+    for (const model of relevantSpecifications([path])) {
+      models.add(model);
+      add('formal-invariant', path, 'change', 4, 2, `model:${model}`);
+      if (model === MONEY_SPECIFICATION) checks.add('model-conformance');
+    }
+    if (path.startsWith('scripts/')) checks.add('script-tests');
+  }
+
+  for (const [side, revision, tree] of [
+    ['base', mergeBase, before],
+    ['head', head, after],
+  ] as const) {
+    git(repo, 'checkout', '--quiet', '--detach', revision);
+    const modules = readModules(repo);
+    const marked = markedModules(modules);
+    const changed = paths.filter((path) => tree.has(path));
+    for (const path of changed) {
+      const owner = modules.find((m) => m.roots.some((root) => contains(root, path)));
+      if (!owner) throw new Error(`${side}: ${path} has no module owner`);
+      if (!['100644', '100755'].includes(tree.get(path)!))
+        add('non-regular-entry', path, side, 4, 2, 'entry-mode-review');
+      if (trustOwners.has(owner.id) && !/\.mdx?$/.test(path))
+        add(
+          'authority-or-economic-record',
+          path,
+          side,
+          4,
+          2,
+          'invariant-proof',
+          ...(invariantChecks[owner.id] ?? []),
+        );
+      if (integratedOwners.has(owner.id) || integratedPath(path))
+        add('integration-boundary', path, side, 3, 1, 'integrated-behavior');
+    }
+    if (selectIntegrationFiles({ modules, changedPaths: changed, trackedFiles: [] }).selected)
+      checks.add('exchange-integration');
+    const candidates = changed.filter((path) => !/\.mdx?$/.test(path));
+    const targets = candidates.filter(
+      (path) => !marked.some((m) => m.roots.some((root) => contains(root, path))),
+    );
+    for (const touch of reviewedModuleTouches({
+      changedFiles: candidates,
+      modules: marked,
+      trackedFiles: [...tree.keys()],
+      importsOf: dependencyReach(repo, tree, targets),
+    })) {
+      const addedProof = proofPath(touch.file) && !before.has(touch.file);
+      add(
+        addedProof
+          ? 'added-protected-test'
+          : touch.importedBy
+            ? 'protected-source-dependency'
+            : 'protected-module',
+        touch.file,
+        side,
+        addedProof ? 3 : 4,
+        addedProof ? 1 : 2,
+        addedProof ? 'integrated-behavior' : 'invariant-proof',
+        ...(addedProof
+          ? []
+          : touch.importedBy
+            ? sharedInvariantChecks
+            : (invariantChecks[touch.module] ??
+              (touch.kinds.includes('custody') ? ['authority-refusal'] : sharedInvariantChecks))),
+      );
+    }
+  }
+
+  const feature = runFeatureVerificationCheck({
+    cwd: repo,
+    base,
+    head,
+    mergeBase,
+    changedPaths: paths,
+  });
+  for (const change of feature.changes)
+    add('public-feature-contract', change, 'change', 2, 0, 'feature-verification');
+  const fix = fixProofScope({ cwd: repo, base, head, comparison: `${mergeBase}..${head}` });
+  if (fix.kind !== 'not-applicable')
+    add(`regression-proof-${fix.kind}`, fix.fixCommits.join(','), 'change', 2, 0, 'fix-proof');
+  return {
+    version: 1,
+    base,
+    head,
+    mergeBase,
+    verificationDepth,
+    wardenCount,
+    checks: [...checks].sort(),
+    models: [...models].sort(),
+    reasons,
+  };
+}
+
+export function planChange({
+  repo,
+  base,
+  head,
+}: {
+  readonly repo: string;
+  readonly base: string;
+  readonly head: string;
+}): ReviewPlan {
+  for (const sha of [base, head])
+    if (
+      !/^[\da-f]{40}$/.test(sha) ||
+      git(repo, 'rev-parse', '--verify', `${sha}^{commit}`).trim() !== sha
+    )
+      throw new Error('review:plan requires full commit SHAs present in the source repository');
+  const scratch = mkdtempSync(join(tmpdir(), 'stendar-review-plan-'));
+  try {
+    const checkout = join(scratch, 'source');
+    git(
+      scratch,
+      'clone',
+      '--quiet',
+      '--local',
+      '--shared',
+      '--no-checkout',
+      '--template=',
+      '--',
+      resolve(repo),
+      checkout,
+    );
+    return classify(checkout, base, head);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  const index = args.indexOf('--repo');
+  const repo = index === -1 ? process.cwd() : args.splice(index, 2)[1];
+  if (!repo || args.length !== 2)
+    throw new Error(
+      'usage: node scripts/ci/review-plan.ts <baseSHA> <headSHA> [--repo <checkout>]',
+    );
+  const [base, head] = args as [string, string];
+  console.log(JSON.stringify(planChange({ repo, base, head }), null, 2));
+}

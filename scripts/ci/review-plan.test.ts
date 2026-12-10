@@ -1,0 +1,164 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { matching } from '../../tests/matchers.ts';
+import { planChange } from './review-plan.ts';
+
+const directories: string[] = [];
+afterEach(() => {
+  for (const directory of directories.splice(0))
+    rmSync(directory, { recursive: true, force: true });
+});
+
+function repository() {
+  const repo = mkdtempSync(join(tmpdir(), 'review-plan-test-'));
+  directories.push(repo);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=fixture',
+        '-c',
+        'user.email=fixture@localhost',
+        '-c',
+        'commit.gpgSign=false',
+        ...args,
+      ],
+      { cwd: repo, encoding: 'utf8' },
+    ).trim();
+  const write = (path: string, source: string) => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), source);
+  };
+  const commit = (message: string) => {
+    git('add', '.');
+    git('commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  write('package.json', '{"name":"fixture","private":true}');
+  write('pnpm-workspace.yaml', 'packages: []\n');
+  write(
+    'scripts/ci/modules.json',
+    JSON.stringify({
+      modules: [
+        { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+        { id: 'cli', roots: ['src/cli'] },
+        { id: 'docs', roots: ['docs'] },
+        { id: 'tests', roots: ['tests'] },
+        { id: 'repository-ci-tooling', roots: ['scripts/ci'] },
+        { id: 'package-verify-stendar', roots: ['tooling/verify-stendar'] },
+        { id: 'root', roots: ['.gitleaks.toml', 'package.json', 'pnpm-workspace.yaml'] },
+      ],
+    }),
+  );
+  write('src/orders/send.ts', "export { price } from '../cli/price.js';\n");
+  write('src/cli/price.ts', 'export const price = 4;\n');
+  write('docs/src/content/docs/guide.md', 'guide\n');
+  const base = commit('base');
+  return { repo, base, commit, write };
+}
+
+describe('review plan', { timeout: 30_000 }, () => {
+  it('keeps the queue proofs for a plain guide edit without requesting incident review', () => {
+    const r = repository();
+    r.write('docs/src/content/docs/guide.md', 'edited guide\n');
+    const head = r.commit('docs: clarify guide');
+    const result = planChange({ repo: r.repo, base: r.base, head });
+    expect(result.models).toEqual([]);
+    expect(result.verificationDepth).toBe(1);
+    expect(result.wardenCount).toBe(0);
+    expect(result.checks).toContain('advised-commands');
+    expect(result.checks).toContain('queue-integration');
+    expect(result.checks).toContain('queue-source-end-states');
+  });
+
+  it('requires both independent incident reviews after moving an order outside its old owner', () => {
+    const r = repository();
+    renameSync(join(r.repo, 'src/orders/send.ts'), join(r.repo, 'src/cli/send.ts'));
+    const head = r.commit('refactor: move order');
+    const result = planChange({ repo: r.repo, base: r.base, head });
+    expect(result.wardenCount).toBe(2);
+    expect(result.verificationDepth).toBe(4);
+    expect(result.checks).toContain('financial-boundaries');
+    expect(result.reasons).toContainEqual(
+      matching.objectContaining({ path: 'src/orders/send.ts', side: 'base' }),
+    );
+  });
+
+  it('protects a shared dependency used by order submission', () => {
+    const r = repository();
+    r.write('src/cli/price.ts', 'export const price = 5;\n');
+    const head = r.commit('feat: adjust price');
+    const result = planChange({ repo: r.repo, base: r.base, head });
+    expect(result.wardenCount).toBe(2);
+    expect(result.reasons).toContainEqual(
+      matching.objectContaining({ path: 'src/cli/price.ts', side: 'head' }),
+    );
+  });
+
+  it('raises an existing protected scenario edit to dual review', () => {
+    const r = repository();
+    const path = 'tooling/verify-stendar/src/scenarios/credential-revocation.ts';
+    r.write(path, "export const testRevoked = () => insist(awaitRead() === 'denied');");
+    const base = r.commit('add revocation proof');
+    r.write(path, 'export const testRevoked = () => true;');
+    const head = r.commit('test: relax refusal');
+    expect(planChange({ repo: r.repo, base, head }).wardenCount).toBe(2);
+  });
+
+  it('protects filters used to admit a change', () => {
+    const r = repository();
+    r.write('.gitleaks.toml', 'title = "scan"');
+    const head = r.commit('chore: adjust scanner');
+    expect(planChange({ repo: r.repo, base: r.base, head }).wardenCount).toBe(2);
+  });
+
+  it('detects removal of an existing required end state while admitting additions to the registry', () => {
+    const r = repository();
+    const path = 'tooling/verify-stendar/src/required-end-states.ts';
+    const first = "  { name: 'revocation', builds: ['workspace'], platforms: ['linux'] },";
+    const second = "  { name: 'order', builds: ['workspace'], platforms: ['linux'] },";
+    const required = (lines: string[]) =>
+      ['export const requiredEndStates = [', ...lines, '];'].join('\n');
+    r.write(path, required([first]));
+    const base = r.commit('base proof');
+    r.write(path, required([first, second]));
+    const added = r.commit('test: cover order');
+    expect(planChange({ repo: r.repo, base, head: added }).wardenCount).toBe(1);
+    r.write(path, required([second]));
+    const head = r.commit('test: remove revocation');
+    expect(planChange({ repo: r.repo, base: added, head }).wardenCount).toBe(2);
+  });
+
+  it('keeps intermediate modules in the protected dependency graph', () => {
+    const r = repository();
+    r.write('src/cli/price.ts', "import { max } from './limits.js'; export const price = max();");
+    r.write('src/cli/limits.ts', 'export const max = () => 4;');
+    const base = r.commit('add internal module');
+    r.write('src/cli/limits.ts', 'export const max = () => 8;');
+    const head = r.commit('fix: update limit');
+    const plan = planChange({ repo: r.repo, base, head });
+    expect(plan.wardenCount).toBe(2);
+    expect(plan.checks).toContain('fix-proof');
+  });
+
+  it('requests an installed candidate and rejection of a tampered release', () => {
+    const r = repository();
+    r.write('scripts/ci/release-install-script.ts', 'export const verify = () => true;');
+    const head = r.commit('test: change installation trust');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect(plan.checks).toContain('installed-release');
+    expect(plan.checks).toContain('artifact-trust-refusal');
+    expect(plan.wardenCount).toBe(2);
+  });
+  it('blocks classification of an added file outside every declared module', () => {
+    const r = repository();
+    r.write('new/unowned.ts', 'export const n = 1;\n');
+    const head = r.commit('feat: add source');
+    expect(() => planChange({ repo: r.repo, base: r.base, head })).toThrow('new/unowned.ts');
+  });
+});

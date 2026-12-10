@@ -4,9 +4,8 @@ description: >-
   Hunt production incidents and vulnerabilities in a diff — races, auth holes,
   injection, swallowed errors, broken invariants, missing regression tests.
   Use when the user says /warden-check or wants a bug or security hunt, and
-  when `pnpm money-path` says a change touches money-path or custody modules
-  or cannot answer: before the change opens its PR, and again before merge
-  when the head has changed. Leave standards, Fowler smells, and spec
+  when the protected change plan requires a Warden review. Recheck each new
+  base and head before merge. Leave standards, Fowler smells, and spec
   inventory to /code-review.
 ---
 
@@ -22,11 +21,13 @@ Run the hunt in a context that did not write the change. A pipeline reviewer tha
 
 ## When to run
 
-The implementation run runs `pnpm money-path <base> <head>` before it opens its pull request, and the merging agent runs it again before merge when the head has changed, each on a clean checkout of the pinned head. [`scripts/ci/modules.json`](../../../scripts/ci/modules.json) owns which modules are `moneyPath` or `custody`.
+Run the planner from a clean checkout of the protected base. Pass it the repository containing both commits as data:
 
-1. If it prints `money path: yes`, a fresh subagent runs this procedure on the change, and the report goes on the pull request once it is open.
-2. If it prints `money path: no`, do not run it. Record `not money path` on the pull request once it is open.
-3. If it reports an error, fix the cause and run it again. If it still cannot answer, treat the change as money path and say why the helper failed.
+```sh
+node /path/to/protected-base/scripts/ci/review-plan.ts "$base" "$head" --repo /path/to/repository
+```
+
+Use its `wardenCount` for that exact comparison. Zero requires only the normal standards and spec reviews. One requires a fresh Warden. Two requires one fresh Warden from each designated review family, starting with the implementation family. Run them in order. Return findings to the implementer. After a fix, collect every required pass again on the revised comparison. An unavailable or invalid plan blocks admission.
 
 A person can ask for this check on any change. There is no post-merge pass.
 
