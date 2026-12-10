@@ -1,3 +1,3 @@
 # caldoai/skills
 
-The `prune-tests` skill, `.agents/skills/prune-tests/SKILL.md`, is a copy of `skills/prune-tests/SKILL.md` from https://github.com/caldoai/skills at commit `d5b68dace378219890d821adb3685538e2c69b04`. Two local changes: the repository formatter changed the quotes around `argument-hint`, and `disable-model-invocation: true` was added so that agents reach it only through the guarded wrapper. It is used under the MIT licence in this directory. Stendar's guardrails live in `.agents/skills/prune-stendar-tests/SKILL.md`, so the copy can be refreshed from upstream without merging local edits.
+Stendar previously included `prune-tests` from [caldoai/skills](https://github.com/caldoai/skills/tree/d5b68dace378219890d821adb3685538e2c69b04/skills/prune-tests). Stendar changed the quotation marks around `argument-hint` and disabled direct model invocation. The copy was used under the [MIT licence](./LICENSE).

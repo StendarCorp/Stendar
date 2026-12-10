@@ -12,7 +12,7 @@ export default {
     related: false,
   },
   mutate: slice.mutate.map(mutatePattern),
-  ignorePatterns: ['/archive', '/docs', '/reports', '/.turbo', '/.claude/skills'],
+  ignorePatterns: ['/archive', '/docs', '/reports', '/.turbo'],
   coverageAnalysis: 'perTest',
   ignoreStatic: true,
   concurrency: 2,

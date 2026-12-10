@@ -17,5 +17,3 @@ export const withoutRepositoryEnvironment = (
       ([key]) => !repositoryVariables.has(key) && !configEntry.test(key),
     ),
   );
-
-export const gitOutputLines = (output: string): string[] => output.split('\n');

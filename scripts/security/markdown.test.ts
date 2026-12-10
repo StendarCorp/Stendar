@@ -14,22 +14,6 @@ const testFile = /\.test\.[cm]?[jt]sx?$/u;
 const fenceMarker = /`{3}|~{3}|[`~]\\?\{3|\[[^\]]*[`~][^\]]*\]\\?\{3|\\x60|\\u0060|\\u\{60\}/u;
 const stringLinkMarker = /\]\(|\\\\\]\\\\\(/u;
 const regexLinkMarker = /\\\]\\\(/u;
-const markdownReadersByReason = new Map([
-  [
-    '.agents/skills/poteto-mode/scripts/watch-pr/render.ts',
-    'writes Markdown links into a report and reads none',
-  ],
-  ['.agents/skills/statechart/scripts/backends/report.ts', 'writes fenced Markdown and reads none'],
-  [
-    'scripts/security/ioc-rules.ts',
-    'refuses a reviewed SECURITY.md section that holds any fence, so it never reads one',
-  ],
-  [
-    'scripts/skills/check-skill-references.ts',
-    'greps skill names in plain text before any install, reading no Markdown structure',
-  ],
-]);
-
 const helper = 'scripts/security/markdown.ts';
 
 function trackedScripts() {
@@ -237,15 +221,9 @@ describe('markdown reading', () => {
   });
 
   it('is the only repository code that reads Markdown fences or links', () => {
-    const files = execFileSync('git', ['ls-files', '-z'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-    })
-      .split('\0')
-      .filter((file) => scriptFile.test(file) && !testFile.test(file));
-    const readers = files.filter((file) =>
+    const readers = trackedScripts().filter((file) =>
       readsMarkdownByHand(file, readFileSync(`${repoRoot}${file}`, 'utf8')),
     );
-    expect(readers).toEqual([...markdownReadersByReason.keys()].sort());
+    expect(readers).toEqual([]);
   });
 });

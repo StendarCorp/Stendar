@@ -51,10 +51,7 @@
     "**/out/**",
     "**/.astro/**",
     "**/.wrangler/**",
-    "**/*.astro",
-    ".agents/skills/poteto-mode/scripts/**",
-    ".agents/skills/statechart/scripts/**",
-    ".claude/skills/**"
+    "**/*.astro"
   ],
   "rules": {
     "no-console": "warn",

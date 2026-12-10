@@ -1,10 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { Schema } from 'effect';
-
-import { readManifest, vendoredPaths } from '../skills/refresh-pstack.ts';
 
 const strings = Schema.Array(Schema.String);
 const inventorySchema = Schema.Struct({
@@ -34,9 +31,6 @@ export type AuthoredFileClassification =
 const inventory = Schema.decodeUnknownSync(inventorySchema)(
   JSON.parse(readFileSync(new URL('./authored-files.json', import.meta.url), 'utf8')),
 );
-const pstackVendoredPaths: readonly string[] = vendoredPaths(
-  readManifest(fileURLToPath(new URL('../..', import.meta.url))),
-);
 
 export function matchesRepositoryRoot(file: string, root: string): boolean {
   const normalized = root.replace(/\/$/, '');
@@ -49,10 +43,7 @@ export function classifyAuthoredFilePath(file: string): AuthoredFileClassificati
   if (inventory.generatedRoots.some((root) => file.startsWith(root))) {
     return { category: 'generated' };
   }
-  if (
-    inventory.vendoredRoots.some((root) => file.startsWith(root)) ||
-    pstackVendoredPaths.some((root) => matchesRepositoryRoot(file, root))
-  ) {
+  if (inventory.vendoredRoots.some((root) => matchesRepositoryRoot(file, root))) {
     return { category: 'vendored' };
   }
   if (inventory.patchExtensions.includes(extension)) return { category: 'patch' };
@@ -78,7 +69,6 @@ export function classifyAuthoredFilePath(file: string): AuthoredFileClassificati
   }
   if (
     inventory.nontechnicalNames.includes(name) ||
-    inventory.nontechnicalNames.includes(file) ||
     inventory.nontechnicalExtensions.includes(extension)
   ) {
     return { category: 'nontechnical' };

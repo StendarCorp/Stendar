@@ -52,6 +52,8 @@ describe('Authored technical inventory', () => {
       ['control/src/identity/data/common-passwords.password-list', 'authored', 'password-list'],
       ['apps/local-runtime/.generated/runtime/manifest.json', 'generated', undefined],
       ['vendor/library.js', 'vendored', undefined],
+      ['.agents/third-party/pstack/README.md', 'vendored', undefined],
+      ['tooling/verify-stendar/verify-stendar.sh', 'authored', 'shell'],
       ['patches/library.patch', 'patch', undefined],
       ['features/legal/rules.ts', 'authored', 'javascript'],
       ['features/payments/Cargo.lock', 'lockfile', undefined],
@@ -60,24 +62,6 @@ describe('Authored technical inventory', () => {
       expect(classifyAuthoredFile(file), file).toMatchObject({ category });
       expect(classifyAuthoredFile(file).format, file).toBe(format);
     }
-  });
-
-  it('treats the upstream pstack paths that .agents/pstack.json lists as vendored and leaves Stendar skills authored', () => {
-    const paths = [
-      ['.agents/skills/statechart/scripts/statechart.ts', 'vendored'],
-      ['.agents/skills/poteto-mode/scripts/watch-pr/watch-pr', 'vendored'],
-      ['.agents/docs/harness/claude-code.md', 'vendored'],
-      ['tooling/verify-stendar/verify-stendar.sh', 'authored'],
-      ['.agents/skills/statechart-local/run.ts', 'authored'],
-    ] as const;
-    for (const [file, category] of paths) {
-      expect(classifyAuthoredFile(file), file).toMatchObject({ category });
-    }
-  });
-
-  it('treats the committed .claude/skills link as nontechnical by its full path only', () => {
-    expect(classifyAuthoredFile('.claude/skills')).toMatchObject({ category: 'nontechnical' });
-    expect(classifyAuthoredFile('tools/skills')).toMatchObject({ category: 'unclassified' });
   });
 
   it('rejects unclassified tracked files even outside the new tree', () => {
@@ -1612,14 +1596,14 @@ describe('Markdown placement', () => {
   const policy = {
     extensions: ['.md', '.markdown', '.mdx', '.mdc'],
     allowedFiles: ['AGENTS.md', 'README.md', '.github/PULL_REQUEST_TEMPLATE.md'],
-    allowedRoots: ['docs', '.agents/skills'],
+    allowedRoots: ['docs'],
     packageReadmeName: 'README.md',
   };
   const placement = (files: string[]) => checkMarkdownPlacement({ files, policy });
 
   it('rejects markdown at the root and says where plans and notes belong', () => {
     expect(placement(['NOTES.md', 'CONTEXT.md', 'ENGINEERING.md'])).toEqual([
-      'NOTES.md: markdown outside the kept documentation files and roots; keep plans, notes, status reports and handoffs outside the repository; put documentation under docs or .agents/skills, or in a package README.md.',
+      'NOTES.md: markdown outside the kept documentation files and roots; keep plans, notes, status reports and handoffs outside the repository; put documentation under docs, or in a package README.md.',
       matching.stringMatching(/^CONTEXT\.md: markdown outside /u),
       matching.stringMatching(/^ENGINEERING\.md: markdown outside /u),
     ]);
@@ -1631,6 +1615,7 @@ describe('Markdown placement', () => {
         'tools/plan.md',
         'legacy-runtime/NOTES.md',
         '.claude/agents/Explore.md',
+        '.agents/skills/new-skill/SKILL.md',
         '.cursor/rules/a.mdc',
         'internal/docs/adr.md',
       ]),
@@ -1638,6 +1623,7 @@ describe('Markdown placement', () => {
       matching.stringMatching(/^tools\/plan\.md: markdown outside/u),
       matching.stringMatching(/^legacy-runtime\/NOTES\.md: markdown outside/u),
       matching.stringMatching(/^\.claude\/agents\/Explore\.md: markdown outside/u),
+      matching.stringMatching(/^\.agents\/skills\/new-skill\/SKILL\.md: markdown outside/u),
       matching.stringMatching(/^\.cursor\/rules\/a\.mdc: markdown outside/u),
       matching.stringMatching(/^internal\/docs\/adr\.md: markdown outside/u),
     ]);
@@ -1658,7 +1644,6 @@ describe('Markdown placement', () => {
         'README.md',
         '.github/PULL_REQUEST_TEMPLATE.md',
         'docs/guide/new-page.md',
-        '.agents/skills/new-skill/SKILL.md',
       ]),
     ).toEqual([]);
   });
@@ -1672,7 +1657,6 @@ describe('Markdown placement', () => {
   it('leaves vendored and generated markdown to their own rules', () => {
     expect(
       placement([
-        '.agents/docs/harness/claude-code.md',
         '.agents/third-party/caldoai-skills/README.md',
         'apps/local-runtime/.generated/report.md',
       ]),

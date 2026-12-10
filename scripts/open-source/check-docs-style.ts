@@ -33,7 +33,6 @@ const properNames = [
   'Ed25519',
 ] as const;
 
-const skippedPrefixes = ['.agents/', '.claude/'];
 const userDocsPrefix = 'docs/src/content/docs/';
 const rootUserDocs = new Set(['README.md', 'CONTRIBUTING.md', 'SECURITY.md']);
 const paragraphLimit = 1200;
@@ -80,7 +79,7 @@ function headingViolation({ file, line, text }: Heading): StyleViolation[] {
     {
       file,
       line,
-      message: `heading "${text.trim()}" capitalizes ${words.map((name) => `"${name}"`).join(', ')}; use sentence case, as AGENTS.md "Writing" asks, or add a proper name to properNames in scripts/open-source/check-docs-style.ts`,
+      message: `heading "${text.trim()}" capitalizes ${words.map((name) => `"${name}"`).join(', ')}; use sentence case or add a proper name to properNames in scripts/open-source/check-docs-style.ts`,
     },
   ];
 }
@@ -155,7 +154,7 @@ function trackedFiles(root: string, patterns: readonly string[]): string[] {
 
 function trackedProse(root: string): string[] {
   return trackedFiles(root, ['*.md', '*.mdx']).filter(
-    (file) => !skippedPrefixes.some((prefix) => file.startsWith(prefix)),
+    (file) => !file.startsWith('.agents/third-party/'),
   );
 }
 
