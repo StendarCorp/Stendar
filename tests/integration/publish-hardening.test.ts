@@ -939,14 +939,13 @@ describe('integration: release tarball contents', () => {
     },
   );
 
-  it('ships a README that repeats the attestation check, install, PATH, setup, daemon start, and AI client steps in that order', () => {
+  it('ships a README that links to the release and manual install instructions before the local setup steps', () => {
     const { release } = fixtureRelease();
     const readme = readFileSync(join(release, 'README.md'), 'utf8');
     const steps = [
-      'version=',
-      'gh attestation verify "stendar-${version}-linux-x64.tar.gz" --repo StendarCorp/Stendar',
-      'tar -xzf "stendar-${version}-linux-x64.tar.gz"',
-      '"./stendar-${version}/bin/stendar" install',
+      'https://github.com/StendarCorp/Stendar/releases',
+      'https://docs.stendar.com/getting-started/#1-check-the-tarball',
+      'https://docs.stendar.com/getting-started/#2-unpack-and-install',
       'export PATH="$HOME/.local/bin:$PATH"',
       'stendar setup',
       'stendar daemon start',

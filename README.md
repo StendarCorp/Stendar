@@ -2,36 +2,36 @@
 
 # Stendar
 
-Stendar is a local control plane for agents that trade. It holds your exchange key on your machine. When an agent proposes an order through the Model Context Protocol, or MCP, Stendar applies your policy and limits. It asks for approval when required, sends eligible orders to the exchange, and keeps an audit log on your machine.
+Stendar runs on a device you control and connects your agent to your trading account. Your agent proposes market orders. You keep the exchange API key on your device, set trading limits, and decide which orders need your approval. Stendar checks each proposal against your rules, sends eligible orders to your trading venue, and records what happened in a local audit log.
 
 > **Warning.** If you enable live trading, Stendar can place real orders using your funds. A filled order is final. Read [Risks](#risks) before you connect an account. Nothing in Stendar is financial, investment, legal, or tax advice.
 
 <a name="what-the-alpha-does"></a>
 
-## What the beta does
+<a name="what-the-beta-does"></a>
 
-The current build is a beta for linux-x64. It does these things:
+## What Stendar does
 
-- Runs a local daemon that keeps your secrets in an encrypted file. Your unlock passphrase decrypts that file each time the daemon starts.
-- Enrolls you as the one human who decides, with a login passphrase and optional single-use recovery codes.
-- Connects Coinbase Advanced Trade with an API key you create. A view-only key can read balances. Add trade permission if you want to trade. Stendar refuses a key that can transfer funds unless you accept that risk with a flag.
-- Gives AI clients eight MCP tools. An agent can plan an exchange order, propose it, ask you for a policy change or a new connection, cancel an action, and stop itself. A plan moves no money, and a request grants nothing until you accept it.
-- Checks each proposal against your policy and limits. The default policy requires approval. An eligible proposal can proceed without a separate decision if your policy allows it or a standing authorization covers it.
-- Places Coinbase market orders after you enable live trading and set its limits. Live trading is off until you turn it on, and no limit has a default amount.
-- Lets you decide at the terminal, through an approval card in an app that supports it, or through an enabled Telegram bot or paired phone. Each route has its own requirements and risks.
-- Denies new proposals and cancels unsubmitted work in the scope of an emergency stop. An agent can stop itself. Only a human lifts a stop.
-- Keeps a hash-chained audit log, and exports it with a signed evidence manifest.
-- Reports the state of each part, with one next step for each problem, through `stendar doctor`.
+- Stendar stores your exchange key and other secrets in an encrypted file on your device. Its background service, the daemon, unlocks that file with your unlock passphrase when it starts.
+- You enroll as the sole authorized user for your installation. Use your authorization passphrase to sign in, grant permissions, and decide which proposals to approve. Optional single-use recovery codes let you reset this passphrase if you forget it.
+- Connect a supported trading account with an API key you create at your venue. A view-only key can read balances. Add trade permission to place orders. If the key can also transfer funds, Stendar warns you and requires your explicit authorization to use it.
+- Your agent uses the Model Context Protocol (MCP) to plan a market order and propose it to Stendar. Planning an order moves no funds. The agent can also cancel a pending action, stop itself, or ask you to approve a policy change or a new connection.
+- By default, Stendar asks you to approve each proposal that passes your policy and limits. You can allow matching proposals to proceed automatically with a policy rule or a standing authorization. Your trading limits still apply.
+- Before Stendar can place a market order, you must manually enable live trading and set limits for the connection, including the maximum amount per order.
+- Approve or reject proposals in the terminal, on a paired phone, through an enabled Telegram bot, or from an approval card in a supported app. Each option has its own setup requirements and risks.
+- An emergency stop blocks new proposals and cancels work awaiting submission within the scope of the stop. An agent can stop itself. Only the authorized user can lift a stop.
+- Stendar keeps a local, hash-chained audit log. You can export it to a file with `stendar audit export`. The export includes a signed manifest you can use to verify the records.
+- Use `stendar doctor` to check your installation. For each problem it finds, the report tells you what to do next.
 
-The beta supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. Coinbase Advanced Trade is the beta's only venue. The beta has no paper trading mode.
+The beta supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. The beta has no paper trading mode.
 
 The [documentation](https://docs.stendar.com) covers setup and daily use. During prelaunch, use the installation steps below and `stendar --help` for the command list.
 
 ## Who builds Stendar
 
-Stendar Corp. builds and maintains Stendar. See [Licence](#licence) for the licences. Your funds stay at Coinbase, and your key stays on your machine. The local daemon uses your key to send orders to Coinbase.
+Stendar Corp. builds and maintains Stendar. Stendar does not take custody of your funds. They remain in the accounts you connect. The daemon holds your API key on your device and uses it to submit orders directly to your venue. See [Licence](#licence) for the software licences.
 
-The only Stendar Corp. service the app can use is the optional Stendar-operated relay for a [paired phone](https://docs.stendar.com/guides/paired-phones/). It stays off unless you turn it on with `stendar relay enable --hosted`, it forwards end-to-end encrypted traffic that it cannot read, and it sees connection metadata such as IP addresses. Apart from that relay, the app sends Stendar Corp. nothing. Stendar Corp. shows no ads and sells no data, and it charges nothing for the software or the relay today.
+Stendar Corp. offers an optional relay for [paired phones](https://docs.stendar.com/guides/paired-phones/). It is the app's only connection to Stendar Corp. and is off by default. You can enable it with `stendar relay enable --hosted`. Messages are encrypted end to end, so the relay cannot read their contents. It does see connection metadata such as IP addresses. With the relay off, the app sends nothing to Stendar Corp. The company shows no ads and sells no data. The software and relay are currently free.
 
 - [Privacy Notice](https://stendar.com/legal/privacy/)
 - [Terms](https://stendar.com/legal/terms)
@@ -41,65 +41,25 @@ The only Stendar Corp. service the app can use is the optional Stendar-operated 
 
 ## Install the beta
 
-Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). Choose the stable release marked **Latest** when one is available. If GitHub lists only prereleases, choose the newest nightly. Install it with [one command](#install-with-one-command), or by hand from `stendar-<version>-linux-x64.tar.gz` under **Assets**. The tarball includes Node, the `stendar` command, the local daemon, and both MCP servers. A user install needs no root or network. You can install Stendar and connect an AI client without an exchange account.
+Each beta build needs a fresh installation with fresh data. If you already use Stendar, follow [Move to a new beta build](https://docs.stendar.com/getting-started/installation/#move-to-a-new-beta-build) before replacing your installation. You can set up Stendar and connect an AI client before connecting a trading account.
 
-Beta versions use `0.1.0-beta.<n>`. Each new build needs a fresh installation with fresh data. The installer refuses to install one build over another.
+### Install with one command
+
+Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). Choose the stable release marked **Latest**, or the newest nightly if GitHub lists only prereleases. In your Linux or WSL terminal, run the install command shown on the release you chose. The installer downloads that release, checks its SHA-256 digest, and installs it under your user account.
+
+<a name="1-check-the-tarball"></a>
+
+<a name="2-unpack-and-install"></a>
+
+To verify the install script before running it, follow the attestation instructions on the same release page. To install by hand, download the archive from that release and follow [Check the tarball](https://docs.stendar.com/getting-started/#1-check-the-tarball) and [Unpack and install](https://docs.stendar.com/getting-started/#2-unpack-and-install). Node, the daemon, the `stendar` command, and both MCP servers are included.
 
 The release tarball ships the text of the GNU Affero General Public License, version 3 only, in `LICENSE`, its additional permission in `LICENSE-ADDITIONAL-PERMISSION`, and the licences of the bundled third-party software in `THIRD_PARTY_NOTICES.txt`. Setup prints the licence path.
 
 The complete corresponding source of each build is public in [StendarCorp/Stendar](https://github.com/StendarCorp/Stendar) at the commit that its release page names. `stendar --version` prints a link to that commit.
 
-### Install with one command
+<a name="3-put-localbin-on-path"></a>
 
-Each release page gives one command that installs that release. For nightly `0.1.0-beta.394` it reads:
-
-```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
-```
-
-Without `curl`, use `wget`:
-
-```sh
-wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
-```
-
-`install.sh` downloads the release tarball from the same release page and checks it against the SHA-256 written into the script. It runs nothing from a tarball that does not match. It then unpacks the tarball, runs `stendar install`, and deletes the download. It asks no questions, so an agent can run it for you.
-
-GitHub attests `install.sh` the same way as the tarball, and because the script pins the tarball's SHA-256, checking the script also checks the tarball it installs. To check the script before it runs, download it and verify it with the [GitHub CLI](https://cli.github.com/). Run `gh auth login` first if you have not used the GitHub CLI in this Linux environment.
-
-```sh
-curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh
-gh attestation verify install.sh --repo StendarCorp/Stendar \
-  --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
-sh install.sh
-```
-
-For a stable release, use `--signer-workflow StendarCorp/Stendar/.github/workflows/release.yml`.
-
-Then continue at [step 3](#3-put-localbin-on-path). To install by hand instead, follow steps 1 and 2.
-
-### 1. Check the tarball
-
-Before you unpack the tarball, check its GitHub build attestation with the [GitHub CLI](https://cli.github.com/). If this is your first time using the GitHub CLI in this Linux environment, run `gh auth login` and sign in to GitHub first. In the directory where you downloaded the tarball, set `version` to the version in its filename. This example uses nightly `0.1.0-beta.394`.
-
-```sh
-version=0.1.0-beta.394
-gh attestation verify "stendar-${version}-linux-x64.tar.gz" --repo StendarCorp/Stendar \
-  --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
-```
-
-For a stable release, use `StendarCorp/Stendar/.github/workflows/release.yml` as the signer workflow. Continue once verification succeeds. The attestation identifies the workflow and source commit that produced the file.
-
-### 2. Unpack and install
-
-```sh
-tar -xzf "stendar-${version}-linux-x64.tar.gz"
-"./stendar-${version}/bin/stendar" install
-```
-
-`stendar install` copies the release to `~/.local/share/stendar/releases/<version>`, points `~/.local/share/stendar/current` at it, and links `stendar`, `stendar-mcp-stdio` and `stendar-mcp-http` into `~/.local/bin`. It starts nothing. You can delete the unpacked directory afterwards.
-
-### 3. Put `~/.local/bin` on PATH
+### Put `~/.local/bin` on PATH
 
 When `~/.local/bin` is not on PATH, `stendar install` says so. On Ubuntu and Debian, the default `~/.profile` adds `~/.local/bin` when the directory exists, and a login shell reads `~/.profile`. Run `. ~/.profile`, or log out and back in. A new WSL terminal is a login shell, so opening one also works. If your `~/.profile` has no such lines, add this one and run `. ~/.profile`:
 
@@ -116,22 +76,26 @@ stendar --version
 
 `command -v stendar` should print `/home/<you>/.local/bin/stendar`. Under WSL, a Windows program named `stendar` can reach your PATH through Windows interop, so make sure `~/.local/bin` comes first.
 
-### 4. Run setup
+<a name="4-run-setup"></a>
+
+### Run setup
 
 ```sh
 stendar setup
 ```
 
-Setup asks whether to route approvals to you and whether to create recovery codes. It then asks for two different secrets, each twice:
+During setup, you choose whether to receive approval requests that have no other route. Setup then asks you to choose two different passphrases and type each one twice.
 
-- The **unlock passphrase** decrypts Stendar's stored secrets each time the daemon starts. It proves nothing about you.
-- The **login passphrase** proves that you are the human who decides. Commands that read your account or decide something ask for it.
+- **Unlock passphrase.** When you run `stendar daemon start`, enter this passphrase to decrypt the file that holds your exchange key and other stored secrets.
+- **Authorization passphrase.** Enter this at the CLI's `Login passphrase:` prompt to sign in as the authorized user. This is the passphrase you use at the terminal to view account details, connect an AI client, or approve a proposal.
 
-Setup refuses a login passphrase equal to the unlock passphrase. It warns about either one when it is shorter than fifteen characters or on the common-password list. Never give either passphrase, a recovery code, or an exchange key to an agent.
+Setup can also generate single-use recovery codes. Save them offline when they appear. If you forget your authorization passphrase, run `stendar recover` and use one code to set a new one. Recovery codes work only for that passphrase. Keep both passphrases, your codes, and your exchange key private. Never give them to an agent.
 
 Under WSL, setup prints the `.wslconfig` setting below before it asks anything. Setup then starts the daemon and enrolls you.
 
-### 5. Check the daemon
+<a name="5-check-the-daemon"></a>
+
+### Check the daemon
 
 Setup leaves the daemon running. Check that its `runState` line says `running`.
 
@@ -141,26 +105,28 @@ stendar daemon status
 
 If the daemon stops, run `stendar daemon start` and enter your unlock passphrase. A restart, shutdown, fatal error, or `stendar daemon stop` stops it. Under WSL, `wsl --shutdown`, a WSL update, and a Windows restart also stop it. Sleep pauses a running daemon.
 
-### 6. Connect an AI client
+<a name="6-connect-an-ai-client"></a>
+
+### Connect an AI client
 
 ```sh
 stendar mcp setup claude-code
 ```
 
-Use `claude-code`, `codex`, `claude-desktop`, or `cursor`. The `codex` entry also serves the ChatGPT desktop app. The command asks for your login passphrase, writes the client's credential to an owner-only file, and adds the `stendar` entry to the client. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, and writes `~/.cursor/mcp.json` for Cursor. Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor. For Claude Desktop, or with `--print-only`, the command prints the entry for you to add and changes no client file.
+Use `claude-code`, `codex`, `claude-desktop`, or `cursor`. The `codex` entry also serves the ChatGPT desktop app. The command asks for your authorization passphrase, writes the client's credential to an owner-only file, and adds the `stendar` entry to the client. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, and writes `~/.cursor/mcp.json` for Cursor. Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor. For Claude Desktop, or with `--print-only`, the command prints the entry for you to add and changes no client file.
 
 ### Keep WSL running
 
-Run Stendar inside a WSL 2 distribution, such as Ubuntu 24.04, from your Linux home directory. Setup refuses a state or config directory on a Windows drive such as `/mnt/c`.
+If you want Stendar to keep running after you close the last WSL terminal, configure WSL to keep idle distributions running. This setting applies to every WSL distribution on your machine.
 
-WSL can stop a distribution after it goes idle with no Windows program using it. If it does, the daemon stops with it. WSL does not promise that a running daemon keeps the distribution from going idle. To keep the distribution running, run `wsl --update` in PowerShell, because the setting needs WSL 2.5.4 or later and older releases ignore it. WSL 2.3.26 ignored it in testing, and WSL 3.0.5 honored it. Then add these lines to `%USERPROFILE%\.wslconfig` and run `wsl --shutdown`:
+Keep Stendar's configuration and state in your Linux home directory. In PowerShell, run `wsl --update`, then add these lines to `%USERPROFILE%\.wslconfig` on Windows.
 
 ```ini
 [general]
 instanceIdleTimeout=-1
 ```
 
-With this setting, every WSL distribution stays running and keeps its memory until `wsl --shutdown` or a Windows restart.
+Save the file, then run `wsl --shutdown` in PowerShell to apply the change. This stops all running WSL distributions. Reopen your Linux terminal and run `stendar daemon start` to start Stendar again. With the idle timeout disabled, running distributions keep their memory after you close the terminal. See [Keep WSL running](https://docs.stendar.com/getting-started/installation/#keep-wsl-running) for version requirements.
 
 ### Uninstall
 
@@ -173,19 +139,15 @@ stendar uninstall
 
 ## Get help
 
-When something goes wrong, run doctor first:
+Run `stendar doctor` to check your installation. For each problem it finds, the report suggests a next step.
 
-```sh
-stendar doctor
-```
+To contact Stendar Corp., use GitHub, email, or [@StendarCorp on X](https://x.com/StendarCorp). Stendar has no in-app support channel, remote support tunnel, or telemetry. Logs, crash information, and diagnostic reports stay on your device until you choose to share them. Review any output before you send it.
 
-Doctor prints a report and one next step for each part that needs action. Review the report before you send it to anyone.
+- **Ask a usage question.** Post in [GitHub Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or email [support@stendar.com](mailto:support@stendar.com).
+- **Report a bug.** Open a [GitHub bug report](https://github.com/StendarCorp/Stendar/issues/new?template=bug_report.yml) or email [support@stendar.com](mailto:support@stendar.com). Include the output of `stendar --version`, what you expected, what happened, and the steps to reproduce it. For a feature suggestion, use the [feature request form](https://github.com/StendarCorp/Stendar/issues/new?template=feature_request.yml).
+- **Report a security issue privately.** Open a [private vulnerability report](https://github.com/StendarCorp/Stendar/security/advisories/new) or email [security@stendar.com](mailto:security@stendar.com) if you cannot use the form. See the [security policy](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md).
 
-To ask a question, post it in [Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or email support@stendar.com. To report a bug or ask for a feature, open a GitHub issue from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Never put a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier in an issue or a discussion.
-
-If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's BotFather first. Then tell us what happened.
-
-To report a security vulnerability, open a private vulnerability report on GitHub, or email security@stendar.com if the form is unavailable or you cannot use GitHub, as [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) describes. Do not open a public issue for it.
+Keep passphrases, recovery codes, API keys, bot tokens, agent credentials, and account identifiers out of reports. If an exchange API key may be exposed, revoke it at the venue that issued it. Revoke an exposed Telegram bot token through BotFather before contacting support.
 
 ## Risks
 
@@ -195,9 +157,9 @@ Stendar gives you controls and information. It does not make any order a good on
 - **Finality.** A filled order cannot be cancelled or reversed by you, by Stendar, or by anyone else.
 - **Agents.** An agent can be wrong, can misread your intent, and can follow instructions injected into what it reads. You are responsible for every action of an agent that you authorize, including a standing authorization that lets it act without asking you.
 - **Agents on your machine.** An agent with a shell on your OS account can do more than Stendar's commands allow. [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) lists what it can still do in the beta.
-- **Your secrets.** You hold your passphrases, recovery codes, and exchange keys. Recovery codes restore login access only. If you forget the unlock passphrase, you lose access to stored secrets and need a fresh setup.
+- **Your secrets.** You hold your passphrases, recovery codes, and exchange keys. Recovery codes let you reset your authorization passphrase. If you forget the unlock passphrase, you lose access to stored secrets and need a fresh setup.
 - **Software.** The beta is early software and has defects. Policies, limits, approvals, and emergency stops can fail or be set wrong. You choose the policies and limits for your installation.
-- **Coinbase.** Coinbase can be slow, reject or delay orders, change its rules, go down, or return wrong data. Stendar does not control Coinbase.
+- **Trading venues.** Your venue may delay or reject an order, change its rules, go offline, or report incorrect data. Stendar has no control over how the venue processes orders.
 - **Your machine.** You secure your device, your OS account, your backups, and your network. Malware on your machine can act as you.
 - **Law and tax.** Rules for digital assets, automated trading, and software agents differ between countries and change. You are responsible for your own compliance and taxes.
 
