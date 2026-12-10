@@ -88,6 +88,11 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
 
     expect(names).toContain('secret-scan: Check open-source readiness classifications');
     expect(names).toContain('secret-scan: Check the agent context budget and loaders');
+    expect(names).toContain('secret-scan: Check that every skill an instruction file names exists');
+    expect(names).toContain('pull-request-static: Check agent skill sources');
+    expect(names).toContain(
+      'pull-request-static: Check agent instructions for the names and phrases the pstack manifest forbids',
+    );
     expect(names).toContain('pull-request-static: Test the agent context budget and loaders');
     expect(names).toContain(
       'pull-request-model: Check each formal model changed with the code it describes',

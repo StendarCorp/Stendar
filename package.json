@@ -31,6 +31,11 @@
     "check:advised-commands": "turbo run build --filter=@stendar/cli... && pnpm --filter @stendar/cli exec vitest run tests/advised-commands.test.ts",
     "check:open-source-readiness": "node scripts/open-source/check-readiness-classifications.ts",
     "check:docs-style": "node scripts/open-source/check-docs-style.ts",
+    "check:skill-references": "node scripts/skills/check-skill-references.ts",
+    "skills:refresh-pstack": "node scripts/skills/refresh-pstack.ts",
+    "skills:check-pstack": "node scripts/skills/refresh-pstack.ts --check",
+    "skills:check-wording": "node scripts/skills/check-wording.ts",
+    "skills:check-sources": "node scripts/skills/check-skill-sources.ts",
     "check:licenses": "node scripts/open-source/check-licenses.ts",
     "coverage:baseline": "node scripts/ci/coverage-baseline.ts",
     "mutation:baseline": "stryker run scripts/ci/mutation/stryker.config.ts",
@@ -91,6 +96,10 @@
       ".": {
         "entry": [
           "scripts/ci/mutation/vitest.config.ts"
+        ],
+        "ignore": [
+          ".agents/skills/poteto-mode/scripts/**",
+          ".agents/skills/statechart/scripts/**"
         ],
         "ignoreDependencies": [
           "@stendar/cli",

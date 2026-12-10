@@ -27,6 +27,7 @@
     "scripts/ci/**",
     "scripts/lint/**",
     "scripts/security/**",
+    "scripts/skills/**",
     "scripts/open-source/**",
     "scripts/lint/oxlint-rule-curation.json",
     "tests/applicability.ts",

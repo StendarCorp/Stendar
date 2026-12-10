@@ -45,6 +45,64 @@ describe('verify-stendar scenario registry', () => {
     expect(unregistered).toEqual([]);
   });
 
+  it('runs the financial fixture scenarios on the verification daemon', () => {
+    expect(
+      productionScenarios
+        .filter((scenario) => scenario.daemon.kind === 'verification-entry')
+        .map((scenario) => scenario.name)
+        .toSorted(),
+    ).toEqual([
+      'approval-card',
+      'coinbase-exchange-lifecycle',
+      'coinbase-market-order',
+      'connection-enrollment-observation',
+      'emergency-stop',
+      'exchange-lifecycle',
+      'mcp-stdio-slice',
+      'messaging-decision',
+      'proposal-decision',
+      'standing-authorization',
+    ]);
+  });
+
+  it('matches the scenario lists in the verify-stendar skill', () => {
+    const skill = readFileSync(
+      fileURLToPath(new URL('../../../.agents/skills/verify-stendar/SKILL.md', import.meta.url)),
+      'utf8',
+    );
+    const named = (pattern: RegExp) => {
+      const match = pattern.exec(skill);
+      expect(match, String(pattern)).not.toBeNull();
+      return [...(match?.[1] ?? '').matchAll(/`([a-z-]+)`/gu)].map((name) => name[1]).sort();
+    };
+    const registered = (keep: (scenario: (typeof productionScenarios)[number]) => boolean) =>
+      productionScenarios
+        .filter(keep)
+        .map((scenario) => scenario.name)
+        .sort();
+
+    expect(named(/Scenarios on the production entry are (.*?), plus /u)).toEqual(
+      registered(
+        (scenario) =>
+          scenario.daemon.kind === 'production-entry' &&
+          scenario.applicability.build !== 'installed',
+      ),
+    );
+    expect(named(/, plus (.*?) on an installed build\./u)).toEqual(
+      registered(
+        (scenario) =>
+          scenario.daemon.kind === 'production-entry' &&
+          scenario.applicability.build === 'installed',
+      ),
+    );
+    expect(named(/Scenarios on the verification entry are (.*?)\. /u)).toEqual(
+      registered((scenario) => scenario.daemon.kind === 'verification-entry'),
+    );
+    expect(
+      named(/launchers and its bundled Node, plus (.*?), which apply only to installed builds/u),
+    ).toEqual(registered((scenario) => scenario.applicability.build === 'installed'));
+  });
+
   it.each(['workspace', 'installed'] as const)(
     'schedules every required Linux end state for a %s CI run against its declared daemon',
     (build) => {

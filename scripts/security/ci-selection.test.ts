@@ -151,7 +151,7 @@ describe('CI selection preserves checks for shared inputs', () => {
 
   it.each([
     '.github/workflows/ci.yml',
-    '.agents/LICENSE',
+    '.agents/skills/poteto-mode/SKILL.md',
     '.claude/settings.json',
     'scripts/security/verify-change.test.ts',
     'tests/integration/workflow-hardening.test.ts',
@@ -166,6 +166,7 @@ describe('CI selection preserves checks for shared inputs', () => {
 
   it.each([
     ['AGENTS.md', []],
+    ['.agents/skills/verify-stendar/helpers/verify-stendar.sh', ['@stendar/verify-stendar']],
     ['.github/PULL_REQUEST_TEMPLATE.md', []],
     ['tests/integration/exchange-lifecycle-harness.ts', []],
     ['scripts/ci/modules.json', ['@stendar/verification-venue', 'local-runtime']],

@@ -4,15 +4,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   checkInternalReferences,
   findDeadLinks,
   findInternalReferences,
+  findPatchDeadLinks,
   trackedPaths,
 } from './internal-references.ts';
 import { withoutRepositoryEnvironment } from './git-environment.ts';
+import { matching } from '../../tests/matchers.js';
 
 const CHECKER = fileURLToPath(new URL('./internal-references.ts', import.meta.url));
 
@@ -21,12 +23,57 @@ const publicIssueLink = 'https://github.com/stendarcorp/stendar/issues/12';
 const bareIssue = ['#', '12'].join('');
 
 const findings = (file: string, source: string) => findInternalReferences({ file, source });
+const skill = '.agents/skills/a/SKILL.md';
+const lines = (text: string[]) => `${text.join('\n')}\n`;
+const added = (line: number, patch = 'a.patch') =>
+  `${skill}:${line}, added by .agents/patches/${patch}`;
 const scratchEnv = {
   ...withoutRepositoryEnvironment(process.env),
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'test',
+  GIT_AUTHOR_EMAIL: 'test@example.invalid',
+  GIT_COMMITTER_NAME: 'test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid',
 };
 
+function makePatch(before: Record<string, string>, after: Record<string, string>) {
+  const directory = mkdtempSync(join(tmpdir(), 'stendar-make-patch-'));
+  const git = (...args: string[]) => {
+    const result = spawnSync('git', args, { cwd: directory, encoding: 'utf8', env: scratchEnv });
+    expect(result.status).toBe(0);
+    return result.stdout;
+  };
+  const write = (files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(directory, path)), { recursive: true });
+      writeFileSync(join(directory, path), text);
+    }
+  };
+  try {
+    git('init', '--quiet');
+    write(before);
+    git('add', '--all');
+    git('commit', '--quiet', '--allow-empty', '-m', 'before');
+    for (const path of Object.keys(before)) rmSync(join(directory, path));
+    write(after);
+    git('add', '--all');
+    return git('diff', '--cached', '-M');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function check(patches: Record<string, string>, repository: Record<string, string>) {
+  return findPatchDeadLinks({
+    patches: Object.entries(patches).map(([name, source]) => ({
+      file: `.agents/patches/${name}`,
+      source,
+    })),
+    files: Object.keys(repository),
+    readSource: (path: string) => repository[path],
+  });
+}
 const deadMessage = (at: string, target: string) =>
   `${at}: "${target}" links to a path that is not in the repository; link to a tracked file or drop the link.`;
 
@@ -40,6 +87,10 @@ function repositoryWith(files: Record<string, string>) {
   expect(spawnSync('git', ['add', '.'], { cwd: root, env: scratchEnv }).status).toBe(0);
   return root;
 }
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe('internal reference check', () => {
   it('fails and names the file and line when a tracked file links to a private issue', () => {
@@ -89,7 +140,7 @@ describe('internal reference check', () => {
   it('reports each tracked file it cannot read once, with the step that fits the error', () => {
     expect(
       checkInternalReferences({
-        files: ['docs/a.md', 'src/a.ts'],
+        files: ['docs/a.md', '.agents/patches/a.patch'],
         readSource: (path: string) => {
           throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), {
             code: 'EACCES',
@@ -98,7 +149,7 @@ describe('internal reference check', () => {
       }),
     ).toEqual([
       'docs/a.md: this tracked file could not be read (EACCES), so it was not checked. Make it a readable regular file, then run the check again.',
-      'src/a.ts: this tracked file could not be read (EACCES), so it was not checked. Make it a readable regular file, then run the check again.',
+      '.agents/patches/a.patch: this tracked file could not be read (EACCES), so it was not checked. Make it a readable regular file, then run the check again.',
     ]);
   });
 
@@ -115,6 +166,27 @@ describe('internal reference check', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('reports only the read failure when a file that a vendored patch changes cannot be read', () => {
+    const vendored = '.agents/skills/arena/SKILL.md';
+    const after = { [vendored]: lines(['two']) };
+    const repository: Record<string, string> = {
+      '.agents/patches/a.patch': makePatch({ [vendored]: lines(['one']) }, after),
+    };
+    expect(
+      checkInternalReferences({
+        files: [vendored, '.agents/patches/a.patch'],
+        readSource: (path: string) => {
+          if (path in repository) return repository[path];
+          throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), {
+            code: 'EACCES',
+          });
+        },
+      }),
+    ).toEqual([
+      `${vendored}: this tracked file could not be read (EACCES), so it was not checked. Make it a readable regular file, then run the check again.`,
+    ]);
   });
 
   it('passes a repository whose tracked files hold no internal reference', () => {
@@ -148,7 +220,7 @@ describe('internal reference check', () => {
       'docs/guide/setup.md',
       'docs/guide/100%.md',
       'docs/guide/x(1).md',
-      'CONTRIBUTING.md',
+      '.agents/docs/issue-tracker.md',
     ]);
     const dead = (file: string, source: string) => findDeadLinks({ file, source, tracked });
     const message = deadMessage;
@@ -156,7 +228,7 @@ describe('internal reference check', () => {
     expect(
       dead(
         'AGENTS.md',
-        'Read [setup](./docs/guide/setup.md#start), [guides](docs/guide/), [contributing](<./CONTRIBUTING.md>), [odd](docs/guide/x(1).md) and [pct](docs/guide/100%.md).',
+        'Read [setup](./docs/guide/setup.md#start), [guides](docs/guide/), [filters](<./.agents/docs/issue-tracker.md>), [odd](docs/guide/x(1).md) and [pct](docs/guide/100%.md).',
       ),
     ).toEqual([]);
     expect(
@@ -251,6 +323,325 @@ describe('internal reference check', () => {
       deadMessage('AGENTS.md:1', './notes/y.md'),
       deadMessage('AGENTS.md:3', './notes/z.md'),
     ]);
+  });
+
+  it('reports the dead links a vendored-skill patch adds, at their lines in the patched file', () => {
+    const tracker = '.agents/docs/issue-tracker.md';
+    const patched = [
+      '[filters](../../docs/issue-tracker.md) and [gone](../../../notes/gone.md)',
+      '',
+      '- context [kept](../../../notes/context.md)',
+      '',
+      '    - deeper [x](../../../notes/x.md)',
+      '',
+      '[ref]:',
+      '  ../../../notes/ref.md',
+    ];
+    const before = {
+      [skill]: lines(['Old text.', '', '- context [kept](../../../notes/context.md)']),
+    };
+    const after = { [skill]: lines(patched) };
+
+    expect(check({ 'a.patch': makePatch(before, after) }, { ...after, [tracker]: '' })).toEqual([
+      deadMessage(added(1), '../../../notes/gone.md'),
+      deadMessage(added(5), '../../../notes/x.md'),
+      deadMessage(added(7), '../../../notes/ref.md'),
+    ]);
+  });
+
+  it('reads added lines in the context of the whole file, wherever git apply placed them', () => {
+    const fenced = makePatch(
+      { [skill]: lines(['```', '```', '', '[ref]:', '  ./notes/old.md']) },
+      { [skill]: lines(['```', '[a](./notes/a.md)', '```', '', '[ref]:', '  ./notes/ref.md']) },
+    );
+    expect(
+      check(
+        { 'a.patch': fenced },
+        { [skill]: lines(['```', '[a](./notes/a.md)', '```', '', '[ref]:', '  ./notes/ref.md']) },
+      ),
+    ).toEqual([deadMessage(added(6), './notes/ref.md')]);
+
+    const offset = makePatch(
+      { [skill]: lines(['one', 'two', 'three', 'kept', 'tail']) },
+      { [skill]: lines(['one', 'two', 'three', 'kept', '[a](./notes/a.md)', 'tail']) },
+    );
+    expect(
+      check(
+        { 'a.patch': offset },
+        {
+          [skill]: lines([
+            'new upstream',
+            'lines',
+            'one',
+            'two',
+            'three',
+            'kept',
+            '[a](./notes/a.md)',
+            'tail',
+          ]),
+        },
+      ),
+    ).toEqual([deadMessage(added(7), './notes/a.md')]);
+  });
+
+  it('reads patches that create, delete or rename a vendored file', () => {
+    const other = '.agents/skills/a/OTHER.md';
+    const body = ['one', 'two', 'three', '[up](./notes/up.md)'];
+
+    expect(
+      check(
+        { 'a.patch': makePatch({}, { [skill]: lines(['[a](./notes/a.md)']) }) },
+        {
+          [skill]: lines(['[a](./notes/a.md)']),
+        },
+      ),
+    ).toEqual([deadMessage(added(1), './notes/a.md')]);
+    expect(check({ 'a.patch': makePatch({ [other]: lines(body) }, {}) }, {})).toEqual([]);
+    expect(
+      check(
+        { 'a.patch': makePatch({ [other]: lines(body) }, { [skill]: lines(body) }) },
+        {
+          [skill]: lines(body),
+        },
+      ),
+    ).toEqual([]);
+    const edited = [...body, '[new](./notes/new.md)'];
+    expect(
+      check(
+        { 'a.patch': makePatch({ [other]: lines(body) }, { [skill]: lines(edited) }) },
+        {
+          [skill]: lines(edited),
+        },
+      ),
+    ).toEqual([deadMessage(added(5), './notes/new.md')]);
+  });
+
+  it('reports an added copy of a dead link at the added line, not at the upstream one', () => {
+    const before = ['intro', 'text', '[x](./notes/missing.md)'];
+    const after = ['[x](./notes/missing.md)', ...before];
+
+    expect(
+      check(
+        { 'a.patch': makePatch({ [skill]: lines(before) }, { [skill]: lines(after) }) },
+        {
+          [skill]: lines(after),
+        },
+      ),
+    ).toEqual([deadMessage(added(1), './notes/missing.md')]);
+  });
+
+  it('undoes patches in reverse order, so two patches can change one file', () => {
+    const upstream = ['one', 'two', 'three', 'four'];
+    const first = ['one', '[a](./notes/a.md)', 'three', 'four'];
+    const second = ['one', '[a](./notes/a.md)', '[b](./notes/b.md)', 'four'];
+
+    expect(
+      check(
+        {
+          'a.patch': makePatch({ [skill]: lines(upstream) }, { [skill]: lines(first) }),
+          'b.patch': makePatch({ [skill]: lines(first) }, { [skill]: lines(second) }),
+        },
+        { [skill]: lines(second) },
+      ),
+    ).toEqual([
+      deadMessage(added(2, 'a.patch'), './notes/a.md'),
+      deadMessage(added(3, 'b.patch'), './notes/b.md'),
+    ]);
+  });
+
+  it('refuses a patch that does not undo against the tracked files, with git reason', () => {
+    const patch = makePatch({ [skill]: lines(['one']) }, { [skill]: lines(['two']) });
+
+    expect(check({ 'a.patch': patch }, { [skill]: lines(['other']) })).toEqual([
+      matching.stringMatching(
+        /^\.agents\/patches\/a\.patch: does not apply in reverse to the tracked files under \.agents\/ \(error: .+\); rewrite the patch against them\.$/u,
+      ),
+    ]);
+    expect(check({ 'a.patch': 'not a patch\n' }, { [skill]: lines(['one']) })).toEqual([
+      matching.stringMatching(/^\.agents\/patches\/a\.patch: does not apply in reverse/u),
+    ]);
+  });
+
+  it('reports a link that a patch breaks without touching its line', () => {
+    const moved = '.agents/skills/a/deep/X.md';
+    const target = '.agents/skills/a/T.md';
+    expect(
+      check(
+        {
+          'a.patch': makePatch(
+            { '.agents/skills/a/X.md': lines(['[t](./T.md)']), [target]: '' },
+            { [moved]: lines(['[t](./T.md)']), [target]: '' },
+          ),
+        },
+        { [moved]: lines(['[t](./T.md)']), [target]: '' },
+      ),
+    ).toEqual([deadMessage(`${moved}:1, broken by .agents/patches/a.patch`, './T.md')]);
+    expect(
+      check(
+        {
+          'a.patch': makePatch(
+            { [skill]: lines(['[t](./T.md)']), [target]: '' },
+            { [skill]: lines(['[t](./T.md)']) },
+          ),
+        },
+        { [skill]: lines(['[t](./T.md)']) },
+      ),
+    ).toEqual([deadMessage(`${skill}:1, broken by .agents/patches/a.patch`, './T.md')]);
+    const fenced = ['intro', '```', '[a](./notes/a.md)', '```'];
+    const opened = ['intro', '', '[a](./notes/a.md)', '```'];
+    expect(
+      check(
+        { 'a.patch': makePatch({ [skill]: lines(fenced) }, { [skill]: lines(opened) }) },
+        { [skill]: lines(opened) },
+      ),
+    ).toEqual([deadMessage(`${skill}:3, broken by .agents/patches/a.patch`, './notes/a.md')]);
+  });
+
+  it('names the later patch that breaks a link an earlier patch left working', () => {
+    const target = '.agents/skills/a/T.md';
+    const link = ['one', 'two', 'three', '[t](./T.md)'];
+    const after = { [skill]: lines(link) };
+    expect(
+      check(
+        {
+          'a.patch': makePatch(
+            { [skill]: lines(link), [target]: 'x\n' },
+            { [skill]: lines(link), [target]: 'y\n' },
+          ),
+          'b.patch': makePatch({ [skill]: lines(link), [target]: 'y\n' }, after),
+        },
+        after,
+      ),
+    ).toEqual([deadMessage(`${skill}:4, broken by .agents/patches/b.patch`, './T.md')]);
+  });
+
+  it('names the patch whose change made the link dead, following the file through renames', () => {
+    const target = '.agents/skills/a/T.md';
+    const other = '.agents/skills/a/OTHER.md';
+    const renamed = '.agents/skills/a/Y.md';
+    const body = lines(['one', 'two', 'three', '[t](./T.md)']);
+    const broken = (file: string, line: number, patch: string) =>
+      deadMessage(`${file}:${line}, broken by .agents/patches/${patch}`, './T.md');
+
+    expect(
+      check(
+        {
+          'a.patch': makePatch({ [skill]: body, [target]: 'x\n' }, { [skill]: body }),
+          'b.patch': makePatch({ [other]: 'one\n' }, { [other]: 'two\n' }),
+        },
+        { [skill]: body, [other]: 'two\n' },
+      ),
+    ).toEqual([broken(skill, 4, 'a.patch')]);
+    expect(
+      check(
+        {
+          'a.patch': makePatch({ [skill]: body, [target]: 'x\n' }, { [skill]: body }),
+          'b.patch': makePatch({ [skill]: body }, { [renamed]: body }),
+        },
+        { [renamed]: body },
+      ),
+    ).toEqual([broken(renamed, 4, 'a.patch')]);
+    expect(
+      check(
+        {
+          'a.patch': makePatch({ [skill]: lines(['one']) }, { [skill]: body, [target]: 'x\n' }),
+          'b.patch': makePatch({ [skill]: body, [target]: 'x\n' }, { [skill]: body }),
+        },
+        { [skill]: body },
+      ),
+    ).toEqual([broken(skill, 4, 'b.patch')]);
+  });
+
+  it('compares a link with its own upstream line, not with a copy elsewhere in the file', () => {
+    const fenced = ['[a](./notes/a.md)', '', 'text', '```', '[a](./notes/a.md)', '```'];
+    const opened = ['[a](./notes/a.md)', '', 'text', '', '[a](./notes/a.md)', ''];
+    expect(
+      check(
+        { 'a.patch': makePatch({ [skill]: lines(fenced) }, { [skill]: lines(opened) }) },
+        { [skill]: lines(opened) },
+      ),
+    ).toEqual([deadMessage(`${skill}:5, broken by .agents/patches/a.patch`, './notes/a.md')]);
+
+    const other = '.agents/skills/a/OTHER.md';
+    const plain = ['[a](./notes/a.md)', '', 'text', '', '```', '[a](./notes/a.md)', '```'];
+    const unfenced = ['[a](./notes/a.md)', '', 'text', '', '', '[a](./notes/a.md)', ''];
+    expect(
+      check(
+        {
+          'a.patch': makePatch({ [other]: 'one\n' }, { [other]: 'two\n' }),
+          'b.patch': makePatch({ [skill]: lines(plain) }, { [skill]: lines(unfenced) }),
+        },
+        { [skill]: lines(unfenced), [other]: 'two\n' },
+      ),
+    ).toEqual([deadMessage(`${skill}:6, broken by .agents/patches/b.patch`, './notes/a.md')]);
+
+    const carriage = 'one\rtwo\n[gone](./notes/gone.md)\n';
+    expect(
+      check(
+        {
+          'a.patch': makePatch({ [skill]: 'one\rtwo\nthree\n' }, { [skill]: carriage }),
+        },
+        { [skill]: carriage },
+      ),
+    ).toEqual([deadMessage(added(2), './notes/gone.md')]);
+
+    const html = '<div>\r<a href="./notes/h.md">\n</div>\n';
+    const addedHtml = '<div>\r<a href="./notes/h.md">\n<a href="./notes/h.md">\n</div>\n';
+    expect(
+      check(
+        { 'a.patch': makePatch({ [skill]: html }, { [skill]: addedHtml }) },
+        { [skill]: addedHtml },
+      ),
+    ).toEqual([deadMessage(added(2), './notes/h.md')]);
+
+    const before = '.agents/skills/a/\u00e9.md';
+    const after = '.agents/skills/a/deep/\u00e9.md';
+    const text = lines(['one', 'two', '[gone](./notes/gone.md)']);
+    expect(
+      check({ 'a.patch': makePatch({ [before]: text }, { [after]: text }) }, { [after]: text }),
+    ).toEqual([]);
+  });
+
+  it('keeps every git command inside its scratch repository', () => {
+    const sentinel = mkdtempSync(join(tmpdir(), 'stendar-sentinel-'));
+    try {
+      writeFileSync(join(sentinel, 'keep.txt'), 'keep\n');
+      const git = (...args: string[]) =>
+        spawnSync('git', args, { cwd: sentinel, encoding: 'utf8', env: scratchEnv });
+      expect(git('init', '--quiet').status).toBe(0);
+      expect(git('add', 'keep.txt').status).toBe(0);
+      const before = { [skill]: lines(['one']) };
+      const after = { [skill]: lines(['[a](./notes/a.md)']) };
+      const patch = makePatch(before, after);
+      vi.stubEnv('GIT_DIR', join(sentinel, '.git'));
+      vi.stubEnv('GIT_INDEX_FILE', join(sentinel, '.git', 'index'));
+      vi.stubEnv('GIT_WORK_TREE', sentinel);
+      vi.stubEnv('GIT_ATTR_SOURCE', 'HEAD');
+      vi.stubEnv('GIT_NAMESPACE', 'other');
+      expect(check({ 'a.patch': patch }, after)).toEqual([deadMessage(added(1), './notes/a.md')]);
+      vi.unstubAllEnvs();
+      expect(git('ls-files').stdout).toBe('keep.txt\n');
+      expect(git('status', '--porcelain').stdout).toBe('A  keep.txt\n');
+    } finally {
+      rmSync(sentinel, { recursive: true, force: true });
+    }
+  });
+
+  it('checks the patches directly under the vendored patch folder, as refresh applies them', () => {
+    const vendored = '.agents/skills/arena/SKILL.md';
+    const after = { [vendored]: lines(['[a](./notes/a.md)']) };
+    const patch = makePatch({ [vendored]: lines(['one']) }, after);
+    const run = (repository: Record<string, string>) =>
+      checkInternalReferences({
+        files: Object.keys(repository),
+        readSource: (path: string) => repository[path],
+      });
+
+    expect(run({ ...after, '.agents/patches/a.patch': patch })).toEqual([
+      deadMessage(`${vendored}:1, added by .agents/patches/a.patch`, './notes/a.md'),
+    ]);
+    expect(run({ ...after, 'patches/library.patch': patch })).toEqual([]);
+    expect(run({ ...after, '.agents/patches/old/a.patch': patch })).toEqual([]);
   });
 
   it('numbers lines after a lone carriage return the same way for every finding', () => {

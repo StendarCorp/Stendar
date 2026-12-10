@@ -37,7 +37,7 @@
     ".woff",
     ".woff2"
   ],
-  "nontechnicalNames": [".gitkeep"],
+  "nontechnicalNames": [".gitkeep", ".claude/skills"],
   "formats": [
     {
       "name": "javascript",
@@ -119,9 +119,12 @@
       "README.md",
       "CONTRIBUTING.md",
       "SECURITY.md",
-      ".github/PULL_REQUEST_TEMPLATE.md"
+      ".github/PULL_REQUEST_TEMPLATE.md",
+      ".claude/agents/poteto-agent.md",
+      ".claude/agents/comment-sicko.md",
+      ".agents/docs/issue-tracker.md"
     ],
-    "allowedRoots": ["docs"],
+    "allowedRoots": ["docs", ".agents/skills"],
     "packageReadmeName": "README.md"
   }
 }

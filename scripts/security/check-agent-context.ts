@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withoutRepositoryEnvironment } from './git-environment.ts';
 
-const rootBudgetBytes = 122;
+const rootBudgetBytes = 3072;
 const agentFile = /(?:^|\/)(?:AGENTS(?:\.override)?\.md|CLAUDE(?:\.local)?\.md|\.cursorrules)$/iu;
 const agentDirectory =
   /(?:^|\/)(?:\.cursor\/rules|\.(?:agents|codex)\/skills|\.claude\/(?:agents|commands|rules|skills)|\.github\/(?:instructions|skills|agents))(?:\/|$)/iu;
@@ -25,11 +25,22 @@ export function agentContextIssues(root: string, tracked: readonly string[]): st
     if (name === 'CLAUDE.md' && bytes.toString('utf8').trim() !== '@AGENTS.md')
       issues.push('CLAUDE.md must import AGENTS.md');
   }
+  const adapter = '.claude/skills';
+  const adapterPath = join(root, adapter);
+  if (
+    !tracked.includes(adapter) ||
+    !lstatSync(adapterPath, { throwIfNoEntry: false })?.isSymbolicLink() ||
+    readlinkSync(adapterPath) !== '../.agents/skills'
+  )
+    issues.push('.claude/skills must link to ../.agents/skills');
   for (const file of tracked) {
-    if (file === 'AGENTS.md' || file === 'CLAUDE.md') continue;
+    if (file === 'AGENTS.md' || file === 'CLAUDE.md' || file === adapter) continue;
+    const relativeToCatalog = file.startsWith('.agents/skills/')
+      ? file.slice('.agents/skills/'.length)
+      : file;
     if (
       agentFile.test(file) ||
-      agentDirectory.test(file) ||
+      (agentDirectory.test(relativeToCatalog) && !/^\.claude\/agents\/[\w-]+\.md$/u.test(file)) ||
       file === '.github/copilot-instructions.md'
     )
       issues.push(`Unexpected instruction loader: ${file}`);

@@ -33,12 +33,20 @@ gh api 'repos/{owner}/{repo}/issues/123' --jq 'select(.author_association == "OW
 gh api 'repos/{owner}/{repo}/issues/123/comments' --paginate --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | {body}'
 ```
 
-On a maintainer's pull request these sessions may also read reviews and review comments from apps the maintainers installed.
+On a maintainer's pull request these sessions may also read reviews and review comments from apps the maintainers installed. For a dependency update, independently find the version in the package registry and make the bump on a maintainer branch. Keep the outside branch, title and release notes out of that session.
 
 ## Follow checks and the merge queue
 
 Open the **Checks** tab on your pull request to see its automated results.
 When your pull request is in the merge queue, use the merge queue link at the bottom of the **Conversation** tab to see its queue status. The queue checks the proposed merge with the latest `main`. [GitHub's guide to viewing merge queues](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue#viewing-merge-queues)
+
+## Maintainer delivery
+
+For scoped work in StendarCorp/Stendar, maintainers authorize agents to commit on a feature branch, push it, open a pull request and queue it after the required checks and reviews pass. Direct pushes to `main`, changes to Git configuration, publication, signing and releases are outside that grant.
+
+Before opening a PR, get independent standards and spec review and the [Warden review](./.agents/skills/warden-check/SKILL.md#when-to-run) when selected. Verify the final head against the live base with `pnpm verify:change`. Before enqueueing, check that the PR is maintainer-authored, the secret scan and required checks passed, reviews cover the current change, and no hold, scope drift or overlapping PR blocks admission. Use the queue with `expectedHeadOid` set to the reviewed head.
+
+Record the reviewed head and the tested merge group's base, candidate, tree and check links on the PR. Confirm the candidate has one parent equal to the group base and that GitHub is its committer and verifies its signature. Refresh the evidence if GitHub replaces the group. After merge, confirm the reported commit is on `origin/main` and has the tested tree, the same single parent, GitHub committer and verified signature. Record that commit separately.
 
 ## Sign the contributor licence agreement
 

@@ -45,7 +45,7 @@ describe('docs style: headings use sentence case', () => {
       { line: 3, message: matching.stringContaining('capitalizes "From", "The", "Repository"') },
     ]);
     expect(headingsIn('# Run From here\n')[0]?.message).toContain(
-      'use sentence case or add a proper name to properNames in scripts/open-source/check-docs-style.ts',
+      'use sentence case, as AGENTS.md "Writing" asks, or add a proper name to properNames in scripts/open-source/check-docs-style.ts',
     );
   });
 
@@ -198,11 +198,12 @@ describe('docs style: user documentation calls the model an agent, not an AI age
 });
 
 describe('docs style: tracked prose', () => {
-  it('reads tracked Markdown and MDX files and skips vendored licence notices', () => {
+  it('reads tracked Markdown and MDX files and skips agent skill folders', () => {
     const root = repositoryWith({
       'README.md': '# Stendar\n',
       'docs/page.mdx': '# Page Title\n',
-      '.agents/third-party/example/README.md': '# Upstream Project\n',
+      '.agents/skills/a/SKILL.md': '# Skill Title\n',
+      '.claude/notes.md': '# Claude Title\n',
     });
     expect(findDocsStyleViolations(root)).toEqual([
       { file: 'docs/page.mdx', line: 1, message: matching.stringContaining('"Title"') },

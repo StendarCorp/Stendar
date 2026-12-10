@@ -36,6 +36,10 @@ const workspaceWideInputs = [
 
 const rootFileReaders = [
   {
+    reads: (file: string) => file.startsWith('.agents/skills/verify-stendar/'),
+    packages: ['@stendar/verify-stendar'],
+  },
+  {
     reads: (file: string) => registrationInventoryInputs.includes(file),
     packages: ['local-runtime', '@stendar/verification-venue'],
   },
@@ -92,6 +96,7 @@ const unreadRootPaths = [
   'scripts/ci/',
   'scripts/open-source/',
   'scripts/security/',
+  'scripts/skills/',
   'tests/integration/',
   '.gitignore',
   '.gitleaks.toml',

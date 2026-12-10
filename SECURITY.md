@@ -309,7 +309,7 @@ The publishing job attests to the tarball's build provenance on GitHub. Before u
 
 ## Dependency reviews
 
-Each review here is the documented security review that the supply-chain controls require for a dependency build script. It records the facts of the reviewed version. pnpm 11.27.0 and later put build work that a patch adds through `allowBuilds`, and the root `package.json` pins a version at or above it. A patch that adds or changes a lifecycle script, a `binding.gyp`, the `gypfile` field, or a file under `.hooks/` is a build-script change and needs this review. The [patch review records](./scripts/security/reviewed-gypfile-patches.tsv) bind each approved `gypfile` change to its patch path, raw-byte SHA-256 and the commit containing its review.
+Each review here is the documented security review that the supply-chain controls require for a dependency build script. It records the facts of the reviewed version. pnpm 11.27.0 and later put build work that a patch adds through `allowBuilds`, and the root `package.json` pins a version at or above it. A patch that adds or changes a lifecycle script, a `binding.gyp`, the `gypfile` field, or a file under `.hooks/` is a build-script change and needs this review. The [patch review records](./scripts/security/reviewed-gypfile-patches.tsv) record the patch path and raw-byte SHA-256 that the scanner checks for each approved `gypfile` change. The maintainer cites the review commit. The scanner checks the format of that citation.
 
 ### better-sqlite3-multiple-ciphers 13.0.3
 

@@ -1,0 +1,26 @@
+{
+  "sources": {
+    "pstack": {
+      "repository": "https://github.com/cursor/plugins",
+      "manifest": ".agents/pstack.json",
+      "license": ".agents/LICENSE",
+      "notice": ".agents/third-party/pstack/README.md",
+      "skills": ["no-comments"]
+    },
+    "mattpocock": {
+      "repository": "https://github.com/mattpocock/skills",
+      "license": ".agents/third-party/mattpocock-skills/LICENSE",
+      "notice": ".agents/third-party/mattpocock-skills/README.md",
+      "skills": ["code-review"]
+    },
+    "caldoai": {
+      "repository": "https://github.com/caldoai/skills",
+      "license": ".agents/third-party/caldoai-skills/LICENSE",
+      "notice": ".agents/third-party/caldoai-skills/README.md",
+      "skills": ["prune-tests"]
+    },
+    "stendar": {
+      "skills": ["formal-model", "prune-stendar-tests", "verify-stendar", "warden-check"]
+    }
+  }
+}

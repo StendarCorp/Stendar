@@ -394,7 +394,11 @@ const authoredFilesCheckSources = repositoryImportClosure(
 
 function scannerRepository() {
   const repo = repository();
-  for (const path of [...authoredFilesCheckSources, 'scripts/security/authored-files.json']) {
+  for (const path of [
+    ...authoredFilesCheckSources,
+    'scripts/security/authored-files.json',
+    '.agents/pstack.json',
+  ]) {
     repo.write(path, readFileSync(join(workspaceRoot, path), 'utf8'));
   }
   repo.write('.gitignore', '/node_modules\n');
