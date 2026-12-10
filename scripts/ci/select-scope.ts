@@ -45,12 +45,6 @@ const rootFileReaders = [
   },
 ];
 
-const doctorTestInputs = new Set([
-  'docs/src/generated/doctor-causes.json',
-  'interfaces/cli/src/integration/doctor.ts',
-  'interfaces/cli/src/integration/daemon-launch.ts',
-]);
-
 const productSourceRoots = new Set([
   'ai',
   'apps',
@@ -135,10 +129,7 @@ export function selectCiScope(options: {
   if (!usesAffectedScope(event)) return fullScope;
   const added = new Set<string>();
   for (const file of changed) {
-    if (insidePackage(file, packages)) {
-      if (doctorTestInputs.has(file)) added.add('local-runtime');
-      continue;
-    }
+    if (insidePackage(file, packages)) continue;
     if (listed(workspaceWideInputs, file)) return fullScope;
     const readers = rootFileReaders.filter((reader) => reader.reads(file));
     const scans = repositoryScans.filter((scan) => scan.scans(file));
@@ -154,6 +145,11 @@ export function selectCiScope(options: {
       'scripts/ci/select-scope.ts requires the affected package graph. Pass affectedPackages from packageGraph(["--affected"]); do not fall back to an empty list, which would skip affected packages.',
     );
   }
+  if (
+    affectedPackages.includes('@stendar/cli') ||
+    changed.includes('docs/src/content/docs/guides/troubleshooting.md')
+  )
+    added.add('local-runtime');
   const readingPackages = [...added].sort();
   if (readingPackages.some((name) => !packages.some((pkg) => pkg.name === name))) return fullScope;
   return {

@@ -13,6 +13,7 @@ const registration =
 const originalScenario =
   "const observe = async (context) => context.runCli(['status']);\nexport const demoScenario = { name: 'demo', phases: { mutation: observe } };\n";
 const scenario = 'tooling/verify-stendar/src/scenarios/demo.ts';
+const featureMap = '.agents/skills/verify-stendar/features/demo.md';
 const repositories: string[] = [];
 const httpLauncher = 'ai/mcp/src/bin/streamable-http.ts';
 const stdioLauncher = 'ai/mcp/src/bin/stdio.ts';
@@ -88,6 +89,7 @@ function repository(
   write(stdioLauncher, stdioFixture);
   write(registry, registration);
   write(scenario, originalScenario);
+  write(featureMap, '# Demo\nCheck status.\n');
   const base = commit();
   const check = (head: string) =>
     runFeatureVerificationCheck({
@@ -272,10 +274,38 @@ describe('feature changes the runtime verifier must cover', () => {
       commandsV1.replace("--json');", "--json');\n  program.command('demo');"),
     );
     repo.write(scenario, originalScenario.replace("['status']", "['demo']"));
+    repo.write('.agents/skills/verify-stendar/features/other.md', '# Other');
+    expect(repo.check(repo.commit()).failures).toHaveLength(1);
+    repo.write(featureMap, '# Demo\nRun the demo command.\n');
     expect(repo.check(repo.commit())).toMatchObject({
       changedScenarios: [scenario],
       failures: [],
     });
+  });
+
+  it('recognizes an imported phase implementation and ignores unrelated exports beside it', () => {
+    const repo = repository();
+    const helper = 'tooling/verify-stendar/src/exercise.ts';
+    const phase = originalScenario.slice(originalScenario.indexOf('export const demoScenario'));
+    const helperV1 =
+      "export const exercise = async (ctx) => ctx.runCli(['status']);\nexport const other = () => 1;\n";
+    repo.write(scenario, "import { exercise as observe } from '../exercise.js';\n" + phase);
+    repo.write(helper, helperV1);
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nRun with demo mode.\n');
+    repo.write(helper, helperV1.replace('=> 1', '=> 2'));
+    const check = (head: string) =>
+      runFeatureVerificationCheck({
+        cwd: repo.cwd,
+        base,
+        mergeBase: base,
+        head,
+        changedPaths: [stdioLauncher, featureMap, helper],
+      });
+    expect(check(repo.commit()).failures).toHaveLength(1);
+    repo.write(helper, helperV1.replace("['status']", "['--demo-mode']"));
+    expect(check(repo.commit())).toMatchObject({ changedScenarios: [scenario], failures: [] });
   });
 
   it('exits unsuccessfully for an uncovered CI revision and successfully after a registered phase exercises the change', () => {
@@ -288,7 +318,58 @@ describe('feature changes the runtime verifier must cover', () => {
     expect(uncovered.status).toBe(1);
     expect(uncovered.stderr).toContain('MCP launcher flag declarations');
     repo.write(scenario, originalScenario.replace("['status']", "['--demo-mode']"));
+    repo.write(featureMap, '# Demo\nRun with demo mode.\n');
     expect(run(repo.commit()).status).toBe(0);
+  });
+
+  it('accepts only a nonempty exemption line from a merge queue squash body', () => {
+    const repo = repository();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    const header = ['feat(mcp): add demo (#1)', '', '* feat(mcp): add demo', ''];
+    const laterCommit = ['', '* docs: update usage'];
+    const rejected = repo.commit(
+      [
+        ...header,
+        'Verifier-Exemption: ',
+        'Ordinary prose mentioning Verifier-Exemption: demo',
+        ...laterCommit,
+      ].join('\n'),
+    );
+    expect(repo.check(rejected).exemptions).toEqual([]);
+    expect(repo.check(rejected).failures).toHaveLength(1);
+    repo.write('README.md', 'Demo');
+    const accepted = repo.commit(
+      [
+        ...header,
+        'Verifier-Exemption: existing coverage exercises the option',
+        ...laterCommit,
+      ].join('\n'),
+    );
+    expect(repo.check(accepted)).toMatchObject({
+      exemptions: ['existing coverage exercises the option'],
+      failures: [],
+    });
+  });
+
+  it('checks each queued squash independently, including an earlier uncovered change', () => {
+    const repo = repository();
+    const cli = fileURLToPath(new URL('../ci/feature-verification.ts', import.meta.url));
+    repo.write(httpLauncher, httpFixture.replace('credential:', 'account:'));
+    const first = repo.commit('feat(mcp): change HTTP option (#1)');
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    const second = repo.commit(
+      'feat(mcp): change stdio option (#2)\n\nVerifier-Exemption: the stdio fixture covers the new name',
+    );
+    const run = (base: string, head: string) =>
+      spawnSync(process.execPath, [cli, base, head], {
+        cwd: repo.cwd,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_EVENT_NAME: 'merge_group' },
+      });
+    expect(run(first, second).status).toBe(0);
+    const group = run(repo.base, second);
+    expect(group.status).toBe(1);
+    expect(group.stderr).toContain(httpLauncher);
   });
 
   it('passes a new command whose commit gives a reason the verifier needs no change', () => {

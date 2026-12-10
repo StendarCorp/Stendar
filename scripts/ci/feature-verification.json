@@ -1,4 +1,5 @@
 {
+  "featureMapRoot": ".agents/skills/verify-stendar/features",
   "scenarioRoot": "tooling/verify-stendar/src/scenarios",
   "exemptionTrailer": "Verifier-Exemption",
   "excludedRoots": ["tooling"],

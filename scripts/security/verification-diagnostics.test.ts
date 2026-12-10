@@ -645,7 +645,7 @@ const runVerifierStep = ({
   pathVariable?: string;
   runnerTemp?: string;
 }) => {
-  const helpers = join(root, 'tooling/verify-stendar');
+  const helpers = join(root, '.agents/skills/verify-stendar/helpers');
   mkdirSync(helpers, { recursive: true });
   mkdirSync(join(root, 'scripts/ci'), { recursive: true });
   writeFileSync(
@@ -756,7 +756,7 @@ describe('CI helper refusal annotation', () => {
     const execution = runVerifierStep({
       root: f.root,
       verifier: readFileSync(
-        new URL('../../tooling/verify-stendar/verify-stendar.sh', import.meta.url),
+        new URL('../../.agents/skills/verify-stendar/helpers/verify-stendar.sh', import.meta.url),
         'utf8',
       ),
       pathVariable: `${bin}${delimiter}${commandPath}`,

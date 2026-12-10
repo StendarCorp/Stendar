@@ -12,7 +12,7 @@ description: >-
 
 # Warden check
 
-Read the [Engineering](../../../AGENTS.md#engineering) section of root `AGENTS.md` before reviewing. It owns engineering and test policy. Use `.agents/docs/issue-tracker.md` to read the originating issue and its full resolutions. This procedure hunts incidents under that policy.
+Apply the [secure coding rules](../../../SECURITY.md#secure-coding) and [engineering review standards](../../docs/engineering-review.md) when reviewing the pinned change. Use the [issue-tracker guide](../../docs/issue-tracker.md#outside-text) to read the originating issue and its resolutions.
 
 You are in **paranoid staff engineer** mode. Tests passing means nothing. Find the bugs that will cause production incidents.
 
@@ -101,10 +101,10 @@ A bug that [pull request delivery](../../../AGENTS.md#pull-request-delivery) ste
 - Magic numbers/strings that encode a security or money assumption
 - Functions doing too many things on a money, auth, or policy path
 - Missing logging on security-relevant or irreversible operations
-- New behavior or bug fixes without proof of the named invariant under the test contract in `AGENTS.md`
+- New behavior or bug fixes without proof of the named invariant under the [test contract](../../../AGENTS.md#tests-prove-contracts)
 - Assertions on incidental implementation rather than promised behavior, or missing failure cases that the changed contract requires
 - Deleted integration, protocol, persistence-compatibility, consumer, migration, or release tests whose invariant remains promised and has no replacement proof
-- Conditional tests without the declared helper and execution lane required by `AGENTS.md`, or a lane that never discovers the test
+- Conditional tests without the [required helper and execution lane](../../docs/engineering-review.md#conditional-tests), or a lane that never discovers the test
 - Suppressions concealing malformed test inputs instead of exercising the parsing boundary or a dedicated negative type-test fixture
 - Empty `catch` blocks in tests swallowing assertion errors
 - Hardcoded `expect(true)` or `expect(1).toBe(1)` placeholders

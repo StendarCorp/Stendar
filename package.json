@@ -64,6 +64,7 @@
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "catalog:",
     "effect": "4.0.0-rc.112",
+    "github-slugger": "2.0.0",
     "istanbul-lib-coverage": "^3.2.2",
     "js-yaml": "4.3.2",
     "knip": "catalog:",

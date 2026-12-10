@@ -275,6 +275,9 @@ jobs:
       - name: Check dependency licences
         run: corepack pnpm check:licenses
 
+      - name: Check internal Markdown references
+        run: corepack pnpm check:internal-references
+
       - name: Check agent skill sources
         run: corepack pnpm skills:check-sources
 
@@ -708,7 +711,7 @@ jobs:
           set +e
           started=$SECONDS
           helper_output=$(mktemp "$RUNNER_TEMP/stendar-verifier-output.XXXXXXXX" 2>/dev/null) || helper_output=/dev/null
-          bash tooling/verify-stendar/verify-stendar.sh --gate >"$helper_output" 2>&1
+          bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate >"$helper_output" 2>&1
           verifier_exit=$?
           node scripts/ci/verification-diagnostics.ts --record-execution "$verifier_exit" "$(((SECONDS - started) * 1000))" 2>/dev/null
           record_exit=$?
@@ -931,7 +934,7 @@ jobs:
           STENDAR_VERIFY_INSTALLED_BIN: ${{ runner.temp }}/release-installed-home/.local/bin
           STENDAR_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/stendar-installed-verifier-evidence
         shell: bash
-        run: bash tooling/verify-stendar/verify-stendar.sh --gate
+        run: bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15

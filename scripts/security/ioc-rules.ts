@@ -42,7 +42,7 @@ export type IocScanResult<Metadata> = {
 
 export type PackageFreePatchedDependencies =
   | { readonly kind: 'unreadable'; readonly line: number }
-  | { readonly kind: 'read'; readonly targets: string[] };
+  | { readonly kind: 'read'; readonly targets: ReadonlyMap<string, string> };
 
 type DropperMatch = {
   readonly ruleId: string;
@@ -134,7 +134,13 @@ const HUNK_LINE_SIDES: { readonly [prefix: string]: 'added' | 'removed' } = {
   '+': 'added',
   '-': 'removed',
 };
-const PATCH_REVIEWS_FILE = 'scripts/security/reviewed-gypfile-patches.tsv';
+const MARKDOWN_HEADING_LINE = /^[ \t]*(?:#{1,6}(?:[ \t]|$)|=+[ \t]*$|-+[ \t]*$)/;
+const REVIEW_ENTRY_HEADING = /^### \S.*$/;
+const REVIEW_PREFIX_UNREADABLE =
+  /^ {0,3}(?:`{3}`*|~{3}~*|<)|<!--|-->|[\u0000\r\u0085\u2028\u2029\uFEFF\uFFFD]/m;
+const REVIEW_SECTION_UNREADABLE = /<|`{3}|~{3}/;
+const LINE_OUTSIDE_LIST_ITEM_CONTENT = /^ ?[^ \t]/;
+const BLANK_LINE = /^[ \t]*$/;
 const PATCH_LIFECYCLE_MESSAGES: {
   readonly [Kind in PatchLifecycleKind]: (match: PatchLifecycleMatch) => string;
 } = {
@@ -327,8 +333,7 @@ export function scanPatchesForIocs(repoRoot: string): IocScanResult<{ readonly r
       }),
     );
   }
-  const targets =
-    workspace?.kind === 'read' ? workspace.targets.map((target) => path.resolve(root, target)) : [];
+  const targets = workspace?.kind === 'read' ? workspace.targets : new Map<string, string>();
   findings.push(...scanPatchFiles(root, targets));
   return { findings: dedupeFindings(findings), metadata: { repoRoot: root, skipped: [] } };
 }
@@ -355,10 +360,10 @@ const YAML_NON_STRING_PLAIN_SCALARS = [
 export function readPackageFreePatchedDependencies(
   workspaceYaml: string,
 ): PackageFreePatchedDependencies {
-  const targets: string[] = [];
+  const targets = new Map<string, string>();
   let sawTopLevelKey = false;
   let sawPatchedDependencies = false;
-  let block: { indent: number | null; keys: Set<string> } | null = null;
+  let block: { indent: number | null } | null = null;
 
   for (const [index, rawLine] of workspaceYaml.split('\n').entries()) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
@@ -383,7 +388,7 @@ export function readPackageFreePatchedDependencies(
           return unreadable;
         }
         sawPatchedDependencies = true;
-        block = { indent: null, keys: new Set<string>() };
+        block = { indent: null };
       }
       continue;
     }
@@ -411,14 +416,13 @@ export function readPackageFreePatchedDependencies(
       (block.indent !== null && indent !== block.indent) ||
       key === undefined ||
       target === undefined ||
-      block.keys.has(key) ||
+      targets.has(key) ||
       (plainTarget !== undefined && !isPackageFreePlainString(plainTarget))
     ) {
       return unreadable;
     }
     block.indent = indent;
-    block.keys.add(key);
-    targets.push(target);
+    targets.set(key, target);
   }
 
   return { kind: 'read', targets };
@@ -665,7 +669,7 @@ function detectPackageManifestIocs(relativePath: string, manifest: JsonRecord): 
 
 function scanWorkspaceDependencies(root: string): {
   findings: IocFinding[];
-  patchTargets: string[];
+  patchTargets: ReadonlyMap<string, string>;
 } {
   const relativePath = 'pnpm-workspace.yaml';
   const findings: IocFinding[] = [];
@@ -675,7 +679,7 @@ function scanWorkspaceDependencies(root: string): {
   if (workspace) {
     findings.push(...detectGitAndTarballDependencies(relativePath, workspace));
   }
-  const patchTargets = readPatchedDependencyTargets(root, workspace, relativePath, findings);
+  const patchTargets = readPatchedDependencyTargets(workspace, relativePath, findings);
   if (workspace && read.kind === 'read') {
     findings.push(...crossCheckPackageFreeReader(read.text, workspace, relativePath));
   }
@@ -710,11 +714,13 @@ function crossCheckPackageFreeReader(
   ];
 }
 
-function sameTargets(left: readonly string[], right: readonly string[]): boolean {
-  const sortedRight = [...right].sort();
+function sameTargets(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>,
+): boolean {
   return (
-    left.length === right.length &&
-    [...left].sort().every((target, index) => target === sortedRight[index])
+    left.size === right.size &&
+    [...left].every(([selector, target]) => right.get(selector) === target)
   );
 }
 
@@ -757,27 +763,28 @@ function createConfigurationUnreadableFinding(
 }
 
 function readPatchedDependencyTargets(
-  root: string,
   workspace: JsonRecord | null,
   relativePath: string,
   findings: IocFinding[],
-): string[] {
+): ReadonlyMap<string, string> {
   const { targets, isValid } = patchedDependencyStringTargets(workspace);
   if (!isValid) {
     findings.push(createConfigurationUnreadableFinding(relativePath));
   }
-  return targets.map((target) => path.resolve(root, target));
+  return targets;
 }
 
 function patchedDependencyStringTargets(workspace: JsonRecord | null): {
-  targets: string[];
+  targets: ReadonlyMap<string, string>;
   isValid: boolean;
 } {
   const patchedDependencies = workspace?.patchedDependencies ?? {};
   const isMapping = isRecord(patchedDependencies) && !Array.isArray(patchedDependencies);
-  const values = isMapping ? Object.values(patchedDependencies) : [];
-  const targets = values.filter((target): target is string => typeof target === 'string');
-  return { targets, isValid: isMapping && targets.length === values.length };
+  const entries = isMapping ? Object.entries(patchedDependencies) : [];
+  const targets = new Map(
+    entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  );
+  return { targets, isValid: isMapping && targets.size === entries.length };
 }
 
 function scanLockfile(root: string): IocFinding[] {
@@ -909,7 +916,10 @@ function readRequiredLockfile(
   }
 }
 
-function scanDropperSurfaces(root: string, patchTargets: readonly string[]): IocFinding[] {
+function scanDropperSurfaces(
+  root: string,
+  patchTargets: ReadonlyMap<string, string>,
+): IocFinding[] {
   const findings: IocFinding[] = [];
   const taskWalk = findFiles(root, {
     includeFile: (filePath) =>
@@ -959,16 +969,21 @@ function scanDropperSurfaces(root: string, patchTargets: readonly string[]): Ioc
   return dedupeFindings(findings);
 }
 
-function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFinding[] {
+function scanPatchFiles(root: string, patchTargets: ReadonlyMap<string, string>): IocFinding[] {
   const findings: IocFinding[] = [];
   const patchEntries = findPatchEntries(path.join(root, 'patches'));
-  const reviewedPatches = readReviewedGypfilePatches(root);
+  const reviewedPatches = readReviewedPatches(root, patchTargets);
+  const selectorsByPath = new Map<string, string[]>();
+  for (const [selector, target] of patchTargets) {
+    const file = path.resolve(root, target);
+    selectorsByPath.set(file, [...(selectorsByPath.get(file) ?? []), selector]);
+  }
 
   for (const entryPath of patchEntries.unscannable) {
     findings.push(createUnreadableSurfaceFinding(toRepoPath(root, entryPath)));
   }
 
-  for (const filePath of new Set([...patchEntries.files, ...patchTargets])) {
+  for (const filePath of new Set([...patchEntries.files, ...selectorsByPath.keys()])) {
     const relativePath = toRepoPath(root, filePath);
     const read = safeReadFile(filePath);
     if (read.kind === 'unreadable') {
@@ -978,8 +993,11 @@ function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFindi
     const { bytes } = read;
 
     const text = bytes.toString('utf8');
-    const reviewed =
-      reviewedPatches.get(relativePath) === createHash('sha256').update(bytes).digest('hex');
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const reviewed = selectorsByPath.get(filePath)?.every((selector) => {
+      const approval = reviewedPatches.get(selector);
+      return approval?.patchPath === relativePath && approval.digest === digest;
+    });
     findings.push(...dropperPatternFindings(text, relativePath));
     for (const match of detectPatchLifecycleScripts(text)) {
       if (match.kind === 'gypfile-key' && reviewed) {
@@ -1001,41 +1019,72 @@ function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFindi
   return findings;
 }
 
-function readReviewedGypfilePatches(root: string): ReadonlyMap<string, string> {
-  const file = path.join(root, PATCH_REVIEWS_FILE);
+interface PatchApproval {
+  readonly patchPath: string;
+  readonly digest: string;
+}
+
+function readReviewedPatches(
+  root: string,
+  activePatches: ReadonlyMap<string, string>,
+): ReadonlyMap<string, PatchApproval> {
+  const approvals = new Map<string, PatchApproval>();
+  const file = path.join(root, 'SECURITY.md');
   try {
-    if (fs.realpathSync(file) !== path.join(fs.realpathSync(root), PATCH_REVIEWS_FILE)) {
-      return new Map();
-    }
+    if (!fs.lstatSync(file).isFile()) return approvals;
   } catch {
-    return new Map();
+    return approvals;
   }
   const read = safeReadText(file);
-  if (read.kind === 'unreadable') return new Map();
-
-  const [header, ...rows] = read.text.replace(/\r?\n$/u, '').split(/\r?\n/u);
-  if (header !== 'patchPath\tsha256\treviewCommit') return new Map();
-
-  const approvals = new Map<string, string>();
-  for (const row of rows) {
-    const fields = row.split('\t');
-    const [patch, hash, reviewCommit] = fields;
-    if (
-      fields.length !== 3 ||
-      !patch ||
-      !hash ||
-      !reviewCommit ||
-      path.posix.normalize(patch) !== patch ||
-      path.posix.isAbsolute(patch) ||
-      patch.startsWith('../') ||
-      !patch.endsWith('.patch') ||
-      patch.includes('\\') ||
-      !/^[a-f0-9]{64}$/u.test(hash) ||
-      !/^[a-f0-9]{40}$/u.test(reviewCommit) ||
-      approvals.has(patch)
-    )
+  if (read.kind === 'unreadable') {
+    return approvals;
+  }
+  const { text } = read;
+  const sections = text.replace(/\r\n/g, '\n').split(/^## /m);
+  const reviews = sections.slice(1).filter((section) => section.startsWith('Dependency reviews\n'));
+  if (reviews.length !== 1) {
+    return approvals;
+  }
+  const review = reviews[0] ?? '';
+  const prefix = sections.slice(0, sections.indexOf(review) + 1).join('## ');
+  if (REVIEW_PREFIX_UNREADABLE.test(prefix) || REVIEW_SECTION_UNREADABLE.test(review)) {
+    return approvals;
+  }
+  let selector: string | undefined;
+  let patchPath: string | undefined;
+  const lines = review.split('\n');
+  for (const [index, line] of lines.entries()) {
+    if (MARKDOWN_HEADING_LINE.test(line) && !REVIEW_ENTRY_HEADING.test(line)) {
       return new Map();
-    approvals.set(patch, hash);
+    }
+    if (line.startsWith('###')) {
+      const entry = /^### (\S+) (\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)$/u.exec(line);
+      selector = entry ? `${entry[1]}@${entry[2]}` : undefined;
+      patchPath = undefined;
+    } else if (LINE_OUTSIDE_LIST_ITEM_CONTENT.test(line)) {
+      patchPath = selector ? /^- \*\*Patch\.\*\* `([^`]+\.patch)` \S/u.exec(line)?.[1] : undefined;
+    }
+    if (
+      selector &&
+      activePatches.has(selector) &&
+      line.trimStart().startsWith('Reviewed patch SHA-256:')
+    ) {
+      const match = line.match(/^  Reviewed patch SHA-256: `([a-f0-9]{64})`$/);
+      const ownParagraph =
+        BLANK_LINE.test(String(lines[index - 1])) && BLANK_LINE.test(lines[index + 1] ?? '');
+      const hash = match?.[1];
+      if (
+        !patchPath ||
+        patchPath.startsWith('../') ||
+        path.posix.isAbsolute(patchPath) ||
+        hash === undefined ||
+        !ownParagraph ||
+        approvals.has(selector)
+      ) {
+        return new Map();
+      }
+      approvals.set(selector, { patchPath, digest: hash });
+    }
   }
   return approvals;
 }

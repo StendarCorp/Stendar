@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-import { markdown, publishedMarkdownTree } from '../../docs/src/lib/reference-tables.ts';
 import { docsPages, readDocsPage } from './docs-pages.ts';
 
 const repositoryRoot = new URL('../../', import.meta.url);
@@ -112,12 +111,7 @@ const listedTools = (page: string): string[] =>
     name === undefined ? [] : [name],
   );
 
-const referenceMarkdown = (body: string) => markdown.stringify(publishedMarkdownTree(body));
-
-const pagesListingTools = () =>
-  docsPages()
-    .map((page) => ({ ...page, text: referenceMarkdown(page.text) }))
-    .filter(({ text }) => listedTools(text).length > 0);
+const pagesListingTools = () => docsPages().filter(({ text }) => listedTools(text).length > 0);
 
 describe('docs: the MCP tools match the tools the MCP server registers', () => {
   const tools = registeredTools();
@@ -130,9 +124,7 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
   });
 
   it('lists exactly the agent tools on the page that owns the tool list', () => {
-    expect(listedTools(referenceMarkdown(readDocsPage(toolListOwner))).toSorted()).toEqual(
-      agentTools.toSorted(),
-    );
+    expect(listedTools(readDocsPage(toolListOwner)).toSorted()).toEqual(agentTools.toSorted());
   });
 
   it('lists exactly the agent tools and names every app-only tool on each page that lists tools', () => {
@@ -144,14 +136,17 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
     }
   });
 
-  it('tells the reader that planning moves no money and that proposing can execute the action immediately', () => {
-    const rows = referenceMarkdown(readDocsPage(toolListOwner)).split('\n');
-    expect(rows.find((line) => /^\|\s*`stendar_exchange_plan`/.test(line))).toContain(
-      'moves no money',
-    );
-    expect(rows.find((line) => /^\|\s*`stendar_plan_propose`/.test(line))).toContain(
-      'may execute at once',
-    );
+  it('documents financial outcomes and authority beside the relevant operations', () => {
+    const rows = readDocsPage(toolListOwner).split('\n');
+    const plan = rows.find((line) => /^\|\s*`stendar_exchange_plan`/.test(line));
+    const propose = rows.find((line) => /^\|\s*`stendar_plan_propose`/.test(line));
+    const stop = rows.find((line) => /^\|\s*`stendar_emergency_stop`/.test(line));
+    expect(plan).toContain('moves no money');
+    expect(propose).toContain('`action.propose`');
+    expect(propose).toContain('may run at once');
+    expect(propose).toContain('`approval_required`');
+    expect(stop).toContain('`authority.emergency.stop`');
+    expect(stop).toMatch(/only a human lifts the stop/iu);
   });
 
   it('names no tool in code on any docs page that the server does not register', () => {

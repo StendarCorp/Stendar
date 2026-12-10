@@ -517,7 +517,7 @@ describe('real verifier setup failure cleanup', () => {
     );
     const execution = spawnSync(
       'bash',
-      [new URL('../../tooling/verify-stendar/verify-stendar.sh', import.meta.url).pathname],
+      ['.agents/skills/verify-stendar/helpers/verify-stendar.sh'],
       {
         cwd: new URL('../../', import.meta.url).pathname,
         encoding: 'utf8',
@@ -526,13 +526,15 @@ describe('real verifier setup failure cleanup', () => {
           PATH: `${bin}:${process.env.PATH}`,
           HOME: root,
           TMPDIR: temp,
-          STENDAR_VERIFY_EVIDENCE_DIR: evidenceParent,
+          XDG_STATE_HOME: evidenceParent,
           PNPM_INVOCATIONS: invocations,
+          CDPATH: new URL('../../', import.meta.url).pathname,
         },
       },
     );
     expect(execution.error).toBeUndefined();
     expect(execution.status).toBe(72);
+    expect(readdirSync(evidenceParent)).toEqual(['stendar-verifier']);
     expect(readFileSync(invocations, 'utf8')).toBe(
       'pnpm exec turbo run build --filter=local-runtime --filter=@stendar/cli --filter=@stendar/mcp --filter=@stendar/verification-venue\n',
     );
@@ -573,7 +575,10 @@ describe('real verifier setup failure cleanup', () => {
     }
     const execution = spawnSync(
       'bash',
-      [new URL('../../tooling/verify-stendar/verify-stendar.sh', import.meta.url).pathname],
+      [
+        new URL('../../.agents/skills/verify-stendar/helpers/verify-stendar.sh', import.meta.url)
+          .pathname,
+      ],
       {
         cwd: new URL('../../', import.meta.url).pathname,
         encoding: 'utf8',
@@ -922,7 +927,7 @@ describe('change verification binds decisions to a clean committed comparison', 
   it('forwards an explicit evidence parent to the real helper adapter', () => {
     const repo = repository();
     repo.write(
-      'tooling/verify-stendar/verify-stendar.sh',
+      '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
       [
         'set -eu',
         'EVIDENCE="$(mktemp -d "$STENDAR_VERIFY_EVIDENCE_DIR/helper-XXXXXXXX")"',
@@ -939,7 +944,7 @@ describe('change verification binds decisions to a clean committed comparison', 
     vi.stubEnv('STENDAR_VERIFY_BUILD', 'installed');
     const repo = repository();
     repo.write(
-      'tooling/verify-stendar/verify-stendar.sh',
+      '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
       [
         'set -eu',
         'EVIDENCE="$(mktemp -d "$STENDAR_VERIFY_EVIDENCE_DIR/helper-XXXXXXXX")"',
@@ -971,7 +976,7 @@ describe('change verification binds decisions to a clean committed comparison', 
     writeStaticChecks(repo, ['Check workflow hardening']);
     const base = repo.commit();
     repo.write(
-      'tooling/verify-stendar/verify-stendar.sh',
+      '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
       [
         'set -eu',
         'EVIDENCE="$(mktemp -d "$STENDAR_VERIFY_EVIDENCE_DIR/helper-XXXXXXXX")"',

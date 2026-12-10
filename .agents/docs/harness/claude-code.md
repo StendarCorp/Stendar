@@ -4,29 +4,29 @@ pstack skills use their own tool, field, model, and path names. In Claude Code, 
 
 ## Tools
 
-| pstack                                                     | Claude Code                                                                                                                             |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `Task`                                                     | `Agent`                                                                                                                                 |
-| `AskQuestion`                                              | `AskUserQuestion`. In `-p` mode it is absent, so ask in plain text.                                                                     |
-| Open a todolist, or copy steps into the todolist tool      | Use `TodoWrite` if the session offers it. Otherwise keep the list in your reply and update it at each phase.                            |
-| Run another pstack skill (`/name` or "the **name** skill") | `Read` `<pstack>/skills/<name>/SKILL.md` and follow it. The `Skill` tool refuses most pstack skills. Use `/<name>` for a project skill. |
-| `Grep`, `Glob`                                             | `Bash` with `rg` when the session has no `Grep` or `Glob`.                                                                              |
+| pstack                                                     | Claude Code                                                                                                                                                     |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Task`                                                     | `Agent`                                                                                                                                                         |
+| `AskQuestion`                                              | `AskUserQuestion`. In `-p` mode it is absent, so ask in plain text.                                                                                             |
+| Open a todolist, or copy steps into the todolist tool      | Use `TodoWrite` if the session offers it. Otherwise keep the list in your reply and update it at each phase.                                                    |
+| Run another pstack skill (`/name` or "the **name** skill") | `Read` `<pstack>/skills/<name>/SKILL.md` and follow it. Most pstack skills disable automatic invocation. When showing a project slash command, write `/<name>`. |
+| `Grep`, `Glob`                                             | `Bash` with `rg` when the session has no `Grep` or `Glob`.                                                                                                      |
 
 ## Subagent fields
 
-| pstack                                     | Claude Code                                                                                                                                                                 |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subagent_type: generalPurpose`            | `subagent_type: "general-purpose"`                                                                                                                                          |
-| `poteto-agent`, `comment-sicko`            | Use the project agents `poteto-agent` and `comment-sicko`.                                                                                                                  |
-| The `model:` line in `poteto-agent`'s file | It holds a pstack model slug. Pass `model` and `effort` on every `Agent` call that spawns `poteto-agent`, mapped with the Models table, so that slug never reaches the API. |
-| `readonly: true`                           | `subagent_type: "Explore"`. It keeps `Bash`, so the brief also says "do not edit files", and you check `git status` afterward.                                              |
-| `readonly: false`                          | `general-purpose`. It keeps the session's MCP servers.                                                                                                                      |
-| `environment: "cloud"`                     | `isolation: "worktree"`. Name the branch or commit the worker checks out.                                                                                                   |
-| `environment: "local"`                     | Omit.                                                                                                                                                                       |
-| `cloud_base_branch: <b>`                   | Tell the worker to check out `<b>` first.                                                                                                                                   |
-| `run_in_background: true`                  | Omit. Subagents run in the background by default and notify you when they finish.                                                                                           |
-| `resume`                                   | Spawn a new agent and paste the earlier result into its brief.                                                                                                              |
-| `file_attachments`                         | List the paths in the brief.                                                                                                                                                |
+| pstack                                     | Claude Code                                                                                                                                                                        |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subagent_type: generalPurpose`            | `subagent_type: "general-purpose"`                                                                                                                                                 |
+| `poteto-agent`, `comment-sicko`            | Use the project agents `poteto-agent` and `comment-sicko`.                                                                                                                         |
+| The `model:` line in `poteto-agent`'s file | It holds a pstack model slug. Pass `model` and `effort` on every `Agent` call that spawns the local `poteto-agent`, mapped by the Models table, so the slug never reaches the API. |
+| `readonly: true`                           | `subagent_type: "Explore"`. It keeps `Bash`, so the brief also says "do not edit files", and you check `git status` afterward.                                                     |
+| `readonly: false`                          | `general-purpose`. It keeps the session's MCP servers.                                                                                                                             |
+| `environment: "cloud"`                     | `isolation: "worktree"`. Name the branch or commit the worker checks out.                                                                                                          |
+| `environment: "local"`                     | Omit.                                                                                                                                                                              |
+| `cloud_base_branch: <b>`                   | Tell the worker to check out `<b>` first.                                                                                                                                          |
+| `run_in_background: true`                  | Omit. Subagents run in the background by default and notify you when they finish.                                                                                                  |
+| `resume`                                   | Spawn a new agent and paste the earlier result into its brief.                                                                                                                     |
+| `file_attachments`                         | List the paths in the brief.                                                                                                                                                       |
 
 ## Models
 

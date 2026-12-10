@@ -66,7 +66,7 @@ jobs:
         timeout-minutes: 15
         env:
           STENDAR_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/stendar-performance-evidence
-        run: bash tooling/verify-stendar/verify-stendar.sh --performance
+        run: bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --performance
 
       - name: Print the measurements
         if: ${{ !cancelled() && (steps.performance.outcome == 'success' || steps.performance.outcome == 'failure') }}

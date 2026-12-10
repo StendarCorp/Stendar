@@ -18,11 +18,14 @@ export function agentContextIssues(root: string, tracked: readonly string[]): st
       continue;
     }
     const bytes = readFileSync(file);
-    if (name === 'AGENTS.md' && (!bytes.toString('utf8').trim() || bytes.length > rootBudgetBytes))
+    const source = bytes.toString('utf8');
+    if (name === 'AGENTS.md' && (!source.trim() || bytes.length > rootBudgetBytes))
       issues.push(
         `AGENTS.md must contain instructions within ${rootBudgetBytes} UTF-8 bytes (found ${bytes.length})`,
       );
-    if (name === 'CLAUDE.md' && bytes.toString('utf8').trim() !== '@AGENTS.md')
+    if (name === 'AGENTS.md' && /(?:^|\s)@\S/u.test(source))
+      issues.push('Use Markdown links instead of @ imports in AGENTS.md');
+    if (name === 'CLAUDE.md' && !/^@AGENTS\.md(?:\r?\n)?$/u.test(source))
       issues.push('CLAUDE.md must import AGENTS.md');
   }
   const adapter = '.claude/skills';
@@ -41,7 +44,7 @@ export function agentContextIssues(root: string, tracked: readonly string[]): st
     if (
       agentFile.test(file) ||
       (agentDirectory.test(relativeToCatalog) && !/^\.claude\/agents\/[\w-]+\.md$/u.test(file)) ||
-      file === '.github/copilot-instructions.md'
+      /(?:^|\/)\.github\/copilot-instructions\.md$/iu.test(file)
     )
       issues.push(`Unexpected instruction loader: ${file}`);
   }

@@ -6,9 +6,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import GithubSlugger from 'github-slugger';
+
 import { classifyAuthoredFilePath } from './authored-file-classification.ts';
 import { gitOutputLines, withoutRepositoryEnvironment } from './git-environment.ts';
-import { entryAt, gitLineNumbers, linkedPath, markdownLinks, sourceLines } from './markdown.ts';
+import {
+  entryAt,
+  gitLineNumbers,
+  linkedPath,
+  markdownLinks,
+  markdownProse,
+  sourceLines,
+} from './markdown.ts';
 import { notRegularFile, unreadableTrackedFile } from './read-failures.ts';
 
 interface Link {
@@ -333,6 +342,47 @@ export function findInternalReferences({
   return findings;
 }
 
+const policyDocument = /^(?:(?:AGENTS|CONTRIBUTING|SECURITY)\.md$|(?:\.agents|\.claude|docs)\/)/u;
+const quotedPolicySection =
+  /(?:AGENTS|CONTRIBUTING|SECURITY)\.md\s*(?:(?:under|section)\s+)?["“][^"”]+["”]|["“][^"”]+["”](?:\s+(?:section|terms))?\s+(?:in|of)\s+(?:root\s+)?(?:AGENTS|CONTRIBUTING|SECURITY)\.md/iu;
+
+function policySectionIssues(sources: ReadonlyMap<string, string | undefined>): string[] {
+  const failures: string[] = [];
+  const sectionsAt = memoize((file: string) => {
+    const slugger = new GithubSlugger();
+    const sections = new Set<string>();
+    for (const { kind, segments } of markdownProse(sources.get(file) ?? '')) {
+      if (kind !== 'heading') continue;
+      const slug = slugger.slug(segments.map(({ value }) => value).join(''));
+      sections.add(slug);
+      sections.add(encodeURIComponent(slug));
+    }
+    return sections;
+  });
+  for (const [file, source] of sources) {
+    if (!source || !markdownFile.test(file) || !policyDocument.test(file)) continue;
+    for (const { target, line } of markdownLinks(source)) {
+      const fragment = target.split('#')[1];
+      const destination = target.startsWith('#') ? file : linkedPath(file, target);
+      if (
+        fragment &&
+        destination &&
+        markdownFile.test(destination) &&
+        !sectionsAt(destination).has(fragment)
+      )
+        failures.push(`${file}:${String(line)}: missing Markdown section in ${target}`);
+    }
+    for (const { kind, segments, line } of markdownProse(source, { skipLinks: true })) {
+      if (
+        kind === 'paragraph' &&
+        quotedPolicySection.test(segments.map(({ value }) => value).join(''))
+      )
+        failures.push(`${file}:${String(line)}: use a Markdown link for the quoted policy section`);
+    }
+  }
+  return failures;
+}
+
 export function checkInternalReferences({
   files,
   readSource,
@@ -350,6 +400,7 @@ export function checkInternalReferences({
       failures.push(unreadableTrackedFile(file, cause));
     }
   }
+  failures.push(...policySectionIssues(sources));
   const sourceOf = (file: string): string | undefined => sources.get(file);
   for (const file of files) {
     const source = sourceOf(file);

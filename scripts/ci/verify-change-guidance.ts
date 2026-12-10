@@ -2,13 +2,13 @@ export const failureGuidance: Readonly<Record<string, string>> = {
   'invalid-comparison':
     'Pass the live base and the final head as commit SHAs that share one merge base and differ in at least one path: node scripts/ci/verify-change.ts <base-sha> <head-sha>. Fetch origin main first, and in a shallow clone run git fetch --unshallow origin main. A head already merged into the base has nothing to verify.',
   'evidence-unavailable':
-    'Point STENDAR_VERIFY_EVIDENCE_DIR, or the default ~/.local/state/stendar/verification, at a writable directory outside the repository and run again.',
+    'Point STENDAR_VERIFY_EVIDENCE_DIR, or the default ~/.local/state/stendar-verifier, at a writable directory outside the repository and run again.',
   'checkout-not-clean':
     'Commit or remove tracked edits and untracked authored files, check out the head commit, and run again.',
   'feature-verification-unavailable':
     'Fix the feature-verification error named in the cause, which scripts/ci/feature-verification.ts raised for the changed registrations, then run again.',
   'feature-verification-failed':
-    'Add or update the registered executable scenario that covers each listed change, or add the Verifier-Exemption trailer it describes, then run again.',
+    'Update the registered runtime scenario and matching feature map named in the failure, or give a Verifier-Exemption reason, then run again.',
   'merged-tree-unavailable':
     'Fetch both commits (git fetch origin) and check that git worktree add works in this checkout, then run again.',
   'merge-conflict':
@@ -41,7 +41,7 @@ export const failureGuidance: Readonly<Record<string, string>> = {
   'fix-proof-failed':
     'A fix commit changed source, so a test the change adds or edits must fail by assertion on the base, with the fix left out, and pass on the merged tree. Read fix-proof-report.json in the evidence directory and its verdict. missing-test: add a regression test. not-reproduced: make the test fail without the fix. base-cannot-run: write the test against the interface the base already has, so that it loads and fails by assertion there. head-fails: make the changed tests pass. When the test cannot run on the base because the fix must change that interface, give the reason in a "Fix-Proof-Exemption: <reason>" commit trailer for review.',
   'verifier-failed':
-    'Read verifier.stdout.log and verifier.stderr.log in the evidence directory and the failing <scenario>.result.json in the verifier run directory, fix the product or the scenario, and rerun that scenario with bash tooling/verify-stendar/verify-stendar.sh --scenario <name>.',
+    'Read verifier.stdout.log and verifier.stderr.log in the evidence directory and the failing <scenario>.result.json in the verifier run directory, fix the product or the scenario, and rerun that scenario with bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --scenario <name>.',
   'verifier-evidence-invalid':
     'The full verifier did not report fresh evidence. Run it again from a clean checkout and read verifier.stdout.log in the evidence directory.',
   'checkout-changed':

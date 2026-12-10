@@ -183,20 +183,21 @@ describe('CI selection preserves checks for shared inputs', () => {
   });
 
   it.each([
-    'scripts/open-source/update-doctor-reference.ts',
-    'docs/src/generated/doctor-causes.json',
-    'interfaces/cli/src/integration/doctor.ts',
-    'interfaces/cli/src/integration/daemon-launch.ts',
-  ])('checks registered Doctor rows when %s changes', (file) => {
-    expect(
-      selectCiScope({
-        event: 'pull_request',
-        changed: [file],
-        packages: [...packages, { name: '@stendar/docs', path: 'docs' }],
-        affectedPackages: [],
-      }),
-    ).toEqual({ affected: true, runtime: true, packages: ['local-runtime'] });
-  });
+    ['docs/src/content/docs/guides/troubleshooting.md', '@stendar/docs'],
+    ['interfaces/cli/src/integration/host-doctor-rows.ts', '@stendar/cli'],
+  ])(
+    'checks Doctor guidance against the registered CLI and daemon rows when %s changes',
+    (file, affected) => {
+      expect(
+        selectCiScope({
+          event: 'pull_request',
+          changed: [file],
+          packages: [...packages, { name: '@stendar/docs', path: 'docs' }],
+          affectedPackages: [affected],
+        }),
+      ).toEqual({ affected: true, runtime: true, packages: ['local-runtime'] });
+    },
+  );
 
   it('adds each reader once, in name order, beside the affected packages', () => {
     expect(
@@ -404,13 +405,6 @@ describe('the pull request fast lane runs the root contract tests a change can b
     ['docs/src/lib/navigation.ts', docsReaderTests],
     ['docs/src/pages/stendar-logo.png.ts', docsReaderTests],
     ['ai/mcp/src/server.ts', ['tests/integration/docs-mcp-tools.test.ts']],
-    [
-      'ai/mcp/src/tool-reference.ts',
-      [
-        'tests/integration/docs-mcp-tools.test.ts',
-        'tests/integration/docs-agent-discovery.test.ts',
-      ],
-    ],
   ])(
     'runs the root tests that compare the docs with the code when only %s changes',
     (file, tests) => {

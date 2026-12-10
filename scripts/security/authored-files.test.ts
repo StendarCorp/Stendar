@@ -67,7 +67,7 @@ describe('Authored technical inventory', () => {
       ['.agents/skills/statechart/scripts/statechart.ts', 'vendored'],
       ['.agents/skills/poteto-mode/scripts/watch-pr/watch-pr', 'vendored'],
       ['.agents/docs/harness/claude-code.md', 'vendored'],
-      ['tooling/verify-stendar/verify-stendar.sh', 'authored'],
+      ['.agents/skills/verify-stendar/helpers/verify-stendar.sh', 'authored'],
       ['.agents/skills/statechart-local/run.ts', 'authored'],
     ] as const;
     for (const [file, category] of paths) {

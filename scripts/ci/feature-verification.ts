@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
@@ -9,6 +10,7 @@ import { contains, modulesPath, parseModules } from './modules.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
+  featureMapRoot: Schema.String,
   scenarioRoot: Schema.String,
   exemptionTrailer: Schema.String,
   excludedRoots: Schema.Array(Schema.String),
@@ -454,40 +456,93 @@ function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
   return included;
 }
 
-function scenarioBody(revision: Revision, path: string, exported: string): string | undefined {
-  const code = readAt(revision, path);
-  const source = code === undefined ? undefined : parseScript(path, code);
-  if (!source) return undefined;
-  const definitions = new Map<string, ts.Node>();
-  for (const node of source.statements) {
-    if (ts.isFunctionDeclaration(node) && node.name && node.body)
-      definitions.set(node.name.text, node);
-    if (ts.isVariableStatement(node)) {
-      for (const decl of node.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && decl.initializer)
-          definitions.set(decl.name.text, decl.initializer);
+interface PhaseModule {
+  readonly source: ts.SourceFile;
+  readonly bindings: Map<string, ts.Node>;
+  readonly imports: Map<string, { path: string; name: string }>;
+}
+
+function phaseModules(revision: Revision, root: string) {
+  const cache = new Map<string, PhaseModule | undefined>();
+  return (file: string): PhaseModule | undefined => {
+    if (cache.has(file)) return cache.get(file);
+    const text = readAt(revision, file);
+    const source = text === undefined ? undefined : parseScript(file, text);
+    const loaded: PhaseModule | undefined = source && {
+      source,
+      bindings: new Map(),
+      imports: new Map(),
+    };
+    cache.set(file, loaded);
+    if (!loaded) return undefined;
+    for (const node of loaded.source.statements) {
+      if (ts.isFunctionDeclaration(node) && node.name && node.body)
+        loaded.bindings.set(node.name.text, node);
+      if (ts.isVariableStatement(node)) {
+        for (const decl of node.declarationList.declarations)
+          if (ts.isIdentifier(decl.name) && decl.initializer)
+            loaded.bindings.set(decl.name.text, decl.initializer);
       }
+      if (
+        !ts.isImportDeclaration(node) ||
+        !ts.isStringLiteral(node.moduleSpecifier) ||
+        !node.moduleSpecifier.text.startsWith('.') ||
+        node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword
+      )
+        continue;
+      const path = posix.join(
+        posix.dirname(file),
+        node.moduleSpecifier.text.replace(/\.js$/u, '.ts'),
+      );
+      const names = node.importClause?.namedBindings;
+      if (contains(root, path) && names && ts.isNamedImports(names))
+        for (const item of names.elements)
+          if (!item.isTypeOnly)
+            loaded.imports.set(item.name.text, {
+              path,
+              name: (item.propertyName ?? item.name).text,
+            });
     }
-  }
-  const scenario = definitions.get(exported);
+    return loaded;
+  };
+}
+
+function scenarioBody(
+  load: ReturnType<typeof phaseModules>,
+  path: string,
+  exported: string,
+  changed: ReadonlySet<string>,
+): string | undefined {
+  const owner = load(path);
+  const scenario = owner?.bindings.get(exported);
   const phases =
     scenario && ts.isObjectLiteralExpression(scenario)
       ? scenario.properties.find((prop) => prop.name && nameOf(prop.name) === 'phases')
       : undefined;
-  if (!phases) return undefined;
-  const bodies = new Map<string, string>();
-  const visit = (current: ts.Node): void => {
-    if (ts.isIdentifier(current) && !bodies.has(current.text)) {
-      const value = definitions.get(current.text);
-      if (value) {
-        bodies.set(current.text, canonicalText(value, source));
-        visit(value);
+  if (!owner || !phases) return undefined;
+
+  const seen = new Set<ts.Node>();
+  const bodies = [canonicalText(phases, owner.source)];
+  const visit = (module: PhaseModule, node: ts.Node): void => {
+    if (ts.isTypeNode(node)) return;
+    if (
+      ts.isIdentifier(node) &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)
+    ) {
+      const link = module.imports.get(node.text);
+      const target = link ? load(link.path) : module;
+      const value = target?.bindings.get(link?.name ?? node.text);
+      if (target && value && !seen.has(value)) {
+        seen.add(value);
+        if (changed.has(target.source.fileName)) bodies.push(canonicalText(value, target.source));
+        visit(target, value);
       }
     }
-    ts.forEachChild(current, visit);
+    ts.forEachChild(node, (child) => visit(module, child));
   };
-  visit(phases);
-  return JSON.stringify([canonicalText(phases, source), ...bodies]);
+  visit(owner, phases);
+  return JSON.stringify(bodies);
 }
 
 function changedScenarioBodies(
@@ -495,12 +550,16 @@ function changedScenarioBodies(
   after: Revision,
   changedPaths: readonly string[],
 ): string[] {
-  const registered = registeredScenarios(after);
-  return changedPaths.filter((path) => {
-    const exported = registered.get(path);
-    if (!exported) return false;
-    const body = scenarioBody(after, path, exported);
-    return body !== undefined && body !== scenarioBody(before, path, exported);
+  const root = posix.dirname(policy.scenarioRoot);
+  if (!changedPaths.some((file) => contains(root, file) && file.endsWith('.ts'))) return [];
+  const oldModules = phaseModules(before, root);
+  const newModules = phaseModules(after, root);
+  const changed = new Set(changedPaths);
+  return [...registeredScenarios(after)].flatMap(([path, exported]) => {
+    const body = scenarioBody(newModules, path, exported, changed);
+    return body !== undefined && body !== scenarioBody(oldModules, path, exported, changed)
+      ? [path]
+      : [];
   });
 }
 
@@ -513,14 +572,16 @@ export function trailerValuesIn({
   readonly commits: string;
   readonly trailer: string;
 }): string[] {
-  return git(cwd, [
-    'log',
-    `--format=%(trailers:key=${trailer},valueonly,separator=%x00)%x00`,
-    commits,
-  ])
+  const messages = git(cwd, ['log', '--first-parent', '--format=%b%x00', commits]);
+  return messages
     .split('\0')
-    .map((value) => value.trim())
-    .filter(Boolean);
+    .flatMap((body) => [
+      ...body.matchAll(
+        /^([a-z][a-z0-9-]*)[ \t]*:[ \t]*(\S[^\r\n]*(?:\r?\n[ \t]+\S[^\r\n]*)*)$/gimu,
+      ),
+    ])
+    .filter(([, key]) => key?.toLowerCase() === trailer.toLowerCase())
+    .map((match) => (match[2] ?? '').trim());
 }
 
 export function runFeatureVerificationCheck({
@@ -551,11 +612,17 @@ export function runFeatureVerificationCheck({
     changes.length === 0
       ? []
       : changedScenarioBodies({ cwd, commit: mergeBase }, { cwd, commit: head }, changedPaths);
+  const documented = changedScenarios.some((scenario) => {
+    const map = scenario
+      .replace(policy.scenarioRoot + '/', policy.featureMapRoot + '/')
+      .replace(/\.ts$/u, '.md');
+    return changedPaths.includes(map) && Boolean(readAt({ cwd, commit: head }, map)?.trim());
+  });
   const failures =
-    changes.length === 0 || changedScenarios.length > 0 || exemptions.length > 0
+    changes.length === 0 || documented || exemptions.length > 0
       ? []
       : [
-          `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
+          `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/ and its matching feature map under ${policy.featureMapRoot}/, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
         ];
   return { changes, changedScenarios, exemptions, failures };
 }
@@ -565,19 +632,36 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!base || !head)
     throw new Error('usage: node scripts/ci/feature-verification.ts <base> <head>');
   const cwd = process.cwd();
-  const mergeBase = git(cwd, ['merge-base', base, head]).trim();
-  const changedPaths = git(cwd, [
-    'diff',
-    '--no-renames',
-    '--name-only',
-    '-z',
-    mergeBase,
-    head,
-    '--',
-  ])
-    .split('\0')
-    .filter(Boolean);
-  const report = runFeatureVerificationCheck({ cwd, base, mergeBase, head, changedPaths });
-  for (const failure of report.failures) process.stderr.write(failure + '\n');
-  if (report.failures.length > 0) process.exitCode = 1;
+  const heads =
+    process.env.GITHUB_EVENT_NAME === 'merge_group'
+      ? git(cwd, ['rev-list', '--first-parent', '--reverse', `${base}..${head}`])
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+      : [head];
+  let prior = base;
+  for (const candidate of heads) {
+    const mergeBase = git(cwd, ['merge-base', prior, candidate]).trim();
+    const changedPaths = git(cwd, [
+      'diff',
+      '--no-renames',
+      '--name-only',
+      '-z',
+      mergeBase,
+      candidate,
+      '--',
+    ])
+      .split('\0')
+      .filter(Boolean);
+    const report = runFeatureVerificationCheck({
+      cwd,
+      base: prior,
+      mergeBase,
+      head: candidate,
+      changedPaths,
+    });
+    for (const failure of report.failures) process.stderr.write(failure + '\n');
+    if (report.failures.length > 0) process.exitCode = 1;
+    prior = candidate;
+  }
 }

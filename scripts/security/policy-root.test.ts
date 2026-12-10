@@ -1,12 +1,4 @@
-import {
-  globSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 
 import { parseDependencyConfiguration } from './ioc-rules.ts';
 import { agentContextIssues } from './check-agent-context.ts';
-import { linkedPath, markdownLinks, markdownProse } from './markdown.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -53,27 +44,6 @@ describe('policy-root inventory', () => {
     ).toEqual([]);
   });
 
-  it('keeps the root sections linked from project skills and playbooks', () => {
-    const sections = markdownProse(readRepoFile('AGENTS.md'))
-      .filter((item) => item.kind === 'heading')
-      .map(({ segments }) =>
-        segments
-          .map(({ value }) => value)
-          .join('')
-          .toLowerCase()
-          .replaceAll(' ', '-'),
-      );
-    const broken: string[] = [];
-    for (const file of globSync('.agents/**/*.md', { cwd: REPO_ROOT })) {
-      for (const { target, line } of markdownLinks(readRepoFile(file))) {
-        const fragment = target.split('#')[1];
-        if (fragment && linkedPath(file, target) === 'AGENTS.md' && !sections.includes(fragment))
-          broken.push(`${file}:${line} links to ${target}`);
-      }
-    }
-    expect(broken).toEqual([]);
-  });
-
   it('limits root bytes, permits the shared skills and rejects alternate loaders', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'agent-context-'));
     const tracked = [
@@ -91,6 +61,13 @@ describe('policy-root inventory', () => {
       writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1536));
       writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md\n');
       expect(agentContextIssues(root, tracked)).toEqual([]);
+      writeFileSync(path.join(root, 'AGENTS.md'), 'See @docs/guide.md for the full policy.');
+      expect(agentContextIssues(root, tracked)).toContain(
+        'Use Markdown links instead of @ imports in AGENTS.md',
+      );
+      writeFileSync(path.join(root, 'AGENTS.md'), 'See [the guide](docs/guide.md).');
+      writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md' + ' '.repeat(4096));
+      expect(agentContextIssues(root, tracked)).toContain('CLAUDE.md must import AGENTS.md');
       rmSync(path.join(root, '.claude/skills'));
       symlinkSync('other', path.join(root, '.claude/skills'));
       writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1537));
@@ -104,6 +81,7 @@ describe('policy-root inventory', () => {
         '.cursor/rules/a.mdc',
         'pkg/.claude/rules/review.md',
         'pkg/CLAUDE.md',
+        'pkg/.github/copilot-instructions.md',
       ];
       const issues = agentContextIssues(root, [...tracked, ...extras]);
       expect(issues).toContain(

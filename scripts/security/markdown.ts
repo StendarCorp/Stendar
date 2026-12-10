@@ -153,22 +153,24 @@ function frontMatterTitle(source: string): MarkdownProse[] {
   ];
 }
 
-function segmentsOf(node: MarkdownNode): MarkdownSegment[] {
+function segmentsOf(node: MarkdownNode, skipLinks: boolean): MarkdownSegment[] {
+  if (skipLinks && (node.type === 'link' || node.type === 'linkReference'))
+    return [{ kind: 'text', value: ' ' }];
   if (node.type === 'inlineCode') return [{ kind: 'code', value: node.value }];
   if (node.type === 'text') return [{ kind: 'text', value: node.value }];
   if (node.type === 'break') return [{ kind: 'text', value: ' ' }];
-  if ('children' in node) return node.children.flatMap(segmentsOf);
+  if ('children' in node) return node.children.flatMap((child) => segmentsOf(child, skipLinks));
   return [];
 }
 
-export function markdownProse(source: string): MarkdownProse[] {
+export function markdownProse(source: string, { skipLinks = false } = {}): MarkdownProse[] {
   const prose = frontMatterTitle(source);
   visit(parse(withoutFrontMatter(source)), (node) => {
     if (node.type === 'heading' || node.type === 'paragraph')
       prose.push({
         kind: node.type,
         line: positionOf(node).start.line,
-        segments: segmentsOf(node),
+        segments: segmentsOf(node, skipLinks),
       });
   });
   return prose.sort((left, right) => left.line - right.line);

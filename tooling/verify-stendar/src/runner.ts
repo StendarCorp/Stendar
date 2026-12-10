@@ -375,7 +375,7 @@ function evidenceParent(): string {
   if (present(process.env.STENDAR_VERIFY_EVIDENCE_DIR))
     return process.env.STENDAR_VERIFY_EVIDENCE_DIR;
   const state = process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state');
-  return join(state, 'stendar', 'verification');
+  return join(state, 'stendar-verifier');
 }
 
 function ensureEvidenceParent(): string {

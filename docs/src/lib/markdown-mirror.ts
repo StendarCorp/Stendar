@@ -1,8 +1,17 @@
+import remarkDirective from 'remark-directive';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import remarkStringify from 'remark-stringify';
+import { unified } from 'unified';
 import { SKIP, visit } from 'unist-util-visit';
 
 import { docsPath, markdownPath, type PublishedDoc } from './published-docs';
 
-import { markdown, publishedMarkdownTree } from './reference-tables';
+export const markdown = unified()
+  .use(remarkParse)
+  .use(remarkGfm, { tablePipeAlign: false })
+  .use(remarkDirective)
+  .use(remarkStringify, { bullet: '-', listItemIndent: 'one', rule: '-' });
 
 const asideLabels = new Map([
   ['note', 'Note'],
@@ -37,7 +46,7 @@ export function markdownMirror({
     return `${path}${url.search}${url.hash}`;
   };
 
-  const tree = publishedMarkdownTree(doc.body);
+  const tree = markdown.parse(doc.body);
   tree.children.unshift({
     type: 'heading',
     depth: 1,

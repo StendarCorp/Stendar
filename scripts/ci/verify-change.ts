@@ -174,7 +174,7 @@ export function runFullVerifier({
   readonly cwd: string;
   readonly evidenceParent: string;
 }): SpawnSyncReturns<string> {
-  const helper = join(cwd, 'tooling/verify-stendar/verify-stendar.sh');
+  const helper = join(cwd, '.agents/skills/verify-stendar/helpers/verify-stendar.sh');
   return spawnSync('bash', [helper, '--gate'], {
     cwd,
     env: {
@@ -508,7 +508,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     integrationRunner = runIntegration,
     fixProofRunner = proveFix,
     evidenceParent: requestedEvidenceParent = process.env.STENDAR_VERIFY_EVIDENCE_DIR ??
-      join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'stendar/verification'),
+      join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'stendar-verifier'),
   } = options;
   let evidenceParent = requestedEvidenceParent;
   const result: ChangeResult = {

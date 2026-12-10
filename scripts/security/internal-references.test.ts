@@ -93,6 +93,27 @@ afterEach(() => {
 });
 
 describe('internal reference check', () => {
+  it('finds stale policy sections and unlinked section citations in agent procedures', () => {
+    const files: Record<string, string> = {
+      'AGENTS.md': '[Submit](CONTRIBUTING.md#propose-a-change)\n',
+      'CONTRIBUTING.md': '# Propose a change\n',
+      'SECURITY.md': '## Secrets & tokens\n## Secrets & tokens\n',
+      'docs/guide.md': '[Safety](../SECURITY.md#retired)\n',
+      '.claude/agents/inspect.md':
+        'Read [“Secrets & tokens”](../../SECURITY.md#secrets--tokens-1) in SECURITY.md.\n',
+      '.agents/skills/sample/worker.md': 'Read `AGENTS.md` under "Retired".\n',
+      '.agents/skills/sample/playbooks/start.md': '[Ship](shipping.md#maintainer-delivery)\n',
+      '.agents/skills/sample/playbooks/shipping.md': '## Shipping\n',
+    };
+    expect(
+      checkInternalReferences({ files: Object.keys(files), readSource: (file) => files[file] }),
+    ).toEqual([
+      'docs/guide.md:1: missing Markdown section in ../SECURITY.md#retired',
+      '.agents/skills/sample/worker.md:1: use a Markdown link for the quoted policy section',
+      '.agents/skills/sample/playbooks/start.md:1: missing Markdown section in shipping.md#maintainer-delivery',
+    ]);
+  });
+
   it('fails and names the file and line when a tracked file links to a private issue', () => {
     const root = repositoryWith({
       'docs/clean.md': '# Clean\n',

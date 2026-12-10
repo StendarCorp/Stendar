@@ -9,6 +9,7 @@ import { CoinbaseFixtureConfigurationSchema } from '@stendar/verification-venue/
 import { describe, expect, it } from 'vitest';
 
 import { baseVenueConfiguration } from '../src/financial-support.js';
+import { builtVerificationDaemonEntry } from '../src/types.js';
 import { requiredEndStates } from '../src/required-end-states.js';
 import { scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
 import {
@@ -24,7 +25,7 @@ import {
   type MessagingDecisionObservation,
   type MessagingNoticeObservation,
 } from '../src/scenarios/messaging-decision.js';
-import { productionScenarios } from '../src/scenarios/registry.js';
+import { performanceScenarios, productionScenarios } from '../src/scenarios/registry.js';
 
 const serializedEqual = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
@@ -45,24 +46,14 @@ describe('verify-stendar scenario registry', () => {
     expect(unregistered).toEqual([]);
   });
 
-  it('runs the financial fixture scenarios on the verification daemon', () => {
-    expect(
-      productionScenarios
-        .filter((scenario) => scenario.daemon.kind === 'verification-entry')
-        .map((scenario) => scenario.name)
-        .toSorted(),
-    ).toEqual([
-      'approval-card',
-      'coinbase-exchange-lifecycle',
-      'coinbase-market-order',
-      'connection-enrollment-observation',
-      'emergency-stop',
-      'exchange-lifecycle',
-      'mcp-stdio-slice',
-      'messaging-decision',
-      'proposal-decision',
-      'standing-authorization',
-    ]);
+  it('launches the verification daemon exactly for scenarios that declare its fixture entrypoint', () => {
+    for (const scenario of [...productionScenarios, ...performanceScenarios]) {
+      expect(scenario.daemon.kind, scenario.name).toBe(
+        scenario.entrypoints.includes(builtVerificationDaemonEntry)
+          ? 'verification-entry'
+          : 'production-entry',
+      );
+    }
   });
 
   it('matches the scenario lists in the verify-stendar skill', () => {
@@ -104,7 +95,7 @@ describe('verify-stendar scenario registry', () => {
   });
 
   it.each(['workspace', 'installed'] as const)(
-    'schedules every required Linux end state for a %s CI run against its declared daemon',
+    'selects each required Linux end state with an invariant for a %s CI run',
     (build) => {
       const selection = selectScenarios({ context: 'ci', os: 'linux', build, root: '.' });
       const required = requiredEndStates.filter(

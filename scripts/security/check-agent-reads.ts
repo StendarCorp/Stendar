@@ -12,7 +12,7 @@ const instructionDirectories = ['.agents', '.claude'];
 export const instructionRoots = [...instructionFiles, ...instructionDirectories];
 const instructionFile = /\.mdc?$/i;
 const skippedDirectories = new Set(['node_modules', '.git']);
-const filterGuide = 'CONTRIBUTING.md#triage';
+const filterGuide = '.agents/docs/issue-tracker.md#outside-text';
 const maintainerFilter =
   '.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR"';
 const textFields = new Set([

@@ -99,7 +99,7 @@ jobs:
           STENDAR_VERIFY_INSTALLED_BIN: ${{ runner.temp }}/release-installed-home/.local/bin
           STENDAR_VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/stendar-installed-verifier-evidence
         shell: bash
-        run: bash tooling/verify-stendar/verify-stendar.sh --gate
+        run: bash .agents/skills/verify-stendar/helpers/verify-stendar.sh --gate
 
       - name: Upload the installed-release verifier report
         if: ${{ !cancelled() && steps.verify.outcome != 'skipped' }}
