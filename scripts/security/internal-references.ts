@@ -6,8 +6,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import GithubSlugger from 'github-slugger';
-
 import { classifyAuthoredFilePath } from './authored-file-classification.ts';
 import { gitOutputLines, withoutRepositoryEnvironment } from './git-environment.ts';
 import {
@@ -16,6 +14,7 @@ import {
   linkedPath,
   markdownLinks,
   markdownProse,
+  markdownSectionIds,
   sourceLines,
 } from './markdown.ts';
 import { notRegularFile, unreadableTrackedFile } from './read-failures.ts';
@@ -348,17 +347,7 @@ const quotedPolicySection =
 
 function policySectionIssues(sources: ReadonlyMap<string, string | undefined>): string[] {
   const failures: string[] = [];
-  const sectionsAt = memoize((file: string) => {
-    const slugger = new GithubSlugger();
-    const sections = new Set<string>();
-    for (const { kind, segments } of markdownProse(sources.get(file) ?? '')) {
-      if (kind !== 'heading') continue;
-      const slug = slugger.slug(segments.map(({ value }) => value).join(''));
-      sections.add(slug);
-      sections.add(encodeURIComponent(slug));
-    }
-    return sections;
-  });
+  const sectionsAt = memoize((file: string) => markdownSectionIds(sources.get(file) ?? ''));
   for (const [file, source] of sources) {
     if (!source || !markdownFile.test(file) || !policyDocument.test(file)) continue;
     for (const { target, line } of markdownLinks(source)) {

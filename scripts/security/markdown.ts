@@ -1,8 +1,10 @@
 import { posix } from 'node:path';
 
+import GithubSlugger from 'github-slugger';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { isMap, isScalar, LineCounter, parseDocument } from 'yaml';
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
@@ -161,6 +163,33 @@ function segmentsOf(node: MarkdownNode, skipLinks: boolean): MarkdownSegment[] {
   if (node.type === 'break') return [{ kind: 'text', value: ' ' }];
   if ('children' in node) return node.children.flatMap((child) => segmentsOf(child, skipLinks));
   return [];
+}
+
+export function markdownSectionIds(source: string): ReadonlySet<string> {
+  const sections = new Set<string>();
+  const add = (id: string): void => {
+    sections.add(id);
+    sections.add(encodeURIComponent(id));
+  };
+  const inspectElement = (node: DefaultTreeAdapterTypes.ChildNode): void => {
+    if (!('tagName' in node)) return;
+    for (const { name, value } of node.attrs)
+      if (name === 'id' || (node.tagName === 'a' && name === 'name')) add(value);
+    node.childNodes.forEach(inspectElement);
+  };
+  const slugger = new GithubSlugger();
+  visit(parse(withoutFrontMatter(source)), (node) => {
+    if (node.type === 'heading')
+      add(
+        slugger.slug(
+          segmentsOf(node, false)
+            .map(({ value }) => value)
+            .join(''),
+        ),
+      );
+    else if (node.type === 'html') parseFragment(node.value).childNodes.forEach(inspectElement);
+  });
+  return sections;
 }
 
 export function markdownProse(source: string, { skipLinks = false } = {}): MarkdownProse[] {

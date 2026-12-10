@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -211,15 +211,55 @@ const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
   ),
 });
 
+function trackedWorkflowScripts(): Set<string> {
+  const index = execFileSync('git', ['ls-files', '--stage', '-z'], { cwd: root, encoding: 'utf8' });
+  const scripts = new Set<string>();
+  for (const record of index.split('\0')) {
+    const file = record.slice(record.indexOf('\t') + 1);
+    if (record.startsWith('100755 ') || /\.(?:[cm]?[jt]sx?|sh|py)$/u.test(file)) scripts.add(file);
+  }
+  return scripts;
+}
+
+function workflowScriptReferences(
+  line: string,
+  dir: string,
+  scripts: ReadonlySet<string>,
+): string[] {
+  const files: string[] = [];
+  for (const match of line.matchAll(/"([^"]*)"|'([^']*)'|([^\s"';&|()<>`]+)/gu)) {
+    const word = match[1] ?? match[2] ?? match[3]!;
+    const file = posix.join(dir, word);
+    if (scripts.has(file)) files.push(file);
+  }
+  return files;
+}
+
 const securitySuite = securitySuiteFiles();
 const securitySuiteWorkspaceImports = workspacePackageImports(securitySuite);
 
 describe('workflow security and required CI contracts', () => {
+  it.each([
+    'tools/check.sh --gate',
+    'node --enable-source-maps tools/check.mjs',
+    'env CI=true ./tools/check --gate',
+    'bash "tools/with space/check.sh"',
+  ])('protects the tracked script referenced by %s', (line) => {
+    const scripts = new Set([
+      'tools/check.sh',
+      'tools/check.mjs',
+      'tools/check',
+      'tools/with space/check.sh',
+    ]);
+    expect(workflowScriptReferences(line, '.', scripts)).toHaveLength(1);
+  });
+
   it('covers repository scripts launched by workflow run steps in the policy inventory', () => {
     const { protectedPaths } = readJson(
       'scripts/security/policy-root.json',
       Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
     );
+    const scripts = trackedWorkflowScripts();
     const packages = deriveWorkspacePackages(root);
     const missing = new Set<string>();
     for (const { jobs } of deriveCiWorkflows(root)) {
@@ -230,10 +270,7 @@ describe('workflow security and required CI contracts', () => {
             const dir = filter
               ? packages.find((pkg) => pkg.name === filter)?.path
               : workingDirectory;
-            for (const match of line.matchAll(
-              /(?:^|[\s;&|(])(?:(?:bash|sh|node|python3?)\s+["']?|["']?\.\/)([.\w/-]+\.(?:[cm]?[jt]s|sh|py))(?=["'\s;)|&]|$)/gu,
-            )) {
-              const file = posix.join(dir ?? '.', match[1]!);
+            for (const file of workflowScriptReferences(line, dir ?? '.', scripts)) {
               if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
             }
           }

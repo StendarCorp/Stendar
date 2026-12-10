@@ -309,6 +309,17 @@ describe('a fix proof applies only to a fix commit that changes source', () => {
     ).toEqual({ kind: 'missing-test', fixCommits: [head], sources: ['src/total.ts'] });
   });
 
+  it('requires a structured trailer before exempting an ordinary fix commit', () => {
+    const repo = repository();
+    repo.write('src/total.ts', fixedTotal);
+    const head = repo.commit(
+      `fix(total): add the amounts\n\nExample from a previous fix\n\n${fixProofExemptionTrailer}: sample reason\n\nThis fix still needs its test.`,
+    );
+    expect(
+      fixProofScope({ cwd: repo.cwd, base: repo.base, head, comparison: `${repo.base}..${head}` }),
+    ).toMatchObject({ kind: 'missing-test', fixCommits: [head] });
+  });
+
   it('honours an exemption trailer on any commit of the change and keeps its reason', () => {
     const repo = repository();
     repo.write('src/total.ts', fixedTotal);

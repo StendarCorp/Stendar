@@ -89,8 +89,8 @@ function isProductSource(path: string): boolean {
   );
 }
 
-function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer });
+function git(cwd: string, args: readonly string[], input?: string): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer, input });
 }
 
 function readAt({ cwd, commit }: Revision, path: string): string | undefined {
@@ -467,7 +467,20 @@ function phaseModules(revision: Revision, root: string) {
   return (file: string): PhaseModule | undefined => {
     if (cache.has(file)) return cache.get(file);
     const text = readAt(revision, file);
-    const source = text === undefined ? undefined : parseScript(file, text);
+    const source =
+      text === undefined
+        ? undefined
+        : parseScript(
+            file,
+            ts.transpileModule(text, {
+              fileName: file,
+              compilerOptions: {
+                target: ts.ScriptTarget.ESNext,
+                module: ts.ModuleKind.ESNext,
+                verbatimModuleSyntax: true,
+              },
+            }).outputText,
+          );
     const loaded: PhaseModule | undefined = source && {
       source,
       bindings: new Map(),
@@ -486,8 +499,7 @@ function phaseModules(revision: Revision, root: string) {
       if (
         !ts.isImportDeclaration(node) ||
         !ts.isStringLiteral(node.moduleSpecifier) ||
-        !node.moduleSpecifier.text.startsWith('.') ||
-        node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword
+        !node.moduleSpecifier.text.startsWith('.')
       )
         continue;
       const path = posix.join(
@@ -497,11 +509,7 @@ function phaseModules(revision: Revision, root: string) {
       const names = node.importClause?.namedBindings;
       if (contains(root, path) && names && ts.isNamedImports(names))
         for (const item of names.elements)
-          if (!item.isTypeOnly)
-            loaded.imports.set(item.name.text, {
-              path,
-              name: (item.propertyName ?? item.name).text,
-            });
+          loaded.imports.set(item.name.text, { path, name: (item.propertyName ?? item.name).text });
     }
     return loaded;
   };
@@ -524,7 +532,6 @@ function scenarioBody(
   const seen = new Set<ts.Node>();
   const bodies = [canonicalText(phases, owner.source)];
   const visit = (module: PhaseModule, node: ts.Node): void => {
-    if (ts.isTypeNode(node)) return;
     if (
       ts.isIdentifier(node) &&
       !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
@@ -572,16 +579,29 @@ export function trailerValuesIn({
   readonly commits: string;
   readonly trailer: string;
 }): string[] {
-  const messages = git(cwd, ['log', '--first-parent', '--format=%b%x00', commits]);
-  return messages
+  return git(cwd, [
+    'log',
+    `--format=%(trailers:key=${trailer},valueonly,separator=%x00)%x00`,
+    commits,
+  ])
     .split('\0')
-    .flatMap((body) => [
-      ...body.matchAll(
-        /^([a-z][a-z0-9-]*)[ \t]*:[ \t]*(\S[^\r\n]*(?:\r?\n[ \t]+\S[^\r\n]*)*)$/gimu,
-      ),
-    ])
-    .filter(([, key]) => key?.toLowerCase() === trailer.toLowerCase())
-    .map((match) => (match[2] ?? '').trim());
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+function squashExemptions(cwd: string, head: string): string[] {
+  const message = git(cwd, ['show', '-s', '--format=%B', head]);
+  const prefix = policy.exemptionTrailer.toLowerCase() + ':';
+  // GitHub places the original commit messages after bullet-prefixed subjects.
+  return message
+    .split(/^\* /mu)
+    .filter((part) => part.toLowerCase().includes(prefix))
+    .flatMap((part) =>
+      git(cwd, ['interpret-trailers', '--parse'], part.trimEnd() + '\n').split('\n'),
+    )
+    .filter((line) => line.toLowerCase().startsWith(prefix))
+    .map((line) => line.slice(prefix.length).trim())
+    .filter(Boolean);
 }
 
 export function runFeatureVerificationCheck({
@@ -590,7 +610,9 @@ export function runFeatureVerificationCheck({
   mergeBase,
   head,
   changedPaths,
+  queuedSquash = false,
 }: {
+  readonly queuedSquash?: boolean;
   readonly cwd: string;
   readonly base: string;
   readonly mergeBase: string;
@@ -603,11 +625,13 @@ export function runFeatureVerificationCheck({
     changedPaths,
   });
   const changes = featureChanges({ changedPaths, before, after });
-  const exemptions = trailerValuesIn({
-    cwd,
-    commits: `${base}..${head}`,
-    trailer: policy.exemptionTrailer,
-  });
+  const exemptions = queuedSquash
+    ? squashExemptions(cwd, head)
+    : trailerValuesIn({
+        cwd,
+        commits: `${base}..${head}`,
+        trailer: policy.exemptionTrailer,
+      });
   const changedScenarios =
     changes.length === 0
       ? []
@@ -632,13 +656,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!base || !head)
     throw new Error('usage: node scripts/ci/feature-verification.ts <base> <head>');
   const cwd = process.cwd();
-  const heads =
-    process.env.GITHUB_EVENT_NAME === 'merge_group'
-      ? git(cwd, ['rev-list', '--first-parent', '--reverse', `${base}..${head}`])
-          .trim()
-          .split('\n')
-          .filter(Boolean)
-      : [head];
+  const queuedSquash = process.env.GITHUB_EVENT_NAME === 'merge_group';
+  const heads = queuedSquash
+    ? git(cwd, ['rev-list', '--first-parent', '--reverse', `${base}..${head}`])
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+    : [head];
   let prior = base;
   for (const candidate of heads) {
     const mergeBase = git(cwd, ['merge-base', prior, candidate]).trim();
@@ -656,6 +680,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const report = runFeatureVerificationCheck({
       cwd,
       base: prior,
+      queuedSquash,
       mergeBase,
       head: candidate,
       changedPaths,

@@ -114,6 +114,35 @@ describe('internal reference check', () => {
     ]);
   });
 
+  it('resolves explicit HTML ids and named anchors in linked Markdown', () => {
+    const files: Record<string, string> = {
+      'README.md': [
+        '<a name="install-the-alpha"></a>',
+        '<p id="setup&amp;review">Set up</p>',
+        '<p name="other-name">Text</p>',
+        '<!-- <a id="in-comment"></a> -->',
+        '',
+        '```html',
+        '<a name="in-example"></a>',
+        '```',
+      ].join('\n'),
+      'docs/guide.md': [
+        '[Install](../README.md#install-the-alpha)',
+        '[Review](../README.md#setup%26review)',
+        '[Not a named anchor](../README.md#other-name)',
+        '[Comment](../README.md#in-comment)',
+        '[Example](../README.md#in-example)',
+      ].join('\n'),
+    };
+    expect(
+      checkInternalReferences({ files: Object.keys(files), readSource: (file) => files[file] }),
+    ).toEqual([
+      'docs/guide.md:3: missing Markdown section in ../README.md#other-name',
+      'docs/guide.md:4: missing Markdown section in ../README.md#in-comment',
+      'docs/guide.md:5: missing Markdown section in ../README.md#in-example',
+    ]);
+  });
+
   it('fails and names the file and line when a tracked file links to a private issue', () => {
     const root = repositoryWith({
       'docs/clean.md': '# Clean\n',
