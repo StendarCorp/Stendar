@@ -6,6 +6,7 @@ export const BUDGET_PATH = 'ai/mcp/context-budget.json';
 export type ContextBudget = Readonly<Record<string, number>>;
 
 const TRAILER = /^Context-Budget-Raised:[ \t]*\S.*$/gmu;
+const INVALID_BUDGET = `${BUDGET_PATH} must be a JSON object of whole byte counts`;
 
 export interface Verdict {
   readonly passed: boolean;
@@ -16,24 +17,28 @@ const parseJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
   } catch (error) {
-    throw new TypeError(`${BUDGET_PATH} must be a JSON object of whole byte counts`, {
-      cause: error,
-    });
+    throw new TypeError(INVALID_BUDGET, { cause: error });
   }
 };
 
-export const parseContextBudget = (text: string): ContextBudget => {
+const readMeasurements = (text: string): ContextBudget => {
   const value = parseJson(text);
   const entries =
     typeof value === 'object' && value !== null && !Array.isArray(value)
       ? Object.entries(value)
-      : [];
+      : null;
   if (
-    entries.length === 0 ||
+    entries === null ||
     !entries.every(([, bytes]) => Number.isSafeInteger(bytes) && Number(bytes) >= 0)
   )
-    throw new TypeError(`${BUDGET_PATH} must be a JSON object of whole byte counts`);
+    throw new TypeError(INVALID_BUDGET);
   return Object.fromEntries(entries.map(([name, bytes]) => [name, Number(bytes)]));
+};
+
+export const parseContextBudget = (text: string): ContextBudget => {
+  const measurements = readMeasurements(text);
+  if (Object.keys(measurements).length === 0) throw new TypeError(INVALID_BUDGET);
+  return measurements;
 };
 
 export const budgetVerdict = ({
@@ -112,18 +117,19 @@ const main = ([base, head]: readonly (string | undefined)[]): Verdict => {
       passed: false,
       text: `${BUDGET_PATH} is missing at the head. Restore it: the pull request check compares it with the base.`,
     };
-  const headBudget = parseContextBudget(headText);
   const baseText = committed(from);
-  if (baseText === null)
+  if (baseText === null) {
+    parseContextBudget(headText);
     return {
       passed: true,
       text: `${BUDGET_PATH} is new in this change, so no base number limits it.`,
     };
+  }
   const messages = git(['log', '--first-parent', '--format=%B%x00', `${from}..${head}`]);
   if (messages.status !== 0) throw new Error(`git log ${from}..${head} failed: ${messages.stderr}`);
   return budgetVerdict({
     base: parseContextBudget(baseText),
-    head: headBudget,
+    head: readMeasurements(headText),
     commitMessages: messages.stdout.split('\0'),
   });
 };
