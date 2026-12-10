@@ -103,7 +103,6 @@ const deliveryPolicy = (path: string) =>
   /^(?:scripts\/(?:ci|security|lint|open-source|skills)\/|patches\/|\.githooks\/|\.github\/(?:actions|workflows)\/|\.agents\/(?:patches\/|agents\/|docs\/harness\/|(?:pstack|skill-sources)\.json$|skills\/(?:(?:code-review|warden-check|poteto-mode)\/|verify-stendar\/(?:SKILL\.md$|helpers\/))))/.test(
     path,
   ) ||
-  /^\.agents\/docs\/(?:change-proof|review-evidence)\.md$/.test(path) ||
   /^(?:AGENTS\.md|CLAUDE\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
     path,
   ) ||

@@ -18,7 +18,7 @@ The author gives the next reviewer a reachable commit or maintainer branch, the 
 
 Record the exact base, head, verification depth, required Warden count, and a link to the public CI plan when available. List the status of the standards and spec reviews. For each Warden, record the slot, the family relative to the author (implementation or other), and the verdict (pending, findings or ready). For a zero-Warden change, write `Wardens required 0, completed 0`. A missing receipt leaves the requirement unresolved.
 
-A reviewer delivers the full [Warden report](../skills/warden-check/SKILL.md#output-format) through the trusted review channel. Before marking a slot ready on the PR, the merger checks the underlying authenticated result or the reviewer returns the verdict through a maintainer-verified channel. A copied author summary supplies no independent evidence. Keep accounts, private assignments, sessions, and sensitive findings out of the public receipt. Link only to public evidence.
+A reviewer delivers the full [Warden report](../SKILL.md#output-format) through the trusted review channel. Before marking a slot ready on the PR, the merger checks the underlying authenticated result or the reviewer returns the verdict through a maintainer-verified channel. A copied author summary supplies no independent evidence. Keep accounts, private assignments, sessions, and sensitive findings out of the public receipt. Link only to public evidence.
 
 ## Compare the plans for admission and the queue
 
@@ -28,7 +28,7 @@ Use the protected tool below from a clean checkout of the live main base. For ad
 node scripts/ci/compare-review-plans.ts pr "$repo" "$base" "$head" reviewed.json pr.json
 ```
 
-For the queue, identify the single-PR candidate and verify its base, signed commit and tree as required by [pull request delivery](../../AGENTS.md#pull-request-delivery). Download the same artifact from the successful planning job of that exact `merge_group` run as `queue.json`. Check the candidate's plan before accepting its checks.
+For the queue, identify the single-PR candidate and verify its base, signed commit and tree as required by [pull request delivery](../../../../AGENTS.md#pull-request-delivery). Download the same artifact from the successful planning job of that exact `merge_group` run as `queue.json`. Check the candidate's plan before accepting its checks.
 
 ```sh
 node scripts/ci/compare-review-plans.ts queue "$repo" "$base" "$head" reviewed.json pr.json "$candidate" queue.json

@@ -27,7 +27,7 @@ Run the planner from a clean checkout of protected code. Pass it the repository 
 node /path/to/protected-base/scripts/ci/review-plan.ts "$base" "$head" --repo /path/to/repository
 ```
 
-Use its `wardenCount` for the pinned comparison. Follow [review handoff and evidence](../../docs/review-evidence.md) for the order of reviewers, when to open the PR, and what to record even when the count is zero. `pnpm money-path <base> <head>` remains a diagnostic for money and custody paths on a clean head checkout. Exit 0 lists matches, 1 means none, and 2 reports an error. The protected plan decides the number of Wardens.
+Use its `wardenCount` for the pinned comparison. Follow [review handoff and evidence](references/review-evidence.md) for the order of reviewers, when to open the PR, and what to record even when the count is zero. `pnpm money-path <base> <head>` remains a diagnostic for money and custody paths on a clean head checkout. Exit 0 lists matches, 1 means none, and 2 reports an error. The protected plan decides the number of Wardens.
 
 A person can ask for this check on any change. There is no post-merge pass.
 

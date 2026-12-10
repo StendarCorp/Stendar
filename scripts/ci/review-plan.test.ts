@@ -68,7 +68,7 @@ function repository() {
 describe('review plan', { timeout: 30_000 }, () => {
   it('defines what satisfies every check a reviewer can receive', () => {
     const guide = readFileSync(
-      new URL('../../.agents/docs/change-proof.md', import.meta.url),
+      new URL('../../.agents/skills/warden-check/references/change-proof.md', import.meta.url),
       'utf8',
     );
     const rows = guide.split('\n').flatMap((line) => {
@@ -171,8 +171,8 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(plan.wardenCount).toBe(2);
   });
   it.each([
-    '.agents/docs/change-proof.md',
-    '.agents/docs/review-evidence.md',
+    '.agents/skills/warden-check/references/change-proof.md',
+    '.agents/skills/warden-check/references/review-evidence.md',
     '.agents/patches/wording.patch',
     '.agents/skills/poteto-mode/playbooks/opening-a-pr.md',
     '.agents/skills/poteto-mode/worker.md',
