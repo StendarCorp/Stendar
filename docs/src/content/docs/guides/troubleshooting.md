@@ -125,49 +125,49 @@ Each table lists every cause that a part can report. The next step is the exact 
 
 ### Host
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#host "Doctor parts: node platform trust_record layout wsl_distribution wsl_user wsl_keep_alive")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#host 'Doctor parts: node platform trust_record layout wsl_distribution wsl_user wsl_keep_alive')
 
 A trust record that does not exist yet needs no action, because the run state gives the step. The keep-alive setting keeps every WSL distribution running until `wsl --shutdown` or a Windows restart. Without it, WSL can shut down an idle distribution, and the daemon with it. WSL does not promise that a running daemon keeps the distribution from going idle. The setting needs WSL 2.5.4 or later, and older versions ignore it. When `.wslconfig` has the setting, doctor runs `wsl.exe --version` from the `C:` drive through WSL interop to check the version. It reports `keep_alive_set` only for 2.5.4 or later, `keep_alive_unsupported` with the version in `subjectLabel` for an older one, and `keep_alive_unverified` when it cannot read the version.
 
 ### Install profile
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#install-profile "Doctor parts: profile")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#install-profile 'Doctor parts: profile')
 
 The `profile` part says whether Stendar runs as your own user, as the `stendar` system service that `sudo stendar install --system` installs on a headless Linux server, or on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer). On the system service profile, doctor ignores the state and config directory variables, reports no `layout` part, and reports a `service` part in place of the run state. On the agent's own computer profile, `subjectLabel` names the state directory relative to your home directory, and doctor prints the profile's four statements in short form before anything else. When the install profile record sets the state directory, the `layout` part reports `layout_recorded`.
 
 ### Service
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#service "Doctor parts: service")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#service 'Doctor parts: service')
 
 The `service` part reports what `systemctl is-active stendar.service` says, in `state`. An active service that waits for its unlock passphrase reports `service_locked` instead.
 
 ### Unlock source
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#unlock-source "Doctor parts: unlock")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#unlock-source 'Doctor parts: unlock')
 
 On the system service profile, the `unlock` part says whether the service starts unattended with a sealed unlock key or waits for the unlock passphrase. For unattended start, `unattended_tpm2` means `systemd-creds has-tpm2` finds a TPM2, and `unattended_host_key` means the key is sealed with the host key alone, which anyone with root or a copy of the disk can use. Only root can see the sealed key, so doctor run without `sudo` reports `unlock_unknown`.
 
 ### Agent accounts
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#agent-accounts "Doctor parts: agent_account")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#agent-accounts 'Doctor parts: agent_account')
 
 On the system service profile, the `agent_account` part checks each member of `stendar-clients`, the accounts that `stendar mcp setup --for-user` gave a credential. `subjectLabel` names the account, with the groups or directories that raised the warning. Doctor reports no `agent_account` part when every account is separate. The warnings block nothing.
 
 ### Remote tokens
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#remote-tokens "Doctor parts: remote_token")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#remote-tokens 'Doctor parts: remote_token')
 
 Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part. `subjectLabel` names the agent, with its account on a system install, the day the token expires, and its credential: the credential ID and the day it expires. The `agent_card_approvals` part shows the credential's card setting. When doctor cannot read the daemon, the label says the credential was not checked. On the system service profile, doctor reads the tokens in the home of each member of `stendar-clients`, which only root can do, so doctor run without `sudo` reports `remote_tokens_unknown`. The [remote agents guide](/guides/remote-agents/) covers rotating a token.
 
 ### Run state
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#run-state "Doctor parts: run_state")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#run-state 'Doctor parts: run_state')
 
 `failed_to_start` has no step of its own. Its `start_failure` part gives the step. Doctor reports no run state when the `layout` part says it cannot locate the installation, because it cannot find the run record.
 
 ### Start failure
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#start-failure "Doctor parts: start_failure")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#start-failure 'Doctor parts: start_failure')
 
 For `migration_blocked`, the daemon opens state that any earlier build from the beta on wrote, even though `stendar install` still refuses to install one beta build over another. So the daemon refuses state only when a newer build ran it or a build from before the beta wrote it. Start over, as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes, only when a build from before the beta wrote the state. Otherwise keep the state directory unchanged, because it holds the audit log and the books.
 
@@ -175,63 +175,63 @@ For `migration_blocked`, the daemon opens state that any earlier build from the 
 
 ### Login
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#login "Doctor parts: login")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#login 'Doctor parts: login')
 
 Doctor reports every refused login as `login_refused`.
 
 ### Clock
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#clock "Doctor parts: clock")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#clock 'Doctor parts: clock')
 
 ### Enrollment
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#enrollment "Doctor parts: enrollment")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#enrollment 'Doctor parts: enrollment')
 
 ### Capability families
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#capability-families "Doctor parts: capability_family")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#capability-families 'Doctor parts: capability_family')
 
 Doctor counts the active capability families in one `family_active` part. Each family that is not active gets its own `family_unavailable` part, with the family in `subjectId` and its status in `state`.
 
 ### Connections
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#connections "Doctor parts: connection transfer_override key_permissions pending_requests")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#connections 'Doctor parts: connection transfer_override key_permissions pending_requests')
 
 Each connection gets its own `connection` part. For a human, doctor also reports each key's permissions as the venue last reported them, in `key_permissions` parts. Their `state` names view, trade and transfer, such as `view-trade-no_transfer`, or `transfer_unreported` in place of the transfer word. Keys that cannot transfer share one `key_without_transfer` part for each `state`, with their `count`, so the report stays short. A key that can transfer gets its own `key_with_transfer` part, and a connector that does not report whether its key can transfer gets `key_transfer_unreported`. Neither blocks anything. The key's permissions are the limit that still holds if this machine is compromised, so doctor tells you where you can check them. A connection whose key you kept with `--accept-withdrawal-risk` also gets a `transfer_override` part, as the [Coinbase guide](/guides/coinbase/) explains. Waiting connection requests appear as one `pending_requests` part with their `count`.
 
 ### Messaging channel
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#messaging-channel "Doctor parts: messaging_channel")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#messaging-channel 'Doctor parts: messaging_channel')
 
 An open messaging channel gets one part. Its `subjectLabel` holds the channel kind, followed by the decision mode once the channel is active and has decision settings. Its `ageSeconds` holds the seconds since the last successful poll. [Telegram decisions](/guides/telegram-decisions/) explains the channel.
 
 ### Relay
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#relay "Doctor parts: relay")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#relay 'Doctor parts: relay')
 
 The relay gets one part for a human. Once the relay is on, its `subjectLabel` holds the relay kind, `stendar-operated` or `user-operated`, and a `relay_refused` part holds the refusal code in lowercase in its `state`. `relay_idle` means the relay is on and the daemon holds no link to it, because no phone is paired and no pairing is in progress. [Approve from your phone](/guides/paired-phones/) explains the relay.
 
 ### Paired phone
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#paired-phone "Doctor parts: paired_phone")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#paired-phone 'Doctor parts: paired_phone')
 
 Each paired phone gets its own part, with its channel ID in `subjectId` and its name in `subjectLabel`. Its `state` is `online` or `offline`, and its `ageSeconds` holds the seconds since the phone last reached the daemon. A phone that never reached the daemon has the state `never` and no `ageSeconds`. Doctor leaves `ageSeconds` out while the clock is uncertain.
 
 ### Phone page
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#phone-page "Doctor parts: phone_page")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#phone-page 'Doctor parts: phone_page')
 
 While the relay is on, doctor reads the phone page files from the relay and compares their SHA-256 with the hash this release records, the same check that `stendar relay check-page` runs. The part's `subjectLabel` holds the relay kind. A build that records no hash, such as one you built yourself, gets `phone_page_not_recorded`. While the relay is off, doctor sends no request and shows no phone page part.
 
 ### Approval route
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#approval-route "Doctor parts: approval_route")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#approval-route 'Doctor parts: approval_route')
 
 On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). The part's name keeps the word route, though it checks where you decide, not who decides. An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it shows no approval route part. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
 
 ### Agent card approvals
 
-[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#agent-card-approvals "Doctor parts: agent_card_approvals")
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#agent-card-approvals 'Doctor parts: agent_card_approvals')
 
 Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `agent_card_approvals` part. `subjectId` is the credential ID, and `subjectLabel` names the agent and its setting: on or off, its own cap per card, and its end time. An ended setting decides nothing, the same as off. While the daemon's clock is untrusted, a setting that is on shows as `agent_card_approvals_unknown`, with the label saying it is paused until the clock is trusted, because doctor cannot tell whether its end time has passed and no card can approve until then. Change the setting with `stendar credential card-approvals <credentialId>`, as [approve on a card](/guides/mcp/#approve-on-a-card) describes. Only a human sees this part.
 

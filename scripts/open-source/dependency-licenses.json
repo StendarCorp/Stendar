@@ -49,6 +49,9 @@
   "@astrojs/markdown-remark@7.2.4": {
     "license": "MIT"
   },
+  "@astrojs/markdown-remark@7.3.10": {
+    "license": "MIT"
+  },
   "@astrojs/markdown-satteri@0.3.8": {
     "license": "MIT"
   },
@@ -743,6 +746,9 @@
   "acorn@8.16.0": {
     "license": "MIT"
   },
+  "acorn@8.19.0": {
+    "license": "MIT"
+  },
   "am-i-vibing@0.5.0": {
     "license": "MIT"
   },
@@ -944,6 +950,9 @@
   "entities@6.0.1": {
     "license": "BSD-2-Clause"
   },
+  "entities@8.0.0": {
+    "license": "BSD-2-Clause"
+  },
   "es-module-lexer@2.1.0": {
     "license": "MIT"
   },
@@ -1056,6 +1065,9 @@
   "hast-util-from-html@2.0.3": {
     "license": "MIT"
   },
+  "hast-util-from-html@2.1.0": {
+    "license": "MIT"
+  },
   "hast-util-from-parse5@8.0.3": {
     "license": "MIT"
   },
@@ -1102,6 +1114,9 @@
     "license": "MIT"
   },
   "hast-util-to-text@4.0.2": {
+    "license": "MIT"
+  },
+  "hast-util-to-text@4.0.5": {
     "license": "MIT"
   },
   "hast-util-whitespace@3.0.0": {
@@ -1523,6 +1538,9 @@
   "parse5@7.3.0": {
     "license": "MIT"
   },
+  "parse5@8.0.1": {
+    "license": "MIT"
+  },
   "path-key@3.1.1": {
     "license": "MIT"
   },
@@ -1652,6 +1670,9 @@
   "remark-smartypants@3.0.2": {
     "license": "MIT"
   },
+  "remark-smartypants@3.1.0": {
+    "license": "MIT"
+  },
   "remark-stringify@11.0.0": {
     "license": "MIT"
   },
@@ -1737,6 +1758,9 @@
     "license": "BSD-3-Clause"
   },
   "source-map@0.7.6": {
+    "license": "BSD-3-Clause"
+  },
+  "source-map@0.8.0": {
     "license": "BSD-3-Clause"
   },
   "space-separated-tokens@2.0.2": {
@@ -1862,7 +1886,13 @@
   "unist-util-visit-parents@6.0.2": {
     "license": "MIT"
   },
+  "unist-util-visit-parents@6.1.0": {
+    "license": "MIT"
+  },
   "unist-util-visit@5.1.0": {
+    "license": "MIT"
+  },
+  "unist-util-visit@5.2.0": {
     "license": "MIT"
   },
   "unstorage@1.17.6": {
