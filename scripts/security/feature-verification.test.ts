@@ -309,16 +309,18 @@ describe('feature changes the runtime verifier must cover', () => {
     expect(check(repo.commit())).toMatchObject({ changedScenarios: [scenario], failures: [] });
   });
 
-  it('compares the code selected by an import even when its module is unchanged', () => {
+  it.each(['arrow', 'named'])('tracks a %s helper selected from an unchanged module', (kind) => {
     const repo = repository();
     const helper = 'tooling/verify-stendar/src/exercise.ts';
+    const define = (name: string, command: string) =>
+      kind === 'arrow'
+        ? `export const ${name} = async (ctx) => ctx.runCli(['${command}']);`
+        : `export async function ${name}(ctx) { return ctx.runCli(['${command}']); }`;
     repo.write(
       helper,
-      [
-        "export const status = async (ctx) => ctx.runCli(['status']);",
-        "export const same = async (ctx) => ctx.runCli(['status']);",
-        "export const demo = async (ctx) => ctx.runCli(['--demo-mode']);",
-      ].join('\n'),
+      [define('status', 'status'), define('same', 'status'), define('demo', '--demo-mode')].join(
+        '\n',
+      ),
     );
     const phase = originalScenario.slice(originalScenario.indexOf('export const demoScenario'));
     const withImport = (name: string) =>

@@ -15,6 +15,7 @@ import { Schema } from 'effect';
 import { load } from 'js-yaml';
 import { forEachChild, parse, type SyntaxNode } from 'unbash';
 import { assert, describe, expect, it } from 'vitest';
+import { parseCLI } from 'vitest/node';
 
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
@@ -247,12 +248,19 @@ function workflowScriptReferences(
         while (words[0] && /^(?:[A-Za-z_]\w*=|-)/u.test(words[0])) words.shift();
       }
       const command = words.shift();
-      const operand =
-        command && /^(?:node|bash|sh|python3?|source|\.)$/u.test(command)
-          ? words.find((word) => !word.startsWith('-'))
-          : command;
-      const file = operand && posix.join(dir, operand);
-      if (file && scripts.has(file)) files.push(file);
+      let operands: (string | undefined)[];
+      if (command === 'vitest') {
+        const { options, filter } = parseCLI([command, ...words]);
+        operands = [options.config, ...filter];
+      } else if (command && /^(?:node|bash|sh|python3?|source|\.)$/u.test(command)) {
+        operands = [words.find((word) => !word.startsWith('-'))];
+      } else {
+        operands = [command];
+      }
+      for (const operand of operands) {
+        const file = operand && posix.join(dir, operand);
+        if (file && scripts.has(file)) files.push(file);
+      }
     }
     forEachChild(node, visit);
   }
@@ -277,6 +285,19 @@ describe('workflow security and required CI contracts', () => {
       'tools/with space/check.sh',
     ]);
     expect(workflowScriptReferences(line, '.', scripts)).toHaveLength(1);
+  });
+
+  it('inventories the config and test modules loaded by the workflow test runner', () => {
+    const config = 'tests/integration/vitest.config.ts';
+    const tests = [
+      'scripts/security/policy-root.test.ts',
+      'scripts/security/check-agent-reads.test.ts',
+    ];
+    const run = ['corepack pnpm exec vitest run --config', config, ...tests].join(' ');
+    expect(workflowScriptReferences(run, '.', new Set([config, ...tests]))).toEqual([
+      config,
+      ...tests,
+    ]);
   });
 
   it('only inventories an executed script when other commands use tracked files as data', () => {

@@ -113,9 +113,10 @@ const isJsDoc = (node: ts.Node): boolean =>
   node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode;
 
 function canonicalText(node: ts.Node, source: ts.SourceFile): string {
+  const declarationName = ts.isFunctionDeclaration(node) ? node.name : undefined;
   const tokens: { readonly kind: ts.SyntaxKind; readonly text: string }[] = [];
   const read = (current: ts.Node): void => {
-    if (isJsDoc(current)) return;
+    if (current === declarationName || isJsDoc(current)) return;
     const children = current.getChildren(source);
     if (children.length > 0) {
       children.forEach(read);
