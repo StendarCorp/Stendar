@@ -1,5 +1,6 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalPassThroughEnv": ["pnpm_config_verify_deps_before_run"],
   "tasks": {
     "//#test:integration": {
       "dependsOn": ["^build", "local-runtime#build"],
