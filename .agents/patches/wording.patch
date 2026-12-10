@@ -631,7 +631,7 @@ index cf1deb7..d7d2dc4 100644
  
  ## Phase B: Fan out
 diff --git a/.agents/skills/unslop/SKILL.md b/.agents/skills/unslop/SKILL.md
-index 66d3698..da2a570 100644
+index 65b4ae3..d8b56b1 100644
 --- a/.agents/skills/unslop/SKILL.md
 +++ b/.agents/skills/unslop/SKILL.md
 @@ -30,7 +30,7 @@ Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.

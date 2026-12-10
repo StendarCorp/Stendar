@@ -40,7 +40,7 @@ If no source was supplied, inspect issue references in the selected commits thro
 
 ### 3. Identify the standards sources
 
-Use the Engineering section of root `AGENTS.md` as the engineering authority. Read applicable canonical documents it points to and the repository checks. Older prose does not override it. The Setup and delivery section supplies setup and delivery instructions, not a competing engineering standard.
+Use the Engineering section of root `AGENTS.md` as the engineering authority. Read applicable canonical documents it points to and the repository checks. Older prose does not override it. For merge admission and queue evidence, follow [maintainer delivery](../../../CONTRIBUTING.md#maintainer-delivery).
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below — a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 

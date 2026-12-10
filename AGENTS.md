@@ -4,11 +4,15 @@ Keep financial authority, secrets and audit evidence on the user's machine. Ask 
 
 ## Engineering
 
-Use the project skills in [.agents/skills](./.agents/skills/) for the task at hand. Keep one editable owner for each durable fact. Put enforceable decisions in types, lints or tests.
+Use the project skills in [.agents/skills](./.agents/skills/) for the task at hand. In Claude Code, use the [pstack adapter](./.agents/docs/harness/claude-code.md) with project agent names `poteto-agent` and `comment-sicko`. Keep one editable owner for each durable fact. Put enforceable decisions in types, lints or tests.
 
 ### Tests prove contracts
 
-Test the promise at its public boundary with an independent expectation. Review whether a passing test would catch the wrong financial outcome, lost evidence or bypassed consent. A verifier run can replace a focused test only if required CI exercises the same interface and end state and identifies the broken invariant.
+Test the promise at its public boundary with an independent expectation. Review whether a passing test would catch the wrong financial outcome, lost evidence or bypassed consent.
+
+#### Valid proof and banned tests
+
+Architecture tests can assert import, export and release contracts. A verifier run can replace a focused test only if required CI exercises the same interface and end state and identifies the broken invariant.
 
 ### Fix bug classes at the source
 
@@ -34,7 +38,8 @@ Follow [maintainer triage](./CONTRIBUTING.md#triage) and the [issue tracker](./.
 
 1. Get fresh independent standards and spec review against the pinned change. When `pnpm money-path` reports yes or cannot decide, also get a fresh Warden review.
 2. Fix findings about this change before opening the PR. File unrelated pre-existing bugs separately.
-3. Recheck the head before admission and repeat Warden after a head change. Follow [maintainer delivery](./CONTRIBUTING.md#maintainer-delivery) for branch authority and queue receipts.
+3. Verify the final head against the live base.
+4. Recheck the head before admission and repeat Warden after a head change. Follow [maintainer delivery](./CONTRIBUTING.md#maintainer-delivery) for branch authority and queue receipts.
 
 ## Delegation and operating safety
 

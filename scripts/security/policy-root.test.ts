@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseDependencyConfiguration } from './ioc-rules.ts';
 import { agentContextIssues } from './check-agent-context.ts';
+import { linkedPath, markdownLinks, markdownProse } from './markdown.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -42,6 +51,27 @@ describe('policy-root inventory', () => {
         (patchPath) => !protectedPaths.some((glob) => path.posix.matchesGlob(patchPath, glob)),
       ),
     ).toEqual([]);
+  });
+
+  it('keeps the root sections linked from project skills and playbooks', () => {
+    const sections = markdownProse(readRepoFile('AGENTS.md'))
+      .filter((item) => item.kind === 'heading')
+      .map(({ segments }) =>
+        segments
+          .map(({ value }) => value)
+          .join('')
+          .toLowerCase()
+          .replaceAll(' ', '-'),
+      );
+    const broken: string[] = [];
+    for (const file of globSync('.agents/**/*.md', { cwd: REPO_ROOT })) {
+      for (const { target, line } of markdownLinks(readRepoFile(file))) {
+        const fragment = target.split('#')[1];
+        if (fragment && linkedPath(file, target) === 'AGENTS.md' && !sections.includes(fragment))
+          broken.push(`${file}:${line} links to ${target}`);
+      }
+    }
+    expect(broken).toEqual([]);
   });
 
   it('limits root bytes, permits the shared skills and rejects alternate loaders', () => {
