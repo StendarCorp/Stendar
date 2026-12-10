@@ -2,12 +2,12 @@
   {
     "path": ".agents",
     "classification": "public",
-    "reason": "Shared agent skills, including the vendored pstack copy and its MIT license."
+    "reason": "Third-party attribution and license notices."
   },
   {
     "path": ".claude",
     "classification": "public",
-    "reason": "Claude Code project settings, session hook and skill links for contributors."
+    "reason": "Claude Code project settings and session hook."
   },
   {
     "path": ".githooks",
@@ -53,11 +53,6 @@
     "path": ".github/workflows/performance.yml",
     "classification": "public",
     "reason": "Daily performance budgets for daemon start, memory, and MCP call latency."
-  },
-  {
-    "path": ".github/workflows/pstack-upstream.yml",
-    "classification": "public",
-    "reason": "Weekly check that the vendored pstack copy matches upstream."
   },
   {
     "path": ".github/workflows/release-build.yml",

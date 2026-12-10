@@ -1,12 +1,12 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
 import { parseDependencyConfiguration } from './ioc-rules.ts';
-import { withoutRepositoryEnvironment } from './git-environment.ts';
+import { agentContextIssues } from './check-agent-context.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -44,23 +44,43 @@ describe('policy-root inventory', () => {
     ).toEqual([]);
   });
 
-  it('exposes one tracked agent policy at the repository root', () => {
-    const policies = execFileSync(
-      'git',
-      ['ls-files', '-z', '--', ':(glob)**/AGENTS.md', ':(glob)**/AGENTS.override.md'],
-      {
-        cwd: REPO_ROOT,
-        encoding: 'utf8',
-        env: withoutRepositoryEnvironment(process.env),
-      },
-    )
-      .split('\0')
-      .filter(Boolean);
-
-    expect(policies).toEqual(['AGENTS.md']);
-  });
-
-  it('loads the root agent policy in Claude Code', () => {
-    expect(readRepoFile('CLAUDE.md').trim()).toBe('@AGENTS.md');
+  it('enforces the evaluated root budget and blocks alternate loaders', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'agent-context-'));
+    const tracked = [
+      'AGENTS.md',
+      'CLAUDE.md',
+      'docs/guide.md',
+      '.agents/third-party/example/LICENSE',
+    ];
+    try {
+      writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(61));
+      writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md\n');
+      expect(agentContextIssues(root, tracked)).toEqual([]);
+      writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(62));
+      writeFileSync(path.join(root, 'CLAUDE.md'), '@docs/guide.md');
+      const extras = [
+        'pkg/AGENTS.md',
+        'AGENTS.override.md',
+        '.claude/skills',
+        '.agents/skills/a/SKILL.md',
+        '.cursor/rules/a.mdc',
+        'pkg/CLAUDE.md',
+      ];
+      const issues = agentContextIssues(root, [...tracked, ...extras]);
+      expect(issues).toContain(
+        'AGENTS.md must contain instructions within 122 UTF-8 bytes (found 124)',
+      );
+      expect(issues).toContain('CLAUDE.md must import AGENTS.md');
+      for (const extra of extras)
+        expect(issues).toContain(`Unexpected instruction loader: ${extra}`);
+      rmSync(path.join(root, 'AGENTS.md'));
+      symlinkSync('CLAUDE.md', path.join(root, 'AGENTS.md'));
+      expect(agentContextIssues(root, ['AGENTS.md'])).toEqual([
+        'AGENTS.md must be a tracked regular file',
+        'CLAUDE.md must be a tracked regular file',
+      ]);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 });

@@ -97,8 +97,8 @@
       "tooling": true
     },
     {
-      "id": "repository-agent-skills",
-      "roots": [".agents", "scripts/skills"],
+      "id": "repository-agent-notices",
+      "roots": [".agents"],
       "tooling": true
     },
     {

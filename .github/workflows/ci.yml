@@ -114,9 +114,9 @@ jobs:
         timeout-minutes: 2
         run: node scripts/security/personal-email-addresses.ts
 
-      - name: Check that every skill an instruction file names exists
+      - name: Check the agent context budget and loaders
         timeout-minutes: 2
-        run: node scripts/skills/check-skill-references.ts
+        run: node scripts/security/check-agent-context.ts
 
       - name: Resolve pinned gitleaks
         shell: bash
@@ -271,14 +271,8 @@ jobs:
       - name: Check dependency licences
         run: corepack pnpm check:licenses
 
-      - name: Check agent skill sources
-        run: corepack pnpm skills:check-sources
-
-      - name: Check agent instructions for the names and phrases the pstack manifest forbids
-        run: corepack pnpm skills:check-wording
-
-      - name: Test the agent skill sources check
-        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/skills/check-skill-sources.test.ts
+      - name: Test the agent context budget and loaders
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/policy-root.test.ts
 
       - name: Check documentation style
         run: corepack pnpm check:docs-style
