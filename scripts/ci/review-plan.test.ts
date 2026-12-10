@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { matching } from '../../tests/matchers.ts';
-import { planChange } from './review-plan.ts';
+import { planChange, planCheckNames } from './review-plan.ts';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -66,6 +66,18 @@ function repository() {
 }
 
 describe('review plan', { timeout: 30_000 }, () => {
+  it('defines what satisfies every check a reviewer can receive', () => {
+    const guide = readFileSync(
+      new URL('../../.agents/docs/change-proof.md', import.meta.url),
+      'utf8',
+    );
+    const rows = guide.split('\n').flatMap((line) => {
+      const cell = /^\|\s*`([^`]+)`\s*\|/.exec(line);
+      return cell ? [cell[1]] : [];
+    });
+    expect(rows.sort()).toEqual([...planCheckNames, 'model:<specification>'].sort());
+  });
+
   it('keeps the queue proofs for a plain guide edit without requesting incident review', () => {
     const r = repository();
     r.write('docs/src/content/docs/guide.md', 'edited guide\n');
@@ -159,6 +171,8 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(plan.wardenCount).toBe(2);
   });
   it.each([
+    '.agents/docs/change-proof.md',
+    '.agents/docs/review-evidence.md',
     '.agents/patches/wording.patch',
     '.agents/skills/poteto-mode/playbooks/opening-a-pr.md',
     '.agents/skills/poteto-mode/worker.md',

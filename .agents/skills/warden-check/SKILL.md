@@ -21,13 +21,13 @@ Run the hunt in a context that did not write the change. A pipeline reviewer tha
 
 ## When to run
 
-The initial PR that installs the planner follows the procedure already on the protected base. For subsequent PRs, run the planner from a clean checkout of that base. Pass it the repository containing both commits as data:
+Run the planner from a clean checkout of protected code. Pass it the repository containing both commits as data:
 
 ```sh
 node /path/to/protected-base/scripts/ci/review-plan.ts "$base" "$head" --repo /path/to/repository
 ```
 
-Use its `wardenCount` for that exact comparison. Zero requires only the normal standards and spec reviews. One requires a fresh Warden. Two requires one fresh Warden from each designated review family, starting with the implementation family. Run them in order. Return findings to the implementer. After a fix, collect every required pass again on the revised comparison. An unavailable or invalid plan blocks admission.
+Use its `wardenCount` for the pinned comparison. Follow [review handoff and evidence](../../docs/review-evidence.md) for the order of reviewers, when to open the PR, and what to record even when the count is zero. `pnpm money-path <base> <head>` remains a diagnostic for money and custody paths on a clean head checkout. Exit 0 lists matches, 1 means none, and 2 reports an error. The protected plan decides the number of Wardens.
 
 A person can ask for this check on any change. There is no post-merge pass.
 
@@ -121,6 +121,13 @@ A bug that [pull request delivery](../../../AGENTS.md#pull-request-delivery) ste
 
 ```markdown
 ## Warden Check: [File/Feature Name]
+
+Target base SHA: [full SHA]
+Reviewed head SHA: [full SHA]
+Verification depth: [1, 2, 3, or 4]
+Required Wardens: [1 or 2]
+Review slot and family: [1 of 1, 1 of 2, or 2 of 2; implementation or other]
+Verdict: [ready or findings]
 
 ### Critical
 

@@ -25,6 +25,31 @@ type Depth = 1 | 2 | 3 | 4;
 type Count = 0 | 1 | 2;
 type Reason = { readonly rule: string; readonly path: string; readonly side: Side };
 
+export const planCheckNames = [
+  'admission-policy-tests',
+  'advised-commands',
+  'artifact-trust-refusal',
+  'authority-refusal',
+  'entry-mode-review',
+  'exchange-integration',
+  'execution-replay',
+  'feature-verification',
+  'financial-boundaries',
+  'fix-proof',
+  'full-source-verification',
+  'installed-release',
+  'integrated-behavior',
+  'invariant-proof',
+  'model-conformance',
+  'pull-request-checks',
+  'queue-integration',
+  'queue-source-end-states',
+  'record-reconciliation',
+  'script-tests',
+  'secret-scan',
+] as const;
+type PlanCheck = (typeof planCheckNames)[number] | `model:${string}`;
+
 export interface ReviewPlan {
   readonly version: 1;
   readonly base: string;
@@ -32,7 +57,7 @@ export interface ReviewPlan {
   readonly mergeBase: string;
   readonly verificationDepth: Depth;
   readonly wardenCount: Count;
-  readonly checks: readonly string[];
+  readonly checks: readonly PlanCheck[];
   readonly models: readonly string[];
   readonly reasons: readonly Reason[];
 }
@@ -78,6 +103,7 @@ const deliveryPolicy = (path: string) =>
   /^(?:scripts\/(?:ci|security|lint|open-source|skills)\/|patches\/|\.githooks\/|\.github\/(?:actions|workflows)\/|\.agents\/(?:patches\/|agents\/|docs\/harness\/|(?:pstack|skill-sources)\.json$|skills\/(?:(?:code-review|warden-check|poteto-mode)\/|verify-stendar\/(?:SKILL\.md$|helpers\/))))/.test(
     path,
   ) ||
+  /^\.agents\/docs\/(?:change-proof|review-evidence)\.md$/.test(path) ||
   /^(?:AGENTS\.md|CLAUDE\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
     path,
   ) ||
@@ -105,7 +131,7 @@ const integratedOwners = new Set([
   'local-runtime-redesign-tests',
   'local-runtime-redesign-fixtures',
 ]);
-const invariantChecks: Readonly<Record<string, readonly string[]>> = {
+const invariantChecks: Readonly<Record<string, readonly PlanCheck[]>> = {
   'control-actions': ['financial-boundaries', 'execution-replay'],
   'control-authority': ['authority-refusal', 'financial-boundaries'],
   'control-identity': ['authority-refusal'],
@@ -270,7 +296,7 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
   const after = treeEntries(repo, head);
   let verificationDepth: Depth = 1;
   let wardenCount: Count = 0;
-  const checks = new Set([
+  const checks = new Set<PlanCheck>([
     'pull-request-checks',
     'secret-scan',
     'queue-integration',
@@ -284,7 +310,7 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     side: Side,
     depth: Depth,
     wardens: Count,
-    ...proofs: string[]
+    ...proofs: PlanCheck[]
   ) => {
     verificationDepth = Math.max(verificationDepth, depth) as Depth;
     wardenCount = Math.max(wardenCount, wardens) as Count;
@@ -428,7 +454,9 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
           : touch.importedBy
             ? sharedInvariantChecks
             : (invariantChecks[touch.module] ??
-              (touch.kinds.includes('custody') ? ['authority-refusal'] : sharedInvariantChecks))),
+              (touch.kinds.includes('custody')
+                ? (['authority-refusal'] as const)
+                : sharedInvariantChecks))),
       );
     }
   }

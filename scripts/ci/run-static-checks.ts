@@ -110,6 +110,8 @@ export const notChecks = {
   'pull-request-model': {
     'Start the job clock': setup,
     Checkout: setup,
+    'Prepare protected model drivers':
+      'hosted bootstrap reads model data from the PR and drivers from the protected base; local verification tests the merged tree',
     'Setup Node.js': setup,
     'Check the job stayed inside its time budget': setup,
   },
@@ -378,6 +380,7 @@ function runCheck(
     return;
   }
   const env = check.packages ? withoutImplicitInstall() : withoutInstalledPackages();
+  if (check.job === 'pull-request-model') env.STENDAR_FORMAL_DIR = 'formal';
   for (const [name, commit] of Object.entries(check.commits)) env[name] = compared[commit];
   const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
     cwd: checkout.directory,

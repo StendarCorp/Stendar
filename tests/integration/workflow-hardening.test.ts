@@ -395,15 +395,13 @@ describe('workflow security and required CI contracts', () => {
     );
     const fastLaneEvent =
       "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
-    for (const name of [
-      'pull-request-static',
-      'pull-request-unit-tests',
-      'pull-request-model',
-      'review-plan',
-    ]) {
+    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'review-plan']) {
       expect(job(ci, name), name).toContain(`    if: ${fastLaneEvent}\n`);
       expect(job(ci, name), name).not.toMatch(/^    needs:/m);
     }
+    const bootstrap = parsedWorkflow('ci.yml').jobs['pull-request-model'];
+    expect(bootstrap?.needs).toBe('review-plan');
+    expect(bootstrap?.if).toBe("needs.review-plan.outputs.bootstrap == 'true'");
     expect(job(ci, 'pull-request-checks')).toContain(`    if: always() && (${fastLaneEvent})\n`);
     for (const name of [
       'static-analysis',
@@ -647,6 +645,19 @@ describe('workflow security and required CI contracts', () => {
         return git('rev-parse', 'HEAD');
       };
       git('init', '-q');
+      writeFileSync(join(repo, '.nvmrc'), process.versions.node);
+      mkdirSync(join(repo, 'scripts/ci'), { recursive: true });
+      writeFileSync(join(repo, 'scripts/ci/job-time-budget.ts'), '');
+      const formal = join(repo, 'formal');
+      mkdirSync(join(formal, 'conformance'), { recursive: true });
+      const drivers = ['drift.ts', 'check.ts', 'conformance/generate.ts'];
+      for (const driver of drivers) {
+        writeFileSync(
+          join(formal, driver),
+          `console.log('protected ' + ${JSON.stringify(driver)});`,
+        );
+      }
+      writeFileSync(join(formal, 'Example.tla'), 'base');
       const initial = commit('initial');
       const run = (base: string, head: string) => {
         git('checkout', '-q', '--detach', head);
@@ -678,9 +689,43 @@ describe('workflow security and required CI contracts', () => {
       const base = commit('trusted policy');
       writeFileSync(modelDriver, 'throw new Error("proposed driver executed");');
       writeFileSync(join(repo, path), 'throw new Error("candidate code executed");');
+      for (const driver of drivers) writeFileSync(join(formal, driver), 'process.exit(17);');
+      writeFileSync(join(formal, 'Example.tla'), 'candidate');
       const head = commit('proposed policy');
       expect(run(initial, head).status).toBe(0);
-      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=true\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=true\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
+      const legacy = jobSteps('pull-request-model');
+      const prepare = legacy.find((step) => step.name === 'Prepare protected model drivers')?.run;
+      assert(prepare);
+      git('checkout', '-q', '--detach', head);
+      const checks = legacy.filter((step) => step.run?.startsWith('node "${STENDAR_FORMAL_DIR'));
+      expect(checks).toHaveLength(3);
+      const bootstrapRun = spawnSync(
+        'bash',
+        [
+          '-ec',
+          [
+            prepare,
+            'source "$GITHUB_ENV"',
+            ...checks.map((step) => step.run),
+            'cat "$STENDAR_FORMAL_DIR/Example.tla"',
+          ].join('\n'),
+        ],
+        {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            ...env,
+            GITHUB_ENV: join(temp, 'env'),
+            TURBO_SCM_BASE: initial,
+            TURBO_SCM_HEAD: head,
+          },
+        },
+      );
+      expect(bootstrapRun.status, bootstrapRun.stderr).toBe(0);
+      for (const driver of drivers) expect(bootstrapRun.stdout).toContain('protected ' + driver);
+      expect(bootstrapRun.stdout).toContain('candidate');
       const accepted = run(base, head);
       expect(accepted.status, accepted.stderr).toBe(0);
       const models = spawnSync('bash', ['-ec', executeModels], {
@@ -689,12 +734,14 @@ describe('workflow security and required CI contracts', () => {
         env: { ...env, TURBO_SCM_BASE: base, TURBO_SCM_HEAD: head },
       });
       expect(models.status, models.stderr).toBe(0);
+      expect(models.stdout).toContain('protected drift.ts');
       expect(models.stdout).toContain('used protected model driver');
-      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=false\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=false\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=false\n');
       writePolicy({ checks: [...queueChecks, 'installed-release'] });
       const selected = commit('require installation');
       expect(run(selected, head).status).toBe(0);
-      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('installed_release=true\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
       for (const invalid of [{ wardenCount: 9 }, { head: base }, { checks: [] }]) {
         writePolicy(invalid);
         const broken = commit('broken policy');
@@ -743,7 +790,6 @@ describe('workflow security and required CI contracts', () => {
     const fast = {
       STATIC_RESULT: 'success',
       UNIT_RESULT: 'success',
-      MODEL_RESULT: 'success',
       PLAN_RESULT: 'success',
     };
 
@@ -754,6 +800,7 @@ describe('workflow security and required CI contracts', () => {
       STATIC_RESULT: '${{ needs.pull-request-static.result }}',
       UNIT_RESULT: '${{ needs.pull-request-unit-tests.result }}',
       MODEL_RESULT: '${{ needs.pull-request-model.result }}',
+      BOOTSTRAP: '${{ needs.review-plan.outputs.bootstrap }}',
       INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
       SOURCE_VERIFIER_RESULT: '${{ needs.verify-stendar.result }}',
       PLAN_RESULT: '${{ needs.review-plan.result }}',
@@ -771,6 +818,8 @@ describe('workflow security and required CI contracts', () => {
           INTEGRATION_RESULT: 'success',
           SOURCE_VERIFIER_RESULT: 'success',
           INSTALLED_REQUIRED: 'false',
+          MODEL_RESULT: 'skipped',
+          BOOTSTRAP: 'false',
           INSTALLED_RESULT: 'skipped',
           ...fast,
           ...overrides,
@@ -781,6 +830,13 @@ describe('workflow security and required CI contracts', () => {
       status('pull_request', { INTEGRATION_RESULT: 'skipped', SOURCE_VERIFIER_RESULT: 'skipped' }),
     ).toBe(0);
     expect(status('merge_group')).toBe(0);
+    for (const event of ['pull_request', 'merge_group']) {
+      expect(status(event, { BOOTSTRAP: 'true', MODEL_RESULT: 'success' })).toBe(0);
+      expect(status(event, { BOOTSTRAP: 'true', MODEL_RESULT: 'skipped' })).toBe(1);
+      expect(status(event, { BOOTSTRAP: 'false', MODEL_RESULT: 'failure' })).toBe(1);
+      expect(status(event, { BOOTSTRAP: 'false', MODEL_RESULT: 'success' })).toBe(1);
+      expect(status(event, { BOOTSTRAP: '' })).toBe(1);
+    }
     expect(status('merge_group', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: 'success' })).toBe(
       0,
     );
@@ -955,10 +1011,14 @@ describe('workflow security and required CI contracts', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);
 
-    expect(runs).toContain('node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"');
-    expect(runs).toContain('node formal/check.ts --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"');
     expect(runs).toContain(
-      'node formal/conformance/generate.ts --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
+      'node "${STENDAR_FORMAL_DIR:-formal}/drift.ts" "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
+    );
+    expect(runs).toContain(
+      'node "${STENDAR_FORMAL_DIR:-formal}/check.ts" --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
+    );
+    expect(runs).toContain(
+      'node "${STENDAR_FORMAL_DIR:-formal}/conformance/generate.ts" --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
     );
     expect(job(workflow('ci.yml'), 'pull-request-model')).not.toMatch(/pnpm install|cache:/);
   });
@@ -968,7 +1028,6 @@ describe('workflow security and required CI contracts', () => {
       'secret-scan',
       'pull-request-static',
       'pull-request-unit-tests',
-      'pull-request-model',
       'integration-test',
       'verify-stendar',
     ]) {
