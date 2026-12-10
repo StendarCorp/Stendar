@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { featureChanges, runFeatureVerificationCheck } from '../ci/feature-verification.ts';
 import { matching } from '../../tests/matchers.js';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
 const registry = 'tooling/verify-stendar/src/scenarios/registry.ts';
 const registration =
@@ -308,6 +309,41 @@ describe('feature changes the runtime verifier must cover', () => {
     expect(check(repo.commit())).toMatchObject({ changedScenarios: [scenario], failures: [] });
   });
 
+  it('compares the code selected by an import even when its module is unchanged', () => {
+    const repo = repository();
+    const helper = 'tooling/verify-stendar/src/exercise.ts';
+    repo.write(
+      helper,
+      [
+        "export const status = async (ctx) => ctx.runCli(['status']);",
+        "export const same = async (ctx) => ctx.runCli(['status']);",
+        "export const demo = async (ctx) => ctx.runCli(['--demo-mode']);",
+      ].join('\n'),
+    );
+    const phase = originalScenario.slice(originalScenario.indexOf('export const demoScenario'));
+    const withImport = (name: string) =>
+      `import { ${name} as observe } from '../exercise.js';\n${phase}`;
+    repo.write(scenario, withImport('status'));
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck the new option.\n');
+    const switchTo = (name: string) => {
+      repo.write(scenario, withImport(name));
+      return runFeatureVerificationCheck({
+        cwd: repo.cwd,
+        base,
+        mergeBase: base,
+        head: repo.commit(),
+        changedPaths: [scenario, featureMap, stdioLauncher],
+      });
+    };
+    expect(switchTo('same')).toMatchObject({
+      changedScenarios: [],
+      failures: [matching.any(String)],
+    });
+    expect(switchTo('demo')).toMatchObject({ changedScenarios: [scenario], failures: [] });
+  });
+
   it.each([
     {
       phase: 'inline',
@@ -344,7 +380,11 @@ describe('feature changes the runtime verifier must cover', () => {
       spawnSync(process.execPath, [cli, repo.base, head], {
         cwd: repo.cwd,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request' },
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: 'pull_request',
+        },
       });
     repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
     const uncovered = run(repo.commit());
@@ -362,6 +402,8 @@ describe('feature changes the runtime verifier must cover', () => {
       marker: 'Verifier-Exemption: example reason\n\nThe change still requires verification.',
       allowed: false,
     },
+    { marker: 'Verifier-Exemption: example reason\n\n* More work remains', allowed: false },
+    { marker: 'Verifier-Exemption: example reason\n\n* note: more work remains', allowed: false },
     { marker: 'Verifier-Exemption: existing coverage exercises the option', allowed: true },
   ])(
     'recognizes a squash constituent trailer only in the queue ($marker)',
@@ -384,7 +426,11 @@ describe('feature changes the runtime verifier must cover', () => {
       const queue = spawnSync(process.execPath, [cli, repo.base, head], {
         cwd: repo.cwd,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_EVENT_NAME: 'merge_group' },
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: 'merge_group',
+        },
       });
       expect(queue.status, queue.stderr).toBe(allowed ? 0 : 1);
     },
@@ -403,7 +449,11 @@ describe('feature changes the runtime verifier must cover', () => {
       spawnSync(process.execPath, [cli, base, head], {
         cwd: repo.cwd,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_EVENT_NAME: 'merge_group' },
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: 'merge_group',
+        },
       });
     expect(run(first, second).status).toBe(0);
     const group = run(repo.base, second);

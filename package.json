@@ -80,6 +80,7 @@
     "toml-eslint-parser": "1.0.3",
     "turbo": "catalog:",
     "typescript": "catalog:",
+    "unbash": "6.0.5",
     "vitest": "catalog:",
     "yaml": "2.8.4"
   },

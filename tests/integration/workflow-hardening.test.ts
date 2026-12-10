@@ -13,6 +13,7 @@ import { join, posix, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
+import { forEachChild, parse, type SyntaxNode } from 'unbash';
 import { assert, describe, expect, it } from 'vitest';
 
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
@@ -222,16 +223,40 @@ function trackedWorkflowScripts(): Set<string> {
 }
 
 function workflowScriptReferences(
-  line: string,
-  dir: string,
+  run: string,
+  workingDirectory: string,
   scripts: ReadonlySet<string>,
+  packageDirs: ReadonlyMap<string, string> = new Map(),
 ): string[] {
   const files: string[] = [];
-  for (const match of line.matchAll(/"([^"]*)"|'([^']*)'|([^\s"';&|()<>`]+)/gu)) {
-    const word = match[1] ?? match[2] ?? match[3]!;
-    const file = posix.join(dir, word);
-    if (scripts.has(file)) files.push(file);
+  function visit(node: SyntaxNode): void {
+    if (node.type === 'Command' && node.name) {
+      const words = [
+        node.name.value,
+        ...node.args.map((arg) => (arg.type === 'Word' ? arg.value : arg.text)),
+      ];
+      let dir = workingDirectory;
+      if (words[0] === 'corepack') words.shift();
+      if (words[0] === 'pnpm' && words.includes('exec')) {
+        const filter = words.indexOf('--filter');
+        if (filter >= 0) dir = packageDirs.get(words[filter + 1] ?? '') ?? dir;
+        words.splice(0, words.indexOf('exec') + 1);
+      }
+      if (words[0] === 'env' || words[0] === 'exec' || words[0] === 'command') {
+        words.shift();
+        while (words[0] && /^(?:[A-Za-z_]\w*=|-)/u.test(words[0])) words.shift();
+      }
+      const command = words.shift();
+      const operand =
+        command && /^(?:node|bash|sh|python3?|source|\.)$/u.test(command)
+          ? words.find((word) => !word.startsWith('-'))
+          : command;
+      const file = operand && posix.join(dir, operand);
+      if (file && scripts.has(file)) files.push(file);
+    }
+    forEachChild(node, visit);
   }
+  visit(parse(run));
   return files;
 }
 
@@ -254,25 +279,35 @@ describe('workflow security and required CI contracts', () => {
     expect(workflowScriptReferences(line, '.', scripts)).toHaveLength(1);
   });
 
+  it('only inventories an executed script when other commands use tracked files as data', () => {
+    const scripts = new Set(['control/src/doctor/index.ts', 'tools/check.sh']);
+    expect(
+      workflowScriptReferences(
+        'git diff --exit-code -- control/src/doctor/index.ts && tools/check.sh control/src/doctor/index.ts',
+        '.',
+        scripts,
+      ),
+    ).toEqual(['tools/check.sh']);
+  });
+
   it('covers repository scripts launched by workflow run steps in the policy inventory', () => {
     const { protectedPaths } = readJson(
       'scripts/security/policy-root.json',
       Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
     );
     const scripts = trackedWorkflowScripts();
-    const packages = deriveWorkspacePackages(root);
+    const packageDirs = new Map(deriveWorkspacePackages(root).map((pkg) => [pkg.name, pkg.path]));
     const missing = new Set<string>();
     for (const { jobs } of deriveCiWorkflows(root)) {
       for (const { steps } of jobs) {
         for (const { run, workingDirectory } of steps) {
-          for (const line of run?.split('\n') ?? []) {
-            const filter = /\bpnpm --filter ([^ ]+) exec\b/u.exec(line)?.[1];
-            const dir = filter
-              ? packages.find((pkg) => pkg.name === filter)?.path
-              : workingDirectory;
-            for (const file of workflowScriptReferences(line, dir ?? '.', scripts)) {
-              if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
-            }
+          for (const file of workflowScriptReferences(
+            run ?? '',
+            workingDirectory ?? '.',
+            scripts,
+            packageDirs,
+          )) {
+            if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
           }
         }
       }

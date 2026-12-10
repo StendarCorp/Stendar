@@ -519,7 +519,6 @@ function scenarioBody(
   load: ReturnType<typeof phaseModules>,
   path: string,
   exported: string,
-  changed: ReadonlySet<string>,
 ): string | undefined {
   const owner = load(path);
   const scenario = owner?.bindings.get(exported);
@@ -542,7 +541,7 @@ function scenarioBody(
       const value = target?.bindings.get(link?.name ?? node.text);
       if (target && value && !seen.has(value)) {
         seen.add(value);
-        if (changed.has(target.source.fileName)) bodies.push(canonicalText(value, target.source));
+        bodies.push(canonicalText(value, target.source));
         visit(target, value);
       }
     }
@@ -561,12 +560,9 @@ function changedScenarioBodies(
   if (!changedPaths.some((file) => contains(root, file) && file.endsWith('.ts'))) return [];
   const oldModules = phaseModules(before, root);
   const newModules = phaseModules(after, root);
-  const changed = new Set(changedPaths);
   return [...registeredScenarios(after)].flatMap(([path, exported]) => {
-    const body = scenarioBody(newModules, path, exported, changed);
-    return body !== undefined && body !== scenarioBody(oldModules, path, exported, changed)
-      ? [path]
-      : [];
+    const body = scenarioBody(newModules, path, exported);
+    return body !== undefined && body !== scenarioBody(oldModules, path, exported) ? [path] : [];
   });
 }
 
@@ -592,9 +588,10 @@ export function trailerValuesIn({
 function squashExemptions(cwd: string, head: string): string[] {
   const message = git(cwd, ['show', '-s', '--format=%B', head]);
   const prefix = policy.exemptionTrailer.toLowerCase() + ':';
-  // GitHub places the original commit messages after bullet-prefixed subjects.
+  const conventionalCommitBullet =
+    /^\* (?=(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()\s]+\))?!?: \S)/mu;
   return message
-    .split(/^\* /mu)
+    .split(conventionalCommitBullet)
     .filter((part) => part.toLowerCase().includes(prefix))
     .flatMap((part) =>
       git(cwd, ['interpret-trailers', '--parse'], part.trimEnd() + '\n').split('\n'),
