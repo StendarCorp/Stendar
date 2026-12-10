@@ -14,7 +14,7 @@ import {
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CHECKER_CLI_PATH = fileURLToPath(new URL('./check-agent-reads.ts', import.meta.url));
-const guide = '.agents/docs/issue-tracker.md#outside-text';
+const guide = 'CONTRIBUTING.md#triage';
 const condition =
   '.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR"';
 const apiMessage = (where: string, path: string) =>
@@ -35,7 +35,7 @@ function writeTree(directory: string, files: Record<string, string>) {
 
 describe('agent reads check', () => {
   it('scans the committed agent instructions and passes them', () => {
-    expect(listInstructionFiles(ROOT)).toContain(join(ROOT, '.agents/docs/issue-tracker.md'));
+    expect(listInstructionFiles(ROOT)).toContain(join(ROOT, 'CONTRIBUTING.md'));
     expect(findRepositoryAgentReadViolations(ROOT)).toEqual([]);
   });
 
@@ -100,7 +100,7 @@ describe('agent reads check', () => {
       ),
     ).toEqual([
       viewMessage('skill.md:1', 'gh pr view'),
-      'skill.md:1 reads the body field through gh issue view, which carries text from any account; use the filtered commands in .agents/docs/issue-tracker.md#outside-text',
+      'skill.md:1 reads the body field through gh issue view, which carries text from any account; use the filtered commands in CONTRIBUTING.md#triage',
     ]);
   });
 

@@ -161,7 +161,7 @@ The link alone can leak, from the clipboard, a chat it was pasted into or a swap
 - Each proof covers the sender's role and both shares of its attempt, so a proof sent back or carried into a later attempt fails.
 - The phone stores a pairing only when the daemon's proof checks, and otherwise says the link may not have come from the terminal. It takes at most three codes for a pairing, whatever the other end says.
 
-`formal/Pairing.tla` models the flow. The [formal-model skill](./.agents/skills/formal-model/SKILL.md#the-pairing-model) lists what it checks and what it assumes about CPace.
+The [pairing model](./formal/Pairing.tla) treats CPace as a proof bound to a channel. Its [checked properties](./formal/configs/pairing.cfg) cover guesses, agreement between the phone and daemon, and successful pairing with an honest link.
 
 Stendar accepts these limits:
 

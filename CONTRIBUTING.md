@@ -18,9 +18,22 @@ Never report a security vulnerability in an issue or a pull request. Follow [SEC
 
 1. For anything larger than a small fix, open an issue first. Describe the problem, not only the change you want. A maintainer answers whether a pull request would be accepted.
 2. Fork [StendarCorp/Stendar](https://github.com/StendarCorp/Stendar), where development happens, and open your pull request against its `main` branch.
-3. Follow the product principles and repository rules in [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md), whether you write the change yourself or with a coding agent. Its "Setup and delivery" section is the maintainers' own process and does not apply to you. Commit under your own name.
+3. Commit under your own name.
 4. Fill in the pull request template, including the checks you ran and what they printed.
 5. Sign the contributor licence agreement when the bot asks.
+
+## Triage
+
+An agent that reads outside submissions has no write access or secrets. It can read a pull request as a diff. Agents never check out, build or run outside pull requests. A maintainer must approve a restated request before an agent works on it.
+
+Sessions with write access or secrets read only submissions and comments from maintainer accounts. GitHub reports their author association as `OWNER`, `MEMBER` or `COLLABORATOR`. For example, these commands read an issue or pull request and its conversation comments. Replace `123` with its number. An empty first result ends the read.
+
+```sh
+gh api 'repos/{owner}/{repo}/issues/123' --jq 'select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | {title, body}'
+gh api 'repos/{owner}/{repo}/issues/123/comments' --paginate --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | {body}'
+```
+
+On a maintainer's pull request these sessions may also read reviews and review comments from apps the maintainers installed.
 
 ## Follow checks and the merge queue
 
