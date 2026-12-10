@@ -35,8 +35,9 @@ describe('integration: contact alignment', () => {
     expect(securityPolicy).toContain(PRIVATE_REPORT_URL);
     expect(securityPolicy).toContain(`email ${SECURITY_EMAIL}`);
     expect(securityPolicy).toContain('first reply within 3 business days');
-    expect(readme).toContain('private vulnerability report');
-    expect(readme).toContain(`private vulnerability report on GitHub, or email ${SECURITY_EMAIL}`);
+    expect(readme).toContain(
+      `[private vulnerability report](${PRIVATE_REPORT_URL}) or email [${SECURITY_EMAIL}](mailto:${SECURITY_EMAIL})`,
+    );
     expect(readRepoFile('.github/ISSUE_TEMPLATE/config.yml')).toContain(
       'blank_issues_enabled: false',
     );
@@ -51,8 +52,9 @@ describe('integration: contact alignment', () => {
   });
 
   it('routes questions to Discussions Q&A from the README, CONTRIBUTING, the issue chooser and the docs', () => {
-    expect(readRepoFile('README.md')).toContain(QUESTIONS_URL);
-    expect(readRepoFile('README.md')).toContain(`or email ${SUPPORT_EMAIL}. To report a bug`);
+    expect(readRepoFile('README.md')).toContain(
+      `[GitHub Discussions Q&A](${QUESTIONS_URL}) or email [${SUPPORT_EMAIL}](mailto:${SUPPORT_EMAIL})`,
+    );
     expect(readRepoFile('CONTRIBUTING.md')).toContain(QUESTIONS_URL);
     expect(readRepoFile('CONTRIBUTING.md')).toContain(`by email to ${SUPPORT_EMAIL}`);
     expect(readDocsPage('guides/troubleshooting.md')).toContain(
