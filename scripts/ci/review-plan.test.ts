@@ -233,6 +233,70 @@ describe('review plan', { timeout: 30_000 }, () => {
     const removed = r.commit('test: remove proof');
     expect(planChange({ repo: r.repo, base: additive, head: removed }).wardenCount).toBe(2);
   });
+  it.each(['direct', 'barrel', 'wrapper'])(
+    'protects a new production caller reaching order submission through a %s import',
+    (kind) => {
+      const r = repository();
+      r.write('src/orders/send.ts', 'export function submit(amount: number) { return amount; }');
+      r.write('src/cli/api.ts', "export { submit } from '../orders/send.js';");
+      r.write(
+        'src/cli/wrapper.ts',
+        "import { submit } from './api.js'; export const order = (n: number) => submit(n);",
+      );
+      const base = r.commit('prepare financial dispatch');
+      const use =
+        kind === 'direct'
+          ? "import { submit as order } from '../orders/send.js';"
+          : kind === 'barrel'
+            ? "import { submit as order } from './api.js';"
+            : "import { order } from './wrapper.js';";
+      r.write('src/cli/execute.ts', use + '\nexport const invoke = () => order(500);');
+      const head = r.commit('feat: dispatch from a new entry point');
+      const plan = planChange({ repo: r.repo, base, head });
+      expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+      expect(plan.reasons).toContainEqual(
+        matching.objectContaining({
+          rule: 'protected-operation-caller',
+          path: 'src/cli/execute.ts',
+          side: 'head',
+        }),
+      );
+    },
+  );
+
+  it('keeps the old owner when an ordinary caller removes a protected invocation', () => {
+    const r = repository();
+    r.write('src/orders/send.ts', 'export const submit = (amount: number) => amount;');
+    r.write(
+      'src/cli/execute.ts',
+      "import { submit } from '../orders/send.js'; export const call = () => submit(1);",
+    );
+    const base = r.commit('prepare submission');
+    r.write('src/cli/execute.ts', 'export const call = () => false;');
+    const head = r.commit('refactor: remove old call');
+    const plan = planChange({ repo: r.repo, base, head });
+    expect(plan.reasons).toContainEqual(
+      matching.objectContaining({
+        rule: 'protected-operation-caller',
+        path: 'src/cli/execute.ts',
+        side: 'base',
+      }),
+    );
+    expect(plan.wardenCount).toBe(2);
+  });
+  it('keeps type-only consumers outside the financial runtime caller path', () => {
+    const r = repository();
+    r.write('src/orders/send.ts', 'export type Order = { amount: number };');
+    const base = r.commit('prepare contract');
+    r.write(
+      'src/cli/preview.ts',
+      "import type { Order } from '../orders/send.js'; export const preview = (o: Order) => String(o.amount);",
+    );
+    const head = r.commit('feat: render preview');
+    const plan = planChange({ repo: r.repo, base, head });
+    expect([plan.verificationDepth, plan.wardenCount]).toEqual([2, 0]);
+  });
+
   it('blocks classification of an added file outside every declared module', () => {
     const r = repository();
     r.write('new/unowned.ts', 'export const n = 1;\n');

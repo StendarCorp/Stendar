@@ -102,13 +102,17 @@ export function reviewedModuleTouches({
   return touches;
 }
 
-export function repositoryImports(repoRoot: string): (file: string) => string[] {
+export function repositoryImports(
+  repoRoot: string,
+): (file: string, runtimeOnly?: boolean) => string[] {
   const resolver = createTypeScriptImportResolver({ repoRoot });
-  return (file) =>
+  return (file, runtimeOnly = false) =>
     resolver
       .resolve(file)
       .flatMap((edge) =>
-        edge.kind === 'repository' ? [edge.resolvedFile, ...edge.reExportChain] : [],
+        edge.kind === 'repository' && !(runtimeOnly && edge.typeOnly)
+          ? [edge.resolvedFile, ...edge.reExportChain]
+          : [],
       );
 }
 

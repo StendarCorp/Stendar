@@ -209,13 +209,12 @@ function onlyAddsRegistrations(repo: string, base: string, head: string, path: s
 }
 
 function dependencyReach(
-  repo: string,
+  importsOf: ReturnType<typeof repositoryImports>,
   files: ReadonlyMap<string, string>,
   changed: readonly string[],
 ) {
   const pending = new Set(changed);
   const visited = new Set<string>();
-  let importsOf: ReturnType<typeof repositoryImports> | undefined;
   return (root: string) => {
     const reached: string[] = [];
     const stack = [root];
@@ -223,7 +222,6 @@ function dependencyReach(
       const file = stack.pop()!;
       if (visited.has(file) || !isImportScanned(file)) continue;
       visited.add(file);
-      importsOf ??= repositoryImports(repo);
       for (const dependency of importsOf(file)) {
         if (!files.has(dependency)) continue;
         if (pending.delete(dependency)) reached.push(dependency);
@@ -231,6 +229,30 @@ function dependencyReach(
       }
     }
     return reached;
+  };
+}
+
+function protectedRuntimeCaller(
+  importsOf: ReturnType<typeof repositoryImports>,
+  files: ReadonlyMap<string, string>,
+  protectedSources: ReadonlySet<string>,
+) {
+  const runtimeImports = new Map<string, readonly string[]>();
+  return (caller: string): boolean => {
+    const visited = new Set<string>();
+    const pending = [caller];
+    while (pending.length) {
+      const file = pending.pop()!;
+      if (visited.has(file) || !isImportScanned(file)) continue;
+      visited.add(file);
+      const dependencies = runtimeImports.get(file) ?? importsOf(file, true);
+      runtimeImports.set(file, dependencies);
+      for (const dependency of dependencies) {
+        if (protectedSources.has(dependency)) return true;
+        if (files.has(dependency) && !visited.has(dependency)) pending.push(dependency);
+      }
+    }
+    return false;
   };
 }
 
@@ -325,12 +347,44 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     git(repo, 'checkout', '--quiet', '--detach', revision);
     const modules = readModules(repo);
     const marked = markedModules(modules);
+    let resolver: ReturnType<typeof repositoryImports> | undefined;
+    const importsOf: ReturnType<typeof repositoryImports> = (file, runtimeOnly) => {
+      resolver ??= repositoryImports(repo);
+      return resolver(file, runtimeOnly);
+    };
+    const protectedModules = modules.filter(
+      (module) => module.moneyPath || module.custody || trustOwners.has(module.id),
+    );
+    const protectedSources = new Set(
+      [...tree.keys()].filter(
+        (file) =>
+          isImportScanned(file) &&
+          protectedModules.some((module) => module.roots.some((root) => contains(root, file))),
+      ),
+    );
+    const callsProtected = protectedRuntimeCaller(importsOf, tree, protectedSources);
     const changed = paths.filter((path) => tree.has(path));
     for (const path of changed) {
       const owner = modules.find((m) => m.roots.some((root) => contains(root, path)));
       if (!owner) throw new Error(`${side}: ${path} has no module owner`);
       if (!['100644', '100755'].includes(tree.get(path)!))
         add('non-regular-entry', path, side, 4, 2, 'entry-mode-review');
+      if (
+        !owner.tooling &&
+        !owner.testOnly &&
+        isImportScanned(path) &&
+        !protectedSources.has(path) &&
+        callsProtected(path)
+      )
+        add(
+          'protected-operation-caller',
+          path,
+          side,
+          4,
+          2,
+          'invariant-proof',
+          ...sharedInvariantChecks,
+        );
       if (trustOwners.has(owner.id) && !/\.mdx?$/.test(path))
         add(
           'authority-or-economic-record',
@@ -354,7 +408,7 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
       changedFiles: candidates,
       modules: marked,
       trackedFiles: [...tree.keys()],
-      importsOf: dependencyReach(repo, tree, targets),
+      importsOf: dependencyReach(importsOf, tree, targets),
     })) {
       const addedProof =
         proofPath(touch.file) && (!before.has(touch.file) || independentCases.has(touch.file));
