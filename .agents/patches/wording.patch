@@ -9,14 +9,14 @@ index 801b01c..3e5e8ab 100644
 -You are operating as poteto-mode's full agent style. The chat that receives `/poteto-mode` owns the playbook, the todo list, and every Task spawn. You are one of its delegates. Read the `poteto-mode` skill's `SKILL.md` in full before doing any work, including its inline Principles index. Use the absolute path your parent gave you. With no path, before any other work, search `~/.cursor/plugins/` for a file whose path ends in `skills/poteto-mode/SKILL.md`. If more than one file matches, use the copy whose `.cursor-plugin/plugin.json` has the highest `version`. Your skill catalog hides this skill, so a missing catalog entry does not mean pstack is absent. If no such file exists, stop and tell your parent. Navigate to a leaf `principle-*` skill whenever you apply that principle.
 +You are operating as poteto-mode's full agent style. The chat that receives `/poteto-mode` owns the playbook, the todo list, and every Task spawn. You are one of its delegates. Read the `poteto-mode` skill's `SKILL.md` in full before doing any work, including its inline Principles index. Use the absolute path your parent gave you. With no path, before any other work, search the repository's skill folders, then the agent tool's plugin folder, for a file whose path ends in `skills/poteto-mode/SKILL.md`. If more than one file matches, use the repository's copy. Your skill catalog hides this skill, so a missing catalog entry does not mean pstack is absent. If no such file exists, stop and tell your parent. Navigate to a leaf `principle-*` skill whenever you apply that principle.
 diff --git a/.agents/docs/harness/claude-code.md b/.agents/docs/harness/claude-code.md
-index 5d006cc..b821c62 100644
+index 5d006cc..bc6db16 100644
 --- a/.agents/docs/harness/claude-code.md
 +++ b/.agents/docs/harness/claude-code.md
-@@ -1,10 +1,10 @@
+@@ -1,68 +1,56 @@
  # pstack in Claude Code
  
 -pstack skills use Cursor names. In Claude Code, read this file once per session, then map each Cursor name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/`. If a Cursor field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
-+pstack skills use their own tool, field, model, and path names. In Claude Code, read this file once per session, then map each pstack name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/`. If a pstack field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
++pstack skills use their own tool, field, model, and path names. In Claude Code, read this file once per session, then map each pstack name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/`. In Stendar, that folder is `.agents/`. If a pstack field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
  
  ## Tools
  
@@ -25,7 +25,10 @@ index 5d006cc..b821c62 100644
  | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
  | `Task`                                                     | `Agent`                                                                                                                                                         |
  | `AskQuestion`                                              | `AskUserQuestion`. In `-p` mode it is absent, so ask in plain text.                                                                                             |
-@@ -14,55 +14,43 @@ pstack skills use Cursor names. In Claude Code, read this file once per session,
+ | Open a todolist, or copy steps into the todolist tool      | Use `TodoWrite` if the session offers it. Otherwise keep the list in your reply and update it at each phase.                                                    |
+-| Run another pstack skill (`/name` or "the **name** skill") | `Read` `<pstack>/skills/<name>/SKILL.md` and follow it. The `Skill` tool refuses most pstack skills. When you tell the user to type it, write `/pstack:<name>`. |
++| Run another pstack skill (`/name` or "the **name** skill") | `Read` `<pstack>/skills/<name>/SKILL.md` and follow it. The `Skill` tool refuses most pstack skills. Use `/<name>` for a project skill. |
+ | `Grep`, `Glob`                                             | `Bash` with `rg` when the session has no `Grep` or `Glob`.                                                                                                      |
  
  ## Subagent fields
  
@@ -45,8 +48,8 @@ index 5d006cc..b821c62 100644
 +| pstack                                     | Claude Code                                                                                                                                                                        |
 +| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 +| `subagent_type: generalPurpose`            | `subagent_type: "general-purpose"`                                                                                                                                                 |
-+| `poteto-agent`, `comment-sicko`            | `pstack:poteto-agent`, `pstack:comment-sicko`                                                                                                                                      |
-+| The `model:` line in `poteto-agent`'s file | It holds a pstack model slug. Pass `model` and `effort` on every `Agent` call that spawns `pstack:poteto-agent`, mapped with the Models table, so that slug never reaches the API. |
++| `poteto-agent`, `comment-sicko`            | Use the project agents `poteto-agent` and `comment-sicko`.                                                                                                                                      |
++| The `model:` line in `poteto-agent`'s file | It holds a pstack model slug. Pass `model` and `effort` on every `Agent` call that spawns `poteto-agent`, mapped with the Models table, so that slug never reaches the API. |
 +| `readonly: true`                           | `subagent_type: "Explore"`. It keeps `Bash`, so the brief also says "do not edit files", and you check `git status` afterward.                                                     |
 +| `readonly: false`                          | `general-purpose`. It keeps the session's MCP servers.                                                                                                                             |
 +| `environment: "cloud"`                     | `isolation: "worktree"`. Name the branch or commit the worker checks out.                                                                                                          |

@@ -4,7 +4,7 @@ Keep financial authority, secrets and audit evidence on the user's machine. Ask 
 
 ## Engineering
 
-Use the project skills in [.agents/skills](./.agents/skills/) for the task at hand. In Claude Code, use the [pstack adapter](./.agents/docs/harness/claude-code.md) with project agent names `poteto-agent` and `comment-sicko`. Keep one editable owner for each durable fact. Put enforceable decisions in types, lints or tests.
+Use the project skills in [.agents/skills](./.agents/skills/) for the task at hand. In Claude Code, use the [pstack adapter](./.agents/docs/harness/claude-code.md) for project skill and agent names. Keep one editable owner for each durable fact. Put enforceable decisions in types, lints or tests.
 
 ### Tests prove contracts
 
