@@ -352,6 +352,46 @@ describe('feature changes the runtime verifier must cover', () => {
     },
   );
 
+  it('compares shorthand phase properties by their key and executable value', () => {
+    const repo = repository();
+    const phase = (name: string, property: string, command = 'status') =>
+      `const ${name} = (ctx) => ctx.runCli(['${command}']);
+       export const demoScenario = { phases: { ${property} } };`;
+    repo.write(scenario, phase('mutation', 'mutation'));
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck the new option.\n');
+    const inspect = (property: string, command = 'status') => {
+      repo.write(scenario, phase('runMutation', property, command));
+      return repo.check(repo.commit(), base).changedScenarios;
+    };
+    expect(inspect('mutation: runMutation')).toEqual([]);
+    expect(inspect('runMutation')).toEqual([scenario]);
+    expect(inspect('mutation: runMutation', 'demo')).toEqual([scenario]);
+  });
+
+  it.each(['function', 'arrow'])('tracks executable changes in a nested %s helper', (kind) => {
+    const repo = repository();
+    const phase = (name: string, command = 'audit') => {
+      const definition =
+        kind === 'function'
+          ? `function ${name}(input) { return ctx.runCli(['${command}', input]); }`
+          : `const ${name} = (input) => ctx.runCli(['${command}', input]);`;
+      return `export const demoScenario = { phases: { mutation: ctx => {
+        ${definition}
+        return ${name}('verify');
+      } } };`;
+    };
+    repo.write(scenario, phase('inspect'));
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck audit verification.\n');
+    repo.write(scenario, phase('inspectAudit'));
+    expect(repo.check(repo.commit(), base).changedScenarios).toEqual([]);
+    repo.write(scenario, phase('inspectAudit', 'doctor'));
+    expect(repo.check(repo.commit(), base).changedScenarios).toEqual([scenario]);
+  });
+
   it('ignores a module binding shadowed by a phase parameter', () => {
     const repo = repository();
     const phase = `const verifyAudit = ctx => ctx.runCli(['audit']);

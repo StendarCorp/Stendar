@@ -127,6 +127,21 @@ function canonicalText(
       return;
     }
     if (current.kind === ts.SyntaxKind.EndOfFileToken) return;
+    if (
+      reference &&
+      ts.isIdentifier(current) &&
+      ((ts.isShorthandPropertyAssignment(current.parent) && current.parent.name === current) ||
+        (ts.isBindingElement(current.parent) &&
+          current.parent.name === current &&
+          ts.isObjectBindingPattern(current.parent.parent) &&
+          !current.parent.propertyName &&
+          !current.parent.dotDotDotToken))
+    ) {
+      tokens.push(
+        { kind: current.kind, text: current.text },
+        { kind: ts.SyntaxKind.ColonToken, text: ':' },
+      );
+    }
     if (closingTokens.has(current.kind) && tokens.at(-1)?.kind === ts.SyntaxKind.CommaToken)
       tokens.pop();
     tokens.push({
@@ -563,14 +578,34 @@ function scenarioBody(
   const slots = new Map<ts.Node, number>();
   const bodies: string[] = [];
   for (const { module, node } of bindings) {
+    const locals = new Map<ts.Symbol, number>();
     bodies.push(
       canonicalText(node, module.source, (identifier) => {
-        const { parent, text } = identifier;
-        const shorthand = ts.isShorthandPropertyAssignment(parent);
+        const { parent } = identifier;
+        if (
+          ((ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
+            parent.name === identifier) ||
+          (ts.isBindingElement(parent) && parent.propertyName === identifier)
+        )
+          return undefined;
+        const shorthand = ts.isShorthandPropertyAssignment(parent) && parent.name === identifier;
         const symbol = shorthand
           ? module.checker.getShorthandAssignmentValueSymbol(parent)
           : module.checker.getSymbolAtLocation(identifier);
-        const link = symbol && module.references.get(symbol);
+        if (!symbol) return undefined;
+        if (
+          (symbol.flags &
+            (ts.SymbolFlags.Variable | ts.SymbolFlags.Function | ts.SymbolFlags.Class)) !==
+            0 &&
+          symbol.valueDeclaration &&
+          ts.findAncestor(symbol.valueDeclaration, (scope) => scope === node) &&
+          !module.references.has(symbol)
+        ) {
+          const slot = locals.get(symbol) ?? locals.size;
+          locals.set(symbol, slot);
+          return '@local' + slot;
+        }
+        const link = module.references.get(symbol);
         const target = link && load(link.path);
         const value = link && target?.bindings.get(link.name);
         if (!target || !value) return undefined;
@@ -580,7 +615,7 @@ function scenarioBody(
           slots.set(value, slot);
           bindings.push({ module: target, node: value });
         }
-        return (shorthand ? text + ':' : '') + '@' + slot;
+        return '@' + slot;
       }),
     );
   }
