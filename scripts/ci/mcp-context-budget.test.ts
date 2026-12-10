@@ -80,6 +80,19 @@ describe('the MCP context budget check', () => {
     ).toBe(true);
   });
 
+  it('counts new keys that share names with Object.prototype as growth', () => {
+    const verdict = budgetVerdict({
+      base: { existing: 0 },
+      head: parseContextBudget('{"existing":0,"__proto__":0,"constructor":1,"toString":2}'),
+      commitMessages: [],
+    });
+
+    expect(verdict.passed).toBe(false);
+    expect(verdict.text).toContain('__proto__: none -> 0');
+    expect(verdict.text).toContain('constructor: none -> 1');
+    expect(verdict.text).toContain('toString: none -> 2');
+  });
+
   it('accepts a raised number when a commit gives the reason in a Context-Budget-Raised trailer, and repeats the reason', () => {
     expect(
       budgetVerdict({
@@ -176,6 +189,40 @@ describe('the MCP context budget check', () => {
     expect([run.status, run.stderr]).toEqual([0, '']);
   });
 
+  it('requires the original names on the command line even when a commit explains growth', () => {
+    const { commit, check } = repository();
+    const base = commit(
+      { [BUDGET_PATH]: '{"renamed":0,"__proto__":1,"constructor":2,"kept":1}' },
+      'chore: base',
+    );
+    const head = commit(
+      { [BUDGET_PATH]: '{"newName":0,"kept":2}' },
+      'feat: revise measurements\n\nContext-Budget-Raised: expanded the tool list',
+    );
+
+    const run = check(base, head);
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(BUDGET_PATH);
+    expect(run.stderr).toContain('renamed');
+    expect(run.stderr).toContain('__proto__');
+    expect(run.stderr).toContain('constructor');
+    expect(run.stderr).toMatch(/restore/iu);
+  });
+
+  it('names every missing measurement when the head budget is empty', () => {
+    const { commit, check } = repository();
+    const base = commit({ [BUDGET_PATH]: '{"a":0,"b":1}' }, 'chore: base');
+    const head = commit({ [BUDGET_PATH]: '{}' }, 'chore: empty budget');
+
+    const run = check(base, head);
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('"a"');
+    expect(run.stderr).toContain('"b"');
+    expect(run.stderr).toMatch(/restore/iu);
+  });
+
   it('ignores a reason given by a base commit that the change merged in', () => {
     const { git, commit, budget, check } = repository();
     const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: branch point');
@@ -204,6 +251,19 @@ describe('the MCP context budget check', () => {
     const head = commit({ [BUDGET_PATH]: budget(1000) }, 'feat(mcp): add the budget');
 
     expect(check(base, head).status).toBe(0);
+  });
+
+  it('validates the first budget before accepting it as the baseline', () => {
+    const { commit, check } = repository();
+    const base = commit({}, 'chore: base');
+    const head = commit({ [BUDGET_PATH]: '{"bytes":-1}' }, 'feat: add the budget');
+
+    const run = check(base, head);
+
+    expect([run.status, run.stderr]).toEqual([
+      1,
+      matching.stringContaining(`${BUDGET_PATH} must be a JSON object of whole byte counts`),
+    ]);
   });
 
   it('fails from the command line when a pull request deletes the budget file', () => {

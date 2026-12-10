@@ -45,8 +45,18 @@ export const budgetVerdict = ({
   readonly head: ContextBudget;
   readonly commitMessages: readonly string[];
 }): Verdict => {
+  const missing = Object.keys(base).filter((name) => !Object.hasOwn(head, name));
+  if (missing.length > 0)
+    return {
+      passed: false,
+      text: [
+        `${BUDGET_PATH} is missing measurements recorded in the base:`,
+        ...missing.map((name) => `  ${JSON.stringify(name)}`),
+        'Restore each measurement under its original name.',
+      ].join('\n'),
+    };
   const grown = Object.entries(head).flatMap(([name, bytes]) => {
-    const before = base[name];
+    const before = Object.hasOwn(base, name) ? base[name] : undefined;
     if (before === undefined) return [`  ${name}: none -> ${String(bytes)}`];
     return bytes > before ? [`  ${name}: ${String(before)} -> ${String(bytes)}`] : [];
   });
@@ -102,6 +112,7 @@ const main = ([base, head]: readonly (string | undefined)[]): Verdict => {
       passed: false,
       text: `${BUDGET_PATH} is missing at the head. Restore it: the pull request check compares it with the base.`,
     };
+  const headBudget = parseContextBudget(headText);
   const baseText = committed(from);
   if (baseText === null)
     return {
@@ -112,7 +123,7 @@ const main = ([base, head]: readonly (string | undefined)[]): Verdict => {
   if (messages.status !== 0) throw new Error(`git log ${from}..${head} failed: ${messages.stderr}`);
   return budgetVerdict({
     base: parseContextBudget(baseText),
-    head: parseContextBudget(headText),
+    head: headBudget,
     commitMessages: messages.stdout.split('\0'),
   });
 };
