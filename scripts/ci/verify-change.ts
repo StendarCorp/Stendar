@@ -398,7 +398,7 @@ export function runTypecheck({
 }
 
 export const isPrivilegedOperatorGuide = (path: string): boolean =>
-  /^docs\/src\/content\/docs\/(?:getting-started\/first-order|guides\/(?:financial-controls|live-controls|coinbase|connections|paired-phones|remote-agents|security|telegram-decisions))\.md$/.test(
+  /^docs\/src\/content\/docs\/(?:getting-started\/(?:first-order|index|installation)|guides\/(?:agent-computer|cli|coinbase|connections|financial-controls|headless-server|live-controls|mcp|paired-phones|remote-agents|security|telegram-decisions|troubleshooting))\.md$/.test(
     path,
   );
 

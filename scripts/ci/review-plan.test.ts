@@ -174,17 +174,21 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
   });
 
-  it.each(['guides/financial-controls.md', 'getting-started/first-order.md'])(
-    'exercises privileged operator guidance for %s',
-    (guide) => {
-      const r = repository();
-      r.write('docs/src/content/docs/' + guide, 'Changed financial instructions');
-      const head = r.commit('docs: change operator guide');
-      const plan = planChange({ repo: r.repo, base: r.base, head });
-      expect([plan.verificationDepth, plan.wardenCount]).toEqual([3, 1]);
-      expect(plan.checks).toContain('full-source-verification');
-    },
-  );
+  it.each([
+    'getting-started/index.md',
+    'getting-started/installation.md',
+    'getting-started/first-order.md',
+    'guides/financial-controls.md',
+    'guides/headless-server.md',
+    'guides/mcp.md',
+  ])('exercises privileged operator guidance for %s', (guide) => {
+    const r = repository();
+    r.write('docs/src/content/docs/' + guide, 'Changed financial instructions');
+    const head = r.commit('docs: change operator guide');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect([plan.verificationDepth, plan.wardenCount]).toEqual([3, 1]);
+    expect(plan.checks).toContain('full-source-verification');
+  });
 
   it.each([
     'scenarios/coinbase-exchange-lifecycle.ts',
