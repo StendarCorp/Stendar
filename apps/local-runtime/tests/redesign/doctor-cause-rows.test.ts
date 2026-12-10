@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
@@ -14,34 +13,17 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import type { DoctorCauseRow } from '@stendar/control/doctor';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
+import publishedCauses from '../../../../docs/src/generated/doctor-causes.json' with { type: 'json' };
 import { doctorHostRows } from '../../../../interfaces/cli/src/integration/index.ts';
-import { makeDoctorPartSources } from '../../src/composition/daemon.js';
+import {
+  daemonRows,
+  doctorReference,
+  registeredRows,
+} from '../../../../scripts/open-source/update-doctor-reference.ts';
 import { recordOf } from './composition-harness.js';
 
 const secretText =
   'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
-
-const unread = (owner: string) => () => Effect.die(new Error(`${owner} is not read here`));
-
-const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
-  systemInstall: false,
-  readAgentCardApprovals: unread('agent card approvals'),
-  clock: {
-    monotonicEpoch: unread('clock'),
-    monotonicNow: unread('clock'),
-    wallClockNow: unread('clock'),
-    withCheckpoint: unread('clock'),
-    readCheckpoint: unread('clock'),
-  },
-  readEnrollmentState: unread('enrollment'),
-  activations: [],
-  readCurrentConnections: unread('connections'),
-  countWaitingConnectionRequests: unread('connection requests'),
-  readMessagingChannels: unread('messaging'),
-  readRelayStatus: unread('relay'),
-}).flatMap((source) => source.rows);
-
-const registeredRows: readonly DoctorCauseRow[] = [...daemonRows, ...doctorHostRows];
 
 const humanPrincipal = VerifiedPrincipalContextSchema.parse({
   kind: 'human-session',
@@ -142,64 +124,11 @@ describe('registered doctor cause rows', () => {
   });
 });
 
-const troubleshootingPage = readFileSync(
-  new URL('../../../../docs/src/content/docs/guides/troubleshooting.md', import.meta.url),
-  'utf8',
-);
-
-const causeTableHeader = 'Cause|Needs action|Next step|Needs a secret';
-
-interface DocumentedCause {
-  readonly cause: string;
-  readonly needsAction: string;
-  readonly step: string;
-  readonly secret: string;
-}
-
-const tableCells = (line: string): readonly string[] =>
-  line
-    .trim()
-    .slice(1, -1)
-    .split('|')
-    .map((cell) => cell.trim());
-
-const documentedCauses = (page: string): readonly DocumentedCause[] => {
-  const causes: DocumentedCause[] = [];
-  let inCauseTable = false;
-  for (const line of page.split('\n')) {
-    if (!line.startsWith('|')) {
-      inCauseTable = false;
-      continue;
-    }
-    const cells = tableCells(line);
-    if (cells.join('|') === causeTableHeader) {
-      inCauseTable = true;
-      continue;
-    }
-    if (!inCauseTable || cells.every((cell) => /^:?-+:?$/u.test(cell))) continue;
-    const [cause = '', needsAction = '', step = '', secret = ''] = cells;
-    causes.push({ cause, needsAction, step, secret });
-  }
-  return causes;
-};
-
-const yesOrNo = (value: boolean): string => (value ? 'Yes' : 'No');
-
-const byCause = (left: DocumentedCause, right: DocumentedCause): number =>
-  left.cause.localeCompare(right.cause);
-
-describe('the troubleshooting page', () => {
-  it('lists every registered doctor cause once with its needs-action flag, its exact step, and whether the step takes a secret, and lists no other cause', () => {
-    const expected = registeredRows.map(
-      (row): DocumentedCause => ({
-        cause: `\`${row.cause}\``,
-        needsAction: yesOrNo(row.needsAction),
-        step: row.step?.text ?? 'None',
-        secret: yesOrNo(row.step?.secret === true),
-      }),
-    );
-    expect(documentedCauses(troubleshootingPage).toSorted(byCause)).toEqual(
-      expected.toSorted(byCause),
-    );
+describe('the troubleshooting reference data', () => {
+  it('publishes the current rows from each registered daemon and CLI Doctor source', () => {
+    expect(
+      publishedCauses,
+      'Run pnpm --filter @stendar/docs references:doctor after building the CLI workspace dependencies.',
+    ).toEqual(doctorReference);
   });
 });

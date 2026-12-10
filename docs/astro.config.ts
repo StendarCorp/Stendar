@@ -6,6 +6,7 @@ import starlight from '@astrojs/starlight';
 
 import { viteLicenseFile, writeSiteNotices } from '../scripts/open-source/site-notices.ts';
 import { docsTopics } from './src/lib/navigation.ts';
+import { referenceTables } from './src/lib/reference-tables.ts';
 import { siteDescription } from './src/lib/site.ts';
 
 const siteNotices: AstroIntegration = {
@@ -30,6 +31,7 @@ const socialCard = new URL('/social-card.png', address.site).href;
 
 export default defineConfig({
   ...address,
+  markdown: { remarkPlugins: [referenceTables] },
   redirects: { '/concepts/principles': '/guides/security/' },
   vite: { build: { license: { fileName: viteLicenseFile } } },
   integrations: [

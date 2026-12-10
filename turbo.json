@@ -16,6 +16,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.github/stendar-logo.png",
+        "$TURBO_ROOT$/ai/mcp/src/tool-reference.ts",
         "$TURBO_ROOT$/scripts/open-source/asset-licenses.json",
         "$TURBO_ROOT$/scripts/open-source/check-licenses.ts",
         "$TURBO_ROOT$/scripts/open-source/check-readiness-classifications.ts",

@@ -7,7 +7,8 @@
     "astro": "node --import ./scripts/disable-astro-telemetry.mts ./node_modules/astro/bin/astro.mjs",
     "dev": "pnpm run astro dev",
     "build": "node --run astro -- build",
-    "preview": "pnpm run astro preview"
+    "preview": "pnpm run astro preview",
+    "references:doctor": "pnpm --filter @stendar/cli exec tsx ../../scripts/open-source/update-doctor-reference.ts"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.41.11",

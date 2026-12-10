@@ -41,6 +41,12 @@ const rootFileReaders = [
   },
 ];
 
+const doctorTestInputs = new Set([
+  'docs/src/generated/doctor-causes.json',
+  'interfaces/cli/src/integration/doctor.ts',
+  'interfaces/cli/src/integration/daemon-launch.ts',
+]);
+
 const productSourceRoots = new Set([
   'ai',
   'apps',
@@ -86,7 +92,6 @@ const unreadRootPaths = [
   'scripts/ci/',
   'scripts/open-source/',
   'scripts/security/',
-  'scripts/skills/',
   'tests/integration/',
   '.gitignore',
   '.gitleaks.toml',
@@ -125,7 +130,10 @@ export function selectCiScope(options: {
   if (!usesAffectedScope(event)) return fullScope;
   const added = new Set<string>();
   for (const file of changed) {
-    if (insidePackage(file, packages)) continue;
+    if (insidePackage(file, packages)) {
+      if (doctorTestInputs.has(file)) added.add('local-runtime');
+      continue;
+    }
     if (listed(workspaceWideInputs, file)) return fullScope;
     const readers = rootFileReaders.filter((reader) => reader.reads(file));
     const scans = repositoryScans.filter((scan) => scan.scans(file));

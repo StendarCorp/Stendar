@@ -57,6 +57,10 @@
       {
         "reads": ["ai/mcp/src/"],
         "tests": ["tests/integration/docs-mcp-tools.test.ts"]
+      },
+      {
+        "reads": ["ai/mcp/src/tool-reference.ts"],
+        "tests": ["tests/integration/docs-agent-discovery.test.ts"]
       }
     ]
   }

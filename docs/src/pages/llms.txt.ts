@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 
-import { markdown } from '../lib/markdown-mirror';
+import { markdown } from '../lib/reference-tables';
 import { docsTopics, overviewPage } from '../lib/navigation';
 import { getPublishedDocs, markdownPath, type PublishedDoc } from '../lib/published-docs';
 import { siteDescription } from '../lib/site';

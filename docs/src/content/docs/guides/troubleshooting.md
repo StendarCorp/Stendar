@@ -125,122 +125,49 @@ Each table lists every cause that a part can report. The next step is the exact 
 
 ### Host
 
-| Cause                       | Needs action | Next step                                                                                                                                                                                                                                                             | Needs a secret |
-| --------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `node_supported`            | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `node_unsupported`          | Yes          | Install a supported Node version, as the install guide says.                                                                                                                                                                                                          | No             |
-| `platform_reported`         | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `trust_record_valid`        | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `trust_record_absent`       | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `trust_record_invalid`      | Yes          | Send this report to support.                                                                                                                                                                                                                                          | No             |
-| `layout_default`            | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `layout_override`           | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `layout_recorded`           | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `layout_override_invalid`   | Yes          | Set the state and config directory variables to absolute paths, or unset them.                                                                                                                                                                                        | No             |
-| `profile_record_unreadable` | Yes          | Repair `install-profile.json` in the config directory, or remove it. On the agent's own computer profile, run `stendar setup --profile agent-computer` after you remove it, so Stendar finds the state folder of that profile again. Then run `stendar doctor` again. | No             |
-| `windows_mounted_directory` | Yes          | Choose a directory in the Linux file system and set the state or config directory variable to it.                                                                                                                                                                     | No             |
-| `wsl_distribution_reported` | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `wsl_user_reported`         | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `keep_alive_set`            | No           | None                                                                                                                                                                                                                                                                  | No             |
-| `keep_alive_not_set`        | No           | Add `instanceIdleTimeout=-1` under `[general]` in `%USERPROFILE%\.wslconfig`, then run `wsl --shutdown`. The setting needs WSL 2.5.4 or later.                                                                                                                        | No             |
-| `keep_alive_unreadable`     | No           | Add `instanceIdleTimeout=-1` under `[general]` in `%USERPROFILE%\.wslconfig`, then run `wsl --shutdown`. The setting needs WSL 2.5.4 or later.                                                                                                                        | No             |
-| `keep_alive_unsupported`    | No           | Run `wsl --update` in Windows to get WSL 2.5.4 or later, then run `wsl --shutdown`. Older WSL versions ignore `instanceIdleTimeout`.                                                                                                                                  | No             |
-| `keep_alive_unverified`     | No           | Run `wsl --version` in Windows. If WSL is older than 2.5.4, run `wsl --update`, then `wsl --shutdown`, because older versions ignore `instanceIdleTimeout`.                                                                                                           | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#host "Doctor parts: node platform trust_record layout wsl_distribution wsl_user wsl_keep_alive")
 
 A trust record that does not exist yet needs no action, because the run state gives the step. The keep-alive setting keeps every WSL distribution running until `wsl --shutdown` or a Windows restart. Without it, WSL can shut down an idle distribution, and the daemon with it. WSL does not promise that a running daemon keeps the distribution from going idle. The setting needs WSL 2.5.4 or later, and older versions ignore it. When `.wslconfig` has the setting, doctor runs `wsl.exe --version` from the `C:` drive through WSL interop to check the version. It reports `keep_alive_set` only for 2.5.4 or later, `keep_alive_unsupported` with the version in `subjectLabel` for an older one, and `keep_alive_unverified` when it cannot read the version.
 
 ### Install profile
 
-| Cause                    | Needs action | Next step                                                                                          | Needs a secret |
-| ------------------------ | ------------ | -------------------------------------------------------------------------------------------------- | -------------- |
-| `profile_same_user`      | No           | None                                                                                               | No             |
-| `profile_system`         | No           | None                                                                                               | No             |
-| `profile_agent_computer` | No           | If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles. | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#install-profile "Doctor parts: profile")
 
 The `profile` part says whether Stendar runs as your own user, as the `stendar` system service that `sudo stendar install --system` installs on a headless Linux server, or on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer). On the system service profile, doctor ignores the state and config directory variables, reports no `layout` part, and reports a `service` part in place of the run state. On the agent's own computer profile, `subjectLabel` names the state directory relative to your home directory, and doctor prints the profile's four statements in short form before anything else. When the install profile record sets the state directory, the `layout` part reports `layout_recorded`.
 
 ### Service
 
-| Cause              | Needs action | Next step                                                                                                                | Needs a secret |
-| ------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------ | -------------- |
-| `service_active`   | No           | None                                                                                                                     | No             |
-| `service_starting` | No           | Wait a moment, then run `stendar doctor` again.                                                                          | No             |
-| `service_locked`   | Yes          | Run `sudo stendar daemon unlock` and type the unlock passphrase.                                                         | Yes            |
-| `service_inactive` | Yes          | Run `sudo stendar daemon start`.                                                                                         | No             |
-| `service_failed`   | Yes          | Run `sudo stendar daemon start`. If it fails again, read the reason with `sudo tail /var/lib/stendar/daemon-stderr.log`. | No             |
-| `service_unknown`  | Yes          | Run `systemctl status stendar.service`, then send this report to support.                                                | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#service "Doctor parts: service")
 
 The `service` part reports what `systemctl is-active stendar.service` says, in `state`. An active service that waits for its unlock passphrase reports `service_locked` instead.
 
 ### Unlock source
 
-| Cause                 | Needs action | Next step                                           | Needs a secret |
-| --------------------- | ------------ | --------------------------------------------------- | -------------- |
-| `unattended_tpm2`     | No           | None                                                | No             |
-| `unattended_host_key` | No           | None                                                | No             |
-| `unlock_passphrase`   | No           | None                                                | No             |
-| `unlock_unknown`      | No           | Run `sudo stendar doctor` to see the unlock source. | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#unlock-source "Doctor parts: unlock")
 
 On the system service profile, the `unlock` part says whether the service starts unattended with a sealed unlock key or waits for the unlock passphrase. For unattended start, `unattended_tpm2` means `systemd-creds has-tpm2` finds a TPM2, and `unattended_host_key` means the key is sealed with the host key alone, which anyone with root or a copy of the disk can use. Only root can see the sealed key, so doctor run without `sudo` reports `unlock_unknown`.
 
 ### Agent accounts
 
-| Cause                               | Needs action | Next step                                                                                                                                                                                                     | Needs a secret |
-| ----------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `agent_accounts_unknown`            | No           | Run `sudo stendar doctor` to check the agent accounts.                                                                                                                                                        | No             |
-| `agent_account_root`                | Yes          | An agent running as root can read custody and every credential. Take root out of the stendar-clients group, and run the agent as its own account with `sudo stendar mcp setup <client> --for-user <account>`. | No             |
-| `agent_account_privileged`          | Yes          | An agent running as an account in sudo, wheel, adm, docker or lxd can become root and read custody. Run the agent as an account outside those groups, or keep it if you accept that risk.                     | No             |
-| `agent_account_reads_service_files` | Yes          | An agent running as this account can read /etc/stendar or /var/lib/stendar. Take the account out of the group that owns them, or run `sudo stendar install --system` again to restore their permissions.      | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#agent-accounts "Doctor parts: agent_account")
 
 On the system service profile, the `agent_account` part checks each member of `stendar-clients`, the accounts that `stendar mcp setup --for-user` gave a credential. `subjectLabel` names the account, with the groups or directories that raised the warning. Doctor reports no `agent_account` part when every account is separate. The warnings block nothing.
 
 ### Remote tokens
 
-| Cause                              | Needs action | Next step                                                                                                                                                                                                                                                                                                       | Needs a secret |
-| ---------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `remote_tokens_unknown`            | No           | Run `sudo stendar doctor` to check the remote tokens of the agent accounts.                                                                                                                                                                                                                                     | No             |
-| `remote_token_active`              | No           | None                                                                                                                                                                                                                                                                                                            | No             |
-| `remote_token_expiring`            | Yes          | The token expires within 7 days. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install) before then, and give the new token to the agent's host.                                                                                                                     | No             |
-| `remote_token_expired`             | Yes          | The HTTP server refuses this token. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install), and give the new token to the agent's host.                                                                                                                              | No             |
-| `remote_token_credential_expiring` | Yes          | The credential behind this token expires within 7 days, and a rotated token cannot outlive it. Run `stendar mcp remote add <name>` again, with sudo and `--for-user <account>` on a system install and the flags you first gave it, for a new credential and token, and give the new token to the agent's host. | No             |
-| `remote_token_credential_inactive` | Yes          | The token has no active credential behind it. Run `stendar mcp remote add <name>` to issue a new one, or `stendar mcp remote revoke <name>` if the agent no longer needs it. On a system install, run either with sudo and `--for-user <account>`.                                                              | No             |
-| `remote_token_unreadable`          | Yes          | The HTTP server refuses every request while it cannot read the token. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install) to write it again.                                                                                                                      | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#remote-tokens "Doctor parts: remote_token")
 
 Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part. `subjectLabel` names the agent, with its account on a system install, the day the token expires, and its credential: the credential ID and the day it expires. The `agent_card_approvals` part shows the credential's card setting. When doctor cannot read the daemon, the label says the credential was not checked. On the system service profile, doctor reads the tokens in the home of each member of `stendar-clients`, which only root can do, so doctor run without `sudo` reports `remote_tokens_unknown`. The [remote agents guide](/guides/remote-agents/) covers rotating a token.
 
 ### Run state
 
-| Cause                       | Needs action | Next step                                                                  | Needs a secret |
-| --------------------------- | ------------ | -------------------------------------------------------------------------- | -------------- |
-| `running`                   | No           | None                                                                       | No             |
-| `never_started`             | Yes          | Run `stendar setup` before enrollment, or `stendar daemon start` after it. | Yes            |
-| `not_started_since_restart` | Yes          | Run `stendar daemon start`.                                                | Yes            |
-| `stopped`                   | No           | Run `stendar daemon start`.                                                | Yes            |
-| `exited_unexpectedly`       | Yes          | Run `stendar daemon start`.                                                | Yes            |
-| `failed_to_start`           | Yes          | None                                                                       | No             |
-| `not_responding`            | Yes          | Run `stendar daemon stop`, then `stendar daemon start`.                    | Yes            |
-| `record_unreadable`         | Yes          | Send this report to support.                                               | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#run-state "Doctor parts: run_state")
 
 `failed_to_start` has no step of its own. Its `start_failure` part gives the step. Doctor reports no run state when the `layout` part says it cannot locate the installation, because it cannot find the run record.
 
 ### Start failure
 
-| Cause                        | Needs action | Next step                                                                                                                                                                                                                                                                                                                  | Needs a secret |
-| ---------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `unlock_passphrase_rejected` | Yes          | Run `stendar daemon start` with the right unlock passphrase.                                                                                                                                                                                                                                                               | Yes            |
-| `custody_file_missing`       | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
-| `custody_unavailable`        | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
-| `installation_occupied`      | Yes          | Another daemon uses this installation. Run `stendar daemon stop`.                                                                                                                                                                                                                                                          | No             |
-| `legacy_state_layout`        | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
-| `migration_blocked`          | Yes          | This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support. | Yes            |
-| `lineage_mismatch`           | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
-| `release_files_missing`      | Yes          | Install the release again.                                                                                                                                                                                                                                                                                                 | No             |
-| `directory_refused`          | Yes          | Choose a directory in the Linux file system and set the state or config directory variable to it.                                                                                                                                                                                                                          | No             |
-| `socket_in_use`              | Yes          | Another process holds the daemon socket. Run `stendar daemon stop`.                                                                                                                                                                                                                                                        | No             |
-| `socket_not_private`         | Yes          | Remove the daemon socket directory that another user owns or others can open, then run `stendar daemon start`.                                                                                                                                                                                                             | No             |
-| `start_in_progress`          | No           | Wait for the other start, then run `stendar doctor` again.                                                                                                                                                                                                                                                                 | No             |
-| `readiness_timeout`          | Yes          | Run `stendar daemon start` again. If it fails again, send this report to support.                                                                                                                                                                                                                                          | Yes            |
-| `untyped`                    | Yes          | Review the daemon log in the state directory, then send this report to support.                                                                                                                                                                                                                                            | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#start-failure "Doctor parts: start_failure")
 
 For `migration_blocked`, the daemon opens state that any earlier build from the beta on wrote, even though `stendar install` still refuses to install one beta build over another. So the daemon refuses state only when a newer build ran it or a build from before the beta wrote it. Start over, as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes, only when a build from before the beta wrote the state. Otherwise keep the state directory unchanged, because it holds the audit log and the books.
 
@@ -248,120 +175,63 @@ For `migration_blocked`, the daemon opens state that any earlier build from the 
 
 ### Login
 
-| Cause           | Needs action | Next step                                                                               | Needs a secret |
-| --------------- | ------------ | --------------------------------------------------------------------------------------- | -------------- |
-| `login_refused` | Yes          | Run `stendar doctor` again. If the login is refused again, send this report to support. | Yes            |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#login "Doctor parts: login")
 
 Doctor reports every refused login as `login_refused`.
 
 ### Clock
 
-| Cause               | Needs action | Next step               | Needs a secret |
-| ------------------- | ------------ | ----------------------- | -------------- |
-| `clock_trusted`     | No           | None                    | No             |
-| `clock_stabilizing` | No           | Wait about one minute.  | No             |
-| `clock_behind`      | Yes          | Correct the host clock. | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#clock "Doctor parts: clock")
 
 ### Enrollment
 
-| Cause                          | Needs action | Next step                                        | Needs a secret |
-| ------------------------------ | ------------ | ------------------------------------------------ | -------------- |
-| `enrolled`                     | No           | None                                             | No             |
-| `enrollment_uninitialized`     | Yes          | Run `stendar daemon stop`, then `stendar setup`. | Yes            |
-| `enrollment_pending`           | Yes          | Finish `stendar setup`.                          | Yes            |
-| `enrollment_recovery_required` | Yes          | Run `stendar recover`.                           | Yes            |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#enrollment "Doctor parts: enrollment")
 
 ### Capability families
 
-| Cause                | Needs action | Next step | Needs a secret |
-| -------------------- | ------------ | --------- | -------------- |
-| `family_active`      | No           | None      | No             |
-| `family_unavailable` | No           | None      | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#capability-families "Doctor parts: capability_family")
 
 Doctor counts the active capability families in one `family_active` part. Each family that is not active gets its own `family_unavailable` part, with the family in `subjectId` and its status in `state`.
 
 ### Connections
 
-| Cause                                  | Needs action | Next step                                                                                                                                                                                                                                                    | Needs a secret |
-| -------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
-| `connection_healthy`                   | No           | None                                                                                                                                                                                                                                                         | No             |
-| `connection_unobserved`                | No           | Run `stendar connections refresh <connection ID>`, then run `stendar doctor` again.                                                                                                                                                                          | Yes            |
-| `provider_unreachable`                 | Yes          | Check this machine's network, then run `stendar connections refresh <connection ID>`, then run `stendar doctor` again.                                                                                                                                       | Yes            |
-| `snapshot_too_large`                   | Yes          | Send this report to support.                                                                                                                                                                                                                                 | No             |
-| `observation_clock_uncertain`          | No           | The clock part gives the step.                                                                                                                                                                                                                               | No             |
-| `credential_rejected`                  | Yes          | Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.                                                                                                                                                | Yes            |
-| `account_binding_mismatch`             | Yes          | Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.                                                                                                                                                | Yes            |
-| `provider_permission_missing`          | No           | Create a key with trade permission, then disconnect and run `stendar connections add coinbase` with it.                                                                                                                                                      | Yes            |
-| `key_connected_with_transfer_override` | No           | Replace the key: create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key.                                              | Yes            |
-| `key_without_transfer`                 | No           | None                                                                                                                                                                                                                                                         | No             |
-| `key_with_transfer`                    | No           | Replace the key: create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key.                                              | Yes            |
-| `key_transfer_unreported`              | No           | Check the key's permissions at the venue. If it can transfer, create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key. | Yes            |
-| `connection_requests_waiting`          | No           | Run `stendar connections requests`.                                                                                                                                                                                                                          | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#connections "Doctor parts: connection transfer_override key_permissions pending_requests")
 
 Each connection gets its own `connection` part. For a human, doctor also reports each key's permissions as the venue last reported them, in `key_permissions` parts. Their `state` names view, trade and transfer, such as `view-trade-no_transfer`, or `transfer_unreported` in place of the transfer word. Keys that cannot transfer share one `key_without_transfer` part for each `state`, with their `count`, so the report stays short. A key that can transfer gets its own `key_with_transfer` part, and a connector that does not report whether its key can transfer gets `key_transfer_unreported`. Neither blocks anything. The key's permissions are the limit that still holds if this machine is compromised, so doctor tells you where you can check them. A connection whose key you kept with `--accept-withdrawal-risk` also gets a `transfer_override` part, as the [Coinbase guide](/guides/coinbase/) explains. Waiting connection requests appear as one `pending_requests` part with their `count`.
 
 ### Messaging channel
 
-| Cause                              | Needs action | Next step                                                                                                 | Needs a secret |
-| ---------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------- | -------------- |
-| `messaging_awaiting_start`         | No           | Open the link that `stendar messaging telegram connect` printed and tap Start, or run that command again. | Yes            |
-| `messaging_awaiting_confirmation`  | No           | Run `stendar messaging telegram connect` again to confirm the Telegram account.                           | Yes            |
-| `messaging_active`                 | No           | Run `stendar messaging status` to see the decision mode.                                                  | Yes            |
-| `messaging_poll_stale`             | Yes          | Check this machine's network, then run `stendar doctor` again.                                            | Yes            |
-| `messaging_clock_uncertain`        | No           | The clock part gives the step.                                                                            | No             |
-| `messaging_conflict_second_poller` | Yes          | Revoke the bot token in `@BotFather`, then run `stendar messaging telegram token replace`.                | Yes            |
-| `messaging_conflict_webhook_set`   | Yes          | Revoke the bot token in `@BotFather`, then run `stendar messaging telegram token replace`.                | Yes            |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#messaging-channel "Doctor parts: messaging_channel")
 
 An open messaging channel gets one part. Its `subjectLabel` holds the channel kind, followed by the decision mode once the channel is active and has decision settings. Its `ageSeconds` holds the seconds since the last successful poll. [Telegram decisions](/guides/telegram-decisions/) explains the channel.
 
 ### Relay
 
-| Cause              | Needs action | Next step                                                                                                                                                                       | Needs a secret |
-| ------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `relay_off`        | No           | None                                                                                                                                                                            | No             |
-| `relay_idle`       | No           | None                                                                                                                                                                            | No             |
-| `relay_connected`  | No           | None                                                                                                                                                                            | No             |
-| `relay_connecting` | Yes          | Check this machine's network and the relay address that `stendar relay status` shows, then run `stendar doctor` again.                                                          | Yes            |
-| `relay_refused`    | Yes          | Run `stendar relay status` to see why the relay refused the daemon. For an admission refusal, run `stendar relay enable` again with the relay shared secret or admission token. | Yes            |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#relay "Doctor parts: relay")
 
 The relay gets one part for a human. Once the relay is on, its `subjectLabel` holds the relay kind, `stendar-operated` or `user-operated`, and a `relay_refused` part holds the refusal code in lowercase in its `state`. `relay_idle` means the relay is on and the daemon holds no link to it, because no phone is paired and no pairing is in progress. [Approve from your phone](/guides/paired-phones/) explains the relay.
 
 ### Paired phone
 
-| Cause                   | Needs action | Next step                                                                                                                                                                                                               | Needs a secret |
-| ----------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `phone_contacted`       | No           | None                                                                                                                                                                                                                    | No             |
-| `phone_never_contacted` | No           | Open the phone page on the phone while the relay is on. If it was paired on a browser whose storage was cleared, revoke it with `stendar relay devices revoke <channelId>` and pair it again with `stendar relay pair`. | Yes            |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#paired-phone "Doctor parts: paired_phone")
 
 Each paired phone gets its own part, with its channel ID in `subjectId` and its name in `subjectLabel`. Its `state` is `online` or `offline`, and its `ageSeconds` holds the seconds since the phone last reached the daemon. A phone that never reached the daemon has the state `never` and no `ageSeconds`. Doctor leaves `ageSeconds` out while the clock is uncertain.
 
 ### Phone page
 
-| Cause                     | Needs action | Next step                                                                                                                                                   | Needs a secret |
-| ------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `phone_page_matches`      | No           | None                                                                                                                                                        | No             |
-| `phone_page_not_recorded` | No           | Compare the SHA-256 that `stendar relay check-page` prints with the phone page SHA-256 on the release page.                                                 | Yes            |
-| `phone_page_changed`      | Yes          | Do not approve from the phone. Run `stendar relay check-page` to see both hashes, then run your own relay or wait until the relay serves the expected page. | Yes            |
-| `phone_page_unreachable`  | Yes          | Run `stendar relay check-page` to see which page file could not be read, then check the relay.                                                              | Yes            |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#phone-page "Doctor parts: phone_page")
 
 While the relay is on, doctor reads the phone page files from the relay and compares their SHA-256 with the hash this release records, the same check that `stendar relay check-page` runs. The part's `subjectLabel` holds the relay kind. A build that records no hash, such as one you built yourself, gets `phone_page_not_recorded`. While the relay is off, doctor sends no request and shows no phone page part.
 
 ### Approval route
 
-| Cause                        | Needs action | Next step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Needs a secret |
-| ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
-| `no_off_host_approval_route` | Yes          | No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`. | Yes            |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#approval-route "Doctor parts: approval_route")
 
 On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). The part's name keeps the word route, though it checks where you decide, not who decides. An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it shows no approval route part. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
 
 ### Agent card approvals
 
-| Cause                          | Needs action | Next step | Needs a secret |
-| ------------------------------ | ------------ | --------- | -------------- |
-| `agent_card_approvals_on`      | No           | None      | No             |
-| `agent_card_approvals_off`     | No           | None      | No             |
-| `agent_card_approvals_ended`   | No           | None      | No             |
-| `agent_card_approvals_unknown` | No           | None      | No             |
+[View the current Doctor causes.](https://docs.stendar.com/guides/troubleshooting/#agent-card-approvals "Doctor parts: agent_card_approvals")
 
 Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `agent_card_approvals` part. `subjectId` is the credential ID, and `subjectLabel` names the agent and its setting: on or off, its own cap per card, and its end time. An ended setting decides nothing, the same as off. While the daemon's clock is untrusted, a setting that is on shows as `agent_card_approvals_unknown`, with the label saying it is paused until the clock is trusted, because doctor cannot tell whether its end time has passed and no card can approve until then. Change the setting with `stendar credential card-approvals <credentialId>`, as [approve on a card](/guides/mcp/#approve-on-a-card) describes. Only a human sees this part.
 

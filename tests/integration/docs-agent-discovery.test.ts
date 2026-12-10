@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import doctorCauses from '../../docs/src/generated/doctor-causes.json' with { type: 'json' };
+import { markdown } from '../../docs/src/lib/reference-tables.ts';
 import { onRequest } from '../../docs/functions/_middleware.ts';
 
 const docs = new URL('../../docs/', import.meta.url);
@@ -94,6 +96,39 @@ describe('built documentation for agents', () => {
     expect(guide).toMatch(/^> \*\*What a card trusts \(Caution\)\*\*/mu);
     expect(guide).toMatch(/^```\w*\nstendar /mu);
     expect(guide).not.toContain('<nav');
+  });
+
+  it('renders every registered Doctor cause exactly once on the HTML page and its Markdown mirror', () => {
+    const names = doctorCauses.map(({ cause }) => cause).toSorted();
+    const mirror = readOutput('guides/troubleshooting.md');
+    const html = readOutput('guides/troubleshooting/index.html');
+    const actual = markdown.parse(mirror).children.flatMap((table) =>
+      table.type === 'table' &&
+      table.children[0]?.children[0]?.children[0]?.type === 'text' &&
+      table.children[0].children[0].children[0].value === 'Cause'
+        ? table.children.slice(1).map((row) =>
+            row.children.map((cell) =>
+              markdown
+                .stringify({
+                  type: 'root',
+                  children: [{ type: 'paragraph', children: cell.children }],
+                })
+                .trim(),
+            ),
+          )
+        : [],
+    );
+    const expected = doctorCauses.map(({ cause, needsAction, step, secret }) => [
+      `\`${cause}\``,
+      needsAction ? 'Yes' : 'No',
+      markdown.stringify(markdown.parse(step ?? 'None')).trim(),
+      secret ? 'Yes' : 'No',
+    ]);
+    expect(actual.toSorted()).toEqual(expected.toSorted());
+    const htmlRows = [
+      ...html.matchAll(/<td><code(?: [^>]*)?>([a-z0-9_]+)<\/code><\/td>\s*<td>(?:Yes|No)<\/td>/gu),
+    ].map((match) => match[1]);
+    expect(htmlRows.toSorted()).toEqual(names);
   });
 
   it('keeps cross-page heading links on the Markdown mirrors', () => {

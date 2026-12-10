@@ -66,6 +66,17 @@ import { ResourceUnavailable } from '@stendar/control/resources';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
 import { z } from 'zod';
 
+import {
+  agentToolSummaries,
+  CAPABILITIES_TOOL,
+  QUERY_TOOL,
+  EXCHANGE_PLAN_TOOL,
+  PLAN_PROPOSE_TOOL,
+  CONTROL_REQUEST_TOOL,
+  CONNECTION_REQUEST_TOOL,
+  ACTION_CANCEL_TOOL,
+  EMERGENCY_STOP_TOOL,
+} from './tool-reference.js';
 import { ownAccountHome } from './account-home.js';
 import { APP_CARD_HTML } from './approval-card-app.js';
 import {
@@ -137,16 +148,8 @@ const SERVER_INSTRUCTIONS = [
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
 const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
-const CAPABILITIES_TOOL = 'stendar_capabilities';
 const CAPABILITIES_FACILITY = 'capabilities';
-const QUERY_TOOL = 'stendar_query';
 const QUERY_FACILITY = 'query';
-const EXCHANGE_PLAN_TOOL = 'stendar_exchange_plan';
-const PLAN_PROPOSE_TOOL = 'stendar_plan_propose';
-const CONTROL_REQUEST_TOOL = 'stendar_control_request_create';
-const CONNECTION_REQUEST_TOOL = 'stendar_connection_request_create';
-const ACTION_CANCEL_TOOL = 'stendar_action_cancel';
-const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
 const TRUST_FAILURE_CODES: readonly unknown[] = [
   'INSTALLATION_TRUST_UNAVAILABLE',
   'INSTALLATION_IDENTITY_MISMATCH',
@@ -486,7 +489,7 @@ const QueryEnvelopeSchema = z.discriminatedUnion('outcome', [
 ]);
 
 const QUERY_DESCRIPTION = [
-  'Read any Stendar state this agent can see.',
+  agentToolSummaries[QUERY_TOOL],
   'Pass a read operation ID as kind and its arguments.',
   "To read the next page, call stendar_query again with the same kind and arguments and pass the result's nextCursor as arguments.cursor.",
   'Common kinds: action.read, action.list, connections.list, exchange.quote.read, authority.control-change.read, connections.enrollment-request.read, authority.standing-authorization.list, authority.policy.read, authority.emergency.list, books.orders.list, books.fills.list, audit.read, audit.verify, and doctor.read.',
@@ -745,7 +748,7 @@ const EXCHANGE_PLAN_DESCRIPTION = [
   "A market order may leave out worstPrice, and Stendar sets it from the live quote plus the owner's margin; the preview says so.",
   "To see the price first, or to choose a limit price or worstPrice from it, query exchange.quote.read with the same bindingId, accountId, baseAsset and quoteAsset: it returns the venue's bid and ask.",
   'Returns an inert plan with its planId, planDigest, preview, validity, and the informative policy expectation.',
-  'Creates an inert plan and moves no money.',
+  agentToolSummaries[EXCHANGE_PLAN_TOOL],
   'Show the user the preview, then call stendar_plan_propose with the planId and planDigest.',
   'If the answer is lost after the request was sent, the result is outcome lost with retryable false, because the runtime may have stored a plan.',
   'That plan stays inert and moves no money, and another call stores another plan, so propose only a planId you received.',
@@ -770,7 +773,7 @@ const APP_CARD_TOOL_UI = { resourceUri: APP_CARD_URI };
 
 const PLAN_PROPOSE_DESCRIPTION = [
   'Propose one stored plan, named by its planId and planDigest, as an action.',
-  'Creates an action that may execute at once if policy allows it or a standing authorization covers it. Live trading controls still apply.',
+  agentToolSummaries[PLAN_PROPOSE_TOOL],
   'One plan makes one action: proposing the same plan again under a new idempotencyKey returns that action with replayed true and places no second order.',
   'To trade again, store a new plan with stendar_exchange_plan.',
   ...keyedCallAdvice(KEYED_CALLS[PLAN_PROPOSE_TOOL]),
@@ -781,7 +784,7 @@ const PLAN_PROPOSE_DESCRIPTION = [
 
 const CONTROL_REQUEST_DESCRIPTION = [
   'Ask a human for a control change, such as a standing authorization or a policy change.',
-  'Creates an inert control-change request, which grants nothing until a human accepts it.',
+  agentToolSummaries[CONTROL_REQUEST_TOOL],
   ...keyedCallAdvice(KEYED_CALLS[CONTROL_REQUEST_TOOL]),
   'While the request is pending, next names where the human decides.',
   'Follow the request with stendar_query.',
@@ -789,7 +792,7 @@ const CONTROL_REQUEST_DESCRIPTION = [
 
 const CONNECTION_REQUEST_DESCRIPTION = [
   'Ask a human to connect a provider account, such as Coinbase, for a connector and rail.',
-  'Creates an inert enrollment request, which holds no secret and grants nothing.',
+  agentToolSummaries[CONNECTION_REQUEST_TOOL],
   'A human enters the key in the Stendar CLI. Never ask for, receive, or relay the key.',
   ...keyedCallAdvice(KEYED_CALLS[CONNECTION_REQUEST_TOOL]),
   'While the request is pending, next names the CLI command the human runs and the setup guide when the connector has one.',
@@ -798,14 +801,14 @@ const CONNECTION_REQUEST_DESCRIPTION = [
 
 const ACTION_CANCEL_DESCRIPTION = [
   'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
-  'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
+  agentToolSummaries[ACTION_CANCEL_TOOL],
   ...keyedCallAdvice(KEYED_CALLS[ACTION_CANCEL_TOOL]),
   'Follow the action with stendar_query.',
 ].join(' ');
 
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
-  'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
+  agentToolSummaries[EMERGENCY_STOP_TOOL],
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
@@ -1809,8 +1812,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
   server.registerTool(
     CAPABILITIES_TOOL,
     {
-      description:
-        'Report what this agent can use now: the Stendar protocol facts, its principal, each Stendar tool with its availability, restoring unit, and blocker, and the capability family statuses. Creates no state. Call it first, then use the tools it reports as available.',
+      description: `${agentToolSummaries[CAPABILITIES_TOOL]} Creates no state. Call it first, then use the tools it reports as available.`,
       inputSchema: z.object({}).strict(),
       outputSchema: CapabilitiesEnvelopeSchema,
       annotations: {

@@ -1,0 +1,779 @@
+[
+  {
+    "cause": "clock_trusted",
+    "partKind": "clock",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "clock_stabilizing",
+    "partKind": "clock",
+    "needsAction": false,
+    "step": "Wait about one minute.",
+    "secret": false
+  },
+  {
+    "cause": "clock_behind",
+    "partKind": "clock",
+    "needsAction": true,
+    "step": "Correct the host clock.",
+    "secret": false
+  },
+  {
+    "cause": "enrolled",
+    "partKind": "enrollment",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "enrollment_uninitialized",
+    "partKind": "enrollment",
+    "needsAction": true,
+    "step": "Run `stendar daemon stop`, then `stendar setup`.",
+    "secret": true
+  },
+  {
+    "cause": "enrollment_pending",
+    "partKind": "enrollment",
+    "needsAction": true,
+    "step": "Finish `stendar setup`.",
+    "secret": true
+  },
+  {
+    "cause": "enrollment_recovery_required",
+    "partKind": "enrollment",
+    "needsAction": true,
+    "step": "Run `stendar recover`.",
+    "secret": true
+  },
+  {
+    "cause": "family_active",
+    "partKind": "capability_family",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "family_unavailable",
+    "partKind": "capability_family",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "connection_healthy",
+    "partKind": "connection",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "connection_unobserved",
+    "partKind": "connection",
+    "needsAction": false,
+    "step": "Run `stendar connections refresh <connection ID>`, then run `stendar doctor` again.",
+    "secret": true
+  },
+  {
+    "cause": "provider_unreachable",
+    "partKind": "connection",
+    "needsAction": true,
+    "step": "Check this machine's network, then run `stendar connections refresh <connection ID>`, then run `stendar doctor` again.",
+    "secret": true
+  },
+  {
+    "cause": "snapshot_too_large",
+    "partKind": "connection",
+    "needsAction": true,
+    "step": "Send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "observation_clock_uncertain",
+    "partKind": "connection",
+    "needsAction": false,
+    "step": "The clock part gives the step.",
+    "secret": false
+  },
+  {
+    "cause": "credential_rejected",
+    "partKind": "connection",
+    "needsAction": true,
+    "step": "Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.",
+    "secret": true
+  },
+  {
+    "cause": "account_binding_mismatch",
+    "partKind": "connection",
+    "needsAction": true,
+    "step": "Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.",
+    "secret": true
+  },
+  {
+    "cause": "provider_permission_missing",
+    "partKind": "connection",
+    "needsAction": false,
+    "step": "Create a key with trade permission, then disconnect and run `stendar connections add coinbase` with it.",
+    "secret": true
+  },
+  {
+    "cause": "key_connected_with_transfer_override",
+    "partKind": "transfer_override",
+    "needsAction": false,
+    "step": "Replace the key: create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key.",
+    "secret": true
+  },
+  {
+    "cause": "key_without_transfer",
+    "partKind": "key_permissions",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "key_with_transfer",
+    "partKind": "key_permissions",
+    "needsAction": false,
+    "step": "Replace the key: create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key.",
+    "secret": true
+  },
+  {
+    "cause": "key_transfer_unreported",
+    "partKind": "key_permissions",
+    "needsAction": false,
+    "step": "Check the key's permissions at the venue. If it can transfer, create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key.",
+    "secret": true
+  },
+  {
+    "cause": "connection_requests_waiting",
+    "partKind": "pending_requests",
+    "needsAction": false,
+    "step": "Run `stendar connections requests`.",
+    "secret": false
+  },
+  {
+    "cause": "messaging_awaiting_start",
+    "partKind": "messaging_channel",
+    "needsAction": false,
+    "step": "Open the link that `stendar messaging telegram connect` printed and tap Start, or run that command again.",
+    "secret": true
+  },
+  {
+    "cause": "messaging_awaiting_confirmation",
+    "partKind": "messaging_channel",
+    "needsAction": false,
+    "step": "Run `stendar messaging telegram connect` again to confirm the Telegram account.",
+    "secret": true
+  },
+  {
+    "cause": "messaging_active",
+    "partKind": "messaging_channel",
+    "needsAction": false,
+    "step": "Run `stendar messaging status` to see the decision mode.",
+    "secret": true
+  },
+  {
+    "cause": "messaging_poll_stale",
+    "partKind": "messaging_channel",
+    "needsAction": true,
+    "step": "Check this machine's network, then run `stendar doctor` again.",
+    "secret": true
+  },
+  {
+    "cause": "messaging_clock_uncertain",
+    "partKind": "messaging_channel",
+    "needsAction": false,
+    "step": "The clock part gives the step.",
+    "secret": false
+  },
+  {
+    "cause": "messaging_conflict_second_poller",
+    "partKind": "messaging_channel",
+    "needsAction": true,
+    "step": "Revoke the bot token in `@BotFather`, then run `stendar messaging telegram token replace`.",
+    "secret": true
+  },
+  {
+    "cause": "messaging_conflict_webhook_set",
+    "partKind": "messaging_channel",
+    "needsAction": true,
+    "step": "Revoke the bot token in `@BotFather`, then run `stendar messaging telegram token replace`.",
+    "secret": true
+  },
+  {
+    "cause": "relay_off",
+    "partKind": "relay",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "relay_idle",
+    "partKind": "relay",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "relay_connected",
+    "partKind": "relay",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "relay_connecting",
+    "partKind": "relay",
+    "needsAction": true,
+    "step": "Check this machine's network and the relay address that `stendar relay status` shows, then run `stendar doctor` again.",
+    "secret": true
+  },
+  {
+    "cause": "relay_refused",
+    "partKind": "relay",
+    "needsAction": true,
+    "step": "Run `stendar relay status` to see why the relay refused the daemon. For an admission refusal, run `stendar relay enable` again with the relay shared secret or admission token.",
+    "secret": true
+  },
+  {
+    "cause": "phone_contacted",
+    "partKind": "paired_phone",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "phone_never_contacted",
+    "partKind": "paired_phone",
+    "needsAction": false,
+    "step": "Open the phone page on the phone while the relay is on. If it was paired on a browser whose storage was cleared, revoke it with `stendar relay devices revoke <channelId>` and pair it again with `stendar relay pair`.",
+    "secret": true
+  },
+  {
+    "cause": "no_off_host_approval_route",
+    "partKind": "approval_route",
+    "needsAction": true,
+    "step": "No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`.",
+    "secret": true
+  },
+  {
+    "cause": "agent_card_approvals_on",
+    "partKind": "agent_card_approvals",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "agent_card_approvals_off",
+    "partKind": "agent_card_approvals",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "agent_card_approvals_ended",
+    "partKind": "agent_card_approvals",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "agent_card_approvals_unknown",
+    "partKind": "agent_card_approvals",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "node_supported",
+    "partKind": "node",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "node_unsupported",
+    "partKind": "node",
+    "needsAction": true,
+    "step": "Install a supported Node version, as the install guide says.",
+    "secret": false
+  },
+  {
+    "cause": "platform_reported",
+    "partKind": "platform",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "trust_record_valid",
+    "partKind": "trust_record",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "trust_record_absent",
+    "partKind": "trust_record",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "trust_record_invalid",
+    "partKind": "trust_record",
+    "needsAction": true,
+    "step": "Send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "layout_default",
+    "partKind": "layout",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "layout_override",
+    "partKind": "layout",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "layout_recorded",
+    "partKind": "layout",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "layout_override_invalid",
+    "partKind": "layout",
+    "needsAction": true,
+    "step": "Set the state and config directory variables to absolute paths, or unset them.",
+    "secret": false
+  },
+  {
+    "cause": "profile_record_unreadable",
+    "partKind": "layout",
+    "needsAction": true,
+    "step": "Repair `install-profile.json` in the config directory, or remove it. On the agent's own computer profile, run `stendar setup --profile agent-computer` after you remove it, so Stendar finds the state folder of that profile again. Then run `stendar doctor` again.",
+    "secret": false
+  },
+  {
+    "cause": "windows_mounted_directory",
+    "partKind": "layout",
+    "needsAction": true,
+    "step": "Choose a directory in the Linux file system and set the state or config directory variable to it.",
+    "secret": false
+  },
+  {
+    "cause": "wsl_distribution_reported",
+    "partKind": "wsl_distribution",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "wsl_user_reported",
+    "partKind": "wsl_user",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "keep_alive_set",
+    "partKind": "wsl_keep_alive",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "keep_alive_not_set",
+    "partKind": "wsl_keep_alive",
+    "needsAction": false,
+    "step": "Add `instanceIdleTimeout=-1` under `[general]` in `%USERPROFILE%\\.wslconfig`, then run `wsl --shutdown`. The setting needs WSL 2.5.4 or later.",
+    "secret": false
+  },
+  {
+    "cause": "keep_alive_unreadable",
+    "partKind": "wsl_keep_alive",
+    "needsAction": false,
+    "step": "Add `instanceIdleTimeout=-1` under `[general]` in `%USERPROFILE%\\.wslconfig`, then run `wsl --shutdown`. The setting needs WSL 2.5.4 or later.",
+    "secret": false
+  },
+  {
+    "cause": "keep_alive_unsupported",
+    "partKind": "wsl_keep_alive",
+    "needsAction": false,
+    "step": "Run `wsl --update` in Windows to get WSL 2.5.4 or later, then run `wsl --shutdown`. Older WSL versions ignore `instanceIdleTimeout`.",
+    "secret": false
+  },
+  {
+    "cause": "keep_alive_unverified",
+    "partKind": "wsl_keep_alive",
+    "needsAction": false,
+    "step": "Run `wsl --version` in Windows. If WSL is older than 2.5.4, run `wsl --update`, then `wsl --shutdown`, because older versions ignore `instanceIdleTimeout`.",
+    "secret": false
+  },
+  {
+    "cause": "profile_same_user",
+    "partKind": "profile",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "profile_system",
+    "partKind": "profile",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "profile_agent_computer",
+    "partKind": "profile",
+    "needsAction": false,
+    "step": "If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles.",
+    "secret": false
+  },
+  {
+    "cause": "service_active",
+    "partKind": "service",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "service_starting",
+    "partKind": "service",
+    "needsAction": false,
+    "step": "Wait a moment, then run `stendar doctor` again.",
+    "secret": false
+  },
+  {
+    "cause": "service_locked",
+    "partKind": "service",
+    "needsAction": true,
+    "step": "Run `sudo stendar daemon unlock` and type the unlock passphrase.",
+    "secret": true
+  },
+  {
+    "cause": "service_inactive",
+    "partKind": "service",
+    "needsAction": true,
+    "step": "Run `sudo stendar daemon start`.",
+    "secret": false
+  },
+  {
+    "cause": "service_failed",
+    "partKind": "service",
+    "needsAction": true,
+    "step": "Run `sudo stendar daemon start`. If it fails again, read the reason with `sudo tail /var/lib/stendar/daemon-stderr.log`.",
+    "secret": false
+  },
+  {
+    "cause": "unattended_tpm2",
+    "partKind": "unlock",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "unattended_host_key",
+    "partKind": "unlock",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "unlock_passphrase",
+    "partKind": "unlock",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "unlock_unknown",
+    "partKind": "unlock",
+    "needsAction": false,
+    "step": "Run `sudo stendar doctor` to see the unlock source.",
+    "secret": false
+  },
+  {
+    "cause": "service_unknown",
+    "partKind": "service",
+    "needsAction": true,
+    "step": "Run `systemctl status stendar.service`, then send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "agent_account_root",
+    "partKind": "agent_account",
+    "needsAction": true,
+    "step": "An agent running as root can read custody and every credential. Take root out of the stendar-clients group, and run the agent as its own account with `sudo stendar mcp setup <client> --for-user <account>`.",
+    "secret": false
+  },
+  {
+    "cause": "agent_account_privileged",
+    "partKind": "agent_account",
+    "needsAction": true,
+    "step": "An agent running as an account in sudo, wheel, adm, docker or lxd can become root and read custody. Run the agent as an account outside those groups, or keep it if you accept that risk.",
+    "secret": false
+  },
+  {
+    "cause": "agent_account_reads_service_files",
+    "partKind": "agent_account",
+    "needsAction": true,
+    "step": "An agent running as this account can read /etc/stendar or /var/lib/stendar. Take the account out of the group that owns them, or run `sudo stendar install --system` again to restore their permissions.",
+    "secret": false
+  },
+  {
+    "cause": "agent_accounts_unknown",
+    "partKind": "agent_account",
+    "needsAction": false,
+    "step": "Run `sudo stendar doctor` to check the agent accounts.",
+    "secret": false
+  },
+  {
+    "cause": "remote_token_active",
+    "partKind": "remote_token",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "remote_token_expiring",
+    "partKind": "remote_token",
+    "needsAction": true,
+    "step": "The token expires within 7 days. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install) before then, and give the new token to the agent's host.",
+    "secret": false
+  },
+  {
+    "cause": "remote_token_expired",
+    "partKind": "remote_token",
+    "needsAction": true,
+    "step": "The HTTP server refuses this token. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install), and give the new token to the agent's host.",
+    "secret": false
+  },
+  {
+    "cause": "remote_token_credential_expiring",
+    "partKind": "remote_token",
+    "needsAction": true,
+    "step": "The credential behind this token expires within 7 days, and a rotated token cannot outlive it. Run `stendar mcp remote add <name>` again, with sudo and `--for-user <account>` on a system install and the flags you first gave it, for a new credential and token, and give the new token to the agent's host.",
+    "secret": false
+  },
+  {
+    "cause": "remote_token_credential_inactive",
+    "partKind": "remote_token",
+    "needsAction": true,
+    "step": "The token has no active credential behind it. Run `stendar mcp remote add <name>` to issue a new one, or `stendar mcp remote revoke <name>` if the agent no longer needs it. On a system install, run either with sudo and `--for-user <account>`.",
+    "secret": false
+  },
+  {
+    "cause": "remote_token_unreadable",
+    "partKind": "remote_token",
+    "needsAction": true,
+    "step": "The HTTP server refuses every request while it cannot read the token. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install) to write it again.",
+    "secret": false
+  },
+  {
+    "cause": "remote_tokens_unknown",
+    "partKind": "remote_token",
+    "needsAction": false,
+    "step": "Run `sudo stendar doctor` to check the remote tokens of the agent accounts.",
+    "secret": false
+  },
+  {
+    "cause": "running",
+    "partKind": "run_state",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "never_started",
+    "partKind": "run_state",
+    "needsAction": true,
+    "step": "Run `stendar setup` before enrollment, or `stendar daemon start` after it.",
+    "secret": true
+  },
+  {
+    "cause": "not_started_since_restart",
+    "partKind": "run_state",
+    "needsAction": true,
+    "step": "Run `stendar daemon start`.",
+    "secret": true
+  },
+  {
+    "cause": "stopped",
+    "partKind": "run_state",
+    "needsAction": false,
+    "step": "Run `stendar daemon start`.",
+    "secret": true
+  },
+  {
+    "cause": "exited_unexpectedly",
+    "partKind": "run_state",
+    "needsAction": true,
+    "step": "Run `stendar daemon start`.",
+    "secret": true
+  },
+  {
+    "cause": "failed_to_start",
+    "partKind": "run_state",
+    "needsAction": true,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "not_responding",
+    "partKind": "run_state",
+    "needsAction": true,
+    "step": "Run `stendar daemon stop`, then `stendar daemon start`.",
+    "secret": true
+  },
+  {
+    "cause": "record_unreadable",
+    "partKind": "run_state",
+    "needsAction": true,
+    "step": "Send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "login_refused",
+    "partKind": "login",
+    "needsAction": true,
+    "step": "Run `stendar doctor` again. If the login is refused again, send this report to support.",
+    "secret": true
+  },
+  {
+    "cause": "unlock_passphrase_rejected",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Run `stendar daemon start` with the right unlock passphrase.",
+    "secret": true
+  },
+  {
+    "cause": "custody_file_missing",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "custody_unavailable",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "installation_occupied",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Another daemon uses this installation. Run `stendar daemon stop`.",
+    "secret": false
+  },
+  {
+    "cause": "legacy_state_layout",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "migration_blocked",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under \"Start over on the same version\" on the Installation page. Otherwise keep the state directory as it is and send this report to support.",
+    "secret": true
+  },
+  {
+    "cause": "lineage_mismatch",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "release_files_missing",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Install the release again.",
+    "secret": false
+  },
+  {
+    "cause": "directory_refused",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Choose a directory in the Linux file system and set the state or config directory variable to it.",
+    "secret": false
+  },
+  {
+    "cause": "socket_in_use",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Another process holds the daemon socket. Run `stendar daemon stop`.",
+    "secret": false
+  },
+  {
+    "cause": "socket_not_private",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Remove the daemon socket directory that another user owns or others can open, then run `stendar daemon start`.",
+    "secret": false
+  },
+  {
+    "cause": "start_in_progress",
+    "partKind": "start_failure",
+    "needsAction": false,
+    "step": "Wait for the other start, then run `stendar doctor` again.",
+    "secret": false
+  },
+  {
+    "cause": "readiness_timeout",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Run `stendar daemon start` again. If it fails again, send this report to support.",
+    "secret": true
+  },
+  {
+    "cause": "untyped",
+    "partKind": "start_failure",
+    "needsAction": true,
+    "step": "Review the daemon log in the state directory, then send this report to support.",
+    "secret": false
+  },
+  {
+    "cause": "phone_page_matches",
+    "partKind": "phone_page",
+    "needsAction": false,
+    "step": null,
+    "secret": false
+  },
+  {
+    "cause": "phone_page_not_recorded",
+    "partKind": "phone_page",
+    "needsAction": false,
+    "step": "Compare the SHA-256 that `stendar relay check-page` prints with the phone page SHA-256 on the release page.",
+    "secret": true
+  },
+  {
+    "cause": "phone_page_changed",
+    "partKind": "phone_page",
+    "needsAction": true,
+    "step": "Do not approve from the phone. Run `stendar relay check-page` to see both hashes, then run your own relay or wait until the relay serves the expected page.",
+    "secret": true
+  },
+  {
+    "cause": "phone_page_unreachable",
+    "partKind": "phone_page",
+    "needsAction": true,
+    "step": "Run `stendar relay check-page` to see which page file could not be read, then check the relay.",
+    "secret": true
+  }
+]

@@ -148,16 +148,7 @@ To check an existing action, call `stendar_query` with `kind` set to `action.rea
 
 The server registers nine tools. Every agent gets the eight in this table, and the list does not change with authority, scopes, or daemon state. The ninth, `stendar_approval_card_answer`, is the tool that Stendar's approval card app calls when you press Approve or Reject, as [Approve on a card](#approve-on-a-card) describes.
 
-| Tool                                | What it does                                                                                                                                                                                                                              |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stendar_capabilities`              | Reports the protocol major, `catalogRevision`, `maximumWaitMs`, the agent's principal, each tool's availability with its restoring unit and blocker, and the capability family statuses.                                                  |
-| `stendar_query`                     | Runs any read operation the agent can see, named by its operation ID as `kind`, with `arguments`. It can first wait for one durable record to change, or check a lost call by its `idempotencyKey`.                                       |
-| `stendar_exchange_plan`             | Calls `exchange.plan` and returns an inert plan with its `planId` and `planDigest`. It moves no money.                                                                                                                                    |
-| `stendar_plan_propose`              | Calls `action.propose` with a stored plan and the agent's `idempotencyKey`. The action may run at once when policy allows it or a standing authorization covers it. The default policy is `approval_required`. One plan makes one action. |
-| `stendar_control_request_create`    | Calls `authority.control-change.create` with the agent's proposal, such as a standing authorization or a policy change. The request grants nothing until a human accepts it.                                                              |
-| `stendar_connection_request_create` | Calls `connections.enrollment-request.create` to ask a human to connect an account, such as Coinbase, for a connector and rail. The request holds no secret and grants nothing.                                                           |
-| `stendar_action_cancel`             | Calls `action.cancel` to request cancellation of any visible action that has not ended, including one that waits for approval.                                                                                                            |
-| `stendar_emergency_stop`            | Calls `authority.emergency.stop` at a scope the agent may stop, such as its own self scope. Only a human lifts the stop.                                                                                                                  |
+[View the current tool reference.](https://docs.stendar.com/guides/mcp/#use-the-eight-tools)
 
 `stendar_capabilities` and `stendar_query` create no state. The other tools each call one operation.
 
