@@ -96,6 +96,7 @@
     "workspaces": {
       ".": {
         "entry": [
+          "formal/conformance/generate.ts",
           "scripts/ci/mutation/vitest.config.ts"
         ],
         "ignore": [
