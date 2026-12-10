@@ -7,7 +7,7 @@ import { withoutRepositoryEnvironment } from './git-environment.ts';
 const rootBudgetBytes = 122;
 const agentFile = /(?:^|\/)(?:AGENTS(?:\.override)?\.md|CLAUDE(?:\.local)?\.md|\.cursorrules)$/iu;
 const agentDirectory =
-  /^(?:\.cursor\/rules|\.(?:agents|codex)\/skills|\.claude\/(?:agents|commands|rules|skills)|\.github\/(?:instructions|skills|agents))(?:\/|$)/iu;
+  /(?:^|\/)(?:\.cursor\/rules|\.(?:agents|codex)\/skills|\.claude\/(?:agents|commands|rules|skills)|\.github\/(?:instructions|skills|agents))(?:\/|$)/iu;
 
 export function agentContextIssues(root: string, tracked: readonly string[]): string[] {
   const issues: string[] = [];

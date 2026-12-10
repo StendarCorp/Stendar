@@ -64,6 +64,7 @@ describe('policy-root inventory', () => {
         '.claude/skills',
         '.agents/skills/a/SKILL.md',
         '.cursor/rules/a.mdc',
+        'pkg/.claude/rules/review.md',
         'pkg/CLAUDE.md',
       ];
       const issues = agentContextIssues(root, [...tracked, ...extras]);
