@@ -691,7 +691,8 @@ describe('workflow security and required CI contracts', () => {
       const base = commit('trusted policy');
       writeFileSync(modelDriver, 'throw new Error("proposed driver executed");');
       writeFileSync(join(repo, path), 'throw new Error("candidate code executed");');
-      for (const driver of drivers) writeFileSync(join(formal, driver), 'process.exit(17);');
+      for (const driver of drivers)
+        writeFileSync(join(formal, driver), 'throw new Error("proposed model driver ran");');
       writeFileSync(join(formal, 'Example.tla'), 'candidate');
       const head = commit('proposed policy');
       expect(run(initial, head).status).toBe(0);
