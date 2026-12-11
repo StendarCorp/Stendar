@@ -20,12 +20,13 @@ The relay holds mailbox IDs and connection counts in memory only. It keeps no to
 
 ## Configuration
 
-The relay reads these environment variables once at start. When one is invalid, it logs `relay could not start` with the variable's name, never its value, and exits with code 1. An empty value means the default.
+The relay reads these environment variables once at start. When one is invalid, it logs `relay could not start` with the variable's name and exits with code 1. An empty value uses the default when one is available.
 
 | Variable                                                   | Default     | Meaning                                                                                                                                                                                                                   |
 | ---------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `STENDAR_RELAY_HOST`                                       | `127.0.0.1` | The address to listen on.                                                                                                                                                                                                 |
 | `STENDAR_RELAY_PORT`                                       | `8080`      | The port to listen on, from 0 to 65535. Port 0 picks a free port.                                                                                                                                                         |
+| `RELAY_EDGE_SECRET`                                        | required    | The secret shared with the reverse proxy. Use a valid HTTP header value of at most 1,024 bytes without surrounding whitespace.                                                                                            |
 | `STENDAR_RELAY_ADMISSION`                                  | `open`      | `open`, `shared-secret`, or `token`.                                                                                                                                                                                      |
 | `STENDAR_RELAY_SHARED_SECRET`                              | unset       | 32 to 1,024 bytes. The relay requires it in `shared-secret` mode and refuses to start when it is set in another mode.                                                                                                     |
 | `STENDAR_RELAY_PAGE_DIRECTORY`                             | unset       | The directory of phone page files. The directory may be empty or absent.                                                                                                                                                  |
@@ -46,6 +47,8 @@ The relay has no setting of its own for the HTTP timeout. It takes the value of 
 The relay refuses an upgrade on any path other than `/relay` with HTTP 404, and an upgrade whose target is not a valid URL with HTTP 400. It closes a connection as soon as it has sent a refusal, even when the client keeps its side open. When a registration fails inside the relay, the relay closes that connection with close code 1011 and no notice. On `SIGTERM`, `SIGINT` or `SIGHUP`, it closes every connection with close code 1001 and exits with status 0 after it logs `relay stopped`. If closing fails, it logs `relay could not stop cleanly` and exits with status 1. If closing takes longer than five seconds, it exits then with the signal's status, `143`, `130` or `129`.
 
 ## Deployment
+
+Set `RELAY_EDGE_SECRET` to a randomly generated value. Configure the reverse proxy to replace any incoming `x-relay-edge-secret` header with that value on each forwarded HTTP request and WebSocket upgrade. The relay requires exactly one matching header and returns HTTP 403 if the check fails. This check runs before the relay reads a forwarded client address.
 
 The relay speaks plain HTTP and WebSocket. Run it behind a reverse proxy that terminates TLS, so clients connect with `wss://`. Every page answer and every refusal the relay writes itself carries `Strict-Transport-Security: max-age=63072000`, so a browser that has reached the relay over HTTPS once uses HTTPS for its host for two years, even when a person types the address without `https://`. Handshake errors that the WebSocket library or Node's HTTP parser write do not carry it, and a browser ignores the header on a plain HTTP answer. The proxy must answer plain HTTP with a redirect to HTTPS, because the relay never sees that request when the proxy owns the HTTP port. The relay listens on loopback unless `STENDAR_RELAY_HOST` names another address. The container image sets `STENDAR_RELAY_HOST=0.0.0.0` because the proxy reaches it over the container network, so the container must sit behind that proxy. See [Container image](#container-image).
 
@@ -96,15 +99,21 @@ The build stage copies only the root manifests, the lockfile, `patches`, and the
 Inside the container, the relay listens on every interface and serves plain HTTP. Publish its port only to the TLS-terminating proxy, never to the internet. With the proxy on the same host, publish it on loopback:
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -e STENDAR_RELAY_TRUSTED_PROXIES=<proxy address> stendar-relay
+docker run --rm -p 127.0.0.1:8080:8080 -e RELAY_EDGE_SECRET -e STENDAR_RELAY_TRUSTED_PROXIES=proxy-address stendar-relay
 ```
 
-Set `<proxy address>` to the address the relay sees for the proxy's connections, such as the Docker bridge gateway.
+Replace `proxy-address` with the address the relay sees for the proxy's connections, such as the Docker bridge gateway.
 
 ## Commands
 
 ```bash
 pnpm --filter @stendar/relay build
 pnpm --filter @stendar/relay test
+```
+
+For local development, generate a test-only secret and use the same value in the local proxy or test client.
+
+```bash
+export RELAY_EDGE_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('base64url')")"
 pnpm --filter @stendar/relay start
 ```

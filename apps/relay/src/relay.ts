@@ -1,4 +1,4 @@
-import { STATUS_CODES, createServer, type IncomingMessage } from 'node:http';
+import { STATUS_CODES, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 
 import { ConsoleLogger, type Logger } from '@stendar/core';
@@ -20,6 +20,7 @@ import { admissionOf, type AdmissionCheck } from './admission.js';
 import { systemClock, type RelayClock } from './clock.js';
 import type { RelayConfig } from './config.js';
 import { connectionLimits } from './connection-limits.js';
+import { relayEdgePolicy } from './edge.js';
 import { requestPathname, servePage } from './page.js';
 
 export interface RunningRelay {
@@ -45,7 +46,7 @@ interface Connection {
   cancelIdleWatch: () => void;
 }
 
-type HttpRefusal = 400 | 404 | 429;
+type HttpRefusal = 400 | 403 | 404 | 429;
 
 const KEEP_ALIVE_TIMEOUT_MILLISECONDS = 5_000;
 
@@ -69,6 +70,7 @@ export const startRelay = async (options: {
   const { limits } = config;
   const clock = options.clock ?? systemClock;
   const admit = admissionOf(config.admission, options.admissionCheck, logger);
+  const admitEdge = relayEdgePolicy(config.edgeSecret);
   const mailboxes = new Map<MailboxId, Map<RelayRole, Connection>>();
   const connections = new Set<Connection>();
   const limiter = connectionLimits({ limits, trustedProxies: config.trustedProxies, clock });
@@ -281,11 +283,18 @@ export const startRelay = async (options: {
     });
   };
 
-  const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
+  const admitRawRequest = (request: IncomingMessage, socket: Duplex): boolean => {
     socket.on('error', () => {
       socket.destroy();
     });
-    if (refusedSockets.has(socket)) return;
+    if (refusedSockets.has(socket)) return false;
+    if (admitEdge(request.headersDistinct)) return true;
+    refuseSocket(socket, 403);
+    return false;
+  };
+
+  const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    if (!admitRawRequest(request, socket)) return;
     const pathname = requestPathname(request);
     if (pathname !== RELAY_PATH) {
       refuseSocket(socket, pathname === undefined ? 400 : 404);
@@ -298,6 +307,33 @@ export const startRelay = async (options: {
     webSockets.handleUpgrade(request, socket, head, accept);
   };
 
+  const handleHttp = (
+    request: IncomingMessage,
+    response: ServerResponse,
+    expectation?: 'continue' | 'unsupported',
+  ): void => {
+    if (refusedSockets.has(request.socket)) return;
+    response.setHeader('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
+    if (!admitEdge(request.headersDistinct)) {
+      response.writeHead(403, { Connection: 'close' }).end();
+      return;
+    }
+    if (expectation === 'unsupported') {
+      response.writeHead(417).end();
+      return;
+    }
+    if (expectation === 'continue') response.writeContinue();
+    if (!limiter.admitRequest(request, response)) {
+      response.writeHead(429, { Connection: 'close' }).end();
+      return;
+    }
+    void servePage(config.pageDirectory, request, response).catch(() => {
+      logger.error('relay page read failed');
+      if (!response.headersSent) response.writeHead(500);
+      response.end();
+    });
+  };
+
   const httpTimeout = limits.httpTimeoutMilliseconds;
   const server = createServer(
     {
@@ -306,26 +342,22 @@ export const startRelay = async (options: {
       keepAliveTimeout: KEEP_ALIVE_TIMEOUT_MILLISECONDS,
       connectionsCheckingInterval: Math.min(httpTimeout, 1_000),
     },
-    (request, response) => {
-      if (refusedSockets.has(request.socket)) return;
-      response.setHeader('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
-      if (!limiter.admitRequest(request, response)) {
-        response.writeHead(429, { Connection: 'close' }).end();
-        return;
-      }
-      void servePage(config.pageDirectory, request, response).catch(() => {
-        logger.error('relay page read failed');
-        if (!response.headersSent) response.writeHead(500);
-        response.end();
-      });
-    },
+    handleHttp,
   );
   server.timeout = httpTimeout;
+  server.maxHeadersCount = 0;
   server.maxConnections = limits.maxConnections;
   server.on('connection', (socket) => {
     if (!limiter.admitSocket(socket)) refuseSocket(socket, 429);
   });
   server.on('upgrade', upgrade);
+  server.on('connect', (request, socket) => {
+    if (admitRawRequest(request, socket)) socket.destroy();
+  });
+  server.on('checkContinue', (request, response) => handleHttp(request, response, 'continue'));
+  server.on('checkExpectation', (request, response) =>
+    handleHttp(request, response, 'unsupported'),
+  );
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

@@ -7,11 +7,12 @@ import {
   parsePairingLink,
   type DecisionMaterial,
 } from '@stendar/paired-phone-protocol';
-import { PAGE_CONTENT_SECURITY_POLICY, parseRelayConfig, startRelay } from '@stendar/relay';
+import { PAGE_CONTENT_SECURITY_POLICY } from '@stendar/relay';
 import { RELAY_PATH, createRelayToken, hashRelayToken } from '@stendar/relay-protocol';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { browserPath, noBrowser, openChromePage, type ChromePage } from '../../../tests/chrome.js';
+import { startRelayEdgeFixture } from '../../../tooling/verify-stendar/src/relay-edge-fixture.js';
 import {
   SHOWN_CODE,
   closeTestStendars,
@@ -97,12 +98,12 @@ interface Harness {
 const quietLogger = () => new ConsoleLogger({}, { write: () => {} });
 
 const relayOn = (port: number) =>
-  startRelay({
-    config: parseRelayConfig({
-      STENDAR_RELAY_PORT: String(port),
+  startRelayEdgeFixture({
+    port,
+    env: {
       STENDAR_RELAY_PAGE_DIRECTORY: pageDirectory,
       STENDAR_RELAY_MAX_NEW_CONNECTIONS_PER_ADDRESS_PER_MINUTE: '600',
-    }),
+    },
     logger: quietLogger(),
   });
 
