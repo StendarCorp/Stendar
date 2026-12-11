@@ -400,15 +400,17 @@ describe('feature changes the runtime verifier must cover', () => {
     (_kind, definition, declaration, access) => {
       const repo = repository();
       const helper = 'tooling/verify-stendar/src/exercise.ts';
-      const writeObject = (selected: string, unused: string) =>
+      const writeObject = (exportName: string, selected: string, unused: string) =>
         repo.write(
           helper,
-          definition.replace(
-            'OBJECT',
-            `{ group: { inspect: ctx => ctx.runCli(['${selected}']), other: ctx => ctx.runCli(['${unused}']) } }`,
-          ),
+          definition
+            .replace('commands', exportName)
+            .replace(
+              'OBJECT',
+              `{ group: { inspect: ctx => ctx.runCli(['${selected}']), other: ctx => ctx.runCli(['${unused}']) } }`,
+            ),
         );
-      const writePhase = (alias: string) =>
+      const writePhase = (alias: string, exportName: string) =>
         repo.write(
           scenario,
           (
@@ -416,18 +418,20 @@ describe('feature changes the runtime verifier must cover', () => {
             '\nexport const demoScenario = { name: "demo", phases: { mutation: ctx => ' +
             access +
             '(ctx) } };'
-          ).replaceAll('ALIAS', alias),
+          )
+            .replaceAll('ALIAS', alias)
+            .replaceAll('commands', exportName),
         );
-      writeObject('status', 'doctor');
-      writePhase('source');
+      writeObject('commands', 'status', 'doctor');
+      writePhase('source', 'commands');
       const base = repo.commit();
       repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
       repo.write(featureMap, '# Demo\nCheck the new option.\n');
-      writeObject('status', 'unused');
-      writePhase('renamed');
+      writeObject('operations', 'status', 'unused');
+      writePhase('renamed', 'operations');
       expect(repo.check(repo.commit(), base).changedScenarios).toEqual([]);
-      writeObject('demo', 'doctor');
-      writePhase('source');
+      writeObject('operations', 'demo', 'doctor');
+      writePhase('source', 'operations');
       expect(repo.check(repo.commit(), base).changedScenarios).toEqual([scenario]);
     },
   );

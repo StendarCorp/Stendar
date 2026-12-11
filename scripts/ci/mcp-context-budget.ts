@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-import { changeMessages, changeRanges, trailerValuesInMessage } from './change-trailers.ts';
+import { changeMessages, changeRanges, changeWaivers, type ChangeMessages } from './change-trailers.ts';
 
 export const BUDGET_PATH = 'ai/mcp/context-budget.json';
 
@@ -47,11 +47,13 @@ export const budgetVerdict = ({
   base,
   head,
   commitMessages,
+  squashConstituents = commitMessages,
+  cwd = process.cwd(),
   queuedSquash = false,
-}: {
+}: ChangeMessages & {
+  readonly cwd?: string;
   readonly base: ContextBudget;
   readonly head: ContextBudget;
-  readonly commitMessages: readonly string[];
   readonly queuedSquash?: boolean;
 }): Verdict => {
   const missing = Object.keys(base).filter((name) => !Object.hasOwn(head, name));
@@ -71,19 +73,20 @@ export const budgetVerdict = ({
   });
   if (grown.length === 0)
     return { passed: true, text: `${BUDGET_PATH} did not grow against the base.` };
-  const reasons = commitMessages.flatMap((message) =>
-    trailerValuesInMessage(process.cwd(), message, waiver, queuedSquash).map(
-      (reason) => `  ${waiver}: ${reason}`,
-    ),
+  const { values, problem } = changeWaivers(
+    cwd,
+    waiver,
+    { commitMessages, squashConstituents },
+    queuedSquash,
   );
-  if (reasons.length > 0)
+  if (values.length > 0)
     return {
       passed: true,
       text: [
         `${BUDGET_PATH} grew against the base:`,
         ...grown,
         'A commit of this change gives the reason:',
-        ...reasons,
+        ...values.map((reason) => `  ${waiver}: ${reason}`),
       ].join('\n'),
     };
   return {
@@ -91,6 +94,7 @@ export const budgetVerdict = ({
     text: [
       `${BUDGET_PATH} grew against the base:`,
       ...grown,
+      ...(problem ? [problem] : []),
       'Every agent that connects to the Stendar MCP server reads this tool list and these instructions.',
       'Cut the text back, or keep the larger number, add a "Context-Budget-Raised: <reason>" trailer',
       'to a commit, and give the same reason in the pull request description.',
@@ -133,7 +137,8 @@ const compare = (base: string, head: string, queuedSquash: boolean): Verdict => 
   return budgetVerdict({
     base: parseContextBudget(baseText),
     head: readMeasurements(headText),
-    commitMessages: changeMessages(process.cwd(), from, head, queuedSquash, true),
+    cwd: process.cwd(),
+    ...changeMessages(process.cwd(), from, head, queuedSquash),
     queuedSquash,
   });
 };

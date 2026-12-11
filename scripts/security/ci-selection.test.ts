@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +104,64 @@ describe('CI selection preserves checks for shared inputs', () => {
 
       expect(scope('merge_group')).toBe('affected=true\nruntime=false\npackages=\n');
       expect(scope('push')).toBe('affected=false\nruntime=true\npackages=\n');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('runs affected docs contracts on pull requests and leaves merge groups to Integration', () => {
+    const repo = fileURLToPath(new URL('../../', import.meta.url));
+    const cwd = mkdtempSync(path.join(tmpdir(), 'stendar-docs-scope-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      git('clone', '--quiet', '--shared', repo, '.');
+      for (const file of ['turbo.json', 'package.json', 'docs/package.json']) {
+        copyFileSync(path.join(repo, file), path.join(cwd, file));
+      }
+      symlinkSync(path.join(repo, 'node_modules'), path.join(cwd, 'node_modules'));
+      const commit = () =>
+        git(
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          'commit',
+          '--quiet',
+          '--allow-empty',
+          '-am',
+          'fixture',
+        );
+      commit();
+      const script = path.join(repo, 'scripts/ci/select-scope.ts');
+      const selected = (event: string) =>
+        execFileSync(process.execPath, [script, '--docs-contracts'], {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            COREPACK_ENABLE_NETWORK: '0',
+            pnpm_config_verify_deps_before_run: 'false',
+            GITHUB_EVENT_NAME: event,
+            TURBO_SCM_BASE: git('rev-parse', 'HEAD^'),
+            TURBO_SCM_HEAD: git('rev-parse', 'HEAD'),
+          },
+        }).trim();
+      for (const [file, expected] of Object.entries({
+        'docs/src/content/docs/fixture.md': true,
+        'interfaces/cli/src/contract-fixture.ts': true,
+        'ai/mcp/src/contract-fixture.ts': true,
+        'control/src/contract-fixture.ts': true,
+        'tests/integration/docs-pages.ts': true,
+        'tooling/verify-stendar/src/contract-fixture.ts': false,
+        'README.md': false,
+      })) {
+        writeFileSync(path.join(cwd, file), '\nfixture change\n', { flag: 'a' });
+        git('add', '--', file);
+        commit();
+        expect(selected('pull_request'), file).toBe(String(expected));
+        if (file.endsWith('fixture.md')) expect(selected('merge_group'), file).toBe('false');
+      }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

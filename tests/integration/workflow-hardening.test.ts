@@ -20,7 +20,6 @@ import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/rep
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
-import { workflowScriptInventoryIssues } from '../../scripts/security/workflow-script-inventory.ts';
 import { matching } from '../matchers.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
 
@@ -216,10 +215,6 @@ const securitySuite = securitySuiteFiles();
 const securitySuiteWorkspaceImports = workspacePackageImports(securitySuite);
 
 describe('workflow security and required CI contracts', () => {
-  it('covers repository scripts launched by workflow run steps in the policy inventory', () => {
-    expect(workflowScriptInventoryIssues(root)).toEqual([]);
-  });
-
   it.each([
     {
       shape: 'a CI trigger list with no per-event settings',

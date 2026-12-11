@@ -24,6 +24,22 @@
       ],
       "outputs": ["dist/**", ".astro/**"]
     },
+    "@stendar/docs#test:docs-contracts": {
+      "dependsOn": ["@stendar/cli#build", "@stendar/mcp#build"],
+      "inputs": [
+        "package.json",
+        "src/content/docs/**/*.md",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/tsconfig.json",
+        "$TURBO_ROOT$/tests/integration/doctor-cause-rows.test.ts",
+        "$TURBO_ROOT$/tests/integration/docs-mcp-tools.test.ts",
+        "$TURBO_ROOT$/tests/integration/docs-pages.ts",
+        "$TURBO_ROOT$/tests/integration/vitest.config.ts",
+        "$TURBO_ROOT$/tests/isolated-home.ts"
+      ],
+      "passThroughEnv": ["VITEST_MAX_WORKERS"],
+      "cache": false
+    },
     "local-runtime#build": {
       "dependsOn": ["^build"],
       "inputs": [

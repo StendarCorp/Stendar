@@ -25,27 +25,51 @@ type Packages = ReadonlyMap<
   { readonly name: string; readonly scripts: Readonly<Record<string, string>> }
 >;
 
-function pnpmDirectories(words: string[], directory: string, packages: Packages): string[] {
+function pnpmInvocation(words: string[], directory: string, packages: Packages) {
   const filters: string[] = [];
-  while (words[0]?.startsWith('-')) {
+  let recursive = false;
+  let explicit = false;
+  while (
+    words[0]?.startsWith('-') ||
+    (!explicit && ['run', 'run-script', 'recursive'].includes(words[0] ?? ''))
+  ) {
     const flag = words.shift()!;
-    if (flag === '-w' || flag === '--workspace-root') directory = '.';
-    if (flag === '-C' || flag === '--dir') directory = posix.join(directory, words.shift() ?? '.');
-    if (flag.startsWith('--dir=')) directory = posix.join(directory, flag.slice(6));
-    if (flag === '-F' || flag === '--filter') filters.push(words.shift() ?? '');
-    if (flag.startsWith('--filter=')) filters.push(flag.slice(9));
+    if (flag === '--') break;
+    if (flag === 'run' || flag === 'run-script') explicit = true;
+    else if (flag === '-r' || flag === '--recursive' || flag === 'recursive') recursive = true;
+    else if (flag === '-w' || flag === '--workspace-root') directory = '.';
+    else if (flag === '-C' || flag === '--dir' || flag.startsWith('--dir=')) {
+      const path = flag.startsWith('--dir=') ? flag.slice(6) : words.shift();
+      if (!path || /[`$]/u.test(path)) throw new Error('Expected a literal pnpm directory');
+      directory = posix.join(directory, path);
+    } else if (flag === '-F' || flag === '--filter' || flag.startsWith('--filter=')) {
+      const filter = flag.startsWith('--filter=') ? flag.slice(9) : words.shift();
+      if (!filter) throw new Error('Expected a pnpm workspace filter');
+      if (filter.includes('${{') && !filter.includes('}}'))
+        throw new Error('Unresolved pnpm workspace expression; quote the filter');
+      filters.push(filter);
+    } else if (flag === '--reporter') {
+      if (!words.shift()) throw new Error('Expected a pnpm reporter value');
+    } else if (!flag.startsWith('--reporter=')) throw new Error('Unresolved pnpm option ' + flag);
   }
-  return filters.length
-    ? [...packages]
-        .filter(([path, pkg]) =>
-          filters.some((filter) =>
-            filter.startsWith('./')
-              ? posix.matchesGlob(path, posix.join(directory, filter))
-              : posix.matchesGlob(pkg.name, filter) || pkg.name.split('/').at(-1) === filter,
-          ),
-        )
-        .map(([path]) => path)
-    : [directory];
+  const dynamicSelection = filters.some(
+    (filter) => filter.includes('...') || !/^[\w@./*?-]+$/u.test(filter),
+  );
+  const dirs =
+    recursive || dynamicSelection
+      ? [...packages.keys()]
+      : filters.length
+        ? [...packages]
+            .filter(([path, pkg]) =>
+              filters.some((filter) =>
+                filter.startsWith('./')
+                  ? posix.matchesGlob(path, posix.join(directory, filter))
+                  : posix.matchesGlob(pkg.name, filter) || pkg.name.split('/').at(-1) === filter,
+              ),
+            )
+            .map(([path]) => path)
+        : [directory];
+  return { dirs, explicit };
 }
 
 const decodeTurboPlan = Schema.decodeUnknownSync(
@@ -153,32 +177,47 @@ export function workflowScriptReferences(
       active.delete(key);
     }
   }
-  function launch(words: string[], dir: string): void {
+  function launch(words: string[], dir: string, pnpmExecutable = false): void {
     let command = words.shift();
-    if (command === 'env' || command === 'exec' || command === 'command') {
+    if (command === 'env') {
+      while (words.length) {
+        const word = words[0]!;
+        if (word === '-u' || word === '--unset') words.splice(0, 2);
+        else if (
+          /^(?:[A-Za-z_]\w*=|--unset=)/u.test(word) ||
+          word === '-i' ||
+          word === '--ignore-environment'
+        )
+          words.shift();
+        else if (word === '--') {
+          words.shift();
+          break;
+        } else if (word.startsWith('-')) throw new Error('Unresolved env option ' + word);
+        else break;
+      }
+      launch(words, dir);
+      return;
+    }
+    if (command === 'exec' || command === 'command') {
       while (words[0] && /^(?:[A-Za-z_]\w*=|-)/u.test(words[0])) words.shift();
       launch(words, dir);
       return;
     }
     if (command === 'corepack') command = words.shift();
     if (command === 'pnpm') {
-      const dirs = pnpmDirectories(words, dir, packages);
-      if (words[0] === 'exec') {
+      const { dirs, explicit } = pnpmInvocation(words, dir, packages);
+      if (!explicit && words[0] === 'exec') {
         for (const path of dirs) launch(words.slice(1), path);
         return;
       }
-      const explicit = words[0] === 'run' || words[0] === 'run-script';
-      if (explicit) words.shift();
       const script = words.shift();
       if (!script) return;
+      const packageScript =
+        explicit || dirs.some((path) => Object.hasOwn(packages.get(path)?.scripts ?? {}, script));
+      if (!packageScript && ['audit', 'install', 'store'].includes(script)) return;
       for (const path of dirs) {
-        if (
-          !explicit &&
-          script === 'turbo' &&
-          !Object.hasOwn(packages.get(path)?.scripts ?? {}, script)
-        )
-          launch([script, ...words], path);
-        else runScript(path, script, words);
+        if (packageScript) runScript(path, script, words);
+        else launch([script, ...words], path, true);
       }
       return;
     }
@@ -210,9 +249,24 @@ export function workflowScriptReferences(
           break;
         }
       }
-    } else if (command && /^(?:bash|sh|python3?|source|\.)$/u.test(command)) {
+    } else if (command === 'bash' || command === 'sh') {
+      while (words[0]?.startsWith('-')) {
+        const option = words.shift()!;
+        if (option === '--') break;
+        if (option === '-o') words.shift();
+        else if (/^-[A-Za-z]*c[A-Za-z]*$/u.test(option)) {
+          const body = words.shift();
+          if (!body || /[`$]/u.test(body)) throw new Error('Unresolved shell command string');
+          scan(body, dir);
+          return;
+        } else if (!/^-[eux]+$/u.test(option)) throw new Error('Unresolved shell option ' + option);
+      }
+      operands = [words[0]];
+    } else if (command && /^(?:python3?|source|\.)$/u.test(command)) {
       operands = [words.find((word) => !word.startsWith('-'))];
     } else {
+      if (pnpmExecutable && command && !scripts.has(posix.join(dir, command)))
+        throw new Error('Unresolved pnpm executable ' + command);
       operands = [command];
     }
     for (const operand of operands) {
@@ -236,17 +290,23 @@ export function workflowScriptInventoryIssues(root: string): string[] {
   const packages = workspaceManifests(root);
   const planTurbo = turboPlanner(root);
   const missing = new Set<string>();
-  for (const { jobs } of deriveCiWorkflows(root)) {
-    for (const { steps } of jobs) {
-      for (const { run, workingDirectory } of steps) {
-        for (const file of workflowScriptReferences(
-          run ?? '',
-          workingDirectory ?? '.',
-          scripts,
-          packages,
-          planTurbo,
-        )) {
-          if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
+  const unresolved: string[] = [];
+  for (const workflow of deriveCiWorkflows(root)) {
+    for (const job of workflow.jobs) {
+      for (const [index, step] of job.steps.entries()) {
+        try {
+          for (const file of workflowScriptReferences(
+            step.run ?? '',
+            step.workingDirectory ?? '.',
+            scripts,
+            packages,
+            planTurbo,
+          )) {
+            if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
+          }
+        } catch (error) {
+          const location = `${workflow.path} (${job.id}, ${step.name ?? 'step ' + (index + 1)})`;
+          unresolved.push(`${location}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
     }
@@ -256,7 +316,8 @@ export function workflowScriptInventoryIssues(root: string): string[] {
     .map(
       (file) =>
         `${file}: workflow-launched script is missing from scripts/security/policy-root.json`,
-    );
+    )
+    .concat(unresolved);
 }
 
 if (isDirectInvocation(import.meta.url))

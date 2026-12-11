@@ -80,7 +80,7 @@ function headingViolation({ file, line, text }: Heading): StyleViolation[] {
     {
       file,
       line,
-      message: `heading "${text.trim()}" capitalizes ${words.map((name) => `"${name}"`).join(', ')}; use sentence case, as rule 15 in .agents/skills/unslop/SKILL.md#unslop specifies, or add a proper name to properNames in scripts/open-source/check-docs-style.ts`,
+      message: `heading "${text.trim()}" capitalizes ${words.map((name) => `"${name}"`).join(', ')}; use sentence case (see .agents/skills/unslop/SKILL.md#unslop), or add a proper name to properNames in scripts/open-source/check-docs-style.ts`,
     },
   ];
 }

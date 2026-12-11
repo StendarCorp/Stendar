@@ -1108,6 +1108,10 @@ function readReviewedPatches(
   let sectionLine = 0;
   let inSection = false;
   let block: ReviewBoundary | undefined;
+  const detailsTag = /<\/?details(?=[ \t/>]|$)/iu;
+  const ambiguousDetails = 'ambiguous details tag before the Dependency reviews heading';
+  let detailsDepth = 0;
+  let plainParagraph = true;
   const lastCandidate = lines.lastIndexOf('## Dependency reviews');
   let selector: string | undefined;
   let patchPath: string | undefined;
@@ -1123,28 +1127,51 @@ function readReviewedPatches(
       return {
         refusal: location + 'ambiguous HTML comment ending before the Dependency reviews heading',
       };
+    if (BLANK_LINE.test(line)) plainParagraph = true;
     if (block) {
       if (
         (!BLANK_LINE.test(line) && !line.startsWith(block.indent)) ||
-        (block.ambiguous && /^ {0,3}(?:`{3}|~{3}|<|## )/u.test(line))
+        (block.ambiguous && (/^ {0,3}(?:`{3}|~{3}|<|## )/u.test(line) || detailsTag.test(line)))
       )
         return {
           refusal: location + 'ambiguous Markdown block before the Dependency reviews heading',
         };
-      if (block.ends(line)) block = undefined;
+      if (block.ends(line)) {
+        if (detailsTag.test(line)) return { refusal: location + ambiguousDetails };
+        block = undefined;
+      }
       continue;
     }
     if (line.startsWith('## ')) {
       if (inSection && index > lastCandidate) break;
+      if (detailsTag.test(line)) return { refusal: location + ambiguousDetails };
       inSection = line === '## Dependency reviews';
       if (inSection) {
+        if (detailsDepth)
+          return { refusal: location + 'Dependency reviews must be outside a details element' };
         if (sectionLine) return { refusal: location + 'duplicate Dependency reviews section' };
         sectionLine = index + 1;
       }
       continue;
     }
     if (!inSection) {
-      block = outsideBlock(line);
+      // Recognize ordinary inline code only inside an unambiguous paragraph.
+      plainParagraph &&=
+        !line.includes('``') &&
+        !line.includes('\\') &&
+        !/[`<]/u.test(line.replace(/`[^`]*`/gu, ''));
+      if (/^ {0,3}<details(?:[ \t]+[^<>]*)?>[ \t]*$/iu.test(line)) {
+        detailsDepth++;
+      } else if (/^ {0,3}<\/details>[ \t]*$/iu.test(line)) {
+        detailsDepth = Math.max(0, detailsDepth - 1);
+        if (!detailsDepth) block = outsideBlock(line);
+      } else if (detailsDepth && /^ {0,3}<summary>[^<>]*<\/summary>[ \t]*$/iu.test(line)) {
+        continue;
+      } else if (!plainParagraph && detailsTag.test(line)) {
+        return { refusal: location + ambiguousDetails };
+      } else {
+        block = outsideBlock(line);
+      }
       continue;
     }
     if (REVIEW_SECTION_UNREADABLE.test(line))
@@ -1166,7 +1193,7 @@ function readReviewedPatches(
       patchPath = selector ? /^- \*\*Patch\.\*\* `([^`]+)` \S/u.exec(line)?.[1] : undefined;
       if (
         patchPath &&
-        (path.win32.isAbsolute(patchPath) ||
+        (path.win32.parse(patchPath).root !== '' ||
           patchPath.includes('\\') ||
           patchPath.split('/').includes('..'))
       )

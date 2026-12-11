@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import ts from 'typescript';
 
-import { changeRanges, changeTrailerValues } from './change-trailers.ts';
+import { changeMessages, changeRanges, changeWaivers } from './change-trailers.ts';
 import { contains, modulesPath, parseModules } from './modules.ts';
 import { parseScript } from './typescript-source.ts';
 
@@ -616,10 +616,10 @@ function selectedValue(
         member = short && symbolValue(checker, short);
       }
       if (!member || mentionsReceiver(dereference(checker, member))) break;
-      for (const token of access.getChildren())
-        if (token !== receiver) resolvedSelectors.add(token);
       value = member;
     } else break;
+    for (const token of access.getChildren())
+      if (token !== receiver) resolvedSelectors.add(token);
     receiver = access;
   }
   return value;
@@ -753,7 +753,6 @@ export function runFeatureVerificationCheck({
     changedPaths,
   });
   const changes = featureChanges({ changedPaths, before, after });
-  const exemptions = changeTrailerValues(cwd, base, head, policy.exemptionTrailer, queuedSquash);
   const updated =
     changes.length === 0
       ? []
@@ -763,11 +762,21 @@ export function runFeatureVerificationCheck({
     const map = policy.featureMapRoot + '/' + name + '.md';
     return changedPaths.includes(map) && Boolean(readAt({ cwd, commit: head }, map)?.trim());
   });
+  const { values: exemptions, problem } =
+    changes.length > 0 && !documented
+      ? changeWaivers(
+          cwd,
+          policy.exemptionTrailer,
+          changeMessages(cwd, base, head, queuedSquash),
+          queuedSquash,
+        )
+      : { values: [], problem: undefined };
   const failures =
     changes.length === 0 || documented || exemptions.length > 0
       ? []
       : [
-          `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/ and its matching feature map under ${policy.featureMapRoot}/, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
+          problem ??
+            `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/ and its matching feature map under ${policy.featureMapRoot}/, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
         ];
   return { changes, changedScenarios, exemptions, failures };
 }

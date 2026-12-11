@@ -158,6 +158,23 @@ describe('internal reference check', () => {
     ]);
   });
 
+  it.each(["'Old policy'", '‘Old policy’', '"Old policy"', '“Old policy”'])(
+    'checks %s in diagnostics shipped by a workspace package',
+    (section) => {
+      expect(
+        issues({
+          'AGENTS.md': '# Stendar',
+          'tooling/example/src/diagnostic.mjs':
+            'throw Error(' + JSON.stringify('AGENTS.md ' + section) + ')',
+          'tooling/example/tests/fixture.mjs':
+            'throw Error(' + JSON.stringify('AGENTS.md ' + section) + ')',
+        }),
+      ).toEqual([
+        'tooling/example/src/diagnostic.mjs:1: use a Markdown link for the quoted policy section',
+      ]);
+    },
+  );
+
   it('validates complete script anchors and reports their source line', () => {
     expect(
       issues({

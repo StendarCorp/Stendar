@@ -199,6 +199,70 @@ describe('the MCP context budget check', () => {
     expect(check(first, later, 'merge_group').status).toBe(1);
   });
 
+  it.each(['Update foo.ts', 'fixup! fix: adjust help', 'Fix: adjust help', 'feat(a b): more help'])(
+    'reports an unreadable squash subject on the waiver-dependent PR: %s',
+    (subject) => {
+      const { commit, budget, check } = repository();
+      const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+      commit({ [BUDGET_PATH]: budget(1020) }, 'feat: add tool\n\nContext-Budget-Raised: new schema');
+      const head = commit({}, subject);
+      const pr = check(base, head);
+      expect(pr.status).toBe(1);
+      expect(pr.stderr).toContain('merge queue');
+      expect(pr.stderr).toContain('Context-Budget-Raised');
+      expect(pr.stderr).toContain(subject);
+    },
+  );
+
+  it.each([
+    'Co-authored-by: Contributor <contributor@example.com>',
+    '---------\n\nCo-authored-by: Contributor <contributor@example.com>',
+    '* fix: illustrative body bullet',
+  ])('explains why the merge queue could misread an authored paragraph ending in %s', (paragraph) => {
+    const { commit, budget, check } = repository();
+    const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+    const head = commit(
+      { [BUDGET_PATH]: budget(1020) },
+      'feat: add tool\n\nContext-Budget-Raised: sample reason\n\n' + paragraph,
+    );
+    const pr = check(base, head);
+    expect(pr.status).toBe(1);
+    expect(pr.stderr).toContain('merge queue');
+    expect(pr.stderr).toContain('Context-Budget-Raised');
+  });
+
+  it('preserves a native waiver when GitHub moves its adjacent co-author into a separate footer', () => {
+    const { git, commit, budget, check } = repository();
+    const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+    const reason = 'Context-Budget-Raised: two sentences that point agents to the quote read, 416 bytes';
+    const coauthor = 'Co-authored-by: Contributor <contributor@example.com>';
+    const head = commit(
+      { [BUDGET_PATH]: budget(1416) },
+      'fix(mcp): explain quote read\n\n' + reason + '\n' + coauthor,
+    );
+    const pr = check(base, head);
+    expect(pr.status).toBe(0);
+    expect(pr.stdout).toContain(reason);
+    git('checkout', '--quiet', '--detach', base);
+    const squash = commit(
+      { [BUDGET_PATH]: budget(1416) },
+      'fix(mcp): explain quote read (#183)\n\n' + reason + '\n\n' + coauthor,
+    );
+    const queue = check(base, squash, 'merge_group');
+    expect(queue.status).toBe(0);
+    expect(queue.stdout).toContain(reason);
+  });
+
+  it('ignores a waiver in the PR title preamble before the first squash constituent', () => {
+    const { commit, budget, check } = repository();
+    const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+    const head = commit(
+      { [BUDGET_PATH]: budget(1020) },
+      'feat: docs (#1)\n\nContext-Budget-Raised: quoted example\n\n* docs: update guide',
+    );
+    expect(check(base, head, 'merge_group').status).toBe(1);
+  });
+
   it('does not read a prior commit subject as a budget waiver', () => {
     const { commit, budget, check } = repository();
     const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');

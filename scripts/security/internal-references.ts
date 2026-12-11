@@ -395,8 +395,8 @@ function policySectionIssues(sources: ReadonlyMap<string, string | undefined>): 
   for (const [file, source] of sources) {
     if (!source) continue;
     if (
-      /^scripts\/.*\.[cm]?tsx?$/u.test(file) &&
-      !/(?:\.test\.|\/(?:__)?(?:tests|fixtures)(?:__)?\/)/u.test(file)
+      /\.[cm]?[jt]sx?$/u.test(file) &&
+      !/(?:\.(?:test|spec)\.|(?:^|\/)(?:__)?(?:tests?|fixtures)(?:__)?\/)/u.test(file)
     ) {
       for (const { text, line } of scriptPolicyLiterals(file, source)) {
         for (const match of text.matchAll(literalSection)) {
