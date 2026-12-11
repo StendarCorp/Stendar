@@ -531,14 +531,23 @@ packages:
     expect(scanPatchesForIocs(repoRoot).findings).toEqual([]);
   });
 
-  it('requires the written review in a regular SECURITY.md file', async () => {
+  it.each([
+    ['symlink', 'SECURITY.md must be a regular file'],
+    ['missing', 'SECURITY.md is missing or unreadable'],
+  ])('explains a %s SECURITY.md when a registered patch needs a review', async (kind, reason) => {
     const repoRoot = await createFixtureRepo();
     await writePatch(repoRoot, GYPFILE_PATCH);
     await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
-    await writeFile(path.join(repoRoot, 'other.md'), patchReviewFor(GYPFILE_PATCH));
-    await symlink('other.md', path.join(repoRoot, 'SECURITY.md'));
+    if (kind === 'symlink') {
+      await writeFile(path.join(repoRoot, 'other.md'), patchReviewFor(GYPFILE_PATCH));
+      await symlink('other.md', path.join(repoRoot, 'SECURITY.md'));
+    }
 
-    expect(scanPatchesForIocs(repoRoot).findings).toEqual([nativeBuildFinding('package.json')]);
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const { findings } = scan(repoRoot);
+      expect(findings).toEqual([nativeBuildFinding('package.json')]);
+      expect(findings[0]?.message).toContain(reason);
+    }
   });
 
   it('fails closed when a file under patches/ is too large to scan', async () => {

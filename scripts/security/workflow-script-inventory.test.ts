@@ -19,7 +19,11 @@ function inventoryIssues(run: string): string[] {
       packageManager: Schema.decodeUnknownSync(Schema.Struct({ packageManager: Schema.String }))(
         JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')),
       ).packageManager,
-      scripts: { docs: 'node --run publish -- doc.ts', publish: 'node --import ./setup.mjs' },
+      scripts: {
+        docs: 'node --run publish -- doc.ts',
+        publish: 'node --import ./setup.mjs',
+        'pnpm:devPreinstall': 'node setup.mjs',
+      },
     }),
     'packages/a/package.json': JSON.stringify({
       name: '@fixture/a',
@@ -27,6 +31,7 @@ function inventoryIssues(run: string): string[] {
       scripts: {
         build: 'tsx build.ts ignored.ts',
         verify: 'node verify.ts',
+        postinstall: 'node install.ts',
         'root-test': 'pnpm -w exec vitest run --config setup.mjs doc.ts',
       },
     }),
@@ -50,6 +55,7 @@ function inventoryIssues(run: string): string[] {
     'packages/a/build.ts': '',
     'packages/a/ignored.ts': '',
     'packages/a/verify.ts': '',
+    'packages/a/install.ts': '',
     'packages/a/src/local.ts': '',
     'scratch/package.json': JSON.stringify({ scripts: { nested: 'node standalone.ts' } }),
     'scratch/standalone.ts': '',
@@ -101,6 +107,11 @@ describe('workflow script inventory', () => {
     ['corepack pnpm turbo build', ['packages/a/build.ts', 'packages/b/build.ts']],
     ['pnpm exec turbo run //#docs', ['doc.ts', 'setup.mjs']],
     ['pnpm -C packages/a root-test', ['doc.ts', 'setup.mjs']],
+    ['pnpm --filter @fixture/a verify', ['packages/a/verify.ts']],
+    ['pnpm --filter a verify', ['packages/a/verify.ts']],
+    ['pnpm install --frozen-lockfile', ['packages/a/install.ts', 'setup.mjs']],
+    ['sfw pnpm install --frozen-lockfile', ['packages/a/install.ts', 'setup.mjs']],
+    ['pnpm install --ignore-scripts', []],
     ['cd packages/a/src && node --run verify', ['packages/a/verify.ts']],
     ['cd packages/a/src && pnpm verify', ['packages/a/verify.ts']],
     ['cd packages/a/src && pnpm run verify', ['packages/a/verify.ts']],
@@ -125,6 +136,12 @@ describe('workflow script inventory', () => {
   it.each([
     'pnpm -r verify',
     'pnpm --recursive run verify',
+    "pnpm --filter '*' verify",
+    "pnpm --filter '@fixture/?' verify",
+    'pnpm --filter . verify',
+    'pnpm --filter .. verify',
+    'pnpm --filter ../other verify',
+    'pnpm --filter ./packages verify',
     'pnpm --filter=@fixture/a... verify',
     'pnpm --filter=...^@fixture/a verify',
     "pnpm --filter='!@fixture/a' verify",
@@ -141,6 +158,9 @@ describe('workflow script inventory', () => {
     'pnpm tsx doc.ts',
     'env -u MODE CI=true node doc.ts',
     "bash -c 'node doc.ts'",
+    "bash -c -e 'node doc.ts'",
+    "bash -lc 'node doc.ts'",
+    "bash -c -- 'node doc.ts'",
     "sh -ec 'pnpm tsx doc.ts'",
   ])('follows the script launched through %s', (run) => {
     expect(workflowScriptReferences(run, '.', new Set(['doc.ts']))).toEqual(['doc.ts']);
@@ -151,6 +171,10 @@ describe('workflow script inventory', () => {
     ["sh -c '$COMMAND'", 'Unresolved shell command string'],
     ["pnpm --filter='${{' verify", 'Unresolved pnpm workspace expression'],
     ['pnpm workspace-helper doc.ts', 'Unresolved pnpm executable'],
+    ['pnpm exec workspace-helper doc.ts', 'Unresolved pnpm executable'],
+    ["bash <<'COMMANDS'\nnode doc.ts\nCOMMANDS", 'Unresolved shell input'],
+    ['bash < commands.sh', 'Unresolved shell input'],
+    ['sh -s arg', 'Unresolved shell input'],
     ['pnpm turbo run "$task"', 'Expected a literal Turbo task name'],
     ['pnpm turbo run build "$task"', 'Expected a literal Turbo task name'],
   ])('identifies the workflow step containing %s', (run, reason) => {

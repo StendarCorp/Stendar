@@ -55,18 +55,16 @@ function pnpmInvocation(words: string[], directory: string, packages: Packages) 
     } else if (!flag.startsWith('--reporter=')) throw new Error('Unresolved pnpm option ' + flag);
   }
   const dynamicSelection = filters.some(
-    (filter) => filter.includes('...') || !/^[\w@./*?-]+$/u.test(filter),
+    (filter) => filter.includes('...') || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/u.test(filter),
   );
   const dirs =
     recursive || dynamicSelection
       ? [...packages.keys()]
       : filters.length
         ? [...packages]
-            .filter(([path, pkg]) =>
-              filters.some((filter) =>
-                filter.startsWith('./')
-                  ? posix.matchesGlob(path, posix.join(directory, filter))
-                  : posix.matchesGlob(pkg.name, filter) || pkg.name.split('/').at(-1) === filter,
+            .filter(([, pkg]) =>
+              filters.some(
+                (filter) => pkg.name === filter || pkg.name.split('/').at(-1) === filter,
               ),
             )
             .map(([path]) => path)
@@ -239,27 +237,49 @@ export function workflowScriptReferences(
         } else if (word.startsWith('-')) throw new Error('Unresolved env option ' + word);
         else break;
       }
-      launch(words, dir);
+      launch(words, dir, pnpmExecutable);
       return;
     }
     if (command === 'exec' || command === 'command') {
       while (words[0] && /^(?:[A-Za-z_]\w*=|-)/u.test(words[0])) words.shift();
-      launch(words, dir);
+      launch(words, dir, pnpmExecutable);
       return;
     }
-    if (command === 'corepack') command = words.shift();
+    if (command === 'corepack' || (command === 'sfw' && words[0] === 'pnpm'))
+      command = words.shift();
     if (command === 'pnpm') {
       const { dirs, explicit } = pnpmInvocation(words, dir, packages);
       if (!explicit && words[0] === 'exec') {
-        for (const path of dirs) launch(words.slice(1), path);
+        for (const path of dirs) launch(words.slice(1), path, true);
         return;
       }
       const script = words.shift();
       if (!script) return;
+      if (!explicit && (script === 'install' || script === 'i')) {
+        if (
+          words.includes('--ignore-scripts') &&
+          words.every((word) => ['--ignore-scripts', '--frozen-lockfile'].includes(word))
+        )
+          return;
+        runScript('.', 'pnpm:devPreinstall', []);
+        for (const path of new Set([...packages.keys(), ...dirs])) {
+          for (const hook of [
+            'preinstall',
+            'install',
+            'postinstall',
+            'prepublish',
+            'preprepare',
+            'prepare',
+            'postprepare',
+          ])
+            runScript(path, hook, []);
+        }
+        return;
+      }
       const packageScript =
         explicit ||
         dirs.some((path) => Object.hasOwn(nearestManifest(path)?.entries ?? {}, script));
-      if (!packageScript && ['audit', 'install', 'store'].includes(script)) return;
+      if (!packageScript && ['audit', 'store'].includes(script)) return;
       if (dirs.some((path) => dynamicDirectory.test(path)))
         throw new Error('Unresolved working directory for pnpm ' + script);
       for (const path of dirs) {
@@ -297,17 +317,27 @@ export function workflowScriptReferences(
         }
       }
     } else if (command === 'bash' || command === 'sh') {
+      let commandString = false;
+      let stdin = false;
       while (words[0]?.startsWith('-')) {
         const option = words.shift()!;
-        if (option === '--') break;
+        if (option === '--' || option === '-') break;
         if (option === '-o') words.shift();
-        else if (/^-[A-Za-z]*c[A-Za-z]*$/u.test(option)) {
-          const body = words.shift();
-          if (!body || /[`$]/u.test(body)) throw new Error('Unresolved shell command string');
-          scan(body, dir);
-          return;
-        } else if (!/^-[eux]+$/u.test(option)) throw new Error('Unresolved shell option ' + option);
+        else if (/^-[abcefhiklmnprstuvxBCEHPT]+$/u.test(option)) {
+          commandString ||= option.includes('c');
+          stdin ||= option.includes('s');
+        } else throw new Error('Unresolved shell option ' + option);
       }
+      if (commandString) {
+        const body = words[0];
+        if (!body || /[`$]/u.test(body)) throw new Error('Unresolved shell command string');
+        scan(body, dir);
+        return;
+      }
+      if (stdin || !words[0] || ['/dev/stdin', '/dev/fd/0'].includes(words[0]))
+        throw new Error(
+          'Unresolved shell input; name the script or supply a literal command string',
+        );
       operands = [words[0]];
     } else if (command && /^(?:python3?|source|\.)$/u.test(command)) {
       operands = [words.find((word) => !word.startsWith('-'))];

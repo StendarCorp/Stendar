@@ -109,7 +109,21 @@ describe('CI selection preserves checks for shared inputs', () => {
     }
   });
 
-  it('runs affected docs contracts on pull requests and leaves merge groups to Integration', () => {
+  it('leaves merge-group docs contracts to Integration', () => {
+    const script = fileURLToPath(new URL('../ci/select-scope.ts', import.meta.url));
+    const output = execFileSync(process.execPath, [script, '--docs-contracts'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: 'merge_group',
+        TURBO_SCM_BASE: '',
+        TURBO_SCM_HEAD: '',
+      },
+    });
+    expect(output.trim()).toBe('false');
+  });
+
+  it('runs docs contracts for affected pull requests', () => {
     const repo = fileURLToPath(new URL('../../', import.meta.url));
     const cwd = mkdtempSync(path.join(tmpdir(), 'stendar-docs-scope-'));
     try {
@@ -134,7 +148,7 @@ describe('CI selection preserves checks for shared inputs', () => {
         );
       commit();
       const script = path.join(repo, 'scripts/ci/select-scope.ts');
-      const selected = (event: string) =>
+      const selected = () =>
         execFileSync(process.execPath, [script, '--docs-contracts'], {
           cwd,
           encoding: 'utf8',
@@ -142,7 +156,7 @@ describe('CI selection preserves checks for shared inputs', () => {
             ...process.env,
             COREPACK_ENABLE_NETWORK: '0',
             pnpm_config_verify_deps_before_run: 'false',
-            GITHUB_EVENT_NAME: event,
+            GITHUB_EVENT_NAME: 'pull_request',
             TURBO_SCM_BASE: git('rev-parse', 'HEAD^'),
             TURBO_SCM_HEAD: git('rev-parse', 'HEAD'),
           },
@@ -160,8 +174,7 @@ describe('CI selection preserves checks for shared inputs', () => {
         writeFileSync(path.join(cwd, file), '\nfixture change\n', { flag: 'a' });
         git('add', '--', file);
         commit();
-        expect(selected('pull_request'), file).toBe(String(expected));
-        if (file.endsWith('fixture.md')) expect(selected('merge_group'), file).toBe('false');
+        expect(selected(), file).toBe(String(expected));
       }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
