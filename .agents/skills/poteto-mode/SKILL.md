@@ -77,7 +77,7 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 **Always pause** for irreversible writes: force-push to shared branches, deploys, data deletion, customer messages.
 
-**Stendar branches never rebase once pushed and never force-push**, under [maintainer delivery](./playbooks/shipping.md#maintainer-delivery). Where a playbook says to rebase a pushed branch onto trunk or move its patch, merge current trunk into the branch instead.
+**Stendar branches never rebase once pushed and never force-push**, under [maintainer delivery](../../docs/maintainer-delivery.md). Where a playbook says to rebase a pushed branch onto trunk or move its patch, merge current trunk into the branch instead.
 
 **Session overrides:** "Don't stop" / "going to bed" / "run until done" / "be fully autonomous" → keep going.
 

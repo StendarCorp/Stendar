@@ -40,7 +40,7 @@ If no source was supplied, inspect issue references in the selected commits thro
 
 ### 3. Identify the standards sources
 
-Apply the standards to the changed contracts and consult the checks they reference. For merge admission and queue evidence, follow [maintainer delivery](../poteto-mode/playbooks/shipping.md#maintainer-delivery).
+Apply the standards to the changed contracts and consult the checks they reference. For merge admission and queue evidence, follow [maintainer delivery](../../docs/maintainer-delivery.md).
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below — a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 
