@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
 
-import { modulesAt, runFeatureVerificationCheck } from './feature-verification.ts';
+import { runFeatureVerificationCheck } from './feature-verification.ts';
 import {
   fixProofScope,
   fixProofWithoutRuns,
@@ -25,14 +25,9 @@ import {
   type ProveFixInput,
 } from './prove-fix.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
-import { custodySourceRoots, moneyPathSourceRoots, readModules } from './modules.ts';
-import {
-  changedFiles,
-  packageGraph,
-  readIntegrationSelection,
-  selectCiScope,
-  turboArguments,
-} from './select-scope.ts';
+import { selectChangeIntegration } from './exchange-integration.ts';
+export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
+import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
@@ -145,24 +140,6 @@ type MergeOutcome =
   | { readonly kind: 'contained'; readonly commit: string }
   | { readonly kind: 'conflict' }
   | { readonly kind: 'merged'; readonly commit: string };
-
-const changedIntegrationRoots = (
-  modules = readModules(fileURLToPath(new URL('../..', import.meta.url))),
-): {
-  readonly changedRoots: readonly string[];
-  readonly testPrefixes: readonly string[];
-} => {
-  const { harnessRoots, testPrefixes } = readIntegrationSelection();
-  const moneyPathRoots = moneyPathSourceRoots(modules);
-  if (moneyPathRoots.length === 0)
-    throw new Error('scripts/ci/modules.json marks no money-path source root');
-  return {
-    changedRoots: [...moneyPathRoots, ...custodySourceRoots(modules), ...harnessRoots],
-    testPrefixes,
-  };
-};
-
-export const integrationSelection = changedIntegrationRoots();
 
 const { generatedRoots } = Schema.decodeUnknownSync(
   Schema.Struct({ generatedRoots: Schema.Array(Schema.String) }),
@@ -406,30 +383,6 @@ export const isPlainDocumentPath = (path: string): boolean =>
   /^docs\/src\/content\/docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) &&
   !/(?:^|\/)(?:AGENTS|CLAUDE|SKILL)\.md$/i.test(path);
 
-const underRoot = (path: string, root: string): boolean =>
-  path === root || path.startsWith(root.endsWith('-') ? root : `${root}/`);
-
-export function selectIntegrationFiles({
-  changedPaths,
-  trackedFiles,
-  modules,
-}: {
-  readonly changedPaths: readonly string[];
-  readonly trackedFiles: readonly string[];
-  readonly modules?: ReturnType<typeof readModules> | undefined;
-}): { readonly selected: boolean; readonly files: string[] } {
-  const { changedRoots, testPrefixes } = modules
-    ? changedIntegrationRoots(modules)
-    : integrationSelection;
-  const selected = changedPaths.some((path) => changedRoots.some((root) => underRoot(path, root)));
-  const files = trackedFiles
-    .filter(
-      (file) => file.endsWith('.test.ts') && testPrefixes.some((prefix) => file.startsWith(prefix)),
-    )
-    .sort();
-  return { selected, files };
-}
-
 export function runIntegration({
   cwd,
   evidenceDirectory,
@@ -567,13 +520,10 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     const headCommit = result.head;
     const mergeBase = git('merge-base', '--all', result.base, result.head).trim();
     if (!/^[a-f0-9]{40,64}$/.test(mergeBase)) throw new Error('Expected one merge base');
-    const comparison = `${mergeBase}..${headCommit}`;
-    result.comparison = comparison;
-    const changedPaths = (...filters: string[]) =>
-      git('diff', '--no-renames', '--name-only', '-z', ...filters, comparison, '--')
-        .split('\0')
-        .filter(Boolean);
-    const paths = changedPaths();
+    result.comparison = `${mergeBase}..${headCommit}`;
+    const paths = git('diff', '--no-renames', '--name-only', '-z', result.comparison, '--')
+      .split('\0')
+      .filter(Boolean);
     if (paths.length === 0) throw new Error('Comparison has no changed paths');
     const checkTree = ({
       directory,
@@ -642,13 +592,22 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       recordFixProof(
         fixProofWithoutRuns({ scope: fixScope, base: result.base, head: result.head }),
       );
-    const plainDocumentationOnly = paths.every((path) => {
-      if (!isPlainDocumentPath(path)) return false;
-      return [mergeBase, headCommit].every((commit) => {
-        const entry = git('ls-tree', '-z', commit, '--', path);
-        return entry === '' || entry.startsWith('100644 blob ');
-      });
+    result.reason = 'integration-failed';
+    const integration = selectChangeIntegration({
+      cwd,
+      base: result.base,
+      mergeBase,
+      head: headCommit,
     });
+    const plainDocumentationOnly =
+      !integration.selected &&
+      paths.every((path) => {
+        if (!isPlainDocumentPath(path)) return false;
+        return [mergeBase, headCommit].every((commit) => {
+          const entry = git('ls-tree', '-z', commit, '--', path);
+          return entry === '' || entry.startsWith('100644 blob ');
+        });
+      });
     const checkAdvisedCommands = (tree: string, evidenceDirectory: string): void => {
       result.reason = 'advised-commands-failed';
       const advisedCommands = advisedCommandsRunner({ cwd: tree, evidenceDirectory });
@@ -754,28 +713,17 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.evidence.staticChecks = staticChecks.log ?? null;
       if (staticChecks.status !== 0 || staticChecks.error) throw new Error('Static checks failed');
       result.reason = 'integration-failed';
-      const trackedFiles = gitIn(tree, 'ls-files', '-z').split('\0').filter(Boolean);
-      const revisions = [
-        [mergeBase, '--diff-filter=a'],
-        [headCommit, '--diff-filter=d'],
-      ] as const;
-      const integration = revisions
-        .map(([commit, filter]) =>
-          selectIntegrationFiles({
-            modules: modulesAt({ cwd, commit }),
-            changedPaths: changedPaths(filter),
-            trackedFiles,
-          }),
-        )
-        .find(({ selected }) => selected);
-      if (integration) {
-        result.integrationFiles = integration.files;
-        if (integration.files.length === 0)
+      if (integration.selected) {
+        const files = integration.filesIn(
+          gitIn(tree, 'ls-files', '-z').split('\0').filter(Boolean),
+        );
+        result.integrationFiles = files;
+        if (files.length === 0)
           throw new Error('A money or exchange path changed and no integration file matched');
         const execution = integrationRunner({
           cwd: tree,
           evidenceDirectory,
-          files: integration.files,
+          files,
         });
         result.evidence.integration = execution.log ?? null;
         if (execution.status !== 0 || execution.error)

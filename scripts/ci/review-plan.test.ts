@@ -175,6 +175,13 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write('package.json', '{"name":"policy-inputs"}');
     r.write('pnpm-workspace.yaml', 'packages: []\n# updated workspace\n');
     r.write(
+      'scripts/ci/integration-selection.json',
+      JSON.stringify({
+        harnessRoots: ['fixtures/exchange'],
+        testPrefixes: ['tests/integration/exchange-'],
+      }),
+    );
+    r.write(
       'scripts/ci/modules.json',
       JSON.stringify({
         modules: [

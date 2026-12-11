@@ -88,7 +88,7 @@ function isProductSource(path: string): boolean {
   );
 }
 
-function readAt({ cwd, commit }: Revision, path: string): string | undefined {
+export function readAt({ cwd, commit }: Revision, path: string): string | undefined {
   if (git(cwd, 'ls-tree', '-z', commit, '--', path) === '') return undefined;
   return git(cwd, 'show', `${commit}:${path}`);
 }

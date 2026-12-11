@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
+import { selectChangeIntegration } from './exchange-integration.ts';
 import { isPolicyRootPath } from '../security/policy-root.ts';
 import { runFeatureVerificationCheck } from './feature-verification.ts';
 import { contains, readModules } from './modules.ts';
@@ -15,12 +16,7 @@ import {
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
 import { reviewGitText } from './review-git.ts';
-import {
-  integrationSelection,
-  isPlainDocumentPath,
-  isPrivilegedOperatorGuide,
-  selectIntegrationFiles,
-} from './verify-change.ts';
+import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'head' | 'change';
 type Depth = 1 | 2 | 3 | 4;
@@ -129,12 +125,11 @@ const integratedPath = (path: string) =>
   /^(?:\.agents\/skills\/verify-stendar\/|control\/src\/contracts\/)/.test(path) ||
   /(?:^|\/)(?:migrations?|persistence|adapters|protocol)(?:\/|\.ts$)/.test(path);
 
-const protectedProof = (path: string) =>
+const protectedProof = (path: string, testPrefixes: readonly string[]) =>
   /^tooling\/verify-stendar\/src\/(?:(?:runner|financial-support|coinbase-fixture-support|scenario-support)\.ts|scenarios\/(?:coinbase-exchange-lifecycle|exchange-lifecycle|connection-enrollment-observation|request-decision|proposal-decision|paired-phone|terminal-rule|messaging-decision|approval-card|audit-evidence|credential-revocation|emergency-stop|standing-authorization|coinbase-market-order|release-install)\.ts)$/.test(
     path,
   ) ||
-  (path.endsWith('.ts') &&
-    integrationSelection.testPrefixes.some((prefix) => path.startsWith(prefix))) ||
+  (path.endsWith('.ts') && testPrefixes.some((prefix) => path.startsWith(prefix))) ||
   /^tests\/integration\/(?:decision-challenge-policy|secret-reader-policy)\.test\.ts$/.test(path) ||
   /^apps\/local-runtime\/tests\/redesign\/(?:agent-card-|audit-|authority-|books-|call-record|cipher-|coinbase-|configured-protected-|connection-|connections-|control-change-|coordination-|credential-|exchange-|installation-|operation-authority-|paired-phone-|passphrase-|principal-|protected-secret-|service-credential|trusted-time-)/.test(
     path,
@@ -279,6 +274,13 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     'queue-integration',
     'queue-source-end-states',
   ]);
+  const integration = selectChangeIntegration({
+    cwd: repo,
+    base,
+    mergeBase,
+    head,
+  });
+  if (integration.selected) checks.add('exchange-integration');
   const reasons: Reason[] = [];
   const models = new Set<string>();
   const add = (
@@ -295,11 +297,13 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     reasons.push({ rule, path, side });
   };
 
-  const plainDocs = paths.every(
-    (path) =>
-      isPlainDocumentPath(path) &&
-      [before, after].every((tree) => !tree.has(path) || tree.get(path) === '100644'),
-  );
+  const plainDocs =
+    !integration.selected &&
+    paths.every(
+      (path) =>
+        isPlainDocumentPath(path) &&
+        [before, after].every((tree) => !tree.has(path) || tree.get(path) === '100644'),
+    );
   const independentCases = new Set(
     paths.filter(
       (path) =>
@@ -322,7 +326,7 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     const registry = path === scenarioRegistry || path === requiredRegistry;
     if (
       before.has(path) &&
-      ((protectedProof(path) && !independentCases.has(path)) ||
+      ((protectedProof(path, integration.testPrefixes) && !independentCases.has(path)) ||
         (registry && (!after.has(path) || !onlyAddsRegistrations(repo, mergeBase, head, path))))
     ) {
       add('existing-protected-proof', path, 'change', 4, 2, 'invariant-proof');
@@ -401,8 +405,6 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
       if (integratedOwners.has(owner.id) || integratedPath(path))
         add('integration-boundary', path, side, 3, 1, 'integrated-behavior');
     }
-    if (selectIntegrationFiles({ modules, changedPaths: changed, trackedFiles: [] }).selected)
-      checks.add('exchange-integration');
     const candidates = changed.filter((path) => !/\.mdx?$/.test(path));
     const targets = candidates.filter(
       (path) => !marked.some((m) => m.roots.some((root) => contains(root, path))),

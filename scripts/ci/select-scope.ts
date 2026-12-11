@@ -160,9 +160,15 @@ const rootTestReaderSchema = Schema.Struct({
   tests: Schema.NonEmptyArray(Schema.String),
 });
 
-const integrationSelectionSchema = Schema.Struct({
+const exchangePolicyFields = {
   harnessRoots: Schema.NonEmptyArray(Schema.String),
   testPrefixes: Schema.NonEmptyArray(Schema.String),
+};
+
+export const decodeExchangePolicy = Schema.decodeUnknownSync(Schema.Struct(exchangePolicyFields));
+
+const integrationSelectionSchema = Schema.Struct({
+  ...exchangePolicyFields,
   fastLane: Schema.Struct({
     needsBuild: Schema.Array(Schema.String),
     slowLaneOnly: Schema.Array(Schema.String),
