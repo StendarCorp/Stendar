@@ -1,11 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { lstatSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { manifestDependencySections, parseDependencyConfiguration } from '../security/ioc-rules.ts';
 import { contains, modulesPath, readModules, registrationInventoryInputs } from './modules.ts';
+import { deriveWorkspacePackages, isRecord } from './repository-facts.ts';
 import {
   createTypeScriptImportResolver,
   type TypeScriptImportResolver,
+  type TypeScriptImportResolverOptions,
 } from './typescript-import-resolver.ts';
 
 type ModuleRecord = ReturnType<typeof readModules>[number];
@@ -105,12 +109,103 @@ export function reviewedModuleTouches({
   return touches;
 }
 
+export type CreateImportResolver = (
+  options: TypeScriptImportResolverOptions,
+) => Pick<TypeScriptImportResolver, 'resolve'>;
+
+function readRegularFile(file: string) {
+  return lstatSync(file, { throwIfNoEntry: false })?.isFile()
+    ? readFileSync(file, 'utf8')
+    : undefined;
+}
+
+function own(record: unknown, key: string): unknown {
+  return isRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+const packageNamespace =
+  /^((?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*)(?:\/[A-Za-z0-9_@-][A-Za-z0-9_@.-]*)*$/;
+const registrySpecifier = /^(?:catalog:[A-Za-z0-9_-]*|[~^<>=*v0-9][ A-Za-z0-9*.~^<>=|+-]*)$/;
+const lockedRegistryVersion = /^(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?)(?:\(|$)/;
+
+function externalNamespaceLookup(
+  repoRoot: string,
+): NonNullable<TypeScriptImportResolverOptions['lockedExternalPackage']> {
+  const load = () => {
+    const source = readRegularFile(join(repoRoot, 'pnpm-lock.yaml'));
+    const lock = source === undefined ? undefined : parseDependencyConfiguration(source);
+    if (lock?.lockfileVersion !== '9.0') return null;
+    const workspace = deriveWorkspacePackages(repoRoot);
+    const rootSource = readRegularFile(join(repoRoot, 'package.json'));
+    if (rootSource === undefined) return null;
+    const root: unknown = JSON.parse(rootSource);
+    return {
+      lock,
+      workspacePaths: new Set(['', ...workspace.map(({ path }) => path)]),
+      workspaceNames: new Set([own(root, 'name'), ...workspace.map(({ name }) => name)]),
+      manifests: new Map<string, unknown>([['', root]]),
+    };
+  };
+  let facts: ReturnType<typeof load> | undefined;
+  return ({ packagePath, specifier }) => {
+    const packageName = packageNamespace.exec(specifier)?.[1];
+    if (!packageName) return undefined;
+    if (facts === undefined) facts = load();
+    if (!facts || !facts.workspacePaths.has(packagePath) || facts.workspaceNames.has(packageName))
+      return undefined;
+    if (!facts.manifests.has(packagePath)) {
+      const manifest = readRegularFile(join(repoRoot, packagePath, 'package.json'));
+      facts.manifests.set(packagePath, manifest === undefined ? undefined : JSON.parse(manifest));
+    }
+    const manifest = facts.manifests.get(packagePath);
+    let section: (typeof manifestDependencySections)[number] | undefined;
+    for (const field of manifestDependencySections) {
+      if (own(own(manifest, field), packageName) === undefined) continue;
+      if (section) return undefined;
+      section = field;
+    }
+    if (!section) return undefined;
+    const importer = own(facts.lock.importers, packagePath || '.');
+    const spec = own(own(manifest, section), packageName);
+    const entry = own(own(importer, section), packageName);
+    const version = own(entry, 'version');
+    if (
+      typeof spec !== 'string' ||
+      !registrySpecifier.test(spec) ||
+      own(entry, 'specifier') !== spec ||
+      typeof version !== 'string'
+    )
+      return undefined;
+    const pinned = lockedRegistryVersion.exec(version)?.[1];
+    if (!pinned || !isRecord(own(facts.lock.snapshots, `${packageName}@${version}`)))
+      return undefined;
+    const packageRecord = own(facts.lock.packages, `${packageName}@${pinned}`);
+    const resolution = own(packageRecord, 'resolution');
+    const integrity = own(resolution, 'integrity');
+    return isRecord(resolution) &&
+      Object.keys(resolution).length === 1 &&
+      typeof integrity === 'string' &&
+      /^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)
+      ? packageName
+      : undefined;
+  };
+}
+
 export function repositoryImports(
   repoRoot: string,
-  resolver: Pick<TypeScriptImportResolver, 'resolve'> = createTypeScriptImportResolver({
-    repoRoot,
-  }),
+  {
+    dependencyRoot,
+    createResolver = createTypeScriptImportResolver,
+  }: {
+    readonly dependencyRoot?: string | undefined;
+    readonly createResolver?: CreateImportResolver | undefined;
+  } = {},
 ) {
+  const resolver = createResolver({
+    repoRoot,
+    dependencyRoot,
+    lockedExternalPackage: externalNamespaceLookup(repoRoot),
+  });
   return (file: string, runtimeOnly = false) => {
     const files = new Set<string>();
     let uncertain = false;

@@ -13,14 +13,10 @@ import {
   markedModules,
   repositoryImports,
   reviewedModuleTouches,
+  type CreateImportResolver,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
 import { reviewDiff, reviewGitText } from './review-git.ts';
-import {
-  createTypeScriptImportResolver,
-  type TypeScriptImportResolver,
-  type TypeScriptImportResolverOptions,
-} from './typescript-import-resolver.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
@@ -33,9 +29,6 @@ type PlanRequest = Pair & {
   readonly repo: string;
   readonly targetContext?: TargetContext | undefined;
 };
-type CreateResolver = (
-  options: TypeScriptImportResolverOptions,
-) => Pick<TypeScriptImportResolver, 'resolve'>;
 type DependencyFiles = (file: string, runtimeOnly?: boolean) => readonly string[];
 
 export const planCheckNames = [
@@ -299,7 +292,7 @@ function protectedRuntimeCaller(
 function classify(
   repo: string,
   { base, head, targetContext }: Omit<PlanRequest, 'repo'>,
-  createResolver: CreateResolver,
+  createResolver: CreateImportResolver | undefined,
 ): ReviewPlan {
   const mergeBase = git(repo, 'merge-base', '--all', base, head).trim();
   if (!/^[\da-f]{40}$/.test(mergeBase)) throw new Error('A unique merge base is required');
@@ -430,13 +423,10 @@ function classify(
     let resolver: ReturnType<typeof repositoryImports> | undefined;
     const uncertain = new Set<string>();
     const importsOf: DependencyFiles = (file, runtimeOnly) => {
-      resolver ??= repositoryImports(
-        repo,
-        createResolver({
-          repoRoot: repo,
-          dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
-        }),
-      );
+      resolver ??= repositoryImports(repo, {
+        dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
+        createResolver,
+      });
       const imports = resolver(file, runtimeOnly);
       if (imports.uncertain && !uncertain.has(file)) {
         uncertain.add(file);
@@ -561,9 +551,7 @@ function classify(
 
 export function planChange(
   { repo, base, head, targetContext }: PlanRequest,
-  {
-    createResolver = createTypeScriptImportResolver,
-  }: { readonly createResolver?: CreateResolver } = {},
+  { createResolver }: { readonly createResolver?: CreateImportResolver } = {},
 ): ReviewPlan {
   for (const sha of new Set([
     base,
