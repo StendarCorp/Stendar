@@ -1,15 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
 
+import { changeMessages, changeRanges, changeWaivers } from './change-trailers.ts';
 import { contains, modulesPath, parseModules } from './modules.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
   featureMapRoot: Schema.String,
-  featureMapIndex: Schema.String,
   scenarioRoot: Schema.String,
   exemptionTrailer: Schema.String,
   excludedRoots: Schema.Array(Schema.String),
@@ -73,8 +75,7 @@ export interface FeatureSurface {
 
 export interface FeatureVerification {
   readonly changes: readonly string[];
-  readonly featureMapChanged: boolean;
-  readonly scenarioChanged: boolean;
+  readonly changedScenarios: readonly string[];
   readonly exemptions: readonly string[];
   readonly failures: readonly string[];
 }
@@ -112,24 +113,47 @@ const closingTokens = new Set([
 const isJsDoc = (node: ts.Node): boolean =>
   node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode;
 
-function canonicalText(node: ts.Node, source: ts.SourceFile): string {
+function canonicalText(
+  node: ts.Node,
+  source: ts.SourceFile,
+  resolvedSelectors?: ReadonlySet<ts.Node>,
+  reference?: (identifier: ts.Identifier) => string | undefined,
+): string {
+  const declarationName =
+    ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) ? node.name : undefined;
   const tokens: { readonly kind: ts.SyntaxKind; readonly text: string }[] = [];
   const read = (current: ts.Node): void => {
-    if (isJsDoc(current)) return;
+    if (current === declarationName || isJsDoc(current) || resolvedSelectors?.has(current)) return;
     const children = current.getChildren(source);
     if (children.length > 0) {
       children.forEach(read);
       return;
     }
     if (current.kind === ts.SyntaxKind.EndOfFileToken) return;
+    if (
+      reference &&
+      ts.isIdentifier(current) &&
+      ((ts.isShorthandPropertyAssignment(current.parent) && current.parent.name === current) ||
+        (ts.isBindingElement(current.parent) &&
+          current.parent.name === current &&
+          ts.isObjectBindingPattern(current.parent.parent) &&
+          !current.parent.propertyName &&
+          !current.parent.dotDotDotToken))
+    ) {
+      tokens.push(
+        { kind: current.kind, text: current.text },
+        { kind: ts.SyntaxKind.ColonToken, text: ':' },
+      );
+    }
     if (closingTokens.has(current.kind) && tokens.at(-1)?.kind === ts.SyntaxKind.CommaToken)
       tokens.pop();
     tokens.push({
       kind: current.kind,
       text:
-        ts.isStringLiteral(current) || ts.isNoSubstitutionTemplateLiteral(current)
+        (ts.isIdentifier(current) ? reference?.(current) : undefined) ??
+        (ts.isStringLiteral(current) || ts.isNoSubstitutionTemplateLiteral(current)
           ? JSON.stringify(current.text)
-          : current.getText(source),
+          : current.getText(source)),
     });
   };
   read(node);
@@ -418,49 +442,293 @@ export function featureChanges({
   return changes;
 }
 
-export function checkFeatureVerification({
-  changedPaths,
-  changes,
-  exemptions,
-}: {
-  readonly changedPaths: readonly string[];
-  readonly changes: readonly string[];
-  readonly exemptions: readonly string[];
-}): FeatureVerification {
-  const featureMapChanged = changedPaths.some(
-    (path) =>
-      contains(policy.featureMapRoot, path) &&
-      path.endsWith('.md') &&
-      path !== `${policy.featureMapRoot}/${policy.featureMapIndex}`,
-  );
-  const scenarioChanged = changedPaths.some((path) => contains(policy.scenarioRoot, path));
-  const satisfied =
-    changes.length === 0 || (featureMapChanged && scenarioChanged) || exemptions.length > 0;
-  const failures = satisfied
-    ? []
-    : [
-        `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Add or update its feature map under ${policy.featureMapRoot}/ and its scenario under ${policy.scenarioRoot}/ with the maintain-verification-skill skill, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
-      ];
-  return { changes, featureMapChanged, scenarioChanged, exemptions, failures };
+function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
+  const file = policy.scenarioRoot + '/registry.ts';
+  const source = parseScript(file, readAt(revision, file) ?? '');
+  const modules = new Map<string, { path: string; exported: string }>();
+  const included = new Map<string, string>();
+  if (!source) return included;
+  for (const node of source.statements) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const bindings = node.importClause?.namedBindings;
+      const module = /^\.\/([a-z0-9-]+)\.js$/u.exec(node.moduleSpecifier.text)?.[1];
+      if (module && bindings && ts.isNamedImports(bindings)) {
+        for (const item of bindings.elements) {
+          modules.set(item.name.text, {
+            path: policy.scenarioRoot + '/' + module + '.ts',
+            exported: (item.propertyName ?? item.name).text,
+          });
+        }
+      }
+    }
+  }
+  for (const node of source.statements) {
+    if (!ts.isVariableStatement(node)) continue;
+    for (const decl of node.declarationList.declarations) {
+      if (
+        nameOf(decl.name) !== 'productionScenarios' ||
+        !decl.initializer ||
+        !ts.isArrayLiteralExpression(decl.initializer)
+      )
+        continue;
+      for (const element of decl.initializer.elements) {
+        const binding = ts.isIdentifier(element) ? modules.get(element.text) : undefined;
+        if (binding) included.set(binding.path, binding.exported);
+      }
+    }
+  }
+  return included;
 }
 
-export function trailerValuesIn({
-  cwd,
-  commits,
-  trailer,
-}: {
-  readonly cwd: string;
-  readonly commits: string;
-  readonly trailer: string;
-}): string[] {
-  return git(cwd, [
-    'log',
-    `--format=%(trailers:key=${trailer},valueonly,separator=%x00)%x00`,
-    commits,
-  ])
-    .split('\0')
-    .map((value) => value.trim())
-    .filter(Boolean);
+function phaseProgram(revision: Revision, root: string, files: readonly string[]): ts.Program {
+  const sources = new Map<string, ts.SourceFile | undefined>();
+  const getSourceFile = (path: string) => {
+    if (!contains(root, path)) return undefined;
+    if (sources.has(path)) return sources.get(path);
+    const text = readAt(revision, path);
+    const source =
+      text === undefined
+        ? undefined
+        : parseScript(
+            path,
+            ts.transpileModule(text, {
+              fileName: path,
+              compilerOptions: {
+                target: ts.ScriptTarget.ESNext,
+                module: ts.ModuleKind.ESNext,
+                verbatimModuleSyntax: true,
+              },
+            }).outputText,
+          );
+    sources.set(path, source);
+    return source;
+  };
+  return ts.createProgram(
+    files,
+    { noLib: true, types: [] },
+    {
+      getSourceFile,
+      fileExists: (path) => !!getSourceFile(path),
+      readFile: (path) => getSourceFile(path)?.text,
+      resolveModuleNames: (names, owner) =>
+        names.map((name) => {
+          if (!name.startsWith('.')) return undefined;
+          const path = posix
+            .relative('/', posix.resolve('/', posix.dirname(owner), name))
+            .replace(/\.js$/u, '.ts');
+          return contains(root, path) && getSourceFile(path)
+            ? { resolvedFileName: path, extension: ts.Extension.Ts }
+            : undefined;
+        }),
+      getDefaultLibFileName: () => '',
+      getCurrentDirectory: () => '/',
+      getCanonicalFileName: (name) => name,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => '\n',
+      writeFile: () => undefined,
+    },
+  );
+}
+
+function symbolValue(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Node | undefined {
+  const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  const decl = target.valueDeclaration;
+  if (!decl) return undefined;
+  if (ts.isVariableDeclaration(decl) && ts.isSourceFile(decl.parent.parent.parent))
+    return decl.initializer;
+  if (ts.isFunctionDeclaration(decl) && ts.isSourceFile(decl.parent)) return decl;
+  if (ts.isExportAssignment(decl)) return decl.expression;
+  if (ts.isSourceFile(decl)) return decl;
+  return undefined;
+}
+
+function importIdentity(symbol: ts.Symbol): string | undefined {
+  const declaration = symbol.declarations?.[0];
+  if (!declaration) return undefined;
+  const owner = ts.findAncestor(declaration, ts.isImportDeclaration);
+  if (!owner || !ts.isStringLiteral(owner.moduleSpecifier)) return undefined;
+  const name = ts.isImportSpecifier(declaration)
+    ? (declaration.propertyName ?? declaration.name).text
+    : ts.isNamespaceImport(declaration)
+      ? '*'
+      : 'default';
+  return '@import' + JSON.stringify([owner.moduleSpecifier.text, name]);
+}
+
+function dereference(checker: ts.TypeChecker, value: ts.Node): ts.Node {
+  const aliases = new Set<ts.Node>();
+  while (ts.isIdentifier(value) && !aliases.has(value)) {
+    aliases.add(value);
+    const alias = checker.getSymbolAtLocation(value);
+    const initializer = alias && symbolValue(checker, alias);
+    if (!initializer) break;
+    value = initializer;
+  }
+  return value;
+}
+
+function mentionsReceiver(node: ts.Node): boolean {
+  return (
+    node.kind === ts.SyntaxKind.ThisKeyword ||
+    ts.forEachChild(node, (child) => mentionsReceiver(child) || undefined) === true
+  );
+}
+
+function selectedValue(
+  checker: ts.TypeChecker,
+  identifier: ts.Identifier,
+  initial: ts.Node,
+  resolvedSelectors: Set<ts.Node>,
+): ts.Node {
+  let value = initial;
+  let receiver: ts.Node = identifier;
+  while (true) {
+    const access = receiver.parent;
+    const key =
+      ts.isPropertyAccessExpression(access) && access.expression === receiver
+        ? access.name.text
+        : ts.isElementAccessExpression(access) &&
+            access.expression === receiver &&
+            ts.isStringLiteralLike(access.argumentExpression)
+          ? access.argumentExpression.text
+          : undefined;
+    if (key === undefined) break;
+    value = dereference(checker, value);
+    if (ts.isSourceFile(value)) {
+      const module = checker.getSymbolAtLocation(value);
+      const exported =
+        module && checker.getExportsOfModule(module).find((item) => item.name === key);
+      const member = exported && symbolValue(checker, exported);
+      if (!member) break;
+      value = member;
+    } else if (ts.isObjectLiteralExpression(value)) {
+      const property = value.properties.findLast(
+        (p) =>
+          ts.isSpreadAssignment(p) || ts.isComputedPropertyName(p.name) || nameOf(p.name) === key,
+      );
+      if (!property || ts.isSpreadAssignment(property) || ts.isComputedPropertyName(property.name))
+        break;
+      let member: ts.Node | undefined;
+      if (ts.isPropertyAssignment(property)) member = property.initializer;
+      if (ts.isMethodDeclaration(property)) member = property;
+      if (ts.isShorthandPropertyAssignment(property)) {
+        const short = checker.getShorthandAssignmentValueSymbol(property);
+        member = short && symbolValue(checker, short);
+      }
+      if (!member || mentionsReceiver(dereference(checker, member))) break;
+      value = member;
+    } else break;
+    for (const token of access.getChildren()) if (token !== receiver) resolvedSelectors.add(token);
+    receiver = access;
+  }
+  return value;
+}
+
+interface ScenarioBody {
+  readonly name: string;
+  readonly path: string;
+  readonly body: string;
+}
+
+function scenarioBody(
+  program: ts.Program,
+  path: string,
+  exported: string,
+): ScenarioBody | undefined {
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(path);
+  const owner = source && checker.getSymbolAtLocation(source);
+  const symbol = owner && checker.getExportsOfModule(owner).find((item) => item.name === exported);
+  const scenario = symbol && symbolValue(checker, symbol);
+  if (!scenario || !ts.isObjectLiteralExpression(scenario)) return undefined;
+  const field = (key: string) =>
+    scenario.properties.find((prop) => prop.name && nameOf(prop.name) === key);
+  const nameField = field('name');
+  const name =
+    nameField && ts.isPropertyAssignment(nameField) && dereference(checker, nameField.initializer);
+  const phases = field('phases');
+  if (!name || !ts.isStringLiteralLike(name) || posix.basename(name.text) !== name.text || !phases)
+    return undefined;
+
+  const bindings: ts.Node[] = [phases];
+  const slots = new Map<ts.Node, number>();
+  const bodies: string[] = [];
+  for (const node of bindings) {
+    const resolvedSelectors = new Set<ts.Node>();
+    const locals = new Map<ts.Symbol, number>();
+    bodies.push(
+      canonicalText(node, node.getSourceFile(), resolvedSelectors, (identifier) => {
+        const { parent } = identifier;
+        if (
+          ((ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
+            parent.name === identifier) ||
+          (ts.isBindingElement(parent) && parent.propertyName === identifier)
+        )
+          return undefined;
+        const symbol =
+          ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+            ? checker.getShorthandAssignmentValueSymbol(parent)
+            : checker.getSymbolAtLocation(identifier);
+        if (!symbol) return undefined;
+        const declaration = symbol.valueDeclaration;
+        if (
+          declaration &&
+          symbol.flags &
+            (ts.SymbolFlags.Variable | ts.SymbolFlags.Function | ts.SymbolFlags.Class) &&
+          ts.findAncestor(declaration, (scope) => scope === node) &&
+          declaration !== node
+        ) {
+          const slot = locals.get(symbol) ?? locals.size;
+          locals.set(symbol, slot);
+          return '@local' + slot;
+        }
+        const bound = symbolValue(checker, symbol);
+        const value = bound && selectedValue(checker, identifier, bound, resolvedSelectors);
+        if (!value) return importIdentity(symbol);
+        let slot = slots.get(value);
+        if (slot === undefined) {
+          slot = bindings.length;
+          slots.set(value, slot);
+          bindings.push(value);
+        }
+        return '@' + slot;
+      }),
+    );
+  }
+  return { path, name: name.text, body: JSON.stringify(bodies) };
+}
+
+function changedScenarioBodies(
+  before: Revision,
+  after: Revision,
+  changedPaths: readonly string[],
+): ScenarioBody[] {
+  const root = posix.dirname(policy.scenarioRoot);
+  if (!changedPaths.some((file) => contains(root, file) && file.endsWith('.ts'))) return [];
+  const previousRegistry = registeredScenarios(before);
+  const registry = registeredScenarios(after);
+  const oldModules = phaseProgram(before, root, [
+    ...new Set([...previousRegistry.keys(), ...registry.keys()]),
+  ]);
+  const newModules = phaseProgram(after, root, [...registry.keys()]);
+  const previousPhases = new Map<string, string>();
+  for (const [path, exported] of previousRegistry) {
+    const prior = scenarioBody(oldModules, path, exported);
+    if (prior) previousPhases.set(prior.name, prior.body);
+  }
+  const knownPhases = new Set(previousPhases.values());
+  return [...registry].flatMap(([path, exported]) => {
+    const current = scenarioBody(newModules, path, exported);
+    if (!current) return [];
+    const prior = previousPhases.get(current.name);
+    if (prior !== undefined) return prior === current.body ? [] : [current];
+    if (
+      knownPhases.has(current.body) ||
+      scenarioBody(oldModules, path, exported)?.body === current.body
+    )
+      return [];
+    return [current];
+  });
 }
 
 export function runFeatureVerificationCheck({
@@ -469,7 +737,9 @@ export function runFeatureVerificationCheck({
   mergeBase,
   head,
   changedPaths,
+  queuedSquash = false,
 }: {
+  readonly queuedSquash?: boolean;
   readonly cwd: string;
   readonly base: string;
   readonly mergeBase: string;
@@ -481,13 +751,65 @@ export function runFeatureVerificationCheck({
     after: { cwd, commit: head },
     changedPaths,
   });
-  return checkFeatureVerification({
-    changedPaths,
-    changes: featureChanges({ changedPaths, before, after }),
-    exemptions: trailerValuesIn({
-      cwd,
-      commits: `${base}..${head}`,
-      trailer: policy.exemptionTrailer,
-    }),
+  const changes = featureChanges({ changedPaths, before, after });
+  const updated =
+    changes.length === 0
+      ? []
+      : changedScenarioBodies({ cwd, commit: mergeBase }, { cwd, commit: head }, changedPaths);
+  const changedScenarios = updated.map(({ path }) => path);
+  const documented = updated.some(({ name }) => {
+    const map = policy.featureMapRoot + '/' + name + '.md';
+    return changedPaths.includes(map) && Boolean(readAt({ cwd, commit: head }, map)?.trim());
   });
+  const { values: exemptions, problem } =
+    changes.length > 0 && !documented
+      ? changeWaivers(
+          cwd,
+          policy.exemptionTrailer,
+          changeMessages(cwd, base, head, queuedSquash),
+          queuedSquash,
+        )
+      : { values: [], problem: undefined };
+  const verification = `Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/ and its matching feature map under ${policy.featureMapRoot}/`;
+  const failures =
+    changes.length === 0 || documented || exemptions.length > 0
+      ? []
+      : [
+          problem
+            ? `${problem} ${verification}.`
+            : `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. ${verification}, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
+        ];
+  return { changes, changedScenarios, exemptions, failures };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , base, head] = process.argv;
+  if (!base || !head)
+    throw new Error('usage: node scripts/ci/feature-verification.ts <base> <head>');
+  const cwd = process.cwd();
+  const queuedSquash = process.env.GITHUB_EVENT_NAME === 'merge_group';
+  for (const { base: prior, head: candidate } of changeRanges(cwd, base, head, queuedSquash)) {
+    const mergeBase = git(cwd, ['merge-base', prior, candidate]).trim();
+    const changedPaths = git(cwd, [
+      'diff',
+      '--no-renames',
+      '--name-only',
+      '-z',
+      mergeBase,
+      candidate,
+      '--',
+    ])
+      .split('\0')
+      .filter(Boolean);
+    const report = runFeatureVerificationCheck({
+      cwd,
+      base: prior,
+      queuedSquash,
+      mergeBase,
+      head: candidate,
+      changedPaths,
+    });
+    for (const failure of report.failures) process.stderr.write(failure + '\n');
+    if (report.failures.length > 0) process.exitCode = 1;
+  }
 }

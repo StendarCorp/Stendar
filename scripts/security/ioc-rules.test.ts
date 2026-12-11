@@ -345,6 +345,211 @@ packages:
     expect(scanRepoForIocs(repoRoot).findings).toEqual([]);
   });
 
+  it.each<[string, Record<string, string>, string]>([
+    ['unlisted patch', {}, 'pkg 1.0.0'],
+    ['different package', { 'other@1.0.0': 'patches/pkg@1.0.0.patch' }, 'pkg 1.0.0'],
+    ['different version', { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' }, 'pkg 2.0.0'],
+    [
+      'shared file also applied to an unreviewed version',
+      { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch', 'pkg@2.0.0': 'patches/pkg@1.0.0.patch' },
+      'pkg 1.0.0',
+    ],
+    ['version range', { 'pkg@*': 'patches/pkg@1.0.0.patch' }, 'pkg *'],
+  ])(
+    'requires an exact registered package and version for a %s',
+    async (_case, mapping, heading) => {
+      const repoRoot = await createFixtureRepo();
+      await writePatch(repoRoot, GYPFILE_PATCH);
+      await setPatchedDependencies(repoRoot, mapping);
+      await writeFile(
+        path.join(repoRoot, 'SECURITY.md'),
+        patchReviewFor(GYPFILE_PATCH).replace('### pkg 1.0.0', '### ' + heading),
+      );
+
+      expect(scanRepoForIocs(repoRoot).findings).toEqual([nativeBuildFinding('package.json')]);
+      expect(scanPatchesForIocs(repoRoot).findings).toEqual([nativeBuildFinding('package.json')]);
+    },
+  );
+
+  it('accepts the real review after examples and ignores headings inside fenced code', async () => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    const review = patchReviewFor(GYPFILE_PATCH);
+    const prefix = [
+      '## Secure coding',
+      '',
+      '````md',
+      '<!-- documentation example --!>',
+      '<details>',
+      '## Dependency reviews',
+      '```',
+      '````',
+      '',
+      '<!--',
+      '## Dependency reviews',
+      '-->',
+      '',
+      '<pre>',
+      '## Dependency reviews',
+      '</pre>',
+      '',
+      'The `<details>` tag contains a disclosure.',
+      '',
+      '<details>',
+      '<summary>Dependency background</summary>',
+      '',
+      'Earlier discussion.',
+      '',
+      '</details>',
+      '',
+      '<details>',
+      '<summary>Other context</summary>',
+      '</details>',
+      '',
+    ].join('\n');
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), prefix + '\n' + review);
+    expect(scanRepoForIocs(repoRoot).findings).toEqual([]);
+    expect(scanPatchesForIocs(repoRoot).findings).toEqual([]);
+  });
+
+  it.each([
+    ['<details>\n\n', '3: Dependency reviews must be outside a details element'],
+    ['<DETAILS open>\n\n<details>\n</details>\n\n', '6: Dependency reviews must be outside'],
+    ['<details>\n\n```html\n</details>\n```\n\n', '7: Dependency reviews must be outside'],
+    ['<details>\n<summary>Notes</summary>\n</details>\n', '4: ambiguous Markdown block'],
+    ['<div><details>\n\n', '1: ambiguous details tag'],
+    ['## Notes <details>\n\n', '1: ambiguous details tag'],
+    ['<pre>\n</pre><details>\n\n', '2: ambiguous details tag'],
+  ])('reports disclosure markup before the review at %s', async (prefix, reason) => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), prefix + patchReviewFor(GYPFILE_PATCH));
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      expect(scan(repoRoot).findings[0]?.message).toContain('SECURITY.md:' + reason);
+    }
+  });
+
+  it.each([
+    ['../outside.patch', 'repository-relative', 5],
+    ['/outside.patch', 'repository-relative', 5],
+    ['patches\\outside.patch', 'repository-relative', 5],
+    ['C:/outside.patch', 'repository-relative', 5],
+    ['C:outside.patch', 'repository-relative', 5],
+    ['patches/../../outside.patch', 'repository-relative', 5],
+  ] as const)('explains why the review path %s was refused', async (target, reason, line) => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    const review = patchReviewFor(GYPFILE_PATCH).replace('patches/pkg@1.0.0.patch', target);
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), review);
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.message).toContain('SECURITY.md:' + line);
+      expect(finding?.message).toContain(reason);
+    }
+  });
+
+  it.each([
+    ['<!-- example --!>', 1],
+    ['<!-- example\n--!>', 2],
+  ] as const)('reports the line of an ambiguous HTML comment ending', async (prefix, line) => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    await writeFile(
+      path.join(repoRoot, 'SECURITY.md'),
+      prefix + '\n' + patchReviewFor(GYPFILE_PATCH),
+    );
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      expect(scan(repoRoot).findings[0]?.message).toContain(
+        'SECURITY.md:' + line + ': ambiguous HTML comment ending',
+      );
+    }
+  });
+
+  it('refuses an ambiguous preamble before interpreting its apparent review heading', async () => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    await writeFile(
+      path.join(repoRoot, 'SECURITY.md'),
+      '<example\n~~~\n\n' + patchReviewFor(GYPFILE_PATCH),
+    );
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.message).toContain('SECURITY.md:2: ambiguous Markdown block');
+    }
+  });
+
+  it('refuses a duplicate package version heading even if only one entry has a digest', async () => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    const review = patchReviewFor(GYPFILE_PATCH) + '\n### pkg 1.0.0\n';
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), review);
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.message).toContain('SECURITY.md:9');
+      expect(finding?.message).toContain('duplicate package version');
+    }
+  });
+
+  it('checks the registered patch path and digest regardless of the filename suffix', async () => {
+    const repoRoot = await createFixtureRepo();
+    const target = 'vendor/pkg.diff';
+    await mkdir(path.join(repoRoot, 'vendor'));
+    await writeFile(path.join(repoRoot, target), GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': target });
+    const review = patchReviewFor(GYPFILE_PATCH).replace('patches/pkg@1.0.0.patch', target);
+    const security = path.join(repoRoot, 'SECURITY.md');
+    await writeFile(security, review);
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs])
+      expect(scan(repoRoot).findings).toEqual([]);
+
+    await writeFile(security, review.replace(target, 'vendor/other.diff'));
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.path).toBe(target);
+      expect(finding?.message).toContain('review names a different patch path');
+    }
+  });
+
+  it('uses the current review beside a historical record for another version', async () => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    const currentReview = patchReviewFor(GYPFILE_PATCH);
+    const history =
+      '### pkg 0.9.0\n\n- **Patch.** Retired patch.\n\n  Reviewed patch SHA-256: `' +
+      '0'.repeat(64) +
+      '`\n';
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), currentReview + '\n' + history);
+
+    expect(scanRepoForIocs(repoRoot).findings).toEqual([]);
+    expect(scanPatchesForIocs(repoRoot).findings).toEqual([]);
+  });
+
+  it.each([
+    ['symlink', 'SECURITY.md must be a regular file'],
+    ['missing', 'SECURITY.md is missing or unreadable'],
+  ])('explains a %s SECURITY.md when a registered patch needs a review', async (kind, reason) => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    if (kind === 'symlink') {
+      await writeFile(path.join(repoRoot, 'other.md'), patchReviewFor(GYPFILE_PATCH));
+      await symlink('other.md', path.join(repoRoot, 'SECURITY.md'));
+    }
+
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const { findings } = scan(repoRoot);
+      expect(findings).toEqual([nativeBuildFinding('package.json')]);
+      expect(findings[0]?.message).toContain(reason);
+    }
+  });
+
   it('fails closed when a file under patches/ is too large to scan', async () => {
     const repoRoot = await createFixtureRepo();
     await mkdir(path.join(repoRoot, 'patches'), { recursive: true });
@@ -625,6 +830,15 @@ packages:
   });
 
   describe('patch hunks that add or change a package lifecycle script', () => {
+    const review = patchReviewFor(GYPFILE_PATCH);
+    const missingSection = 'SECURITY.md:1: missing top-level Dependency reviews section';
+    const missingReview = 'SECURITY.md:1: missing patch review for a registered package version';
+    const wrongDigest = 'SECURITY.md:7: reviewed SHA-256 differs from patch bytes';
+    const wrongFormat = 'SECURITY.md:7: digest must be a separate, two-space-indented paragraph';
+    const misplacedDigest = 'digest must belong to a Patch bullet with its path and explanation';
+    const unsupported = 'unsupported markup or control character in Dependency reviews';
+    const unreadable = 'SECURITY.md is unreadable or exceeds the review size limit';
+
     it.each([
       ...['preinstall', 'install', 'postinstall', 'prepare'].map((scriptName) => ({
         change: `${scriptName} script`,
@@ -685,137 +899,149 @@ packages:
       })),
       ...(
         [
-          ['gypfile with a mismatched review hash', patchReview('0'.repeat(64)), false],
+          ['gypfile with a mismatched review hash', patchReview('0'.repeat(64)), wrongDigest],
+          [
+            'gypfile with a review of the same bytes at another path',
+            review.replace('pkg@1.0.0.patch', 'other.patch'),
+            'SECURITY.md:7: review names a different patch path',
+          ],
+          [
+            'gypfile with a hash and path but no written patch review',
+            review.replace(' Fixture patch.', ''),
+            'SECURITY.md:7: ' + misplacedDigest,
+          ],
+          [
+            'gypfile with a duplicate review for the same patch path',
+            review + '\n' + review.slice('## Dependency reviews\n'.length),
+            'SECURITY.md:10: duplicate package version',
+          ],
           [
             'gypfile with review-like text but no section heading',
-            patchReviewFor(GYPFILE_PATCH).replace('## Dependency reviews', 'Dependency reviews'),
-            false,
+            review.replace('## Dependency reviews', 'Dependency reviews'),
+            missingSection,
           ],
           [
             'gypfile with a hash outside Dependency reviews',
-            patchReviewFor(GYPFILE_PATCH).replace('## Dependency reviews', '## Other reviews'),
-            false,
+            review.replace('## Dependency reviews', '## Other reviews'),
+            missingSection,
           ],
           [
             'gypfile with a hash after Dependency reviews ends',
             '## Dependency reviews\n\n## Other reviews\n' +
-              patchReviewFor(GYPFILE_PATCH).replace('## Dependency reviews\n', ''),
-            false,
+              review.replace('## Dependency reviews\n', ''),
+            missingReview,
           ],
           [
             'gypfile with a malformed hash line',
-            patchReviewFor(GYPFILE_PATCH).replace('SHA-256:', 'SHA-256: '),
-            false,
+            review.replace('SHA-256:', 'SHA-256: '),
+            wrongFormat,
           ],
-          [
-            'gypfile with no review entry',
-            patchReviewFor(GYPFILE_PATCH).replace('### Fixture\n', ''),
-            false,
-          ],
+          ['gypfile with no review entry', review.replace('### pkg 1.0.0\n', ''), missingReview],
           [
             'gypfile with no Patch bullet',
-            patchReviewFor(GYPFILE_PATCH).replace('- **Patch.** Fixture patch.\n', ''),
-            false,
+            review.replace('- **Patch.** `patches/pkg@1.0.0.patch` Fixture patch.\n', ''),
+            'SECURITY.md:6: ' + misplacedDigest,
           ],
-          [
-            'gypfile with a fenced review',
-            '```md\n' + patchReviewFor(GYPFILE_PATCH) + '```\n',
-            false,
-          ],
+          ['gypfile with a fenced review', '```md\n' + review + '```\n', missingSection],
           [
             'gypfile with an unclosed fence after a byte order mark',
-            '\uFEFF```\n' + patchReviewFor(GYPFILE_PATCH),
-            false,
+            '\uFEFF```\n' + review,
+            'SECURITY.md:1: ambiguous character',
           ],
           [
             'gypfile with review-like text in an HTML block',
-            '<pre>\n' + patchReviewFor(GYPFILE_PATCH) + '</pre>\n',
-            false,
+            '<pre>\n' + review + '</pre>\n',
+            missingSection,
           ],
-          [
-            'gypfile with a commented review',
-            '<!--\n' + patchReviewFor(GYPFILE_PATCH) + '-->\n',
-            false,
-          ],
-          [
-            'gypfile with an oversized review',
-            patchReviewFor(GYPFILE_PATCH) + 'x'.repeat(1024 * 1024),
-            false,
-          ],
-          ['gypfile with an unreadable review', patchReviewFor(GYPFILE_PATCH), true],
+          ['gypfile with a commented review', '<!--\n' + review + '-->\n', missingSection],
+          ['gypfile with an oversized review', review + 'x'.repeat(1024 * 1024), unreadable],
+          ['gypfile with an unreadable review', review, unreadable, true],
           [
             'gypfile with a duplicate Dependency reviews section',
-            patchReviewFor(GYPFILE_PATCH) + '\n## Dependency reviews\n',
-            false,
+            review + '\n## Dependency reviews\n',
+            'SECURITY.md:9: duplicate Dependency reviews section',
+          ],
+          [
+            'gypfile with a malformed digest indent',
+            review.replace('  Reviewed', '   Reviewed'),
+            wrongFormat,
+          ],
+          [
+            'gypfile with a duplicate digest in the Patch bullet',
+            review + '\n' + review.slice(review.indexOf('  Reviewed')),
+            'SECURITY.md:9: duplicate reviewed digest',
           ],
           ...[
-            ['a setext level-2 heading', 'Not reviews\n-----------\n\n'],
-            ['a setext level-1 heading', 'Not reviews\n===========\n\n'],
-            ['a level-1 heading', '# Elsewhere\n\n'],
-            ['a tab-separated level-2 heading', '##\tOther\n\n'],
-            ['an indented level-2 heading', ' ## Other\n\n'],
-            ['an indented level-3 heading', ' ### Other\n\n'],
-            ['a level-1 heading in a list item', '- Item\n\n    # Elsewhere\n\n'],
-          ].map(([heading, headingText]): [string, string, boolean] => [
+            ['a setext level-2 heading', 'Not reviews\n-----------\n\n', '6'],
+            ['a setext level-1 heading', 'Not reviews\n===========\n\n', '6'],
+            ['a level-1 heading', '# Elsewhere\n\n', '5'],
+            ['a tab-separated level-2 heading', '##\tOther\n\n', '5'],
+            ['an indented level-2 heading', ' ## Other\n\n', '5'],
+            ['an indented level-3 heading', ' ### Other\n\n', '5'],
+            ['a level-1 heading in a list item', '- Item\n\n    # Elsewhere\n\n', '7'],
+          ].map(([heading, headingText, line]): [string, string, string] => [
             `gypfile with a hash after ${heading} inside the review entry`,
-            patchReviewFor(GYPFILE_PATCH).replace(
-              '### Fixture\n\n',
-              `### Fixture\n\n${headingText}`,
-            ),
-            false,
+            review.replace('### pkg 1.0.0\n\n', `### pkg 1.0.0\n\n${headingText}`),
+            'SECURITY.md:' + line + ': unexpected heading',
           ]),
           ...[
             ['a lone carriage return', '\r'],
             ['a next-line character', '\u0085'],
-          ].map(([lineBreak, character]): [string, string, boolean] => [
+          ].map(([lineBreak, character]): [string, string, string] => [
             `gypfile with ${lineBreak} in the Patch bullet`,
-            patchReviewFor(GYPFILE_PATCH).replace(
-              'Fixture patch.\n',
-              `Fixture patch.${character}# Elsewhere\n`,
-            ),
-            false,
+            review.replace('Fixture patch.\n', `Fixture patch.${character}# Elsewhere\n`),
+            'SECURITY.md:5: ' + unsupported,
           ]),
           ...[
             ['a line separator', '\u2028'],
             ['a paragraph separator', '\u2029'],
-          ].map(([lineBreak, character]): [string, string, boolean] => [
+          ].map(([lineBreak, character]): [string, string, string] => [
             `gypfile with ${lineBreak} before Dependency reviews`,
-            `## Reporting\n\nSee the notes.${character}${patchReviewFor(GYPFILE_PATCH)}`,
-            false,
+            `## Reporting\n\nSee the notes.${character}${review}`,
+            'SECURITY.md:3: ambiguous character',
           ]),
           ...[
             ['a no-break space', '\u00A0'],
             ['one space', ' '],
-          ].map(([start, character]): [string, string, boolean] => [
+          ].map(([start, character]): [string, string, string] => [
             `gypfile with a hash after a paragraph that starts with ${start}`,
-            patchReviewFor(GYPFILE_PATCH).replace(
+            review.replace(
               'Fixture patch.\n',
               `Fixture patch.\n\n${character}Outside the bullet.\n`,
             ),
-            false,
+            'SECURITY.md:9: ' + misplacedDigest,
           ]),
           ...(
             [
-              ['an indented HTML block', 'Fixture patch.\n    <details>\n\n'],
-              ['an indented fence', 'Fixture patch.\n    ```\n\n'],
-              ['a quote that the hash line continues', 'Fixture patch.\n\n  > Quote\n'],
-            ] satisfies (readonly [string, string])[]
-          ).map(([block, bulletText]): [string, string, boolean] => [
+              [
+                'an indented HTML block',
+                'Fixture patch.\n    <details>\n\n',
+                'SECURITY.md:6: ' + unsupported,
+              ],
+              ['an indented fence', 'Fixture patch.\n    ```\n\n', 'SECURITY.md:6: ' + unsupported],
+              [
+                'a quote that the hash line continues',
+                'Fixture patch.\n\n  > Quote\n',
+                'SECURITY.md:8: digest must be a separate, two-space-indented paragraph',
+              ],
+            ] satisfies (readonly [string, string, string])[]
+          ).map(([block, bulletText, reason]): [string, string, string] => [
             `gypfile with ${block} in the Patch bullet`,
-            patchReviewFor(GYPFILE_PATCH).replace('Fixture patch.\n\n', bulletText),
-            false,
+            review.replace('Fixture patch.\n\n', bulletText),
+            reason,
           ]),
           [
             'gypfile with a hash line that heads a table in the Patch bullet',
-            `${patchReviewFor(GYPFILE_PATCH)}  | - |\n`,
-            false,
+            `${review}  | - |\n`,
+            'SECURITY.md:7: digest must be a separate, two-space-indented paragraph',
           ],
-        ] satisfies [string, string, boolean][]
-      ).map(([change, securityText, unreadableReview]) => ({
+        ] satisfies [string, string, string, boolean?][]
+      ).map(([change, securityText, reason, unreadableReview = false]) => ({
         change,
         patchText: GYPFILE_PATCH,
         expected: [nativeBuildFinding('package.json')],
         securityText,
+        reason,
         unreadableReview,
       })),
       {
@@ -894,22 +1120,24 @@ packages:
         securityText: patchReviewFor(patchText),
         unreadableReview: false,
       })),
-    ])(
-      'reports $change as a high patch finding',
-      async ({ patchText, expected, securityText, unreadableReview }) => {
-        const repoRoot = await createFixtureRepo();
-        await writePatch(repoRoot, patchText);
-        if (securityText !== undefined) {
-          await writeFile(path.join(repoRoot, 'SECURITY.md'), securityText);
-        }
-        if (unreadableReview) {
-          denyReadsOf(path.join(repoRoot, 'SECURITY.md'));
-        }
+    ])('reports $change as a high patch finding', async (fixture) => {
+      const { patchText, expected, securityText, unreadableReview } = fixture;
+      const repoRoot = await createFixtureRepo();
+      await writePatch(repoRoot, patchText);
+      if (securityText !== undefined) {
+        await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+        await writeFile(path.join(repoRoot, 'SECURITY.md'), securityText);
+      }
+      if (unreadableReview) {
+        denyReadsOf(path.join(repoRoot, 'SECURITY.md'));
+      }
 
-        expect(scanRepoForIocs(repoRoot).findings).toEqual(expected);
-        expect(scanPatchesForIocs(repoRoot).findings).toEqual(expected);
-      },
-    );
+      for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+        const { findings } = scan(repoRoot);
+        expect(findings).toEqual(expected);
+        if ('reason' in fixture) expect(findings[0]?.message).toContain(fixture.reason);
+      }
+    });
 
     it('reports a patch hunk that changes the value of an existing lifecycle script', async () => {
       const repoRoot = await createFixtureRepo();
@@ -1522,6 +1750,7 @@ rename to lib/addon.gyp
         const repoRoot = await createFixtureRepo();
         await writePatch(repoRoot, patchText);
         if (securityText !== undefined) {
+          await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
           await writeFile(path.join(repoRoot, 'SECURITY.md'), securityText);
         }
 
@@ -1776,7 +2005,7 @@ rename to lib/addon.gyp
       const text = fs.readFileSync(COMMITTED_WORKSPACE_PATH, 'utf8');
       const targets = jsYamlPatchedTargets(text);
 
-      expect(targets).not.toEqual([]);
+      expect(targets.size).toBeGreaterThan(0);
       expect(readPackageFreePatchedDependencies(text)).toEqual({ kind: 'read', targets });
     });
 
@@ -1808,8 +2037,9 @@ rename to lib/addon.gyp
       ],
       ['a workspace without patchedDependencies', "packages:\n  - '.'\n", []],
     ])('reads %s with the same targets as js-yaml', (_form, text, targets) => {
-      expect(readPackageFreePatchedDependencies(text)).toEqual({ kind: 'read', targets });
-      expect(jsYamlPatchedTargets(text)).toEqual(targets);
+      const expected = jsYamlPatchedTargets(text);
+      expect(readPackageFreePatchedDependencies(text)).toEqual({ kind: 'read', targets: expected });
+      expect([...expected.values()]).toEqual(targets);
     });
 
     it.each([
@@ -1972,8 +2202,9 @@ rename to lib/addon.gyp
         'catalog:\n  zod: "4\npatchedDependencies:\n  other@1.0.0: patches/other.patch\nend: here"\n',
       );
       expect(
-        jsYamlPatchedTargets(fs.readFileSync(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8')),
-      ).toEqual([]);
+        jsYamlPatchedTargets(fs.readFileSync(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8'))
+          .size,
+      ).toBe(0);
 
       expect(scanRepoForIocs(repoRoot).findings).toEqual([readerMismatchFinding()]);
     });
@@ -3187,13 +3418,13 @@ async function writeInstalledManifest(
   );
 }
 
-function jsYamlPatchedTargets(text: string): unknown[] {
+function jsYamlPatchedTargets(text: string): ReadonlyMap<string, unknown> {
   const configuration = parseDependencyConfiguration(text);
-  if (!('patchedDependencies' in configuration)) return [];
+  if (!('patchedDependencies' in configuration)) return new Map();
   const { patchedDependencies } = configuration;
   return typeof patchedDependencies === 'object' && patchedDependencies !== null
-    ? Object.values(patchedDependencies)
-    : [];
+    ? new Map(Object.entries(patchedDependencies))
+    : new Map();
 }
 
 function readerMismatchFinding(): unknown {
@@ -3227,9 +3458,9 @@ async function copyScannerWithoutPackages(): Promise<string> {
 function patchReview(hash: string) {
   return `## Dependency reviews
 
-### Fixture
+### pkg 1.0.0
 
-- **Patch.** Fixture patch.
+- **Patch.** \`patches/pkg@1.0.0.patch\` Fixture patch.
 
   Reviewed patch SHA-256: \`${hash}\`
 `;

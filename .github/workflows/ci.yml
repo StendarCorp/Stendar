@@ -118,6 +118,10 @@ jobs:
         timeout-minutes: 2
         run: node scripts/skills/check-skill-references.ts
 
+      - name: Check the agent context budget and loaders
+        timeout-minutes: 2
+        run: node scripts/security/check-agent-context.ts
+
       - name: Resolve pinned gitleaks
         shell: bash
         run: node scripts/security/gitleaks-artifact.ts linux_x64 --env >> "$GITHUB_ENV"
@@ -215,6 +219,9 @@ jobs:
       - name: Check that the MCP tool list and server instructions did not grow
         run: node scripts/ci/mcp-context-budget.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
+      - name: Check executable verification for changed interfaces
+        run: node scripts/ci/feature-verification.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+
       - name: Check public intake
         run: corepack pnpm check:public-intake
 
@@ -251,6 +258,11 @@ jobs:
           CI_PACKAGES: ${{ steps.scope.outputs.packages }}
         run: node scripts/ci/select-scope.ts --turbo typecheck
 
+      - name: Test the Doctor and MCP documentation against the workspace
+        run: |
+          selected=$(node scripts/ci/select-scope.ts --docs-contracts)
+          if [[ "$selected" == true ]]; then corepack pnpm test:docs-contracts; fi
+
       - name: Lint type-aware affected packages
         env:
           CI_AFFECTED: ${{ steps.scope.outputs.affected }}
@@ -268,6 +280,9 @@ jobs:
       - name: Check dependency licences
         run: corepack pnpm check:licenses
 
+      - name: Check internal Markdown references
+        run: corepack pnpm check:internal-references
+
       - name: Check agent skill sources
         run: corepack pnpm skills:check-sources
 
@@ -276,6 +291,9 @@ jobs:
 
       - name: Test the agent skill sources check
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/skills/check-skill-sources.test.ts
+
+      - name: Test the policy inventory and agent context limits
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/policy-root.test.ts
 
       - name: Check documentation style
         run: corepack pnpm check:docs-style
@@ -592,7 +610,12 @@ jobs:
       - name: Build workspace
         env:
           TURBO_CACHE_MAX_AGE: 7d
-        run: corepack pnpm turbo build ${{ needs.scope.outputs.affected == 'true' && '--affected' || '' }}
+        run: |
+          if [[ "${{ needs.scope.outputs.affected == 'true' }}" == true ]]; then
+            corepack pnpm turbo build --affected
+          else
+            corepack pnpm turbo build
+          fi
 
       - name: Assert native bindings load
         if: needs.scope.outputs.runtime == 'true'

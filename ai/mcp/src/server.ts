@@ -858,6 +858,15 @@ const scopedOperation = (
   operationId: OperationReference['operationId'],
 ) => capabilities.operations.find((entry) => entry.operationId === operationId);
 
+export const operationToolEntries = [
+  [EXCHANGE_PLAN_TOOL, exchangePlanContract.operationId],
+  [PLAN_PROPOSE_TOOL, actionProposeContract.operationId],
+  [CONTROL_REQUEST_TOOL, controlChangeCreateContract.operationId],
+  [CONNECTION_REQUEST_TOOL, enrollmentRequestCreateContract.operationId],
+  [ACTION_CANCEL_TOOL, actionCancelContract.operationId],
+  [EMERGENCY_STOP_TOOL, emergencyStopContract.operationId],
+] as const;
+
 const operationEntry = (
   capabilities: Capabilities,
   tool: ToolName,
@@ -1146,16 +1155,9 @@ const reportCapabilities = async (
           restoringUnit: null,
           blocker: null,
         },
-        operationEntry(capabilities, EXCHANGE_PLAN_TOOL, exchangePlanContract.operationId),
-        operationEntry(capabilities, PLAN_PROPOSE_TOOL, actionProposeContract.operationId),
-        operationEntry(capabilities, CONTROL_REQUEST_TOOL, controlChangeCreateContract.operationId),
-        operationEntry(
-          capabilities,
-          CONNECTION_REQUEST_TOOL,
-          enrollmentRequestCreateContract.operationId,
+        ...operationToolEntries.map(([tool, operation]) =>
+          operationEntry(capabilities, tool, operation),
         ),
-        operationEntry(capabilities, ACTION_CANCEL_TOOL, actionCancelContract.operationId),
-        operationEntry(capabilities, EMERGENCY_STOP_TOOL, emergencyStopContract.operationId),
       ],
       families: status.value.families,
     },

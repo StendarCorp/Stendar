@@ -18,7 +18,7 @@ Never report a security vulnerability in an issue or a pull request. Follow [SEC
 
 1. For anything larger than a small fix, open an issue first. Describe the problem, not only the change you want. A maintainer answers whether a pull request would be accepted.
 2. Fork [StendarCorp/Stendar](https://github.com/StendarCorp/Stendar), where development happens, and open your pull request against its `main` branch.
-3. Follow the product principles and repository rules in [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md), whether you write the change yourself or with a coding agent. Its "Setup and delivery" section is the maintainers' own process and does not apply to you. Commit under your own name.
+3. Follow the product principles and repository rules in [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md), whether you write the change yourself or with a coding agent. Maintainers handle review assignments and merge queue admission. Commit under your own name.
 4. Fill in the pull request template, including the checks you ran and what they printed.
 5. Sign the contributor licence agreement when the bot asks.
 

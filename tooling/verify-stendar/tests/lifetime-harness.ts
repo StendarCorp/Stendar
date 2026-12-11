@@ -24,7 +24,6 @@ const hold: ScenarioModule = {
   name: 'hold',
   invariantIds: ['hold-steady'],
   prerequisites: [],
-  entrypoints: ['fake-daemon'],
   applicability: {
     local: true,
     ci: ['ubuntu'],

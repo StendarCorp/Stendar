@@ -29,7 +29,6 @@ import { runCliAtTerminal, verdict } from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { TerminalResult } from '../terminal-driver.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry } from '../types.js';
 
 const pairedPhoneInvariants = [
   'paired-phone-relay-enabled',
@@ -1223,7 +1222,6 @@ export const pairedPhoneScenario: ScenarioModule = {
   name: 'paired-phone',
   invariantIds: pairedPhoneInvariants,
   prerequisites: ['daemon-and-doctor'],
-  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

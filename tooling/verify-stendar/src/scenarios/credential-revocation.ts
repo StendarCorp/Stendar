@@ -5,7 +5,6 @@ import { composedClient } from '../composed-client.js';
 import { failed, passed } from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry } from '../types.js';
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/u);
 const operationReferenceSchema = z
@@ -194,7 +193,6 @@ export const credentialRevocationScenario: ScenarioModule = {
     'credential-restart-persistence',
   ],
   prerequisites: ['daemon-and-doctor'],
-  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

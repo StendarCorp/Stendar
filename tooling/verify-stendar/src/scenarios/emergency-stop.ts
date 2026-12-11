@@ -2,7 +2,6 @@ import { z } from 'zod';
 
 import { unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import {
   agentPrincipalId,
   auditEventTypes,
@@ -424,7 +423,6 @@ export const emergencyStopScenario: ScenarioModule = {
     'emergency-audit-final-chain',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

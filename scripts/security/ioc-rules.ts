@@ -42,7 +42,7 @@ export type IocScanResult<Metadata> = {
 
 export type PackageFreePatchedDependencies =
   | { readonly kind: 'unreadable'; readonly line: number }
-  | { readonly kind: 'read'; readonly targets: string[] };
+  | { readonly kind: 'read'; readonly targets: ReadonlyMap<string, string> };
 
 type DropperMatch = {
   readonly ruleId: string;
@@ -136,9 +136,7 @@ const HUNK_LINE_SIDES: { readonly [prefix: string]: 'added' | 'removed' } = {
 };
 const MARKDOWN_HEADING_LINE = /^[ \t]*(?:#{1,6}(?:[ \t]|$)|=+[ \t]*$|-+[ \t]*$)/;
 const REVIEW_ENTRY_HEADING = /^### \S.*$/;
-const REVIEW_PREFIX_UNREADABLE =
-  /^ {0,3}(?:`{3}`*|~{3}~*|<)|<!--|-->|[\u0000\r\u0085\u2028\u2029\uFEFF\uFFFD]/m;
-const REVIEW_SECTION_UNREADABLE = /<|`{3}|~{3}/;
+const REVIEW_SECTION_UNREADABLE = /<|`{3}|~{3}|[\u0000\r\u0085\u2028\u2029\uFEFF\uFFFD]/u;
 const LINE_OUTSIDE_LIST_ITEM_CONTENT = /^ ?[^ \t]/;
 const BLANK_LINE = /^[ \t]*$/;
 const PATCH_LIFECYCLE_MESSAGES: {
@@ -333,8 +331,7 @@ export function scanPatchesForIocs(repoRoot: string): IocScanResult<{ readonly r
       }),
     );
   }
-  const targets =
-    workspace?.kind === 'read' ? workspace.targets.map((target) => path.resolve(root, target)) : [];
+  const targets = workspace?.kind === 'read' ? workspace.targets : new Map<string, string>();
   findings.push(...scanPatchFiles(root, targets));
   return { findings: dedupeFindings(findings), metadata: { repoRoot: root, skipped: [] } };
 }
@@ -361,10 +358,10 @@ const YAML_NON_STRING_PLAIN_SCALARS = [
 export function readPackageFreePatchedDependencies(
   workspaceYaml: string,
 ): PackageFreePatchedDependencies {
-  const targets: string[] = [];
+  const targets = new Map<string, string>();
   let sawTopLevelKey = false;
   let sawPatchedDependencies = false;
-  let block: { indent: number | null; keys: Set<string> } | null = null;
+  let block: { indent: number | null } | null = null;
 
   for (const [index, rawLine] of workspaceYaml.split('\n').entries()) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
@@ -389,7 +386,7 @@ export function readPackageFreePatchedDependencies(
           return unreadable;
         }
         sawPatchedDependencies = true;
-        block = { indent: null, keys: new Set<string>() };
+        block = { indent: null };
       }
       continue;
     }
@@ -417,14 +414,13 @@ export function readPackageFreePatchedDependencies(
       (block.indent !== null && indent !== block.indent) ||
       key === undefined ||
       target === undefined ||
-      block.keys.has(key) ||
+      targets.has(key) ||
       (plainTarget !== undefined && !isPackageFreePlainString(plainTarget))
     ) {
       return unreadable;
     }
     block.indent = indent;
-    block.keys.add(key);
-    targets.push(target);
+    targets.set(key, target);
   }
 
   return { kind: 'read', targets };
@@ -671,7 +667,7 @@ function detectPackageManifestIocs(relativePath: string, manifest: JsonRecord): 
 
 function scanWorkspaceDependencies(root: string): {
   findings: IocFinding[];
-  patchTargets: string[];
+  patchTargets: ReadonlyMap<string, string>;
 } {
   const relativePath = 'pnpm-workspace.yaml';
   const findings: IocFinding[] = [];
@@ -681,7 +677,7 @@ function scanWorkspaceDependencies(root: string): {
   if (workspace) {
     findings.push(...detectGitAndTarballDependencies(relativePath, workspace));
   }
-  const patchTargets = readPatchedDependencyTargets(root, workspace, relativePath, findings);
+  const patchTargets = readPatchedDependencyTargets(workspace, relativePath, findings);
   if (workspace && read.kind === 'read') {
     findings.push(...crossCheckPackageFreeReader(read.text, workspace, relativePath));
   }
@@ -716,11 +712,13 @@ function crossCheckPackageFreeReader(
   ];
 }
 
-function sameTargets(left: readonly string[], right: readonly string[]): boolean {
-  const sortedRight = [...right].sort();
+function sameTargets(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>,
+): boolean {
   return (
-    left.length === right.length &&
-    [...left].sort().every((target, index) => target === sortedRight[index])
+    left.size === right.size &&
+    [...left].every(([selector, target]) => right.get(selector) === target)
   );
 }
 
@@ -763,27 +761,28 @@ function createConfigurationUnreadableFinding(
 }
 
 function readPatchedDependencyTargets(
-  root: string,
   workspace: JsonRecord | null,
   relativePath: string,
   findings: IocFinding[],
-): string[] {
+): ReadonlyMap<string, string> {
   const { targets, isValid } = patchedDependencyStringTargets(workspace);
   if (!isValid) {
     findings.push(createConfigurationUnreadableFinding(relativePath));
   }
-  return targets.map((target) => path.resolve(root, target));
+  return targets;
 }
 
 function patchedDependencyStringTargets(workspace: JsonRecord | null): {
-  targets: string[];
+  targets: ReadonlyMap<string, string>;
   isValid: boolean;
 } {
   const patchedDependencies = workspace?.patchedDependencies ?? {};
   const isMapping = isRecord(patchedDependencies) && !Array.isArray(patchedDependencies);
-  const values = isMapping ? Object.values(patchedDependencies) : [];
-  const targets = values.filter((target): target is string => typeof target === 'string');
-  return { targets, isValid: isMapping && targets.length === values.length };
+  const entries = isMapping ? Object.entries(patchedDependencies) : [];
+  const targets = new Map(
+    entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  );
+  return { targets, isValid: isMapping && targets.size === entries.length };
 }
 
 function scanLockfile(root: string): IocFinding[] {
@@ -915,7 +914,10 @@ function readRequiredLockfile(
   }
 }
 
-function scanDropperSurfaces(root: string, patchTargets: readonly string[]): IocFinding[] {
+function scanDropperSurfaces(
+  root: string,
+  patchTargets: ReadonlyMap<string, string>,
+): IocFinding[] {
   const findings: IocFinding[] = [];
   const taskWalk = findFiles(root, {
     includeFile: (filePath) =>
@@ -965,16 +967,21 @@ function scanDropperSurfaces(root: string, patchTargets: readonly string[]): Ioc
   return dedupeFindings(findings);
 }
 
-function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFinding[] {
+function scanPatchFiles(root: string, patchTargets: ReadonlyMap<string, string>): IocFinding[] {
   const findings: IocFinding[] = [];
   const patchEntries = findPatchEntries(path.join(root, 'patches'));
-  const reviewedHashes = readReviewedPatchHashes(root);
+  const reviewedPatches = readReviewedPatches(root, patchTargets);
+  const selectorsByPath = new Map<string, string[]>();
+  for (const [selector, target] of patchTargets) {
+    const file = path.resolve(root, target);
+    selectorsByPath.set(file, [...(selectorsByPath.get(file) ?? []), selector]);
+  }
 
   for (const entryPath of patchEntries.unscannable) {
     findings.push(createUnreadableSurfaceFinding(toRepoPath(root, entryPath)));
   }
 
-  for (const filePath of new Set([...patchEntries.files, ...patchTargets])) {
+  for (const filePath of new Set([...patchEntries.files, ...selectorsByPath.keys()])) {
     const relativePath = toRepoPath(root, filePath);
     const read = safeReadFile(filePath);
     if (read.kind === 'unreadable') {
@@ -984,19 +991,21 @@ function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFindi
     const { bytes } = read;
 
     const text = bytes.toString('utf8');
-    const reviewed = reviewedHashes.has(createHash('sha256').update(bytes).digest('hex'));
+    const digest = createHash('sha256').update(bytes).digest('hex');
     findings.push(...dropperPatternFindings(text, relativePath));
     for (const match of detectPatchLifecycleScripts(text)) {
-      if (match.kind === 'gypfile-key' && reviewed) {
-        continue;
-      }
+      const refusal =
+        match.kind === 'gypfile-key'
+          ? patchReviewRefusal(reviewedPatches, selectorsByPath.get(filePath), relativePath, digest)
+          : undefined;
+      if (refusal === null) continue;
       findings.push(
         createFinding({
           severity: 'high',
           type: 'patch-lifecycle-script',
           ruleId: match.ruleId,
           path: relativePath,
-          message: `${relativePath} ${PATCH_LIFECYCLE_MESSAGES[match.kind](match)}`,
+          message: `${relativePath} ${PATCH_LIFECYCLE_MESSAGES[match.kind](match)}${refusal ? '. ' + refusal : ''}`,
           details: { patchedPath: match.patchedPath, scriptName: match.scriptName },
         }),
       );
@@ -1006,48 +1015,218 @@ function scanPatchFiles(root: string, patchTargets: readonly string[]): IocFindi
   return findings;
 }
 
-function readReviewedPatchHashes(root: string): Set<string> {
-  const read = safeReadText(path.join(root, 'SECURITY.md'));
-  const hashes = new Set<string>();
-  if (read.kind === 'unreadable') {
-    return hashes;
+interface PatchApproval {
+  readonly patchPath: string;
+  readonly digest: string;
+  readonly line: number;
+}
+
+type PatchReviews =
+  | { readonly refusal: string }
+  | { readonly sectionLine: number; readonly approvals: ReadonlyMap<string, PatchApproval> };
+
+function patchReviewRefusal(
+  reviews: PatchReviews,
+  selectors: readonly string[] | undefined,
+  file: string,
+  digest: string,
+): string | null {
+  if (!selectors?.length) return 'No package version registers this patch in patchedDependencies';
+  if ('refusal' in reviews) return reviews.refusal;
+  for (const selector of selectors) {
+    const entry = reviews.approvals.get(selector);
+    if (!entry)
+      return `SECURITY.md:${reviews.sectionLine}: missing patch review for a registered package version`;
+    if (entry.patchPath !== file)
+      return `SECURITY.md:${entry.line}: review names a different patch path`;
+    if (entry.digest !== digest)
+      return `SECURITY.md:${entry.line}: reviewed SHA-256 differs from patch bytes`;
   }
-  const { text } = read;
-  const sections = text.replace(/\r\n/g, '\n').split(/^## /m);
-  const reviews = sections.slice(1).filter((section) => section.startsWith('Dependency reviews\n'));
-  if (reviews.length !== 1) {
-    return hashes;
+  return null;
+}
+
+interface ReviewBoundary {
+  readonly indent: string;
+  readonly ends: (line: string) => boolean;
+  readonly ambiguous?: boolean;
+  readonly htmlComment?: boolean;
+}
+
+const htmlCommentEnd = /--!?>/u;
+
+const delimitedHtml = [
+  [/^<(?:pre|script|style|textarea)(?=[ \t>]|$)/iu, /<\/(?:pre|script|style|textarea)>/iu],
+  [/^<!--/u, htmlCommentEnd],
+  [/^<\?/u, /\?>/u],
+  [/^<!\[CDATA\[/u, /\]\]>/u],
+  [/^<![A-Z]/u, />/u],
+] as const;
+
+function outsideBlock(line: string): ReviewBoundary | undefined {
+  const indent = /^ {0,3}/u.exec(line)?.[0] ?? '';
+  const start = line.slice(indent.length);
+  const fenceMatch = /^(?:(`{3}`*)[^`]*|(~{3}~*).*)$/u.exec(start);
+  const fence = fenceMatch?.[1] ?? fenceMatch?.[2];
+  if (fence)
+    return {
+      indent,
+      ends: (candidate) => {
+        const marker = /^ {0,3}(`+|~+)[ \t]*$/u.exec(candidate)?.[1];
+        return marker?.startsWith(fence) === true;
+      },
+    };
+  for (const [open, close] of delimitedHtml) {
+    if (open.test(start))
+      return close.test(start)
+        ? undefined
+        : {
+            indent,
+            htmlComment: close === htmlCommentEnd,
+            ends: (candidate) => close.test(candidate),
+          };
   }
-  const review = reviews[0] ?? '';
-  const prefix = sections.slice(0, sections.indexOf(review) + 1).join('## ');
-  if (REVIEW_PREFIX_UNREADABLE.test(prefix) || REVIEW_SECTION_UNREADABLE.test(review)) {
-    return hashes;
+  if (/^<\/?[a-z]/iu.test(start))
+    return { indent, ends: (candidate) => BLANK_LINE.test(candidate), ambiguous: true };
+  return undefined;
+}
+
+function readReviewedPatches(
+  root: string,
+  activePatches: ReadonlyMap<string, string>,
+): PatchReviews {
+  const approvals = new Map<string, PatchApproval>();
+  const file = path.join(root, 'SECURITY.md');
+  try {
+    if (!fs.lstatSync(file).isFile()) return { refusal: 'SECURITY.md must be a regular file' };
+  } catch {
+    return { refusal: 'SECURITY.md is missing or unreadable' };
   }
-  let inEntry = false;
-  let inPatch = false;
-  const lines = review.split('\n');
+  const read = safeReadText(file);
+  if (read.kind === 'unreadable')
+    return { refusal: 'SECURITY.md is unreadable or exceeds the review size limit' };
+  const lines = read.text.replace(/\r\n/gu, '\n').split('\n');
+  let sectionLine = 0;
+  let inSection = false;
+  let block: ReviewBoundary | undefined;
+  const detailsTag = /<\/?details(?=[ \t/>]|$)/iu;
+  const ambiguousDetails = 'ambiguous details tag before the Dependency reviews heading';
+  let detailsDepth = 0;
+  let plainParagraph = true;
+  const lastCandidate = lines.lastIndexOf('## Dependency reviews');
+  let selector: string | undefined;
+  let patchPath: string | undefined;
+  const seen = new Set<string>();
   for (const [index, line] of lines.entries()) {
-    if (MARKDOWN_HEADING_LINE.test(line) && !REVIEW_ENTRY_HEADING.test(line)) {
-      return new Set<string>();
-    }
-    if (line.startsWith('###')) {
-      inEntry = REVIEW_ENTRY_HEADING.test(line);
-      inPatch = false;
-    } else if (LINE_OUTSIDE_LIST_ITEM_CONTENT.test(line)) {
-      inPatch = inEntry && line.startsWith('- **Patch.** ');
-    }
-    if (line.trimStart().startsWith('Reviewed patch SHA-256:')) {
-      const match = line.match(/^  Reviewed patch SHA-256: `([a-f0-9]{64})`$/);
-      const ownParagraph =
-        BLANK_LINE.test(String(lines[index - 1])) && BLANK_LINE.test(lines[index + 1] ?? '');
-      const hash = match?.[1];
-      if (!inPatch || hash === undefined || !ownParagraph) {
-        return new Set<string>();
+    const location = 'SECURITY.md:' + (index + 1) + ': ';
+    if (!sectionLine && /[\u0000\r\u0085\u2028\u2029\uFEFF\uFFFD]/u.test(line))
+      return { refusal: location + 'ambiguous character before the Dependency reviews heading' };
+    if (
+      (block?.htmlComment || (!block && !inSection && /^ {0,3}<!--/u.test(line))) &&
+      htmlCommentEnd.exec(line)?.[0] === '--!>'
+    )
+      return {
+        refusal: location + 'ambiguous HTML comment ending before the Dependency reviews heading',
+      };
+    if (BLANK_LINE.test(line)) plainParagraph = true;
+    if (block) {
+      if (
+        (!BLANK_LINE.test(line) && !line.startsWith(block.indent)) ||
+        (block.ambiguous && (/^ {0,3}(?:`{3}|~{3}|<|## )/u.test(line) || detailsTag.test(line)))
+      )
+        return {
+          refusal: location + 'ambiguous Markdown block before the Dependency reviews heading',
+        };
+      if (block.ends(line)) {
+        if (detailsTag.test(line)) return { refusal: location + ambiguousDetails };
+        block = undefined;
       }
-      hashes.add(hash);
+      continue;
+    }
+    if (line.startsWith('## ')) {
+      if (inSection && index > lastCandidate) break;
+      if (detailsTag.test(line)) return { refusal: location + ambiguousDetails };
+      inSection = line === '## Dependency reviews';
+      if (inSection) {
+        if (detailsDepth)
+          return { refusal: location + 'Dependency reviews must be outside a details element' };
+        if (sectionLine) return { refusal: location + 'duplicate Dependency reviews section' };
+        sectionLine = index + 1;
+      }
+      continue;
+    }
+    if (!inSection) {
+      plainParagraph &&=
+        !line.includes('``') &&
+        !line.includes('\\') &&
+        !/[`<]/u.test(line.replace(/`[^`]*`/gu, ''));
+      if (/^ {0,3}<details(?:[ \t]+[^<>]*)?>[ \t]*$/iu.test(line)) {
+        detailsDepth++;
+      } else if (/^ {0,3}<\/details>[ \t]*$/iu.test(line)) {
+        detailsDepth = Math.max(0, detailsDepth - 1);
+        if (!detailsDepth) block = outsideBlock(line);
+      } else if (detailsDepth && /^ {0,3}<summary>[^<>]*<\/summary>[ \t]*$/iu.test(line)) {
+        continue;
+      } else if (!plainParagraph && detailsTag.test(line)) {
+        return { refusal: location + ambiguousDetails };
+      } else {
+        block = outsideBlock(line);
+      }
+      continue;
+    }
+    if (REVIEW_SECTION_UNREADABLE.test(line))
+      return {
+        refusal: location + 'unsupported markup or control character in Dependency reviews',
+      };
+    if (MARKDOWN_HEADING_LINE.test(line) && !REVIEW_ENTRY_HEADING.test(line))
+      return { refusal: location + 'unexpected heading in Dependency reviews' };
+    if (line.startsWith('###')) {
+      const entry = /^### (\S+) (\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)$/u.exec(line);
+      selector = entry ? `${entry[1]}@${entry[2]}` : undefined;
+      patchPath = undefined;
+      if (selector) {
+        if (seen.has(selector))
+          return { refusal: location + 'duplicate package version in Dependency reviews' };
+        seen.add(selector);
+      }
+    } else if (LINE_OUTSIDE_LIST_ITEM_CONTENT.test(line)) {
+      patchPath = selector ? /^- \*\*Patch\.\*\* `([^`]+)` \S/u.exec(line)?.[1] : undefined;
+      if (
+        patchPath &&
+        (path.win32.parse(patchPath).root !== '' ||
+          patchPath.includes('\\') ||
+          patchPath.split('/').includes('..'))
+      )
+        return {
+          refusal: location + 'Patch must name a repository-relative path without parent traversal',
+        };
+    }
+    if (
+      selector &&
+      activePatches.has(selector) &&
+      line.trimStart().startsWith('Reviewed patch SHA-256:')
+    ) {
+      if (!patchPath)
+        return {
+          refusal: location + 'digest must belong to a Patch bullet with its path and explanation',
+        };
+      const hash = /^  Reviewed patch SHA-256: `([a-f0-9]{64})`$/u.exec(line)?.[1];
+      if (
+        !hash ||
+        !BLANK_LINE.test(lines[index - 1] ?? '') ||
+        !BLANK_LINE.test(lines[index + 1] ?? '')
+      )
+        return {
+          refusal:
+            location +
+            'digest must be a separate, two-space-indented paragraph with a lowercase SHA-256',
+        };
+      if (approvals.has(selector)) return { refusal: location + 'duplicate reviewed digest' };
+      approvals.set(selector, { patchPath, digest: hash, line: index + 1 });
     }
   }
-  return hashes;
+  if (!sectionLine)
+    return { refusal: 'SECURITY.md:1: missing top-level Dependency reviews section' };
+  return { sectionLine, approvals };
 }
 
 function dropperPatternFindings(text: string, relativePath: string): IocFinding[] {

@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
   makeOperationDispatcher,
@@ -14,9 +13,10 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import type { DoctorCauseRow } from '@stendar/control/doctor';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
-import { doctorHostRows } from '../../../../interfaces/cli/src/integration/index.ts';
-import { makeDoctorPartSources } from '../../src/composition/daemon.js';
-import { recordOf } from './composition-harness.js';
+import { doctorHostRows } from '../../interfaces/cli/src/integration/index.ts';
+import { makeDoctorPartSources } from '../../apps/local-runtime/src/composition/doctor-part-sources.js';
+
+import { readDocsPage } from './docs-pages.ts';
 
 const secretText =
   'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
@@ -70,6 +70,12 @@ const agentHoldingEveryRowScope = VerifiedPrincipalContextSchema.parse({
   ],
 });
 
+const readDoctorResult = Schema.decodeUnknownSync(
+  Schema.Struct({
+    output: Schema.Struct({ parts: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) }),
+  }),
+);
+
 const renderedPart = async (row: DoctorCauseRow, principal: VerifiedPrincipalContext) => {
   const registry = makeOperationRegistry([
     makeDoctorReadOperation({
@@ -116,9 +122,7 @@ const renderedPart = async (row: DoctorCauseRow, principal: VerifiedPrincipalCon
       }),
     }),
   );
-  const parts = recordOf(recordOf(result)?.output)?.parts;
-  if (!Array.isArray(parts)) throw new Error(`${row.cause} rendered ${JSON.stringify(result)}`);
-  return parts.map((part) => recordOf(part) ?? {})[0];
+  return readDoctorResult(result).output.parts[0];
 };
 
 describe('registered doctor cause rows', () => {
@@ -142,10 +146,7 @@ describe('registered doctor cause rows', () => {
   });
 });
 
-const troubleshootingPage = readFileSync(
-  new URL('../../../../docs/src/content/docs/guides/troubleshooting.md', import.meta.url),
-  'utf8',
-);
+const troubleshootingPage = readDocsPage('guides/troubleshooting.md');
 
 const causeTableHeader = 'Cause|Needs action|Next step|Needs a secret';
 

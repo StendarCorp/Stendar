@@ -1,7 +1,11 @@
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { relevantSpecifications, specificationFor } from '../../formal/check.ts';
+import {
+  relevantSpecifications,
+  reproducedViolations,
+  specificationFor,
+} from '../../formal/check.ts';
 import { driftProblem, MODELS } from '../../formal/drift.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
@@ -19,6 +23,10 @@ describe('the formal models and the code each one describes', () => {
       .filter((file) => file.endsWith('.cfg'))
       .map((file) => file.slice(0, -'.cfg'.length));
 
+    expect(MODELS.flatMap(({ configurations: listed }) => [...listed]).toSorted()).toEqual(
+      configurations.toSorted(),
+    );
+
     const owners = (name: string) =>
       MODELS.filter(({ configurations: listed }) => listed.some((entry) => entry === name)).map(
         ({ model }) => model.slice('formal/'.length),
@@ -26,6 +34,16 @@ describe('the formal models and the code each one describes', () => {
 
     expect(configurations.map((name) => [name, owners(name)])).toEqual(
       configurations.map((name) => [name, [specificationFor(name)]]),
+    );
+  });
+
+  it('assigns an expected TLC violation to every reproduction configuration', () => {
+    const directory = resolve(root, 'formal/configs');
+    const reproductions = readdirSync(directory).filter(
+      (file) => file.startsWith('repro-') && file.endsWith('.cfg'),
+    );
+    expect(Object.keys(reproducedViolations).toSorted()).toEqual(
+      reproductions.map((file) => file.slice(0, -4)).toSorted(),
     );
   });
 

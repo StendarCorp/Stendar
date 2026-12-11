@@ -12,7 +12,6 @@ import {
 } from '../mcp-stdio-client.js';
 import { verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
 import { exchangeProtocol, scratchMcpLaunch, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const performanceRevision = 'stendar-performance.v1';
@@ -368,7 +367,6 @@ export const performanceBudgetsScenario: ScenarioModule = {
   name: 'performance-budgets',
   invariantIds: performanceInvariants,
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry, builtMcpEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

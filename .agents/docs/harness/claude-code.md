@@ -1,6 +1,6 @@
 # pstack in Claude Code
 
-pstack skills use their own tool, field, model, and path names. In Claude Code, read this file once per session, then map each pstack name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/`. If a pstack field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
+pstack skills use their own tool, field, model, and path names. In Claude Code, read this file once per session, then map each pstack name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/`. In Stendar, that folder is `.agents/`. If a pstack field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
 
 ## Tools
 
@@ -9,7 +9,7 @@ pstack skills use their own tool, field, model, and path names. In Claude Code, 
 | `Task`                                                     | `Agent`                                                                                                                                                         |
 | `AskQuestion`                                              | `AskUserQuestion`. In `-p` mode it is absent, so ask in plain text.                                                                                             |
 | Open a todolist, or copy steps into the todolist tool      | Use `TodoWrite` if the session offers it. Otherwise keep the list in your reply and update it at each phase.                                                    |
-| Run another pstack skill (`/name` or "the **name** skill") | `Read` `<pstack>/skills/<name>/SKILL.md` and follow it. The `Skill` tool refuses most pstack skills. When you tell the user to type it, write `/pstack:<name>`. |
+| Run another pstack skill (`/name` or "the **name** skill") | `Read` `<pstack>/skills/<name>/SKILL.md` and follow it. Most pstack skills disable automatic invocation. When showing a project slash command, write `/<name>`. |
 | `Grep`, `Glob`                                             | `Bash` with `rg` when the session has no `Grep` or `Glob`.                                                                                                      |
 
 ## Subagent fields
@@ -17,8 +17,8 @@ pstack skills use their own tool, field, model, and path names. In Claude Code, 
 | pstack                                     | Claude Code                                                                                                                                                                        |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `subagent_type: generalPurpose`            | `subagent_type: "general-purpose"`                                                                                                                                                 |
-| `poteto-agent`, `comment-sicko`            | `pstack:poteto-agent`, `pstack:comment-sicko`                                                                                                                                      |
-| The `model:` line in `poteto-agent`'s file | It holds a pstack model slug. Pass `model` and `effort` on every `Agent` call that spawns `pstack:poteto-agent`, mapped with the Models table, so that slug never reaches the API. |
+| `poteto-agent`, `comment-sicko`            | Use the project agents `poteto-agent` and `comment-sicko`.                                                                                                                         |
+| The `model:` line in `poteto-agent`'s file | It holds a pstack model slug. Pass `model` and `effort` on every `Agent` call that spawns the local `poteto-agent`, mapped by the Models table, so the slug never reaches the API. |
 | `readonly: true`                           | `subagent_type: "Explore"`. It keeps `Bash`, so the brief also says "do not edit files", and you check `git status` afterward.                                                     |
 | `readonly: false`                          | `general-purpose`. It keeps the session's MCP servers.                                                                                                                             |
 | `environment: "cloud"`                     | `isolation: "worktree"`. Name the branch or commit the worker checks out.                                                                                                          |

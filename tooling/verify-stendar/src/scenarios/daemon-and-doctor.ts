@@ -19,7 +19,6 @@ import {
 } from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry } from '../types.js';
 
 const statusSchema = z.union([
   z.object({
@@ -309,7 +308,6 @@ export const daemonAndDoctorScenario: ScenarioModule = {
     'daemon-start-before-setup-refused',
   ],
   prerequisites: [],
-  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

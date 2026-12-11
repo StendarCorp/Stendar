@@ -12,7 +12,7 @@ Only a reviewer that did not author the change runs this procedure. That reviewe
 
 Default to parallel reviewers when independent breadth is useful and delegation is permitted. The limit on nested delegation in [Delegation and operating safety](../../../AGENTS.md#delegation-and-operating-safety) binds the reviewer slices, not the agent that requests the review. When delegation is disproportionate, unavailable, or forbidden, run both axes directly and report them separately. Identify that result as a direct review, not an independent review, and record why delegation was unavailable.
 
-Read root `AGENTS.md` before reviewing. Its [Engineering](../../../AGENTS.md#engineering) section is the canonical engineering policy for both review axes. Read `.agents/docs/issue-tracker.md` for GitHub operations. Missing required instructions are a blocker, not a reason to install personal setup skills.
+Read the [root instructions](../../../AGENTS.md), [engineering review standards](../../docs/engineering-review.md) and [secure coding rules](../../../SECURITY.md#secure-coding) before reviewing. Read the [issue tracker guide](../../docs/issue-tracker.md) for GitHub operations.
 
 ## Process
 
@@ -40,7 +40,7 @@ If no source was supplied, inspect issue references in the selected commits thro
 
 ### 3. Identify the standards sources
 
-Use the Engineering section of root `AGENTS.md` as the engineering authority. Read applicable canonical documents it points to and the repository checks. Older prose does not override it. The Setup and delivery section supplies setup and delivery instructions, not a competing engineering standard.
+Apply the standards to the changed contracts and consult the checks they reference. For merge admission and queue evidence, follow [maintainer delivery](../../docs/maintainer-delivery.md).
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below — a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 

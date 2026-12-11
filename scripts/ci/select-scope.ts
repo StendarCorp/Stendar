@@ -36,12 +36,12 @@ const workspaceWideInputs = [
 
 const rootFileReaders = [
   {
-    reads: (file: string) => registrationInventoryInputs.includes(file),
-    packages: ['local-runtime', '@stendar/verification-venue'],
-  },
-  {
     reads: (file: string) => file.startsWith('.agents/skills/verify-stendar/'),
     packages: ['@stendar/verify-stendar'],
+  },
+  {
+    reads: (file: string) => registrationInventoryInputs.includes(file),
+    packages: ['local-runtime', '@stendar/verification-venue'],
   },
 ];
 
@@ -348,6 +348,35 @@ function affectedCommits(): { readonly base: string; readonly head: string } {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv[2] === '--docs-contracts') {
+    let selected = false;
+    if (process.env.GITHUB_EVENT_NAME !== 'merge_group') {
+      const { base, head } = affectedCommits();
+      const query = execFileSync(
+        'corepack',
+        [
+          'pnpm',
+          'exec',
+          'turbo',
+          'query',
+          'affected',
+          '--tasks',
+          'test:docs-contracts',
+          '--base',
+          base,
+          '--head',
+          head,
+        ],
+        { encoding: 'utf8' },
+      );
+      const schema = Schema.Struct({
+        data: Schema.Struct({ affectedTasks: Schema.Struct({ length: Schema.Number }) }),
+      });
+      selected = Schema.decodeUnknownSync(schema)(JSON.parse(query)).data.affectedTasks.length > 0;
+    }
+    process.stdout.write(`${selected}\n`);
+    process.exit(0);
+  }
   if (process.argv[2] === '--check') {
     const args = staticCheckArguments(
       String(process.argv[3]),

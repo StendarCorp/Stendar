@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
+import { operationToolEntries } from '../../ai/mcp/src/server.ts';
 import { docsPages, readDocsPage } from './docs-pages.ts';
 
 const repositoryRoot = new URL('../../', import.meta.url);
@@ -133,6 +134,17 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
     for (const { file, text } of pages) {
       expect(listedTools(text).toSorted(), file).toEqual(agentTools.toSorted());
       for (const name of appOnlyTools) expect(text, file).toContain(`\`${name}\``);
+    }
+  });
+
+  it('names the runtime operation advertised for each operation-backed tool in its guide row', () => {
+    const rows = new Map(
+      [...readDocsPage(toolListOwner).matchAll(/^\|\s*`(stendar_[a-z_]+)`\s*\|([^|]*)\|/gmu)].map(
+        ([, tool, description]) => [tool, description],
+      ),
+    );
+    for (const [tool, operation] of operationToolEntries) {
+      expect(rows.get(tool), tool).toContain(`\`${operation}\``);
     }
   });
 

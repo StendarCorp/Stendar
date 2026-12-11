@@ -152,7 +152,6 @@ export interface ScenarioModule {
   readonly name: string;
   readonly invariantIds: readonly string[];
   readonly prerequisites: readonly string[];
-  readonly entrypoints: readonly string[];
   readonly applicability: ScenarioApplicability;
   readonly artifacts: readonly string[];
   readonly ownedProcess: 'runner-daemon';

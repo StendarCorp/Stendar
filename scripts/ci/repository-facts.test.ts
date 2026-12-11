@@ -107,6 +107,18 @@ describe('repository fact derivation', () => {
     );
   });
 
+  it('resolves workflow and job directory defaults for steps without an explicit directory', () => {
+    const root = createRepository({
+      '.github/workflows/ci.yml':
+        'defaults: {run: {working-directory: apps/one}}\njobs:\n  first:\n    steps: [{run: pnpm check}]\n  second:\n    defaults: {run: {working-directory: apps/two}}\n    steps: [{run: pnpm check}, {run: pnpm check, working-directory: apps/three}]\n',
+    });
+    expect(
+      deriveCiWorkflows(root)[0]?.jobs.flatMap(({ steps }) =>
+        steps.map((step) => step.workingDirectory),
+      ),
+    ).toEqual(['apps/one', 'apps/two', 'apps/three']);
+  });
+
   it('returns CI workflow jobs and steps as ordered plain data', () => {
     const root = createRepository({
       '.github/workflows/ci.yml':

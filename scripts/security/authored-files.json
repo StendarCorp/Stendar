@@ -116,7 +116,9 @@
       ".github/PULL_REQUEST_TEMPLATE.md",
       ".claude/agents/poteto-agent.md",
       ".claude/agents/comment-sicko.md",
-      ".agents/docs/issue-tracker.md"
+      ".agents/docs/engineering-review.md",
+      ".agents/docs/issue-tracker.md",
+      ".agents/docs/maintainer-delivery.md"
     ],
     "allowedRoots": ["docs", ".agents/skills"],
     "packageReadmeName": "README.md"

@@ -193,7 +193,7 @@ The daemon records a valid card answer as the assigned human's decision. App-onl
 
 ## Public boundary
 
-Do not publish this package or document npm install instructions. [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md#repository-destinations) owns distribution rules.
+The release includes the `stendar-mcp-stdio` executable. The npm package is private.
 
 ## Documentation
 
