@@ -11,7 +11,6 @@ import {
 } from '@stendar/client-protocol/installation';
 import {
   DOCTOR_READ_OPERATION,
-  DOCTOR_SECRET_STEP_TEXT,
   type DoctorCauseRow,
   type DoctorPart,
   type DoctorPartObservation,
@@ -86,6 +85,15 @@ const keepAliveStep = plainStep(
 
 const rotateRemoteToken =
   'Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install)';
+
+const loginRefusedRow = hostRow({
+  partKind: 'login',
+  cause: 'login_refused',
+  needsAction: true,
+  step: secretStep(
+    'Run `stendar doctor` again. If the login is refused again, send this report to support.',
+  ),
+});
 
 export const doctorHostRows: readonly DoctorCauseRow[] = [
   hostRow({ partKind: 'node', cause: 'node_supported', needsAction: false, step: null }),
@@ -342,14 +350,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     needsAction: true,
     step: supportStep,
   }),
-  hostRow({
-    partKind: 'login',
-    cause: 'login_refused',
-    needsAction: true,
-    step: secretStep(
-      'Run `stendar doctor` again. If the login is refused again, send this report to support.',
-    ),
-  }),
+  loginRefusedRow,
   hostRow({
     partKind: 'start_failure',
     cause: 'unlock_passphrase_rejected',
@@ -963,13 +964,11 @@ export const doctorReportParts = (
       return [...hostParts, ...daemon.parts];
     case 'refused':
     case 'terminal-required': {
-      const part = renderHostPart({ cause: 'login_refused', state: 'refused' });
-      return [
-        ...hostParts,
+      const row =
         daemon.kind === 'terminal-required'
-          ? { ...part, step: `Run \`stendar doctor\` again. ${DOCTOR_SECRET_STEP_TEXT}` }
-          : part,
-      ];
+          ? { ...loginRefusedRow, step: secretStep('Run `stendar doctor` again.') }
+          : loginRefusedRow;
+      return [...hostParts, renderDoctorPart(row, { cause: row.cause, state: 'refused' }, 'human')];
     }
     case 'unread':
       return [...hostParts];
