@@ -52,7 +52,7 @@ Findings have three severities. Severity orders the report. It does not decide w
 
 **Ready / ship only when every finding about the change is fixed in the same PR.** That includes a Minor. An item that is not a real defect is dropped, not kept as a note. There is no "ship despite these findings" outcome.
 
-A bug that [pull request delivery](../../../AGENTS.md#pull-request-delivery) step 2 sends to its own bug issue is not a finding against the PR. List it under "Pre-existing bugs". Sort each one by the alpha bar in [Verification and review](../../../AGENTS.md#verification-and-review).
+A bug that [pull request delivery](../../../AGENTS.md#pull-request-delivery) step 2 sends to its own bug issue is not a finding against the PR. List it under "Pre-existing bugs".
 
 ## What to hunt
 
