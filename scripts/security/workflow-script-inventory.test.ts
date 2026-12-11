@@ -159,6 +159,8 @@ describe('workflow script inventory', () => {
     'env -u MODE CI=true node doc.ts',
     "bash -c 'node doc.ts'",
     "bash -c -e 'node doc.ts'",
+    "bash -c +e 'node doc.ts'",
+    "bash +e -c 'node doc.ts'",
     "bash -lc 'node doc.ts'",
     "bash -c -- 'node doc.ts'",
     "sh -ec 'pnpm tsx doc.ts'",

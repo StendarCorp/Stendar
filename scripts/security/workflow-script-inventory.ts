@@ -319,10 +319,11 @@ export function workflowScriptReferences(
     } else if (command === 'bash' || command === 'sh') {
       let commandString = false;
       let stdin = false;
-      while (words[0]?.startsWith('-')) {
+      while (words[0] && /^[-+]/u.test(words[0])) {
         const option = words.shift()!;
         if (option === '--' || option === '-') break;
-        if (option === '-o') words.shift();
+        if (/^[-+][oO]$/u.test(option)) words.shift();
+        else if (/^\+[abefhiklmnprtuvxBCEHPT]+$/u.test(option)) continue;
         else if (/^-[abcefhiklmnprstuvxBCEHPT]+$/u.test(option)) {
           commandString ||= option.includes('c');
           stdin ||= option.includes('s');
