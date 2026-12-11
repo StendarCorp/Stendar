@@ -259,7 +259,7 @@ jobs:
         run: node scripts/ci/select-scope.ts --turbo typecheck
 
       - name: Test the Doctor and MCP documentation against the workspace
-        run: corepack pnpm turbo run test:docs-contracts
+        run: corepack pnpm test:docs-contracts
 
       - name: Lint type-aware affected packages
         env:

@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
+import turboManifest from 'turbo/package.json' with { type: 'json' };
 import { forEachChild, parse, type SyntaxNode } from 'unbash';
 import { parseCLI } from 'vitest/node';
 import { posixWord } from '../../control/src/contracts/shell-words.ts';
@@ -46,11 +48,70 @@ function pnpmDirectories(words: string[], directory: string, packages: Packages)
     : [directory];
 }
 
+const decodeTurboPlan = Schema.decodeUnknownSync(
+  Schema.Struct({
+    tasks: Schema.Array(
+      Schema.Struct({
+        directory: Schema.String,
+        task: Schema.String,
+        cliArguments: Schema.Array(Schema.String),
+      }),
+    ),
+  }),
+);
+
+function turboPlanner(root: string) {
+  const binary = fileURLToPath(
+    new URL(turboManifest.bin.turbo, import.meta.resolve('turbo/package.json')),
+  );
+  const cache = new Map<string, ReturnType<typeof decodeTurboPlan>>();
+  return (words: string[], directory: string) => {
+    if (words[0] === 'run') words.shift();
+    const tasks: string[] = [];
+    while (words[0] && /^[\w@/#:-]+$/u.test(words[0]) && !words[0].startsWith('-'))
+      tasks.push(words.shift()!);
+    if (!tasks.length) throw new Error('Expected a literal Turbo task name');
+    const separator = words.indexOf('--');
+    const flags = separator === -1 ? words : words.slice(0, separator);
+    const filters: string[] = [];
+    for (let i = 0; i < flags.length; i++) {
+      if (flags[i] === '--filter') filters.push(flags[++i] ?? '');
+      else if (flags[i]?.startsWith('--filter=')) filters.push(flags[i]!.slice(9));
+    }
+    // Plan all candidate workspaces when CI chooses the filter at runtime.
+    const selectors = filters.some((filter) => /[`$]/u.test(filter))
+      ? []
+      : filters.map((filter) => '--filter=' + filter);
+    const args = [
+      'run',
+      ...tasks,
+      ...selectors,
+      '--dry=json',
+      ...words.slice(separator === -1 ? words.length : separator),
+    ];
+    const key = JSON.stringify([directory, args]);
+    let plan = cache.get(key);
+    if (!plan) {
+      const stdout = execFileSync(process.execPath, [binary, ...args], {
+        cwd: join(root, directory),
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, TURBO_TELEMETRY_DISABLED: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      plan = decodeTurboPlan(JSON.parse(stdout));
+      cache.set(key, plan);
+    }
+    return plan.tasks;
+  };
+}
+
 export function workflowScriptReferences(
   run: string,
   workingDirectory: string,
   scripts: ReadonlySet<string>,
   packages: Packages = new Map(),
+  planTurbo?: ReturnType<typeof turboPlanner>,
 ): string[] {
   const files = new Set<string>();
   const active = new Set<string>();
@@ -68,6 +129,16 @@ export function workflowScriptReferences(
     }
     visit(parse(command));
   }
+  function runScript(path: string, script: string, args: readonly string[]): void {
+    const manifest = packages.get(path);
+    const body = manifest && Object.hasOwn(manifest.scripts, script) && manifest.scripts[script];
+    const key = path + '/' + script;
+    if (body && !active.has(key)) {
+      active.add(key);
+      scan([body, ...args.map(posixWord)].join(' '), path);
+      active.delete(key);
+    }
+  }
   function launch(words: string[], dir: string): void {
     let command = words.shift();
     if (command === 'env' || command === 'exec' || command === 'command') {
@@ -82,21 +153,28 @@ export function workflowScriptReferences(
         for (const path of dirs) launch(words.slice(1), path);
         return;
       }
-      if (words[0] === 'run' || words[0] === 'run-script') words.shift();
+      const explicit = words[0] === 'run' || words[0] === 'run-script';
+      if (explicit) words.shift();
       const script = words.shift();
       if (!script) return;
       for (const path of dirs) {
-        const manifest = packages.get(path);
-        const body =
-          manifest && Object.hasOwn(manifest.scripts, script) && manifest.scripts[script];
-        const key = path + '/' + script;
-        if (body && !active.has(key)) {
-          active.add(key);
-          const args = words.map(posixWord);
-          scan([body, ...args].join(' '), path);
-          active.delete(key);
-        }
+        if (
+          !explicit &&
+          script === 'turbo' &&
+          !Object.hasOwn(packages.get(path)?.scripts ?? {}, script)
+        )
+          launch([script, ...words], path);
+        else runScript(path, script, words);
       }
+      return;
+    }
+    if (command === 'turbo') {
+      for (const task of planTurbo?.(words, dir) ?? [])
+        runScript(task.directory || '.', task.task, task.cliArguments);
+      return;
+    }
+    if (command === 'node' && words[0] === '--run' && words[1]) {
+      runScript(dir, words[1], words[2] === '--' ? words.slice(3) : []);
       return;
     }
     let operands: (string | undefined)[];
@@ -105,7 +183,20 @@ export function workflowScriptReferences(
       operands = options.config ? [options.config, ...filter] : filter;
     } else if (command === 'stryker' && words[0] === 'run') {
       operands = [words[1]];
-    } else if (command && /^(?:node|bash|sh|python3?|source|\.)$/u.test(command)) {
+    } else if (command === 'node' || command === 'tsx') {
+      operands = [];
+      for (let i = 0; i < words.length; i++) {
+        const word = words[i]!;
+        if (word === '-r' || word === '--import' || word === '--require') operands.push(words[++i]);
+        else if (/^--(?:import|require)=/u.test(word))
+          operands.push(word.slice(word.indexOf('=') + 1));
+        else if (['-p', '--print', '-e', '--eval'].includes(word)) break;
+        else if (!word.startsWith('-')) {
+          operands.push(word);
+          break;
+        }
+      }
+    } else if (command && /^(?:bash|sh|python3?|source|\.)$/u.test(command)) {
       operands = [words.find((word) => !word.startsWith('-'))];
     } else {
       operands = [command];
@@ -129,6 +220,7 @@ export function workflowScriptInventoryIssues(root: string): string[] {
   )(JSON.parse(readFileSync(join(root, 'scripts/security/policy-root.json'), 'utf8')));
   const scripts = trackedWorkflowScripts(root);
   const packages = workspaceManifests(root);
+  const planTurbo = turboPlanner(root);
   const missing = new Set<string>();
   for (const { jobs } of deriveCiWorkflows(root)) {
     for (const { steps } of jobs) {
@@ -138,6 +230,7 @@ export function workflowScriptInventoryIssues(root: string): string[] {
           workingDirectory ?? '.',
           scripts,
           packages,
+          planTurbo,
         )) {
           if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
         }

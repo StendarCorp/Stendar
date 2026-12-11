@@ -1,5 +1,14 @@
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { workflowScriptReferences } from './workflow-script-inventory.ts';
+import { Schema } from 'effect';
+import { workspaceManifests } from '../ci/repository-facts.ts';
+import {
+  workflowScriptInventoryIssues,
+  workflowScriptReferences,
+} from './workflow-script-inventory.ts';
 
 describe('workflow script inventory', () => {
   it.each([
@@ -28,6 +37,100 @@ describe('workflow script inventory', () => {
       config,
       ...tests,
     ]);
+  });
+
+  it('reports an unprotected documentation test launched by the repository CI', () => {
+    const repo = resolve(import.meta.dirname, '../..');
+    const root = mkdtempSync(join(tmpdir(), 'workflow-docs-inventory-'));
+    const test = 'tests/integration/docs-mcp-tools.test.ts';
+    try {
+      for (const dir of ['.github/workflows', 'scripts/security', 'tests/integration']) {
+        mkdirSync(join(root, dir), { recursive: true });
+      }
+      for (const file of [
+        'pnpm-workspace.yaml',
+        'pnpm-lock.yaml',
+        'turbo.json',
+        '.github/workflows/ci.yml',
+        ...[...workspaceManifests(repo).keys()].map((dir) => join(dir, 'package.json')),
+      ]) {
+        mkdirSync(join(root, file, '..'), { recursive: true });
+        copyFileSync(join(repo, file), join(root, file));
+      }
+      writeFileSync(join(root, 'scripts/security/policy-root.json'), '{"protectedPaths":[]}');
+      writeFileSync(join(root, test), '');
+      execFileSync('git', ['init', '--quiet'], { cwd: root });
+      execFileSync('git', ['add', '.'], { cwd: root });
+      expect(workflowScriptInventoryIssues(root)).toEqual([
+        `${test}: workflow-launched script is missing from scripts/security/policy-root.json`,
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('inventories Turbo package builds, root tasks and explicitly loaded scripts', () => {
+    const root = mkdtempSync(join(tmpdir(), 'turbo-workflow-inventory-'));
+    const files: Record<string, string> = {
+      'package.json': JSON.stringify({
+        name: 'fixture',
+        private: true,
+        packageManager: Schema.decodeUnknownSync(Schema.Struct({ packageManager: Schema.String }))(
+          JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')),
+        ).packageManager,
+        scripts: { docs: 'node --run publish -- doc.ts', publish: 'node --import ./setup.mjs' },
+      }),
+      'packages/a/package.json': JSON.stringify({
+        name: '@fixture/a',
+        version: '1.0.0',
+        scripts: { build: 'tsx build.ts ignored.ts' },
+      }),
+      'packages/b/package.json': JSON.stringify({
+        name: '@fixture/b',
+        version: '1.0.0',
+        scripts: { build: 'node build.ts', probe: 'node observed.ts' },
+      }),
+      'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+      'pnpm-lock.yaml':
+        "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  packages/a: {}\n  packages/b: {}\n",
+      'turbo.json': JSON.stringify({ tasks: { build: {}, probe: {}, '//#docs': {} } }),
+      '.github/workflows/ci.yml': JSON.stringify({
+        jobs: {
+          check: {
+            steps: [
+              { run: 'corepack pnpm turbo build' },
+              { run: 'pnpm exec turbo run //#docs' },
+              { run: 'pnpm turbo run probe --filter=${{ matrix.package }}' },
+            ],
+          },
+        },
+      }),
+      'scripts/security/policy-root.json': '{"protectedPaths":[]}',
+      'packages/a/build.ts': '',
+      'packages/a/ignored.ts': '',
+      'packages/b/build.ts': '',
+      'packages/b/observed.ts': '',
+      'doc.ts': '',
+      'setup.mjs': '',
+    };
+    try {
+      for (const [file, content] of Object.entries(files)) {
+        mkdirSync(join(root, file, '..'), { recursive: true });
+        writeFileSync(join(root, file), content);
+      }
+      execFileSync('git', ['init', '--quiet'], { cwd: root });
+      execFileSync('git', ['add', '.'], { cwd: root });
+      const missing = workflowScriptInventoryIssues(root).map((issue) => issue.split(':')[0]);
+      expect(missing).toEqual([
+        'doc.ts',
+        'packages/a/build.ts',
+        'packages/b/build.ts',
+        'packages/b/observed.ts',
+        'setup.mjs',
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('only inventories an executed script when other commands use tracked files as data', () => {
