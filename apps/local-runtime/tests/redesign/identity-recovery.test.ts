@@ -12,11 +12,7 @@ import {
 } from '@stendar/control/audit/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
-import {
-  GOVERNANCE_PERSISTENCE_DEFINITIONS,
-  makeGovernanceAcknowledgmentRecords,
-  recordAcknowledgment,
-} from '@stendar/control/governance/assembly';
+import { GOVERNANCE_PERSISTENCE_DEFINITIONS } from '@stendar/control/governance/assembly';
 import { encodePassphrase, humanId, type HumanId } from '@stendar/control/identity';
 import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
@@ -57,23 +53,19 @@ import {
   monotonicEpoch,
   StorageTransactionError,
   type PassphraseDerivationResource,
-  type TransactionContext,
   type TrustedClockResource,
 } from '@stendar/control/resources';
-import type { AuditRecordInput } from '@stendar/control/audit';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
-import { matching } from '../../../../tests/matchers.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
 const replacement = 'replacement-passphrase-1';
-const weakReplacement = 'too-short';
-const shortWarningDigest = 'af042324503d36b54ba39d7fda4c1c864b04cda57accbe551ba523ab822682f4';
+const shortReplacement = 'too-short';
 const start = Date.UTC(2026, 8, 23);
 const runtime = 'runtime-recovery';
 const enrolledHuman = humanId('human-1');
@@ -156,8 +148,6 @@ const withRecovery = async <A>(
     ) => Promise<readonly Readonly<Record<string, unknown>>[]>;
     readonly audit: ReturnType<typeof makeAuditPersistence>;
     readonly failAudit: { current: boolean };
-    readonly acknowledgments: ReturnType<typeof makeGovernanceAcknowledgmentRecords>;
-    readonly failAcknowledgmentAudit: { current: boolean };
   }) => Promise<A>,
   derivationOverride?: {
     readonly derive: (input: {
@@ -278,24 +268,6 @@ const withRecovery = async <A>(
         });
         const audit = makeAuditPersistence({ resource, access });
         const failAudit = { current: false };
-        const failAcknowledgmentAudit = { current: false };
-        const appendAcknowledgmentAudit = (
-          context: TransactionContext,
-          record: AuditRecordInput,
-        ) => {
-          if (failAcknowledgmentAudit.current) {
-            throw new StorageTransactionError({
-              kind: 'operation-failed',
-              cause: new Error('acknowledgment audit append failed'),
-            });
-          }
-          return appendAuditRecord(context, { persistence: audit, record });
-        };
-        const acknowledgments = makeGovernanceAcknowledgmentRecords({
-          resource,
-          access,
-          appendAudit: appendAcknowledgmentAudit,
-        });
         const owner = createRecoveryCodeOwner({
           sessions,
           access,
@@ -312,13 +284,6 @@ const withRecovery = async <A>(
                 },
               },
               record,
-            });
-          },
-          recordAcknowledgment: (context, acknowledgment) => {
-            recordAcknowledgment(context, {
-              access,
-              appendAudit: appendAcknowledgmentAudit,
-              acknowledgment,
             });
           },
         });
@@ -350,8 +315,6 @@ const withRecovery = async <A>(
               ),
             audit,
             failAudit,
-            acknowledgments,
-            failAcknowledgmentAudit,
           }),
         );
       }),
@@ -473,15 +436,9 @@ const recoveryRequest = async (
     readonly revokedAuthenticatorIds?: readonly string[];
     readonly human?: HumanId;
     readonly passphrase?: string;
-    readonly overrideStrengthWarning?: boolean;
   } = {},
 ) => {
-  const {
-    revokedAuthenticatorIds,
-    human = enrolledHuman,
-    passphrase = replacement,
-    overrideStrengthWarning = false,
-  } = options;
+  const { revokedAuthenticatorIds, human = enrolledHuman, passphrase = replacement } = options;
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const clientPublicKey = rawPublicKey(publicKey);
   const namedAuthenticatorId = human;
@@ -497,7 +454,6 @@ const recoveryRequest = async (
       revokedAuthenticatorIds,
       attemptId,
       clientPublicKey,
-      overrideStrengthWarning: overrideStrengthWarning,
     }),
   );
   if (begun.kind !== 'challenge') {
@@ -515,7 +471,6 @@ const recoveryRequest = async (
       humanId: human,
       code,
       replacementPassphrase: passphrase,
-      overrideStrengthWarning: overrideStrengthWarning,
       namedAuthenticatorId,
       revokedAuthenticatorIds,
       expectedCredentialVersion: versions.credentialVersion,
@@ -578,7 +533,6 @@ const malformedRecoveryRequest = (
     clientPublicKey: rawPublicKey(publicKey),
     signature: signBytes(new Uint8Array([1]), privateKey),
     codeSignature: signBytes(new Uint8Array([2]), privateKey),
-    overrideStrengthWarning: false,
   };
 };
 
@@ -1446,126 +1400,56 @@ describe('recovery-code sets', () => {
     });
   });
 
-  it('records one passphrase strength override acknowledgment and its audit record when recovery honors the override, and none on replay', async () => {
-    await withRecovery(async ({ owner, sessions, audit, acknowledgments }) => {
-      const { replaced } = await replaceSet({ owner, sessions }, 0, 'override-create');
+  it('recovers to a nonempty replacement passphrase however short it is', async () => {
+    await withRecovery(async ({ owner, sessions, identity }) => {
+      const { replaced } = await replaceSet({ owner, sessions }, 0, 'short-create');
       const [code] = compactCodes(replaced.codes);
       if (code === undefined) throw new Error('expected a code');
       const { request } = await recoveryRequest(
         owner,
         code,
-        'override-attempt',
+        'short-attempt',
         { credentialVersion: 1, revocationVersion: 0 },
-        { passphrase: weakReplacement, overrideStrengthWarning: true },
+        { passphrase: shortReplacement },
       );
-      const recovered = await Effect.runPromise(owner.recoverAuthenticator(request));
-      if (recovered.kind !== 'recovered') throw new Error(`expected recovery ${recovered.kind}`);
-      expect(await Effect.runPromise(owner.recoverAuthenticator(request))).toEqual(recovered);
-      const stored = await Effect.runPromise(acknowledgments.listAcknowledgments(enrolledHuman));
-      const chain = await Effect.runPromise(audit.readChain({ afterOrdinal: 0, limit: 50 }));
 
-      expect(stored).toEqual([
-        matching.objectContaining({
-          humanId: enrolledHuman,
-          kind: 'passphrase_strength_override',
-          subjectDigest: shortWarningDigest,
-        }),
-      ]);
+      expect(await Effect.runPromise(owner.recoverAuthenticator(request))).toMatchObject({
+        kind: 'recovered',
+      });
       expect(
-        chain.filter((record) => record.eventType === 'governance.acknowledgment.recorded'),
-      ).toEqual([
-        matching.objectContaining({
-          ordinal: stored[0]?.auditOrdinal,
-          scope: 'default',
-          actorId: enrolledHuman,
-          evidence: matching.objectContaining({
-            acknowledgmentId: stored[0]?.id,
-            kind: 'passphrase_strength_override',
-            subjectDigest: shortWarningDigest,
-          }),
-        }),
-      ]);
+        await Effect.runPromise(
+          identity.verifyPassphrase({ humanId: enrolledHuman, secret: shortReplacement }),
+        ),
+      ).toMatchObject({ kind: 'verified', humanId: enrolledHuman });
     });
   });
 
-  it('records no acknowledgment for a recovery whose passphrase raises no strength warning, even when the override is set', async () => {
-    await withRecovery(async ({ owner, sessions, audit, acknowledgments }) => {
-      const { replaced } = await replaceSet({ owner, sessions }, 0, 'no-override-create');
-      const [first, second] = compactCodes(replaced.codes);
-      if (first === undefined || second === undefined) throw new Error('expected two codes');
-      const plain = await Effect.runPromise(
-        owner.recoverAuthenticator(
-          (
-            await recoveryRequest(owner, first, 'no-override-attempt', {
-              credentialVersion: 1,
-              revocationVersion: 0,
-            })
-          ).request,
-        ),
-      );
-      if (plain.kind !== 'recovered') throw new Error(`expected recovery ${plain.kind}`);
-      const unneeded = await Effect.runPromise(
-        owner.recoverAuthenticator(
-          (
-            await recoveryRequest(
-              owner,
-              second,
-              'unneeded-override-attempt',
-              {
-                credentialVersion: plain.credentialVersion,
-                revocationVersion: plain.revocationVersion,
-              },
-              { overrideStrengthWarning: true },
-            )
-          ).request,
-        ),
-      );
-      if (unneeded.kind !== 'recovered') throw new Error(`expected recovery ${unneeded.kind}`);
-      const chain = await Effect.runPromise(audit.readChain({ afterOrdinal: 0, limit: 50 }));
+  it('rolls back the recovery, keeping the code and the old passphrase, when its audit append fails', async () => {
+    await withRecovery(async ({ owner, sessions, identity, audit, failAudit }) => {
+      const { replaced } = await replaceSet({ owner, sessions }, 0, 'rollback-create');
+      const [code] = compactCodes(replaced.codes);
+      if (code === undefined) throw new Error('expected a code');
+      const { request } = await recoveryRequest(owner, code, 'rollback-attempt', {
+        credentialVersion: 1,
+        revocationVersion: 0,
+      });
+      const before = await Effect.runPromise(audit.readChain({ afterOrdinal: 0, limit: 50 }));
+      failAudit.current = true;
 
-      expect(await Effect.runPromise(acknowledgments.listAcknowledgments(enrolledHuman))).toEqual(
-        [],
+      await expect(Effect.runPromise(owner.recoverAuthenticator(request))).rejects.toMatchObject({
+        _tag: 'StorageTransactionError',
+      });
+      expect(await Effect.runPromise(audit.readChain({ afterOrdinal: 0, limit: 50 }))).toEqual(
+        before,
       );
+      expect(await Effect.runPromise(owner.readRemainingRecoveryCodes(enrolledHuman))).toEqual({
+        kind: 'remaining',
+        count: 8,
+      });
       expect(
-        chain.filter((record) => record.eventType === 'governance.acknowledgment.recorded'),
-      ).toEqual([]);
+        await Effect.runPromise(identity.verifyPassphrase({ humanId: enrolledHuman, secret })),
+      ).toMatchObject({ kind: 'verified', humanId: enrolledHuman });
     });
-  });
-
-  it('rolls back the recovery when the override acknowledgment audit append fails', async () => {
-    await withRecovery(
-      async ({ owner, sessions, identity, audit, acknowledgments, failAcknowledgmentAudit }) => {
-        const { replaced } = await replaceSet({ owner, sessions }, 0, 'override-fault-create');
-        const [code] = compactCodes(replaced.codes);
-        if (code === undefined) throw new Error('expected a code');
-        const before = await Effect.runPromise(audit.readChain({ afterOrdinal: 0, limit: 50 }));
-        const { request } = await recoveryRequest(
-          owner,
-          code,
-          'override-fault-attempt',
-          { credentialVersion: 1, revocationVersion: 0 },
-          { passphrase: weakReplacement, overrideStrengthWarning: true },
-        );
-        failAcknowledgmentAudit.current = true;
-
-        await expect(Effect.runPromise(owner.recoverAuthenticator(request))).rejects.toMatchObject({
-          _tag: 'StorageTransactionError',
-        });
-        expect(await Effect.runPromise(acknowledgments.listAcknowledgments(enrolledHuman))).toEqual(
-          [],
-        );
-        expect(await Effect.runPromise(audit.readChain({ afterOrdinal: 0, limit: 50 }))).toEqual(
-          before,
-        );
-        expect(await Effect.runPromise(owner.readRemainingRecoveryCodes(enrolledHuman))).toEqual({
-          kind: 'remaining',
-          count: 8,
-        });
-        expect(
-          await Effect.runPromise(identity.verifyPassphrase({ humanId: enrolledHuman, secret })),
-        ).toMatchObject({ kind: 'verified', humanId: enrolledHuman });
-      },
-    );
   });
 
   it('rejects a revocation set naming another authenticator without consuming a code', async () => {

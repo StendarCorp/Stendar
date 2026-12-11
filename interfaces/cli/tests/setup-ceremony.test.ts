@@ -109,7 +109,6 @@ const choiceTooSmall =
 const harness = fileURLToPath(new URL('./integration-spawn-harness.ts', import.meta.url));
 const daemonDirectory = fileURLToPath(new URL('../../../apps/local-runtime/', import.meta.url));
 const strongPassphrase = 'stendar-setup-passphrase';
-const shortPassphrase = 'setup-pass-14c';
 const unlockPassphrase = 'setup-ceremony-unlock-passphrase';
 let unlockDirectory: string | undefined;
 
@@ -533,13 +532,30 @@ const assignedPendingIssuance = async (paths: {
   return request.id;
 };
 
+const refusingCompletionAsUnlock =
+  (methods: string[] = []): NonNullable<IntegrationRuntime['ceremony']> =>
+  async (endpoint, body) => {
+    methods.push(body.method);
+    if (body.method === 'identity.enrollment.complete') {
+      return {
+        method: body.method,
+        payload: { kind: 'rejected', reason: 'matches-unlock-passphrase' },
+      };
+    }
+    return openInstallationClient(endpoint).ceremony({
+      method: CeremonyMethodSchema.parse(body.method),
+      payload: body.payload,
+    });
+  };
+
 const stoppedAfterRefusedSetup = async (paths: {
   readonly state: string;
   readonly env: NodeJS.ProcessEnv;
 }): Promise<void> => {
   const refused = await run(setupArgs(), {
     env: paths.env,
-    stdin: secretStdin(`${shortPassphrase}\n`),
+    stdin: secretStdin(`${strongPassphrase}\n`),
+    ceremony: refusingCompletionAsUnlock(),
   });
   if (refused.code !== 2) throw new Error(`setup was not refused: ${refused.out}${refused.err}`);
   const stopped = await run(['daemon', 'status'], { env: paths.env, stdin: new UnreadInput() });
@@ -858,61 +874,20 @@ describe('setup and login ceremonies', () => {
     }
   });
 
-  it.each([
-    [
-      'an answer the first choice prompt does not offer',
-      (typedAhead: string): readonly string[] => [`glbal\r${typedAhead}\r${typedAhead}`],
-      'Choose one of global or decline.',
-    ],
-    [
-      'a weak unlock passphrase declined at the strength prompt',
-      (typedAhead: string): readonly string[] => [
-        'global',
-        'decline',
-        'unlock-14-char',
-        'unlock-14-char',
-        `decline\r${typedAhead}\r${typedAhead}`,
-      ],
-      'The unlock passphrase was refused (short).',
-    ],
-  ] as const)(
-    'leaves no copy of a passphrase typed ahead in memory when setup refuses %s',
-    async (_refused, answers, refusal) => {
-      const paths = await layout();
-      const typedAhead = randomBytes(12).toString('hex');
-      const stdin = new AnsweringTerminal(answers(typedAhead));
-      const tracking = trackSecretAllocations(typedAhead);
-      try {
-        const refused = await run(['setup'], { env: paths.env, stdin, stdinIsTTY: true });
-        expect(refused.code, refused.err).toBe(2);
-        expect(refused.err).toContain(refusal);
-        expect(tracking.counts().tracked).toBeGreaterThan(0);
-        expect(tracking.counts().unwiped).toBe(0);
-        expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
-      } finally {
-        tracking.stop();
-        await release(paths);
-      }
-    },
-  );
-
-  it('takes the typing that follows a declined strength warning, so a later read finds none of it', async () => {
+  it('leaves no copy of a passphrase typed ahead in memory when setup refuses an answer the first choice prompt does not offer', async () => {
     const paths = await layout();
-    const stdin = new AnsweringTerminal([
-      'global',
-      'decline',
-      'unlock-14-char',
-      'unlock-14-char',
-      `decline\r${typedAfterAnAnswer}`,
-    ]);
+    const typedAhead = randomBytes(12).toString('hex');
+    const stdin = new AnsweringTerminal([`glbal\r${typedAhead}\r${typedAhead}`]);
+    const tracking = trackSecretAllocations(typedAhead);
     try {
       const refused = await run(['setup'], { env: paths.env, stdin, stdinIsTTY: true });
-
       expect(refused.code, refused.err).toBe(2);
-      expect(refused.err).toContain('The unlock passphrase was refused (short).');
-      expect(leftUnread(stdin)).toBe('');
+      expect(refused.err).toContain('Choose one of global or decline.');
+      expect(tracking.counts().tracked).toBeGreaterThan(0);
+      expect(tracking.counts().unwiped).toBe(0);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
+      tracking.stop();
       await release(paths);
     }
   });
@@ -1915,7 +1890,6 @@ describe('setup and login ceremonies', () => {
       const refused = await run(
         [
           ...setupArgs(),
-          '--accept-login-passphrase',
           '--secret-fd',
           await descriptorFor(paths.root, 'invalid.passphrase', [0x61, 0xff, 0x62]),
         ],
@@ -1992,7 +1966,6 @@ describe('setup and login ceremonies', () => {
       const setup = await run(
         [
           ...setupArgs(),
-          '--accept-login-passphrase',
           '--secret-fd',
           await descriptorFor(paths.root, 'enrolled.passphrase', [0x61, 0xef, 0xbf, 0xbd]),
         ],
@@ -2048,7 +2021,6 @@ describe('setup and login ceremonies', () => {
           await descriptorFor(paths.root, 'refused.code', `${code}\n`),
           '--replacement-fd',
           await descriptorFor(paths.root, 'refused.passphrase', [0x61, 0xff, 0x62]),
-          '--accept-login-passphrase',
         ],
         { env: paths.env, stdin: new UnreadInput() },
       );
@@ -2332,22 +2304,20 @@ describe('setup and login ceremonies', () => {
     const paths = await layout();
     try {
       const methods: string[] = [];
+      const refusing = refusingCompletionAsUnlock(methods);
       const refused = await run(setupArgs(), {
         env: paths.env,
-        stdin: secretStdin(`${shortPassphrase}\n`),
+        stdin: secretStdin(`${strongPassphrase}\n`),
         ceremony: async (endpoint, body) => {
-          methods.push(body.method);
           if (body.method === 'identity.enrollment.cancel') {
+            methods.push(body.method);
             throw new Error('cancel transport failed');
           }
-          return openInstallationClient(endpoint).ceremony({
-            method: CeremonyMethodSchema.parse(body.method),
-            payload: body.payload,
-          });
+          return refusing(endpoint, body);
         },
       });
       expect(refused.code, refused.err).toBe(2);
-      expect(refused.err).toContain('The login passphrase was refused');
+      expect(refused.err).toContain('The unlock passphrase must differ from the login passphrase.');
       expect(refused.err).not.toContain('cancel transport failed');
       expect(methods).toContain('identity.enrollment.cancel');
       const again = await run(setupArgs(), {
@@ -2525,31 +2495,6 @@ describe('setup and login ceremonies', () => {
     }
   });
 
-  it('refuses the unlock passphrase strength override when the warning and its prompt do not fit together, though the prompt fits alone', async () => {
-    const paths = await layout();
-    try {
-      const setup = await run(['setup'], {
-        env: paths.env,
-        stdin: new AnsweringTerminal([
-          'global',
-          'decline',
-          'unlock-14-char',
-          'unlock-14-char',
-          'accept',
-        ]),
-        stdinIsTTY: true,
-        stderrSize: { rows: 1, columns: 80 },
-      });
-      expect(setup.code, setup.err).toBe(2);
-      expect(setup.err).not.toContain('Use this unlock passphrase anyway? [accept/decline] ');
-      expect(setup.err).toContain(choiceTooSmall);
-      expect(existsSync(join(paths.config, 'custody.json'))).toBe(false);
-      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
-    } finally {
-      await release(paths);
-    }
-  }, 180_000);
-
   it('gives up on the route choice prompt that receives no input after the fixed wait, before requesting admission', async () => {
     const paths = await layout();
     try {
@@ -2571,60 +2516,6 @@ describe('setup and login ceremonies', () => {
       await release(paths);
     }
   });
-
-  it('enrolls with the strength override when a terminal user accepts a weak passphrase', async () => {
-    const paths = await layout();
-    try {
-      const setup = await run(['setup'], {
-        env: paths.env,
-        stdin: new AnsweringTerminal([
-          'global',
-          'decline',
-          unlockPassphrase,
-          unlockPassphrase,
-          shortPassphrase,
-          shortPassphrase,
-          'accept',
-        ]),
-        stdinIsTTY: true,
-      });
-      expect(setup.code, setup.err).toBe(0);
-      expect(setup.err).toContain('Use this login passphrase anyway? [accept/decline] ');
-      expect(envelope(setup.out).result).toMatchObject({
-        kind: 'enrolled',
-        strengthOverride: true,
-      });
-      expect(setup.err).not.toContain(shortPassphrase);
-    } finally {
-      await release(paths);
-    }
-  }, 180_000);
-
-  it('refuses the login passphrase strength override when the warning and its prompt do not fit together, though the prompt fits alone', async () => {
-    const paths = await layout();
-    try {
-      const setup = await run(['setup'], {
-        env: paths.env,
-        stdin: new AnsweringTerminal([
-          'global',
-          'decline',
-          unlockPassphrase,
-          unlockPassphrase,
-          shortPassphrase,
-          shortPassphrase,
-          'accept',
-        ]),
-        stdinIsTTY: true,
-        stderrSize: { rows: 1, columns: 80 },
-      });
-      expect(setup.code, setup.err).toBe(2);
-      expect(setup.err).not.toContain('Use this login passphrase anyway? [accept/decline] ');
-      expect(setup.err).toContain(choiceTooSmall);
-      expect(setup.out).not.toContain('"strengthOverride":true');
-    } finally {
-      await release(paths);
-    }
-  }, 180_000);
 
   it('asks for the unlock source on a system install, and takes Enter as unattended start with a sealed key', async () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-setup-unlock-source-'));
@@ -3003,46 +2894,33 @@ describe('setup and login ceremonies', () => {
     }
   }, 180_000);
 
-  it('refuses a 14 character passphrase unless the same attempt accepts the daemon warning', async () => {
-    const refused = await layout();
+  it('enrolls from descriptors with a short login passphrase and a short unlock passphrase, then logs in with the short login passphrase', async () => {
+    const paths = await layout();
     try {
-      const setup = await run(setupArgs(), {
-        env: refused.env,
-        stdin: secretStdin(`${shortPassphrase}\n`),
-      });
-      expect(setup.code, setup.err).toBe(2);
-      expect(setup.err).toContain('Login passphrase strength warning:');
-      expect(setup.err).toContain('short');
-      expect(setup.out).not.toContain(shortPassphrase);
-      expect(envelope(setup.out).result).toMatchObject({ kind: 'command-failed' });
-    } finally {
-      await release(refused);
-    }
-    const accepted = await layout();
-    try {
-      const setup = await run([...setupArgs(), '--accept-login-passphrase'], {
-        env: accepted.env,
-        stdin: secretStdin(`${shortPassphrase}\n`),
-      });
+      const setup = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'decline',
+          '--unlock-secret-fd',
+          unlockFd('unlock-short'),
+          '--automation',
+          '--secret-fd',
+          await descriptorFor(paths.root, 'short.passphrase', 'too-short'),
+        ],
+        { env: paths.env, stdin: new UnreadInput() },
+      );
       expect(setup.code, setup.err).toBe(0);
-      expect(setup.err).toContain('Login passphrase strength warning:');
-      expect(envelope(setup.out).result).toMatchObject({
-        kind: 'enrolled',
-        strengthOverride: true,
+      expect(envelope(setup.out).result).toMatchObject({ kind: 'enrolled' });
+      const loggedIn = await run(['capabilities', '--login', '--automation'], {
+        env: paths.env,
+        stdin: secretStdin('too-short\n'),
       });
-      const acknowledgments = await invokedOutput(
-        accepted,
-        'governance.acknowledgments.list',
-        shortPassphrase,
-      );
-      expect(acknowledgments.kind).toBe('acknowledgments');
-      expect(acknowledgments.acknowledgments).toEqual(
-        matching.arrayContaining([
-          matching.objectContaining({ kind: 'passphrase_strength_override' }),
-        ]),
-      );
+      expect(loggedIn.code, loggedIn.err).toBe(0);
     } finally {
-      await release(accepted);
+      await release(paths);
     }
   }, 180_000);
 
@@ -3545,7 +3423,7 @@ describe('setup and login ceremonies', () => {
         const holder = await holdAdmittedSetup(paths.env);
         expect((await holder.signal('SIGKILL')).signal).toBe('SIGKILL');
         const methods: string[] = [];
-        const again = await run([...setupArgs(), '--accept-login-passphrase'], {
+        const again = await run(setupArgs(), {
           env: paths.env,
           stdin: secretStdin(`${strongPassphrase}\n`),
           ceremony: async (endpoint, body) => {
@@ -3695,15 +3573,18 @@ describe('setup and login ceremonies', () => {
       240_000,
     );
 
-    it('cancels the attempt after a refused weak passphrase so the next setup enrolls at once', async () => {
+    it('cancels the attempt after the daemon refuses the passphrase as the unlock passphrase so the next setup enrolls at once', async () => {
       const paths = await layout();
       try {
         const refused = await run(setupArgs(), {
           env: paths.env,
-          stdin: secretStdin(`${shortPassphrase}\n`),
+          stdin: secretStdin(`${strongPassphrase}\n`),
+          ceremony: refusingCompletionAsUnlock(),
         });
         expect(refused.code, refused.err).toBe(2);
-        expect(refused.err).toContain('The login passphrase was refused');
+        expect(refused.err).toContain(
+          'The unlock passphrase must differ from the login passphrase.',
+        );
         const again = await run(setupArgs(), {
           env: paths.env,
           stdin: secretStdin(`${strongPassphrase}\n`),
@@ -3779,40 +3660,6 @@ describe('setup and login ceremonies', () => {
       },
       360_000,
     );
-
-    it('cancels the attempt when a terminal user declines a weak passphrase so the next setup enrolls at once', async () => {
-      const paths = await layout();
-      try {
-        const declined = await run(['setup'], {
-          env: paths.env,
-          stdin: new AnsweringTerminal([
-            'global',
-            'decline',
-            unlockPassphrase,
-            unlockPassphrase,
-            shortPassphrase,
-            shortPassphrase,
-            'decline',
-          ]),
-          stdinIsTTY: true,
-        });
-        expect(declined.code, declined.err).toBe(2);
-        expect(declined.err).toContain('Use this login passphrase anyway? [accept/decline] ');
-        expect(declined.err).toContain('The login passphrase was refused (short).');
-        expect(declined.err).not.toContain('--accept-login-passphrase');
-        const again = await run(setupArgs(), {
-          env: paths.env,
-          stdin: secretStdin(`${strongPassphrase}\n`),
-        });
-        expect(again.code, again.err).toBe(0);
-        expect(envelope(again.out).result).toMatchObject({
-          kind: 'enrolled',
-          strengthOverride: false,
-        });
-      } finally {
-        await release(paths);
-      }
-    }, 180_000);
 
     it.each([
       { recovery: 'decline', codes: undefined, lost: timedOutAnswer, also: '' },
@@ -4546,7 +4393,6 @@ describe('setup advice to run setup again', () => {
         'global',
         '--recovery-codes',
         'create',
-        '--accept-login-passphrase',
         '--secret-fd',
         '4',
         '--unlock-secret-fd',
@@ -4557,15 +4403,7 @@ describe('setup advice to run setup again', () => {
     ],
     [
       'system',
-      [
-        'setup',
-        '--system',
-        '--unlock-source',
-        'passphrase',
-        '--route',
-        'decline',
-        '--accept-unlock-passphrase',
-      ],
+      ['setup', '--system', '--unlock-source', 'passphrase', '--route', 'decline'],
       ['sudo'],
     ],
   ] as const)(
@@ -4576,8 +4414,6 @@ describe('setup advice to run setup again', () => {
         route: given.route as 'global' | 'decline' | undefined,
         recoveryCodes: given.recoveryCodes as 'create' | 'decline' | undefined,
         unlockSource: given.unlockSource as 'unattended' | 'passphrase' | undefined,
-        acceptLoginPassphrase: given.acceptLoginPassphrase === true,
-        acceptUnlockPassphrase: given.acceptUnlockPassphrase === true,
         secretFd: descriptor(given.secretFd),
         unlockSecretFd: descriptor(given.unlockSecretFd),
         automation: given.automation === true,
@@ -4645,12 +4481,6 @@ describe('setup custody and the unlock passphrase', () => {
     },
   );
 
-  const custodyUntouched = (paths: { readonly config: string; readonly state: string }) => {
-    expect(existsSync(join(paths.config, 'custody.json'))).toBe(false);
-    expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
-    expect(existsSync(join(paths.state, 'protected-secrets.enc.json'))).toBe(false);
-  };
-
   const treeHolds = async (directory: string, needle: string): Promise<boolean> => {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const full = join(directory, entry.name);
@@ -4662,65 +4492,6 @@ describe('setup custody and the unlock passphrase', () => {
     }
     return false;
   };
-
-  it.each([
-    { label: 'shorter than fifteen characters', unlock: 'unlock-14-char', reasons: 'short' },
-    { label: 'on the common-password list', unlock: 'passwordpassword', reasons: 'common' },
-  ])(
-    'refuses a non-interactive unlock passphrase $label without --accept-unlock-passphrase before it records custody or starts a daemon',
-    async ({ unlock, reasons }) => {
-      const paths = await layout();
-      try {
-        const result = await run(
-          [
-            'setup',
-            '--route',
-            'global',
-            '--recovery-codes',
-            'decline',
-            '--unlock-secret-fd',
-            unlockFd(unlock),
-            '--automation',
-          ],
-          { env: paths.env, stdin: secretStdin(`${strongPassphrase}\n`) },
-        );
-        expect(result.code, result.err).toBe(2);
-        expect(result.err).toContain(`Unlock passphrase strength warning: ${reasons}.`);
-        expect(result.err).toContain(
-          `The unlock passphrase was refused (${reasons}). Pass --accept-unlock-passphrase to keep it.`,
-        );
-        expect(`${result.out}${result.err}`).not.toContain(unlock);
-        custodyUntouched(paths);
-      } finally {
-        await release(paths);
-      }
-    },
-  );
-
-  it('keeps a weak non-interactive unlock passphrase with --accept-unlock-passphrase and enrolls', async () => {
-    const paths = await layout();
-    try {
-      const result = await run(
-        [
-          'setup',
-          '--route',
-          'global',
-          '--recovery-codes',
-          'decline',
-          '--accept-unlock-passphrase',
-          '--unlock-secret-fd',
-          unlockFd('unlock-14-char'),
-          '--automation',
-        ],
-        { env: paths.env, stdin: secretStdin(`${strongPassphrase}\n`) },
-      );
-      expect(result.code, result.err).toBe(0);
-      expect(result.err).toContain('Unlock passphrase strength warning: short.');
-      expect(envelope(result.out).result).toMatchObject({ kind: 'enrolled' });
-    } finally {
-      await release(paths);
-    }
-  }, 180_000);
 
   it.each([
     { label: 'the same text', unlock: strongPassphrase },
@@ -4740,7 +4511,6 @@ describe('setup custody and the unlock passphrase', () => {
             'global',
             '--recovery-codes',
             'decline',
-            '--accept-unlock-passphrase',
             '--unlock-secret-fd',
             unlockFd(unlock),
             '--automation',
@@ -4785,7 +4555,6 @@ describe('setup custody and the unlock passphrase', () => {
     'global',
     '--recovery-codes',
     'decline',
-    '--accept-unlock-passphrase',
     '--unlock-secret-fd',
     unlockFd(unlock),
     '--automation',
@@ -4805,8 +4574,6 @@ describe('setup custody and the unlock passphrase', () => {
           'global',
           '--recovery-codes',
           'decline',
-          '--accept-login-passphrase',
-          '--accept-unlock-passphrase',
           '--automation',
           '--unlock-secret-fd',
           unlockFd(),
@@ -4835,8 +4602,6 @@ describe('setup custody and the unlock passphrase', () => {
           'global',
           '--recovery-codes',
           'decline',
-          '--accept-login-passphrase',
-          '--accept-unlock-passphrase',
           '--automation',
           '--unlock-secret-fd',
           unlockFd(),
@@ -4866,8 +4631,6 @@ describe('setup custody and the unlock passphrase', () => {
           'global',
           '--recovery-codes',
           'decline',
-          '--accept-login-passphrase',
-          '--accept-unlock-passphrase',
           '--automation',
           '--secret-fd',
           await descriptorFor(paths.root, 'equal.passphrase', unlockPassphrase),
@@ -4926,16 +4689,7 @@ describe('setup custody and the unlock passphrase', () => {
       const refused = await run(setupArgs(), {
         env: paths.env,
         stdin: secretStdin(`${strongPassphrase}\n`),
-        ceremony: async (endpoint, body) => {
-          methods.push(body.method);
-          if (body.method === 'identity.enrollment.complete') {
-            return {
-              method: body.method,
-              payload: { kind: 'rejected', reason: 'matches-unlock-passphrase' },
-            };
-          }
-          return openInstallationClient(endpoint).ceremony(body);
-        },
+        ceremony: refusingCompletionAsUnlock(methods),
       });
       expect(refused.code, refused.err).toBe(2);
       expect(refused.err).toContain('The unlock passphrase must differ from the login passphrase.');
@@ -5186,7 +4940,7 @@ describe('setup custody and the unlock passphrase', () => {
     }
   }, 300_000);
 
-  it('reads no unlock passphrase when setup runs again against a running daemon, and refuses the unlock flags there without the automation flag', async () => {
+  it('reads no unlock passphrase when setup runs again against a running daemon, and refuses --unlock-secret-fd there without the automation flag', async () => {
     const paths = await layout();
     try {
       const setup = await run(setupArgs(), {
@@ -5203,14 +4957,20 @@ describe('setup custody and the unlock passphrase', () => {
       );
       expect(again.code, again.err).toBe(0);
       expect(envelope(again.out).result).toEqual({ kind: 'initialized' });
-      for (const flags of [['--unlock-secret-fd', unlockFd()], ['--accept-unlock-passphrase']]) {
-        const refused = await run(
-          ['setup', '--route', 'global', '--recovery-codes', 'decline', ...flags],
-          { env: paths.env, stdin: new UnreadInput() },
-        );
-        expect(refused.code, refused.err).toBe(2);
-        expect(refused.err).toContain(loginRefusalTexts.terminalRequired);
-      }
+      const refused = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'decline',
+          '--unlock-secret-fd',
+          unlockFd(),
+        ],
+        { env: paths.env, stdin: new UnreadInput() },
+      );
+      expect(refused.code, refused.err).toBe(2);
+      expect(refused.err).toContain(loginRefusalTexts.terminalRequired);
     } finally {
       await release(paths);
     }
@@ -5269,33 +5029,6 @@ describe('built stendar setup on a pseudo-terminal', () => {
     }
   }, 300_000);
 
-  const weakUnlockSetup = (answer: 'accept' | 'decline'): readonly PtyStep[] => [
-    ...interactiveSetup(strongPassphrase).slice(0, 2),
-    { after: 'Unlock passphrase: ', send: 'unlock-14-char' },
-    { after: 'Confirm unlock passphrase: ', send: 'unlock-14-char' },
-    { after: 'Use this unlock passphrase anyway? [accept/decline] ', send: answer },
-  ];
-
-  it('leaves no copy of a weak unlock passphrase in memory when the terminal user declines it at the strength prompt', async () => {
-    const paths = await layout();
-    try {
-      const typed = randomBytes(7).toString('hex');
-      const setup = await trackedSetupOnTerminal(paths, typed, [
-        ...interactiveSetup(strongPassphrase).slice(0, 2),
-        { after: 'Unlock passphrase: ', send: typed },
-        { after: 'Confirm unlock passphrase: ', send: typed },
-        { after: 'Use this unlock passphrase anyway? [accept/decline] ', send: 'decline' },
-      ]);
-      expect(setup.code, setup.output).toBe(2);
-      expect(setup.output).toContain('The unlock passphrase was refused');
-      const copies = trackedCopies(setup.output);
-      expect(copies?.tracked, setup.output).toBeGreaterThan(0);
-      expect(copies?.unwiped, setup.output).toBe(0);
-    } finally {
-      await release(paths);
-    }
-  }, 300_000);
-
   it('leaves no copy of a login passphrase over 1024 bytes in memory when setup refuses it as invalid-secret: too-long', async () => {
     const paths = await layout();
     try {
@@ -5317,38 +5050,6 @@ describe('built stendar setup on a pseudo-terminal', () => {
     }
   }, 300_000);
 
-  it('refuses a weak unlock passphrase that the terminal user declines, before it records custody or starts a daemon', async () => {
-    const paths = await layout();
-    try {
-      const setup = await setupOnTerminal(paths, weakUnlockSetup('decline'));
-      expect(setup.code, setup.output).toBe(2);
-      expect(setup.answered).toBe(5);
-      expect(setup.output).toContain('Unlock passphrase strength warning: short.');
-      expect(setup.output).toContain('The unlock passphrase was refused (short).');
-      expect(setup.output).not.toContain('Login passphrase: ');
-      expect(existsSync(join(paths.config, 'custody.json'))).toBe(false);
-      expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
-    } finally {
-      await release(paths);
-    }
-  }, 300_000);
-
-  it('enrolls with a weak unlock passphrase that the terminal user accepts', async () => {
-    const paths = await layout();
-    try {
-      const setup = await setupOnTerminal(paths, [
-        ...weakUnlockSetup('accept'),
-        { after: 'Login passphrase: ', send: strongPassphrase },
-        { after: 'Confirm login passphrase: ', send: strongPassphrase },
-      ]);
-      expect(setup.code, setup.output).toBe(0);
-      expect(setup.answered).toBe(7);
-      expect(setup.output).toMatch(/^ *kind: +enrolled\r$/mu);
-    } finally {
-      await release(paths);
-    }
-  }, 300_000);
-
   it.each([
     {
       prompt: 'Confirm unlock passphrase: ',
@@ -5358,7 +5059,7 @@ describe('built stendar setup on a pseudo-terminal', () => {
       ],
     },
     {
-      prompt: 'Use this unlock passphrase anyway? [accept/decline] ',
+      prompt: 'Login passphrase: ',
       entered: (typed: string): readonly PtyStep[] => [
         ...interactiveSetup(strongPassphrase).slice(0, 2),
         { after: 'Unlock passphrase: ', send: typed },
@@ -5393,26 +5094,6 @@ describe('built stendar setup on a pseudo-terminal', () => {
     },
     300_000,
   );
-
-  it('enrolls on the next run after a weak passphrase override is declined', async () => {
-    const paths = await layout();
-    try {
-      const declined = await setupOnTerminal(paths, [
-        ...interactiveSetup(shortPassphrase),
-        { after: 'Use this login passphrase anyway? [accept/decline] ', send: 'decline' },
-      ]);
-      expect(declined.code, declined.output).toBe(2);
-      expect(declined.answered).toBe(7);
-      expect(declined.output).toContain('The login passphrase was refused');
-      const status = await run(['daemon', 'status'], { env: paths.env, stdin: new UnreadInput() });
-      expect(status.out).toContain('"runState":"stopped"');
-      const again = await setupOnTerminal(paths, interactiveSetup(strongPassphrase));
-      expect(again.code, again.output).toBe(0);
-      expect(again.output).toMatch(/^ *kind: +enrolled\r$/mu);
-    } finally {
-      await release(paths);
-    }
-  }, 300_000);
 
   it('enrolls on the next run after setup is interrupted with SIGINT after admission', async () => {
     const paths = await layout();

@@ -42,13 +42,9 @@ While a daemon already runs, setup reads no passphrase. It reports `Already init
 
 Each time setup starts the daemon, it asks for an unlock passphrase twice. With `--automation`, it reads the passphrase from `--unlock-secret-fd <fd>` instead. It records encrypted-file custody in the installation's configuration. The unlock passphrase decrypts the stored secrets each time the daemon starts. It is not your login passphrase and proves nothing about you.
 
-Setup warns about a weak passphrase and refuses a login passphrase equal to the unlock passphrase:
+Setup refuses a login passphrase equal to the unlock passphrase before it sends the login passphrase. On a first setup it asks for the login passphrase before it starts the daemon, so that refusal leaves nothing behind.
 
-- An unlock passphrase shorter than fifteen characters or on the common-password list produces an unlock passphrase strength warning. On a terminal, setup asks whether to use it anyway. Non-interactive setup keeps it only with `--accept-unlock-passphrase` and `--automation`.
-- A login passphrase shorter than fifteen characters or on the common-password list produces a login passphrase strength warning. On a terminal, setup asks whether to use it anyway. Non-interactive setup keeps it only with `--accept-login-passphrase`.
-- Setup refuses a login passphrase equal to the unlock passphrase before it sends the login passphrase. On a first setup it asks for the login passphrase before it starts the daemon, so that refusal leaves nothing behind.
-
-These answers and every other setup choice follow [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal).
+Every setup choice follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal).
 
 Non-interactive setup needs `--unlock-secret-fd` and `--automation`. It verifies the installation trust record before sending the login passphrase. The ceremony can create eight single-use recovery codes and a global approval route. Recovery codes appear once.
 
@@ -330,7 +326,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - A prompt that read your answer and then refused it discards typing until it stops for 50 milliseconds, for at most one second, before it says why, so none of it reaches your shell.
 - When typing keeps arriving for that whole second, the command says `Typed input kept arriving at the prompt, so none of it was taken as the answer.`, and what arrives after that second goes to your shell.
 - When that input holds Ctrl-C, a prompt that asks you to accept terms or confirm an account declines with its own message. A hidden passphrase prompt, the private key prompt, and a new passphrase that is not valid UTF-8 say `The secret input was cancelled.`. Every other prompt says `The answer was cancelled, so nothing was taken.`, including the step that finds two passphrase entries do not match.
-- The refusals that discard this way include a setup choice, settlement asset, or AI client marker confirmation prompt that the terminal is too small to show or whose stderr is not a terminal, an answer a terms prompt does not accept, an answer the prompt did not show in full, a terms screen that no longer fits once you answer, a setup choice it does not offer, an install profile change you decline or that setup cannot record, a passphrase strength warning you decline, a login confirmation phrase that does not match, two passphrase entries that do not match, a new passphrase that is not valid UTF-8, an unlock passphrase that matches the login passphrase, a private key longer than 8,192 bytes or whose first line is not its BEGIN line, a key name left blank, a settlement asset that is not `USD`, `USDC`, or `detect`, and the three blank answers that end the settlement prompt.
+- The refusals that discard this way include a setup choice, settlement asset, or AI client marker confirmation prompt that the terminal is too small to show or whose stderr is not a terminal, an answer a terms prompt does not accept, an answer the prompt did not show in full, a terms screen that no longer fits once you answer, a setup choice it does not offer, an install profile change you decline or that setup cannot record, a login confirmation phrase that does not match, two passphrase entries that do not match, a new passphrase that is not valid UTF-8, an unlock passphrase that matches the login passphrase, a private key longer than 8,192 bytes or whose first line is not its BEGIN line, a key name left blank, a settlement asset that is not `USD`, `USDC`, or `detect`, and the three blank answers that end the settlement prompt.
 - After any other decline, input that keeps arriving goes to your shell once the command exits.
 - The Coinbase key name prompt is not one of these prompts. It reads a line with the terminal's own line editing, so the terminal echoes what you type however long it is, input typed before the prompt appeared counts as the answer, and Ctrl-C ends the command on `SIGINT` with status `130` and no message. The command still discards the typing that follows when it refuses three blank answers, and it still takes only a line you ended with Enter.
 
@@ -453,7 +449,7 @@ The confirmation, the notice line, and the passphrase prompts at a marked termin
 
 ### The unlock passphrase
 
-Setup and `stendar daemon start` read the unlock passphrase under the same rule. `sudo stendar daemon unlock` has no descriptor option and refuses a piped passphrase. `--unlock-secret-fd <fd>` and setup's `--accept-unlock-passphrase` work only with `--automation`. Without it, either one is refused with `terminal-required` and exit `2`, and so is a start with neither a terminal nor `--unlock-secret-fd`.
+Setup and `stendar daemon start` read the unlock passphrase under the same rule. `sudo stendar daemon unlock` has no descriptor option and refuses a piped passphrase. `--unlock-secret-fd <fd>` works only with `--automation`. Without it, the option is refused with `terminal-required` and exit `2`, and so is a start with neither a terminal nor `--unlock-secret-fd`.
 
 Never give the login passphrase, the unlock passphrase, or a key to an agent. When an agent asks for one, run the command yourself in a terminal you opened.
 

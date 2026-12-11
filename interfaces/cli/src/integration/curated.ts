@@ -170,7 +170,6 @@ import {
   type TerminalRefusals,
 } from './secret-input.js';
 import {
-  acceptLoginPassphraseFlag,
   loginPassphraseReadLimit,
   automationOption,
   automationRequested,
@@ -1140,7 +1139,6 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     .option('--receipt')
     .option('--client-key-fd <fd>')
     .option('--write-client-key-fd <fd>')
-    .option(acceptLoginPassphraseFlag)
     .addOption(automationOption())
     .action(async (options) => {
       const source = record(options) ?? {};
@@ -1302,7 +1300,6 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                             revokedAuthenticatorIds,
                             attemptId,
                             clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
-                            overrideStrengthWarning: source.acceptLoginPassphrase === true,
                           },
                         }),
                       catch: (cause) => cause,
@@ -1378,7 +1375,6 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
                                 clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
                                 signature: Buffer.from(signature).toString('base64url'),
                                 codeSignature: Buffer.from(codeSignature).toString('base64url'),
-                                overrideStrengthWarning: source.acceptLoginPassphrase === true,
                               },
                             })
                             .catch((cause: unknown) => {

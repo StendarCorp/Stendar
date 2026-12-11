@@ -49,7 +49,6 @@ describe('Authored technical inventory', () => {
       ['internal/apps/relay/Makefile', 'authored', 'makefile'],
       ['features/generated/settings.json', 'authored', 'json'],
       ['features/payments/tests/fixtures/records.jsonl', 'authored-fixture', 'jsonl'],
-      ['control/src/identity/data/common-passwords.password-list', 'authored', 'password-list'],
       ['apps/local-runtime/.generated/runtime/manifest.json', 'generated', undefined],
       ['vendor/library.js', 'vendored', undefined],
       ['patches/library.patch', 'patch', undefined],
@@ -109,47 +108,6 @@ describe('Authored technical inventory', () => {
         },
       }),
     ).toEqual([matching.stringContaining('invalid JSONL syntax')]);
-  });
-
-  it('classifies common-password lists as scanned data without treating hash-prefixed entries as comments', () => {
-    const file = 'control/src/identity/data/common-passwords.password-list';
-    const classification = classifyAuthoredFile(file);
-
-    expect(classification).toEqual({
-      category: 'authored',
-      format: 'password-list',
-      scanner: 'password-list',
-    });
-    expect(
-      scanAuthoredFile({
-        file,
-        source: 'password\n#still-a-password\n',
-        classification,
-      }),
-    ).toEqual([]);
-  });
-
-  it('rejects malformed common-password list data', () => {
-    const classification = {
-      category: 'authored',
-      format: 'password-list',
-      scanner: 'password-list',
-    };
-
-    expect(
-      scanAuthoredFile({
-        file: 'control/src/identity/data/common-passwords.password-list',
-        source: 'password\n\nsecond\n',
-        classification,
-      }),
-    ).toEqual([matching.stringContaining('empty password-list entry')]);
-    expect(
-      scanAuthoredFile({
-        file: 'control/src/identity/data/common-passwords.password-list',
-        source: 'password\u0000hidden\n',
-        classification,
-      }),
-    ).toEqual([matching.stringContaining('NUL byte')]);
   });
 
   it.each([
@@ -1365,7 +1323,7 @@ describe('Parser-grounded comment and suppression checks', () => {
         }
       });
 
-      it('names a marker inside a JSON, JSONL, JS or TS string, template, regex or label, or a password-list entry as a suppression on its line', () => {
+      it('names a marker inside a JSON, JSONL, JS or TS string, template, regex or label as a suppression on its line', () => {
         const inputs: [string, string, number][] = [
           ['control/settings.json', `{\n  "token": "x ${gitleaksAllow}"\n}\n`, 2],
           ['control/records.jsonl', `{"a":1}\n{"token":"x ${gitleaksAllow}"}\n`, 2],
@@ -1373,7 +1331,6 @@ describe('Parser-grounded comment and suppression checks', () => {
           ['control/a.ts', `export const token = \`x ${gitleaksAllow}\`;\n`, 1],
           ['control/a.js', `export const pattern = /${gitleaksAllow}/u;\n`, 1],
           ['control/a.js', `export {};\n${gitleaksAllow};\n`, 2],
-          ['control/common.password-list', `one\nx${gitleaksAllow}\n`, 2],
         ];
         for (const [file, source, line] of inputs) {
           expect(directivesIn(file, source), `${file}: ${source}`).toEqual([
@@ -1571,12 +1528,6 @@ describe('Parser-grounded comment and suppression checks', () => {
           'control/records.jsonl',
           '{"a":1}\n'.repeat(100_001),
           'split the JSONL data so each file and record stays within the scan limits',
-        ],
-        ['control/common.password-list', 'one\n\ntwo\n', 'remove the empty password-list entry'],
-        [
-          'control/common.password-list',
-          'one\u0000\n',
-          'remove the NUL byte from password-list data',
         ],
         [
           'control/run.json',

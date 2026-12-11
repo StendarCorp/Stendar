@@ -1,6 +1,4 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
@@ -238,26 +236,6 @@ export const recoverAuthenticator = (
     throw new TypeError('authenticator recovery versions are stale');
   }
 };
-
-const commonPasswords = new Set(
-  readFileSync(fileURLToPath(new URL('./common-passwords.password-list', import.meta.url)), 'utf8')
-    .replace(/\r?\n$/u, '')
-    .split(/\r?\n/u)
-    .map((secret) => secret.normalize('NFKC')),
-);
-
-const minimumRecommendedCharacters = 15;
-
-const strengthReasons = (normalized: string): readonly ('short' | 'common')[] => {
-  const reasons: ('short' | 'common')[] = [];
-  if ([...normalized].length < minimumRecommendedCharacters) reasons.push('short');
-  if (commonPasswords.has(normalized)) reasons.push('common');
-  return reasons;
-};
-
-export const passphraseStrengthFindings = (
-  normalizedSecret: string,
-): readonly ('short' | 'common')[] => strengthReasons(normalizedSecret);
 
 interface PassphraseRecord {
   readonly profileId: PassphraseProfileId;

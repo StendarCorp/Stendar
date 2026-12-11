@@ -79,11 +79,6 @@ const setupProfileRoute: readonly ConsentRouteStep[] = [
   { file: 'integration/ceremony.ts', scope: 'chooseInstallProfile' },
 ];
 
-const strengthOverride: readonly ConsentRouteStep[] = [
-  { file: 'integration/ceremony.ts', scope: 'strengthWarningRefusal' },
-  { file: 'integration/ceremony.ts', scope: 'readChoice' },
-];
-
 export const consentSites: readonly ConsentSite[] = [
   requestTermsSite('emergency', 'A1', 'grant_emergency_authority'),
   requestTermsSite('policy', 'A2', 'change_policy'),
@@ -210,30 +205,6 @@ export const consentSites: readonly ConsentSite[] = [
     'Route otherwise unmatched approvals to this human?',
   ),
   setupChoice('setup-recovery-codes', 'the setup recovery-code choice', 'Create recovery codes?'),
-  {
-    site: 'setup-unlock-strength',
-    row: 'A14',
-    asks: 'the setup unlock passphrase strength override',
-    route: [
-      { file: 'integration/ceremony.ts', scope: 'executeSetup' },
-      { file: 'integration/ceremony.ts', scope: 'readSecretsBeforeDaemonStart' },
-      { file: 'integration/ceremony.ts', scope: 'checkUnlockThenReadLogin' },
-      { file: 'integration/ceremony.ts', scope: 'unlockStrengthRefusal' },
-      ...strengthOverride,
-    ],
-  },
-  {
-    site: 'setup-login-strength',
-    row: 'A14',
-    asks: 'the setup login passphrase strength override, asked after the daemon answers',
-    route: [
-      { file: 'integration/ceremony.ts', scope: 'executeSetup' },
-      { file: 'integration/ceremony.ts', scope: 'completeAdmittedAttempt' },
-      ...strengthOverride,
-    ],
-    coveredInProcessBy:
-      'refuses the login passphrase strength override when the warning and its prompt do not fit together',
-  },
   {
     site: 'setup-unlock-source',
     row: 'A14',

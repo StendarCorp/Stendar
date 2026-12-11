@@ -53,7 +53,6 @@ const completionSignature = (key: KeyObject, attemptId: string, passphrase: stri
         payloadDigest: enrollmentCompletionPayloadDigest({
           attemptId,
           normalizedPassphrase: encoded.bytes,
-          strengthOverride: false,
           routeChoice,
           recoveryCodeChoice,
         }),
@@ -83,7 +82,6 @@ export const enrollThroughDescriptor = async (input: {
       attemptId: decision.attemptId,
       signature: completionSignature(input.admission.key, decision.attemptId, input.passphrase),
       secret: input.passphrase,
-      strengthOverride: false,
       routeChoice,
       recoveryCodeChoice,
     },

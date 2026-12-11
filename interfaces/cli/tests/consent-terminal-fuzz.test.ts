@@ -57,12 +57,7 @@ interface FuzzSite {
 }
 
 const yesNoRows = new Set(['telegram-connect', 'telegram-decisions']);
-const choiceRows = new Set([
-  'setup-route',
-  'setup-recovery-codes',
-  'setup-unlock-strength',
-  'mcp-setup-attendance',
-]);
+const choiceRows = new Set(['setup-route', 'setup-recovery-codes', 'mcp-setup-attendance']);
 
 const yesNoAnswers = new Set(['y', 'Y', 'yes', 'yeS', 'yEs', 'yES', 'Yes', 'YeS', 'YEs', 'YES']);
 

@@ -636,7 +636,6 @@ describe('production composition root', () => {
         attemptId,
         signature: Buffer.alloc(64, 7).toString('base64url'),
         secret: loneSurrogate,
-        strengthOverride: true,
         routeChoice: 'decline',
         recoveryCodeChoice: 'decline',
       },
@@ -646,7 +645,7 @@ describe('production composition root', () => {
       method: 'identity.enrollment.complete',
       payload: {
         attemptId,
-        signature: completionSignature(enrolledKey.privateKey, attemptId, secret, false),
+        signature: completionSignature(enrolledKey.privateKey, attemptId, secret),
         secret,
         routeChoice: 'decline',
         recoveryCodeChoice: 'decline',

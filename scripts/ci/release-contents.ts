@@ -55,7 +55,6 @@ const packageRoot = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/.@][^/]*)\/package\.
 const nativeModulePackage = 'better-sqlite3-multiple-ciphers';
 const nativeModuleFile = 'build/Release/better_sqlite3.node';
 const peerUidModuleFile = 'dist/native/peer-uid.node';
-const passwordListFile = 'dist/identity/common-passwords.password-list';
 const registrationInventoryFile = '.generated/registration-inventory.json';
 const launchers = ['bin/stendar', 'bin/stendar-mcp-http', 'bin/stendar-mcp-stdio'];
 export const releaseMcpCommands = Object.freeze(['stendar-mcp-http', 'stendar-mcp-stdio']);
@@ -324,12 +323,6 @@ const deployedFailures = (tree: ReleaseTree): string[] => {
   }
   if (tree.json(`${runtime}/${registrationInventoryFile}`) === undefined) {
     failures.push(`missing the registration inventory local-runtime/${registrationInventoryFile}`);
-  }
-  const control = tree.resolvePackage(runtime, '@stendar/control');
-  const passwordList =
-    control === undefined ? undefined : tree.file(`${control}/${passwordListFile}`);
-  if (passwordList === undefined || passwordList.data.length === 0) {
-    failures.push(`missing the password list @stendar/control/${passwordListFile}`);
   }
   return [...failures, ...nativeModuleFailures(tree, runtime)];
 };
