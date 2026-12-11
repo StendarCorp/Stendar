@@ -246,7 +246,7 @@ const prebuiltAddons = (packageRoot: string): readonly string[] => {
 };
 
 const runtimePackageDirectory = 'apps/local-runtime';
-const databasePackage = 'better-sqlite3-multiple-ciphers';
+export const databasePackage = 'better-sqlite3-multiple-ciphers';
 
 const databasePackageRoot = (repositoryRoot: string): string => {
   const load = createRequire(join(repositoryRoot, runtimePackageDirectory, 'package.json'));
@@ -355,6 +355,40 @@ export function copyReleaseAddons({
   }
 }
 
+export function writeSingleExecutable({
+  mainFile,
+  output,
+  nodeExecutable,
+  assets,
+  workingDirectory,
+}: {
+  readonly mainFile: string;
+  readonly output: string;
+  readonly nodeExecutable: string;
+  readonly assets: Readonly<Record<string, string>>;
+  readonly workingDirectory: string;
+}): void {
+  const configPath = join(workingDirectory, seaConfigFile);
+  writeFileSync(
+    configPath,
+    `${JSON.stringify(
+      {
+        main: mainFile,
+        output,
+        disableExperimentalSEAWarning: true,
+        mainFormat: 'module',
+        executable: nodeExecutable,
+        assets,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  execFileSync(process.execPath, ['--build-sea', configPath], {
+    stdio: ['ignore', process.stderr, process.stderr],
+  });
+}
+
 export function buildReleaseProgram({
   releaseRoot,
   mainFile,
@@ -378,24 +412,12 @@ export function buildReleaseProgram({
   const binDirectory = join(releaseRoot, releaseBinDirectory);
   mkdirSync(binDirectory, { recursive: true });
   const program = join(binDirectory, releaseLauncherProgram);
-  const configPath = join(workingDirectory, seaConfigFile);
-  writeFileSync(
-    configPath,
-    `${JSON.stringify(
-      {
-        main: mainFile,
-        output: program,
-        disableExperimentalSEAWarning: true,
-        mainFormat: 'module',
-        executable: nodeExecutable,
-        assets,
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  execFileSync(process.execPath, ['--build-sea', configPath], {
-    stdio: ['ignore', process.stderr, process.stderr],
+  writeSingleExecutable({
+    mainFile,
+    output: program,
+    nodeExecutable,
+    assets,
+    workingDirectory,
   });
   chmodSync(program, 0o755);
   for (const name of releaseLauncherNames) {
