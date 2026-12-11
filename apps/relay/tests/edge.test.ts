@@ -1,14 +1,19 @@
-import { maxHeaderSize } from 'node:http';
+import { EventEmitter } from 'node:events';
+import { IncomingMessage, maxHeaderSize } from 'node:http';
+import { Socket } from 'node:net';
 
 import { RELAY_PATH } from '@stendar/relay-protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
+import { connectionLimits } from '../src/connection-limits.js';
+import { parseRelayConfig, systemClock } from '../src/index.js';
 import {
   pairing,
   rawExchange,
   requestPage,
   startTestRelay,
   testEdgeHeader,
+  testEdgeSecret,
   upgradeRequest,
 } from './relay-harness.js';
 
@@ -125,5 +130,70 @@ describe('the relay edge', () => {
       ).status,
     ).toBe(404);
     expect((await requestPage(relay.port, '/')).status).toBe(429);
+  });
+});
+
+describe('forwarded address selection', () => {
+  const proxyLimits = {
+    STENDAR_RELAY_TRUSTED_PROXIES: '127.0.0.1, 192.0.2.50',
+    STENDAR_RELAY_MAX_NEW_CONNECTIONS_PER_ADDRESS_PER_MINUTE: '1',
+  };
+
+  it('leaves earlier header fields unread after finding the first unlisted address', () => {
+    const socket = new Socket();
+    Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
+    const request = new IncomingMessage(socket);
+    const fields = ['198.51.100.7', '192.0.2.8'];
+    let earlierReads = 0;
+    Object.defineProperty(fields, '0', {
+      get: () => {
+        earlierReads += 1;
+        return '198.51.100.7';
+      },
+    });
+    request.headersDistinct['x-forwarded-for'] = fields;
+    Object.defineProperty(request.headers, 'x-forwarded-for', { get: () => fields.join(',') });
+    const { limits, trustedProxies } = parseRelayConfig({
+      ...proxyLimits,
+      RELAY_EDGE_SECRET: testEdgeSecret,
+    });
+    const limiter = connectionLimits({ limits, trustedProxies, clock: systemClock });
+    const response = new EventEmitter();
+    onTestFinished(() => {
+      response.emit('close');
+      limiter.stop();
+      socket.destroy();
+    });
+
+    expect(limiter.admitRequest(request, response)).toBe(true);
+    expect(earlierReads).toBe(0);
+  });
+
+  it('walks repeated header fields from nearest to farthest and accepts space and tab around a hop', async () => {
+    const { relay } = await startTestRelay({ env: proxyLimits });
+    const request = pageRequest(
+      testEdgeHeader,
+      'X-Forwarded-For: 198.51.100.7, \t192.0.2.8\t',
+      'X-Forwarded-For: 192.0.2.50',
+    );
+    expect(status(await rawExchange(relay.port, request))).toBe(404);
+    const repeat = await requestPage(relay.port, '/', {
+      headers: { 'X-Forwarded-For': '192.0.2.8' },
+    });
+    expect(repeat.status).toBe(429);
+  });
+
+  it('keeps the last trusted address when an empty hop interrupts the chain', async () => {
+    const { relay } = await startTestRelay({ env: proxyLimits });
+    const request = pageRequest(testEdgeHeader, 'X-Forwarded-For: 192.0.2.8, , 192.0.2.50');
+    expect(status(await rawExchange(relay.port, request))).toBe(404);
+    const proxy = await requestPage(relay.port, '/', {
+      headers: { 'X-Forwarded-For': '192.0.2.50' },
+    });
+    expect(proxy.status).toBe(429);
+    const client = await requestPage(relay.port, '/', {
+      headers: { 'X-Forwarded-For': '192.0.2.8' },
+    });
+    expect(client.status).toBe(404);
   });
 });
