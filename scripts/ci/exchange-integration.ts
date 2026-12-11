@@ -28,6 +28,12 @@ function touchesRoots(paths: readonly string[], roots: readonly string[]): boole
   );
 }
 
+function sameEntries(left: readonly string[], right: readonly string[]): boolean {
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  return leftSet.size === rightSet.size && [...leftSet].every((entry) => rightSet.has(entry));
+}
+
 function integrationFiles(tracked: readonly string[], prefixes: readonly string[]): string[] {
   return tracked
     .filter(
@@ -95,7 +101,10 @@ export function selectChangeIntegration({
   ];
   const testPrefixes = [...new Set(comparisons.flatMap(({ roots }) => roots.testPrefixes))];
   return {
-    selected: comparisons.some(({ roots, paths }) => touchesRoots(paths, roots.changedRoots)),
+    selected:
+      !sameEntries(before.changedRoots, after.changedRoots) ||
+      !sameEntries(before.testPrefixes, after.testPrefixes) ||
+      comparisons.some(({ roots, paths }) => touchesRoots(paths, roots.changedRoots)),
     testPrefixes,
     filesIn: (trackedFiles: readonly string[]) => integrationFiles(trackedFiles, testPrefixes),
   };

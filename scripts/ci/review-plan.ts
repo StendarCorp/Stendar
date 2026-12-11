@@ -84,6 +84,8 @@ function treeEntries(repo: string, revision: string) {
 const proofPath = (path: string) =>
   /(?:^|\/)(?:tests?|__tests__)\/|\.(?:spec|test)\.[^/]+$/.test(path);
 const releaseInput = (path: string) =>
+  path === '.github/workflows/ci.yml' ||
+  path === requiredRegistry ||
   /^(?:\.github\/workflows\/release(?:-build)?\.yml|scripts\/ci\/(?:release-|install-)|scripts\/security\/node-artifact|tests\/integration\/(?:release-|packed-install)|tooling\/verify-stendar\/src\/(?:release-verification|scenarios\/release-install)|interfaces\/cli\/src\/integration\/(?:release-(?:stamp|install)|system-install)|control\/src\/lifecycle\/(?:system-installation|installation-layout))/.test(
     path,
   ) ||

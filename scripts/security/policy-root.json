@@ -36,6 +36,7 @@
     "tooling/typescript-config/**",
     "turbo.json",
     "ai/mcp/context-budget.json",
+    "formal/**/*.ts",
     "scripts/ci/**",
     "scripts/lint/**",
     "scripts/security/**",
