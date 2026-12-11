@@ -1,6 +1,6 @@
 import { Socket } from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { Data } from 'effect';
+import { packagedAddonPath } from '@stendar/control/resources/packaged';
 
 export type PeerAccount =
   | { readonly kind: 'account'; readonly uid: number }
@@ -12,9 +12,6 @@ export class PeerUidUnavailable extends Data.TaggedError('PeerUidUnavailable')<{
   readonly reason: string;
   readonly cause?: Error;
 }> {}
-
-const peerUidAddonPath = (): string =>
-  fileURLToPath(new URL('../../dist/native/peer-uid.node', import.meta.url));
 
 const isUid = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 4_294_967_295;
@@ -29,7 +26,9 @@ const descriptorOf = (socket: Socket): number => {
   return fd;
 };
 
-export const loadPeerUidReader = (addonPath: string = peerUidAddonPath()): PeerUidReader => {
+export const loadPeerUidReader = (
+  addonPath: string = packagedAddonPath('peer-uid'),
+): PeerUidReader => {
   const addon: { exports: unknown } = { exports: {} };
   try {
     process.dlopen(addon, addonPath);

@@ -33,6 +33,7 @@ const allowedIntegrationImports = new Set([
   '@stendar/control/lifecycle',
   '@stendar/control/lifecycle/assembly',
   '@stendar/control/resources',
+  '@stendar/control/resources/packaged',
   '@stendar/control/resources/process-signal',
   '@stendar/control/resources/state-file',
   '@stendar/control/resources/termination',
@@ -60,7 +61,12 @@ describe('CLI production surface independence from @stendar/control', () => {
     const legacyImports = sourceControlImports().filter(
       (entry) => !entry.startsWith('integration/'),
     );
-    expect(legacyImports).toEqual(['evidence-verify.ts: @stendar/control/audit']);
+    expect(legacyImports.toSorted()).toEqual([
+      'evidence-verify.ts: @stendar/control/audit',
+      'release/internal-program.ts: @stendar/control/resources/packaged',
+      'release/release-launcher.ts: @stendar/control/resources/packaged',
+      'release/release-layout.ts: @stendar/control/resources/packaged',
+    ]);
 
     const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;

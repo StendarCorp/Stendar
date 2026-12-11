@@ -6,7 +6,7 @@ The alpha supports market orders on Coinbase only, so this feature covers the pa
 
 ## Sub-features
 
-- `stendar connections add coinbase` on the `verification_fixture` rail with the private key on a descriptor and USD settlement
+- `stendar connections add coinbase` on the `live_rail` rail with the private key on a descriptor and USD settlement
 - `stendar capability-controls enable-live --order-types market` confirmed with a typed `enable` at a terminal
 - The MCP tool `stendar_query` with kinds `connections.list` and `exchange.quote.read`, called by an agent whose credential holds `connections:read` and `exchange:plan`
 - The MCP tools `stendar_exchange_plan` with `orderType: "market"`, `quoteNotional`, and no `worstPrice`, and `stendar_plan_propose`, called by an agent through the built `stendar-mcp-stdio` server
@@ -26,7 +26,7 @@ Enroll, connect Coinbase, and allow live market orders:
 
 ```bash
 stendar setup --route global --recovery-codes decline
-stendar connections add coinbase --rail verification_fixture --label "Verifier market orders" --key-name <key-name> --settlement-asset USD --key-fd 3
+stendar connections add coinbase --rail live_rail --label "Verifier market orders" --key-name <key-name> --settlement-asset USD --key-fd 3
 stendar capability-controls enable-live <connection-id> --order-types market --instruments BTC-USD --per-order 5000 --rolling-notional 100000/1d --rolling-orders 20/1d --accept-weak-recovery
 ```
 
@@ -35,13 +35,13 @@ Ask the agent for a market buy of 60.6101 USD. The agent calls `stendar_query` w
 ```json
 {
   "bindingId": "<connection-id>",
-  "accountId": "coinbase:fixture:<portfolio-uuid>",
+  "accountId": "coinbase:live:<portfolio-uuid>",
   "baseAsset": "BTC",
   "quoteAsset": "USD",
   "side": "buy",
   "orderType": "market",
   "timeInForce": "immediate_or_cancel",
-  "executionPosture": "verification_fixture",
+  "executionPosture": "live_rail",
   "quoteNotional": "60.6101"
 }
 ```
@@ -51,7 +51,7 @@ Approve it, then plan, propose, and approve a market sell of 0.001 BTC with a wo
 ```bash
 stendar proposals decide <action-id> --approve
 stendar actions show <action-id>
-stendar exchange plan --binding <connection-id> --account coinbase:fixture:<portfolio-uuid> --side sell --base BTC --quote USD --quantity 0.001 --order-type market --worst-price 59900 --time-in-force immediate_or_cancel --posture verification_fixture
+stendar exchange plan --binding <connection-id> --account coinbase:live:<portfolio-uuid> --side sell --base BTC --quote USD --quantity 0.001 --order-type market --worst-price 59900 --time-in-force immediate_or_cancel --posture live_rail
 stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Verifier market sell"
 stendar proposals decide <action-id> --approve
 stendar actions list
@@ -66,10 +66,10 @@ Stop everything and try another buy, then resume, propose once more, and cancel 
 stendar emergency authority --capability stop --scope global
 stendar emergency authority --capability resume --scope global
 stendar emergency stop --scope global
-stendar exchange plan --binding <connection-id> --account coinbase:fixture:<portfolio-uuid> --side buy --base BTC --quote USD --quote-notional 60.1 --order-type market --worst-price 60100 --time-in-force immediate_or_cancel --posture verification_fixture
+stendar exchange plan --binding <connection-id> --account coinbase:live:<portfolio-uuid> --side buy --base BTC --quote USD --quote-notional 60.1 --order-type market --worst-price 60100 --time-in-force immediate_or_cancel --posture live_rail
 stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Verifier market buy during a global stop"
 stendar emergency resume --scope global
-stendar exchange plan --binding <connection-id> --account coinbase:fixture:<portfolio-uuid> --side buy --base BTC --quote USD --quote-notional 60.1 --order-type market --worst-price 60100 --time-in-force immediate_or_cancel --posture verification_fixture
+stendar exchange plan --binding <connection-id> --account coinbase:live:<portfolio-uuid> --side buy --base BTC --quote USD --quote-notional 60.1 --order-type market --worst-price 60100 --time-in-force immediate_or_cancel --posture live_rail
 stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Verifier market buy the human cancels"
 stendar actions cancel <action-id>
 ```
@@ -78,16 +78,16 @@ Turn live trading off and try another buy:
 
 ```bash
 stendar capability-controls disable <connection-id>
-stendar exchange plan --binding <connection-id> --account coinbase:fixture:<portfolio-uuid> --side buy --base BTC --quote USD --quote-notional 60.1 --order-type market --worst-price 60100 --time-in-force immediate_or_cancel --posture verification_fixture
+stendar exchange plan --binding <connection-id> --account coinbase:live:<portfolio-uuid> --side buy --base BTC --quote USD --quote-notional 60.1 --order-type market --worst-price 60100 --time-in-force immediate_or_cancel --posture live_rail
 stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Verifier market buy after live trading was disabled"
 stendar audit verify
 ```
 
-A live connection leaves out `--rail`, which defaults to `live_rail`, and plans with `--posture live_rail` or `"executionPosture": "live_rail"`. The fixture rail keeps this feature away from a live account.
+A user's connection leaves out `--rail`, which defaults to the same `live_rail`. Only the Coinbase hosts differ: the verifier's daemon reaches a fake exchange on loopback, and a user's reaches Coinbase.
 
 ## Driving it with the verification helper
 
-The scenario launches the built verification entrypoint on a fresh verification lineage with the base venue and a Coinbase fixture configuration. The runner writes that configuration to `coinbase.json` in the scenario scratch directory and names it in `STENDAR_VERIFICATION_COINBASE_CONFIG`.
+The scenario launches the production daemon entry on fresh ordinary state, inside a private mount namespace where `api.coinbase.com` and `api.exchange.coinbase.com` resolve to a fake Coinbase exchange on port 443 of a loopback address the run picks inside `127.0.0.0/8`. The runner mints that exchange's certificate for both hosts and hands the daemon the run's CA in `NODE_EXTRA_CA_CERTS`, so the daemon's own HTTPS transport, its JWT signing, and the live rail carry every request. [Scenarios against a fake Coinbase exchange](../SKILL.md#scenarios-against-a-fake-coinbase-exchange) owns that launch. Outside continuous integration the run takes the root that launch needs only when it sets `STENDAR_VERIFY_ALLOW_SUDO=1`, and this scenario fails naming that variable otherwise. The exchange answers from the Coinbase protocol fixture, which the runner configures in `exchange.json` beside its state.
 
 The fixture serves portfolio `4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56` of type `DEFAULT` with view and trade permissions and no transfer permission. It holds 10000 USD and no BTC. `BTC-USD` has base increment and minimum 0.00000001, quote increment 0.01, price increment 1, a 59990 bid and a 60010 ask. The price increment differs from the quote increment so that a worst price rounded to the wrong step fails the scenario. The taker fee rate is 0.006. The first created order fills 0.001 at 60010 with commission 0.36006. The second fills 0.001 at 59990 with commission 0.35994.
 
@@ -108,9 +108,9 @@ The steps run in this order:
 
 The feature passes when:
 
-- `market-connection-added-and-enabled`: `connections add coinbase` exits 0, the connection is `active` on `verification_fixture`, its books account is `coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56`, its observation is `healthy`, and `enable-live` asks for `enable`, exits 0 with `capability-controls-changed`, and leaves `market` as the only live order type.
+- `market-connection-added-and-enabled`: `connections add coinbase` exits 0, the connection is `active` on `live_rail`, its books account is `coinbase:live:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56`, its observation is `healthy`, and `enable-live` asks for `enable`, exits 0 with `capability-controls-changed`, and leaves `market` as the only live order type.
 - `market-agent-buy-by-quote-notional`: the agent's plan is `planned` with quantity 0.001, its proposal is `accepted`, the decision is `approved_once`, and the action ends `succeeded` with 0.001 filled. The fixture's order for it is a `BUY` `SOR_LIMIT_IOC` order of 0.001 with limit price 60610.
-- `market-agent-finds-account-and-worst-price`: the agent's `connections.list` query gives the account `coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56`, its `exchange.quote.read` query gives the bid 59990 and the ask 60010, the plan's text result gives the price bound 60610, the ask plus 1% rounded down to the price increment, with `priceBoundSetBy` `stendar`, `priceBoundQuote` 60010, and `priceBoundMargin` 0.01, and the approval terms show `Worst price set by: "Stendar, from the ask of 60010 USD plus a 1% margin"`.
+- `market-agent-finds-account-and-worst-price`: the agent's `connections.list` query gives the account `coinbase:live:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56`, its `exchange.quote.read` query gives the bid 59990 and the ask 60010, the plan's text result gives the price bound 60610, the ask plus 1% rounded down to the price increment, with `priceBoundSetBy` `stendar`, `priceBoundQuote` 60010, and `priceBoundMargin` 0.01, and the approval terms show `Worst price set by: "Stendar, from the ask of 60010 USD plus a 1% margin"`.
 - `market-human-sell-by-quantity`: the same holds for the human's sell, with a `SELL` order of 0.001 limited at 59900.
 - `market-actions-and-books`: `actions list` shows two `succeeded` actions, `actions show` reads the buy as `succeeded`, and the books hold two orders, the fills 0.001 at 60010 and 0.001 at 59990, and the fees 0.36006 and 0.35994.
 - `market-global-stop-denies`: both `emergency authority` commands print `emergency-authority-granted`, the stop prints `stopped`, the proposal under the stop is accepted and `denied` with `EMERGENCY_STOP`, the fixture receives no create request during the stop, and the resume prints `resumed`.
@@ -143,8 +143,8 @@ The evidence records command output, the agent's MCP tool results, and the fixtu
 
 ## Gotchas
 
-The Coinbase fixture answers in the formats Coinbase publishes. It proves Stendar's handling of those formats, not Coinbase's live matching, fees, or rate limits. The fixture rail is not the live rail, so this feature does not prove a live connection's posture checks; [Coinbase exchange lifecycle](coinbase-exchange-lifecycle.md) proves that a `live_rail` plan on the fixture binding is refused.
+The Coinbase fixture answers in the formats Coinbase publishes. It proves Stendar's handling of those formats, not Coinbase's live matching, fees, or rate limits. The connection is on the live rail, so this feature does prove the live rail's posture checks, against a fake exchange rather than Coinbase. [Coinbase exchange lifecycle](coinbase-exchange-lifecycle.md) proves that a `live_rail` plan on a fixture-rail binding is refused.
 
 `enable-live` and `proposals decide --approve` confirm only at a terminal, so the scenario declares `terminal: 'pseudo-terminal'`. Without util-linux `script`, the runner fails the scenario instead of running it.
 
-The scenario applies to any build and is a required end state on the workspace and installed builds. On an installed build, the runner starts the verification entry beside the release, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon and declares no prerequisites.
+The scenario applies to any build and is a required end state on the workspace and installed builds. On an installed build the daemon is the release's own program. It runs on its own daemon and declares no prerequisites. When the host redirect cannot be set up, the scenario fails with the missing capability named; the runner never skips it for that.

@@ -7,7 +7,6 @@ import { z } from 'zod';
 import {
   auditEventTypes,
   auditVerified,
-  baseVenueConfiguration,
   createAgentSession,
   enroll,
   freshIdentity,
@@ -35,14 +34,14 @@ import {
   verifierUnlockPassphrase,
 } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
+import { builtCliEntry, builtDaemonEntry } from '../types.js';
 import { delay } from '../bounded-io.js';
 
 type FixtureSnapshot = CoinbaseFixtureConfigurationInput['balances'][number];
 
 const connectionPortfolioUuid = '3c9f1a52-7d4e-4b8a-9e61-2f0d8c4b7a13';
 const coinbaseConnectorId = 'coinbase-advanced-trade';
-const verificationPosture = 'verification_fixture';
+const connectionRail = 'live_rail';
 const publishedEventType = 'books.connection-observation.published';
 const agentScopes = ['connections:request', 'connections:read'] as const;
 
@@ -152,10 +151,10 @@ const balancesMatch = (
   }
   const postures = balances
     .map((balance) => balance.executionPosture)
-    .filter((posture) => posture !== verificationPosture);
+    .filter((posture) => posture !== connectionRail);
   if (postures.length > 0) {
     failures.push(
-      `${label} balances carried posture ${serialized(postures)}, expected ${verificationPosture}`,
+      `${label} balances carried posture ${serialized(postures)}, expected ${connectionRail}`,
     );
   }
   return failures;
@@ -534,7 +533,7 @@ const runConnectionEnrollmentObservation = async (
       {
         kind: 'new_connection',
         connectorId: coinbaseConnectorId,
-        rail: verificationPosture,
+        rail: connectionRail,
         idempotencyKey: createIdentity.idempotencyKey,
         callerRequestId: createIdentity.requestId,
       },
@@ -715,7 +714,7 @@ export const connectionEnrollmentObservationScenario: ScenarioModule = {
     'connection-custody-empty',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
+  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],
@@ -740,8 +739,7 @@ export const connectionEnrollmentObservationScenario: ScenarioModule = {
   ],
   ownedProcess: 'runner-daemon',
   daemon: {
-    kind: 'verification-entry',
-    venueConfiguration: baseVenueConfiguration(),
+    kind: 'production-entry-fake-coinbase',
     coinbaseConfiguration: connectionCoinbaseConfiguration,
   },
   phases: { mutation: runConnectionEnrollmentObservation, afterStop: checkCustodyAfterStop },

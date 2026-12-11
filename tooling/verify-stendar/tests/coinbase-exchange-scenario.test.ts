@@ -142,15 +142,15 @@ const failedIds = (observation: CoinbaseExchangeLifecycleObservation): string[] 
     .map((result) => result.id);
 
 describe('coinbase-exchange-lifecycle scenario declaration', () => {
-  it('is registered last, required on the workspace and installed builds, and passes the runner declaration rules', () => {
+  it('is registered last, required on the workspace build its limit orders need, and passes the runner declaration rules', () => {
     expect(scenarioDeclarationFailures([coinbaseExchangeLifecycleScenario])).toEqual([]);
     expect(productionScenarios.at(-1)).toBe(coinbaseExchangeLifecycleScenario);
     expect(requiredEndStates).toContainEqual({
       name: 'coinbase-exchange-lifecycle',
-      builds: ['workspace', 'installed'],
+      builds: ['workspace'],
       platforms: ['linux'],
     });
-    expect(coinbaseExchangeLifecycleScenario.applicability.build).toBe('any');
+    expect(coinbaseExchangeLifecycleScenario.applicability.build).toBe('workspace');
   });
 
   it('starts the verification entry on the base venue with a Coinbase fixture that the fixture schema accepts', () => {

@@ -113,7 +113,7 @@ import { acquireOwnedHumanSession, humanSessionCredential } from './human-sessio
 import {
   answersLiveness,
   reportRecordedDaemonRun,
-  startFailureMessage,
+  startFailedMessage,
   notSetUpMessage,
   startLockReleaseFailedCode,
   startLockUnavailableCode,
@@ -1451,7 +1451,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           result.reason === 'unlock_passphrase_rejected'
             ? integrationExitCodes.rejection
             : integrationExitCodes.protocolError,
-          startFailureMessage(result.reason),
+          startFailedMessage(result),
           { failureCode: result.reason },
         );
         return;

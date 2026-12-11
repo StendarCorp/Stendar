@@ -164,13 +164,23 @@ export function calleePath(node: Node | null | undefined): string | undefined {
   return `${object.name}.${callee.property.name}`;
 }
 
+export function calleeName(
+  node: Node | null | undefined,
+  sourceCode: SourceCode,
+): string | undefined {
+  const callee = unwrapped(node);
+  if (callee?.type === 'Identifier') return callee.name;
+  if (callee?.type !== 'MemberExpression') return undefined;
+  return memberName(callee, sourceCode) ?? undefined;
+}
+
 export function namedCall(
   node: Node | null | undefined,
   name: string,
+  sourceCode: SourceCode,
 ): NodeOf<'CallExpression'> | undefined {
   const current = unwrapped(node);
-  return current?.type === 'CallExpression' &&
-    calleePath(current.callee)?.split('.').at(-1) === name
+  return current?.type === 'CallExpression' && calleeName(current.callee, sourceCode) === name
     ? current
     : undefined;
 }

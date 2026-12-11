@@ -1,0 +1,396 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { processRunning } from '@stendar/control/resources/process-signal';
+import { coinbaseHostFor } from '@stendar/provider-coinbase';
+import { readCoinbaseFixtureRecord } from '@stendar/verification-venue/coinbase';
+import { Effect } from 'effect';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
+import { matching } from '../../../tests/matchers.js';
+
+import { generateCoinbaseFixtureKey } from '../src/coinbase-fixture-support.js';
+import { namespaceDaemonLaunch } from '../src/fake-coinbase/namespace-daemon.js';
+import {
+  commandOnPath,
+  elevationOptIn,
+  elevationOptInVariable,
+  hostRedirectCapability,
+  killCommand,
+  namespaceCommands,
+} from '../src/fake-coinbase/privilege.js';
+import { fakeCoinbaseLiveHosts } from '../src/fake-coinbase/routing.js';
+import {
+  openFakeCoinbaseWorld,
+  stopFront,
+  type FakeCoinbaseWorld,
+} from '../src/fake-coinbase/world.js';
+
+const frontProgram = fileURLToPath(
+  new URL('../dist/fake-coinbase/front-program.js', import.meta.url),
+);
+const key = generateCoinbaseFixtureKey();
+const directories: string[] = [];
+const worlds: FakeCoinbaseWorld[] = [];
+
+afterEach(async () => {
+  for (const world of worlds.splice(0)) await world.close();
+  for (const directory of directories.splice(0))
+    rmSync(directory, { recursive: true, force: true });
+});
+
+const worldDirectory = (): string => {
+  const directory = mkdtempSync(join(tmpdir(), 'stendar-fake-coinbase-world-'));
+  directories.push(directory);
+  return directory;
+};
+
+const openWorld = async (
+  overrides: {
+    readonly elevate?: readonly string[];
+    readonly directory?: string;
+    readonly programPath?: string;
+    readonly signal?: AbortSignal;
+    readonly stopDeadlineMilliseconds?: number;
+  } = {},
+): Promise<FakeCoinbaseWorld> => {
+  const directory = overrides.directory ?? worldDirectory();
+  const world = await openFakeCoinbaseWorld({
+    directory,
+    exchangeConfiguration: {
+      keys: [{ keyName: key.keyName, publicKeyPem: key.publicKeyPem }],
+      portfolio: { uuid: '1f2e3d4c-5b6a-4987-8765-432112345678', type: 'DEFAULT' },
+      permissions: { canView: true, canTrade: true, canTransfer: false },
+      balances: [[{ currency: 'USD', available: '10', hold: '0' }]],
+    },
+    elevate: overrides.elevate ?? [],
+    uid: process.getuid?.() ?? 0,
+    gid: process.getgid?.() ?? 0,
+    port: 0,
+    logPath: join(directory, 'front.log'),
+    programPath: overrides.programPath ?? frontProgram,
+    signal: overrides.signal ?? AbortSignal.timeout(30_000),
+    ...(overrides.stopDeadlineMilliseconds === undefined
+      ? {}
+      : { stopDeadlineMilliseconds: overrides.stopDeadlineMilliseconds }),
+  });
+  worlds.push(world);
+  return world;
+};
+
+describe('Fake Coinbase world', () => {
+  it('serves a handshake for every live Coinbase host and writes the exchange state outside the product directories', async () => {
+    const world = await openWorld();
+
+    expect(world.port).toBeGreaterThan(0);
+    expect(world.loopbackHosts).toStrictEqual(fakeCoinbaseLiveHosts);
+    expect(statSync(world.stateDirectory).isDirectory()).toBe(true);
+    expect(readFileSync(world.hostsFile, 'utf8')).toContain(
+      `${world.loopbackAddress} ${coinbaseHostFor('live_rail', 'brokerage').host}`,
+    );
+    expect(await Effect.runPromise(readCoinbaseFixtureRecord(world.stateDirectory))).toStrictEqual({
+      requests: [],
+      counters: { keyPermissions: 0, accounts: 0, snapshotsStarted: 0 },
+    });
+  });
+
+  it('stops the exchange when the world closes', async () => {
+    const world = await openWorld();
+
+    await world.close();
+
+    await expect(openWorld()).resolves.toMatchObject({ port: matching.any(Number) });
+  });
+});
+
+describe('Fake Coinbase front stop', () => {
+  const stopDeadlineMilliseconds = 250;
+  const launcherProgram = `
+    const { spawn } = require('node:child_process');
+    const bound = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000);'], {
+      stdio: 'ignore',
+    });
+    process.stdout.write(String(bound.pid) + '\\n');
+  `;
+  const started: ChildProcess[] = [];
+  const announced: number[] = [];
+
+  afterEach(() => {
+    for (const child of started.splice(0)) if (child.exitCode === null) child.kill('SIGKILL');
+    const leftover = announced.splice(0).map(String);
+    if (leftover.length > 0)
+      spawnSync(killCommand, ['-s', 'KILL', ...leftover], { stdio: 'ignore' });
+  });
+
+  const frontThatOutlivesItsLauncher = async (): Promise<{
+    readonly front: ChildProcess;
+    readonly pid: number;
+  }> => {
+    const front = spawn(process.execPath, ['-e', launcherProgram], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: isolatedChildEnvironment(),
+    });
+    started.push(front);
+    const output = front.stdout;
+    if (output === null) throw new Error('the launcher of this test announced nothing');
+    const announcement = await new Promise<string>((resolve) => {
+      output.once('data', (chunk: Buffer) => resolve(chunk.toString('utf8')));
+    });
+    const pid = Number(announcement.trim());
+    announced.push(pid);
+    return { front, pid };
+  };
+
+  it('ends the announced process, which the launcher it was started through does not own, when ending the input does not stop it', async () => {
+    const { front, pid } = await frontThatOutlivesItsLauncher();
+
+    await stopFront({ front, pid, elevate: [], deadlineMilliseconds: stopDeadlineMilliseconds });
+
+    expect(processRunning(pid)).toBe(false);
+    expect(front.exitCode).toBe(0);
+  });
+
+  it('fails naming the announced process when the kill does not end it', async () => {
+    const { front, pid } = await frontThatOutlivesItsLauncher();
+    const gone = spawn(process.execPath, ['-e', ''], {
+      stdio: 'ignore',
+      env: isolatedChildEnvironment(),
+    });
+    await once(gone, 'exit');
+
+    await expect(
+      stopFront({
+        front,
+        pid: gone.pid,
+        elevate: [],
+        deadlineMilliseconds: stopDeadlineMilliseconds,
+      }),
+    ).rejects.toThrow(`process ${String(gone.pid)}`);
+    expect(processRunning(pid)).toBe(true);
+  });
+
+  const frontThatIgnoresTermination = (lifetimeMilliseconds: number): string =>
+    `process.on('SIGTERM', () => undefined); setTimeout(() => undefined, ${String(lifetimeMilliseconds)});`;
+
+  it('ends the process it started the front through when the front announced no process id', async () => {
+    const front = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000);'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: isolatedChildEnvironment(),
+    });
+    started.push(front);
+    await once(front, 'spawn');
+
+    await stopFront({
+      front,
+      pid: undefined,
+      elevate: [],
+      deadlineMilliseconds: stopDeadlineMilliseconds,
+    });
+
+    expect(front.signalCode).toBe('SIGTERM');
+  });
+
+  it('fails naming the process it started the front through when that process survives a termination signal', async () => {
+    const front = spawn(process.execPath, ['-e', frontThatIgnoresTermination(3_000)], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: isolatedChildEnvironment(),
+    });
+    started.push(front);
+    await once(front, 'spawn');
+
+    await expect(
+      stopFront({
+        front,
+        pid: undefined,
+        elevate: [],
+        deadlineMilliseconds: stopDeadlineMilliseconds,
+      }),
+    ).rejects.toThrow(`process ${String(front.pid)}`);
+    expect(front.exitCode).toBeNull();
+  });
+
+  it('keeps the reason the world did not open when it cannot end a front that announced no process id', async () => {
+    const directory = worldDirectory();
+    const program = join(directory, 'stubborn-front.js');
+    writeFileSync(program, frontThatIgnoresTermination(3_000));
+
+    const failure: unknown = await openWorld({
+      directory,
+      programPath: program,
+      signal: AbortSignal.timeout(50),
+      stopDeadlineMilliseconds: stopDeadlineMilliseconds,
+    }).then(
+      (world) => world,
+      (cause: unknown) => cause,
+    );
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    const reasons = failure instanceof AggregateError ? failure.errors : [];
+    expect(reasons.map((reason: unknown) => String(reason))).toEqual([
+      'Error: the run stopped before the fake Coinbase exchange listened',
+      matching.stringContaining('did not end after a termination signal'),
+    ]);
+  });
+
+  it('records a front that could not be started in its log and needs no kill', async () => {
+    const directory = worldDirectory();
+
+    await expect(
+      openWorld({ directory, elevate: [join(directory, 'no-such-elevation')] }),
+    ).rejects.toThrow('could not be started');
+
+    expect(readFileSync(join(directory, 'front.log'), 'utf8')).toContain('front-failed');
+  });
+});
+
+describe('Fake Coinbase launch plan', () => {
+  it('runs the daemon launcher through a private mount namespace without elevation when already root', () => {
+    expect(
+      namespaceDaemonLaunch({
+        elevate: [],
+        nodeExecutable: '/usr/bin/node',
+        programPath: '/work/launcher.js',
+        planPath: '/work/plan.json',
+      }),
+    ).toStrictEqual({
+      command: 'unshare',
+      args: [
+        '--mount',
+        '--propagation',
+        'private',
+        '/usr/bin/node',
+        '/work/launcher.js',
+        '/work/plan.json',
+      ],
+    });
+  });
+
+  it('takes root through the elevation command when the run is not root', () => {
+    expect(
+      namespaceDaemonLaunch({
+        elevate: ['sudo', '-n'],
+        nodeExecutable: '/usr/bin/node',
+        programPath: '/work/launcher.js',
+        planPath: '/work/plan.json',
+      }),
+    ).toStrictEqual({
+      command: 'sudo',
+      args: [
+        '-n',
+        'unshare',
+        '--mount',
+        '--propagation',
+        'private',
+        '/usr/bin/node',
+        '/work/launcher.js',
+        '/work/plan.json',
+      ],
+    });
+  });
+});
+
+describe('Fake Coinbase host capability', () => {
+  it('names the missing command when the host cannot make a mount namespace', () => {
+    const capability = hostRedirectCapability({
+      uid: 1000,
+      commands: [...namespaceCommands],
+      locate: (command) => command !== 'unshare',
+      canElevate: () => true,
+      context: 'ci',
+      optIn: false,
+    });
+
+    expect(capability).toStrictEqual({
+      kind: 'unavailable',
+      detail: 'unshare is not on PATH, and the fake Coinbase exchange needs it',
+    });
+  });
+
+  it('names the elevation it cannot take when the run is not root', () => {
+    const capability = hostRedirectCapability({
+      uid: 1000,
+      commands: [...namespaceCommands],
+      locate: () => true,
+      canElevate: () => false,
+      context: 'ci',
+      optIn: false,
+    });
+
+    expect(capability.kind).toBe('unavailable');
+    expect(capability.kind === 'unavailable' ? capability.detail : '').toContain('sudo -n');
+  });
+
+  it('needs no elevation when the run is already root', () => {
+    expect(
+      hostRedirectCapability({
+        uid: 0,
+        commands: [...namespaceCommands],
+        locate: () => true,
+        canElevate: () => false,
+        context: 'local',
+        optIn: false,
+      }),
+    ).toStrictEqual({ kind: 'available', elevate: [] });
+  });
+
+  it('takes no root on the machine of a local run that did not ask for it, and names the variable that asks', () => {
+    const asked: string[] = [];
+    const capability = hostRedirectCapability({
+      uid: 1000,
+      commands: [...namespaceCommands],
+      locate: () => true,
+      canElevate: () => {
+        asked.push('sudo');
+        return true;
+      },
+      context: 'local',
+      optIn: false,
+    });
+
+    expect(asked).toEqual([]);
+    expect(capability.kind).toBe('unavailable');
+    expect(capability.kind === 'unavailable' ? capability.detail : '').toContain(
+      `Set ${elevationOptInVariable}=1`,
+    );
+  });
+
+  it('elevates a local run that asked for root with sudo', () => {
+    expect(
+      hostRedirectCapability({
+        uid: 1000,
+        commands: [...namespaceCommands],
+        locate: () => true,
+        canElevate: () => true,
+        context: 'local',
+        optIn: true,
+      }),
+    ).toStrictEqual({ kind: 'available', elevate: ['sudo', '-n'] });
+  });
+
+  it('elevates a run in continuous integration, whose machine the run owns, without the variable', () => {
+    expect(
+      hostRedirectCapability({
+        uid: 1000,
+        commands: [...namespaceCommands],
+        locate: () => true,
+        canElevate: () => true,
+        context: 'ci',
+        optIn: false,
+      }),
+    ).toStrictEqual({ kind: 'available', elevate: ['sudo', '-n'] });
+  });
+
+  it('reads the asked-for root from the environment of the run', () => {
+    expect(elevationOptIn({ [elevationOptInVariable]: '1' })).toBe(true);
+    expect(elevationOptIn({ [elevationOptInVariable]: 'yes' })).toBe(false);
+    expect(elevationOptIn({})).toBe(false);
+  });
+
+  it('reads the commands it needs from PATH', () => {
+    expect(commandOnPath('node', '/nowhere-at-all')).toBe(false);
+  });
+});

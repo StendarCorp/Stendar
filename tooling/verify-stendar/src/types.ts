@@ -35,6 +35,10 @@ interface ScenarioApplicability {
 export type ScenarioDaemon =
   | { readonly kind: 'production-entry' }
   | {
+      readonly kind: 'production-entry-fake-coinbase';
+      readonly coinbaseConfiguration: CoinbaseFixtureConfigurationInput;
+    }
+  | {
       readonly kind: 'verification-entry';
       readonly venueConfiguration: z.input<typeof VerificationVenueConfigurationSchema>;
       readonly telegramConfiguration?: TelegramFixtureConfigurationInput;
@@ -70,6 +74,7 @@ export interface ProductLaunch {
 export interface InstalledRelease {
   readonly bin: string;
   readonly root: string;
+  readonly program: string;
 }
 
 interface DaemonRestart {
@@ -252,6 +257,9 @@ export const builtDaemonEntry = 'apps/local-runtime/dist/composition/executable-
 export const builtCliEntry = 'interfaces/cli/dist/bin/stendar.js';
 export const builtMcpEntry = 'ai/mcp/dist/bin/stdio.js';
 export const builtVerificationDaemonEntry = 'tooling/verification-venue/dist/entrypoint.js';
+export const builtFakeCoinbaseFront = 'tooling/verify-stendar/dist/fake-coinbase/front-program.js';
+export const builtNamespaceDaemonLauncher =
+  'tooling/verify-stendar/dist/fake-coinbase/namespace-daemon-program.js';
 
 export type ScenarioSkip =
   | { readonly kind: 'unmet-platform'; readonly reason: string }

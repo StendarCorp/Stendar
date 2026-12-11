@@ -1,5 +1,4 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
@@ -21,7 +20,6 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
-  isStendarPackageOutsideWorkspace,
   releaseContentFailures,
   releaseContentRemedy,
   releaseMcpCommands,
@@ -30,12 +28,21 @@ import {
 import {
   copyReleaseReadme,
   copyShippedTexts,
-  publishPhonePageHash,
-  pruneDeployedTree,
-  workspacePackageNames,
+  releaseStampText,
+  workspaceComponents,
   writeThirdPartyNotices,
 } from '../../scripts/ci/release-tarball.ts';
-import type { CompiledNotices, RecordedLicenses } from '../../scripts/ci/release-tarball.ts';
+import type {
+  CompiledNotices,
+  RecordedLicenses,
+  WorkspaceComponent,
+} from '../../scripts/ci/release-tarball.ts';
+import {
+  bundleEntry,
+  bundleExternals,
+  type BundledPackage,
+} from '../../scripts/ci/release-bundle.ts';
+import { packagedAddons } from '../../control/src/resources/packaged.ts';
 import { relativeReadmeLinks } from '../../scripts/ci/release-readme-links.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts';
@@ -62,6 +69,7 @@ const packages = packagePaths.map((packagePath) => ({
   packagePath,
   manifest: readManifest(packagePath),
 }));
+const stendarPackageName = /^(?:@stendar\/|stendar(?:-|$))/;
 const publicationCommand = /\b(?:npm|pnpm|yarn|bun|changesets?|lerna)\b[^\n;&|]*\bpublish\b/;
 const npmCredentials = /\b(?:NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN)\b|_authToken/i;
 
@@ -163,16 +171,24 @@ describe('integration: package distribution', () => {
         typeof manifest.name === 'string' ? [manifest.name] : [],
       ),
     );
+    const declaredExports: Readonly<Record<string, unknown>> = {
+      'interfaces/cli': {
+        '.': { types: './dist/index.d.ts', import: './dist/index.js' },
+        './release': {
+          types: './dist/release/release-layout.d.ts',
+          import: './dist/release/release-layout.js',
+        },
+      },
+      'ai/mcp': { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+    };
     for (const packagePath of ['interfaces/cli', 'ai/mcp']) {
       const manifest = readManifest(packagePath);
       expect(manifest.files, packagePath).toEqual(['dist', 'README.md']);
-      expect(manifest.exports, packagePath).toEqual({
-        '.': { types: './dist/index.d.ts', import: './dist/index.js' },
-      });
+      expect(manifest.exports, packagePath).toEqual(declaredExports[packagePath]);
       for (const [name, version] of dependencyEntries(manifest)) {
         expect(typeof version, `${packagePath} dependency ${name}`).toBe('string');
         if (
-          isStendarPackageOutsideWorkspace(name, workspaceNames) ||
+          (stendarPackageName.test(name) && !workspaceNames.has(name)) ||
           String(version).startsWith('workspace:')
         ) {
           expect(
@@ -294,8 +310,8 @@ const importPrefix = String.raw`(?:\bfrom\s*|\bimport\s*\(?\s*)`;
 const importedSpecifiers = new RegExp(String.raw`${importPrefix}["']([^"']+)["']`, 'g');
 
 function stendarNamesOutsideWorkspace(names: readonly string[]): readonly string[] {
-  const workspaceNames = workspacePackageNames(root);
-  return names.filter((name) => isStendarPackageOutsideWorkspace(name, workspaceNames));
+  const workspaceNames = new Set(repositoryComponents.map(({ name }) => name));
+  return names.filter((name) => stendarPackageName.test(name) && !workspaceNames.has(name));
 }
 
 describe('integration: built MCP package contents', () => {
@@ -391,7 +407,8 @@ describe('integration: legacy runtime release exclusion', () => {
 });
 
 const nvmrcVersion = readFileSync(join(root, '.nvmrc'), 'utf8').trim();
-const releaseTop = 'stendar-0.1.0-beta.1';
+const releaseVersion = '0.1.0-beta.1';
+const releaseTop = `stendar-${releaseVersion}`;
 const releaseTarballName = `${releaseTop}-linux-x64.tar.gz`;
 const releaseScratch: string[] = [];
 
@@ -401,13 +418,15 @@ afterEach(() => {
   }
 });
 
+const repositoryComponents = workspaceComponents(root);
+
 const contentFailures = (tarballPath: string): readonly string[] =>
   releaseContentFailures({
     tarballPath,
     nodeVersion: nvmrcVersion,
     repositoryRoot: root,
     readmeFile: join(root, 'README.md'),
-    workspacePackageNames: workspacePackageNames(root),
+    components: repositoryComponents,
   });
 
 const makeFixtureDirectory = (directory: string): void => {
@@ -439,15 +458,35 @@ const linkFixture = (target: string, link: string): void => {
   symlinkSync(target, link);
 };
 
-const store = 'lib/cli/node_modules/.pnpm';
-const runtimeDirectory = `${store}/local-runtime@file/node_modules/local-runtime`;
-const controlDirectory = `${store}/@stendar+control@file/node_modules/@stendar/control`;
-const bindingDirectory = `${store}/better-sqlite3-multiple-ciphers@13.0.3/node_modules/better-sqlite3-multiple-ciphers`;
-const zodDirectory = `${store}/zod@4.4.1/node_modules/zod`;
+const storePackage = (store: string, name: string): string =>
+  `node_modules/.pnpm/${store}/node_modules/${name}`;
+
+const runtimePackageDirectory = 'apps/local-runtime';
+const bindingStore = 'better-sqlite3-multiple-ciphers@13.0.3_patch_hash=0b54ee';
+const bindingDirectory = storePackage(bindingStore, 'better-sqlite3-multiple-ciphers');
+const zodDirectory = storePackage('zod@4.4.1', 'zod');
+const sdkCorePackage = '@stendar/core';
+const sdkCoreDirectory = 'sdk/core';
+
+const fixtureBundled: readonly BundledPackage[] = [
+  {
+    name: 'better-sqlite3-multiple-ciphers',
+    version: '13.0.3',
+    directory: bindingDirectory,
+  },
+  { name: 'zod', version: '4.4.1', directory: zodDirectory },
+];
+
+const fixtureBundledWorkspace: readonly WorkspaceComponent[] = [
+  { name: sdkCorePackage, directory: sdkCoreDirectory, license: 'Apache-2.0' },
+  { name: '@stendar/control', directory: 'control', license: 'AGPL-3.0-only' },
+];
+
 const fixtureRecordedLicenses: RecordedLicenses = {
   'better-sqlite3-multiple-ciphers@13.0.3': { license: 'MIT' },
   'zod@4.4.1': { license: 'MIT' },
 };
+
 const fixtureCompiledNotices: CompiledNotices = {
   'better-sqlite3-multiple-ciphers@13.0.3': {
     binary: 'build/Release/better_sqlite3.node',
@@ -465,8 +504,6 @@ const fixtureCompiledNotices: CompiledNotices = {
     ],
   },
 };
-const sdkCoreDirectory = `${store}/@stendar+core@file/node_modules/@stendar/core`;
-const sdkCoreLicense = readFileSync(join(root, 'sdk/core/LICENSE'), 'utf8');
 
 const clearGroupAndOtherWrite = (directory: string): void => {
   chmodSync(directory, 0o755);
@@ -477,114 +514,126 @@ const clearGroupAndOtherWrite = (directory: string): void => {
   }
 };
 
-const fixtureRelease = (): { readonly workspace: string; readonly release: string } => {
-  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'stendar-release-contents-')));
-  releaseScratch.push(workspace);
-  const release = join(workspace, releaseTop);
-  writeFixtureFile(
-    join(release, 'node/bin/node'),
-    `#!/bin/sh\nprintf 'v${nvmrcVersion}\\n'\n`,
-    0o755,
-  );
-  writeFixtureFile(join(release, 'node/LICENSE'), 'Node.js license text\n');
-  writeFixtureFile(join(release, 'bin/stendar'), '#!/bin/sh\n', 0o755);
-  writeFixtureFile(join(release, 'bin/stendar-mcp-http'), '#!/bin/sh\n', 0o755);
-  writeFixtureFile(join(release, 'bin/stendar-mcp-stdio'), '#!/bin/sh\n', 0o755);
-  writeFixturePackage(join(release, 'lib/cli'), { name: '@stendar/cli' }, { 'dist/cli.js': '' });
+const seaFuseOn = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1';
+
+const executableFile = (content: string): string => `\u007fELF ${content}\n`;
+
+const bundledInputs = [
+  `${bindingDirectory}/lib/database.js`,
+  `${zodDirectory}/index.js`,
+  `${sdkCoreDirectory}/dist/index.js`,
+  'control/dist/index.js',
+  'apps/local-runtime/dist/composition/daemon.js',
+  'interfaces/cli/dist/release/release-launcher.js',
+];
+
+const fixtureCommit = '0123456789abcdef0123456789abcdef01234567';
+
+const singleExecutable = ({
+  nodeVersion = nvmrcVersion,
+  stamp = releaseStampText({ version: releaseVersion, commit: fixtureCommit }),
+  inputs = bundledInputs,
+}: {
+  readonly nodeVersion?: string;
+  readonly stamp?: string;
+  readonly inputs?: readonly string[];
+} = {}): string =>
+  [
+    executableFile('single executable application'),
+    seaFuseOn,
+    `v${nodeVersion}`,
+    stamp,
+    ...inputs.map((input) => `// ${input}`),
+    '',
+  ].join('\n');
+
+const addonPath = (key: keyof typeof packagedAddons): string => `lib/${packagedAddons[key].file}`;
+
+const fixtureNodeLicenseFile = (checkout: string): string => join(checkout, 'node-license');
+
+const fixtureCheckout = (workspace: string): string => {
+  const checkout = join(workspace, 'checkout');
+  writeFixtureFile(fixtureNodeLicenseFile(checkout), 'Node.js license text\n');
   writeFixturePackage(
-    join(release, 'lib/mcp'),
-    {
-      name: '@stendar/mcp',
-      bin: {
-        'stendar-mcp-stdio': './dist/bin/stdio.js',
-        'stendar-mcp-http': './dist/bin/streamable-http.js',
-      },
-    },
-    { 'dist/bin/stdio.js': '' },
-  );
-  writeFixturePackage(
-    join(release, runtimeDirectory),
-    {
-      name: 'local-runtime',
-      dependencies: {
-        '@stendar/control': 'workspace:*',
-        'better-sqlite3-multiple-ciphers': '13.0.3',
-      },
-    },
-    {
-      '.generated/registration-inventory.json': '{"packages":[]}\n',
-      'dist/native/peer-uid.node': 'account check',
-    },
-  );
-  writeFixturePackage(
-    join(release, controlDirectory),
-    { name: '@stendar/control' },
-    {
-      'tests/identity.test.ts': '',
-    },
-  );
-  writeFixturePackage(
-    join(release, bindingDirectory),
+    join(checkout, bindingDirectory),
     { name: 'better-sqlite3-multiple-ciphers', version: '13.0.3', license: 'MIT' },
     {
       LICENSE: 'better-sqlite3 license text\n',
       'build/Release/better_sqlite3.node': 'binding',
-      'build/Release/test_extension.node': 'test extension',
-      'build/Release/obj.target/better_sqlite3.node': 'second binding',
-      'build/Release/sqlite3.a': 'archive',
-      'build/Makefile': 'all:\n',
-      'prebuilds/linux-x64/better_sqlite3.node': 'prebuilt',
     },
   );
   writeFixturePackage(
-    join(release, sdkCoreDirectory),
-    { name: '@stendar/core', license: 'Apache-2.0' },
-    { LICENSE: sdkCoreLicense, 'dist/index.js': '' },
-  );
-  writeFixturePackage(
-    join(release, zodDirectory),
+    join(checkout, zodDirectory),
     { name: 'zod', version: '4.4.1', license: 'MIT' },
-    { LICENSE: 'zod license text\n', 'index.js': '', 'src/tests/parse.test.ts': '' },
+    { LICENSE: 'zod license text\n', 'index.js': '' },
   );
-  linkFixture(
-    '.pnpm/local-runtime@file/node_modules/local-runtime',
-    join(release, 'lib/cli/node_modules/local-runtime'),
-  );
-  linkFixture(
-    '../../../@stendar+control@file/node_modules/@stendar/control',
-    join(release, `${store}/local-runtime@file/node_modules/@stendar/control`),
-  );
-  linkFixture(
-    '../../better-sqlite3-multiple-ciphers@13.0.3/node_modules/better-sqlite3-multiple-ciphers',
-    join(release, `${store}/local-runtime@file/node_modules/better-sqlite3-multiple-ciphers`),
-  );
-  linkFixture(
-    '../../zod@4.4.1/node_modules/zod',
-    join(release, `${store}/local-runtime@file/node_modules/zod`),
-  );
-  pruneDeployedTree(join(release, 'lib'));
-  const pageBuild = join(workspace, 'checkout');
   writeFixtureFile(
-    join(pageBuild, 'apps/phone-page/dist/page.sha256'),
-    `${createHash('sha256').update('the phone page').digest('hex')}\n`,
+    join(checkout, sdkCoreDirectory, 'LICENSE'),
+    readFileSync(join(root, sdkCoreDirectory, 'LICENSE'), 'utf8'),
   );
-  publishPhonePageHash({
-    repositoryRoot: pageBuild,
-    releaseRoot: release,
-    outputDirectory: workspace,
-    topLevel: releaseTop,
+  writeFixturePackage(join(checkout, runtimePackageDirectory), {
+    name: 'local-runtime',
+    version: '0.0.0',
+    dependencies: { zod: '4.4.1', '@stendar/control': 'workspace:*' },
   });
-  copyShippedTexts({ repositoryRoot: root, releaseRoot: release });
-  copyReleaseReadme({ repositoryRoot: root, releaseRoot: release });
+  writeFixturePackage(join(checkout, runtimePackageDirectory, 'node_modules/zod'), {
+    name: 'zod',
+    version: '4.4.1',
+  });
+  return checkout;
+};
+
+const fixtureAddonPackages = (checkout: string): readonly string[] => [
+  join(checkout, runtimePackageDirectory),
+  join(checkout, bindingDirectory),
+];
+
+const fixtureNotices = ({
+  checkout,
+  release,
+  bundled = fixtureBundled,
+  bundledWorkspace = fixtureBundledWorkspace,
+  addonPackages = fixtureAddonPackages(checkout),
+  recordedLicenses = fixtureRecordedLicenses,
+}: {
+  readonly checkout: string;
+  readonly release: string;
+  readonly bundled?: readonly BundledPackage[];
+  readonly bundledWorkspace?: readonly WorkspaceComponent[];
+  readonly addonPackages?: readonly string[];
+  readonly recordedLicenses?: RecordedLicenses;
+}): void =>
   writeThirdPartyNotices({
+    repositoryRoot: checkout,
     releaseRoot: release,
     nodeVersion: nvmrcVersion,
-    workspaceNames: workspacePackageNames(root),
-    recordedLicenses: fixtureRecordedLicenses,
+    nodeLicenseFile: fixtureNodeLicenseFile(checkout),
+    bundled,
+    bundledWorkspace,
+    addonPackages,
+    recordedLicenses,
     compiledNotices: fixtureCompiledNotices,
   });
+
+const fixtureRelease = (): {
+  readonly workspace: string;
+  readonly release: string;
+  readonly checkout: string;
+} => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'stendar-release-contents-')));
+  releaseScratch.push(workspace);
+  const release = join(workspace, releaseTop);
+  const checkout = fixtureCheckout(workspace);
+  writeFixtureFile(join(release, 'bin/stendar'), singleExecutable(), 0o755);
+  linkFixture('stendar', join(release, 'bin/stendar-mcp-http'));
+  linkFixture('stendar', join(release, 'bin/stendar-mcp-stdio'));
+  writeFixtureFile(join(release, addonPath('better-sqlite3')), executableFile('sqlite binding'));
+  writeFixtureFile(join(release, addonPath('peer-uid')), executableFile('account check'));
+  copyShippedTexts({ repositoryRoot: root, releaseRoot: release });
+  copyReleaseReadme({ repositoryRoot: root, releaseRoot: release });
+  fixtureNotices({ checkout, release });
   clearGroupAndOtherWrite(release);
-  return { workspace, release };
+  return { workspace, release, checkout };
 };
 
 const packFixture = (workspace: string): string => {
@@ -603,67 +652,153 @@ const releaseFaults: readonly {
   readonly failures: readonly string[];
 }[] = [
   {
-    fault: 'the bundled Node binary is missing',
-    apply: (release) => rmSync(join(release, 'node/bin/node')),
-    failures: ['missing the bundled Node binary node/bin/node'],
+    fault: 'the program is missing',
+    apply: (release) => rmSync(join(release, 'bin/stendar')),
+    failures: [
+      'missing bin/stendar',
+      'missing the program bin/stendar, the single executable that carries Node',
+    ],
   },
   {
-    fault: 'the bundled Node is not the .nvmrc version',
+    fault: 'the program is a script instead of a single executable',
+    apply: (release) => writeFixtureFile(join(release, 'bin/stendar'), '#!/bin/sh\n', 0o755),
+    failures: [
+      'the program bin/stendar is not a linux-x64 executable',
+      'the program bin/stendar is not a Node single executable application',
+      `the program bin/stendar holds no v${nvmrcVersion}, the Node version that .nvmrc pins`,
+      `the program bin/stendar carries no release stamp asset that names ${releaseVersion} and the commit it was built from, so it cannot report the version it is`,
+      `the program bin/stendar names no bundled input ${bundleEntry}`,
+      'the program bin/stendar names no package of the install it bundled',
+    ],
+  },
+  {
+    fault: 'the program carries another Node than the pinned one',
     apply: (release) =>
-      writeFixtureFile(join(release, 'node/bin/node'), "#!/bin/sh\nprintf 'v0.0.1\\n'\n", 0o755),
-    failures: [`node/bin/node reports v0.0.1, not the .nvmrc version v${nvmrcVersion}`],
+      writeFixtureFile(
+        join(release, 'bin/stendar'),
+        singleExecutable({ nodeVersion: '0.0.1' }),
+        0o755,
+      ),
+    failures: [
+      `the program bin/stendar holds no v${nvmrcVersion}, the Node version that .nvmrc pins`,
+    ],
+  },
+  {
+    fault: 'the program names its version without the release stamp asset',
+    apply: (release) =>
+      writeFixtureFile(
+        join(release, 'bin/stendar'),
+        singleExecutable({ stamp: releaseVersion }),
+        0o755,
+      ),
+    failures: [
+      `the program bin/stendar carries no release stamp asset that names ${releaseVersion} and the commit it was built from, so it cannot report the version it is`,
+    ],
+  },
+  {
+    fault: 'the release stamp names no commit the release was built from',
+    apply: (release) =>
+      writeFixtureFile(
+        join(release, 'bin/stendar'),
+        singleExecutable({
+          stamp: releaseStampText({ version: releaseVersion, commit: 'unknown' }),
+        }),
+        0o755,
+      ),
+    failures: [
+      `the program bin/stendar carries no release stamp asset that names ${releaseVersion} and the commit it was built from, so it cannot report the version it is`,
+    ],
+  },
+  {
+    fault: 'the program lists no input for the module the bundle starts from',
+    apply: (release) =>
+      writeFixtureFile(
+        join(release, 'bin/stendar'),
+        singleExecutable({ inputs: bundledInputs.filter((input) => input !== bundleEntry) }),
+        0o755,
+      ),
+    failures: [`the program bin/stendar names no bundled input ${bundleEntry}`],
+  },
+  {
+    fault: 'the program lists no package of the install it bundled',
+    apply: (release) =>
+      writeFixtureFile(
+        join(release, 'bin/stendar'),
+        singleExecutable({ inputs: [bundleEntry, 'control/dist/index.js'] }),
+        0o755,
+      ),
+    failures: ['the program bin/stendar names no package of the install it bundled'],
+  },
+  {
+    fault: 'a second Node ships beside the program',
+    apply: (release) =>
+      writeFixtureFile(join(release, 'node/bin/node'), executableFile('another node'), 0o755),
+    failures: ['unexpected node', 'unexpected node/bin', 'unexpected node/bin/node'],
+  },
+  {
+    fault: 'a shipped module ships beside the program instead of inside it',
+    apply: (release) => writeFixtureFile(join(release, 'lib/cli/dist/cli.js'), ''),
+    failures: ['unexpected lib/cli', 'unexpected lib/cli/dist', 'unexpected lib/cli/dist/cli.js'],
+  },
+  {
+    fault: 'a package tree ships beside the program',
+    apply: (release) =>
+      writeFixturePackage(join(release, 'lib/cli/node_modules/zod'), { name: 'zod' }),
+    failures: [
+      'unexpected lib/cli',
+      'unexpected lib/cli/node_modules',
+      'unexpected lib/cli/node_modules/zod',
+      'unexpected lib/cli/node_modules/zod/package.json',
+    ],
   },
   {
     fault: 'a launcher is missing',
     apply: (release) => rmSync(join(release, 'bin/stendar-mcp-stdio')),
-    failures: ['missing the launcher bin/stendar-mcp-stdio'],
+    failures: ['missing bin/stendar-mcp-stdio', 'missing the launcher bin/stendar-mcp-stdio'],
   },
   {
-    fault: 'a shipped SDK package lacks its own licence',
-    apply: (release) => rmSync(join(release, sdkCoreDirectory, 'LICENSE')),
-    failures: [`${sdkCoreDirectory} ships @stendar/core without its LICENSE`],
+    fault: 'a launcher is a second copy of the program instead of a link to it',
+    apply: (release) => {
+      rmSync(join(release, 'bin/stendar-mcp-stdio'));
+      writeFixtureFile(join(release, 'bin/stendar-mcp-stdio'), singleExecutable(), 0o755);
+    },
+    failures: ['the launcher bin/stendar-mcp-stdio is not a link to stendar'],
   },
   {
-    fault: 'a shipped SDK package carries another licence',
-    apply: (release) =>
-      writeFixtureFile(join(release, sdkCoreDirectory, 'LICENSE'), 'MIT License\n'),
+    fault: 'a launcher reaches the program by another path instead of naming it',
+    apply: (release) => {
+      rmSync(join(release, 'bin/stendar-mcp-stdio'));
+      linkFixture('./stendar', join(release, 'bin/stendar-mcp-stdio'));
+    },
+    failures: ['the launcher bin/stendar-mcp-stdio links to ./stendar, not stendar'],
+  },
+  {
+    fault: 'an unlisted launcher ships',
+    apply: (release) => writeFixtureFile(join(release, 'bin/stendar-extra'), '#!/bin/sh\n', 0o755),
+    failures: ['unexpected bin/stendar-extra'],
+  },
+  {
+    fault: 'a native addon is missing',
+    apply: (release) => rmSync(join(release, addonPath('better-sqlite3'))),
     failures: [
-      `${sdkCoreDirectory}/LICENSE differs from the repository's licence for @stendar/core`,
+      `missing ${addonPath('better-sqlite3')}`,
+      `missing the native addon ${addonPath('better-sqlite3')}`,
     ],
   },
   {
-    fault: 'the phone page SHA-256 is missing',
-    apply: (release) => rmSync(join(release, 'lib/cli/phone-page.sha256')),
-    failures: ['missing the phone page SHA-256 lib/cli/phone-page.sha256'],
+    fault: 'a native addon is not a shared object',
+    apply: (release) => writeFixtureFile(join(release, addonPath('peer-uid')), 'not an addon\n'),
+    failures: [`the native addon ${addonPath('peer-uid')} is not a linux-x64 shared object`],
   },
   {
-    fault: 'the phone page SHA-256 holds something else',
-    apply: (release) =>
-      writeFixtureFile(join(release, 'lib/cli/phone-page.sha256'), 'not a SHA-256\n'),
-    failures: ['lib/cli/phone-page.sha256 does not hold one lowercase SHA-256 and a newline'],
-  },
-  {
-    fault: 'the MCP package is missing',
-    apply: (release) => rmSync(join(release, 'lib/mcp/package.json')),
-    failures: ['missing the deployed package @stendar/mcp at lib/mcp'],
-  },
-  {
-    fault: 'the CLI cannot resolve the local runtime',
-    apply: (release) => rmSync(join(release, 'lib/cli/node_modules/local-runtime')),
-    failures: ['missing the deployed package local-runtime resolved from lib/cli'],
-  },
-  {
-    fault: 'the registration inventory is missing',
-    apply: (release) =>
-      rmSync(join(release, runtimeDirectory, '.generated/registration-inventory.json')),
-    failures: [
-      'missing the registration inventory local-runtime/.generated/registration-inventory.json',
-    ],
+    fault: 'a third native addon ships',
+    apply: (release) => writeFixtureFile(join(release, 'lib/other.node'), executableFile('other')),
+    failures: ['unexpected lib/other.node'],
   },
   {
     fault: 'the licence text is missing',
     apply: (release) => rmSync(join(release, 'LICENSE')),
-    failures: ['missing the shipped text LICENSE'],
+    failures: ['missing LICENSE', 'missing the shipped text LICENSE'],
   },
   {
     fault: 'the licence text differs from the repository text',
@@ -673,19 +808,15 @@ const releaseFaults: readonly {
   {
     fault: 'the additional permission is missing',
     apply: (release) => rmSync(join(release, 'LICENSE-ADDITIONAL-PERMISSION')),
-    failures: ['missing the shipped text LICENSE-ADDITIONAL-PERMISSION'],
-  },
-  {
-    fault: 'the additional permission differs from the repository text',
-    apply: (release) => appendFileSync(join(release, 'LICENSE-ADDITIONAL-PERMISSION'), 'x'),
     failures: [
-      "LICENSE-ADDITIONAL-PERMISSION differs from the repository's LICENSE-ADDITIONAL-PERMISSION",
+      'missing LICENSE-ADDITIONAL-PERMISSION',
+      'missing the shipped text LICENSE-ADDITIONAL-PERMISSION',
     ],
   },
   {
     fault: 'the README is missing',
     apply: (release) => rmSync(join(release, 'README.md')),
-    failures: ['missing the release README README.md'],
+    failures: ['missing README.md', 'missing the release README README.md'],
   },
   {
     fault: 'the README differs from the repository text',
@@ -706,128 +837,24 @@ const releaseFaults: readonly {
     ],
   },
   {
-    fault: 'a shipped package README links a path that the release does not ship',
-    apply: (release) => {
-      writeFixtureFile(
-        join(release, 'lib/mcp/README.md'),
-        '# MCP\n\n[licence](../../LICENSE)\n\n[security](../../SECURITY.md)\n',
-      );
-      writeFixtureFile(join(release, sdkCoreDirectory, 'README.md'), '[licence](/LICENSE)\n');
-    },
-    failures: [
-      'lib/mcp/README.md line 5 links ../../SECURITY.md, a path that the release does not ship',
-      `${sdkCoreDirectory}/README.md line 1 links /LICENSE from the filesystem root, which a reader of the release cannot resolve`,
-    ],
-  },
-
-  {
     fault: 'the notices file is missing',
     apply: (release) => rmSync(join(release, 'THIRD_PARTY_NOTICES.txt')),
-    failures: ['missing the third-party notices file THIRD_PARTY_NOTICES.txt'],
+    failures: [
+      'missing THIRD_PARTY_NOTICES.txt',
+      'missing the third-party notices file THIRD_PARTY_NOTICES.txt',
+    ],
   },
   {
-    fault: 'a shipped dependency has no notice',
+    fault: 'a dependency in the program has no notice',
     apply: (release) =>
-      writeFixturePackage(join(release, `${store}/left-pad@1.3.0/node_modules/left-pad`), {
-        name: 'left-pad',
-        version: '1.3.0',
-      }),
-    failures: ['THIRD_PARTY_NOTICES.txt has no license text for left-pad 1.3.0'],
-  },
-  {
-    fault: 'a retired @stendar package ships',
-    apply: (release) =>
-      writeFixturePackage(
-        join(release, `${store}/wallet-core@file/node_modules/@stendar/wallet-core`),
-        { name: '@stendar/wallet-core', version: '0.0.0' },
+      writeFixtureFile(
+        join(release, 'bin/stendar'),
+        singleExecutable({
+          inputs: [...bundledInputs, `${storePackage('left-pad@1.3.0', 'left-pad')}/index.js`],
+        }),
+        0o755,
       ),
-    failures: [
-      'THIRD_PARTY_NOTICES.txt has no license text for @stendar/wallet-core 0.0.0',
-      `forbidden @stendar/wallet-core at ${store}/wallet-core@file/node_modules/@stendar/wallet-core: no workspace package has that name`,
-    ],
-  },
-  {
-    fault: 'a retired unscoped Stendar package ships',
-    apply: (release) =>
-      writeFixturePackage(join(release, `${store}/stendar-relay@file/node_modules/stendar-relay`), {
-        name: 'stendar-relay',
-        version: '0.0.0',
-      }),
-    failures: [
-      'THIRD_PARTY_NOTICES.txt has no license text for stendar-relay 0.0.0',
-      `forbidden stendar-relay at ${store}/stendar-relay@file/node_modules/stendar-relay: no workspace package has that name`,
-    ],
-  },
-  {
-    fault: 'the verification venue ships',
-    apply: (release) =>
-      writeFixtureFile(join(release, 'lib/cli/node_modules/verification-venue/index.js'), ''),
-    failures: [
-      'forbidden verification venue lib/cli/node_modules/verification-venue',
-      'forbidden verification venue lib/cli/node_modules/verification-venue/index.js',
-    ],
-  },
-  {
-    fault: 'keytar ships',
-    apply: (release) => writeFixtureFile(join(release, `${store}/keytar@7.9.0/index.js`), ''),
-    failures: [
-      `forbidden keytar ${store}/keytar@7.9.0`,
-      `forbidden keytar ${store}/keytar@7.9.0/index.js`,
-    ],
-  },
-  {
-    fault: 'an unlisted launcher ships',
-    apply: (release) => writeFixtureFile(join(release, 'bin/stendar-extra'), '#!/bin/sh\n', 0o755),
-    failures: ['unlisted launcher bin/stendar-extra'],
-  },
-  {
-    fault: 'the MCP package declares an unlisted command',
-    apply: (release) =>
-      writeFixturePackage(join(release, 'lib/mcp'), {
-        name: '@stendar/mcp',
-        bin: {
-          'stendar-mcp-stdio': './dist/bin/stdio.js',
-          'stendar-mcp-http': './dist/bin/streamable-http.js',
-          'stendar-mcp-extra': './dist/bin/extra.js',
-        },
-      }),
-    failures: [
-      'lib/mcp/package.json declares the commands [stendar-mcp-extra, stendar-mcp-http, stendar-mcp-stdio], not exactly [stendar-mcp-http, stendar-mcp-stdio]',
-    ],
-  },
-  {
-    fault: 'a test file ships',
-    apply: (release) => writeFixtureFile(join(release, 'lib/cli/dist/cli.test.js'), ''),
-    failures: ['forbidden test file lib/cli/dist/cli.test.js'],
-  },
-  {
-    fault: 'an entry is writable by group',
-    apply: (release) => chmodSync(join(release, 'lib/cli/dist/cli.js'), 0o664),
-    failures: ['lib/cli/dist/cli.js is writable by group or other'],
-  },
-  {
-    fault: 'an entry is writable by other',
-    apply: (release) => chmodSync(join(release, 'lib/cli/dist'), 0o757),
-    failures: ['lib/cli/dist is writable by group or other'],
-  },
-  {
-    fault: 'an entry is setuid',
-    apply: (release) => chmodSync(join(release, 'bin/stendar'), 0o4755),
-    failures: ['bin/stendar is setuid or setgid'],
-  },
-  {
-    fault: 'a symbolic link points outside the top-level directory',
-    apply: (release) =>
-      linkFixture('../../../../outside', join(release, 'lib/cli/node_modules/outside')),
-    failures: [`lib/cli/node_modules/outside links outside ${releaseTop} to ../../../../outside`],
-  },
-  {
-    fault: 'a symbolic link escapes through another link inside the top-level directory',
-    apply: (release) => {
-      linkFixture('..', join(release, 'lib/cli/up'));
-      linkFixture('up/../..', join(release, 'lib/cli/escape'));
-    },
-    failures: [`lib/cli/escape links outside ${releaseTop} to up/../..`],
+    failures: ['THIRD_PARTY_NOTICES.txt has no license text for left-pad 1.3.0'],
   },
   {
     fault: 'a notices section has no license text',
@@ -838,7 +865,21 @@ const releaseFaults: readonly {
     failures: ['THIRD_PARTY_NOTICES.txt has no license text for zod 4.4.1'],
   },
   {
-    fault: 'the notices drop the components compiled into the native module',
+    fault:
+      'the notices drop the licence of a shipped package that is not under the runtime licence',
+    apply: (release) => {
+      const { checkout } = { checkout: join(dirname(release), 'checkout') };
+      fixtureNotices({
+        checkout,
+        release,
+        bundledWorkspace: fixtureBundledWorkspace.filter(({ name }) => name !== sdkCorePackage),
+      });
+      clearGroupAndOtherWrite(release);
+    },
+    failures: [`THIRD_PARTY_NOTICES.txt has no license text for ${sdkCorePackage}`],
+  },
+  {
+    fault: 'the notices drop the components compiled into the native addon',
     apply: (release) => {
       const notices = join(release, 'THIRD_PARTY_NOTICES.txt');
       writeFileSync(
@@ -854,62 +895,52 @@ const releaseFaults: readonly {
     ],
   },
   {
+    fault: 'a package the release leaves out of the bundle is in the program',
+    apply: (release) =>
+      writeFixtureFile(
+        join(release, 'bin/stendar'),
+        singleExecutable({
+          inputs: [...bundledInputs, `${storePackage('keytar@7.9.0', 'keytar')}/index.js`],
+        }),
+        0o755,
+      ),
+    failures: [
+      'THIRD_PARTY_NOTICES.txt has no license text for keytar 7.9.0',
+      `the program bin/stendar holds the code of keytar, which the release leaves out of the bundle: ${bundleExternals.keytar}`,
+    ],
+  },
+  {
+    fault: 'an entry is writable by group',
+    apply: (release) => chmodSync(join(release, addonPath('peer-uid')), 0o664),
+    failures: [`${addonPath('peer-uid')} is writable by group or other`],
+  },
+  {
+    fault: 'an entry is writable by other',
+    apply: (release) => chmodSync(join(release, 'lib'), 0o757),
+    failures: ['lib is writable by group or other'],
+  },
+  {
+    fault: 'an entry is setuid',
+    apply: (release) => chmodSync(join(release, 'bin/stendar'), 0o4755),
+    failures: ['bin/stendar is setuid or setgid'],
+  },
+  {
+    fault: 'a symbolic link points outside the top-level directory',
+    apply: (release) => linkFixture('../../outside', join(release, 'lib/outside')),
+    failures: [
+      `lib/outside links outside ${releaseTop} to ../../outside`,
+      'unexpected lib/outside',
+    ],
+  },
+  {
     fault: 'a symbolic link has an absolute target',
-    apply: (release) => linkFixture('/usr/lib', join(release, 'lib/cli/node_modules/system')),
-    failures: [`lib/cli/node_modules/system links outside ${releaseTop} to /usr/lib`],
-  },
-  {
-    fault: 'a second native module ships',
-    apply: (release) =>
-      writeFixtureFile(join(release, bindingDirectory, 'build/Release/test_extension.node'), ''),
-    failures: [
-      `forbidden native module ${bindingDirectory}/build/Release/test_extension.node; only better-sqlite3-multiple-ciphers and the local-runtime account check ship native code`,
-    ],
-  },
-  {
-    fault: 'the local runtime ships a second native module',
-    apply: (release) =>
-      writeFixtureFile(join(release, runtimeDirectory, 'dist/native/other.node'), ''),
-    failures: [
-      `forbidden native module ${runtimeDirectory}/dist/native/other.node; only better-sqlite3-multiple-ciphers and the local-runtime account check ship native code`,
-    ],
-  },
-  {
-    fault: 'the account check is missing',
-    apply: (release) => rmSync(join(release, runtimeDirectory, 'dist/native/peer-uid.node')),
-    failures: ['missing the local-runtime account check dist/native/peer-uid.node'],
-  },
-  {
-    fault: 'the native module prebuilds ship',
-    apply: (release) => makeFixtureDirectory(join(release, bindingDirectory, 'prebuilds')),
-    failures: ['forbidden better-sqlite3-multiple-ciphers prebuilds directory'],
-  },
-  {
-    fault: 'the source-built native module is missing',
-    apply: (release) =>
-      rmSync(join(release, bindingDirectory, 'build/Release/better_sqlite3.node')),
-    failures: [
-      'missing the better-sqlite3-multiple-ciphers native module build/Release/better_sqlite3.node',
-    ],
-  },
-  {
-    fault: 'the native module is not the locked version',
-    apply: (release) =>
-      writeFixturePackage(join(release, bindingDirectory), {
-        name: 'better-sqlite3-multiple-ciphers',
-        version: '13.0.4',
-        license: 'MIT',
-      }),
-    failures: [
-      'better-sqlite3-multiple-ciphers 13.0.4 is not the locked version 13.0.3',
-      'THIRD_PARTY_NOTICES.txt has no license text for better-sqlite3-multiple-ciphers 13.0.4',
-      'THIRD_PARTY_NOTICES.txt has no notice for the code compiled into better-sqlite3-multiple-ciphers 13.0.4',
-    ],
+    apply: (release) => linkFixture('/usr/lib', join(release, 'lib/system')),
+    failures: [`lib/system links outside ${releaseTop} to /usr/lib`, 'unexpected lib/system'],
   },
 ];
 
 describe('integration: release tarball contents', () => {
-  it('accepts a release whose build pruned test files and native build output and wrote the licence and notices', () => {
+  it('accepts a release that ships one program with its links, its native addons and its texts', () => {
     const { workspace } = fixtureRelease();
 
     expect(contentFailures(packFixture(workspace))).toEqual([]);
@@ -925,7 +956,7 @@ describe('integration: release tarball contents', () => {
       expect(reported.map((failure) => failure.split(releaseRemedySeparator)[0])).toEqual(failures);
       for (const failure of reported)
         expect(failure.split(releaseRemedySeparator)[1], failure).toMatch(
-          /scripts\/ci\/release-tarball\.ts/,
+          /scripts\/ci\/release-(?:tarball|bundle)\.ts/,
         );
     },
   );
@@ -949,39 +980,7 @@ describe('integration: release tarball contents', () => {
     expect([...positions].sort((left, right) => left - right)).toEqual(positions);
   });
 
-  it('prunes test files and native build leftovers and keeps the runtime files', () => {
-    const { release } = fixtureRelease();
-
-    expect(existsSync(join(release, zodDirectory, 'index.js'))).toBe(true);
-    expect(existsSync(join(release, zodDirectory, 'src/tests/parse.test.ts'))).toBe(false);
-    expect(existsSync(join(release, controlDirectory, 'tests/identity.test.ts'))).toBe(false);
-    expect(readdirSync(join(release, bindingDirectory, 'build'), { recursive: true })).toEqual([
-      'Release',
-      join('Release', 'better_sqlite3.node'),
-    ]);
-    expect(existsSync(join(release, bindingDirectory, 'prebuilds'))).toBe(false);
-  });
-
-  it('writes no notices section for a license file that holds no text', () => {
-    const { release } = fixtureRelease();
-    writeFixturePackage(
-      join(release, `${store}/left-pad@1.3.0/node_modules/left-pad`),
-      { name: 'left-pad', version: '1.3.0' },
-      { LICENSE: '\n' },
-    );
-
-    expect(() =>
-      writeThirdPartyNotices({
-        releaseRoot: release,
-        nodeVersion: nvmrcVersion,
-        workspaceNames: workspacePackageNames(root),
-        recordedLicenses: fixtureRecordedLicenses,
-        compiledNotices: fixtureCompiledNotices,
-      }),
-    ).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
-  });
-
-  it('writes a notices section with the license text for Node and each shipped dependency', () => {
+  it('writes a notices section with the license text for Node, each bundled dependency and each bundled package that is not under the runtime licence', () => {
     const { release } = fixtureRelease();
     const notices = readFileSync(join(release, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
 
@@ -992,11 +991,11 @@ describe('integration: release tarball contents', () => {
       'Component: better-sqlite3-multiple-ciphers 13.0.3\nLicense: MIT\n\nbetter-sqlite3 license text',
     );
     expect(notices).toContain('Component: zod 4.4.1\nLicense: MIT\n\nzod license text');
+    expect(notices).toContain(`Component: ${sdkCorePackage}\nLicense: Apache-2.0\n\n`);
     expect(notices).not.toContain('@stendar/control');
-    expect(notices).not.toContain('local-runtime');
   });
 
-  it('writes the recorded notice of each component compiled into the native module', () => {
+  it('writes the recorded notice of each component compiled into the native addon', () => {
     const { release } = fixtureRelease();
     const notices = readFileSync(join(release, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
 
@@ -1008,30 +1007,38 @@ describe('integration: release tarball contents', () => {
     );
   });
 
-  const leftPad = (release: string, files: Record<string, string>) =>
+  const leftPad: BundledPackage = {
+    name: 'left-pad',
+    version: '1.3.0',
+    directory: storePackage('left-pad@1.3.0', 'left-pad'),
+  };
+
+  const withLeftPad = (
+    checkout: string,
+    release: string,
+    files: Record<string, string>,
+  ): (() => void) => {
     writeFixturePackage(
-      join(release, `${store}/left-pad@1.3.0/node_modules/left-pad`),
-      { name: 'left-pad', version: '1.3.0', license: 'MIT' },
+      join(checkout, leftPad.directory),
+      { name: leftPad.name, version: leftPad.version, license: 'MIT' },
       files,
     );
+    return () =>
+      fixtureNotices({
+        checkout,
+        release,
+        bundled: [...fixtureBundled, leftPad],
+        recordedLicenses: { ...fixtureRecordedLicenses, 'left-pad@1.3.0': { license: 'MIT' } },
+      });
+  };
 
-  const noticesWith = (release: string) =>
-    writeThirdPartyNotices({
-      releaseRoot: release,
-      nodeVersion: nvmrcVersion,
-      workspaceNames: workspacePackageNames(root),
-      recordedLicenses: { ...fixtureRecordedLicenses, 'left-pad@1.3.0': { license: 'MIT' } },
-      compiledNotices: fixtureCompiledNotices,
-    });
-
-  it('writes a licence file nested inside a shipped package under its path, after the top-level licence', () => {
-    const { release } = fixtureRelease();
-    leftPad(release, {
+  it('writes a licence file nested inside a bundled package under its path, after the top-level licence', () => {
+    const { release, checkout } = fixtureRelease();
+    withLeftPad(checkout, release, {
       LICENSE: 'left-pad license text\n',
       'vendor/inner/LICENSE.txt': 'inner license text\n',
       'node_modules/nested/LICENSE': 'nested package license text\n',
-    });
-    noticesWith(release);
+    })();
     const notices = readFileSync(join(release, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
 
     expect(notices).toContain(
@@ -1041,50 +1048,87 @@ describe('integration: release tarball contents', () => {
   });
 
   it('refuses to write notices for compiled code that has no recorded notice', () => {
-    const { release } = fixtureRelease();
-    leftPad(release, { LICENSE: 'left-pad license text\n', 'build/Release/pad.node': 'binding' });
+    const { release, checkout } = fixtureRelease();
+    const write = withLeftPad(checkout, release, {
+      LICENSE: 'left-pad license text\n',
+      'build/Release/pad.node': 'binding',
+    });
 
-    expect(() => noticesWith(release)).toThrow(
+    expect(write).toThrow(
       'left-pad@1.3.0 ships compiled code in build/Release/pad.node without a recorded notice for it in scripts/open-source/compiled-notices.json',
     );
   });
 
-  it('refuses to write notices for a shipped dependency without a license file', () => {
-    const { release } = fixtureRelease();
-    writeFixturePackage(join(release, `${store}/left-pad@1.3.0/node_modules/left-pad`), {
-      name: 'left-pad',
-      version: '1.3.0',
+  it('refuses to write notices for a bundled dependency whose license file holds no text', () => {
+    const { release, checkout } = fixtureRelease();
+    const write = withLeftPad(checkout, release, { LICENSE: '\n' });
+
+    expect(write).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
+  });
+
+  it('refuses to write notices for a bundled dependency without a license file', () => {
+    const { release, checkout } = fixtureRelease();
+    writeFixturePackage(join(checkout, leftPad.directory), {
+      name: leftPad.name,
+      version: leftPad.version,
     });
 
     expect(() =>
-      writeThirdPartyNotices({
-        releaseRoot: release,
-        nodeVersion: nvmrcVersion,
-        workspaceNames: workspacePackageNames(root),
-        recordedLicenses: fixtureRecordedLicenses,
-        compiledNotices: fixtureCompiledNotices,
-      }),
+      fixtureNotices({ checkout, release, bundled: [...fixtureBundled, leftPad] }),
     ).toThrow('left-pad 1.3.0 ships no license file for THIRD_PARTY_NOTICES.txt');
   });
 
-  it('refuses to write notices for a shipped dependency whose licence is not recorded', () => {
-    const { release } = fixtureRelease();
+  it('refuses to write notices for a bundled dependency whose licence is not recorded', () => {
+    const { release, checkout } = fixtureRelease();
     writeFixturePackage(
-      join(release, `${store}/left-pad@1.3.0/node_modules/left-pad`),
-      { name: 'left-pad', version: '1.3.0', license: 'MIT' },
+      join(checkout, leftPad.directory),
+      { name: leftPad.name, version: leftPad.version, license: 'MIT' },
       { LICENSE: 'left-pad license text\n' },
     );
 
     expect(() =>
-      writeThirdPartyNotices({
-        releaseRoot: release,
-        nodeVersion: nvmrcVersion,
-        workspaceNames: workspacePackageNames(root),
-        recordedLicenses: fixtureRecordedLicenses,
-        compiledNotices: fixtureCompiledNotices,
-      }),
+      fixtureNotices({ checkout, release, bundled: [...fixtureBundled, leftPad] }),
     ).toThrow(
       'left-pad@1.3.0 ships without a recorded licence in scripts/open-source/dependency-licenses.json',
+    );
+  });
+
+  it('refuses to write notices when a package whose native addon ships declares a dependency with no notice of its own', () => {
+    const { release, checkout } = fixtureRelease();
+    writeFixturePackage(join(checkout, runtimePackageDirectory), {
+      name: 'local-runtime',
+      version: '0.0.0',
+      dependencies: { [leftPad.name]: leftPad.version },
+    });
+    writeFixturePackage(join(checkout, runtimePackageDirectory, 'node_modules', leftPad.name), {
+      name: leftPad.name,
+      version: leftPad.version,
+    });
+
+    expect(() => fixtureNotices({ checkout, release })).toThrow(
+      `left-pad 1.3.0, a dependency of local-runtime 0.0.0`,
+    );
+  });
+
+  it('refuses to write notices when a package whose native addon ships declares a dependency that is not installed', () => {
+    const { release, checkout } = fixtureRelease();
+    writeFixturePackage(join(checkout, runtimePackageDirectory), {
+      name: 'local-runtime',
+      version: '0.0.0',
+      dependencies: { [leftPad.name]: leftPad.version },
+    });
+
+    expect(() => fixtureNotices({ checkout, release })).toThrow(
+      'left-pad, declared by local-runtime, is not installed',
+    );
+  });
+
+  it('refuses to write notices for a bundled package that is not under the runtime licence and ships no licence text', () => {
+    const { release, checkout } = fixtureRelease();
+    rmSync(join(checkout, sdkCoreDirectory, 'LICENSE'));
+
+    expect(() => fixtureNotices({ checkout, release })).toThrow(
+      `${sdkCoreDirectory} is in the release program under Apache-2.0, which is not AGPL-3.0-only, and it ships no LICENSE of its own`,
     );
   });
 

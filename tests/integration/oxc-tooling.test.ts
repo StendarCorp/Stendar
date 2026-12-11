@@ -381,6 +381,16 @@ describe('integration: runtime test syntax through root lint', () => {
       `import { it, expect } from 'vitest';\nimport * as childProcess from 'node:child_process';\nit('runs the tool', () => { const given = process.env.TOOL_ENV === undefined ? undefined : process.env; expect(childProcess.execFileSync('node', ['-v'], { env: given ?? { PATH: '/usr/bin' } }).length).toBeGreaterThan(0); });`,
       'child-home',
     ],
+    [
+      'child process environment that spreads process.env over the HOME it sets',
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env: { ...process.env, HOME: '/tmp/h' } }).status).toBe(0); });`,
+      'child-home',
+    ],
+    [
+      'environment that spreads process.env for a helper to hand to a child',
+      `import { it, expect } from 'vitest';\nimport { runTool } from '../src/contract.ts';\nit('runs the tool', () => { expect(runTool({ env: { ...process.env, TOOL: 'on' } })).toBe(0); });`,
+      'child-home',
+    ],
   ])('rejects %s syntax', (_name, source, rule) => {
     const result = lintRuntimeFixture(source);
     expect(result.status, result.output).toBe(1);
@@ -422,7 +432,7 @@ describe('integration: runtime test syntax through root lint', () => {
     ],
     [
       'a child process environment taken from a destructured options constant',
-      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nconst options = { env: { ...process.env, HOME: '/tmp/h' }, cwd: '/tmp' };\nconst { env } = options;\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env }).status).toBe(0); });`,
+      `import { it, expect } from 'vitest';\nimport { spawnSync } from 'node:child_process';\nimport { isolatedChildEnvironment } from '../isolated-home.js';\nconst options = { env: { ...isolatedChildEnvironment(), PATH: '/usr/bin' }, cwd: '/tmp' };\nconst { env } = options;\nit('runs the tool', () => { expect(spawnSync('node', ['-v'], { env }).status).toBe(0); });`,
     ],
     [
       'a child process environment that sets HOME to a folder of its own',

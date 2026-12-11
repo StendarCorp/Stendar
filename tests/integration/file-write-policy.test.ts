@@ -112,7 +112,7 @@ describe('integration: state files are written only through the state-file helpe
         'export const fd = openSync("a", constants.O_RDONLY | constants.O_NOFOLLOW);',
         'export const plain = openSync("a");',
         'export const read = openSync("a", "r");',
-        'export const file = await open("a", "r");',
+        'export const file = () => open("a", "r");',
         'closeSync(fd);',
         'export const names = { writeSync: 1, writeFileSync: 2 };',
         'export const stream = (out: { write: (text: string) => void }) => out.write("x");',

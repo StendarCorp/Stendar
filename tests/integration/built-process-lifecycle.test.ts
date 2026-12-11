@@ -36,6 +36,7 @@ import {
   generateProcessSessionKeyPkcs8,
   withProcessSessionKeyPkcs8,
 } from '../../interfaces/cli/src/integration/session-key.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
 import { waitForNonceBoundReadiness } from './daemon-readiness.ts';
 import { admitThroughDescriptor, enrollThroughDescriptor } from './exchange-lifecycle-harness.ts';
 import {
@@ -250,6 +251,23 @@ const initializeOccupancyDatabase = (stateDirectory: string): void => {
     throw new Error(`Occupancy initialization failed: ${initialized.stderr}`);
   }
 };
+
+describe('built entries of the release program', () => {
+  it('loads the daemon entry with require, the way the single executable of a release loads it', () => {
+    const loaded = spawnSync(
+      process.execPath,
+      ['-e', 'require(process.env.STENDAR_LOADED_ENTRY)'],
+      {
+        env: { ...isolatedChildEnvironment(), STENDAR_LOADED_ENTRY: daemonEntry },
+        encoding: 'utf8',
+        timeout: shutdownBoundMilliseconds,
+      },
+    );
+
+    expect(loaded.stderr).toBe('');
+    expect(loaded.status).toBe(0);
+  });
+});
 
 describe('built process lifecycle', { concurrent: false }, () => {
   let root = '';

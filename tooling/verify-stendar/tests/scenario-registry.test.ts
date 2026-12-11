@@ -8,7 +8,6 @@ import { TelegramFixtureConfigurationSchema } from '@stendar/verification-venue/
 import { CoinbaseFixtureConfigurationSchema } from '@stendar/verification-venue/coinbase';
 import { describe, expect, it } from 'vitest';
 
-import { baseVenueConfiguration } from '../src/financial-support.js';
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import {
   connectionCustodyInvariant,
@@ -78,7 +77,12 @@ describe('verify-stendar scenario registry', () => {
       registered((scenario) => scenario.daemon.kind === 'verification-entry'),
     );
     expect(
-      named(/launchers and its bundled Node, plus (.*?), which apply only to installed builds/u),
+      named(/Scenarios on the production entry against a fake Coinbase exchange are (.*?)\. /u),
+    ).toEqual(registered((scenario) => scenario.daemon.kind === 'production-entry-fake-coinbase'));
+    expect(
+      named(
+        /launchers, which are one program that carries Node and every shipped module inside it, plus (.*?), which apply only to installed builds/u,
+      ),
     ).toEqual(registered((scenario) => scenario.applicability.build === 'installed'));
   });
 });
@@ -690,7 +694,7 @@ const balance = (asset: string, available: string, observationId: string) => ({
   asset,
   available,
   held: '0',
-  executionPosture: 'verification_fixture',
+  executionPosture: 'live_rail',
   observationId,
 });
 const balancesA = [balance('BTC', '0.5', 'obs-btc-1'), balance('USD', '120.25', 'obs-usd-1')];
@@ -765,14 +769,13 @@ const passingConnection: ConnectionEnrollmentObservation = {
 };
 
 describe('connection-enrollment-observation scenario', () => {
-  it('declares a registered verification-entry scenario on the base venue with a Coinbase fixture for a key that can transfer funds, whose five snapshots are A, A, A, A, and a B that changes one asset, and one P-256 public key that the fixture schema accepts', () => {
+  it('declares a registered scenario on the production entry against a fake Coinbase exchange with a fixture for a key that can transfer funds, whose five snapshots are A, A, A, A, and a B that changes one asset, and one P-256 public key that the fixture schema accepts', () => {
     expect(scenarioDeclarationFailures([connectionEnrollmentObservationScenario])).toEqual([]);
     expect(productionScenarios).toContain(connectionEnrollmentObservationScenario);
     expect(connectionEnrollmentObservationScenario.applicability.build).toBe('any');
     const { daemon } = connectionEnrollmentObservationScenario;
-    expect(daemon.kind).toBe('verification-entry');
-    if (daemon.kind !== 'verification-entry') return;
-    expect(daemon.venueConfiguration).toEqual(baseVenueConfiguration());
+    expect(daemon.kind).toBe('production-entry-fake-coinbase');
+    if (daemon.kind !== 'production-entry-fake-coinbase') return;
     const coinbase = CoinbaseFixtureConfigurationSchema.safeParse(daemon.coinbaseConfiguration);
     expect(coinbase.success).toBe(true);
     expect(coinbase.data?.keys).toHaveLength(1);
