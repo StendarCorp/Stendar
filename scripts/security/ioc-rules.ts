@@ -1155,7 +1155,6 @@ function readReviewedPatches(
       continue;
     }
     if (!inSection) {
-      // Recognize ordinary inline code only inside an unambiguous paragraph.
       plainParagraph &&=
         !line.includes('``') &&
         !line.includes('\\') &&

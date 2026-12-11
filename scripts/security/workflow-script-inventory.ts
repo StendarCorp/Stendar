@@ -156,19 +156,39 @@ export function workflowScriptReferences(
 ): string[] {
   const files = new Set<string>();
   const active = new Set<string>();
+  const dynamicDirectory = /[$`*?[]|(?:^|\/)~(?:\/|$)/u;
   function scan(command: string, dir: string): void {
-    function visit(node: SyntaxNode): void {
-      if (node.type === 'Command' && node.name)
-        launch(
-          [
-            node.name.value,
-            ...node.args.map((arg) => (arg.type === 'Word' ? arg.value : arg.text)),
-          ],
-          dir,
-        );
-      forEachChild(node, visit);
+    function visit(node: SyntaxNode, dirs: string[]): string[] {
+      if (node.type === 'Command' && node.name) {
+        forEachChild(node, (child) => visit(child, dirs));
+        const args = node.args.map((arg) => (arg.type === 'Word' ? arg.value : arg.text));
+        if (node.name.value === 'cd') {
+          while (['--', '-L', '-P'].includes(args[0] ?? '')) args.shift();
+          if (args.length > 1) throw new Error('Unresolved cd arguments');
+          const target = args[0] === '-' ? '$OLDPWD' : (args[0] ?? '$HOME');
+          return dirs.map((from) => (posix.isAbsolute(target) ? target : posix.join(from, target)));
+        }
+        for (const from of dirs) launch([node.name.value, ...args], from);
+        return dirs;
+      }
+      const alternatives =
+        ['If', 'Elif', 'Case', 'While', 'For', 'ArithmeticFor', 'Select'].includes(node.type) ||
+        (node.type === 'AndOr' && node.operators.includes('||'));
+      const shared =
+        alternatives ||
+        ['Script', 'CompoundList', 'BraceGroup', 'Redirected', 'CaseItem', 'AndOr'].includes(
+          node.type,
+        ) ||
+        (node.type === 'Statement' && !node.background);
+      let next = dirs;
+      forEachChild(node, (child) => {
+        const after = visit(child, shared ? next : dirs);
+        next = alternatives ? [...new Set([...next, ...after])] : after;
+      });
+      if (node.type === 'AndOr') return [...new Set([...dirs, ...next])];
+      return shared ? next : dirs;
     }
-    visit(parse(command));
+    visit(parse(command), [dir]);
   }
   function runScript(path: string, script: string, args: readonly string[]): void {
     const manifest = packages.get(path);
@@ -218,6 +238,8 @@ export function workflowScriptReferences(
       const packageScript =
         explicit || dirs.some((path) => Object.hasOwn(packages.get(path)?.scripts ?? {}, script));
       if (!packageScript && ['audit', 'install', 'store'].includes(script)) return;
+      if (dirs.some((path) => dynamicDirectory.test(path)))
+        throw new Error('Unresolved working directory for pnpm ' + script);
       for (const path of dirs) {
         if (packageScript) runScript(path, script, words);
         else launch([script, ...words], path, true);
@@ -274,6 +296,11 @@ export function workflowScriptReferences(
     }
     for (const operand of operands) {
       if (!operand) continue;
+      if (dynamicDirectory.test(dir)) {
+        const suffix = posix.normalize(operand);
+        if ([...scripts].some((path) => path === suffix || path.endsWith('/' + suffix)))
+          throw new Error('Unresolved working directory for ' + operand);
+      }
       const file = posix.join(dir, operand);
       if (scripts.has(file)) files.add(file);
       else if (command === 'vitest' && /[*?[]/u.test(file))

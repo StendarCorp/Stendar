@@ -35,9 +35,8 @@ export function trailerValuesInMessage(
         .split(constituentSubject)
         .flatMap((part) => part.split(gitRevertSubject))
     : [message];
-  // A multi-commit squash starts with a PR title before its first constituent.
-  const parts = sections.length > 1 ? sections.slice(1) : sections;
-  return parts
+  const messagesWithoutSquashTitle = sections.length > 1 ? sections.slice(1) : sections;
+  return messagesWithoutSquashTitle
     .filter((part) => part.toLowerCase().includes(key))
     .flatMap((part) =>
       git(cwd, ['interpret-trailers', '--parse'], part.trimEnd() + '\n').split('\n'),
@@ -104,7 +103,7 @@ export function changeWaivers(
   if (!sameReasons(values, allReasons))
     return {
       values: [],
-      problem: `The merge queue would include a ${trailer} reason from a merged-in branch. Remove the merged-in waiver from this change's history or provide the required verification without a waiver.`,
+      problem: `The merge queue would include a ${trailer} reason from a merged-in branch. Only first-parent commits can grant this waiver.`,
     };
   if (values.length && squashConstituents.length > 1) {
     const unrecognized = squashConstituents.find((message) => {

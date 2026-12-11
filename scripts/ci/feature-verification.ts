@@ -770,12 +770,14 @@ export function runFeatureVerificationCheck({
           queuedSquash,
         )
       : { values: [], problem: undefined };
+  const verification = `Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/ and its matching feature map under ${policy.featureMapRoot}/`;
   const failures =
     changes.length === 0 || documented || exemptions.length > 0
       ? []
       : [
-          problem ??
-            `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/ and its matching feature map under ${policy.featureMapRoot}/, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
+          problem
+            ? `${problem} ${verification}.`
+            : `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. ${verification}, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
         ];
   return { changes, changedScenarios, exemptions, failures };
 }

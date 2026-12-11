@@ -161,6 +161,38 @@ describe('workflow script inventory', () => {
     ).toEqual(['tools/check.sh']);
   });
 
+  it('resolves a relative launch from the directory entered by the step', () => {
+    const scripts = new Set(['tools/check.ts', 'check.ts']);
+    expect(workflowScriptReferences('cd tools && node check.ts', '.', scripts)).toEqual([
+      'tools/check.ts',
+    ]);
+  });
+
+  it('restores the enclosing directory after a subshell', () => {
+    const scripts = new Set(['tools/check.ts', 'tools/next.ts', 'next.ts']);
+    expect(
+      workflowScriptReferences('(cd tools && node check.ts); node next.ts', '.', scripts),
+    ).toEqual(['tools/check.ts', 'next.ts']);
+  });
+
+  it('checks either directory after a conditional change', () => {
+    const scripts = new Set(['tools/check.ts', 'check.ts']);
+    expect(
+      workflowScriptReferences(
+        'if test -d tools; then cd tools; fi; node check.ts',
+        '.',
+        scripts,
+      ).sort(),
+    ).toEqual(['check.ts', 'tools/check.ts']);
+  });
+
+  it('reports a tracked launch whose directory is selected at runtime', () => {
+    expect(inventoryIssues('cd "$scratch" && node verify.ts')).toEqual([
+      '.github/workflows/ci.yml (check, Run check): Unresolved working directory for verify.ts',
+    ]);
+    expect(inventoryIssues('cd "$scratch" && sha256sum --check receipt')).toEqual([]);
+  });
+
   it('forwards script operands without reinterpreting data arguments as shell code', () => {
     const files = new Set(['tools/with space/check.sh', 'tools/data.ts']);
     const packages = new Map([['.', { name: 'root', scripts: { verify: 'bash' } }]]);

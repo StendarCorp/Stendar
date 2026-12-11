@@ -610,9 +610,8 @@ jobs:
       - name: Build workspace
         env:
           TURBO_CACHE_MAX_AGE: 7d
-          CI_AFFECTED: ${{ needs.scope.outputs.affected }}
         run: |
-          if [[ "$CI_AFFECTED" == true ]]; then
+          if [[ "${{ needs.scope.outputs.affected == 'true' }}" == true ]]; then
             corepack pnpm turbo build --affected
           else
             corepack pnpm turbo build

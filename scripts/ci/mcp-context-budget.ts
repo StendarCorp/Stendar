@@ -101,8 +101,12 @@ export const budgetVerdict = ({
       ...grown,
       ...(problem ? [problem] : []),
       'Every agent that connects to the Stendar MCP server reads this tool list and these instructions.',
-      'Cut the text back, or keep the larger number, add a "Context-Budget-Raised: <reason>" trailer',
-      'to a commit, and give the same reason in the pull request description.',
+      ...(problem
+        ? ['Reduce the listed measurements to their previous budgets.']
+        : [
+            'Cut the text back, or keep the larger number, add a "Context-Budget-Raised: <reason>" trailer',
+            'to a commit, and give the same reason in the pull request description.',
+          ]),
       'An update of @modelcontextprotocol/* or zod can change the generated schemas without a text change.',
       'Name that update in the reason.',
     ].join('\n'),

@@ -253,7 +253,7 @@ describe('the MCP context budget check', () => {
     git('checkout', '--quiet', '--detach', base);
     const squash = commit(
       { [BUDGET_PATH]: budget(1416) },
-      'fix(mcp): explain quote read (#183)\n\n' + reason + '\n\n' + coauthor,
+      'fix(mcp): explain quote read\n\n' + reason + '\n\n' + coauthor,
     );
     const queue = check(base, squash, 'merge_group');
     expect(queue.status).toBe(0);
