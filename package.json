@@ -63,7 +63,7 @@
     "@types/js-yaml": "4.0.9",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "catalog:",
-    "better-sqlite3-multiple-ciphers": "13.0.3",
+    "better-sqlite3-multiple-ciphers": "catalog:",
     "effect": "4.0.0-rc.112",
     "esbuild": "^0.28.1",
     "istanbul-lib-coverage": "^3.2.2",

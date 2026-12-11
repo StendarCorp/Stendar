@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import type { BuildOptions, Metafile } from 'esbuild';
+import type { BuildOptions, Message, Metafile } from 'esbuild';
 
 import { nodeArtifact } from '../security/node-artifact.ts';
 import { contains, readModules, type Module } from './modules.ts';
@@ -153,6 +153,24 @@ export const releaseBundleOptions = ({
     logLevel: 'silent',
   }) as const satisfies BuildOptions;
 
+export function refuseBundleWarnings({
+  entry,
+  warnings,
+}: {
+  readonly entry: string;
+  readonly warnings: readonly Message[];
+}): void {
+  if (warnings.length > 0) {
+    throw new Error(
+      `bundling ${entry} into one release program warned about ${warnings
+        .map((warning) => `${warning.location?.file ?? entry}: ${warning.text}`)
+        .join(
+          '; ',
+        )}. Fix the shipped code; the release ships only a bundle that esbuild builds without a warning.`,
+    );
+  }
+}
+
 export interface ReleaseBundle {
   readonly outputFile: string;
   readonly metafile: Metafile;
@@ -169,15 +187,7 @@ export async function bundleReleaseProgram({
   readonly outputFile: string;
 }): Promise<ReleaseBundle> {
   const result = await build(releaseBundleOptions({ repositoryRoot, entry, outputFile }));
-  if (result.warnings.length > 0) {
-    throw new Error(
-      `bundling ${entry} into one release program warned about ${result.warnings
-        .map((warning) => `${warning.location?.file ?? entry}: ${warning.text}`)
-        .join(
-          '; ',
-        )}. Fix the shipped code; the release ships only a bundle that esbuild builds without a warning.`,
-    );
-  }
+  refuseBundleWarnings({ entry, warnings: result.warnings });
   const failures = bundledModuleFailures({
     metafile: result.metafile,
     modules: readModules(repositoryRoot),

@@ -31,7 +31,7 @@
   "dependencies": {
     "@stendar/control": "workspace:*",
     "@stendar/feature-exchange": "workspace:*",
-    "better-sqlite3-multiple-ciphers": "13.0.3",
+    "better-sqlite3-multiple-ciphers": "catalog:",
     "effect": "4.0.0-rc.112",
     "local-runtime": "workspace:*",
     "zod": "catalog:"

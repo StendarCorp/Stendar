@@ -1168,16 +1168,13 @@ describe('nightly and stable release contracts', () => {
   const publishSteps = (name: string) => parsedWorkflow(name).jobs.publish?.steps ?? [];
 
   it('plans, builds its own channel through the shared release build, and only then publishes', () => {
-    for (const [name, channel] of [
-      [nightlyWorkflow, 'nightly'],
-      [stableWorkflow, 'stable'],
+    for (const [name, channel, jobIds] of [
+      [nightlyWorkflow, 'nightly', ['plan', 'build', 'sea-addon-probe', 'publish']],
+      [stableWorkflow, 'stable', ['plan', 'build', 'publish']],
     ] as const) {
       const { jobs } = parsedWorkflow(name);
 
-      expect(
-        Object.keys(jobs).filter((id) => id !== 'sea-addon-probe'),
-        name,
-      ).toEqual(['plan', 'build', 'publish']);
+      expect(Object.keys(jobs), name).toEqual(jobIds);
       expect(jobs.build?.uses, name).toBe(`./.github/workflows/${releaseBuildWorkflow}`);
       expect(jobs.build?.needs, name).toBe('plan');
       expect(jobs.build?.with, name).toEqual({

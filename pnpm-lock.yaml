@@ -15,6 +15,9 @@ catalogs:
     '@vitest/coverage-v8':
       specifier: 4.1.12
       version: 4.1.12
+    better-sqlite3-multiple-ciphers:
+      specifier: 13.0.3
+      version: 13.0.3
     knip:
       specifier: 6.50.0
       version: 6.50.0
@@ -120,7 +123,7 @@ importers:
         specifier: 'catalog:'
         version: 4.1.12(vitest@4.1.12)
       better-sqlite3-multiple-ciphers:
-        specifier: 13.0.3
+        specifier: 'catalog:'
         version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       effect:
         specifier: 4.0.0-rc.112
@@ -250,7 +253,7 @@ importers:
         specifier: workspace:*
         version: link:../../harness/relay-protocol
       better-sqlite3-multiple-ciphers:
-        specifier: 13.0.3
+        specifier: 'catalog:'
         version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       effect:
         specifier: 4.0.0-rc.112
@@ -393,7 +396,7 @@ importers:
         specifier: 26.6.11
         version: 26.6.11
       better-sqlite3-multiple-ciphers:
-        specifier: 13.0.3
+        specifier: 'catalog:'
         version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       fast-check:
         specifier: 4.10.0
@@ -700,7 +703,7 @@ importers:
         specifier: workspace:*
         version: link:../../features/exchange
       better-sqlite3-multiple-ciphers:
-        specifier: 13.0.3
+        specifier: 'catalog:'
         version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       effect:
         specifier: 4.0.0-rc.112

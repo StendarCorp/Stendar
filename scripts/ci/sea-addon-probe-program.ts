@@ -22,13 +22,20 @@ const directory = mkdtempSync(join(tmpdir(), 'stendar-sea-probe-'));
 try {
   const file = join(directory, 'probe.sqlite');
   const writer = new Database(file, { nativeBinding });
-  writer.pragma('journal_mode = WAL');
-  writer.exec('CREATE TABLE probe (value TEXT NOT NULL)');
-  writer.prepare('INSERT INTO probe (value) VALUES (?)').run(storedValue);
-  writer.close();
+  try {
+    writer.pragma('journal_mode = WAL');
+    writer.exec('CREATE TABLE probe (value TEXT NOT NULL)');
+    writer.prepare('INSERT INTO probe (value) VALUES (?)').run(storedValue);
+  } finally {
+    writer.close();
+  }
   const reader = new Database(file, { nativeBinding, readonly: true });
-  const row: unknown = reader.prepare('SELECT value, sqlite_version() AS sqlite FROM probe').get();
-  reader.close();
+  let row: unknown;
+  try {
+    row = reader.prepare('SELECT value, sqlite_version() AS sqlite FROM probe').get();
+  } finally {
+    reader.close();
+  }
   process.stdout.write(
     `${JSON.stringify({
       platform: process.platform,

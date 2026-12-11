@@ -23,7 +23,7 @@ import {
   releaseLauncherProgram,
 } from '../../control/src/resources/packaged.ts';
 import { nodeArtifact } from '../security/node-artifact.ts';
-import { releaseBundleOptions } from './release-bundle.ts';
+import { refuseBundleWarnings, releaseBundleOptions } from './release-bundle.ts';
 import {
   databasePackage,
   releaseAddonFiles,
@@ -126,9 +126,10 @@ export async function buildSeaAddonProbe({
         `the probe would bundle ${databasePackage} from ${bundled}, but the release ships the SQLite module of ${shipped}. Pin the same version in the root package.json as in apps/local-runtime and install again.`,
       );
     }
-    await build(
+    const bundle = await build(
       releaseBundleOptions({ repositoryRoot, entry: probeProgramEntry, outputFile: mainFile }),
     );
+    refuseBundleWarnings({ entry: probeProgramEntry, warnings: bundle.warnings });
     const program = join(directory, releaseBinDirectory, probeProgramFile(process.platform));
     mkdirSync(dirname(program), { recursive: true });
     writeSingleExecutable({
