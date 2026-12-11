@@ -110,6 +110,7 @@ export const notChecks = {
   'pull-request-model': {
     'Start the job clock': setup,
     Checkout: setup,
+    'Restore protected model setup': setup,
     'Prepare protected model drivers':
       'hosted bootstrap reads model data from the PR and drivers from the protected base; local verification tests the merged tree',
     'Setup Node.js': setup,

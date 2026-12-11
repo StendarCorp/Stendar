@@ -1,0 +1,55 @@
+[
+  {
+    "model": "formal/MoneyActions.tla",
+    "paths": [
+      "control/src/actions/assembly.ts",
+      "control/src/actions/index.ts",
+      "control/src/actions/submission-proofs.ts",
+      "control/src/authority/reservations/assembly.ts",
+      "control/src/coordination/action-worker.ts",
+      "control/src/coordination/cancellation.ts",
+      "control/src/coordination/commitment.ts",
+      "control/src/coordination/emergency-stop.ts",
+      "control/src/coordination/execution-start.ts",
+      "control/src/coordination/expiry.ts",
+      "control/src/coordination/financial-support.ts",
+      "control/src/coordination/outcome-recording.ts",
+      "control/src/coordination/paired-phone-decision.ts",
+      "control/src/coordination/proposal-acceptance.ts",
+      "control/src/coordination/proposal-decision.ts",
+      "control/src/coordination/reconciliation.ts",
+      "control/src/coordination/restart-classification.ts",
+      "features/exchange/src/execution-port.ts"
+    ],
+    "configurations": [
+      "coinbase",
+      "conclusive",
+      "limits",
+      "mixed-routes",
+      "one-plan",
+      "phone-no-passkey",
+      "repro-allowance-count",
+      "repro-early-close",
+      "repro-phone-approval",
+      "repro-plan-twice",
+      "repro-weak-close"
+    ]
+  },
+  {
+    "model": "formal/Pairing.tla",
+    "paths": [
+      "apps/local-runtime/src/composition/relay-links.ts",
+      "apps/phone-page/src/pairing.ts",
+      "harness/paired-phone-protocol/src/messages.ts",
+      "harness/relay-channel/src/cpace.ts",
+      "harness/relay-channel/src/pairing-code-proof.ts"
+    ],
+    "configurations": [
+      "pairing",
+      "repro-pairing-phone-count",
+      "repro-pairing-relay",
+      "repro-pairing-tag-code-only",
+      "repro-pairing-tag-role"
+    ]
+  }
+]

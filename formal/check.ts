@@ -22,7 +22,9 @@ export const specificationFor = (configuration: string): string => {
     configurations.some((listed) => listed === configuration),
   );
   if (owner === undefined) {
-    throw new Error(`formal/configs/${configuration}.cfg belongs to no model in formal/drift.ts`);
+    throw new Error(
+      `formal/configs/${configuration}.cfg belongs to no model in formal/models.json`,
+    );
   }
   return basename(owner.model);
 };

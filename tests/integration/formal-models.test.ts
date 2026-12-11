@@ -31,7 +31,7 @@ describe('the formal models and the code each one describes', () => {
 
   it('refuses a configuration that no model lists', () => {
     expect(() => specificationFor('repro-not-listed')).toThrow(
-      'formal/configs/repro-not-listed.cfg belongs to no model in formal/drift.ts',
+      'formal/configs/repro-not-listed.cfg belongs to no model in formal/models.json',
     );
   });
 

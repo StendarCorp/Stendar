@@ -18,7 +18,7 @@ import { fixProofScope } from './prove-fix.ts';
 import { reviewGitText } from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
-type Side = 'base' | 'head' | 'change';
+type Side = 'base' | 'target' | 'head' | 'candidate' | 'change';
 type Depth = 1 | 2 | 3 | 4;
 type Count = 0 | 1 | 2;
 type Reason = { readonly rule: string; readonly path: string; readonly side: Side };
@@ -79,6 +79,16 @@ function treeEntries(repo: string, revision: string) {
     files.set(line.slice(tab + 1), line.slice(0, 6));
   }
   return files;
+}
+
+function candidateTree(repo: string, base: string, head: string) {
+  try {
+    return git(repo, 'merge-tree', '--write-tree', '--no-messages', base, head).trim();
+  } catch (error) {
+    if (error !== null && typeof error === 'object' && 'status' in error && error.status === 1)
+      return undefined;
+    throw error;
+  }
 }
 
 const proofPath = (path: string) =>
@@ -349,11 +359,18 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     if (path.startsWith('scripts/')) checks.add('script-tests');
   }
 
-  for (const [side, revision, tree] of [
+  const views: [Side, string, ReadonlyMap<string, string>][] = [
     ['base', mergeBase, before],
     ['head', head, after],
-  ] as const) {
-    git(repo, 'checkout', '--quiet', '--detach', revision);
+  ];
+  if (base !== mergeBase) {
+    views.push(['target', base, treeEntries(repo, base)]);
+    const candidate = candidateTree(repo, base, head);
+    if (candidate !== undefined) views.push(['candidate', candidate, treeEntries(repo, candidate)]);
+  }
+  for (const [side, revision, tree] of views) {
+    if (side === 'candidate') git(repo, 'read-tree', '--reset', '-u', revision);
+    else git(repo, 'checkout', '--quiet', '--detach', revision);
     const modules = readModules(repo);
     const marked = markedModules(modules);
     let resolver: ReturnType<typeof repositoryImports> | undefined;

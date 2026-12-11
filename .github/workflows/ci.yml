@@ -163,7 +163,7 @@ jobs:
             echo 'First rollout uses the existing model check.'
           else
             node scripts/ci/run-planned-models.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" "$plan"
-            jq -r 'if (.models | length) == 0 then "No formal models selected." else "Verified models for \(.head): \(.models | join(", "))." end' "$plan" >> "$GITHUB_STEP_SUMMARY"
+            jq -r '"Model checks completed for \(.head). The job log lists the configurations checked."' "$plan" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 45
@@ -478,17 +478,56 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Restore protected model setup
+        run: git restore --source="$TURBO_SCM_BASE" --worktree -- .nvmrc scripts/ci/job-time-budget.ts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+
       - name: Prepare protected model drivers
         shell: bash
         run: |
           set -euo pipefail
-          git restore --source="$TURBO_SCM_BASE" --worktree -- .nvmrc scripts/ci/job-time-budget.ts
           drivers=$(mktemp -d "$RUNNER_TEMP/bootstrap-models.XXXXXX")
           mkdir -p "$drivers/configs" "$drivers/conformance"
           for file in drift.ts check.ts conformance/generate.ts; do
             git show "$TURBO_SCM_BASE:formal/$file" > "$drivers/$file"
           done
-          git ls-tree -rz --name-only "$TURBO_SCM_BASE" -- formal |
+          registry=formal/models.json
+          entry=$(git ls-tree "$TURBO_SCM_HEAD" -- "$registry")
+          if [[ -n $entry ]]; then
+            [[ $entry =~ ^100(644|755)' blob ' ]] || exit 1
+            protected=$(node --input-type=module -e '
+              import { pathToFileURL } from "node:url";
+              const { MODELS } = await import(pathToFileURL(process.argv[1]));
+              process.stdout.write(JSON.stringify(MODELS));
+            ' "$drivers/drift.ts")
+            git show "$TURBO_SCM_HEAD:$registry" | jq -es --argjson protected "$protected" '
+              def valid:
+                type == "object"
+                and (.model | type == "string" and test("\\Aformal/[A-Za-z][A-Za-z0-9_]*\\.tla\\z"))
+                and (.paths | type == "array" and all(.[]; type == "string"))
+                and (.configurations | type == "array" and all(.[];
+                  type == "string" and test("\\A[a-z0-9][a-z0-9-]*\\z")));
+              if length == 1 and (.[0] | type == "array" and all(.[]; valid))
+              then $protected + .[0]
+              else error("Invalid proposed model registry") end
+              | group_by(.model)
+              | map({model: .[0].model, paths: ([.[].paths[]] | unique),
+                     configurations: ([.[].configurations[]] | unique)})
+              | if ([.[].configurations[]] | length == (unique | length)) then .
+                else error("Conflicting specifications for a model configuration") end
+            ' > "$drivers/models.json"
+            echo 'export { default as MODELS } from "./models.json" with { type: "json" };' > "$drivers/drift.ts"
+          fi
+          {
+            git ls-tree -rz --name-only "$TURBO_SCM_BASE" -- formal
+            if [[ -f "$drivers/models.json" ]]; then
+              jq -rj '.[] | (.model + "\u0000"), (.configurations[] | "formal/configs/" + . + ".cfg\u0000")' "$drivers/models.json"
+            fi
+          } |
           while IFS= read -r -d '' file; do
             case "$file" in
               formal/*.tla|formal/configs/*.cfg|formal/conformance/replay.cfg|formal/conformance/traces.json)
@@ -498,12 +537,14 @@ jobs:
                 ;;
             esac
           done
+          git ls-tree -rz --name-only "$TURBO_SCM_HEAD" -- formal/configs |
+          while IFS= read -r -d '' file; do
+            if [[ $file == *.cfg && ! -f "$drivers/${file#formal/}" ]]; then
+              printf 'Unregistered model configuration: %q\n' "$file" >&2
+              exit 1
+            fi
+          done
           echo "STENDAR_FORMAL_DIR=$drivers" >> "$GITHUB_ENV"
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
 
       - name: Model-check each formal model whose model or modelled code changed
         run: node "${STENDAR_FORMAL_DIR:-formal}/check.ts" --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"

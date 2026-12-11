@@ -660,6 +660,31 @@ describe('workflow security and required CI contracts', () => {
           `console.log('protected ' + ${JSON.stringify(driver)});`,
         );
       }
+      const example = { model: 'formal/Example.tla', paths: [], configurations: ['original'] };
+      writeFileSync(
+        join(formal, 'drift.ts'),
+        `
+        export const MODELS = ${JSON.stringify([example])};
+        if (!process.execArgv.includes('-e')) console.log('protected drift.ts');
+      `,
+      );
+      writeFileSync(
+        join(formal, 'check.ts'),
+        `
+        import { readFileSync } from 'node:fs';
+        import { MODELS } from './drift.ts';
+        console.log('protected check.ts');
+        for (const { configurations } of MODELS) {
+          for (const name of configurations) {
+            const input = readFileSync(new URL('configs/' + name + '.cfg', import.meta.url), 'utf8');
+            if (input === 'reject') throw new Error('rejected configuration ' + name);
+            console.log('checked ' + name + ': ' + input);
+          }
+        }
+      `,
+      );
+      mkdirSync(join(formal, 'configs'));
+      writeFileSync(join(formal, 'configs/original.cfg'), 'original data');
       writeFileSync(join(formal, 'Example.tla'), 'base');
       const initial = commit('initial');
       const run = (target: string, head: string, main = target, event = 'pull_request') => {
@@ -708,6 +733,12 @@ describe('workflow security and required CI contracts', () => {
         writeFileSync(join(formal, driver), 'throw new Error("proposed model driver ran");');
       const head = commit('proposed policy');
       writeFileSync(join(formal, 'Example.tla'), 'candidate');
+      const newConfig = join(formal, 'configs/added.cfg');
+      writeFileSync(newConfig, 'new data');
+      writeFileSync(
+        join(formal, 'models.json'),
+        JSON.stringify([{ ...example, configurations: ['original', 'added'] }]),
+      );
       const tip = commit('stacked child');
       const rollout = run(head, tip, initial);
       expect(rollout.status, rollout.stderr).toBe(0);
@@ -729,31 +760,39 @@ describe('workflow security and required CI contracts', () => {
       writeFileSync(env.GITHUB_ENV, '');
       const checks = legacy.filter((step) => step.run?.startsWith('node "${STENDAR_FORMAL_DIR'));
       expect(checks).toHaveLength(2);
-      const bootstrapRun = spawnSync(
-        'bash',
-        [
-          '-ec',
+      const runBootstrap = (revision: string) =>
+        spawnSync(
+          'bash',
           [
-            prepare,
-            'source "$GITHUB_ENV"',
-            ...checks.map((step) => step.run),
-            'cat "$STENDAR_FORMAL_DIR/Example.tla"',
-          ].join('\n'),
-        ],
-        {
-          cwd: repo,
-          encoding: 'utf8',
-          env: {
-            ...env,
-            TURBO_SCM_BASE: policyBase,
-            TURBO_SCM_HEAD: tip,
+            '-ec',
+            [
+              prepare,
+              'source "$GITHUB_ENV"',
+              ...checks.map((step) => step.run),
+              'cat "$STENDAR_FORMAL_DIR/Example.tla"',
+            ].join('\n'),
+          ],
+          {
+            cwd: repo,
+            encoding: 'utf8',
+            env: {
+              ...env,
+              TURBO_SCM_BASE: policyBase,
+              TURBO_SCM_HEAD: revision,
+            },
           },
-        },
-      );
+        );
+      const bootstrapRun = runBootstrap(tip);
       expect(bootstrapRun.status, bootstrapRun.stderr).toBe(0);
       for (const driver of drivers.slice(1))
         expect(bootstrapRun.stdout).toContain('protected ' + driver);
       expect(bootstrapRun.stdout).toContain('candidate');
+      expect(bootstrapRun.stdout).toContain('checked original: original data');
+      expect(bootstrapRun.stdout).toContain('checked added: new data');
+      writeFileSync(newConfig, 'reject');
+      const rejected = runBootstrap(commit('reject proposed configuration'));
+      expect(rejected.stderr).toContain('rejected configuration added');
+      expect(rejected.status).not.toBe(0);
       const accepted = run(base, head);
       expect(accepted.status, accepted.stderr).toBe(0);
       expect(accepted.stdout).toContain('protected drift.ts');
@@ -810,7 +849,7 @@ describe('workflow security and required CI contracts', () => {
     const oldPath = 'apps/phone-page/src/pairing.ts';
     const newPath = 'apps/phone-page/src/pairing-flow.ts';
     const model = 'formal/Pairing.tla';
-    const mapping = 'formal/drift.ts';
+    const mapping = 'formal/models.json';
     try {
       mkdirSync(repo);
       const write = (file: string, contents: string) => {
@@ -840,6 +879,7 @@ describe('workflow security and required CI contracts', () => {
       git('init', '-q');
       for (const path of [...MODELLED_PATHS, ...MODEL_PATHS]) write(path, path);
       copyFileSync(join(root, mapping), join(repo, mapping));
+      copyFileSync(join(root, 'formal/drift.ts'), join(repo, 'formal/drift.ts'));
       write('scripts/ci/run-planned-models.ts', 'console.log("after protected drift");');
       const original = readFileSync(join(repo, mapping), 'utf8');
       const base = commit('protected model inventory');

@@ -3,7 +3,7 @@ name: formal-model
 description: >-
   Change, check or explain the TLA+ models in formal/: money-moving actions
   and paired-phone pairing. Use when a change touches code a model describes
-  (formal/drift.ts lists it), when the model check or the conformance traces
+  (formal/models.json lists it), when the model check or the conformance traces
   fail, or when someone asks what a model proves and assumes.
 ---
 
@@ -193,12 +193,12 @@ No venue binding gives the strict absence proof today. Coinbase and the verifica
 
 The model describes the code only while the two agree. Two checks keep them together:
 
-- `node formal/drift.ts <base> <head>` fails when a change touches code a model describes but not that model. `MODELS` in `drift.ts` lists each model with its code paths and its configurations, and `check.ts` refuses a configuration that no model lists. A change that keeps every model accurate carries a `Model-Unchanged: <reason>` trailer on one of its commits instead.
+- `node formal/drift.ts <base> <head>` fails when a change touches code a model describes but not that model. `formal/models.json` lists each model with its code paths and configurations. `check.ts` refuses a configuration that no model lists. A change that keeps every model accurate carries a `Model-Unchanged: <reason>` trailer on one of its commits instead.
 - `conformance/generate.ts` walks `conformance/replay.cfg` at random from a fixed seed and writes `conformance/traces.json`. That configuration is narrower than the checked ones: one action under a standing authorization on a conclusive-lookup binding, cancellation requests, and no restart, approval or policy change. The script keeps the walks the harness can drive. It drops a walk with a found lookup that the port could only call uncertain, because that has no single evidence shape. It then picks walks greedily by how many new kernel steps, outcomes and resulting states each adds, shorter walks first on a tie, until no walk adds anything. The repository formatter owns the layout of `traces.json`, so `--check` compares values, not bytes. The `conformance with the model's walks` tests in `apps/local-runtime/tests/redesign/coordination-reconciliation.test.ts` replay each walk against the real kernel. After every step the test compares the action's state, its standing authorization reservation and its cancellation request with the model. `--check` regenerates the walks and fails when the committed file differs.
 
 The replay drives a worker pass for each start-to-outcome run and for each cancellation attempt with its outcome, because the worker runs those in one pass. It skips the states inside a pass. Venue steps decide what the scripted port reports next.
 
-Pull requests and merge candidates run the protected drift check, selected models and conformance checks in the `review-plan` job. The protected drift check uses the base mapping and counts both sides of a rename. The static job also checks the proposed mapping against its checkout. The local change verifier replays the proposed-tree drift, model and conformance checks on the merged tree. The model check runs the configurations of each model whose code the change touches, and every configuration when it touches `formal/`. The trace check runs only for `MoneyActions.tla`. The pairing model has no conformance traces. Its repro configurations and the pairing tests in `apps/local-runtime/tests/redesign` and `harness/relay-channel/tests` tie it to the code.
+Pull requests and merge candidates run the protected drift check in the `review-plan` job. It uses the base mapping and counts both sides of a rename. The static job checks the proposed mapping against its checkout. The hosted model check uses base drivers with the protected registrations and new registrations from the proposed `formal/models.json`. During the first rollout, the `pull-request-model` job runs that check. The local change verifier replays the proposed-tree drift, model and conformance checks on the merged tree. The model check runs the configurations of each model whose code the change touches, and every configuration when it touches `formal/`. The trace check runs only for `MoneyActions.tla`. The pairing model has no conformance traces. Its repro configurations and the pairing tests in `apps/local-runtime/tests/redesign` and `harness/relay-channel/tests` tie it to the code.
 
 ## What the model leaves out
 

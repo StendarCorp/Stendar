@@ -83,7 +83,7 @@ function repository() {
   write('src/cli/price.ts', 'export const price = 4;\n');
   write('docs/src/content/docs/guide.md', 'guide\n');
   const base = commit('base');
-  return { repo, base, commit, write };
+  return { repo, base, commit, git, write };
 }
 
 describe('review plan', { timeout: 30_000 }, () => {
@@ -497,6 +497,48 @@ describe('review plan', { timeout: 30_000 }, () => {
     );
     expect(plan.wardenCount).toBe(2);
   });
+
+  it.each(['moneyPath', 'custody'])(
+    'covers %s dependencies present on the live target and candidate',
+    (marking) => {
+      const r = repository();
+      const dependency = 'src/cli/shared.ts';
+      const caller = 'src/cli/entry.ts';
+      const inventory = 'scripts/ci/modules.json';
+      r.write(dependency, 'export const shared = 1;');
+      r.write('src/cli/adapter.ts', 'export const read = () => 1;');
+      const fork = r.commit('add ordinary modules');
+      r.write(dependency, 'export const shared = 2;');
+      r.write(caller, "export { read } from './adapter.js';");
+      const head = r.commit('update shared data and add an entry');
+
+      r.git('checkout', '-q', '--detach', fork);
+      const manifest = readFileSync(join(r.repo, inventory), 'utf8');
+      const owner = { id: 'target-control', roots: ['src/target'], [marking]: true };
+      r.write(inventory, manifest.replace('{"modules":[', `{"modules":[${JSON.stringify(owner)},`));
+      r.write(
+        'src/target/existing.ts',
+        `export { shared } from '../cli/shared.js';\nexport const read = () => 1;`,
+      );
+      r.write('src/cli/adapter.ts', "export { read } from '../target/existing.js';");
+      const base = r.commit('wire existing modules to the protected owner');
+
+      const reviewed = planChange({ repo: r.repo, base, head });
+      r.git('merge', '--squash', head);
+      const candidate = r.commit('apply reviewed change');
+      const queued = planChange({ repo: r.repo, base, head: candidate });
+
+      expect([reviewed.verificationDepth, reviewed.wardenCount]).toEqual([4, 2]);
+      expect(reviewed.checks).toEqual(matching.arrayContaining(queued.checks));
+      expect(reviewed.reasons).toEqual(
+        matching.arrayContaining([
+          { rule: 'protected-source-dependency', path: dependency, side: 'target' },
+          { rule: 'protected-operation-caller', path: caller, side: 'candidate' },
+        ]),
+      );
+    },
+  );
+
   it('keeps type-only consumers outside the financial runtime caller path', () => {
     const r = repository();
     r.write('src/orders/send.ts', 'export type Order = { amount: number };');
