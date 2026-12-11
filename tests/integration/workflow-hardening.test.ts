@@ -664,8 +664,12 @@ describe('workflow security and required CI contracts', () => {
       writeFileSync(
         join(formal, 'drift.ts'),
         `
+        import { pathToFileURL } from 'node:url';
         export const MODELS = ${JSON.stringify([example])};
-        if (!process.execArgv.includes('-e')) console.log('protected drift.ts');
+        if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+          if (process.argv.length !== 4) throw new Error('protected drift requires two refs');
+          console.log('protected drift.ts');
+        }
       `,
       );
       writeFileSync(
