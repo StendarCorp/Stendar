@@ -104,6 +104,10 @@ const admissionFiles = new Set([
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
+  'tests/applicability.ts',
+  'tests/matchers.ts',
+  'tests/rule-owners.ts',
+  'tests/workspace-fixture.ts',
   'tsconfig.json',
   'turbo.json',
 ]);

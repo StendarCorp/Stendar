@@ -62,12 +62,12 @@ function fixture() {
   const unplanned = commit('base');
   write('scripts/ci/review-plan.ts', '// previously deployed planner\n');
   const ancestor = commit('install planner');
-  const guide = 'docs/src/content/docs/guides/demo.md';
+  const guide = 'docs/src/content/docs/reference/demo.md';
   write(guide, 'guide\n');
   const head = commit('docs: add guide');
   git('switch', '--quiet', '--detach', ancestor);
-  write('docs/src/content/docs/index.md', 'independent edit\n');
-  const base = commit('docs: add index');
+  write('docs/src/content/docs/reference/formatting.md', 'independent edit\n');
+  const base = commit('docs: add formatting guide');
   git('checkout', head, '--', guide);
   const candidate = commit('add guide');
   const reviewed = planChange({ repo, base, head });
@@ -180,6 +180,7 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
 describe('review carry-over', { timeout: 30_000 }, () => {
   it('retains the original assessment across an unrelated target change and clean merge', () => {
     const { repo, git, head, ancestor, base, artifact, candidate, queue } = fixture();
+    expect(planChange({ repo, base: ancestor, head: base }).wardenCount).toBe(0);
     git('switch', '--detach', head);
     git('merge', '--no-ff', '-m', 'merge target', base);
     const refreshed = git('rev-parse', 'HEAD');
@@ -233,6 +234,17 @@ describe('review carry-over', { timeout: 30_000 }, () => {
     expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toMatchObject({
       eligible: false,
     });
+  });
+
+  it('refuses a mode change even when the proposed file contents match', () => {
+    const { repo, git, ancestor, head, base, guide } = fixture();
+    git('switch', '--detach', head);
+    git('merge', '--no-ff', '-m', 'merge target', base);
+    git('update-index', '--chmod=+x', guide);
+    git('commit', '-qm', 'make guide executable');
+    expect(
+      compareReviewPlans(['carry', repo, ancestor, head, base, git('rev-parse', 'HEAD')]),
+    ).toMatchObject({ eligible: false });
   });
 
   it('refuses overlapping target paths even when an unmerged PR head did not move', () => {

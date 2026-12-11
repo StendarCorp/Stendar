@@ -162,6 +162,10 @@ describe('review plan', { timeout: 30_000 }, () => {
       'ai/mcp/context-budget.json',
       'ai/mcp/package.json',
       'ai/mcp/vitest.config.ts',
+      'tests/applicability.ts',
+      'tests/matchers.ts',
+      'tests/rule-owners.ts',
+      'tests/workspace-fixture.ts',
     ];
     for (const path of paths) r.write(path, '{}\n');
     const head = r.commit('chore: change admission inputs');
@@ -238,11 +242,13 @@ describe('review plan', { timeout: 30_000 }, () => {
     'getting-started/how-it-works.md',
     'getting-started/installation.md',
     'getting-started/first-order.md',
+    'getting-started/install-on-linux.md',
     'guides/faq.md',
     'guides/financial-controls.md',
     'guides/glossary.md',
     'guides/headless-server.md',
     'guides/mcp.md',
+    'guides/rotate-credentials.md',
   ])('exercises privileged operator guidance for %s', (guide) => {
     const r = repository();
     r.write('docs/src/content/docs/' + guide, 'Changed financial instructions');
