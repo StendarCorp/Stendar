@@ -32,7 +32,6 @@ import {
 } from '../financial-support.js';
 import { isUnparsed, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 
 export interface MessagingNoticeObservation {
   readonly text: string;
@@ -1579,7 +1578,6 @@ export const messagingDecisionScenario: ScenarioModule = {
     'messaging-audit-final-chain',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

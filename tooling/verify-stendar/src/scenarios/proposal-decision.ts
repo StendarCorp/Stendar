@@ -6,7 +6,6 @@ import { waitThroughDecision } from '../decision-wait.js';
 import type { CommandOutput } from '../product-command.js';
 import { verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import {
   approveAtTerminal,
   actionDetailSchema,
@@ -454,7 +453,6 @@ export const proposalDecisionScenario: ScenarioModule = {
     'proposal-audit-final-chain',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

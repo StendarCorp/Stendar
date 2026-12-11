@@ -3,7 +3,6 @@ import { z } from 'zod';
 
 import { verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioDaemon, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import {
   approveAtTerminal,
   acceptedAction,
@@ -606,7 +605,6 @@ export const exchangeLifecycleScenario: ScenarioModule = {
     'exchange-audit-final-chain',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

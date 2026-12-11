@@ -71,7 +71,6 @@ function scenario(
     name,
     invariantIds,
     prerequisites,
-    entrypoints: ['fake-daemon'],
     applicability: {
       local: true,
       ci: ['ubuntu'],

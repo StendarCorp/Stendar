@@ -549,7 +549,6 @@ export const mcpRemoteScenario: ScenarioModule = {
   name: 'mcp-remote',
   invariantIds: mcpRemoteInvariants,
   prerequisites: ['daemon-and-doctor'],
-  entrypoints: ['bin/stendar', 'bin/stendar-mcp-http'],
   applicability: {
     local: true,
     ci: ['ubuntu'],

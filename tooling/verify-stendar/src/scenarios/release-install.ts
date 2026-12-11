@@ -467,7 +467,6 @@ export const releaseInstallScenario: ScenarioModule = {
   name: 'release-install',
   invariantIds: releaseInstallInvariants,
   prerequisites: [],
-  entrypoints: ['bin/stendar', 'bin/stendar-mcp-stdio'],
   applicability: {
     local: true,
     ci: ['ubuntu'],

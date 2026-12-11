@@ -352,6 +352,123 @@ describe('feature changes the runtime verifier must cover', () => {
     },
   );
 
+  it.each([
+    ['default', "import ALIAS from 'PACKAGE';", 'ALIAS(ctx)'],
+    ['named', "import { inspect as ALIAS } from 'PACKAGE';", 'ALIAS(ctx)'],
+    ['namespace', "import * as ALIAS from 'PACKAGE';", 'ALIAS.inspect(ctx)'],
+  ])('compares %s package imports by the selected API', (_kind, declaration, call) => {
+    const repo = repository();
+    const phase = (alias: string, specifier: string) =>
+      [declaration, 'export const demoScenario = { phases: { mutation: ctx => ' + call + ' } };']
+        .join('\n')
+        .replaceAll('ALIAS', alias)
+        .replace('PACKAGE', specifier);
+    repo.write(scenario, phase('original', 'node:util'));
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck the new option.\n');
+    repo.write(scenario, phase('renamed', 'node:util'));
+    expect(repo.check(repo.commit(), base).changedScenarios).toEqual([]);
+    repo.write(scenario, phase('original', 'node:assert'));
+    expect(repo.check(repo.commit(), base).changedScenarios).toEqual([scenario]);
+  });
+
+  it.each([
+    [
+      'named',
+      'export const commands = OBJECT;',
+      "import { commands as ALIAS } from '../exercise.js';",
+      'ALIAS.group.inspect',
+    ],
+    [
+      'default',
+      'export default OBJECT;',
+      "import ALIAS from '../exercise.js';",
+      'ALIAS.group.inspect',
+    ],
+    [
+      'namespace',
+      'export const commands = OBJECT;',
+      "import * as ALIAS from '../exercise.js';",
+      'ALIAS.commands.group.inspect',
+    ],
+  ])(
+    'tracks only the static object member read through a %s import',
+    (_kind, definition, declaration, access) => {
+      const repo = repository();
+      const helper = 'tooling/verify-stendar/src/exercise.ts';
+      const writeObject = (selected: string, unused: string) =>
+        repo.write(
+          helper,
+          definition.replace(
+            'OBJECT',
+            `{ group: { inspect: ctx => ctx.runCli(['${selected}']), other: ctx => ctx.runCli(['${unused}']) } }`,
+          ),
+        );
+      const writePhase = (alias: string) =>
+        repo.write(
+          scenario,
+          (
+            declaration +
+            '\nexport const demoScenario = { phases: { mutation: ctx => ' +
+            access +
+            '(ctx) } };'
+          ).replaceAll('ALIAS', alias),
+        );
+      writeObject('status', 'doctor');
+      writePhase('source');
+      const base = repo.commit();
+      repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+      repo.write(featureMap, '# Demo\nCheck the new option.\n');
+      writeObject('status', 'unused');
+      writePhase('renamed');
+      expect(repo.check(repo.commit(), base).changedScenarios).toEqual([]);
+      writeObject('demo', 'doctor');
+      writePhase('source');
+      expect(repo.check(repo.commit(), base).changedScenarios).toEqual([scenario]);
+    },
+  );
+
+  it('follows the selected shorthand or method of a shared object', () => {
+    const repo = repository();
+    const helper = 'tooling/verify-stendar/src/exercise.ts';
+    repo.write(
+      scenario,
+      "import commands from '../exercise.js';\nexport const demoScenario = { phases: { mutation: ctx => [commands.inspect(ctx), commands['verify'](ctx)] } };",
+    );
+    const source = (
+      other: string,
+      method: string,
+    ) => `const inspect = ctx => ctx.runCli(['status']);
+      const commands = { inspect, verify(ctx) { return ctx.runCli(['${method}']); }, other: '${other}' };
+      export default commands;`;
+    repo.write(helper, source('old', 'audit'));
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck the new option.\n');
+    repo.write(helper, source('new', 'audit'));
+    expect(repo.check(repo.commit(), base).changedScenarios).toEqual([]);
+    repo.write(helper, source('old', 'doctor'));
+    expect(repo.check(repo.commit(), base).changedScenarios).toEqual([scenario]);
+  });
+
+  it('keeps the receiver when a selected shared helper reads its state', () => {
+    const repo = repository();
+    const helper = 'tooling/verify-stendar/src/exercise.ts';
+    repo.write(
+      scenario,
+      "import { commands } from '../exercise.js';\nexport const demoScenario = { phases: { mutation: ctx => commands.inspect(ctx) } };",
+    );
+    const source = (command: string) => `function read(ctx) { return ctx.runCli([this.command]); }
+      export const commands = { inspect: read, command: '${command}' };`;
+    repo.write(helper, source('status'));
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck the new option.\n');
+    repo.write(helper, source('demo'));
+    expect(repo.check(repo.commit(), base).changedScenarios).toEqual([scenario]);
+  });
+
   it('compares shorthand phase properties by their key and executable value', () => {
     const repo = repository();
     const phase = (name: string, property: string, command = 'status') =>
@@ -536,6 +653,33 @@ describe('feature changes the runtime verifier must cover', () => {
       expect(queue.status, queue.stderr).toBe(allowed ? 0 : 1);
     },
   );
+
+  it.each([
+    ['only commit with coauthors', '', '\n\nCo-authored-by: Contributor <contributor@example.com>'],
+    [
+      'final bullet with a generated footer',
+      '* feat(mcp): add demo\n\n',
+      '\n\n---------\n\nCo-authored-by: Contributor <contributor@example.com>',
+    ],
+    ['merge subject', '* feat(mcp): add demo\n\n', "\n\n* Merge branch 'main' into feature"],
+    ['suggestion subject', '* feat(mcp): add demo\n\n', '\n\n* Apply suggestions from code review'],
+  ])('keeps the feature waiver in a queue squash with %s', (_shape, prefix, suffix) => {
+    const repo = repository();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    const head = repo.commit(
+      'feat(mcp): demo (#1)\n\n' + prefix + 'Verifier-Exemption: existing coverage' + suffix,
+    );
+    expect(
+      runFeatureVerificationCheck({
+        cwd: repo.cwd,
+        base: repo.base,
+        mergeBase: repo.base,
+        head,
+        queuedSquash: true,
+        changedPaths: [stdioLauncher],
+      }),
+    ).toMatchObject({ exemptions: ['existing coverage'], failures: [] });
+  });
 
   it('checks each queued squash independently, including an earlier uncovered change', () => {
     const repo = repository();

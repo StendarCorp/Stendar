@@ -9,7 +9,6 @@ import { CoinbaseFixtureConfigurationSchema } from '@stendar/verification-venue/
 import { describe, expect, it } from 'vitest';
 
 import { baseVenueConfiguration } from '../src/financial-support.js';
-import { builtVerificationDaemonEntry } from '../src/types.js';
 import { requiredEndStates } from '../src/required-end-states.js';
 import { scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
 import {
@@ -25,7 +24,7 @@ import {
   type MessagingDecisionObservation,
   type MessagingNoticeObservation,
 } from '../src/scenarios/messaging-decision.js';
-import { performanceScenarios, productionScenarios } from '../src/scenarios/registry.js';
+import { productionScenarios } from '../src/scenarios/registry.js';
 
 const serializedEqual = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
@@ -46,14 +45,12 @@ describe('verify-stendar scenario registry', () => {
     expect(unregistered).toEqual([]);
   });
 
-  it('launches the verification daemon exactly for scenarios that declare its fixture entrypoint', () => {
-    for (const scenario of [...productionScenarios, ...performanceScenarios]) {
-      expect(scenario.daemon.kind, scenario.name).toBe(
-        scenario.entrypoints.includes(builtVerificationDaemonEntry)
-          ? 'verification-entry'
-          : 'production-entry',
-      );
-    }
+  it('publishes one feature map for each production scenario', () => {
+    const directory = new URL('../../../.agents/skills/verify-stendar/features/', import.meta.url);
+    const maps = readdirSync(directory)
+      .filter((name) => name.endsWith('.md') && name !== 'README.md')
+      .sort();
+    expect(maps).toEqual(productionScenarios.map((scenario) => scenario.name + '.md').sort());
   });
 
   it('matches the scenario lists in the verify-stendar skill', () => {

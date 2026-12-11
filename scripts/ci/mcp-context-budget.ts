@@ -1,11 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
+import { changeMessages, changeRanges, trailerValuesInMessage } from './change-trailers.ts';
+
 export const BUDGET_PATH = 'ai/mcp/context-budget.json';
 
 export type ContextBudget = Readonly<Record<string, number>>;
 
-const TRAILER = /^Context-Budget-Raised:[ \t]*\S.*$/gmu;
+const waiver = 'Context-Budget-Raised';
 const INVALID_BUDGET = `${BUDGET_PATH} must be a JSON object of whole byte counts`;
 
 export interface Verdict {
@@ -45,10 +47,12 @@ export const budgetVerdict = ({
   base,
   head,
   commitMessages,
+  queuedSquash = false,
 }: {
   readonly base: ContextBudget;
   readonly head: ContextBudget;
   readonly commitMessages: readonly string[];
+  readonly queuedSquash?: boolean;
 }): Verdict => {
   const missing = Object.keys(base).filter((name) => !Object.hasOwn(head, name));
   if (missing.length > 0)
@@ -68,7 +72,9 @@ export const budgetVerdict = ({
   if (grown.length === 0)
     return { passed: true, text: `${BUDGET_PATH} did not grow against the base.` };
   const reasons = commitMessages.flatMap((message) =>
-    [...message.matchAll(TRAILER)].map(([line]) => `  ${line}`),
+    trailerValuesInMessage(process.cwd(), message, waiver, queuedSquash).map(
+      (reason) => `  ${waiver}: ${reason}`,
+    ),
   );
   if (reasons.length > 0)
     return {
@@ -105,8 +111,7 @@ const committed = (commit: string): string | null => {
   return run.status === 0 ? run.stdout : null;
 };
 
-const main = ([base, head]: readonly (string | undefined)[]): Verdict => {
-  if (!base || !head) throw new Error('usage: node scripts/ci/mcp-context-budget.ts <base> <head>');
+const compare = (base: string, head: string, queuedSquash: boolean): Verdict => {
   const forkPoint = git(['merge-base', base, head]);
   if (forkPoint.status !== 0)
     throw new Error(`git merge-base ${base} ${head} failed: ${forkPoint.stderr}`);
@@ -125,20 +130,24 @@ const main = ([base, head]: readonly (string | undefined)[]): Verdict => {
       text: `${BUDGET_PATH} is new in this change, so no base number limits it.`,
     };
   }
-  const messages = git(['log', '--first-parent', '--format=%B%x00', `${from}..${head}`]);
-  if (messages.status !== 0) throw new Error(`git log ${from}..${head} failed: ${messages.stderr}`);
   return budgetVerdict({
     base: parseContextBudget(baseText),
     head: readMeasurements(headText),
-    commitMessages: messages.stdout.split('\0'),
+    commitMessages: changeMessages(process.cwd(), from, head, queuedSquash, true),
+    queuedSquash,
   });
 };
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const verdict = main(process.argv.slice(2));
-  if (verdict.passed) process.stdout.write(`${verdict.text}\n`);
-  else {
-    process.stderr.write(`${verdict.text}\n`);
-    process.exitCode = 1;
+  const [, , base, head] = process.argv;
+  if (!base || !head) throw new Error('usage: node scripts/ci/mcp-context-budget.ts <base> <head>');
+  const queuedSquash = process.env.GITHUB_EVENT_NAME === 'merge_group';
+  for (const range of changeRanges(process.cwd(), base, head, queuedSquash)) {
+    const verdict = compare(range.base, range.head, queuedSquash);
+    if (verdict.passed) process.stdout.write(`${verdict.text}\n`);
+    else {
+      process.stderr.write(`${verdict.text}\n`);
+      process.exitCode = 1;
+    }
   }
 }

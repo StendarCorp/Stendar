@@ -35,7 +35,6 @@ import {
   verifierUnlockPassphrase,
 } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import { delay } from '../bounded-io.js';
 
 type FixtureSnapshot = CoinbaseFixtureConfigurationInput['balances'][number];
@@ -715,7 +714,6 @@ export const connectionEnrollmentObservationScenario: ScenarioModule = {
     'connection-custody-empty',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

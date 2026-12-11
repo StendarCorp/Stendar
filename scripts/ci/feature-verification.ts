@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import ts from 'typescript';
 
+import { changeRanges, changeTrailerValues } from './change-trailers.ts';
 import { contains, modulesPath, parseModules } from './modules.ts';
 import { parseScript } from './typescript-source.ts';
 
@@ -89,8 +90,8 @@ function isProductSource(path: string): boolean {
   );
 }
 
-function git(cwd: string, args: readonly string[], input?: string): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer, input });
+function git(cwd: string, args: readonly string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer });
 }
 
 function readAt({ cwd, commit }: Revision, path: string): string | undefined {
@@ -477,42 +478,19 @@ function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
   return included;
 }
 
-function moduleChecker(source: ts.SourceFile): ts.TypeChecker {
-  const options = { noLib: true, noResolve: true, types: [] };
-  return ts
-    .createProgram([source.fileName], options, {
-      getSourceFile: (name) => (name === source.fileName ? source : undefined),
-      fileExists: (name) => name === source.fileName,
-      readFile: (name) => (name === source.fileName ? source.text : undefined),
-      getDefaultLibFileName: () => '',
-      getCurrentDirectory: () => '/',
-      getCanonicalFileName: (name) => name,
-      useCaseSensitiveFileNames: () => true,
-      getNewLine: () => '\n',
-      writeFile: () => undefined,
-    })
-    .getTypeChecker();
-}
-
-interface PhaseModule {
-  readonly source: ts.SourceFile;
-  readonly checker: ts.TypeChecker;
-  readonly bindings: Map<string, ts.Node>;
-  readonly references: Map<ts.Symbol, { path: string; name: string }>;
-}
-
-function phaseModules(revision: Revision, root: string) {
-  const cache = new Map<string, PhaseModule | undefined>();
-  return (file: string): PhaseModule | undefined => {
-    if (cache.has(file)) return cache.get(file);
-    const text = readAt(revision, file);
+function phaseProgram(revision: Revision, root: string, files: readonly string[]): ts.Program {
+  const sources = new Map<string, ts.SourceFile | undefined>();
+  const getSourceFile = (path: string) => {
+    if (!contains(root, path)) return undefined;
+    if (sources.has(path)) return sources.get(path);
+    const text = readAt(revision, path);
     const source =
       text === undefined
         ? undefined
         : parseScript(
-            file,
+            path,
             ts.transpileModule(text, {
-              fileName: file,
+              fileName: path,
               compilerOptions: {
                 target: ts.ScriptTarget.ESNext,
                 module: ts.ModuleKind.ESNext,
@@ -520,67 +498,147 @@ function phaseModules(revision: Revision, root: string) {
               },
             }).outputText,
           );
-    const loaded: PhaseModule | undefined = source && {
-      source,
-      bindings: new Map(),
-      checker: moduleChecker(source),
-      references: new Map(),
-    };
-    cache.set(file, loaded);
-    if (!loaded) return undefined;
-    const refer = (name: ts.Identifier, path: string, exported: string) => {
-      const symbol = loaded.checker.getSymbolAtLocation(name);
-      if (symbol) loaded.references.set(symbol, { path, name: exported });
-    };
-    const bind = (name: ts.Identifier, value: ts.Node) => {
-      loaded.bindings.set(name.text, value);
-      refer(name, file, name.text);
-    };
-    for (const node of loaded.source.statements) {
-      if (ts.isFunctionDeclaration(node) && node.name && node.body) bind(node.name, node);
-      if (ts.isVariableStatement(node)) {
-        for (const decl of node.declarationList.declarations)
-          if (ts.isIdentifier(decl.name) && decl.initializer) bind(decl.name, decl.initializer);
-      }
-      if (
-        !ts.isImportDeclaration(node) ||
-        !ts.isStringLiteral(node.moduleSpecifier) ||
-        !node.moduleSpecifier.text.startsWith('.')
-      )
-        continue;
-      const path = posix.join(
-        posix.dirname(file),
-        node.moduleSpecifier.text.replace(/\.js$/u, '.ts'),
-      );
-      const names = node.importClause?.namedBindings;
-      if (contains(root, path) && names && ts.isNamedImports(names))
-        for (const item of names.elements)
-          refer(item.name, path, (item.propertyName ?? item.name).text);
-    }
-    return loaded;
+    sources.set(path, source);
+    return source;
   };
+  return ts.createProgram(
+    files,
+    { noLib: true, types: [] },
+    {
+      getSourceFile,
+      fileExists: (path) => !!getSourceFile(path),
+      readFile: (path) => getSourceFile(path)?.text,
+      resolveModuleNames: (names, owner) =>
+        names.map((name) => {
+          if (!name.startsWith('.')) return undefined;
+          const path = posix
+            .relative('/', posix.resolve('/', posix.dirname(owner), name))
+            .replace(/\.js$/u, '.ts');
+          return contains(root, path) && getSourceFile(path)
+            ? { resolvedFileName: path, extension: ts.Extension.Ts }
+            : undefined;
+        }),
+      getDefaultLibFileName: () => '',
+      getCurrentDirectory: () => '/',
+      getCanonicalFileName: (name) => name,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => '\n',
+      writeFile: () => undefined,
+    },
+  );
 }
 
-function scenarioBody(
-  load: ReturnType<typeof phaseModules>,
-  path: string,
-  exported: string,
-): string | undefined {
-  const owner = load(path);
-  const scenario = owner?.bindings.get(exported);
+function symbolValue(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Node | undefined {
+  const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  const decl = target.valueDeclaration;
+  if (!decl) return undefined;
+  if (ts.isVariableDeclaration(decl) && ts.isSourceFile(decl.parent.parent.parent))
+    return decl.initializer;
+  if (ts.isFunctionDeclaration(decl) && ts.isSourceFile(decl.parent)) return decl;
+  if (ts.isExportAssignment(decl)) return decl.expression;
+  if (ts.isSourceFile(decl)) return decl;
+  return undefined;
+}
+
+function importIdentity(symbol: ts.Symbol): string | undefined {
+  const declaration = symbol.declarations?.[0];
+  if (!declaration) return undefined;
+  const owner = ts.findAncestor(declaration, ts.isImportDeclaration);
+  if (!owner || !ts.isStringLiteral(owner.moduleSpecifier)) return undefined;
+  const name = ts.isImportSpecifier(declaration)
+    ? (declaration.propertyName ?? declaration.name).text
+    : ts.isNamespaceImport(declaration)
+      ? '*'
+      : 'default';
+  return '@import' + JSON.stringify([owner.moduleSpecifier.text, name]);
+}
+
+function dereference(checker: ts.TypeChecker, value: ts.Node): ts.Node {
+  const aliases = new Set<ts.Node>();
+  while (ts.isIdentifier(value) && !aliases.has(value)) {
+    aliases.add(value);
+    const alias = checker.getSymbolAtLocation(value);
+    const initializer = alias && symbolValue(checker, alias);
+    if (!initializer) break;
+    value = initializer;
+  }
+  return value;
+}
+
+function mentionsReceiver(node: ts.Node): boolean {
+  return (
+    node.kind === ts.SyntaxKind.ThisKeyword ||
+    ts.forEachChild(node, (child) => mentionsReceiver(child) || undefined) === true
+  );
+}
+
+function selectedValue(
+  checker: ts.TypeChecker,
+  identifier: ts.Identifier,
+  initial: ts.Node,
+): ts.Node {
+  let value = initial;
+  let receiver: ts.Node = identifier;
+  while (true) {
+    const access = receiver.parent;
+    const key =
+      ts.isPropertyAccessExpression(access) && access.expression === receiver
+        ? access.name.text
+        : ts.isElementAccessExpression(access) &&
+            access.expression === receiver &&
+            ts.isStringLiteralLike(access.argumentExpression)
+          ? access.argumentExpression.text
+          : undefined;
+    if (key === undefined) break;
+    value = dereference(checker, value);
+    if (ts.isSourceFile(value)) {
+      const module = checker.getSymbolAtLocation(value);
+      const exported =
+        module && checker.getExportsOfModule(module).find((item) => item.name === key);
+      const member = exported && symbolValue(checker, exported);
+      if (!member) break;
+      value = member;
+    } else if (ts.isObjectLiteralExpression(value)) {
+      const property = value.properties.findLast(
+        (p) =>
+          ts.isSpreadAssignment(p) || ts.isComputedPropertyName(p.name) || nameOf(p.name) === key,
+      );
+      if (!property || ts.isSpreadAssignment(property) || ts.isComputedPropertyName(property.name))
+        break;
+      let member: ts.Node | undefined;
+      if (ts.isPropertyAssignment(property)) member = property.initializer;
+      if (ts.isMethodDeclaration(property)) member = property;
+      if (ts.isShorthandPropertyAssignment(property)) {
+        const short = checker.getShorthandAssignmentValueSymbol(property);
+        member = short && symbolValue(checker, short);
+      }
+      if (!member || mentionsReceiver(dereference(checker, member))) break;
+      value = member;
+    } else break;
+    receiver = access;
+  }
+  return value;
+}
+
+function scenarioBody(program: ts.Program, path: string, exported: string): string | undefined {
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(path);
+  const owner = source && checker.getSymbolAtLocation(source);
+  const symbol = owner && checker.getExportsOfModule(owner).find((item) => item.name === exported);
+  const scenario = symbol && symbolValue(checker, symbol);
   const phases =
     scenario && ts.isObjectLiteralExpression(scenario)
       ? scenario.properties.find((prop) => prop.name && nameOf(prop.name) === 'phases')
       : undefined;
-  if (!owner || !phases) return undefined;
+  if (!phases) return undefined;
 
-  const bindings: { module: PhaseModule; node: ts.Node }[] = [{ module: owner, node: phases }];
+  const bindings: ts.Node[] = [phases];
   const slots = new Map<ts.Node, number>();
   const bodies: string[] = [];
-  for (const { module, node } of bindings) {
+  for (const node of bindings) {
     const locals = new Map<ts.Symbol, number>();
     bodies.push(
-      canonicalText(node, module.source, (identifier) => {
+      canonicalText(node, node.getSourceFile(), (identifier) => {
         const { parent } = identifier;
         if (
           ((ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
@@ -588,32 +646,31 @@ function scenarioBody(
           (ts.isBindingElement(parent) && parent.propertyName === identifier)
         )
           return undefined;
-        const shorthand = ts.isShorthandPropertyAssignment(parent) && parent.name === identifier;
-        const symbol = shorthand
-          ? module.checker.getShorthandAssignmentValueSymbol(parent)
-          : module.checker.getSymbolAtLocation(identifier);
+        const symbol =
+          ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+            ? checker.getShorthandAssignmentValueSymbol(parent)
+            : checker.getSymbolAtLocation(identifier);
         if (!symbol) return undefined;
+        const declaration = symbol.valueDeclaration;
         if (
-          (symbol.flags &
-            (ts.SymbolFlags.Variable | ts.SymbolFlags.Function | ts.SymbolFlags.Class)) !==
-            0 &&
-          symbol.valueDeclaration &&
-          ts.findAncestor(symbol.valueDeclaration, (scope) => scope === node) &&
-          !module.references.has(symbol)
+          declaration &&
+          symbol.flags &
+            (ts.SymbolFlags.Variable | ts.SymbolFlags.Function | ts.SymbolFlags.Class) &&
+          ts.findAncestor(declaration, (scope) => scope === node) &&
+          declaration !== node
         ) {
           const slot = locals.get(symbol) ?? locals.size;
           locals.set(symbol, slot);
           return '@local' + slot;
         }
-        const link = module.references.get(symbol);
-        const target = link && load(link.path);
-        const value = link && target?.bindings.get(link.name);
-        if (!target || !value) return undefined;
+        const bound = symbolValue(checker, symbol);
+        const value = bound && selectedValue(checker, identifier, bound);
+        if (!value) return importIdentity(symbol);
         let slot = slots.get(value);
         if (slot === undefined) {
           slot = bindings.length;
           slots.set(value, slot);
-          bindings.push({ module: target, node: value });
+          bindings.push(value);
         }
         return '@' + slot;
       }),
@@ -629,47 +686,14 @@ function changedScenarioBodies(
 ): string[] {
   const root = posix.dirname(policy.scenarioRoot);
   if (!changedPaths.some((file) => contains(root, file) && file.endsWith('.ts'))) return [];
-  const oldModules = phaseModules(before, root);
-  const newModules = phaseModules(after, root);
-  return [...registeredScenarios(after)].flatMap(([path, exported]) => {
+  const registry = registeredScenarios(after);
+  const files = [...registry.keys()];
+  const oldModules = phaseProgram(before, root, files);
+  const newModules = phaseProgram(after, root, files);
+  return [...registry].flatMap(([path, exported]) => {
     const body = scenarioBody(newModules, path, exported);
     return body !== undefined && body !== scenarioBody(oldModules, path, exported) ? [path] : [];
   });
-}
-
-export function trailerValuesIn({
-  cwd,
-  commits,
-  trailer,
-}: {
-  readonly cwd: string;
-  readonly commits: string;
-  readonly trailer: string;
-}): string[] {
-  return git(cwd, [
-    'log',
-    `--format=%(trailers:key=${trailer},valueonly,separator=%x00)%x00`,
-    commits,
-  ])
-    .split('\0')
-    .map((value) => value.trim())
-    .filter(Boolean);
-}
-
-function squashExemptions(cwd: string, head: string): string[] {
-  const message = git(cwd, ['show', '-s', '--format=%B', head]);
-  const prefix = policy.exemptionTrailer.toLowerCase() + ':';
-  const conventionalCommitBullet =
-    /^\* (?=(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()\s]+\))?!?: \S)/mu;
-  return message
-    .split(conventionalCommitBullet)
-    .filter((part) => part.toLowerCase().includes(prefix))
-    .flatMap((part) =>
-      git(cwd, ['interpret-trailers', '--parse'], part.trimEnd() + '\n').split('\n'),
-    )
-    .filter((line) => line.toLowerCase().startsWith(prefix))
-    .map((line) => line.slice(prefix.length).trim())
-    .filter(Boolean);
 }
 
 export function runFeatureVerificationCheck({
@@ -693,13 +717,7 @@ export function runFeatureVerificationCheck({
     changedPaths,
   });
   const changes = featureChanges({ changedPaths, before, after });
-  const exemptions = queuedSquash
-    ? squashExemptions(cwd, head)
-    : trailerValuesIn({
-        cwd,
-        commits: `${base}..${head}`,
-        trailer: policy.exemptionTrailer,
-      });
+  const exemptions = changeTrailerValues(cwd, base, head, policy.exemptionTrailer, queuedSquash);
   const changedScenarios =
     changes.length === 0
       ? []
@@ -725,14 +743,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('usage: node scripts/ci/feature-verification.ts <base> <head>');
   const cwd = process.cwd();
   const queuedSquash = process.env.GITHUB_EVENT_NAME === 'merge_group';
-  const heads = queuedSquash
-    ? git(cwd, ['rev-list', '--first-parent', '--reverse', `${base}..${head}`])
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-    : [head];
-  let prior = base;
-  for (const candidate of heads) {
+  for (const { base: prior, head: candidate } of changeRanges(cwd, base, head, queuedSquash)) {
     const mergeBase = git(cwd, ['merge-base', prior, candidate]).trim();
     const changedPaths = git(cwd, [
       'diff',
@@ -755,6 +766,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     for (const failure of report.failures) process.stderr.write(failure + '\n');
     if (report.failures.length > 0) process.exitCode = 1;
-    prior = candidate;
   }
 }

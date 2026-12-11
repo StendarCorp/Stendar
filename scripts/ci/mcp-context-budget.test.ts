@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { BUDGET_PATH, budgetVerdict, parseContextBudget } from './mcp-context-budget.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.js';
 
 const script = resolve(import.meta.dirname, 'mcp-context-budget.ts');
@@ -39,8 +40,12 @@ const repository = () => {
   };
   const budget = (toolListBytes: number) =>
     `${JSON.stringify({ toolListBytes, instructionsBytes: 300 })}\n`;
-  const check = (base: string, head: string) =>
-    spawnSync(process.execPath, [script, base, head], { cwd: root, encoding: 'utf8' });
+  const check = (base: string, head: string, event = 'pull_request') =>
+    spawnSync(process.execPath, [script, base, head], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, GITHUB_EVENT_NAME: event },
+    });
   git('init', '--quiet', '--initial-branch=main');
   return { git, commit, budget, check };
 };
@@ -116,6 +121,7 @@ describe('the MCP context budget check', () => {
       budgetVerdict({
         base: { toolListBytes: 1000 },
         head: { toolListBytes: 1024 },
+        queuedSquash: true,
         commitMessages: [
           [
             'feat(mcp): add a tool',
@@ -175,6 +181,44 @@ describe('the MCP context budget check', () => {
       matching.stringContaining('toolListBytes: 1000 -> 1100'),
     ]);
   });
+
+  it('accepts each queued growth only with its own structured reason', () => {
+    const { commit, budget, check } = repository();
+    const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+    const first = commit(
+      { [BUDGET_PATH]: budget(1010) },
+      'feat: docs (#1)\n\nContext-Budget-Raised: tool help\n\nCo-authored-by: Contributor <contributor@example.com>',
+    );
+    expect(check(base, first, 'merge_group').status).toBe(0);
+    const unwaived = commit({ [BUDGET_PATH]: budget(1050) }, 'feat: more tools (#2)');
+    expect(check(base, unwaived, 'merge_group').status).toBe(1);
+    const later = commit(
+      { [BUDGET_PATH]: budget(1060) },
+      'feat: other (#3)\n\nContext-Budget-Raised: more commands',
+    );
+    expect(check(first, later, 'merge_group').status).toBe(1);
+  });
+
+  it('does not read a prior commit subject as a budget waiver', () => {
+    const { commit, budget, check } = repository();
+    const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+    commit({}, 'Context-Budget-Raised: a subject is not a trailer');
+    const head = commit({ [BUDGET_PATH]: budget(1020) }, 'feat: longer instructions');
+    expect(check(base, head).status).toBe(1);
+  });
+
+  it.each(['pull_request', 'merge_group'])(
+    'rejects an illustrative budget waiver on %s',
+    (event) => {
+      const { commit, budget, check } = repository();
+      const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+      const head = commit(
+        { [BUDGET_PATH]: budget(1050) },
+        'feat: docs (#1)\n\nExample from a guide\n\nContext-Budget-Raised: sample only\n\nThe budget still needs justification.',
+      );
+      expect(check(base, head, event).status).toBe(1);
+    },
+  );
 
   it('passes a pull request that left the budget alone while the base lowered it after the branch point', () => {
     const { git, commit, budget, check } = repository();

@@ -216,7 +216,7 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
     expect(proof.tests).toMatchObject([{ head: 'assertion-failed', base: [] }]);
     expect(proof.logs).toHaveLength(1);
   });
-}, 30_000);
+});
 
 describe('a fix proof prepares the base like the merged tree', () => {
   it('lays a changed test helper over the base, so a test that imports it still proves the fix', () => {
@@ -276,7 +276,7 @@ describe('a fix proof prepares the base like the merged tree', () => {
     expect(proof.verdict).toBe('base-cannot-run');
     expect(proof.tests).toMatchObject([{ test: 'adds the two amounts', head: 'passed', base: [] }]);
   });
-}, 30_000);
+});
 
 describe('a fix proof applies only to a fix commit that changes source', () => {
   it('does not apply to a fix that changes only documentation', () => {
@@ -347,7 +347,7 @@ describe('a fix proof applies only to a fix commit that changes source', () => {
       fixProofScope({ cwd: repo.cwd, base: repo.base, head, comparison: `${repo.base}..${head}` }),
     ).toMatchObject({ kind: 'not-applicable', fixCommits: [head] });
   });
-}, 30_000);
+});
 
 describe('a fix proof counts only repeated assertion failures on the base', () => {
   const entry = (outcome: TestEntry['outcome']): TestEntry => ({
@@ -374,7 +374,7 @@ describe('a fix proof counts only repeated assertion failures on the base', () =
       }).verdict,
     ).toBe('not-reproduced');
   });
-}, 30_000);
+});
 
 describe('a fix proof reads the Vitest report of only the changed files', () => {
   const report = (results: unknown) => {
@@ -439,4 +439,4 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
       message: 'Vitest exited 1 without a failing test',
     });
   });
-}, 30_000);
+});

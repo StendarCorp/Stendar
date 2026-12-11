@@ -51,7 +51,6 @@ import {
   verdict,
 } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 
 const portfolioUuid = '9b2e4c71-3a5d-4f08-8c6e-1d7a0b5f2e94';
 const accountId = `coinbase:fixture:${portfolioUuid}`;
@@ -1169,7 +1168,6 @@ export const coinbaseExchangeLifecycleScenario: ScenarioModule = {
     'coinbase-audit-intact',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],
