@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import type { Command } from 'commander';
-import { Effect, type Scope } from 'effect';
+import { Cause, Effect, type Scope } from 'effect';
 import {
   createInstallationTrustRecordReader,
   daemonLogPath,
@@ -11,6 +11,7 @@ import {
 } from '@stendar/client-protocol/installation';
 import {
   DOCTOR_READ_OPERATION,
+  DOCTOR_SECRET_STEP_TEXT,
   type DoctorCauseRow,
   type DoctorPart,
   type DoctorPartObservation,
@@ -760,9 +761,12 @@ export type DoctorLogin = (
   automation: boolean,
 ) => Effect.Effect<DoctorConnection, unknown, Scope.Scope>;
 
+export const doctorLoginTerminalRequired = Symbol('doctor login requires a terminal');
+
 export type DaemonParts =
   | { readonly kind: 'read'; readonly parts: readonly DoctorPart[] }
   | { readonly kind: 'refused' }
+  | { readonly kind: 'terminal-required' }
   | { readonly kind: 'unread' };
 
 type RelayAddress =
@@ -878,12 +882,19 @@ const readDaemonParts = (
     withProcessSessionKey((key) =>
       Effect.scoped(
         Effect.matchCauseEffect(login(key, secretFd, automation), {
-          onFailure: () =>
-            Effect.succeed<DaemonRead>({
-              daemon: { kind: 'refused' },
+          onFailure: (cause) => {
+            const [failure] = cause.reasons;
+            const terminalRequired =
+              cause.reasons.length === 1 &&
+              failure !== undefined &&
+              Cause.isFailReason(failure) &&
+              failure.error === doctorLoginTerminalRequired;
+            return Effect.succeed<DaemonRead>({
+              daemon: { kind: terminalRequired ? 'terminal-required' : 'refused' },
               credentials: undefined,
               relay: unreadRelay,
-            }),
+            });
+          },
           onSuccess: (connection) =>
             Effect.gen(function* () {
               const daemon = yield* readDoctorDaemonParts(connection);
@@ -951,7 +962,15 @@ export const doctorReportParts = (
     case 'read':
       return [...hostParts, ...daemon.parts];
     case 'refused':
-      return [...hostParts, renderHostPart({ cause: 'login_refused', state: 'refused' })];
+    case 'terminal-required': {
+      const part = renderHostPart({ cause: 'login_refused', state: 'refused' });
+      return [
+        ...hostParts,
+        daemon.kind === 'terminal-required'
+          ? { ...part, step: `Run \`stendar doctor\` again. ${DOCTOR_SECRET_STEP_TEXT}` }
+          : part,
+      ];
+    }
     case 'unread':
       return [...hostParts];
   }
