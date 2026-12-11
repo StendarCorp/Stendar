@@ -21,7 +21,11 @@ it('runs the protected model driver with every selected configuration against th
           'commit.gpgSign=false',
           ...args,
         ],
-        { cwd: dir, encoding: 'utf8' },
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+        },
       ).trim();
     const write = (name: string, text: string) => {
       mkdirSync(dirname(join(dir, name)), { recursive: true });

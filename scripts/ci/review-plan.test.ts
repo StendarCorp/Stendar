@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import { planChange, planCheckNames } from './review-plan.ts';
 
@@ -27,7 +28,11 @@ function repository() {
         'commit.gpgSign=false',
         ...args,
       ],
-      { cwd: repo, encoding: 'utf8' },
+      {
+        cwd: repo,
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      },
     ).trim();
   const write = (path: string, source: string) => {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
@@ -51,15 +56,19 @@ function repository() {
         { id: 'control-lifecycle', roots: ['control/src/lifecycle'] },
         { id: 'local-runtime-redesign-tests', roots: ['apps/local-runtime/tests/redesign'] },
         { id: 'docs', roots: ['docs'] },
+        { id: 'package-mcp', roots: ['ai/mcp'] },
         { id: 'repository-integration-tests', roots: ['tests'], tooling: true },
-        { id: 'repository-ci-tooling', roots: ['scripts/ci'] },
+        { id: 'repository-ci-tooling', roots: ['scripts/ci', '.github'] },
         { id: 'package-verify-stendar', roots: ['tooling/verify-stendar'] },
         {
           id: 'root',
           roots: [
             '.gitleaks.toml',
+            '.gitignore',
+            '.oxfmtrc.json',
             'README.md',
             'CONTRIBUTING.md',
+            'SECURITY.md',
             'package.json',
             'pnpm-workspace.yaml',
           ],
@@ -141,6 +150,31 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(planChange({ repo: r.repo, base: r.base, head }).wardenCount).toBe(2);
   });
 
+  it('requires admission proof for the inputs that govern intake, scanning and required checks', () => {
+    const r = repository();
+    const paths = [
+      'SECURITY.md',
+      '.agents/docs/issue-tracker.md',
+      '.github/ISSUE_TEMPLATE/bug_report.yml',
+      '.github/dependabot.yml',
+      '.gitignore',
+      '.oxfmtrc.json',
+      'ai/mcp/context-budget.json',
+      'ai/mcp/package.json',
+      'ai/mcp/vitest.config.ts',
+    ];
+    for (const path of paths) r.write(path, '{}\n');
+    const head = r.commit('chore: change admission inputs');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect(
+      plan.reasons
+        .filter(({ rule }) => rule === 'review-or-admission-policy')
+        .map(({ path }) => path),
+    ).toEqual(paths.sort());
+    expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+    expect(plan.checks).toContain('admission-policy-tests');
+  });
+
   it('detects removal of an existing required end state while admitting additions to the registry', () => {
     const r = repository();
     const path = 'tooling/verify-stendar/src/required-end-states.ts';
@@ -199,10 +233,14 @@ describe('review plan', { timeout: 30_000 }, () => {
   });
 
   it.each([
+    'index.md',
     'getting-started/index.md',
+    'getting-started/how-it-works.md',
     'getting-started/installation.md',
     'getting-started/first-order.md',
+    'guides/faq.md',
     'guides/financial-controls.md',
+    'guides/glossary.md',
     'guides/headless-server.md',
     'guides/mcp.md',
   ])('exercises privileged operator guidance for %s', (guide) => {
@@ -212,6 +250,7 @@ describe('review plan', { timeout: 30_000 }, () => {
     const plan = planChange({ repo: r.repo, base: r.base, head });
     expect([plan.verificationDepth, plan.wardenCount]).toEqual([3, 1]);
     expect(plan.checks).toContain('full-source-verification');
+    expect(plan.checks).toContain('integrated-behavior');
   });
 
   it.each([

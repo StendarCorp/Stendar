@@ -31,7 +31,11 @@ function fixture() {
         repo,
         ...args,
       ],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      },
     ).trim();
   const write = (path: string, text: string) => {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
@@ -270,7 +274,7 @@ describe('review carry-over', { timeout: 30_000 }, () => {
         record,
         join(dir, 'expired'),
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: { ...isolatedChildEnvironment(), PATH: process.env.PATH } },
     );
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('verification-required');
@@ -322,7 +326,7 @@ describe('review and verification outcomes', { timeout: 30_000 }, () => {
         '--queue-base',
         advanced,
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: { ...isolatedChildEnvironment(), PATH: process.env.PATH } },
     );
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('review-required');

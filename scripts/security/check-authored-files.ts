@@ -5,7 +5,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { ParseError, parseTOML } from 'toml-eslint-parser';
 import ts from 'typescript';
-import { CST, Composer, type Document, isMap, isScalar, isSeq, LineCounter, Parser } from 'yaml';
+import {
+  CST,
+  Composer,
+  type Document,
+  isAlias,
+  isMap,
+  isScalar,
+  isSeq,
+  LineCounter,
+  Parser,
+  type Scalar,
+} from 'yaml';
 import { ModulesError, modulesPath, ownershipFailures, readModules } from '../ci/modules.ts';
 import { checkInternalReferences, readTrackedText } from './internal-references.ts';
 import {
@@ -285,42 +296,43 @@ function yamlCommentTokens(tokens: readonly CST.Token[]): { offset: number; sour
   return comments;
 }
 
-function yamlBlockSourceOffsets({
+function yamlScalarSourceOffsets({
   value,
-  source,
-  start,
+  token,
+  end,
 }: {
   readonly value: string;
-  readonly source: string;
-  readonly start: number;
+  readonly token: CST.BlockScalar | CST.FlowScalar;
+  readonly end: number;
 }): number[] {
+  const single = token.type === 'single-quoted-scalar';
+  const double = token.type === 'double-quoted-scalar';
+  const source = single || double ? token.source.slice(1, -1) : token.source;
+  const start =
+    token.type === 'block-scalar' ? end - source.length : token.offset + Number(single || double);
+  const units = single
+    ? /''|\S/gu
+    : double
+      ? /\\(?:x..|u....|U........|\r?\n|[\s\S])|\S/gu
+      : /\S+/gu;
   const offsets: number[] = [];
-  let sourceIndex = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const character = value.charAt(index);
-    if (/\S/u.test(character)) {
-      while (/\s/u.test(source.charAt(sourceIndex))) sourceIndex += 1;
-    }
-    offsets.push(start + sourceIndex);
-    if (source.charAt(sourceIndex) === character) sourceIndex += 1;
-  }
-  return offsets;
-}
-
-function quotedScalarSourceOffsets(token: CST.FlowScalar): number[] {
-  const quote = token.source.charAt(0);
-  const units = quote === "'" ? /''|./gu : /\\(?:x..|u....|U........|.)|./gu;
-  const offsets: number[] = [];
-  for (const match of token.source.slice(1, -1).matchAll(units)) {
+  let previousEnd = start;
+  for (const match of source.matchAll(units)) {
     const unit = match[0];
-    const value =
-      unit.length === 1
-        ? unit
-        : CST.resolveAsScalar({ ...token, source: quote + unit + quote }).value;
-    for (let index = 0; index < value.length; index += 1) {
-      offsets.push(token.offset + 1 + match.index + index);
+    const decoded =
+      double && unit.startsWith('\\')
+        ? CST.resolveAsScalar({ ...token, source: '"' + unit + '"' }).value
+        : single && unit === "''"
+          ? "'"
+          : unit;
+    for (let index = 0; index < decoded.length; index += 1) {
+      if (/\s/u.test(decoded.charAt(index))) continue;
+      while (/\s/u.test(value.charAt(offsets.length))) offsets.push(previousEnd);
+      offsets.push(start + match.index + index);
     }
+    previousEnd = start + match.index + unit.length;
   }
+  while (offsets.length < value.length) offsets.push(previousEnd);
   return offsets;
 }
 
@@ -333,40 +345,38 @@ function workflowShellFindings({
   readonly file: string;
   readonly lineCounter: LineCounter;
 }): CommentSpan[] {
-  const jobs = document.get('jobs');
+  const resolveNode = (node: unknown): unknown => (isAlias(node) ? node.resolve(document) : node);
+  const at = (node: unknown, ...keys: string[]): unknown => {
+    let value = resolveNode(node);
+    for (const key of keys) {
+      if (!isMap(value)) return undefined;
+      value = resolveNode(value.get(key, true));
+    }
+    return value;
+  };
+  const jobs = at(document.contents, 'jobs');
   if (!isMap(jobs)) return [];
-  const workflowShell = document.getIn(['defaults', 'run', 'shell']);
+  const workflowShell = at(document.contents, 'defaults', 'run', 'shell');
+  const scanned = new Set<Scalar>();
   const findings: CommentSpan[] = [];
   for (const { value: job } of jobs.items) {
-    if (!isMap(job)) continue;
-    const steps = job.get('steps');
+    const steps = at(job, 'steps');
     if (!isSeq(steps)) continue;
-    const jobShell = job.getIn(['defaults', 'run', 'shell']) ?? workflowShell ?? 'bash';
+    const jobShell = at(job, 'defaults', 'run', 'shell') ?? workflowShell;
     for (const step of steps.items) {
-      if (!isMap(step)) continue;
-      const shell = step.get('shell') ?? jobShell;
-      if (typeof shell !== 'string' || !/^(?:\S*\/)?(?:ba)?sh(?:\s|$)/u.test(shell)) continue;
-      const run = step.get('run', true);
-      if (!isScalar(run) || typeof run.value !== 'string' || !run.range) continue;
-      const token = run.srcToken;
-      if (
-        token?.type !== 'block-scalar' &&
-        !(
-          (token?.type === 'single-quoted-scalar' || token?.type === 'double-quoted-scalar') &&
-          !token.source.includes('\n')
-        )
-      )
+      const shell = at(step, 'shell') ?? jobShell;
+      const interpreter = isScalar(shell) ? shell.value : (shell ?? 'bash');
+      if (typeof interpreter !== 'string' || !/^(?:\S*\/)?(?:ba)?sh(?:\s|$)/u.test(interpreter))
         continue;
+      const run = at(step, 'run');
+      if (!isScalar(run) || typeof run.value !== 'string' || !run.range || scanned.has(run))
+        continue;
+      const token = run.srcToken;
+      if (!CST.isScalar(token)) continue;
+      scanned.add(run);
       const scan = scanShellComments(run.value);
       if (scan.comments?.length === 0) continue;
-      const offsets =
-        token.type === 'block-scalar'
-          ? yamlBlockSourceOffsets({
-              value: run.value,
-              source: token.source,
-              start: run.range[1] - token.source.length,
-            })
-          : quotedScalarSourceOffsets(token);
+      const offsets = yamlScalarSourceOffsets({ value: run.value, token, end: run.range[1] });
       if (scan.syntaxError) {
         const { line, column, reason } = scan.syntaxError;
         const offset = offsets[(lineStarts(run.value)[line - 1] ?? 0) + column - 1] ?? run.range[1];

@@ -86,11 +86,33 @@ function treeEntries(repo: string, revision: string) {
 
 const proofPath = (path: string) =>
   /(?:^|\/)(?:tests?|__tests__)\/|\.(?:spec|test)\.[^/]+$/.test(path);
+const admissionFiles = new Set([
+  'AGENTS.md',
+  'CLAUDE.md',
+  'CONTRIBUTING.md',
+  'SECURITY.md',
+  '.agents/docs/issue-tracker.md',
+  '.github/CODEOWNERS',
+  '.github/PULL_REQUEST_TEMPLATE.md',
+  '.gitattributes',
+  '.gitignore',
+  '.gitleaks.toml',
+  '.nvmrc',
+  '.oxfmtrc.json',
+  '.oxlintrc.json',
+  'ai/mcp/context-budget.json',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'tsconfig.json',
+  'turbo.json',
+]);
 const deliveryPolicy = (path: string) =>
-  /^(?:scripts\/(?:ci|security|lint|open-source|skills)\/|patches\/|\.githooks\/|\.github\/(?:actions|workflows)\/|\.agents\/(?:patches\/|agents\/|docs\/harness\/|(?:pstack|skill-sources)\.json$|skills\/(?:(?:code-review|warden-check|poteto-mode)\/|verify-stendar\/(?:SKILL\.md$|helpers\/))))/.test(
+  admissionFiles.has(path) ||
+  /^(?:scripts\/(?:ci|security|lint|open-source|skills)\/|patches\/|\.githooks\/|\.github\/(?:(?:actions|workflows|ISSUE_TEMPLATE)\/|dependabot\.ya?ml$)|\.agents\/(?:patches\/|agents\/|docs\/harness\/|(?:pstack|skill-sources)\.json$|skills\/(?:(?:code-review|warden-check|poteto-mode)\/|verify-stendar\/(?:SKILL\.md$|helpers\/))))/.test(
     path,
   ) ||
-  /^(?:AGENTS\.md|CLAUDE\.md|CONTRIBUTING\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
+  /^(?:control|docs|(?:ai|apps|features|harness|interfaces|sdk|tooling)\/[^/]+)\/(?:package\.json|vitest\.config\.[cm]?[jt]s|(?:tests\/)?tsconfig\.json)$/.test(
     path,
   ) ||
   /^tests\/integration\/(?:workflow-hardening|publish-hardening|merge-queue|secret-scan|supply-chain|release-|vitest\.config\.)/.test(
