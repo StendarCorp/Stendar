@@ -68,10 +68,9 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Checkout the release commit
+      - name: Checkout the main commit that the plan releases
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
 
       - name: Setup pnpm
