@@ -738,9 +738,10 @@ describe('workflow security and required CI contracts', () => {
       const head = commit('proposed policy');
       writeFileSync(join(formal, 'Example.tla'), 'candidate');
       const newConfig = join(formal, 'configs/added.cfg');
+      const registry = join(formal, 'models.json');
       writeFileSync(newConfig, 'new data');
       writeFileSync(
-        join(formal, 'models.json'),
+        registry,
         JSON.stringify([{ ...example, configurations: ['original', 'added'] }]),
       );
       const tip = commit('stacked child');
@@ -797,6 +798,13 @@ describe('workflow security and required CI contracts', () => {
       const rejected = runBootstrap(commit('reject proposed configuration'));
       expect(rejected.stderr).toContain('rejected configuration added');
       expect(rejected.status).not.toBe(0);
+      writeFileSync(
+        registry,
+        JSON.stringify([{ ...example, configurations: ['original', 'invalid configuration'] }]),
+      );
+      const invalidRegistry = runBootstrap(commit('register an invalid configuration name'));
+      expect(invalidRegistry.stderr).toContain('Invalid proposed model registry');
+      expect(invalidRegistry.status).not.toBe(0);
       const accepted = run(base, head);
       expect(accepted.status, accepted.stderr).toBe(0);
       expect(accepted.stdout).toContain('protected drift.ts');

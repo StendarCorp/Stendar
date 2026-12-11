@@ -499,11 +499,12 @@ jobs:
           entry=$(git ls-tree "$TURBO_SCM_HEAD" -- "$registry")
           if [[ -n $entry ]]; then
             [[ $entry =~ ^100(644|755)' blob ' ]] || exit 1
-            protected=$(STENDAR_MODEL_REGISTRY_SOURCE="$drivers/drift.ts" node --input-type=module -e '
-              import { pathToFileURL } from "node:url";
-              const { MODELS } = await import(pathToFileURL(process.env.STENDAR_MODEL_REGISTRY_SOURCE));
-              process.stdout.write(JSON.stringify(MODELS));
-            ')
+            protected=$(node --input-type=module - "$drivers/drift.ts" <<'JS'
+          import { pathToFileURL } from "node:url";
+          const { MODELS } = await import(pathToFileURL(process.argv[2]));
+          process.stdout.write(JSON.stringify(MODELS));
+          JS
+            )
             git show "$TURBO_SCM_HEAD:$registry" | jq -es --argjson protected "$protected" '
               def valid:
                 type == "object"
