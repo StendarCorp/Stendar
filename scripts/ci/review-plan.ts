@@ -15,13 +15,15 @@ import {
   reviewedModuleTouches,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
-import { reviewGitText } from './review-git.ts';
+import { reviewDiff, reviewGitText } from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
-type Side = 'base' | 'target' | 'head' | 'candidate' | 'change';
+type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
 type Depth = 1 | 2 | 3 | 4;
 type Count = 0 | 1 | 2;
 type Reason = { readonly rule: string; readonly path: string; readonly side: Side };
+type Pair = { readonly base: string; readonly head: string };
+type TargetContext = { readonly reviewed: Pair; readonly prospective: Pair };
 
 export const planCheckNames = [
   'admission-policy-tests',
@@ -48,16 +50,15 @@ export const planCheckNames = [
 ] as const;
 type PlanCheck = (typeof planCheckNames)[number] | `model:${string}`;
 
-export interface ReviewPlan {
+export interface ReviewPlan extends Pair {
   readonly version: 1;
-  readonly base: string;
-  readonly head: string;
   readonly mergeBase: string;
   readonly verificationDepth: Depth;
   readonly wardenCount: Count;
   readonly checks: readonly PlanCheck[];
   readonly models: readonly string[];
   readonly reasons: readonly Reason[];
+  readonly targetContext?: TargetContext | undefined;
 }
 
 const git = (cwd: string, ...args: string[]): string =>
@@ -89,6 +90,22 @@ function candidateTree(repo: string, base: string, head: string) {
       return undefined;
     throw error;
   }
+}
+
+function targetContextTrees(repo: string, interval: Pair, context: TargetContext) {
+  const { reviewed, prospective } = context;
+  if (reviewed.base !== interval.base || prospective.base !== interval.head)
+    throw new Error('The reviewed and prospective trees must use the interval endpoints');
+  const before = candidateTree(repo, reviewed.base, reviewed.head);
+  const after = candidateTree(repo, prospective.base, prospective.head);
+  if (!before || !after) throw new Error('Both comparisons need clean merged trees');
+  if (
+    !reviewDiff(repo, { base: before, head: after }, '--raw').equals(
+      reviewDiff(repo, interval, '--raw'),
+    )
+  )
+    throw new Error('The compared trees do not preserve the exact net target change');
+  return { before, after };
 }
 
 const proofPath = (path: string) =>
@@ -266,9 +283,16 @@ function protectedRuntimeCaller(
   };
 }
 
-function classify(repo: string, base: string, head: string): ReviewPlan {
+function classify(
+  repo: string,
+  base: string,
+  head: string,
+  targetContext?: TargetContext,
+): ReviewPlan {
   const mergeBase = git(repo, 'merge-base', '--all', base, head).trim();
   if (!/^[\da-f]{40}$/.test(mergeBase)) throw new Error('A unique merge base is required');
+  if (targetContext && mergeBase !== base)
+    throw new Error('The target interval must start at an ancestor of the live target');
   const paths = git(repo, 'diff', '--no-renames', '--name-only', '-z', mergeBase, head, '--')
     .split('\0')
     .filter(Boolean)
@@ -368,8 +392,16 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     const candidate = candidateTree(repo, base, head);
     if (candidate !== undefined) views.push(['candidate', candidate, treeEntries(repo, candidate)]);
   }
+  if (targetContext) {
+    const trees = targetContextTrees(repo, { base, head }, targetContext);
+    views.push(
+      ['reviewed', trees.before, treeEntries(repo, trees.before)],
+      ['prospective', trees.after, treeEntries(repo, trees.after)],
+    );
+  }
   for (const [side, revision, tree] of views) {
-    if (side === 'candidate') git(repo, 'read-tree', '--reset', '-u', revision);
+    if (side === 'candidate' || side === 'reviewed' || side === 'prospective')
+      git(repo, 'read-tree', '--reset', '-u', revision);
     else git(repo, 'checkout', '--quiet', '--detach', revision);
     const modules = readModules(repo);
     const marked = markedModules(modules);
@@ -481,6 +513,7 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     checks: [...checks].sort(),
     models: [...models].sort(),
     reasons,
+    ...(targetContext && { targetContext }),
   };
 }
 
@@ -488,12 +521,16 @@ export function planChange({
   repo,
   base,
   head,
-}: {
+  targetContext,
+}: Pair & {
   readonly repo: string;
-  readonly base: string;
-  readonly head: string;
+  readonly targetContext?: TargetContext | undefined;
 }): ReviewPlan {
-  for (const sha of [base, head])
+  for (const sha of new Set([
+    base,
+    head,
+    ...(targetContext ? [targetContext.reviewed.head, targetContext.prospective.head] : []),
+  ]))
     if (
       !/^[\da-f]{40}$/.test(sha) ||
       git(repo, 'rev-parse', '--verify', `${sha}^{commit}`).trim() !== sha
@@ -514,7 +551,7 @@ export function planChange({
       resolve(repo),
       checkout,
     );
-    return classify(checkout, base, head);
+    return classify(checkout, base, head, targetContext);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

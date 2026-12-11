@@ -17,3 +17,24 @@ export function reviewGit(cwd: string, ...args: string[]): Buffer {
 
 export const reviewGitText = (cwd: string, ...args: string[]): string =>
   reviewGit(cwd, ...args).toString('utf8');
+
+export function reviewDiff(
+  repo: string,
+  { base, head }: { readonly base: string; readonly head: string },
+  format: '--raw' | '--name-only',
+) {
+  return reviewGit(
+    repo,
+    'diff-tree',
+    '-r',
+    '--no-commit-id',
+    '--no-renames',
+    '--no-abbrev',
+    '--ignore-submodules=none',
+    '-z',
+    format,
+    base,
+    head,
+    '--',
+  );
+}

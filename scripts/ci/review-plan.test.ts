@@ -208,6 +208,11 @@ describe('review plan', { timeout: 30_000 }, () => {
   it('requires admission proof for the inputs that govern intake, scanning and required checks', () => {
     const r = repository();
     const paths = [
+      'docs/src/content/docs/reference/nested/AGENTS.md',
+      'docs/src/content/docs/reference/.nested/CLAUDE.md',
+      '.claude/commands/.nested/verify.md',
+      '.github/copilot-instructions.md',
+      '.github/instructions/.nested/verify.instructions.md',
       'SECURITY.md',
       '.agents/docs/issue-tracker.md',
       '.agents/skills/tdd/SKILL.md',

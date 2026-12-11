@@ -1,8 +1,6 @@
 {
   "version": 1,
   "protectedPaths": [
-    "AGENTS.md",
-    "CLAUDE.md",
     "SECURITY.md",
     "CONTRIBUTING.md",
     ".agents/**",
@@ -11,6 +9,7 @@
     ".claude/settings.json",
     ".claude/skills",
     ".github/actions/**",
+    ".github/copilot-instructions.md",
     ".github/workflows/**",
     ".github/DISCUSSION_TEMPLATE/**",
     ".github/ISSUE_TEMPLATE/**",
@@ -49,5 +48,12 @@
     "tests/rule-owners.ts",
     "tests/workspace-fixture.ts",
     "tests/integration/**"
-  ]
+  ],
+  "protectedInstructionFiles": {
+    "basenames": ["AGENTS.md", "CLAUDE.md"],
+    "directorySuffixes": {
+      ".claude/commands": ".md",
+      ".github/instructions": ".instructions.md"
+    }
+  }
 }

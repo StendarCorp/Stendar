@@ -192,6 +192,57 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
 });
 
 describe('review carry-over', { timeout: 30_000 }, () => {
+  it('classifies the target interval in the reviewed and prospective contexts', () => {
+    const { repo, ancestor, base, head } = fixture();
+    const targetContext = {
+      reviewed: { base: ancestor, head },
+      prospective: { base, head },
+    };
+    const requests: unknown[] = [];
+    const result = compareReviewPlans(['carry', repo, ancestor, head, base, head], {
+      plan: (request) => {
+        requests.push(request);
+        return { ...planChange(request), targetContext: request.targetContext };
+      },
+    });
+    expect(result).toMatchObject({ eligible: true });
+    expect(requests).toContainEqual({ repo, base: ancestor, head: base, targetContext });
+  });
+
+  it.each([
+    'missing context',
+    'different context',
+    'different interval',
+    'no plan',
+    'unavailable context',
+  ])('requires fresh review for intervening classification with %s', (problem) => {
+    const { repo, ancestor, base, head } = fixture();
+    const result = compareReviewPlans(['carry', repo, ancestor, head, base, head], {
+      plan: (request) => {
+        if (!request.targetContext) return planChange(request);
+        if (problem === 'unavailable context') throw new Error('Fixture has no prospective tree');
+        if (problem === 'no plan') return undefined;
+        const plan = planChange(request);
+        if (problem === 'missing context') {
+          const { targetContext: _, ...incomplete } = plan;
+          return incomplete;
+        }
+        if (problem === 'different interval') return { ...plan, head: ancestor };
+        return {
+          ...plan,
+          targetContext: {
+            ...request.targetContext,
+            prospective: request.targetContext.reviewed,
+          },
+        };
+      },
+    });
+    expect(result).toEqual({
+      eligible: false,
+      reason: 'The net target change could not be classified in both contexts',
+    });
+  });
+
   it('retains the original assessment across an unrelated target change and clean merge', () => {
     const { repo, git, head, ancestor, base, artifact, candidate, queue } = fixture();
     expect(planChange({ repo, base: ancestor, head: base }).wardenCount).toBe(0);

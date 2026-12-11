@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { repositoryImports } from './money-path.ts';
-import { reviewGit as git } from './review-git.ts';
+import { reviewDiff, reviewGit as git } from './review-git.ts';
 import { planChange, type ReviewPlan } from './review-plan.ts';
 
 type Pair = Pick<ReviewPlan, 'base' | 'head'>;
+type PlanRequest = Parameters<typeof planChange>[0];
 
 function pins(base: string, head: string): Pair {
   if (![base, head].every((sha) => /^[a-f0-9]{40}$/.test(sha)))
@@ -17,23 +18,6 @@ function planner(repo: string, base: string) {
   const entry = git(repo, 'ls-tree', base, '--', 'scripts/ci/review-plan.ts').toString();
   if (!/^100(?:644|755) blob [a-f0-9]{40}\tscripts\/ci\/review-plan\.ts\n$/.test(entry))
     throw new Error('The base has no protected change planner');
-}
-
-function netDiff(repo: string, from: string, to: string, format: '--raw' | '--name-only') {
-  return git(
-    repo,
-    'diff-tree',
-    '-r',
-    '--no-commit-id',
-    '--no-renames',
-    '--no-abbrev',
-    '--ignore-submodules=none',
-    '-z',
-    format,
-    from,
-    to,
-    '--',
-  );
 }
 
 function containedIn(repo: string, older: string, newer: string) {
@@ -68,7 +52,7 @@ function checkComparison(
   prior: Pair,
   current: Pair,
   candidate: boolean,
-  plan: (pair: Pair) => ReviewPlan,
+  plan: (comparison: Omit<PlanRequest, 'repo'>) => ReviewPlan,
 ) {
   planner(repo, current.base);
   if (!containedIn(repo, prior.base, current.base))
@@ -81,11 +65,9 @@ function checkComparison(
   )
     throw new ReviewRequired('The proposed head changed outside a target refresh');
 
+  const interval = { base: prior.base, head: current.base };
   const landed = new Set(
-    netDiff(repo, prior.base, current.base, '--name-only')
-      .toString('utf8')
-      .split('\0')
-      .filter(Boolean),
+    reviewDiff(repo, interval, '--name-only').toString('utf8').split('\0').filter(Boolean),
   );
   if (landed.size && changedPlannerInput(landed))
     throw new ReviewRequired('The protected change planner or an imported policy input changed');
@@ -100,17 +82,32 @@ function checkComparison(
       'The queue candidate must have the current queue base as its only parent',
     );
 
+  const reviewedDelta = { base: reviewed.mergeBase, head: prior.head };
   if (landed.size) {
-    const paths = netDiff(repo, reviewed.mergeBase, prior.head, '--name-only')
-      .toString('utf8')
-      .split('\0');
+    const paths = reviewDiff(repo, reviewedDelta, '--name-only').toString('utf8').split('\0');
     if (paths.some((path) => landed.has(path)))
       throw new ReviewRequired('The net target change overlaps the reviewed paths');
-    if (plan({ base: prior.base, head: current.base }).wardenCount !== 0)
+    const targetContext = { reviewed: prior, prospective: current };
+    const unavailable = 'The net target change could not be classified in both contexts';
+    let classification: ReviewPlan;
+    try {
+      classification = plan({ ...interval, targetContext });
+    } catch (error) {
+      throw new ReviewRequired(unavailable, { cause: error });
+    }
+    if (
+      classification.base !== interval.base ||
+      classification.mergeBase !== interval.base ||
+      classification.head !== interval.head ||
+      !isDeepStrictEqual(classification.targetContext, targetContext) ||
+      ![0, 1, 2].includes(classification.wardenCount)
+    )
+      throw new ReviewRequired(unavailable);
+    if (classification.wardenCount !== 0)
       throw new ReviewRequired('The net target change requires Warden review');
   }
-  const delta = netDiff(repo, mergeBase, current.head, '--raw');
-  if (!delta.length || !delta.equals(netDiff(repo, reviewed.mergeBase, prior.head, '--raw'))) {
+  const delta = reviewDiff(repo, { base: mergeBase, head: current.head }, '--raw');
+  if (!delta.length || !delta.equals(reviewDiff(repo, reviewedDelta, '--raw'))) {
     const reason = 'The reviewed paths, modes or contents changed';
     if (candidate) throw new CandidateMismatch(reason);
     throw new ReviewRequired(reason);
@@ -128,18 +125,24 @@ function matchArtifact(path: string, expected: ReviewPlan, source: string) {
   }
 }
 
-export function compareReviewPlans(args: readonly string[]) {
+export function compareReviewPlans(
+  args: readonly string[],
+  {
+    plan: buildPlan = planChange,
+  }: { readonly plan?: (request: PlanRequest) => ReviewPlan | undefined } = {},
+) {
   const [mode, repo, base, head, reviewedFile, prFile, ...rest] = args;
   const usage =
     'Usage: compare-review-plans.ts carry|candidate <repo> <oldBase> <oldHead> <newBase> <newHead>, or pr|queue <repo> <prBase> <prHead> <reviewed.json> <pr.json> [<candidate> <queue.json>] [--reviewed <oldBase> <oldHead>] [--queue-base <queueBase>]';
   if (!repo || !base || !head || !reviewedFile) throw new Error(usage);
   const pr = pins(base, head);
   const plans = new Map<string, ReviewPlan>();
-  const plan = (pair: Pair) => {
-    const key = `${pair.base}..${pair.head}`;
+  const plan = (comparison: Omit<PlanRequest, 'repo'>) => {
+    const key = JSON.stringify(comparison);
     const existing = plans.get(key);
     if (existing) return existing;
-    const value = planChange({ repo, ...pair });
+    const value = buildPlan({ repo, ...comparison });
+    if (!value) throw new Error('The protected planner did not produce a plan');
     plans.set(key, value);
     return value;
   };

@@ -25,6 +25,35 @@ function stringEntriesOf(container: unknown, key: string): string[] {
 }
 
 describe('policy-root inventory', () => {
+  it('protects agent instruction paths and leaves neighboring documents outside the inventory', () => {
+    for (const file of [
+      'AGENTS.md',
+      'CLAUDE.md',
+      'docs/components/nested/AGENTS.md',
+      'docs/components/nested/CLAUDE.md',
+      '.github/components/AGENTS.md',
+      'docs/.components/nested/CLAUDE.md',
+      '.claude/commands/verify.md',
+      '.claude/commands/nested/verify.md',
+      '.claude/commands/.nested/verify.md',
+      '.github/copilot-instructions.md',
+      '.github/instructions/verify.instructions.md',
+      '.github/instructions/nested/verify.instructions.md',
+      '.github/instructions/.nested/verify.instructions.md',
+    ]) {
+      expect(isPolicyRootPath(file), file).toBe(true);
+    }
+    for (const file of [
+      'docs/components/nested/AGENTS-guide.md',
+      'docs/components/nested/CLAUDE-guide.md',
+      '.claude/commands/verify.json',
+      '.github/copilot-guide.md',
+      '.github/instructions/nested/verify.md',
+    ]) {
+      expect(isPolicyRootPath(file), file).toBe(false);
+    }
+  });
+
   it('protects the agent settings, hook tree and shared compiler and test setup', () => {
     for (const file of [
       '.claude/settings.json',
