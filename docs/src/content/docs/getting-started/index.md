@@ -152,6 +152,10 @@ A daemon that starts again on the same boot keeps its confirmed clock and answer
 
 ## 6) Set up an AI client
 
+On this user install, `stendar mcp setup` turns on card approvals by default when it issues the first credential for a client name. While card approvals are on, anyone who holds that credential can answer a card without showing it to you. Stendar counts the answer as your decision.
+
+The setting starts with no cap for this agent and no end time of its own. Any shared card cap and your other trading controls still apply. Add `--unattended` to the setup command to leave out permission to answer cards.
+
 ```sh
 stendar mcp setup claude-code
 ```
@@ -165,6 +169,13 @@ claude mcp list
 For Codex, run `codex mcp list`. For Cursor, restart Cursor or reload its MCP servers. For Claude Desktop, the command prints the entry, because Anthropic documents no Claude Desktop configuration file on Linux. Add `--print-only` to print the entry for any client and change no client file.
 
 If the command cannot read the client's configuration, or finds no `claude` or `codex` program on PATH, it issues nothing, exits `2`, and says what to fix.
+
+To change the setting, run `stendar credential list` and replace `<credential-id>` in the commands below with the client's credential ID.
+
+- Set a cap with `stendar credential card-approvals <credential-id> --on --cap 100`. A card can approve a trade only if its worst-case notional is at most 100 USD. Add `--for 8h` to end card approvals after eight hours.
+- Turn off card approvals with `stendar credential card-approvals <credential-id> --off`. You can still decide in the terminal.
+
+See [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) for how setup carries the setting over when it replaces a credential.
 
 **Under WSL.** For Claude Code and Codex, the command adds the Linux entry and prints the Windows form, which starts the server through `wsl.exe`, for the client on the Windows side. For Claude Desktop and Cursor, which run on Windows, it prints only the Windows form.
 
