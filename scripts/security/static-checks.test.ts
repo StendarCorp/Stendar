@@ -94,7 +94,9 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     expect(names).toContain(
       'pull-request-static: Check agent instructions for the names and phrases the pstack manifest forbids',
     );
-    expect(names).toContain('pull-request-static: Test the agent context budget and loaders');
+    expect(names).toContain(
+      'pull-request-static: Test the policy inventory and agent context limits',
+    );
     expect(names).toContain(
       'pull-request-model: Check each formal model changed with the code it describes',
     );

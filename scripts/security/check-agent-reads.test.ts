@@ -35,7 +35,7 @@ function writeTree(directory: string, files: Record<string, string>) {
 
 describe('agent reads check', () => {
   it('scans the committed agent instructions and passes them', () => {
-    expect(listInstructionFiles(ROOT)).toContain(join(ROOT, 'CONTRIBUTING.md'));
+    expect(listInstructionFiles(ROOT)).toContain(join(ROOT, '.agents/docs/issue-tracker.md'));
     expect(findRepositoryAgentReadViolations(ROOT)).toEqual([]);
   });
 

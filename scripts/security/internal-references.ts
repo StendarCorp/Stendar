@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import ts from 'typescript';
+
+import { parseScript } from '../ci/typescript-source.ts';
 import { classifyAuthoredFilePath } from './authored-file-classification.ts';
 import { gitOutputLines, withoutRepositoryEnvironment } from './git-environment.ts';
 import {
@@ -342,25 +345,73 @@ export function findInternalReferences({
 }
 
 const policyDocument = /^(?:(?:AGENTS|CONTRIBUTING|SECURITY)\.md$|(?:\.agents|\.claude|docs)\/)/u;
-const quotedPolicySection =
-  /(?:AGENTS|CONTRIBUTING|SECURITY)\.md\s*(?:(?:under|section)\s+)?["“][^"”]+["”]|["“][^"”]+["”](?:\s+(?:section|terms))?\s+(?:in|of)\s+(?:root\s+)?(?:AGENTS|CONTRIBUTING|SECURITY)\.md/iu;
+const policyName = /(?:AGENTS|CONTRIBUTING|SECURITY)\.md/u.source;
+const quotedName = /(?:"[^"]+"|“[^”]+”|'[^']+'|‘[^’]+’)/u.source;
+const quotedPolicySection = new RegExp(
+  String.raw`${policyName}\s+(?:(?:under|section)\s+)?${quotedName}|(?<!\w)${quotedName}(?:\s+(?:section|terms))?\s+(?:in|of)\s+(?:root\s+)?${policyName}`,
+  'iu',
+);
+const literalSection =
+  /(?<![^\s("'`<])(?:[.\p{L}\p{N}_/%-]+)\.md#[^\s\x00"'()`<>[\]{}]+(?=$|[\s"'()`<>[\]{}])/giu;
+
+function scriptPolicyLiterals(file: string, source: string): { text: string; line: number }[] {
+  const literals: { text: string; line: number }[] = [];
+  if (!/\.md\b/iu.test(source)) return literals;
+  const parsed = parseScript(file, source);
+  if (!parsed) return literals;
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+      const followsExpression =
+        node.kind === ts.SyntaxKind.TemplateMiddle || node.kind === ts.SyntaxKind.TemplateTail;
+      const precedesExpression =
+        node.kind === ts.SyntaxKind.TemplateMiddle || node.kind === ts.SyntaxKind.TemplateHead;
+      const text = (followsExpression ? '\0' : '') + node.text + (precedesExpression ? '\0' : '');
+      const start = parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line;
+      const end = parsed.getLineAndCharacterOfPosition(node.end).line;
+      for (const [offset, part] of sourceLines(text).entries()) {
+        if (/\.md\b/iu.test(part))
+          literals.push({ text: part, line: Math.min(start + offset, end) + 1 });
+      }
+    } else ts.forEachChild(node, visit);
+  };
+  visit(parsed);
+  return literals;
+}
 
 function policySectionIssues(sources: ReadonlyMap<string, string | undefined>): string[] {
   const failures: string[] = [];
   const sectionsAt = memoize((file: string) => markdownSectionIds(sources.get(file) ?? ''));
+  function checkSection(file: string, line: number, target: string, relativeTo: string) {
+    const fragment = target.split('#')[1];
+    const destination = target.startsWith('#') ? file : linkedPath(relativeTo, target);
+    if (
+      fragment &&
+      destination &&
+      markdownFile.test(destination) &&
+      !sectionsAt(destination).has(fragment)
+    )
+      failures.push(`${file}:${String(line)}: missing Markdown section in ${target}`);
+  }
   for (const [file, source] of sources) {
-    if (!source || !markdownFile.test(file) || !policyDocument.test(file)) continue;
-    for (const { target, line } of markdownLinks(source)) {
-      const fragment = target.split('#')[1];
-      const destination = target.startsWith('#') ? file : linkedPath(file, target);
-      if (
-        fragment &&
-        destination &&
-        markdownFile.test(destination) &&
-        !sectionsAt(destination).has(fragment)
-      )
-        failures.push(`${file}:${String(line)}: missing Markdown section in ${target}`);
+    if (!source) continue;
+    if (
+      /^scripts\/.*\.[cm]?tsx?$/u.test(file) &&
+      !/(?:\.test\.|\/(?:__)?(?:tests|fixtures)(?:__)?\/)/u.test(file)
+    ) {
+      for (const { text, line } of scriptPolicyLiterals(file, source)) {
+        for (const match of text.matchAll(literalSection)) {
+          const target = match[0].replace(/[.,;:!?]+$/u, '');
+          checkSection(file, line, target, /^\.\.?\//u.test(target) ? file : 'AGENTS.md');
+        }
+        if (quotedPolicySection.test(text))
+          failures.push(
+            `${file}:${String(line)}: use a Markdown link for the quoted policy section`,
+          );
+      }
+      continue;
     }
+    if (!markdownFile.test(file) || !policyDocument.test(file)) continue;
+    for (const { target, line } of markdownLinks(source)) checkSection(file, line, target, file);
     for (const { kind, segments, line } of markdownProse(source, { skipLinks: true })) {
       if (
         kind === 'paragraph' &&

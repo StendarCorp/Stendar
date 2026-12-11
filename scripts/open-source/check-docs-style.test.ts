@@ -45,7 +45,7 @@ describe('docs style: headings use sentence case', () => {
       { line: 3, message: matching.stringContaining('capitalizes "From", "The", "Repository"') },
     ]);
     expect(headingsIn('# Run From here\n')[0]?.message).toContain(
-      'use sentence case, as AGENTS.md "Writing" asks, or add a proper name to properNames in scripts/open-source/check-docs-style.ts',
+      'use sentence case, as rule 15 in .agents/skills/unslop/SKILL.md#unslop specifies, or add a proper name to properNames in scripts/open-source/check-docs-style.ts',
     );
   });
 

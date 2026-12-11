@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { parseDependencyConfiguration } from './ioc-rules.ts';
 import { agentContextIssues } from './check-agent-context.ts';
@@ -43,63 +43,82 @@ describe('policy-root inventory', () => {
       ),
     ).toEqual([]);
   });
+});
 
-  it('limits root bytes, permits the shared skills and rejects alternate loaders', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'agent-context-'));
-    const tracked = [
-      'AGENTS.md',
-      'CLAUDE.md',
+describe('agent context limits', () => {
+  let root: string;
+  const tracked = ['AGENTS.md', 'CLAUDE.md', '.claude/skills'];
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'agent-context-'));
+    mkdirSync(path.join(root, '.claude'));
+    symlinkSync('../.agents/skills', path.join(root, '.claude/skills'));
+    writeFileSync(path.join(root, 'AGENTS.md'), 'See [the guide](docs/guide.md).');
+    writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md\n');
+  });
+  afterEach(() => rmSync(root, { force: true, recursive: true }));
+
+  it('counts root context in UTF-8 bytes', () => {
+    writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1536));
+    expect(agentContextIssues(root, tracked)).toEqual([]);
+    writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1537));
+    expect(agentContextIssues(root, tracked)).toEqual([
+      'AGENTS.md must contain instructions within 3072 UTF-8 bytes (found 3074)',
+    ]);
+  });
+
+  it('requires optional root references to be links', () => {
+    writeFileSync(path.join(root, 'AGENTS.md'), 'See @docs/guide.md for the full policy.');
+    expect(agentContextIssues(root, tracked)).toEqual([
+      'Use Markdown links instead of @ imports in AGENTS.md',
+    ]);
+  });
+
+  it.each([
+    ['extra whitespace', '@AGENTS.md' + ' '.repeat(4096)],
+    ['a different file', '@docs/guide.md'],
+  ])('rejects %s in the Claude adapter', (_shape, contents) => {
+    writeFileSync(path.join(root, 'CLAUDE.md'), contents);
+    expect(agentContextIssues(root, tracked)).toEqual(['CLAUDE.md must import AGENTS.md']);
+  });
+
+  it('requires the Claude skill catalog to point to the shared skills', () => {
+    rmSync(path.join(root, '.claude/skills'));
+    symlinkSync('other', path.join(root, '.claude/skills'));
+    expect(agentContextIssues(root, tracked)).toEqual([
+      '.claude/skills must link to ../.agents/skills',
+    ]);
+  });
+
+  it('allows on-demand skills and guides and refuses alternate instruction loaders', () => {
+    const allowed = [
       '.agents/skills/a/SKILL.md',
-      '.claude/skills',
       '.claude/agents/comment-sicko.md',
       'docs/guide.md',
       '.agents/third-party/example/LICENSE',
     ];
-    try {
-      mkdirSync(path.join(root, '.claude'));
-      symlinkSync('../.agents/skills', path.join(root, '.claude/skills'));
-      writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1536));
-      writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md\n');
-      expect(agentContextIssues(root, tracked)).toEqual([]);
-      writeFileSync(path.join(root, 'AGENTS.md'), 'See @docs/guide.md for the full policy.');
-      expect(agentContextIssues(root, tracked)).toContain(
-        'Use Markdown links instead of @ imports in AGENTS.md',
-      );
-      writeFileSync(path.join(root, 'AGENTS.md'), 'See [the guide](docs/guide.md).');
-      writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md' + ' '.repeat(4096));
-      expect(agentContextIssues(root, tracked)).toContain('CLAUDE.md must import AGENTS.md');
-      rmSync(path.join(root, '.claude/skills'));
-      symlinkSync('other', path.join(root, '.claude/skills'));
-      writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1537));
-      writeFileSync(path.join(root, 'CLAUDE.md'), '@docs/guide.md');
-      const extras = [
-        'pkg/AGENTS.md',
-        'AGENTS.override.md',
-        'pkg/.claude/skills',
-        'pkg/.agents/skills/a/SKILL.md',
-        '.agents/skills/a/.cursor/rules/x.mdc',
-        '.cursor/rules/a.mdc',
-        'pkg/.claude/rules/review.md',
-        'pkg/CLAUDE.md',
-        'pkg/.github/copilot-instructions.md',
-      ];
-      const issues = agentContextIssues(root, [...tracked, ...extras]);
-      expect(issues).toContain(
-        'AGENTS.md must contain instructions within 3072 UTF-8 bytes (found 3074)',
-      );
-      expect(issues).toContain('CLAUDE.md must import AGENTS.md');
-      expect(issues).toContain('.claude/skills must link to ../.agents/skills');
-      for (const extra of extras)
-        expect(issues).toContain(`Unexpected instruction loader: ${extra}`);
-      rmSync(path.join(root, 'AGENTS.md'));
-      symlinkSync('CLAUDE.md', path.join(root, 'AGENTS.md'));
-      expect(agentContextIssues(root, ['AGENTS.md'])).toEqual([
-        'AGENTS.md must be a tracked regular file',
-        'CLAUDE.md must be a tracked regular file',
-        '.claude/skills must link to ../.agents/skills',
-      ]);
-    } finally {
-      rmSync(root, { force: true, recursive: true });
-    }
+    const extras = [
+      'pkg/AGENTS.md',
+      'AGENTS.override.md',
+      'pkg/.claude/skills',
+      'pkg/.agents/skills/a/SKILL.md',
+      '.agents/skills/a/.cursor/rules/x.mdc',
+      '.cursor/rules/a.mdc',
+      'pkg/.claude/rules/review.md',
+      'pkg/CLAUDE.md',
+      'pkg/.github/copilot-instructions.md',
+    ];
+    expect(agentContextIssues(root, [...tracked, ...allowed, ...extras])).toEqual(
+      extras.map((file) => `Unexpected instruction loader: ${file}`),
+    );
+  });
+
+  it('requires tracked regular files for both root instructions', () => {
+    rmSync(path.join(root, 'AGENTS.md'));
+    symlinkSync('CLAUDE.md', path.join(root, 'AGENTS.md'));
+    expect(agentContextIssues(root, ['AGENTS.md', '.claude/skills'])).toEqual([
+      'AGENTS.md must be a tracked regular file',
+      'CLAUDE.md must be a tracked regular file',
+    ]);
   });
 });

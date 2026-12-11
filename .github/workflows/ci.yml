@@ -287,7 +287,7 @@ jobs:
       - name: Test the agent skill sources check
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/skills/check-skill-sources.test.ts
 
-      - name: Test the agent context budget and loaders
+      - name: Test the policy inventory and agent context limits
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/policy-root.test.ts
 
       - name: Check documentation style

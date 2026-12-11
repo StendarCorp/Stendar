@@ -93,25 +93,83 @@ afterEach(() => {
 });
 
 describe('internal reference check', () => {
-  it('finds stale policy sections and unlinked section citations in agent procedures', () => {
-    const files: Record<string, string> = {
-      'AGENTS.md': '[Submit](CONTRIBUTING.md#propose-a-change)\n',
-      'CONTRIBUTING.md': '# Propose a change\n',
-      'SECURITY.md': '## Secrets & tokens\n## Secrets & tokens\n',
-      'docs/guide.md': '[Safety](../SECURITY.md#retired)\n',
-      '.claude/agents/inspect.md':
-        'Read [“Secrets & tokens”](../../SECURITY.md#secrets--tokens-1) in SECURITY.md.\n',
-      '.agents/skills/sample/worker.md': 'Read `AGENTS.md` under "Retired".\n',
-      '.agents/skills/sample/playbooks/start.md': '[Ship](shipping.md#maintainer-delivery)\n',
-      '.agents/skills/sample/playbooks/shipping.md': '## Shipping\n',
-    };
+  function issues(files: Record<string, string>) {
+    return checkInternalReferences({
+      files: Object.keys(files),
+      readSource: (file) => files[file],
+    });
+  }
+
+  it('resolves links in procedures, including duplicate headings', () => {
     expect(
-      checkInternalReferences({ files: Object.keys(files), readSource: (file) => files[file] }),
+      issues({
+        'AGENTS.md': '[Submit](CONTRIBUTING.md#propose-a-change)\n',
+        'CONTRIBUTING.md': '# Propose a change\n',
+        'SECURITY.md': '## Secrets & tokens\n## Secrets & tokens\n',
+        'docs/guide.md': '[Safety](../SECURITY.md#retired)\n',
+        '.claude/agents/inspect.md':
+          'Read [“Secrets & tokens”](../../SECURITY.md#secrets--tokens-1) in SECURITY.md.\n',
+        '.agents/skills/sample/playbooks/start.md': '[Ship](shipping.md#maintainer-delivery)\n',
+        '.agents/skills/sample/playbooks/shipping.md': '## Shipping\n',
+      }),
     ).toEqual([
       'docs/guide.md:1: missing Markdown section in ../SECURITY.md#retired',
-      '.agents/skills/sample/worker.md:1: use a Markdown link for the quoted policy section',
       '.agents/skills/sample/playbooks/start.md:1: missing Markdown section in shipping.md#maintainer-delivery',
     ]);
+  });
+
+  it.each(['"Retired"', '“Retired”', "'Retired'", '‘Retired’'])(
+    'requires a checked link for the quoted section %s',
+    (section) => {
+      expect(
+        issues({
+          'AGENTS.md': [
+            'Read `SECURITY.md` under ' + section + '.',
+            'Read the ' + section + ' section in root CONTRIBUTING.md.',
+          ].join('\n\n'),
+        }),
+      ).toEqual([
+        'AGENTS.md:1: use a Markdown link for the quoted policy section',
+        'AGENTS.md:3: use a Markdown link for the quoted policy section',
+      ]);
+    },
+  );
+
+  it('checks static section references in script messages and ignores comments and test fixtures', () => {
+    const broken = 'Follow AGENTS.md "Old policy"';
+    expect(
+      issues({
+        'SECURITY.md': '## Secure coding',
+        'AGENTS.md': '# Stendar',
+        'docs/guide.md': '# Start',
+        'scripts/ci/rules.ts': [
+          '// AGENTS.md#comment',
+          "const valid = 'See SECURITY.md#secure-coding and ../../docs/guide.md#start.';",
+          "const broken = 'See SECURITY.md#old.';",
+          'throw new Error(`Invalid: ${path}. ' + broken + '.`);',
+          "const external = 'See https://example.org/AGENTS.md#remote';",
+        ].join('\n'),
+        'scripts/ci/rules.test.ts': 'const fixture = ' + JSON.stringify(broken),
+        'scripts/ci/fixtures/rules.ts': 'const fixture = ' + JSON.stringify(broken),
+      }),
+    ).toEqual([
+      'scripts/ci/rules.ts:3: missing Markdown section in SECURITY.md#old',
+      'scripts/ci/rules.ts:4: use a Markdown link for the quoted policy section',
+    ]);
+  });
+
+  it('validates complete script anchors and reports their source line', () => {
+    expect(
+      issues({
+        'docs/guide.md': '## Résumé\n\n<a id="section.one"></a>\n',
+        'scripts/report.ts': [
+          'const usage = `See docs/guide.md#résumé and docs/guide.md#section.one.',
+          'See docs/guide.md#résumé-obsolete.`;',
+          'const dynamic = `docs/guide.md#prefix-${mode}`;',
+          'const suffix = `${base}/docs/other.md#provider-owned`;',
+        ].join('\n'),
+      }),
+    ).toEqual(['scripts/report.ts:2: missing Markdown section in docs/guide.md#résumé-obsolete']);
   });
 
   it('resolves explicit HTML ids and named anchors in linked Markdown', () => {
