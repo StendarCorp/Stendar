@@ -287,7 +287,6 @@ describe('trusted time recovery', () => {
               attemptId: 'enr_absent',
               signature: new Uint8Array(64),
               secret,
-              strengthOverride: true,
               routeChoice: 'decline',
               recoveryCodeChoice: 'decline',
             },

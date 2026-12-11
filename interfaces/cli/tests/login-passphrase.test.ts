@@ -79,15 +79,6 @@ describe('login passphrase entry', () => {
     }
   });
 
-  it('names the weak login passphrase override --accept-login-passphrase on setup and recover', () => {
-    const program = createCli();
-    for (const path of [['setup'], ['recover']]) {
-      const longs = commandAt(program, path).options.map((entry) => entry.long);
-      expect(longs).toContain('--accept-login-passphrase');
-      expect(longs).not.toContain('--accept-passphrase');
-    }
-  });
-
   it('removes every AI client marker from an environment and keeps the rest', () => {
     const marked = Object.fromEntries(aiClientMarkers.map((name) => [name, '1']));
     expect(withoutAiClientMarkers({ ...marked, PATH: '/bin', HOME: '/home/test' })).toEqual({

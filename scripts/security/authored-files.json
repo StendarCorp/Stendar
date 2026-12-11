@@ -58,12 +58,6 @@
       "scanner": "jsonl"
     },
     {
-      "name": "password-list",
-      "extensions": [".password-list"],
-      "names": [],
-      "scanner": "password-list"
-    },
-    {
       "name": "shell",
       "extensions": [".sh", ".bash", ".zsh"],
       "names": [".githooks/pre-commit", ".githooks/pre-merge-commit"],

@@ -769,6 +769,24 @@ describe('the protected terminal secret prompt on a real terminal', () => {
   );
 
   it(
+    'ends each unlock passphrase prompt line so the next output starts on its own line',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      const prompts = ['Unlock passphrase: ', 'Confirm unlock passphrase: '];
+
+      const run = await typeAtEachPrompt({ caller: 'unlock', prompts });
+
+      expect(run.code, run.transcript).toBe(0);
+      for (const prompt of prompts) expect(run.transcript).toContain(`${prompt}\r\n`);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
     'never echoes a new login passphrase typed the moment each prompt appears, even when terminal output is slow',
     async (context) => {
       requireLane(context, {
