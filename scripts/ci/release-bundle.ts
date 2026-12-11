@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import type { Metafile } from 'esbuild';
+import type { BuildOptions, Metafile } from 'esbuild';
 
 import { nodeArtifact } from '../security/node-artifact.ts';
 import { contains, readModules, type Module } from './modules.ts';
@@ -128,6 +128,31 @@ export const esbuildNodeTarget = (nodeVersion: string): string => {
   return `node${major}`;
 };
 
+export const releaseBundleOptions = ({
+  repositoryRoot,
+  entry,
+  outputFile,
+}: {
+  readonly repositoryRoot: string;
+  readonly entry: string;
+  readonly outputFile: string;
+}) =>
+  ({
+    absWorkingDir: repositoryRoot,
+    entryPoints: [entry],
+    outfile: outputFile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: esbuildNodeTarget(nodeArtifact('linux_x64').version),
+    external: Object.keys(bundleExternals),
+    banner: {
+      js: "import { createRequire as nodeCreateRequire } from 'node:module';\nconst require = nodeCreateRequire(import.meta.url);",
+    },
+    metafile: true,
+    logLevel: 'silent',
+  }) as const satisfies BuildOptions;
+
 export interface ReleaseBundle {
   readonly outputFile: string;
   readonly metafile: Metafile;
@@ -143,21 +168,7 @@ export async function bundleReleaseProgram({
   readonly entry: string;
   readonly outputFile: string;
 }): Promise<ReleaseBundle> {
-  const result = await build({
-    absWorkingDir: repositoryRoot,
-    entryPoints: [entry],
-    outfile: outputFile,
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: esbuildNodeTarget(nodeArtifact('linux_x64').version),
-    external: Object.keys(bundleExternals),
-    banner: {
-      js: "import { createRequire as nodeCreateRequire } from 'node:module';\nconst require = nodeCreateRequire(import.meta.url);",
-    },
-    metafile: true,
-    logLevel: 'silent',
-  });
+  const result = await build(releaseBundleOptions({ repositoryRoot, entry, outputFile }));
   if (result.warnings.length > 0) {
     throw new Error(
       `bundling ${entry} into one release program warned about ${result.warnings

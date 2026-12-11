@@ -162,7 +162,13 @@ function jobSteps(name: string): readonly WorkflowStep[] {
   return steps;
 }
 
-const githubStandardRunners = new Set(['ubuntu-latest', 'ubuntu-slim', 'ubuntu-24.04']);
+const githubStandardRunners = new Set([
+  'ubuntu-latest',
+  'ubuntu-slim',
+  'ubuntu-24.04',
+  'macos-15',
+  'windows-2025',
+]);
 
 type CiWorkflow = ReturnType<typeof deriveCiWorkflows>[number];
 

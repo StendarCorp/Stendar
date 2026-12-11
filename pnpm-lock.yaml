@@ -119,6 +119,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: 'catalog:'
         version: 4.1.12(vitest@4.1.12)
+      better-sqlite3-multiple-ciphers:
+        specifier: 13.0.3
+        version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       effect:
         specifier: 4.0.0-rc.112
         version: 4.0.0-rc.112
