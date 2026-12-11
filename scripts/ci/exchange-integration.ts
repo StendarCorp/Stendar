@@ -91,9 +91,8 @@ export function selectChangeIntegration({
   const comparisons = [
     { roots: before, paths: oldPaths },
     { roots: after, paths: newPaths },
+    { roots: base === mergeBase ? before : checkedRoots(base), paths: [...oldPaths, ...newPaths] },
   ];
-  if (base !== mergeBase)
-    comparisons.push({ roots: checkedRoots(base), paths: [...oldPaths, ...newPaths] });
   const testPrefixes = [...new Set(comparisons.flatMap(({ roots }) => roots.testPrefixes))];
   return {
     selected: comparisons.some(({ roots, paths }) => touchesRoots(paths, roots.changedRoots)),

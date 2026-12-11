@@ -2389,6 +2389,47 @@ describe('change verification runs the exchange integration files when a money p
     });
   }, 30_000);
 
+  it.each([
+    ['legacy', true],
+    ['ordinary', false],
+  ] as const)(
+    'keeps the protected target decision for an addition under %s across PR and queue comparisons',
+    (root, required) => {
+      const repo = selectionRepository();
+      repo.git('checkout', '-qb', 'branch');
+      repo.write(selectionFile, selection('modern'));
+      const file = 'fixtures/' + root + '/addition.ts';
+      repo.write(file);
+      const head = repo.commit();
+      repo.git('checkout', '-q', 'main');
+      repo.write('docs/src/content/docs/reference/venue.md', 'clarified venue\n');
+      const advanced = repo.commit();
+      repo.git('checkout', head, '--', selectionFile, file);
+      const queued = repo.commit();
+      for (const [base, candidate] of [
+        [repo.base, head],
+        [advanced, head],
+        [advanced, queued],
+      ] as const) {
+        repo.git('checkout', '-q', '--detach', candidate);
+        const plan = planChange({ repo: repo.cwd, base, head: candidate });
+        expect(plan.checks.includes('exchange-integration')).toBe(required);
+        const result = verifyChange({
+          ...repo,
+          base,
+          head: candidate,
+          integrationRunner: stepRunner({ log: 'integration.log' }),
+          runner: passingRunner(repo),
+        });
+        expect(result).toMatchObject({
+          status: 'passed',
+          integrationFiles: required ? ['tests/integration/legacy-proof.test.ts'] : null,
+        });
+      }
+    },
+    30_000,
+  );
+
   it('runs the exchange proof for a reference page declared as a harness input', () => {
     const repo = selectionRepository();
     const guide = 'docs/src/content/docs/reference/venue.md';
