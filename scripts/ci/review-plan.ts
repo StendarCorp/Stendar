@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
@@ -21,7 +21,6 @@ import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
 type Depth = 1 | 2 | 3 | 4;
-type Count = 0 | 1 | 2;
 type Reason = { readonly rule: string; readonly path: string; readonly side: Side };
 type Pair = { readonly base: string; readonly head: string };
 type TargetContext = { readonly reviewed: Pair; readonly prospective: Pair };
@@ -57,10 +56,11 @@ export const planCheckNames = [
 type PlanCheck = (typeof planCheckNames)[number] | `model:${string}`;
 
 export interface ReviewPlan extends Pair {
-  readonly version: 1;
+  readonly version: 2;
   readonly mergeBase: string;
   readonly verificationDepth: Depth;
-  readonly wardenCount: Count;
+  readonly reviewerCount: 1 | 2;
+  readonly requiresFreshReview: boolean;
   readonly checks: readonly PlanCheck[];
   readonly models: readonly string[];
   readonly reasons: readonly Reason[];
@@ -116,6 +116,55 @@ function targetContextTrees(repo: string, interval: Pair, context: TargetContext
 
 const proofPath = (path: string) =>
   /(?:^|\/)(?:tests?|__tests__)\/|\.(?:spec|test)\.[^/]+$/.test(path);
+const directRisks = {
+  'direct-authority': [
+    'control/src/authority/**/*.ts',
+    'control/src/identity/{credentials,sessions}/**/*.ts',
+    'control/src/coordination/{card-decision,emergency-stop,live-controls,messaging-decision,owner-programs,paired-phone-decision,proposal-acceptance,proposal-decision}.ts',
+    'control/src/contracts/{decision-material,execution-posture}.ts',
+  ],
+  'direct-financial-calculation': [
+    'control/src/contracts/{decimal,valuation}.ts',
+    'features/exchange/src/{envelope*,planning*}.ts',
+  ],
+  'direct-execution': [
+    'control/src/actions/**/*.ts',
+    'control/src/contracts/operation-contract.ts',
+    'harness/connections/src/idempotency.ts',
+    'control/src/coordination/{action-worker,cancellation,commitment,execution-start,expiry,financial-support,outcome-recording,plan-storage,reconciliation,restart-classification}.ts',
+    'features/exchange/src/{assembly,binding,decision-material,execution-port,interpretation,operations}.ts',
+    'features/exchange/src/bindings/**/*.ts',
+    'sdk/provider-*/src/{index,assembly,order-submission,trade-client,execution}.ts',
+    'apps/local-runtime/src/exchange-lifecycle/**/*.ts',
+    'apps/local-runtime/src/adapters/provider-http-transport.ts',
+  ],
+  'direct-custody': [
+    'control/src/resources/{protected-secret-custody,secret}.ts',
+    'control/src/contracts/secret-material.ts',
+    'control/src/lifecycle/agent-credential-file.ts',
+    'harness/client-protocol/src/agent-credential-files.ts',
+    'apps/local-runtime/src/adapters/{aes-gcm-payload-codec,configured-protected-secret-custody,passphrase-derivation}.ts',
+    'apps/local-runtime/src/connections/{assembly,coinbase,programs}.ts',
+    'harness/connections/src/{secret-effects,secret-effect-programs,fulfillment-programs}.ts',
+    'interfaces/cli/src/integration/{credential-store,credential-writer}.ts',
+    'sdk/provider-*/src/{jwt,signer,signing}.ts',
+  ],
+  'direct-release-integrity': [
+    '.github/workflows/release{,-build}.yml',
+    'scripts/ci/release-{bundle,install-script,tarball}.ts',
+    'scripts/security/node-artifact.ts',
+    'interfaces/cli/src/integration/{release-install,release-stamp}.ts',
+    'interfaces/cli/src/release/release-launcher.ts',
+  ],
+};
+
+function directRisk(path: string) {
+  if (proofPath(path)) return undefined;
+  return Object.entries(directRisks).find(([, patterns]) =>
+    patterns.some((pattern) => posix.matchesGlob(path, pattern)),
+  )?.[0];
+}
+
 const releaseInput = (path: string) =>
   path === '.github/workflows/ci.yml' ||
   path === requiredRegistry ||
@@ -308,7 +357,7 @@ function classify(
   const before = treeEntries(repo, mergeBase);
   const after = treeEntries(repo, head);
   let verificationDepth: Depth = 1;
-  let wardenCount: Count = 0;
+  let reviewerCount: ReviewPlan['reviewerCount'] = 1;
   const checks = new Set<PlanCheck>([
     'pull-request-checks',
     'secret-scan',
@@ -324,16 +373,8 @@ function classify(
   if (integration.selected) checks.add('exchange-integration');
   const reasons: Reason[] = [];
   const models = new Set<string>();
-  const add = (
-    rule: string,
-    path: string,
-    side: Side,
-    depth: Depth,
-    wardens: Count,
-    ...proofs: PlanCheck[]
-  ) => {
+  const add = (rule: string, path: string, side: Side, depth: Depth, ...proofs: PlanCheck[]) => {
     verificationDepth = Math.max(verificationDepth, depth) as Depth;
-    wardenCount = Math.max(wardenCount, wardens) as Count;
     for (const proof of proofs) checks.add(proof);
     reasons.push({ rule, path, side });
   };
@@ -352,37 +393,47 @@ function classify(
     ),
   );
   for (const path of paths) {
+    const risk = directRisk(path);
+    if (risk) {
+      reviewerCount = 2;
+      add(
+        risk,
+        path,
+        'change',
+        4,
+        risk === 'direct-release-integrity' ? 'artifact-trust-refusal' : 'invariant-proof',
+      );
+    }
     add(
       plainDocs ? 'plain-product-documentation' : 'source-verification',
       path,
       'change',
       plainDocs ? 1 : 2,
-      0,
       plainDocs ? 'advised-commands' : 'full-source-verification',
     );
     if (isPrivilegedOperatorGuide(path))
-      add('privileged-operator-guidance', path, 'change', 3, 1, 'integrated-behavior');
+      add('privileged-operator-guidance', path, 'change', 3, 'integrated-behavior');
     if (isPolicyRootPath(path))
-      add('review-or-admission-policy', path, 'change', 4, 2, 'admission-policy-tests');
+      add('review-or-admission-policy', path, 'change', 4, 'admission-policy-tests');
     const registry = path === scenarioRegistry || path === requiredRegistry;
     if (
       before.has(path) &&
       ((protectedProof(path, integration.testPrefixes) && !independentCases.has(path)) ||
         (registry && (!after.has(path) || !onlyAddsRegistrations(repo, mergeBase, head, path))))
     ) {
-      add('existing-protected-proof', path, 'change', 4, 2, 'invariant-proof');
+      add('existing-protected-proof', path, 'change', 4, 'invariant-proof');
     }
-    if (releaseInput(path))
-      add('installation-or-packaging', path, 'change', 3, 1, 'installed-release');
+    if (risk === 'direct-release-integrity' || releaseInput(path))
+      add('installation-or-packaging', path, 'change', 3, 'installed-release');
     if (
       /^(?:\.github\/workflows\/release(?:-build)?\.yml|scripts\/ci\/release-(?:install-script|tarball|contents)|scripts\/security\/node-artifact|interfaces\/cli\/src\/integration\/release-install|tooling\/verify-stendar\/src\/release-verification-entry)/.test(
         path,
       )
     )
-      add('release-authenticity', path, 'change', 4, 2, 'artifact-trust-refusal');
+      add('release-authenticity', path, 'change', 4, 'artifact-trust-refusal');
     for (const model of relevantSpecifications([path])) {
       models.add(model);
-      add('formal-invariant', path, 'change', 4, 2, `model:${model}`);
+      add('formal-invariant', path, 'change', 4, `model:${model}`);
       if (model === MONEY_SPECIFICATION) checks.add('model-conformance');
     }
     if (path.startsWith('scripts/')) checks.add('script-tests');
@@ -414,7 +465,7 @@ function classify(
           !protectedProof(path, integration.testPrefixes) &&
           protectedProof(path, testPrefixes)
         )
-          add('existing-protected-proof', path, side, 4, 2, 'invariant-proof');
+          add('existing-protected-proof', path, side, 4, 'invariant-proof');
       }
       git(repo, 'read-tree', '--reset', '-u', revision);
     } else git(repo, 'checkout', '--quiet', '--detach', revision);
@@ -435,7 +486,6 @@ function classify(
           file,
           side,
           4,
-          2,
           'invariant-proof',
           ...sharedInvariantChecks,
         );
@@ -458,7 +508,7 @@ function classify(
       const owner = modules.find((m) => m.roots.some((root) => contains(root, path)));
       if (!owner) throw new Error(`${side}: ${path} has no module owner`);
       if (!['100644', '100755'].includes(tree.get(path)!))
-        add('non-regular-entry', path, side, 4, 2, 'entry-mode-review');
+        add('non-regular-entry', path, side, 4, 'entry-mode-review');
       if (
         !owner.tooling &&
         !owner.testOnly &&
@@ -471,7 +521,6 @@ function classify(
           path,
           side,
           4,
-          2,
           'invariant-proof',
           ...sharedInvariantChecks,
         );
@@ -481,12 +530,11 @@ function classify(
           path,
           side,
           4,
-          2,
           'invariant-proof',
           ...(invariantChecks[owner.id] ?? []),
         );
       if (integratedOwners.has(owner.id) || integratedPath(path))
-        add('integration-boundary', path, side, 3, 1, 'integrated-behavior');
+        add('integration-boundary', path, side, 3, 'integrated-behavior');
     }
     const candidates = changed.filter((path) => !/\.mdx?$/.test(path));
     const targets = candidates.filter(
@@ -509,7 +557,6 @@ function classify(
         touch.file,
         side,
         addedProof ? 3 : 4,
-        addedProof ? 1 : 2,
         addedProof ? 'integrated-behavior' : 'invariant-proof',
         ...(addedProof
           ? []
@@ -531,17 +578,18 @@ function classify(
     changedPaths: paths,
   });
   for (const change of feature.changes)
-    add('public-feature-contract', change, 'change', 2, 0, 'feature-verification');
+    add('public-feature-contract', change, 'change', 2, 'feature-verification');
   const fix = fixProofScope({ cwd: repo, base, head, comparison: `${mergeBase}..${head}` });
   if (fix.kind !== 'not-applicable')
-    add(`regression-proof-${fix.kind}`, fix.fixCommits.join(','), 'change', 2, 0, 'fix-proof');
+    add(`regression-proof-${fix.kind}`, fix.fixCommits.join(','), 'change', 2, 'fix-proof');
   return {
-    version: 1,
+    version: 2,
     base,
     head,
     mergeBase,
     verificationDepth,
-    wardenCount,
+    reviewerCount,
+    requiresFreshReview: verificationDepth >= 3,
     checks: [...checks].sort(),
     models: [...models].sort(),
     reasons,

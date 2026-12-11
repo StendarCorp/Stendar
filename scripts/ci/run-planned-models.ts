@@ -9,7 +9,7 @@ import { reviewGit, reviewGitText } from './review-git.ts';
 
 const plan = Schema.decodeUnknownSync(
   Schema.Struct({
-    version: Schema.Literal(1),
+    version: Schema.Literal(2),
     base: Schema.String,
     head: Schema.String,
     models: Schema.Array(Schema.String),

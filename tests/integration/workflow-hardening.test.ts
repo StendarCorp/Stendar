@@ -718,8 +718,8 @@ describe('workflow security and required CI contracts', () => {
           `
           const [base, head] = process.argv.slice(2);
           console.log(JSON.stringify({
-            version: 1, base, head, mergeBase: base, verificationDepth: 1,
-            checks: ${JSON.stringify(queueChecks)}, models: [], reasons: [], wardenCount: 0,
+            version: 2, base, head, mergeBase: base, verificationDepth: 1,
+            checks: ${JSON.stringify(queueChecks)}, models: [], reasons: [], reviewerCount: 1, requiresFreshReview: false,
             ...${JSON.stringify(overrides)},
           }));
         `,
@@ -869,7 +869,11 @@ describe('workflow security and required CI contracts', () => {
       (event) => {
         const { base, head, tip, queueChecks, temp, writePolicy, git, commit, run } = fixture();
         git('checkout', '-q', '--detach', base);
-        writePolicy({ checks: [...queueChecks, 'installed-release'] });
+        writePolicy({
+          reviewerCount: 2,
+          requiresFreshReview: true,
+          checks: [...queueChecks, 'installed-release'],
+        });
         const main = commit('advance protected main');
         const [target, candidate] = event === 'pull_request' ? [head, tip] : [base, head];
         const result = run(target, candidate, main, event);
@@ -891,26 +895,37 @@ describe('workflow security and required CI contracts', () => {
       const ordinary = run(base, head);
       expect(ordinary.status, ordinary.stderr).toBe(0);
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=false\n');
-      writePolicy({ checks: [...queueChecks, 'installed-release'] });
+      writePolicy({
+        reviewerCount: 2,
+        requiresFreshReview: true,
+        checks: [...queueChecks, 'installed-release'],
+      });
       const selected = run(commit('require installation'), head);
       expect(selected.status, selected.stderr).toBe(0);
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
     });
 
-    it.each(['warden count', 'head pin', 'queue checks'] as const)(
-      'rejects a protected plan with invalid %s',
-      (field) => {
-        const { base, head, env, writePolicy, commit, run } = fixture();
-        const overrides = {
-          'warden count': { wardenCount: 9 },
-          'head pin': { head: base },
-          'queue checks': { checks: [] },
-        };
-        writePolicy(overrides[field]);
-        expect(run(commit('invalid plan'), head).status).not.toBe(0);
-        expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
-      },
-    );
+    it.each([
+      'legacy version',
+      'no reviewer',
+      'extra reviewers',
+      'fresh review flag',
+      'head pin',
+      'queue checks',
+    ] as const)('rejects a protected plan with invalid %s', (field) => {
+      const { base, head, env, writePolicy, commit, run } = fixture();
+      const overrides = {
+        'legacy version': { version: 1 },
+        'no reviewer': { reviewerCount: 0 },
+        'extra reviewers': { reviewerCount: 3 },
+        'fresh review flag': { requiresFreshReview: 'false' },
+        'head pin': { head: base },
+        'queue checks': { checks: [] },
+      };
+      writePolicy(overrides[field]);
+      expect(run(commit('invalid plan'), head).status).not.toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
+    });
 
     it.each(['ambiguous', 'unrelated'])('rejects %s protected ancestry', (ancestry) => {
       const { base, head, tip, env, git, commit, run } = fixture();

@@ -26,7 +26,7 @@ function containedIn(repo: string, older: string, newer: string) {
 
 function withinPlan(current: ReviewPlan, reviewed: ReviewPlan) {
   return (
-    current.wardenCount <= reviewed.wardenCount &&
+    current.reviewerCount <= reviewed.reviewerCount &&
     current.verificationDepth <= reviewed.verificationDepth &&
     current.checks.every((check) => reviewed.checks.includes(check)) &&
     current.models.every((model) => reviewed.models.includes(model))
@@ -103,11 +103,11 @@ function checkComparison(
       classification.mergeBase !== interval.base ||
       classification.head !== interval.head ||
       !isDeepStrictEqual(classification.targetContext, targetContext) ||
-      ![0, 1, 2].includes(classification.wardenCount)
+      typeof classification.requiresFreshReview !== 'boolean'
     )
       throw new ReviewRequired(unavailable);
-    if (classification.wardenCount !== 0)
-      throw new ReviewRequired('The net target change requires Warden review');
+    if (classification.requiresFreshReview)
+      throw new ReviewRequired('The net target change requires fresh review');
   }
   const delta = reviewDiff(repo, { base: mergeBase, head: current.head }, '--raw');
   if (!delta.length || !delta.equals(reviewDiff(repo, reviewedDelta, '--raw'))) {

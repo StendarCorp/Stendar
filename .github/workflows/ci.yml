@@ -123,9 +123,10 @@ jobs:
             bootstrap=false
             node scripts/ci/review-plan.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" --repo "$GITHUB_WORKSPACE" > "$plan"
             installed=$(jq -er --arg base "$TURBO_SCM_BASE" --arg head "$TURBO_SCM_HEAD" '
-              if .version == 1 and .base == $base and .head == $head
+              if .version == 2 and .base == $base and .head == $head
                 and (.verificationDepth | IN(1, 2, 3, 4))
-                and (.wardenCount | IN(0, 1, 2))
+                and (.reviewerCount | IN(1, 2))
+                and (.requiresFreshReview | type == "boolean")
                 and (.reasons | type == "array")
                 and (.checks | type == "array" and all(.[]; type == "string")
                   and contains(["queue-integration", "queue-source-end-states"]))

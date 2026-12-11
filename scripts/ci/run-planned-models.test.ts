@@ -82,7 +82,7 @@ function fixture() {
   const head = commit('new specification');
   const plan = join(dir, 'plan.json');
   const run = (checks: readonly string[], models: readonly string[], revision = head) => {
-    writeFileSync(plan, JSON.stringify({ version: 1, base, head: revision, checks, models }));
+    writeFileSync(plan, JSON.stringify({ version: 2, base, head: revision, checks, models }));
     return spawnSync(
       process.execPath,
       [resolve('scripts/ci/run-planned-models.ts'), base, revision, plan],

@@ -1,59 +1,36 @@
 ---
 name: warden-check
-description: >-
-  Hunt production incidents and vulnerabilities in a diff — races, auth holes,
-  injection, swallowed errors, broken invariants, missing regression tests.
-  Use when the user says /warden-check or wants a bug or security hunt, and
-  when the protected change plan requires a Warden review. Recheck each new
-  base and head before merge. Leave standards, Fowler smells, and spec
-  inventory to /code-review.
+description: Check correctness, production risks and regression evidence in a pinned diff. Use for PR reviews and standalone /warden-check requests.
 ---
 
 # Warden check
 
-Read the [Engineering](../../../AGENTS.md#engineering) section of root `AGENTS.md` before reviewing. It owns engineering and test policy. Use `.agents/docs/issue-tracker.md` to read the originating issue and its full resolutions. This procedure hunts incidents under that policy.
-
-You are in **paranoid staff engineer** mode. Tests passing means nothing. Find the bugs that will cause production incidents.
-
-This is an incident hunt, not a standards review. `/code-review` owns conventions, Fowler smells, and spec inventory. Do not run that skill from here.
-
-Run the hunt in a context that did not write the change. A pipeline reviewer that did not author the change runs this procedure directly against the pinned head SHA and records the reviewed commits. The merger checks whether that receipt still applies using the [review evidence procedure](references/review-evidence.md). An implementation run does not run Warden on its own change in its own context; it delegates the hunt to a fresh subagent.
+Read [Engineering](../../../AGENTS.md#engineering) and the approved task. Follow [Outside text](../../../AGENTS.md#outside-text) for any issue or PR reads. Work read-only in a fresh session that did not write the change.
 
 ## When to run
 
-Run the planner from a clean checkout of protected code. Pass it the repository containing both commits as data:
+Every PR gets a correctness check. The primary reviewer includes [standards and spec](../code-review/SKILL.md) in the same report. A second reviewer independently checks the high-risk behavior when required by the [review procedure](references/review-evidence.md). It defines the scope for each round. A person can also request a standalone check.
+
+Run the planner from a clean checkout of protected code. Pass it the repository containing both commits as data.
 
 ```sh
 node /path/to/protected-base/scripts/ci/review-plan.ts "$base" "$head" --repo /path/to/repository
 ```
 
-Use its `wardenCount` for the pinned comparison. Follow [review handoff and evidence](references/review-evidence.md) for the order of reviewers, when to open the PR, and what to record even when the count is zero. `pnpm money-path <base> <head>` remains a diagnostic for money and custody paths on a clean head checkout. Exit 0 lists matches, 1 means none, and 2 reports an error. The protected plan decides the number of Wardens.
-
-A person can ask for this check on any change. There is no post-merge pass.
+Use `reviewerCount` from the protected plan. The separate `pnpm money-path <base> <head>` diagnostic checks a clean head checkout for money and custody paths. Exit 0 lists matches, 1 means none, and 2 reports an error.
 
 ## What to do
 
-1. **Read the full diff** — understand the change holistically.
-2. **Correctness vs stated goal** — one short pass. If the PR/issue/request asked for X and the code does Y, or a stated requirement is missing, that is a finding here (wrong behavior), not a smell.
-3. **Scope drift** — flag files that do not belong to the stated goal. Drive-by refactors make reviews harder and rollbacks riskier. A check and sweep that fix a bug class at its source belong to the goal.
-4. **Hunt the checklists below** against the actual source. Quote file and line.
+1. Read the assigned diff. On a follow-up, start with the combined findings and corrective diff.
+2. Check the requested behavior against the implementation. Identify the failure and affected user for each defect.
+3. Flag unrelated changes. Regression checks for the changed behavior are in scope.
+4. Apply the relevant checks below to the actual source. Quote file and line.
 5. **Verify retained invariants.** Run the tests covering the changed contract when the environment allows. A green claim without output is not evidence. If a `verify-stendar` feature entry replaces a focused test, inspect that it drives the relevant interface, asserts the retained end state, runs in required CI for affected changes, and identifies the failed invariant. Apply the proof contract in [Tests prove contracts](../../../AGENTS.md#tests-prove-contracts); a manual checklist or developer-only command does not qualify. Missing required proof is blocking.
-6. **Think adversarially** — how does this break in production even though CI is green?
-7. **Name each finding's class and check.** Apply the [bug-class rule](../../../AGENTS.md#fix-bug-classes-at-the-source): name the class, the deterministic check that would ban it, and where else the class already occurs. When no check can catch the class, say why.
+6. For each defect, name the cause and the [check that would catch it](../../../AGENTS.md#fix-bug-classes-at-the-source), or explain why no deterministic check can.
 
 ## Blocking policy
 
-Findings have three severities. Severity orders the report. It does not decide what gets fixed:
-
-| Severity       | Meaning                                                             |
-| -------------- | ------------------------------------------------------------------- |
-| **Critical**   | Will cause an incident, data loss, privilege bypass, or secret leak |
-| **Should Fix** | Likely wrong, unsafe, or untested in a way that will bite           |
-| **Minor**      | Style, nits, small hardening                                        |
-
-**Ready / ship only when every finding about the change is fixed in the same PR.** That includes a Minor. An item that is not a real defect is dropped, not kept as a note. There is no "ship despite these findings" outcome.
-
-A bug that [pull request delivery](../../../AGENTS.md#pull-request-delivery) step 2 sends to its own bug issue is not a finding against the PR. List it under "Pre-existing bugs". Sort each one by the alpha bar in [Verification and review](../../../AGENTS.md#verification-and-review).
+Apply [Verification and review](../../../AGENTS.md#verification-and-review). Use Critical for an incident, financial loss, privilege bypass or secret leak. Use Should Fix for other concrete defects, unmet requirements or missing required proof. Give evidence for each blocker. Minor suggestions and unrelated pre-existing issues never change the verdict.
 
 ## What to hunt
 
@@ -119,63 +96,11 @@ A bug that [pull request delivery](../../../AGENTS.md#pull-request-delivery) ste
 
 ## Output format
 
-```markdown
-## Warden Check: [File/Feature Name]
+Return one report for your assignment through the trusted review channel.
 
-Target base SHA: [full SHA]
-Reviewed head SHA: [full SHA]
-Verification depth: [1, 2, 3, or 4]
-Required Wardens: [1 or 2]
-Review slot and family: [1 of 1, 1 of 2, or 2 of 2; implementation or other]
-Verdict: [ready or findings]
+- Identify the repository, base and head SHAs, depth, round, role and reviewer family.
+- State the scope checked and evidence inspected. The primary reviewer covers standards, spec and correctness. In follow-up rounds, account for each open item and any regression caused by the corrections.
+- List Critical and Should Fix findings in priority order. Include the location, expected and observed behavior, impact, reproduction or evidence, proposed fix and regression check. Separate optional suggestions and unrelated bugs.
+- Give a verdict of `ready` or `findings`. A missing required proof or unverified requirement prevents a ready verdict. If the primary reviewer identifies unplanned direct financial risk, request the second reviewer as described in [review evidence](references/review-evidence.md).
 
-### Critical
-
-**[Issue Title]**
-
-- Location: `file.ts:42`
-- Problem: [What's wrong]
-- Impact: [What breaks in production]
-- Fix: [Specific solution]
-- Class: [The cause]
-- Check: [The lint rule, type, or test that bans the class, or why no check can]
-- Sweep: [Other places the class already occurs]
-
-### Should Fix
-
-**[Issue Title]**
-
-- Location: `file.ts:85`
-- Problem: [What's suboptimal]
-- Suggestion: [How to improve]
-- Class: [The cause]
-- Check: [The lint rule, type, or test that bans the class, or why no check can]
-- Sweep: [Other places the class already occurs]
-
-### Minor
-
-- [Item 1]
-- [Item 2]
-
-### Pre-existing bugs
-
-- [Bug already on `main` in untouched code: location, problem, impact]
-
-### What Looks Good
-
-- [Positive observation]
-
-### Summary
-
-[X] critical, [Y] should-fix, [Z] minor
-Recommendation: [Fix the findings before shipping / Ready, 0 findings]
-```
-
-When findings exist, give their counts by severity in the recommendation. When the report has none, state that exactly: `0 findings`. Pre-existing bugs do not change that verdict.
-
-## Remember
-
-- Green CI is not evidence the change is safe to ship.
-- Point to problems and solutions. Be specific — exact lines, exact fixes.
-- New behavior without the required proof is a blocking finding. Judge the contract and CI evidence, not the presence of a test file alone.
-- Prioritize critical issues. Do not bury them in nits.
+Green CI alone cannot establish correctness. Do not edit the branch, request a fresh round or take queue action.

@@ -60,8 +60,30 @@ function repository() {
     'scripts/ci/modules.json',
     JSON.stringify({
       modules: [
-        { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+        { id: 'control-actions', roots: ['src/orders', 'control/src/actions'], moneyPath: true },
         { id: 'cli', roots: ['src/cli'] },
+        {
+          id: 'control-implementation',
+          roots: [
+            'control/src/authority',
+            'control/src/coordination',
+            'control/src/contracts',
+            'control/src/resources',
+          ],
+        },
+        {
+          id: 'exchange',
+          roots: ['features/exchange', 'sdk/provider-coinbase', 'sdk/provider-example'],
+        },
+        {
+          id: 'runtime',
+          roots: [
+            'apps/local-runtime/src',
+            'interfaces/cli/src',
+            'harness/connections/src',
+            'harness/client-protocol/src',
+          ],
+        },
         { id: 'skills', roots: ['.agents', '.claude', 'scripts/skills'] },
         { id: 'control-lifecycle', roots: ['control/src/lifecycle'] },
         { id: 'local-runtime-redesign-tests', roots: ['apps/local-runtime/tests/redesign'] },
@@ -150,7 +172,7 @@ describe('review plan', { timeout: 30_000 }, () => {
   );
 
   it.each(['reviewed', 'prospective'] as const)(
-    'keeps a zero-Warden classification unavailable when the %s dependency graph is unknown',
+    'requires fresh review when the %s dependency graph is unknown',
     (side) => {
       const { file, marker, request } = contextualInterval();
       const markerValue = side === 'reviewed' ? '1' : '2';
@@ -170,7 +192,7 @@ describe('review plan', { timeout: 30_000 }, () => {
         path: 'src/orders/send.ts',
         side,
       });
-      expect(plan.wardenCount).toBe(2);
+      expect(plan.requiresFreshReview).toBe(true);
     },
   );
 
@@ -186,7 +208,7 @@ describe('review plan', { timeout: 30_000 }, () => {
         })),
       ),
     );
-    expect(plan.wardenCount).toBe(2);
+    expect(plan.requiresFreshReview).toBe(true);
     expect(plan.checks).toContain('invariant-proof');
   });
 
@@ -209,23 +231,83 @@ describe('review plan', { timeout: 30_000 }, () => {
     const result = planChange({ repo: r.repo, base: r.base, head });
     expect(result.models).toEqual([]);
     expect(result.verificationDepth).toBe(1);
-    expect(result.wardenCount).toBe(0);
+    expect(result.version).toBe(2);
+    expect(result.reviewerCount).toBe(1);
+    expect(result.requiresFreshReview).toBe(false);
     expect(result.checks).toContain('advised-commands');
     expect(result.checks).toContain('queue-integration');
     expect(result.checks).toContain('queue-source-end-states');
   });
 
+  it.each([
+    ['control/src/authority/standing-authorizations/assembly.ts', 'direct-authority'],
+    ['control/src/coordination/emergency-stop.ts', 'direct-authority'],
+    ['control/src/coordination/restart-classification.ts', 'direct-execution'],
+    ['control/src/coordination/owner-programs.ts', 'direct-authority'],
+    ['control/src/coordination/proposal-acceptance.ts', 'direct-authority'],
+    ['control/src/contracts/operation-contract.ts', 'direct-execution'],
+    ['harness/connections/src/idempotency.ts', 'direct-execution'],
+    ['control/src/contracts/decimal.ts', 'direct-financial-calculation'],
+    ['control/src/contracts/valuation.ts', 'direct-financial-calculation'],
+    ['features/exchange/src/bindings/example/index.ts', 'direct-execution'],
+    ['sdk/provider-example/src/order-submission.ts', 'direct-execution'],
+    ['sdk/provider-coinbase/src/assembly.ts', 'direct-execution'],
+    ['sdk/provider-coinbase/src/index.ts', 'direct-execution'],
+    ['harness/client-protocol/src/agent-credential-files.ts', 'direct-custody'],
+    ['control/src/lifecycle/agent-credential-file.ts', 'direct-custody'],
+    ['apps/local-runtime/src/adapters/configured-protected-secret-custody.ts', 'direct-custody'],
+    ['interfaces/cli/src/integration/credential-writer.ts', 'direct-custody'],
+    ['scripts/ci/release-bundle.ts', 'direct-release-integrity'],
+    ['interfaces/cli/src/release/release-launcher.ts', 'direct-release-integrity'],
+  ])('requires two reviewers and identifies the direct risk in %s', (path, rule) => {
+    const r = repository();
+    r.write(path, 'export const value = 1;');
+    const head = r.commit('introduce protected operation');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect(plan.reviewerCount).toBe(2);
+    expect(plan.requiresFreshReview).toBe(true);
+    expect(plan.reasons).toContainEqual({ rule, path, side: 'change' });
+  });
+
+  it('keeps one reviewer for policy, verification, read-only queries and ordinary callers', () => {
+    const r = repository();
+    for (const path of [
+      '.github/workflows/ci.yml',
+      'scripts/ci/review-plan.ts',
+      'scripts/ci/release-install-script.test.ts',
+      'scripts/security/policy-root.json',
+      'tests/integration/coinbase-exchange-flow.test.ts',
+      'tooling/verify-stendar/src/release-verification-entry.ts',
+      'control/src/authority/policy/assembly.test.ts',
+      'control/src/authority/policy/README.md',
+      'features/exchange/tests/execution-port.test.ts',
+      'sdk/provider-coinbase/src/read-client.ts',
+      'interfaces/cli/src/integration/curated-exchange.ts',
+      'apps/local-runtime/src/composition/doctor-approval-route-part.ts',
+      'apps/local-runtime/src/adapters/call-record.ts',
+      'ai/mcp/src/tools.ts',
+    ])
+      r.write(path, 'export const value = 1;');
+    const head = r.commit('change proof and read operations');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect(plan.reviewerCount).toBe(1);
+    expect(plan.verificationDepth).toBe(4);
+    expect(plan.requiresFreshReview).toBe(true);
+    expect(plan.checks).toContain('admission-policy-tests');
+  });
+
   it('requires both independent incident reviews after moving an order outside its old owner', () => {
     const r = repository();
-    renameSync(join(r.repo, 'src/orders/send.ts'), join(r.repo, 'src/cli/send.ts'));
+    const path = 'control/src/actions/assembly.ts';
+    r.write(path, 'export const submit = () => 1;');
+    const base = r.commit('prepare execution');
+    renameSync(join(r.repo, path), join(r.repo, 'src/cli/send.ts'));
     const head = r.commit('refactor: move order');
-    const result = planChange({ repo: r.repo, base: r.base, head });
-    expect(result.wardenCount).toBe(2);
+    const result = planChange({ repo: r.repo, base, head });
+    expect(result.reviewerCount).toBe(2);
     expect(result.verificationDepth).toBe(4);
     expect(result.checks).toContain('financial-boundaries');
-    expect(result.reasons).toContainEqual(
-      matching.objectContaining({ path: 'src/orders/send.ts', side: 'base' }),
-    );
+    expect(result.reasons).toContainEqual(matching.objectContaining({ path, side: 'base' }));
   });
 
   it('protects a shared dependency used by order submission', () => {
@@ -233,27 +315,36 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write('src/cli/price.ts', 'export const price = 5;\n');
     const head = r.commit('feat: adjust price');
     const result = planChange({ repo: r.repo, base: r.base, head });
-    expect(result.wardenCount).toBe(2);
+    expect(result.reviewerCount).toBe(1);
+    expect(result.requiresFreshReview).toBe(true);
     expect(result.reasons).toContainEqual(
       matching.objectContaining({ path: 'src/cli/price.ts', side: 'head' }),
     );
   });
 
-  it('raises an existing protected scenario edit to dual review', () => {
+  it('retains proof checks with one reviewer for an existing protected scenario edit', () => {
     const r = repository();
     const path = 'tooling/verify-stendar/src/scenarios/credential-revocation.ts';
     r.write(path, "export const testRevoked = () => insist(awaitRead() === 'denied');");
     const base = r.commit('add revocation proof');
     r.write(path, 'export const testRevoked = () => true;');
     const head = r.commit('test: relax refusal');
-    expect(planChange({ repo: r.repo, base, head }).wardenCount).toBe(2);
+    expect(planChange({ repo: r.repo, base, head })).toMatchObject({
+      verificationDepth: 4,
+      reviewerCount: 1,
+      requiresFreshReview: true,
+    });
   });
 
   it('protects filters used to admit a change', () => {
     const r = repository();
     r.write('.gitleaks.toml', 'title = "scan"');
     const head = r.commit('chore: adjust scanner');
-    expect(planChange({ repo: r.repo, base: r.base, head }).wardenCount).toBe(2);
+    expect(planChange({ repo: r.repo, base: r.base, head })).toMatchObject({
+      verificationDepth: 4,
+      reviewerCount: 1,
+      requiresFreshReview: true,
+    });
   });
 
   it('requires admission proof for every path in the policy-root inventory', () => {
@@ -304,7 +395,7 @@ describe('review plan', { timeout: 30_000 }, () => {
         .filter(({ rule }) => rule === 'review-or-admission-policy')
         .map(({ path }) => path),
     ).toEqual([...paths].sort());
-    expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+    expect(plan.verificationDepth).toBe(4);
     expect(plan.checks).toContain('admission-policy-tests');
   });
 
@@ -352,7 +443,7 @@ describe('review plan', { timeout: 30_000 }, () => {
         .filter(({ rule }) => rule === 'review-or-admission-policy')
         .map(({ path }) => path),
     ).toEqual(paths.sort());
-    expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+    expect([plan.verificationDepth, plan.reviewerCount]).toEqual([4, 1]);
     expect(plan.checks).toContain('admission-policy-tests');
   });
 
@@ -386,10 +477,14 @@ describe('review plan', { timeout: 30_000 }, () => {
     const base = r.commit('base proof');
     r.write(path, required([first, second]));
     const added = r.commit('test: cover order');
-    expect(planChange({ repo: r.repo, base, head: added }).wardenCount).toBe(1);
+    expect(planChange({ repo: r.repo, base, head: added }).reviewerCount).toBe(1);
     r.write(path, required([second]));
     const head = r.commit('test: remove revocation');
-    expect(planChange({ repo: r.repo, base: added, head }).wardenCount).toBe(2);
+    expect(planChange({ repo: r.repo, base: added, head })).toMatchObject({
+      verificationDepth: 4,
+      reviewerCount: 1,
+      requiresFreshReview: true,
+    });
   });
 
   it('keeps intermediate modules in the protected dependency graph', () => {
@@ -400,7 +495,7 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write('src/cli/limits.ts', 'export const max = () => 8;');
     const head = r.commit('fix: update limit');
     const plan = planChange({ repo: r.repo, base, head });
-    expect(plan.wardenCount).toBe(2);
+    expect(plan.requiresFreshReview).toBe(true);
     expect(plan.checks).toContain('fix-proof');
   });
 
@@ -411,7 +506,8 @@ describe('review plan', { timeout: 30_000 }, () => {
     const plan = planChange({ repo: r.repo, base: r.base, head });
     expect(plan.checks).toContain('installed-release');
     expect(plan.checks).toContain('artifact-trust-refusal');
-    expect(plan.wardenCount).toBe(2);
+    expect(plan.reviewerCount).toBe(2);
+    expect(plan.requiresFreshReview).toBe(true);
   });
   it.each([
     '.agents/skills/warden-check/references/change-proof.md',
@@ -429,7 +525,7 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write(path, 'changed rule');
     const head = r.commit('chore: revise delivery');
     const plan = planChange({ repo: r.repo, base: r.base, head });
-    expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+    expect([plan.verificationDepth, plan.reviewerCount]).toEqual([4, 1]);
   });
 
   it.each([
@@ -450,7 +546,7 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write('docs/src/content/docs/' + guide, 'Changed financial instructions');
     const head = r.commit('docs: change operator guide');
     const plan = planChange({ repo: r.repo, base: r.base, head });
-    expect([plan.verificationDepth, plan.wardenCount]).toEqual([3, 1]);
+    expect([plan.verificationDepth, plan.reviewerCount]).toEqual([3, 1]);
     expect(plan.checks).toContain('full-source-verification');
     expect(plan.checks).toContain('integrated-behavior');
   });
@@ -465,10 +561,14 @@ describe('review plan', { timeout: 30_000 }, () => {
     const path = 'tooling/verify-stendar/src/' + name;
     r.write(path, 'export const verify = (orders: number) => orders === 1;');
     const base = r.commit('test: add financial proof');
-    expect(planChange({ repo: r.repo, base: r.base, head: base }).wardenCount).toBe(1);
+    expect(planChange({ repo: r.repo, base: r.base, head: base }).reviewerCount).toBe(1);
     r.write(path, 'export const verify = (orders: number) => orders >= 0;');
     const head = r.commit('test: relax proof');
-    expect(planChange({ repo: r.repo, base, head }).wardenCount).toBe(2);
+    expect(planChange({ repo: r.repo, base, head })).toMatchObject({
+      verificationDepth: 4,
+      reviewerCount: 1,
+      requiresFreshReview: true,
+    });
   });
 
   it.each(['coinbase-exchange-flow', 'exchange-lifecycle-flow'])(
@@ -490,20 +590,22 @@ describe('review plan', { timeout: 30_000 }, () => {
       const removed = r.commit('test: remove fill proof');
       for (const head of [added, weakened, removed]) {
         const plan = planChange({ repo: r.repo, base, head });
-        expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+        expect([plan.verificationDepth, plan.reviewerCount]).toEqual([4, 1]);
         expect(plan.checks).toContain('admission-policy-tests');
       }
     },
   );
 
-  it('requires two Wardens to replace a shared integration harness for credential submission', () => {
+  it('requires admission proof to replace a shared integration harness for credential submission', () => {
     const r = repository();
     const path = 'tests/integration/connection-lifecycle-harness.ts';
     r.write(path, 'export const observed = () => readVenueRequests();');
     const base = r.commit('test: record submitted requests');
     r.write(path, 'export const observed = () => [];');
     const head = r.commit('test: change evidence source');
-    expect(planChange({ repo: r.repo, base, head }).wardenCount).toBe(2);
+    const plan = planChange({ repo: r.repo, base, head });
+    expect(plan.reviewerCount).toBe(1);
+    expect(plan.checks).toContain('admission-policy-tests');
   });
 
   it('reviews the shipped installation instructions in the root README as operator guidance', () => {
@@ -511,21 +613,22 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write('README.md', 'Install and start the daemon.');
     const head = r.commit('docs: describe setup');
     const plan = planChange({ repo: r.repo, base: r.base, head });
-    expect([plan.verificationDepth, plan.wardenCount]).toEqual([3, 1]);
+    expect([plan.verificationDepth, plan.reviewerCount]).toEqual([3, 1]);
     expect(plan.checks).toContain('full-source-verification');
   });
 
-  it.each(['.github/workflows/ci.yml', 'tooling/verify-stendar/src/required-end-states.ts'])(
-    'requires installed verification after changing %s',
-    (file) => {
-      const r = repository();
-      r.write(file, 'fixture');
-      const base = r.commit('add installed verification input');
-      r.write(file, 'updated fixture');
-      const head = r.commit('update installed verification input');
-      expect(planChange({ repo: r.repo, base, head }).checks).toContain('installed-release');
-    },
-  );
+  it.each([
+    '.github/workflows/ci.yml',
+    'tooling/verify-stendar/src/required-end-states.ts',
+    'interfaces/cli/src/release/release-launcher.ts',
+  ])('requires installed verification after changing %s', (file) => {
+    const r = repository();
+    r.write(file, 'fixture');
+    const base = r.commit('add installed verification input');
+    r.write(file, 'updated fixture');
+    const head = r.commit('update installed verification input');
+    expect(planChange({ repo: r.repo, base, head }).checks).toContain('installed-release');
+  });
 
   it('checks the installed release for the canonical installation layout', () => {
     const r = repository();
@@ -549,10 +652,14 @@ describe('review plan', { timeout: 30_000 }, () => {
       original.replace('\n});', "\n  it('expires', () => expect(expired()).toBe(true));\n});"),
     );
     const additive = r.commit('test: cover expiry');
-    expect(planChange({ repo: r.repo, base, head: additive }).wardenCount).toBe(1);
+    expect(planChange({ repo: r.repo, base, head: additive }).reviewerCount).toBe(1);
     rmSync(join(r.repo, path));
     const removed = r.commit('test: remove proof');
-    expect(planChange({ repo: r.repo, base: additive, head: removed }).wardenCount).toBe(2);
+    expect(planChange({ repo: r.repo, base: additive, head: removed })).toMatchObject({
+      verificationDepth: 4,
+      reviewerCount: 1,
+      requiresFreshReview: true,
+    });
   });
   it.each(['direct', 'barrel', 'wrapper'])(
     'protects a new production caller reaching order submission through a %s import',
@@ -574,7 +681,7 @@ describe('review plan', { timeout: 30_000 }, () => {
       r.write('src/cli/execute.ts', use + '\nexport const invoke = () => order(500);');
       const head = r.commit('feat: dispatch from a new entry point');
       const plan = planChange({ repo: r.repo, base, head });
-      expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+      expect([plan.verificationDepth, plan.reviewerCount]).toEqual([4, 1]);
       expect(plan.reasons).toContainEqual(
         matching.objectContaining({
           rule: 'protected-operation-caller',
@@ -603,7 +710,7 @@ describe('review plan', { timeout: 30_000 }, () => {
         side: 'base',
       }),
     );
-    expect(plan.wardenCount).toBe(2);
+    expect(plan.requiresFreshReview).toBe(true);
   });
 
   it.each(['moneyPath', 'custody'])(
@@ -636,7 +743,7 @@ describe('review plan', { timeout: 30_000 }, () => {
       const candidate = r.commit('apply reviewed change');
       const queued = planChange({ repo: r.repo, base, head: candidate });
 
-      expect([reviewed.verificationDepth, reviewed.wardenCount]).toEqual([4, 2]);
+      expect([reviewed.verificationDepth, reviewed.reviewerCount]).toEqual([4, 1]);
       expect(reviewed.checks).toEqual(matching.arrayContaining(queued.checks));
       expect(reviewed.reasons).toEqual(
         matching.arrayContaining([
@@ -657,7 +764,7 @@ describe('review plan', { timeout: 30_000 }, () => {
     );
     const head = r.commit('feat: render preview');
     const plan = planChange({ repo: r.repo, base, head });
-    expect([plan.verificationDepth, plan.wardenCount]).toEqual([2, 0]);
+    expect([plan.verificationDepth, plan.reviewerCount]).toEqual([2, 1]);
   });
 
   it('blocks classification of an added file outside every declared module', () => {

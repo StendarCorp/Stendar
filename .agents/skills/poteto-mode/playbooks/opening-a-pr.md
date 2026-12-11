@@ -6,4 +6,4 @@ Work from a git worktree off trunk, and keep unrelated work out of it. Rebase in
 
 Title: `type(scope): subject`, naming a real symbol when one carries the change. Body: a one-minute briefing that follows `.github/PULL_REQUEST_TEMPLATE.md` and the description rules in `AGENTS.md` under "Pull request delivery".
 
-Stack follow-ups by base branch. Follow steps 2 and 3 of [Pull request delivery](../../../../AGENTS.md#pull-request-delivery) for fresh **code-review** sessions, the implementation-family **warden-check** when required, verification, and opening one ready PR. If a different family still owes a Warden, deliver the open PR and its pinned revisions to that reviewer. Record the pending slot on the PR. A merge requires every pass. Opening a PR does not start a babysit.
+Stack follow-ups by base branch. Follow steps 2 and 3 of [Pull request delivery](../../../../AGENTS.md#pull-request-delivery) to verify the change, open one ready PR and request review. The implementer retains ownership through merge. Reuse the same private review task for corrections and respect the round limit. Opening a PR does not start a babysit.

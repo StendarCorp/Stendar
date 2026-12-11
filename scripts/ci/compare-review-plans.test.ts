@@ -155,9 +155,10 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
   it('rejects false claims about either comparison in the reviewed record or CI artifacts', () => {
     const { reviewed, base, head, candidate, subject, pr, artifact } = fixture();
     for (const replacement of [
-      { ...reviewed, version: 2 },
+      { ...reviewed, version: 1 },
       { ...reviewed, head: base },
-      { ...reviewed, wardenCount: 1 },
+      { ...reviewed, reviewerCount: 2 },
+      { ...reviewed, requiresFreshReview: true },
       { ...reviewed, verificationDepth: 2 },
       { ...reviewed, checks: [] },
       { ...reviewed, models: ['Pairing.tla'] },
@@ -183,7 +184,8 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
     write('AGENTS.md', 'Add an admission policy.\n');
     const expanded = commit('change queue scope');
     const largerPlan = planChange({ repo, base, head: expanded });
-    expect(largerPlan.wardenCount).toBeGreaterThan(reviewed.wardenCount);
+    expect(largerPlan.reviewerCount).toBe(1);
+    expect(largerPlan.verificationDepth).toBeGreaterThan(reviewed.verificationDepth);
     artifact('queue.json', largerPlan);
     expect(() => compareReviewPlans(['queue', ...subject, expanded, queue])).toThrow(
       'paths, modes or contents changed',
@@ -243,9 +245,23 @@ describe('review carry-over', { timeout: 30_000 }, () => {
     });
   });
 
+  it('refuses an extra reviewer obligation even if verification depth stays the same', () => {
+    const { repo, ancestor, base, head } = fixture();
+    const result = compareReviewPlans(['carry', repo, ancestor, head, base, head], {
+      plan: (request) => {
+        const plan = planChange(request);
+        return request.base === base ? { ...plan, reviewerCount: 2 } : plan;
+      },
+    });
+    expect(result).toEqual({
+      eligible: false,
+      reason: 'The change requires additional verification or review',
+    });
+  });
+
   it('retains the original assessment across an unrelated target change and clean merge', () => {
     const { repo, git, head, ancestor, base, artifact, candidate, queue } = fixture();
-    expect(planChange({ repo, base: ancestor, head: base }).wardenCount).toBe(0);
+    expect(planChange({ repo, base: ancestor, head: base }).requiresFreshReview).toBe(false);
     git('switch', '--detach', head);
     git('merge', '--no-ff', '-m', 'merge target', base);
     const refreshed = git('rev-parse', 'HEAD');
@@ -291,7 +307,7 @@ describe('review carry-over', { timeout: 30_000 }, () => {
     ).toMatchObject({ eligible: false });
   });
 
-  it('refuses a net target change that still requires a Warden', () => {
+  it('refuses a net target change that changes a financial operation', () => {
     const { repo, git, base, head, write, commit } = fixture();
     git('switch', '--detach', base);
     write('src/orders/pay.ts', 'export const pay = true;');
@@ -384,7 +400,7 @@ describe('queue rebuild', { timeout: 30_000 }, () => {
 });
 
 describe('review and verification outcomes', { timeout: 30_000 }, () => {
-  it('requires new reviews when the real queue base acquired a Warden obligation', () => {
+  it('requires new reviews when the real queue base changed a financial operation', () => {
     const { git, base, head, write, commit, guide, subject, artifact, repo } = fixture();
     git('switch', '--detach', base);
     write('src/orders/pay.ts', 'export const pay = true;');
@@ -418,7 +434,7 @@ describe('protected policy changes', { timeout: 30_000 }, () => {
     const advanced = commit('update agent settings');
     expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
       eligible: false,
-      reason: 'The net target change requires Warden review',
+      reason: 'The net target change requires fresh review',
     });
   });
 
