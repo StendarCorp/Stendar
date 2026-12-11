@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
@@ -10,14 +10,16 @@ import { posixWord } from '../../control/src/contracts/shell-words.ts';
 import { deriveCiWorkflows, workspaceManifests } from '../ci/repository-facts.ts';
 import { isDirectInvocation, reportViolations } from './yaml-config.ts';
 
-function trackedWorkflowScripts(root: string): Set<string> {
+function trackedWorkflowFiles(root: string) {
   const index = execFileSync('git', ['ls-files', '--stage', '-z'], { cwd: root, encoding: 'utf8' });
   const scripts = new Set<string>();
+  const manifestDirectories = new Set<string>();
   for (const record of index.split('\0')) {
     const file = record.slice(record.indexOf('\t') + 1);
+    if (posix.basename(file) === 'package.json') manifestDirectories.add(posix.dirname(file));
     if (record.startsWith('100755 ') || /\.(?:[cm]?[jt]sx?|sh|py)$/u.test(file)) scripts.add(file);
   }
-  return scripts;
+  return { scripts, manifestDirectories };
 }
 
 type Packages = ReadonlyMap<
@@ -153,14 +155,31 @@ export function workflowScriptReferences(
   scripts: ReadonlySet<string>,
   packages: Packages = new Map(),
   planTurbo?: ReturnType<typeof turboPlanner>,
+  scriptsAt = (directory: string) => packages.get(directory)?.scripts,
 ): string[] {
   const files = new Set<string>();
   const active = new Set<string>();
   const dynamicDirectory = /[$`*?[]|(?:^|\/)~(?:\/|$)/u;
+  function nearestManifest(directory: string) {
+    if (
+      dynamicDirectory.test(directory) ||
+      posix.isAbsolute(directory) ||
+      directory === '..' ||
+      directory.startsWith('../')
+    )
+      return;
+    for (let owner = directory; ; owner = posix.dirname(owner)) {
+      const entries = scriptsAt(owner);
+      if (entries) return { owner, entries };
+      if (owner === '.') return;
+    }
+  }
   function scan(command: string, dir: string): void {
     function visit(node: SyntaxNode, dirs: string[]): string[] {
       if (node.type === 'Command' && node.name) {
-        forEachChild(node, (child) => visit(child, dirs));
+        forEachChild(node, (child) => {
+          visit(child, dirs);
+        });
         const args = node.args.map((arg) => (arg.type === 'Word' ? arg.value : arg.text));
         if (node.name.value === 'cd') {
           while (['--', '-L', '-P'].includes(args[0] ?? '')) args.shift();
@@ -191,12 +210,14 @@ export function workflowScriptReferences(
     visit(parse(command), [dir]);
   }
   function runScript(path: string, script: string, args: readonly string[]): void {
-    const manifest = packages.get(path);
-    const body = manifest && Object.hasOwn(manifest.scripts, script) && manifest.scripts[script];
-    const key = path + '/' + script;
+    if (dynamicDirectory.test(path)) throw new Error('Unresolved working directory for ' + script);
+    const manifest = nearestManifest(path);
+    if (!manifest || !Object.hasOwn(manifest.entries, script)) return;
+    const body = manifest.entries[script];
+    const key = manifest.owner + '/' + script;
     if (body && !active.has(key)) {
       active.add(key);
-      scan([body, ...args.map(posixWord)].join(' '), path);
+      scan([body, ...args.map(posixWord)].join(' '), manifest.owner);
       active.delete(key);
     }
   }
@@ -236,7 +257,8 @@ export function workflowScriptReferences(
       const script = words.shift();
       if (!script) return;
       const packageScript =
-        explicit || dirs.some((path) => Object.hasOwn(packages.get(path)?.scripts ?? {}, script));
+        explicit ||
+        dirs.some((path) => Object.hasOwn(nearestManifest(path)?.entries ?? {}, script));
       if (!packageScript && ['audit', 'install', 'store'].includes(script)) return;
       if (dirs.some((path) => dynamicDirectory.test(path)))
         throw new Error('Unresolved working directory for pnpm ' + script);
@@ -316,8 +338,24 @@ export function workflowScriptInventoryIssues(root: string): string[] {
   const { protectedPaths } = Schema.decodeUnknownSync(
     Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
   )(JSON.parse(readFileSync(join(root, 'scripts/security/policy-root.json'), 'utf8')));
-  const scripts = trackedWorkflowScripts(root);
+  const { scripts, manifestDirectories } = trackedWorkflowFiles(root);
   const packages = workspaceManifests(root);
+  const scriptTables = new Map([...packages].map(([path, pkg]) => [path, pkg.scripts]));
+  const decodeScripts = Schema.decodeUnknownSync(
+    Schema.Struct({ scripts: Schema.optional(Schema.Record(Schema.String, Schema.String)) }),
+  );
+  function scriptsAt(directory: string) {
+    if (!scriptTables.has(directory) && manifestDirectories.has(directory)) {
+      const file = join(root, directory, 'package.json');
+      if (!lstatSync(file).isFile())
+        throw new Error('Expected a regular package manifest at ' + directory);
+      scriptTables.set(
+        directory,
+        decodeScripts(JSON.parse(readFileSync(file, 'utf8'))).scripts ?? {},
+      );
+    }
+    return scriptTables.get(directory);
+  }
   const planTurbo = turboPlanner(root);
   const missing = new Set<string>();
   const unresolved: string[] = [];
@@ -331,6 +369,7 @@ export function workflowScriptInventoryIssues(root: string): string[] {
             scripts,
             packages,
             planTurbo,
+            scriptsAt,
           )) {
             if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
           }
