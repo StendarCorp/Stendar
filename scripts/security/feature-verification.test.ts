@@ -330,7 +330,7 @@ describe('feature changes the runtime verifier must cover', () => {
         repo.write(
           scenario,
           `${prefix}
-        export const demoScenario = { phases: { mutation: async (ctx) => {
+        export const demoScenario = { name: "demo", phases: { mutation: async (ctx) => {
           await ${name}(ctx);
           return ${name}(ctx);
         } } };`,
@@ -359,7 +359,10 @@ describe('feature changes the runtime verifier must cover', () => {
   ])('compares %s package imports by the selected API', (_kind, declaration, call) => {
     const repo = repository();
     const phase = (alias: string, specifier: string) =>
-      [declaration, 'export const demoScenario = { phases: { mutation: ctx => ' + call + ' } };']
+      [
+        declaration,
+        'export const demoScenario = { name: "demo", phases: { mutation: ctx => ' + call + ' } };',
+      ]
         .join('\n')
         .replaceAll('ALIAS', alias)
         .replace('PACKAGE', specifier);
@@ -410,7 +413,7 @@ describe('feature changes the runtime verifier must cover', () => {
           scenario,
           (
             declaration +
-            '\nexport const demoScenario = { phases: { mutation: ctx => ' +
+            '\nexport const demoScenario = { name: "demo", phases: { mutation: ctx => ' +
             access +
             '(ctx) } };'
           ).replaceAll('ALIAS', alias),
@@ -434,7 +437,7 @@ describe('feature changes the runtime verifier must cover', () => {
     const helper = 'tooling/verify-stendar/src/exercise.ts';
     repo.write(
       scenario,
-      "import commands from '../exercise.js';\nexport const demoScenario = { phases: { mutation: ctx => [commands.inspect(ctx), commands['verify'](ctx)] } };",
+      "import commands from '../exercise.js';\nexport const demoScenario = { name: 'demo', phases: { mutation: ctx => [commands.inspect(ctx), commands['verify'](ctx)] } };",
     );
     const source = (
       other: string,
@@ -457,7 +460,7 @@ describe('feature changes the runtime verifier must cover', () => {
     const helper = 'tooling/verify-stendar/src/exercise.ts';
     repo.write(
       scenario,
-      "import { commands } from '../exercise.js';\nexport const demoScenario = { phases: { mutation: ctx => commands.inspect(ctx) } };",
+      "import { commands } from '../exercise.js';\nexport const demoScenario = { name: 'demo', phases: { mutation: ctx => commands.inspect(ctx) } };",
     );
     const source = (command: string) => `function read(ctx) { return ctx.runCli([this.command]); }
       export const commands = { inspect: read, command: '${command}' };`;
@@ -478,7 +481,6 @@ describe('feature changes the runtime verifier must cover', () => {
       const otherRegistration = "import { demoScenario as other } from './other.js';";
       if (kind === 'move') {
         rmSync(join(repo.cwd, scenario));
-        rmSync(join(repo.cwd, featureMap));
         repo.write(registry, otherRegistration + '\nexport const productionScenarios = [other];');
       } else {
         repo.write(
@@ -493,7 +495,7 @@ describe('feature changes the runtime verifier must cover', () => {
           ? originalScenario
           : originalScenario.replace("name: 'demo'", "name: 'other'");
       repo.write(other, source);
-      repo.write(otherMap, '# Other\nCheck the new flag.\n');
+      repo.write(kind === 'move' ? featureMap : otherMap, '# Other\nCheck the new flag.\n');
       repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
       expect(repo.check(repo.commit())).toMatchObject({
         changedScenarios: [],
@@ -503,6 +505,62 @@ describe('feature changes the runtime verifier must cover', () => {
       expect(repo.check(repo.commit())).toMatchObject({ changedScenarios: [other], failures: [] });
     },
   );
+
+  it('matches registered scenario names after swapping two source files', () => {
+    const repo = repository();
+    const spare = scenario.replace('demo.ts', 'spare.ts');
+    const spareSource = originalScenario
+      .replace("name: 'demo'", "name: 'spare'")
+      .replace("['status']", "['doctor']");
+    const entries = (first: string, second: string) =>
+      `import { demoScenario as demo } from './${first}.js';
+       import { demoScenario as spare } from './${second}.js';
+       export const productionScenarios = [demo, spare];`;
+    repo.write(spare, spareSource);
+    repo.write(registry, entries('demo', 'spare'));
+    const base = repo.commit();
+    repo.write(scenario, spareSource);
+    repo.write(spare, originalScenario);
+    repo.write(registry, entries('spare', 'demo'));
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck the new flag.\n');
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [],
+      failures: [matching.any(String)],
+    });
+    repo.write(spare, originalScenario.replace("['status']", "['--demo-mode']"));
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [spare],
+      failures: [],
+    });
+  });
+
+  it('compares a selected local property by value and preserves observable keys', () => {
+    const repo = repository();
+    const phase = (member: string, value: string, output = 'artifact') =>
+      `const files = { ${member}: '${value}' };
+       export const demoScenario = { name: 'demo', phases: { mutation: ctx =>
+         ctx.write({ ${output}: files.${member} }) } };`;
+    repo.write(scenario, phase('install', 'report.json'));
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(featureMap, '# Demo\nCheck the receipt.\n');
+    repo.write(scenario, phase('installerReport', 'report.json'));
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [],
+      failures: [matching.any(String)],
+    });
+    repo.write(scenario, phase('installerReport', 'new.json'));
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [scenario],
+      failures: [],
+    });
+    repo.write(scenario, phase('installerReport', 'report.json', 'receipt'));
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [scenario],
+      failures: [],
+    });
+  });
 
   it('compares an existing scenario with its own earlier phase', () => {
     const repo = repository();
@@ -532,7 +590,7 @@ describe('feature changes the runtime verifier must cover', () => {
     const repo = repository();
     const phase = (name: string, property: string, command = 'status') =>
       `const ${name} = (ctx) => ctx.runCli(['${command}']);
-       export const demoScenario = { phases: { ${property} } };`;
+       export const demoScenario = { name: 'demo', phases: { ${property} } };`;
     repo.write(scenario, phase('mutation', 'mutation'));
     const base = repo.commit();
     repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
@@ -553,7 +611,7 @@ describe('feature changes the runtime verifier must cover', () => {
         kind === 'function'
           ? `function ${name}(input) { return ctx.runCli(['${command}', input]); }`
           : `const ${name} = (input) => ctx.runCli(['${command}', input]);`;
-      return `export const demoScenario = { phases: { mutation: ctx => {
+      return `export const demoScenario = { name: 'demo', phases: { mutation: ctx => {
         ${definition}
         return ${name}('verify');
       } } };`;
@@ -571,7 +629,7 @@ describe('feature changes the runtime verifier must cover', () => {
   it('ignores a module binding shadowed by a phase parameter', () => {
     const repo = repository();
     const phase = `const verifyAudit = ctx => ctx.runCli(['audit']);
-      export const demoScenario = { phases: { mutation: (ctx) =>
+      export const demoScenario = { name: "demo", phases: { mutation: (ctx) =>
         ctx.checks.map(verifyAudit => verifyAudit(ctx)) } };`;
     repo.write(scenario, phase);
     const base = repo.commit();

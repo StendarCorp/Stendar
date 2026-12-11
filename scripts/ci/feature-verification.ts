@@ -116,12 +116,14 @@ const isJsDoc = (node: ts.Node): boolean =>
 function canonicalText(
   node: ts.Node,
   source: ts.SourceFile,
+  resolvedSelectors?: ReadonlySet<ts.Node>,
   reference?: (identifier: ts.Identifier) => string | undefined,
 ): string {
-  const declarationName = ts.isFunctionDeclaration(node) ? node.name : undefined;
+  const declarationName =
+    ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) ? node.name : undefined;
   const tokens: { readonly kind: ts.SyntaxKind; readonly text: string }[] = [];
   const read = (current: ts.Node): void => {
-    if (current === declarationName || isJsDoc(current)) return;
+    if (current === declarationName || isJsDoc(current) || resolvedSelectors?.has(current)) return;
     const children = current.getChildren(source);
     if (children.length > 0) {
       children.forEach(read);
@@ -576,6 +578,7 @@ function selectedValue(
   checker: ts.TypeChecker,
   identifier: ts.Identifier,
   initial: ts.Node,
+  resolvedSelectors: Set<ts.Node>,
 ): ts.Node {
   let value = initial;
   let receiver: ts.Node = identifier;
@@ -613,6 +616,8 @@ function selectedValue(
         member = short && symbolValue(checker, short);
       }
       if (!member || mentionsReceiver(dereference(checker, member))) break;
+      for (const token of access.getChildren())
+        if (token !== receiver) resolvedSelectors.add(token);
       value = member;
     } else break;
     receiver = access;
@@ -620,25 +625,40 @@ function selectedValue(
   return value;
 }
 
-function scenarioBody(program: ts.Program, path: string, exported: string): string | undefined {
+interface ScenarioBody {
+  readonly name: string;
+  readonly path: string;
+  readonly body: string;
+}
+
+function scenarioBody(
+  program: ts.Program,
+  path: string,
+  exported: string,
+): ScenarioBody | undefined {
   const checker = program.getTypeChecker();
   const source = program.getSourceFile(path);
   const owner = source && checker.getSymbolAtLocation(source);
   const symbol = owner && checker.getExportsOfModule(owner).find((item) => item.name === exported);
   const scenario = symbol && symbolValue(checker, symbol);
-  const phases =
-    scenario && ts.isObjectLiteralExpression(scenario)
-      ? scenario.properties.find((prop) => prop.name && nameOf(prop.name) === 'phases')
-      : undefined;
-  if (!phases) return undefined;
+  if (!scenario || !ts.isObjectLiteralExpression(scenario)) return undefined;
+  const field = (key: string) =>
+    scenario.properties.find((prop) => prop.name && nameOf(prop.name) === key);
+  const nameField = field('name');
+  const name =
+    nameField && ts.isPropertyAssignment(nameField) && dereference(checker, nameField.initializer);
+  const phases = field('phases');
+  if (!name || !ts.isStringLiteralLike(name) || posix.basename(name.text) !== name.text || !phases)
+    return undefined;
 
   const bindings: ts.Node[] = [phases];
   const slots = new Map<ts.Node, number>();
   const bodies: string[] = [];
   for (const node of bindings) {
+    const resolvedSelectors = new Set<ts.Node>();
     const locals = new Map<ts.Symbol, number>();
     bodies.push(
-      canonicalText(node, node.getSourceFile(), (identifier) => {
+      canonicalText(node, node.getSourceFile(), resolvedSelectors, (identifier) => {
         const { parent } = identifier;
         if (
           ((ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
@@ -664,7 +684,7 @@ function scenarioBody(program: ts.Program, path: string, exported: string): stri
           return '@local' + slot;
         }
         const bound = symbolValue(checker, symbol);
-        const value = bound && selectedValue(checker, identifier, bound);
+        const value = bound && selectedValue(checker, identifier, bound, resolvedSelectors);
         if (!value) return importIdentity(symbol);
         let slot = slots.get(value);
         if (slot === undefined) {
@@ -676,14 +696,14 @@ function scenarioBody(program: ts.Program, path: string, exported: string): stri
       }),
     );
   }
-  return JSON.stringify(bodies);
+  return { path, name: name.text, body: JSON.stringify(bodies) };
 }
 
 function changedScenarioBodies(
   before: Revision,
   after: Revision,
   changedPaths: readonly string[],
-): string[] {
+): ScenarioBody[] {
   const root = posix.dirname(policy.scenarioRoot);
   if (!changedPaths.some((file) => contains(root, file) && file.endsWith('.ts'))) return [];
   const previousRegistry = registeredScenarios(before);
@@ -692,17 +712,23 @@ function changedScenarioBodies(
     ...new Set([...previousRegistry.keys(), ...registry.keys()]),
   ]);
   const newModules = phaseProgram(after, root, [...registry.keys()]);
-  const previousPhases = new Map(
-    [...previousRegistry].map(
-      ([path, exported]) => [path, scenarioBody(oldModules, path, exported)] as const,
-    ),
-  );
+  const previousPhases = new Map<string, string>();
+  for (const [path, exported] of previousRegistry) {
+    const prior = scenarioBody(oldModules, path, exported);
+    if (prior) previousPhases.set(prior.name, prior.body);
+  }
   const knownPhases = new Set(previousPhases.values());
   return [...registry].flatMap(([path, exported]) => {
-    const body = scenarioBody(newModules, path, exported);
-    if (body === undefined || (!previousRegistry.has(path) && knownPhases.has(body))) return [];
-    const previous = previousPhases.get(path) ?? scenarioBody(oldModules, path, exported);
-    return body === previous ? [] : [path];
+    const current = scenarioBody(newModules, path, exported);
+    if (!current) return [];
+    const prior = previousPhases.get(current.name);
+    if (prior !== undefined) return prior === current.body ? [] : [current];
+    if (
+      knownPhases.has(current.body) ||
+      scenarioBody(oldModules, path, exported)?.body === current.body
+    )
+      return [];
+    return [current];
   });
 }
 
@@ -728,14 +754,13 @@ export function runFeatureVerificationCheck({
   });
   const changes = featureChanges({ changedPaths, before, after });
   const exemptions = changeTrailerValues(cwd, base, head, policy.exemptionTrailer, queuedSquash);
-  const changedScenarios =
+  const updated =
     changes.length === 0
       ? []
       : changedScenarioBodies({ cwd, commit: mergeBase }, { cwd, commit: head }, changedPaths);
-  const documented = changedScenarios.some((scenario) => {
-    const map = scenario
-      .replace(policy.scenarioRoot + '/', policy.featureMapRoot + '/')
-      .replace(/\.ts$/u, '.md');
+  const changedScenarios = updated.map(({ path }) => path);
+  const documented = updated.some(({ name }) => {
+    const map = policy.featureMapRoot + '/' + name + '.md';
     return changedPaths.includes(map) && Boolean(readAt({ cwd, commit: head }, map)?.trim());
   });
   const failures =
