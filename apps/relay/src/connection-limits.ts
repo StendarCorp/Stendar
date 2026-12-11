@@ -113,11 +113,11 @@ export const connectionLimits = (options: {
     const forwarded = request.headers['x-forwarded-for'];
     const hops = (Array.isArray(forwarded) ? forwarded.join(',') : (forwarded ?? ''))
       .split(',')
-      .map((hop) => hop.trim());
+      .map((hop) => hop.replace(/^[ \t]+|[ \t]+$/gu, ''));
     let address = request.socket.remoteAddress ?? '';
     while (isTrustedProxy(address)) {
       const hop = hops.pop();
-      if (hop === undefined || isIP(hop) === 0) break;
+      if (hop === undefined || isIP(hop) === 0 || hop.includes('%')) break;
       address = hop;
     }
     return address;
