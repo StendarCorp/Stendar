@@ -64,6 +64,15 @@ function turboPlanner(root: string) {
   const binary = fileURLToPath(
     new URL(turboManifest.bin.turbo, import.meta.resolve('turbo/package.json')),
   );
+  const turbo = (args: string[], directory: string) =>
+    execFileSync(process.execPath, [binary, ...args], {
+      cwd: join(root, directory),
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, TURBO_TELEMETRY_DISABLED: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  let valueOptions: Set<string> | undefined;
   const cache = new Map<string, ReturnType<typeof decodeTurboPlan>>();
   return (words: string[], directory: string) => {
     if (words[0] === 'run') words.shift();
@@ -75,8 +84,19 @@ function turboPlanner(root: string) {
       const word = options[i]!;
       if (word === '--filter' || word === '-F') filters.push(options[++i] ?? '');
       else if (word.startsWith('--filter=')) filters.push(word.slice(9));
-      else if (word === '--concurrency') i++;
-      else if (!word.startsWith('-') && /^[\w@/#.:-]+$/u.test(word)) tasks.push(word);
+      else if (
+        word.startsWith('-') &&
+        !word.includes('=') &&
+        options[i + 1] &&
+        !options[i + 1]!.startsWith('-')
+      ) {
+        valueOptions ??= new Set(
+          [...turbo(['run', '--help'], '.').matchAll(/^[ \t]*(?:-\w, )?(--[\w-]+) \[?</gmu)].map(
+            (match) => match[1]!,
+          ),
+        );
+        if (valueOptions.has(word)) i++;
+      } else if (!word.startsWith('-') && /^[\w@/#.:-]+$/u.test(word)) tasks.push(word);
     }
     if (!tasks.length) throw new Error('Expected a literal Turbo task name');
     const planAllCandidateWorkspaces = filters.some((filter) => /[`$]/u.test(filter));
@@ -93,14 +113,7 @@ function turboPlanner(root: string) {
     const key = JSON.stringify([directory, args]);
     let plan = cache.get(key);
     if (!plan) {
-      const stdout = execFileSync(process.execPath, [binary, ...args], {
-        cwd: join(root, directory),
-        encoding: 'utf8',
-        env: { PATH: process.env.PATH, TURBO_TELEMETRY_DISABLED: '1' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-        maxBuffer: 64 * 1024 * 1024,
-      });
-      plan = decodeTurboPlan(JSON.parse(stdout));
+      plan = decodeTurboPlan(JSON.parse(turbo(args, directory)));
       cache.set(key, plan);
     }
     return plan.tasks;

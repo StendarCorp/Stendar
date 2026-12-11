@@ -131,10 +131,10 @@ describe('workflow script inventory', () => {
       ]);
       for (const [run, expected] of [
         [
-          'pnpm turbo run build --filter=@fixture/a verify',
+          'pnpm turbo run build --output-logs errors-only --filter=@fixture/a verify',
           ['packages/a/build.ts', 'packages/a/verify.ts'],
         ],
-        ['pnpm turbo run --filter @fixture/a build', ['packages/a/build.ts']],
+        ['pnpm turbo run --log-order grouped --filter @fixture/a build', ['packages/a/build.ts']],
       ] as const) {
         writeFileSync(
           join(root, '.github/workflows/ci.yml'),

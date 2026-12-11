@@ -1049,11 +1049,14 @@ interface ReviewBoundary {
   readonly indent: string;
   readonly ends: (line: string) => boolean;
   readonly ambiguous?: boolean;
+  readonly htmlComment?: boolean;
 }
+
+const htmlCommentEnd = /--!?>/u;
 
 const delimitedHtml = [
   [/^<(?:pre|script|style|textarea)(?=[ \t>]|$)/iu, /<\/(?:pre|script|style|textarea)>/iu],
-  [/^<!--/u, /-->/u],
+  [/^<!--/u, htmlCommentEnd],
   [/^<\?/u, /\?>/u],
   [/^<!\[CDATA\[/u, /\]\]>/u],
   [/^<![A-Z]/u, />/u],
@@ -1074,7 +1077,13 @@ function outsideBlock(line: string): ReviewBoundary | undefined {
     };
   for (const [open, close] of delimitedHtml) {
     if (open.test(start))
-      return close.test(start) ? undefined : { indent, ends: (candidate) => close.test(candidate) };
+      return close.test(start)
+        ? undefined
+        : {
+            indent,
+            htmlComment: close === htmlCommentEnd,
+            ends: (candidate) => close.test(candidate),
+          };
   }
   if (/^<\/?[a-z]/iu.test(start))
     return { indent, ends: (candidate) => BLANK_LINE.test(candidate), ambiguous: true };
@@ -1107,6 +1116,13 @@ function readReviewedPatches(
     const location = 'SECURITY.md:' + (index + 1) + ': ';
     if (!sectionLine && /[\u0000\r\u0085\u2028\u2029\uFEFF\uFFFD]/u.test(line))
       return { refusal: location + 'ambiguous character before the Dependency reviews heading' };
+    if (
+      (block?.htmlComment || (!block && !inSection && /^ {0,3}<!--/u.test(line))) &&
+      htmlCommentEnd.exec(line)?.[0] === '--!>'
+    )
+      return {
+        refusal: location + 'ambiguous HTML comment ending before the Dependency reviews heading',
+      };
     if (block) {
       if (
         (!BLANK_LINE.test(line) && !line.startsWith(block.indent)) ||

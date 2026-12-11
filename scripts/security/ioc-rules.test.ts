@@ -380,6 +380,7 @@ packages:
       '## Secure coding',
       '',
       '````md',
+      '<!-- documentation example --!>',
       '## Dependency reviews',
       '```',
       '````',
@@ -412,6 +413,24 @@ packages:
       const [finding] = scan(repoRoot).findings;
       expect(finding?.message).toContain('SECURITY.md:' + line);
       expect(finding?.message).toContain(reason);
+    }
+  });
+
+  it.each([
+    ['<!-- example --!>', 1],
+    ['<!-- example\n--!>', 2],
+  ] as const)('reports the line of an ambiguous HTML comment ending', async (prefix, line) => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    await writeFile(
+      path.join(repoRoot, 'SECURITY.md'),
+      prefix + '\n' + patchReviewFor(GYPFILE_PATCH),
+    );
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      expect(scan(repoRoot).findings[0]?.message).toContain(
+        'SECURITY.md:' + line + ': ambiguous HTML comment ending',
+      );
     }
   });
 
