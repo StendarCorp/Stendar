@@ -30,7 +30,7 @@ function fixture() {
         repo,
         ...args,
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     ).trim();
   const write = (path: string, text: string) => {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
@@ -91,6 +91,8 @@ function fixture() {
     write,
     commit,
     artifact,
+    git,
+    guide,
     subject: [repo, base, head, record, pr],
   };
 }
@@ -149,15 +151,201 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
     );
   });
 
-  it('rejects an authentic candidate plan when its obligations exceed the reviewed ones', () => {
-    const { write, commit, artifact, repo, base, reviewed, subject, queue } = fixture();
+  it('rejects a queue artifact for a candidate with added scope', () => {
+    const { git, write, commit, artifact, repo, base, head, guide, reviewed, subject, queue } =
+      fixture();
+    git('switch', '--detach', base);
+    git('checkout', head, '--', guide);
     write('AGENTS.md', 'Add an admission policy.\n');
     const expanded = commit('change queue scope');
     const largerPlan = planChange({ repo, base, head: expanded });
     expect(largerPlan.wardenCount).toBeGreaterThan(reviewed.wardenCount);
     artifact('queue.json', largerPlan);
     expect(() => compareReviewPlans(['queue', ...subject, expanded, queue])).toThrow(
-      'additional verification or review',
+      'paths, modes or contents changed',
     );
+  });
+});
+
+describe('review carry-over', { timeout: 30_000 }, () => {
+  it('retains the original assessment across an unrelated target change and clean merge', () => {
+    const { repo, git, head, ancestor, base, artifact, candidate, queue } = fixture();
+    git('switch', '--detach', head);
+    git('merge', '--no-ff', '-m', 'merge target', base);
+    const refreshed = git('rev-parse', 'HEAD');
+    const old = artifact('prior.json', planChange({ repo, base: ancestor, head }));
+    const current = artifact('pr.json', planChange({ repo, base, head: refreshed }));
+    expect(compareReviewPlans(['carry', repo, ancestor, head, base, refreshed])).toMatchObject({
+      eligible: true,
+    });
+    compareReviewPlans([
+      'queue',
+      repo,
+      base,
+      refreshed,
+      old,
+      current,
+      candidate,
+      queue,
+      '--reviewed',
+      ancestor,
+      head,
+    ]);
+  });
+
+  it('skips classifying an empty net change after a protected landing and revert', () => {
+    const { repo, git, head, base, write, commit } = fixture();
+    git('switch', '--detach', base);
+    write('src/orders/pay.ts', 'export const pay = true;');
+    const landed = commit('temporary order');
+    git('revert', '--no-edit', landed);
+    const reverted = git('rev-parse', 'HEAD');
+    expect(compareReviewPlans(['carry', repo, base, head, reverted, head])).toMatchObject({
+      eligible: true,
+    });
+  });
+
+  it('refuses a whitespace-only edit after an unrelated target advance', () => {
+    const { repo, ancestor, head, base, git, write, commit, guide } = fixture();
+    git('switch', '--detach', head);
+    git('merge', '--no-ff', '-m', 'merge target', base);
+    write(guide, 'guide  \n');
+    expect(
+      compareReviewPlans(['carry', repo, ancestor, head, base, commit('edit guide')]),
+    ).toMatchObject({ eligible: false });
+  });
+
+  it('refuses a net target change that still requires a Warden', () => {
+    const { repo, git, base, head, write, commit } = fixture();
+    git('switch', '--detach', base);
+    write('src/orders/pay.ts', 'export const pay = true;');
+    const advanced = commit('add order');
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toMatchObject({
+      eligible: false,
+    });
+  });
+
+  it('refuses overlapping target paths even when an unmerged PR head did not move', () => {
+    const { repo, git, base, head, write, commit, guide } = fixture();
+    git('switch', '--detach', base);
+    write(guide, 'other guide\n');
+    const advanced = commit('concurrent guide');
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toMatchObject({
+      eligible: false,
+    });
+  });
+
+  it('refuses a new author head on an unchanged base even when the tree is identical', () => {
+    const { repo, git, base, head } = fixture();
+    git('switch', '--detach', head);
+    git('commit', '--allow-empty', '-qm', 'new head');
+    expect(
+      compareReviewPlans(['carry', repo, base, head, base, git('rev-parse', 'HEAD')]),
+    ).toMatchObject({ eligible: false });
+  });
+
+  it('refuses an unrelated replacement for the protected base', () => {
+    const { repo, base, head, ancestor } = fixture();
+    expect(compareReviewPlans(['carry', repo, base, head, ancestor, head])).toMatchObject({
+      eligible: false,
+    });
+  });
+
+  it('requires fresh CI evidence for an unchanged reviewed change instead of another review', () => {
+    const { repo, base, head, record, dir } = fixture();
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve('scripts/ci/compare-review-plans.ts'),
+        'pr',
+        repo,
+        base,
+        head,
+        record,
+        join(dir, 'expired'),
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('verification-required');
+  });
+
+  it('refuses a queue candidate with changed contents even if its plan has identical obligations', () => {
+    const { repo, git, base, head, guide, write, commit } = fixture();
+    git('switch', '--detach', base);
+    write(guide, 'different contents\n');
+    const altered = commit('queue');
+    expect(compareReviewPlans(['candidate', repo, base, head, altered])).toMatchObject({
+      eligible: false,
+    });
+  });
+});
+
+describe('queue rebuild', { timeout: 30_000 }, () => {
+  it('accepts the new candidate only with its own CI artifact and trusted queue base', () => {
+    const { repo, git, base, head, write, commit, guide, subject, queue, artifact } = fixture();
+    git('switch', '--detach', base);
+    write('docs/src/content/docs/update.md', 'update\n');
+    const advanced = commit('docs: add page');
+    git('checkout', head, '--', guide);
+    const rebuilt = commit('queue reviewed change');
+    const args = ['queue', ...subject, rebuilt, queue, '--queue-base', advanced];
+    expect(() => compareReviewPlans(args)).toThrow('Merge queue CI plan differs');
+    artifact('queue.json', planChange({ repo, base: advanced, head: rebuilt }));
+    expect(compareReviewPlans(args)).toEqual({ status: 'plans-match' });
+  });
+});
+
+describe('review and verification outcomes', { timeout: 30_000 }, () => {
+  it('requires new reviews when the real queue base acquired a Warden obligation', () => {
+    const { git, base, head, write, commit, guide, subject, artifact, repo } = fixture();
+    git('switch', '--detach', base);
+    write('src/orders/pay.ts', 'export const pay = true;');
+    const advanced = commit('change target orders');
+    git('checkout', head, '--', guide);
+    const queued = commit('queue reviewed change');
+    const queue = artifact('queue.json', planChange({ repo, base: advanced, head: queued }));
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve('scripts/ci/compare-review-plans.ts'),
+        'queue',
+        ...subject,
+        queued,
+        queue,
+        '--queue-base',
+        advanced,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('review-required');
+  });
+});
+
+describe('protected policy changes', { timeout: 30_000 }, () => {
+  it('refuses to reinterpret earlier receipts under changed planner source dependencies', () => {
+    const { repo, git, base, head, write, commit } = fixture();
+    git('switch', '--detach', base);
+    write('tests/isolated-home.ts', 'export const fixture = true;\n');
+    const advanced = commit('update imported policy input');
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+      eligible: false,
+      reason: 'The protected change planner or an imported policy input changed',
+    });
+  });
+
+  it('requires review when an identical source delta acquires an additional proof obligation', () => {
+    const { repo, git, base, write, commit } = fixture();
+    git('switch', '--detach', base);
+    write('src/orders/label.ts', 'export const label = 42;\n');
+    const head = commit('feat: add label');
+    git('switch', '--detach', base);
+    git('checkout', head, '--', 'src/orders/label.ts');
+    const queued = commit('fix(cli): add label');
+    expect(compareReviewPlans(['candidate', repo, base, head, queued])).toEqual({
+      eligible: false,
+      reason: 'The change requires additional verification or review',
+    });
   });
 });

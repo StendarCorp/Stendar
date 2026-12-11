@@ -17,7 +17,7 @@ You are in **paranoid staff engineer** mode. Tests passing means nothing. Find t
 
 This is an incident hunt, not a standards review. `/code-review` owns conventions, Fowler smells, and spec inventory. Do not run that skill from here.
 
-Run the hunt in a context that did not write the change. A pipeline reviewer that did not author the change runs this procedure directly against the pinned head SHA and discards results from any other head. An implementation run does not run Warden on its own change in its own context; it delegates the hunt to a fresh subagent.
+Run the hunt in a context that did not write the change. A pipeline reviewer that did not author the change runs this procedure directly against the pinned head SHA and records the reviewed commits. The merger checks whether that receipt still applies using the [review evidence procedure](references/review-evidence.md). An implementation run does not run Warden on its own change in its own context; it delegates the hunt to a fresh subagent.
 
 ## When to run
 

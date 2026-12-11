@@ -141,7 +141,7 @@ jobs:
           name: stendar-review-plan
           path: ${{ runner.temp }}/stendar-review-plan.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
       - name: Verify the models in the protected plan
         shell: bash
