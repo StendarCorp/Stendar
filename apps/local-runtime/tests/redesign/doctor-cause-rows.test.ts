@@ -1,5 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
@@ -21,19 +20,6 @@ import { recordOf } from './composition-harness.js';
 
 const secretText =
   'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
-
-it('keeps Doctor step secret guidance in the renderer instead of CLI source', () => {
-  const cliSource = new URL('../../../../interfaces/cli/src/', import.meta.url);
-  const directWriters = readdirSync(cliSource, { recursive: true, withFileTypes: true })
-    .filter((file) => file.isFile() && file.name.endsWith('.ts'))
-    .map((file) => join(file.parentPath, file.name))
-    .filter((file) => {
-      const source = readFileSync(file, 'utf8');
-      return source.includes('DOCTOR_SECRET_STEP_TEXT') || source.includes(secretText);
-    });
-
-  expect(directWriters).toEqual([]);
-});
 
 const unread = (owner: string) => () => Effect.die(new Error(`${owner} is not read here`));
 

@@ -1,6 +1,14 @@
 import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -39,6 +47,8 @@ import {
 const unlockPassphrase = 'login-rule-table-unlock-passphrase-5530';
 const overLimit = 'x'.repeat(13_000);
 const tooLong = 'invalid-secret: too-long';
+const doctorSecretGuidance =
+  'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
 const doctorLoginSupportAdvice =
   'login login_refused: Run `stendar doctor` again. If the login is refused again, send this report to support.';
 const loginDescriptor = 7;
@@ -590,6 +600,19 @@ const envFor = (command: LoginCommand, extra: NodeJS.ProcessEnv = {}): NodeJS.Pr
   return { ...live.env, ...extra };
 };
 
+it('keeps Doctor step secret guidance in the shared renderer', () => {
+  const cliSource = new URL('../src/', import.meta.url);
+  const directWriters = readdirSync(cliSource, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && file.name.endsWith('.ts'))
+    .map((file) => path.join(file.parentPath, file.name))
+    .filter((file) => {
+      const source = readFileSync(file, 'utf8');
+      return source.includes('DOCTOR_SECRET_STEP_TEXT') || source.includes(doctorSecretGuidance);
+    });
+
+  expect(directWriters).toEqual([]);
+});
+
 it('tells the user to run stendar doctor in an interactive terminal when it cannot prompt', async () => {
   if (live === undefined) throw new Error('the fixture listener did not start');
   const env = { ...isolatedChildEnvironment(), ...live.env };
@@ -610,8 +633,7 @@ it('tells the user to run stendar doctor in an interactive terminal when it cann
     },
   );
 
-  const step =
-    'Run `stendar doctor` again. Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
+  const step = `Run \`stendar doctor\` again. ${doctorSecretGuidance}`;
   expect(code).toBe(5);
   expect(err).toBe(
     `login login_refused: ${step}\nReview this report before you send it to anyone.\n`,
