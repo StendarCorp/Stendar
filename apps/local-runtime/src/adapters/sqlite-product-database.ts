@@ -1,6 +1,5 @@
 import { lstatSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect, Semaphore } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
@@ -10,6 +9,7 @@ import {
   restrictSqliteArtifacts,
   sqliteArtifactPaths,
 } from './owner-restricted-sqlite.js';
+import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
 import {
   StorageInitializationError,
   StorageOpenError,
@@ -84,11 +84,11 @@ const restrictStateDirectory = (databasePath: string): void => {
   });
 };
 
-const closeDatabasePreservingWal = (databasePath: string, database: Database.Database): void => {
-  let walRetentionConnection: Database.Database | undefined;
+const closeDatabasePreservingWal = (databasePath: string, database: SqliteConnection): void => {
+  let walRetentionConnection: SqliteConnection | undefined;
   const failures: unknown[] = [];
   try {
-    walRetentionConnection = new Database(databasePath, {
+    walRetentionConnection = openSqliteConnection(databasePath, {
       readonly: true,
       fileMustExist: true,
     });
@@ -191,7 +191,7 @@ const storageFailure = <A, E>(operation: () => A, mapError: (cause: unknown) => 
     }
   });
 
-const readVerifiedSetting = (database: Database.Database, setting: StorageSettingName): unknown => {
+const readVerifiedSetting = (database: SqliteConnection, setting: StorageSettingName): unknown => {
   return database.pragma(setting, { simple: true });
 };
 
@@ -206,7 +206,7 @@ const verifySetting = (
 };
 
 const configureConnection = (
-  database: Database.Database,
+  database: SqliteConnection,
   options: SqliteProductDatabaseOpenOptions,
 ): VerifiedConnectionSettings => {
   database.pragma('journal_mode = WAL');
@@ -286,7 +286,7 @@ const storableParameters = (parameters: readonly unknown[]): readonly unknown[] 
   return parameters;
 };
 
-const makeTransactionAccess = (database: Database.Database): SqliteWriteAccess => ({
+const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess => ({
   execute: (sql, parameters = []) => {
     runSqlite(() => {
       database.prepare(sql).run(...storableParameters(parameters));
@@ -309,7 +309,7 @@ const makeTransactionAccess = (database: Database.Database): SqliteWriteAccess =
     ),
 });
 
-const schemaObjectNames = (database: Database.Database): readonly string[] =>
+const schemaObjectNames = (database: SqliteConnection): readonly string[] =>
   database
     .prepare(
       "SELECT name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -318,7 +318,7 @@ const schemaObjectNames = (database: Database.Database): readonly string[] =>
     .map((row) => String(sqliteRow(row).name));
 
 const migrationDamage = (
-  database: Database.Database,
+  database: SqliteConnection,
   before: readonly string[],
 ): string | undefined => {
   const after = new Set(schemaObjectNames(database));
@@ -334,7 +334,7 @@ const migrationDamage = (
 };
 
 const makeResource = (
-  database: Database.Database,
+  database: SqliteConnection,
   settings: VerifiedConnectionSettings,
 ): SqliteProductDatabaseResource => {
   const connectionPermit = Semaphore.makeUnsafe(1);
@@ -571,7 +571,7 @@ export const openSqliteProductDatabase = (
             } satisfies DamagedProductDatabaseResource,
           };
         }
-        const inspectionDatabase = new Database(options.databasePath, {
+        const inspectionDatabase = openSqliteConnection(options.databasePath, {
           readonly: true,
           fileMustExist: true,
         });
@@ -605,7 +605,7 @@ export const openSqliteProductDatabase = (
             };
           }
           inspectionDatabase.close();
-          const database = new Database(options.databasePath, { fileMustExist: true });
+          const database = openSqliteConnection(options.databasePath, { fileMustExist: true });
           try {
             const settings = configureConnection(database, options);
             restrictSqliteArtifacts(options.databasePath);
@@ -709,7 +709,7 @@ export const initializeFreshSqliteProductDatabase = (
         });
       }
       try {
-        const database = new Database(options.databasePath);
+        const database = openSqliteConnection(options.databasePath);
         try {
           configureConnection(database, options);
           database.pragma(`application_id = ${productDatabaseApplicationId}`);

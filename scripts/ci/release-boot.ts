@@ -13,7 +13,10 @@ import { tmpdir } from 'node:os';
 import { basename, delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { releaseLauncherProgram } from '../../control/src/resources/packaged.ts';
 import { processRunning } from '../../control/src/resources/process-signal.ts';
+import { internalRoleArguments } from '../../interfaces/cli/src/release/release-layout.ts';
+import { nodeArtifact } from '../security/node-artifact.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const bootPath = '/usr/bin:/bin';
@@ -30,7 +33,8 @@ interface CommandResult {
 
 export interface BootedRelease {
   readonly version: string;
-  readonly daemonScript: string;
+  readonly nodeVersion: string;
+  readonly daemonRole: string;
   readonly mcpServer: string;
 }
 
@@ -117,22 +121,30 @@ const processArguments = (pid: string): string[] =>
     .split('\0')
     .filter((part) => part.length > 0);
 
-const bundledNodeProcesses = (
+const releaseProgramProcesses = (
   releaseRoot: string,
-): { readonly pid: number; readonly script: string }[] =>
+): { readonly pid: number; readonly role: string }[] =>
   readdirSync('/proc')
     .filter((entry) => /^[0-9]+$/u.test(entry))
     .flatMap((entry) => {
       try {
-        const [executable, script] = processArguments(entry);
-        return executable === join(releaseRoot, 'node', 'bin', 'node') &&
-          script?.startsWith(`${releaseRoot}/`)
-          ? [{ pid: Number(entry), script }]
+        const [executable, role] = processArguments(entry);
+        return executable === join(releaseRoot, 'bin', releaseLauncherProgram) &&
+          role === internalRoleArguments.daemon
+          ? [{ pid: Number(entry), role }]
           : [];
       } catch {
         return [];
       }
     });
+
+const reportedNodeVersion = (report: unknown): unknown => {
+  const parts = fieldOf(fieldOf(report, 'result'), 'parts');
+  const labels = (Array.isArray(parts) ? parts : []).flatMap((part: unknown): unknown[] =>
+    fieldOf(part, 'kind') === 'node' ? [fieldOf(part, 'subjectLabel')] : [],
+  );
+  return labels[0];
+};
 
 const initializeRequest = `${JSON.stringify({
   jsonrpc: '2.0',
@@ -226,7 +238,7 @@ export async function bootReleaseTarball({
   const login = randomBytes(24).toString('base64url');
   const unlock = randomBytes(24).toString('base64url');
   const releaseRoot = join(home, topLevel);
-  const stendar = join(releaseRoot, 'bin', 'stendar');
+  const stendar = join(releaseRoot, 'bin', releaseLauncherProgram);
   const launch = async (input: {
     readonly command: string;
     readonly args: readonly string[];
@@ -297,10 +309,30 @@ export async function bootReleaseTarball({
       throw new Error(`stendar status did not reach the enrolled daemon\n${status.stdout}`);
     }
 
-    const daemons = bundledNodeProcesses(releaseRoot);
+    const diagnosed = await launch({
+      command: stendar,
+      args: ['doctor', '--automation'],
+    });
+    const diagnosis = lastJsonLine(diagnosed.stdout);
+    if (fieldOf(fieldOf(diagnosis, 'result'), 'kind') !== 'doctor') {
+      throw new Error(
+        `stendar doctor printed no report and exited ${String(diagnosed.code)}\n${diagnosed.stdout}${diagnosed.stderr}`,
+      );
+    }
+    const pinnedNode = `v${nodeArtifact('linux_x64').version}`;
+    const reportedNode = reportedNodeVersion(diagnosis);
+    if (reportedNode !== pinnedNode) {
+      throw new Error(
+        `stendar doctor reports Node ${String(reportedNode)}, not the pinned ${pinnedNode} that the program carries\n${diagnosed.stdout}`,
+      );
+    }
+
+    const daemons = releaseProgramProcesses(releaseRoot);
     const [daemon] = daemons;
     if (daemons.length !== 1 || daemon === undefined) {
-      throw new Error(`expected one daemon on the bundled Node, found ${String(daemons.length)}`);
+      throw new Error(
+        `expected one ${releaseLauncherProgram} ${internalRoleArguments.daemon} on ${join(releaseRoot, 'bin', releaseLauncherProgram)}, found ${String(daemons.length)}`,
+      );
     }
 
     const initialized = await mcpInitialize(join(releaseRoot, 'bin', 'stendar-mcp-stdio'), env);
@@ -336,7 +368,8 @@ export async function bootReleaseTarball({
 
     return {
       version,
-      daemonScript: daemon.script.slice(releaseRoot.length + 1),
+      nodeVersion: pinnedNode,
+      daemonRole: daemon.role,
       mcpServer,
     };
   } catch (cause) {
@@ -360,6 +393,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     commit: values.commit,
   });
   process.stdout.write(
-    `booted ${booted.version}: setup, status, MCP initialize from ${booted.mcpServer}, and daemon stop passed; daemon entry ${booted.daemonScript}\n`,
+    `booted ${booted.version} on the Node ${booted.nodeVersion} that bin/stendar carries: setup, status, doctor, MCP initialize from ${booted.mcpServer}, and daemon stop passed; the daemon ran as ${releaseLauncherProgram} ${booted.daemonRole}\n`,
   );
 }

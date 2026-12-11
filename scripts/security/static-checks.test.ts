@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, assert, describe, expect, it } from 'vitest';
 
 import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { exitedProcess, neverAssignedPid } from '../../tests/processes.js';
 import { deriveCiWorkflows } from '../ci/repository-facts.ts';
 import {
@@ -250,7 +251,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
         cwd: root,
         encoding: 'utf8',
         env: {
-          ...process.env,
+          ...isolatedChildEnvironment(),
           PATH: [join(root, 'node_modules/.bin'), process.env.PATH].join(delimiter),
           NODE_PATH: join(root, 'node_modules'),
         },
@@ -294,7 +295,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, TMPDIR: temporary },
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, TMPDIR: temporary },
       });
 
       expect(result.status).toBe(1);
@@ -320,7 +321,11 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, TMPDIR: join(temporary, 'tmp') },
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH,
+        TMPDIR: join(temporary, 'tmp'),
+      },
     });
 
     expect(result.status).toBe(1);
@@ -405,7 +410,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     );
     const killed = spawn(process.execPath, ['scripts/ci/run-static-checks.ts'], {
       cwd: root,
-      env: { ...process.env, TMPDIR: temporary },
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, TMPDIR: temporary },
       stdio: ['ignore', 'pipe', 'ignore'],
       detached: true,
     });
@@ -437,7 +442,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, TMPDIR: temporary },
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, TMPDIR: temporary },
     });
 
     expect(result.status).toBe(0);
@@ -476,7 +481,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, TMPDIR: temporary },
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, TMPDIR: temporary },
     });
 
     expect(result.status, result.stdout).toBe(0);

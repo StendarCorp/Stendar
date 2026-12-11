@@ -1,21 +1,28 @@
-import { execFileSync } from 'node:child_process';
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join, posix } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
-import { shippedTexts } from '../open-source/check-licenses.ts';
-import { testCandidate } from '../security/check-test-discovery.ts';
+import {
+  releaseLauncherNames,
+  releaseLauncherProgram,
+  releaseLegalTexts,
+  releaseNoticesFile,
+  releaseReadmeFile,
+  shippedAddonPaths,
+  shippedProgramPath,
+  shippedReleaseEntries,
+  shippedReleasePaths,
+} from '../../control/src/resources/packaged.ts';
+import { releaseStampOf } from '../../interfaces/cli/src/integration/release-stamp.ts';
+import { readCompiledNotices, runtimeLicense } from '../open-source/check-licenses.ts';
+import {
+  bundleEntry,
+  bundleExternals,
+  bundleStorePrefix,
+  bundledStorePackage,
+} from './release-bundle.ts';
 import { unshippedReadmeLinks } from './release-readme-links.ts';
-import { fieldOf } from './unknown-fields.ts';
+import { releaseStampText } from './release-tarball.ts';
 
 type EntryKind = 'file' | 'hardlink' | 'symlink' | 'directory' | 'other';
 
@@ -29,19 +36,14 @@ interface TarEntry {
 
 type FileEntry = TarEntry & { readonly data: Buffer };
 
-type Manifest = Readonly<Record<string, unknown>>;
-
-interface PackageRoot {
+export interface ReleaseComponent {
+  readonly name: string;
   readonly directory: string;
-  readonly name: unknown;
-  readonly manifest: Manifest;
+  readonly license: string;
 }
 
 const isFile = (entry: TarEntry | undefined): entry is FileEntry =>
   entry?.kind === 'file' && entry.data !== undefined;
-
-const isManifest = (value: unknown): value is Manifest =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const blockSize = 512;
 const entryKinds: Readonly<Record<string, EntryKind>> = {
@@ -51,14 +53,11 @@ const entryKinds: Readonly<Record<string, EntryKind>> = {
   2: 'symlink',
   5: 'directory',
 };
-const packageRoot = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/.@][^/]*)\/package\.json$/;
-const nativeModulePackage = 'better-sqlite3-multiple-ciphers';
-const nativeModuleFile = 'build/Release/better_sqlite3.node';
-const peerUidModuleFile = 'dist/native/peer-uid.node';
-const registrationInventoryFile = '.generated/registration-inventory.json';
-const launchers = ['bin/stendar', 'bin/stendar-mcp-http', 'bin/stendar-mcp-stdio'];
-export const releaseMcpCommands = Object.freeze(['stendar-mcp-http', 'stendar-mcp-stdio']);
-const noticesFile = 'THIRD_PARTY_NOTICES.txt';
+const shippedPaths = [...shippedReleasePaths].toSorted();
+
+const launcherLinks = shippedReleaseEntries.flatMap((entry) =>
+  entry.kind === 'link' ? [entry] : [],
+);
 
 const textField = (header: Buffer, offset: number, length: number): string => {
   const raw = header.subarray(offset, offset + length);
@@ -188,59 +187,15 @@ class ReleaseTree {
     }
     return isFile(entry) ? entry : undefined;
   }
-
-  json(path: string): Manifest | undefined {
-    const entry = this.file(path);
-    if (entry === undefined) return undefined;
-    let value: unknown;
-    try {
-      value = JSON.parse(entry.data.toString('utf8'));
-    } catch (cause) {
-      throw new Error(`${path} in the release is not JSON`, { cause });
-    }
-    return isManifest(value) ? value : undefined;
-  }
-
-  resolvePackage(fromDirectory: string, name: string): string | undefined {
-    let directory = this.realPath(fromDirectory);
-    while (directory !== undefined && within(directory, this.top)) {
-      const candidate =
-        posix.basename(directory) === 'node_modules'
-          ? undefined
-          : this.realPath(`${directory}/node_modules/${name}`);
-      if (candidate !== undefined && this.json(`${candidate}/package.json`)?.name === name) {
-        return candidate;
-      }
-      directory = directory === this.top ? undefined : posix.dirname(directory);
-    }
-    return undefined;
-  }
-
-  packageRoots(): PackageRoot[] {
-    return this.entries.flatMap((entry) => {
-      const match = packageRoot.exec(entry.path);
-      const manifest = match === null ? undefined : this.json(entry.path);
-      return manifest === undefined
-        ? []
-        : [{ directory: posix.dirname(entry.path), name: manifest.name, manifest }];
-    });
-  }
 }
 
 const topLevelOf = (tarballPath: string): RegExpExecArray | null =>
-  /^(stendar-.+)-linux-x64\.tar\.gz$/.exec(basename(tarballPath));
+  /^(stendar-(.+))-linux-x64\.tar\.gz$/.exec(basename(tarballPath));
 
-const nodeVersionOf = (entry: FileEntry): string => {
-  const directory = mkdtempSync(join(tmpdir(), 'stendar-release-node-'));
-  try {
-    const binary = join(directory, 'node');
-    writeFileSync(binary, entry.data);
-    chmodSync(binary, 0o700);
-    return execFileSync(binary, ['--version'], { encoding: 'utf8', timeout: 30000 }).trim();
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-};
+const elfMagic = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+const seaFuseOn = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1';
+const bundledInput = '\n// ';
+const inputLineLimit = 512;
 
 const entryFailures = (tree: ReleaseTree): string[] =>
   tree.entries.flatMap((entry) => {
@@ -266,186 +221,119 @@ const entryFailures = (tree: ReleaseTree): string[] =>
     return failures;
   });
 
-const nodeFailures = (tree: ReleaseTree, nodeVersion: string): string[] => {
-  const binary = tree.file(`${tree.top}/node/bin/node`);
-  if (binary === undefined) return ['missing the bundled Node binary node/bin/node'];
-  let reported: string;
-  try {
-    reported = nodeVersionOf(binary);
-  } catch (cause) {
-    return [`node/bin/node does not run: ${cause instanceof Error ? cause.message : undefined}`];
-  }
-  return reported === `v${nodeVersion}`
-    ? []
-    : [`node/bin/node reports ${reported}, not the .nvmrc version v${nodeVersion}`];
+const layoutFailures = (tree: ReleaseTree): string[] => {
+  const shipped = new Set(shippedPaths);
+  const present = tree.entries
+    .map((entry) => tree.relative(entry.path))
+    .filter((name) => name !== '.');
+  return [
+    ...present
+      .filter((name) => !shipped.has(name))
+      .toSorted()
+      .map((name) => `unexpected ${name}`),
+    ...shippedPaths.filter((name) => !present.includes(name)).map((name) => `missing ${name}`),
+  ];
 };
 
-const launcherFailures = (tree: ReleaseTree): string[] =>
-  launchers.flatMap((launcher) => {
-    const entry = tree.file(`${tree.top}/${launcher}`);
-    if (entry === undefined) return [`missing the launcher ${launcher}`];
-    return (entry.mode & 0o111) === 0o111 ? [] : [`the launcher ${launcher} is not executable`];
-  });
+const anyCommit = '0'.repeat(40);
 
-const commandFailures = (tree: ReleaseTree): string[] => {
-  const failures: string[] = [];
-  for (const entry of tree.entries) {
-    const name = tree.relative(entry.path);
-    if (entry.kind !== 'directory' && /^bin\/[^/]+$/.test(name) && !launchers.includes(name)) {
-      failures.push(`unlisted launcher ${name}`);
-    }
+const carriesReleaseStamp = (program: Buffer, version: string): boolean => {
+  const [head = '', tail = ''] = releaseStampText({ version, commit: anyCommit }).split(anyCommit);
+  const at = program.indexOf(head);
+  if (at < 0) return false;
+  const tailAt = program.indexOf(tail, at + head.length);
+  if (tailAt < 0) return false;
+  const carried = program.subarray(at, tailAt + tail.length).toString('utf8');
+  try {
+    const stamp = releaseStampOf(carried);
+    return stamp.kind === 'release' && stamp.version === version;
+  } catch {
+    return false;
   }
-  const manifest = tree.json(`${tree.top}/lib/mcp/package.json`);
-  if (manifest === undefined) return failures;
-  const bin = manifest.bin;
-  const declared = typeof bin === 'object' && bin !== null ? Object.keys(bin).toSorted() : [];
-  if (declared.join(',') !== releaseMcpCommands.join(',')) {
+};
+
+const programFailures = (tree: ReleaseTree, nodeVersion: string, version: string): string[] => {
+  const entry = tree.byPath.get(`${tree.top}/${shippedProgramPath}`);
+  if (!isFile(entry)) {
+    return [`missing the program ${shippedProgramPath}, the single executable that carries Node`];
+  }
+  const failures: string[] = [];
+  if ((entry.mode & 0o111) !== 0o111) {
+    failures.push(`the program ${shippedProgramPath} is not executable`);
+  }
+  if (!entry.data.subarray(0, elfMagic.length).equals(elfMagic)) {
+    failures.push(`the program ${shippedProgramPath} is not a linux-x64 executable`);
+  }
+  if (!entry.data.includes(seaFuseOn)) {
+    failures.push(`the program ${shippedProgramPath} is not a Node single executable application`);
+  }
+  if (!entry.data.includes(`v${nodeVersion}`)) {
     failures.push(
-      `lib/mcp/package.json declares the commands [${declared.join(', ')}], not exactly [${releaseMcpCommands.join(', ')}]`,
+      `the program ${shippedProgramPath} holds no v${nodeVersion}, the Node version that .nvmrc pins`,
+    );
+  }
+  if (!carriesReleaseStamp(entry.data, version)) {
+    failures.push(
+      `the program ${shippedProgramPath} carries no release stamp asset that names ${version} and the commit it was built from, so it cannot report the version it is`,
     );
   }
   return failures;
 };
 
-const deployedFailures = (tree: ReleaseTree): string[] => {
-  const failures: string[] = [];
-  for (const [directory, name] of [
-    ['lib/cli', '@stendar/cli'],
-    ['lib/mcp', '@stendar/mcp'],
-  ]) {
-    if (tree.json(`${tree.top}/${directory}/package.json`)?.name !== name) {
-      failures.push(`missing the deployed package ${name} at ${directory}`);
+const launcherFailures = (tree: ReleaseTree): string[] =>
+  launcherLinks.flatMap((launcher) => {
+    const entry = tree.byPath.get(`${tree.top}/${launcher.path}`);
+    if (entry === undefined) return [`missing the launcher ${launcher.path}`];
+    if (entry.kind !== 'symlink') {
+      return [`the launcher ${launcher.path} is not a link to ${launcher.target}`];
     }
-  }
-  const runtime = tree.resolvePackage(`${tree.top}/lib/cli`, 'local-runtime');
-  if (runtime === undefined) {
-    return [...failures, 'missing the deployed package local-runtime resolved from lib/cli'];
-  }
-  if (tree.json(`${runtime}/${registrationInventoryFile}`) === undefined) {
-    failures.push(`missing the registration inventory local-runtime/${registrationInventoryFile}`);
-  }
-  return [...failures, ...nativeModuleFailures(tree, runtime)];
-};
-
-const nativeModuleFailures = (tree: ReleaseTree, runtime: string): string[] => {
-  const failures: string[] = [];
-  const binding = tree.resolvePackage(runtime, nativeModulePackage);
-  const expected = binding === undefined ? undefined : `${binding}/${nativeModuleFile}`;
-  if (expected === undefined || tree.file(expected) === undefined) {
-    failures.push(`missing the ${nativeModulePackage} native module ${nativeModuleFile}`);
-  }
-  const peerUidModule = `${runtime}/${peerUidModuleFile}`;
-  if (tree.file(peerUidModule) === undefined) {
-    failures.push(`missing the local-runtime account check ${peerUidModuleFile}`);
-  }
-  if (binding !== undefined) {
-    const locked = fieldOf(tree.json(`${runtime}/package.json`)?.dependencies, nativeModulePackage);
-    const version = tree.json(`${binding}/package.json`)?.version;
-    if (version !== locked) {
-      failures.push(
-        `${nativeModulePackage} ${String(version)} is not the locked version ${String(locked)}`,
-      );
-    }
-    if (tree.entries.some((entry) => within(entry.path, `${binding}/prebuilds`))) {
-      failures.push(`forbidden ${nativeModulePackage} prebuilds directory`);
-    }
-  }
-  for (const entry of tree.entries) {
-    if (
-      entry.path.endsWith('.node') &&
-      entry.kind !== 'directory' &&
-      entry.path !== expected &&
-      entry.path !== peerUidModule
-    ) {
-      failures.push(
-        `forbidden native module ${tree.relative(entry.path)}; only ${nativeModulePackage} and the local-runtime account check ship native code`,
-      );
-    }
-  }
-  return failures;
-};
-
-const shippedTextFailures = (tree: ReleaseTree, repositoryRoot: string): string[] =>
-  shippedTexts.flatMap((file) => {
-    const entry = tree.file(`${tree.top}/${file}`);
-    if (entry === undefined) return [`missing the shipped text ${file}`];
-    return entry.data.equals(readFileSync(join(repositoryRoot, file)))
+    return entry.linkTarget === launcher.target
       ? []
-      : [`${file} differs from the repository's ${file}`];
+      : [`the launcher ${launcher.path} links to ${entry.linkTarget}, not ${launcher.target}`];
   });
 
-const sdkLicenses = (repositoryRoot: string): { readonly name: unknown; readonly text: Buffer }[] =>
-  readdirSync(join(repositoryRoot, 'sdk'), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => join(repositoryRoot, 'sdk', entry.name))
-    .filter((directory) => existsSync(join(directory, 'LICENSE')))
-    .map((directory) => ({
-      name: fieldOf(JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')), 'name'),
-      text: readFileSync(join(directory, 'LICENSE')),
-    }));
-
-const sdkLicenseFailures = (tree: ReleaseTree, repositoryRoot: string): string[] => {
-  const licenses = new Map(sdkLicenses(repositoryRoot).map(({ name, text }) => [name, text]));
-  return tree.packageRoots().flatMap(({ directory, name }) => {
-    const expected = licenses.get(name);
-    if (expected === undefined) return [];
-    const shipped = tree.file(`${directory}/LICENSE`);
-    if (shipped === undefined)
-      return [`${tree.relative(directory)} ships ${String(name)} without its LICENSE`];
-    return shipped.data.equals(expected)
+const addonFailures = (tree: ReleaseTree): string[] =>
+  shippedAddonPaths.flatMap((path) => {
+    const entry = tree.file(`${tree.top}/${path}`);
+    if (entry === undefined) return [`missing the native addon ${path}`];
+    return entry.data.subarray(0, elfMagic.length).equals(elfMagic)
       ? []
-      : [
-          `${tree.relative(directory)}/LICENSE differs from the repository's licence for ${String(name)}`,
-        ];
+      : [`the native addon ${path} is not a linux-x64 shared object`];
   });
+
+function bundledInputLines(program: Buffer): readonly string[] {
+  const lines: string[] = [];
+  const marker = Buffer.from(bundledInput);
+  for (let at = program.indexOf(marker); at >= 0; at = program.indexOf(marker, at + 1)) {
+    const start = at + marker.length;
+    const end = program.indexOf(0x0a, start);
+    if (end < 0 || end - start > inputLineLimit) continue;
+    lines.push(program.subarray(start, end).toString('utf8'));
+  }
+  return lines;
+}
+
+const bundledDependencies = (program: Buffer): readonly string[] => {
+  const components = new Set<string>();
+  for (const line of bundledInputLines(program)) {
+    const bundled = bundledStorePackage(line);
+    if (bundled !== undefined) components.add(`${bundled.name} ${bundled.version}`);
+  }
+  return [...components].toSorted();
 };
 
-const phonePageHash = 'lib/cli/phone-page.sha256';
-
-const phonePageFailures = (tree: ReleaseTree): string[] => {
-  const entry = tree.file(`${tree.top}/${phonePageHash}`);
-  if (entry === undefined) return [`missing the phone page SHA-256 ${phonePageHash}`];
-  return /^[0-9a-f]{64}\n$/.test(entry.data.toString('utf8'))
-    ? []
-    : [`${phonePageHash} does not hold one lowercase SHA-256 and a newline`];
-};
-
-const readmeFailures = (tree: ReleaseTree, readmeFile: string): string[] => {
-  const entry = tree.file(`${tree.top}/README.md`);
-  if (entry === undefined) return ['missing the release README README.md'];
-  return entry.data.equals(readFileSync(readmeFile))
-    ? []
-    : ["README.md differs from the repository's README.md"];
-};
-
-const unshippedLinkFailures = (
-  tree: ReleaseTree,
-  workspacePackageNames: ReadonlySet<string>,
-): string[] => {
-  const commandRoots = tree.entries
-    .filter(
-      ({ path }) =>
-        posix.basename(path) === 'package.json' &&
-        posix.dirname(posix.dirname(path)) === `${tree.top}/lib`,
-    )
-    .map(({ path }) => ({ directory: posix.dirname(path), name: tree.json(path)?.name }));
-  const readmes = [
-    'README.md',
-    ...[...commandRoots, ...tree.packageRoots()]
-      .filter(({ name }) => typeof name === 'string' && workspacePackageNames.has(name))
-      .map(({ directory }) => `${tree.relative(directory)}/README.md`),
+const bundleInputFailures = (tree: ReleaseTree): string[] => {
+  const program = tree.file(`${tree.top}/${shippedProgramPath}`);
+  if (program === undefined) return [];
+  const lines = bundledInputLines(program.data);
+  return [
+    ...(lines.includes(bundleEntry)
+      ? []
+      : [`the program ${shippedProgramPath} names no bundled input ${bundleEntry}`]),
+    ...(lines.some((line) => bundledStorePackage(line) !== undefined)
+      ? []
+      : [`the program ${shippedProgramPath} names no package of the install it bundled`]),
   ];
-  return unshippedReadmeLinks({
-    readmes: [...new Set(readmes)].flatMap((file) => {
-      const entry = tree.file(`${tree.top}/${file}`);
-      return entry === undefined ? [] : [{ file, source: entry.data.toString('utf8') }];
-    }),
-    ships: (path) => {
-      if (path === '..' || path.startsWith('../')) return false;
-      const real = tree.realPath(`${tree.top}/${path}`);
-      return real !== undefined && within(real, tree.top) && tree.byPath.has(real);
-    },
-  });
 };
 
 const noticedComponents = (text: string): Set<string> =>
@@ -454,7 +342,7 @@ const noticedComponents = (text: string): Set<string> =>
       .split(/^={80}$/m)
       .slice(1)
       .flatMap((section) => {
-        const notice = /^\nComponent: (\S+ \S+)\nLicense: [^\n]+\n\n([\s\S]*)$/.exec(section);
+        const notice = /^\nComponent: (.+)\nLicense: [^\n]+\n\n([\s\S]*)$/.exec(section);
         if (notice === null) return [];
         const [, component, body] = notice;
         return component !== undefined && body !== undefined && body.trim().length > 0
@@ -463,81 +351,84 @@ const noticedComponents = (text: string): Set<string> =>
       }),
   );
 
-const noticesFailures = (
-  tree: ReleaseTree,
-  nodeVersion: string,
-  workspacePackageNames: ReadonlySet<string>,
-): string[] => {
-  const entry = tree.file(`${tree.top}/${noticesFile}`);
-  if (entry === undefined) return [`missing the third-party notices file ${noticesFile}`];
-  const noticed = noticedComponents(entry.data.toString('utf8'));
-  const thirdPartyRoots = tree
-    .packageRoots()
-    .filter(({ name }) => typeof name !== 'string' || !workspacePackageNames.has(name));
-  const components = [
-    `Node.js ${nodeVersion}`,
-    ...thirdPartyRoots.map(({ name, manifest }) => `${String(name)} ${String(manifest.version)}`),
-  ];
-  const text = entry.data.toString('utf8');
-  const compiled = thirdPartyRoots
-    .filter(({ directory }) =>
-      tree.entries.some(
-        ({ path }) =>
-          path.startsWith(`${directory}/`) &&
-          path.endsWith('.node') &&
-          !path
-            .slice(directory.length + 1)
-            .split('/')
-            .includes('node_modules'),
-      ),
-    )
-    .map(({ name, manifest }) => `${String(name)} ${String(manifest.version)}`)
-    .filter((component) => !text.includes(`, compiled into ${component}\n`))
-    .map((component) => `${noticesFile} has no notice for the code compiled into ${component}`);
+const noticesFailures = ({
+  tree,
+  nodeVersion,
+  repositoryRoot,
+  components,
+}: {
+  readonly tree: ReleaseTree;
+  readonly nodeVersion: string;
+  readonly repositoryRoot: string;
+  readonly components: readonly ReleaseComponent[];
+}): string[] => {
+  const notices = tree.file(`${tree.top}/${releaseNoticesFile}`);
+  if (notices === undefined) return [`missing the third-party notices file ${releaseNoticesFile}`];
+  const program = tree.file(`${tree.top}/${shippedProgramPath}`);
+  if (program === undefined) return [];
+  const text = notices.data.toString('utf8');
+  const noticed = noticedComponents(text);
+  const dependencies = bundledDependencies(program.data);
+  const workspace = components.filter(
+    ({ directory, license }) =>
+      license !== runtimeLicense &&
+      directory !== '.' &&
+      program.data.includes(`${bundledInput}${directory}/`),
+  );
+  const compiled = new Set(Object.keys(readCompiledNotices(repositoryRoot)));
   return [
-    ...[...new Set(components)]
+    ...[`Node.js ${nodeVersion}`, ...dependencies, ...workspace.map(({ name }) => name)]
       .filter((component) => !noticed.has(component))
-      .map((component) => `${noticesFile} has no license text for ${component}`),
-    ...new Set(compiled),
+      .map((component) => `${releaseNoticesFile} has no license text for ${component}`),
+    ...dependencies
+      .filter((component) => compiled.has(component.replace(' ', '@')))
+      .filter((component) => !text.includes(`, compiled into ${component}\n`))
+      .map(
+        (component) =>
+          `${releaseNoticesFile} has no notice for the code compiled into ${component}`,
+      ),
   ];
 };
 
-export const isStendarPackageOutsideWorkspace = (
-  name: unknown,
-  workspacePackageNames: ReadonlySet<string>,
-): boolean =>
-  /^(?:@stendar\/|stendar(?:-|$))/.test(String(name)) &&
-  !(typeof name === 'string' && workspacePackageNames.has(name));
+const externalFailures = (tree: ReleaseTree): string[] => {
+  const program = tree.file(`${tree.top}/${shippedProgramPath}`);
+  if (program === undefined) return [];
+  return Object.entries(bundleExternals)
+    .filter(([name]) => program.data.includes(`${bundleStorePrefix}${name}@`))
+    .map(
+      ([name, reason]) =>
+        `the program ${shippedProgramPath} holds the code of ${name}, which the release leaves out of the bundle: ${reason}`,
+    );
+};
 
-const forbiddenFailures = (
-  tree: ReleaseTree,
-  workspacePackageNames: ReadonlySet<string>,
-): string[] => {
-  const failures: string[] = [];
-  for (const { directory, name } of tree.packageRoots()) {
-    if (isStendarPackageOutsideWorkspace(name, workspacePackageNames)) {
-      failures.push(
-        `forbidden ${String(name)} at ${tree.relative(directory)}: no workspace package has that name`,
-      );
-    }
-  }
-  for (const entry of tree.entries) {
-    const name = tree.relative(entry.path);
-    const segments = entry.path.split('/');
-    if (
-      entry.path.includes('verification-venue') ||
-      segments.includes('stendar-verification-daemon')
-    ) {
-      failures.push(`forbidden verification venue ${name}`);
-    }
-    if (segments.some((segment) => segment === 'keytar' || segment.startsWith('keytar@'))) {
-      failures.push(`forbidden keytar ${name}`);
-    }
-    if (entry.kind !== 'directory' && testCandidate.test(entry.path)) {
-      failures.push(`forbidden test file ${name}`);
-    }
-  }
-  return failures;
+const shippedTextFailures = (tree: ReleaseTree, repositoryRoot: string): string[] =>
+  releaseLegalTexts.flatMap((file) => {
+    const entry = tree.file(`${tree.top}/${file}`);
+    if (entry === undefined) return [`missing the shipped text ${file}`];
+    return entry.data.equals(readFileSync(join(repositoryRoot, file)))
+      ? []
+      : [`${file} differs from the repository's ${file}`];
+  });
+
+const readmeFailures = (tree: ReleaseTree, readmeFile: string): string[] => {
+  const entry = tree.file(`${tree.top}/${releaseReadmeFile}`);
+  if (entry === undefined) return [`missing the release README ${releaseReadmeFile}`];
+  return entry.data.equals(readFileSync(readmeFile))
+    ? []
+    : [`${releaseReadmeFile} differs from the repository's ${releaseReadmeFile}`];
+};
+
+const unshippedLinkFailures = (tree: ReleaseTree): string[] => {
+  const entry = tree.file(`${tree.top}/${releaseReadmeFile}`);
+  if (entry === undefined) return [];
+  return unshippedReadmeLinks({
+    readmes: [{ file: releaseReadmeFile, source: entry.data.toString('utf8') }],
+    ships: (path) => {
+      if (path === '..' || path.startsWith('../')) return false;
+      const real = tree.realPath(`${tree.top}/${path}`);
+      return real !== undefined && within(real, tree.top) && tree.byPath.has(real);
+    },
+  });
 };
 
 export const releaseRemedySeparator = '. Fix: ';
@@ -547,50 +438,51 @@ const remedies = {
     'pass STENDAR_RELEASE_TARBALL the file that scripts/ci/release-tarball.ts wrote, without renaming it',
   entries:
     'make the release build in scripts/ci/release-tarball.ts write only regular files, directories and links inside the release directory, with no group or other write and no setuid or setgid bit',
-  node: 'bundle the Node that .nvmrc pins through acquireNode in scripts/ci/release-tarball.ts',
+  layout:
+    'the release ships one program with every shipped module inside it, its two command links, its two native addons, and its texts. Ship exactly the files that scripts/ci/release-tarball.ts writes: the program it builds with buildReleaseProgram, the links that step makes, the native addons copyReleaseAddons copies, and the texts copyShippedTexts, copyReleaseReadme and writeThirdPartyNotices write. Every shipped module belongs in the bundle, not beside it',
+  program:
+    'build the program from the Node that .nvmrc pins with acquireNode and buildReleaseProgram in scripts/ci/release-tarball.ts, with the bundle that bundleReleaseProgram builds as its main and the assets releaseAssetFiles names',
   launchers:
-    'write every launcher under bin/ as an executable file with writeLaunchers in scripts/ci/release-tarball.ts',
-  commands:
-    'ship only the listed commands: drop the extra command from writeLaunchers in scripts/ci/release-tarball.ts or from the package bin field. A new command is a product decision; add it to launchers or releaseMcpCommands in scripts/ci/release-contents.ts only with that decision',
-  deployed:
-    'deploy the package and its data files in the pnpm deploy step of scripts/ci/release-tarball.ts; build the native module from source at the locked version and let pruneDeployedTree remove its prebuilds',
+    'link every other command to the program with buildReleaseProgram in scripts/ci/release-tarball.ts',
+  addons:
+    'copy each addon with copyReleaseAddons in scripts/ci/release-tarball.ts, built from source on the release platform at the locked version',
   shippedTexts:
     'copy the file unchanged from the repository root with copyShippedTexts in scripts/ci/release-tarball.ts',
-  sdkLicenses:
-    "keep the SDK package's LICENSE in its package directory under sdk/ and let the pnpm deploy step of scripts/ci/release-tarball.ts copy it unchanged",
-  phonePage:
-    'build @stendar/phone-page in the release build and copy the page.sha256 it writes with publishPhonePageHash in scripts/ci/release-tarball.ts',
   readme:
     'copy the root README.md unchanged with copyReleaseReadme in scripts/ci/release-tarball.ts',
   links:
     'a README that scripts/ci/release-tarball.ts ships is read without the repository, so link a file the release does not ship by its https://github.com/StendarCorp/Stendar/blob/main address, an image by its https://raw.githubusercontent.com/StendarCorp/Stendar/main address, and a docs page by its docs site address',
   notices:
-    'generate the notices with writeThirdPartyNotices in scripts/ci/release-tarball.ts, and ship only dependencies that carry their license text',
-  forbidden:
-    'keep the item out of the release: drop the shipped dependency on it, or remove it in pruneDeployedTree in scripts/ci/release-tarball.ts; do not add it to an allow list',
+    'generate the notices with writeThirdPartyNotices in scripts/ci/release-tarball.ts from the packages the bundle holds, and ship only dependencies that carry their license text',
+  externals:
+    'keep the package out of the bundle: drop the shipped dependency on it, or, for a package the release deliberately leaves out, keep it in bundleExternals in scripts/ci/release-bundle.ts and out of the code the bundle reaches',
+  inputs:
+    'build the program from the bundle that bundleReleaseProgram writes in scripts/ci/release-bundle.ts, which keeps the comment that names each input it holds. Without those comments this check cannot tell which packages ship in the program, so do not minify the bundle or strip its comments',
 };
 
 const fixedBy = (remedy: string, failures: readonly string[]): string[] =>
   failures.map((failure) => `${failure}${releaseRemedySeparator}${remedy}`);
 
 export const releaseContentRemedy =
-  'Each failure names a missing, extra or wrong item in the release tarball. Fix the build step in scripts/ci/release-tarball.ts that copies, prunes or pins that item, rebuild the tarball, and check it again; do not add the item to an allow list or skip this check.';
+  'Each failure names a missing, extra or wrong item in the release tarball. Fix the build step in scripts/ci/release-tarball.ts that builds, copies or pins that item, rebuild the tarball, and check it again; do not add the item to an allow list or skip this check.';
 
 export function releaseContentFailures({
   tarballPath,
   nodeVersion,
   repositoryRoot,
   readmeFile,
-  workspacePackageNames,
+  components,
 }: {
   readonly tarballPath: string;
   readonly nodeVersion: string;
   readonly repositoryRoot: string;
   readonly readmeFile: string;
-  readonly workspacePackageNames: ReadonlySet<string>;
+  readonly components: readonly ReleaseComponent[];
 }): string[] {
-  const top = topLevelOf(tarballPath)?.[1];
-  if (top === undefined) {
+  const named = topLevelOf(tarballPath);
+  const top = named?.[1];
+  const version = named?.[2];
+  if (top === undefined || version === undefined) {
     return fixedBy(remedies.tarball, [
       `${basename(tarballPath)} is not named stendar-<version>-linux-x64.tar.gz`,
     ]);
@@ -600,16 +492,22 @@ export function releaseContentFailures({
   const tree = new ReleaseTree(tarEntries(gunzipSync(readFileSync(tarballPath))), top);
   return [
     ...fixedBy(remedies.entries, entryFailures(tree)),
-    ...fixedBy(remedies.node, nodeFailures(tree, nodeVersion)),
+    ...fixedBy(remedies.layout, layoutFailures(tree)),
+    ...fixedBy(remedies.program, programFailures(tree, nodeVersion, version)),
     ...fixedBy(remedies.launchers, launcherFailures(tree)),
-    ...fixedBy(remedies.commands, commandFailures(tree)),
-    ...fixedBy(remedies.deployed, deployedFailures(tree)),
-    ...fixedBy(remedies.phonePage, phonePageFailures(tree)),
+    ...fixedBy(remedies.addons, addonFailures(tree)),
     ...fixedBy(remedies.shippedTexts, shippedTextFailures(tree, repositoryRoot)),
-    ...fixedBy(remedies.sdkLicenses, sdkLicenseFailures(tree, repositoryRoot)),
     ...fixedBy(remedies.readme, readmeFailures(tree, readmeFile)),
-    ...fixedBy(remedies.links, unshippedLinkFailures(tree, workspacePackageNames)),
-    ...fixedBy(remedies.notices, noticesFailures(tree, nodeVersion, workspacePackageNames)),
-    ...fixedBy(remedies.forbidden, forbiddenFailures(tree, workspacePackageNames)),
+    ...fixedBy(remedies.links, unshippedLinkFailures(tree)),
+    ...fixedBy(
+      remedies.notices,
+      noticesFailures({ tree, nodeVersion, repositoryRoot, components }),
+    ),
+    ...fixedBy(remedies.externals, externalFailures(tree)),
+    ...fixedBy(remedies.inputs, bundleInputFailures(tree)),
   ];
 }
+
+export const releaseMcpCommands = releaseLauncherNames
+  .filter((name) => name !== releaseLauncherProgram)
+  .toSorted();

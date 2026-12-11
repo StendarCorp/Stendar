@@ -27,7 +27,7 @@ Two builds of one commit write the same bytes, whatever the clock, locale, time 
 cd dist/page && LC_ALL=C sha256sum ./* | sha256sum
 ```
 
-The release build copies `dist/page.sha256` into the CLI package, so `stendar --version` of a release prints the page SHA-256 that the release expects a relay to serve. It also publishes the file on the release page as `stendar-<version>-phone-page.sha256`. The [CLI README](https://github.com/StendarCorp/Stendar/blob/main/interfaces/cli/README.md) says how.
+The release build carries `dist/page.sha256` into the release program as its phone-page digest asset, so `stendar --version` of a release prints the page SHA-256 that the release expects a relay to serve. It also publishes the same bytes on the release page as `stendar-<version>-phone-page.sha256`. The [CLI README](https://github.com/StendarCorp/Stendar/blob/main/interfaces/cli/README.md) says how.
 
 The bundle keeps only zod's English messages. The page needs no other locale, and the other locales would more than double the size of `page.js`. The build fails if zod's other locales reach the bundle.
 

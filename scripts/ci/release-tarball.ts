@@ -5,15 +5,15 @@ import {
   copyFileSync,
   createReadStream,
   existsSync,
-  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   mkdtempSync,
-  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,17 +22,37 @@ import { parseArgs } from 'node:util';
 import { Schema } from 'effect';
 
 import {
+  packagedAddonKeys,
+  packagedAddons,
+  packagedTexts,
+  releaseAddonDirectory,
+  releaseBinDirectory,
+  releaseLauncherNames,
+  releaseLauncherProgram,
+  releaseLegalTexts,
+  releaseNoticesFile,
+  releaseReadmeFile,
+  type PackagedAddonKey,
+  type PackagedTextKey,
+} from '../../control/src/resources/packaged.ts';
+import {
   compiledNoticesPath,
   licenseTexts,
   packageFiles,
   readCompiledNotices,
   readRecord,
   recordPath,
-  shippedTexts,
+  runtimeLicense,
 } from '../open-source/check-licenses.ts';
 import type { PackageFile } from '../open-source/check-licenses.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 import { releaseInstallScript, releaseInstallScriptName } from './release-install-script.ts';
+import {
+  bundleEntry,
+  bundleReleaseProgram,
+  bundledWorkspaceDirectories,
+  type BundledPackage,
+} from './release-bundle.ts';
 import {
   releaseChannels,
   releaseTarballName,
@@ -41,14 +61,7 @@ import {
   type ReleaseChannel,
 } from './release-plan.ts';
 import { nodeArtifact, type NodeArtifact } from '../security/node-artifact.ts';
-import { testCandidate } from '../security/check-test-discovery.ts';
-
 export type { NodeArtifact } from '../security/node-artifact.ts';
-
-interface PackageManifest {
-  readonly name?: unknown;
-  readonly version?: unknown;
-}
 
 export type RecordedLicenses = Readonly<Record<string, { readonly license: string } | undefined>>;
 
@@ -99,18 +112,26 @@ export interface PhonePageHash {
   readonly file: string;
 }
 
-const packageNameSchema = Schema.Struct({ name: Schema.String });
-const packageManifestSchema = Schema.Struct({
-  name: Schema.optionalKey(Schema.Unknown),
-  version: Schema.optionalKey(Schema.Unknown),
-});
+export interface WorkspaceComponent {
+  readonly name: string;
+  readonly directory: string;
+  readonly license: string;
+}
+
+const workspaceManifestSchema = Schema.Struct({ name: Schema.String, license: Schema.String });
 
 const exitStatus = (cause: unknown): unknown =>
   typeof cause === 'object' && cause !== null && 'status' in cause ? cause.status : undefined;
 
-const noticesFile = 'THIRD_PARTY_NOTICES.txt';
-const readmeSource = 'README.md';
 const noticeSeparator = '='.repeat(80);
+const bundleFile = 'stendar.mjs';
+const releaseStampFile = 'release.json';
+
+export const releaseStampText = (stamp: {
+  readonly version: string;
+  readonly commit: string;
+}): string => `${JSON.stringify({ version: stamp.version, commit: stamp.commit }, null, 2)}\n`;
+const phonePageDigestFile = 'phone-page.sha256';
 
 const gitOutput = (repositoryRoot: string, args: readonly string[]): string =>
   execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8' }).trim();
@@ -197,130 +218,217 @@ export async function acquireNode({
     rmSync(downloads, { recursive: true, force: true });
   }
 }
-const launcherEntries: Readonly<Record<string, string>> = {
-  stendar: 'lib/cli/dist/bin/stendar.js',
-  'stendar-mcp-http': 'lib/mcp/dist/bin/streamable-http.js',
-  'stendar-mcp-stdio': 'lib/mcp/dist/bin/stdio.js',
-};
 
-const launcherScript = (entry: string): string =>
-  [
-    '#!/bin/sh',
-    'set -eu',
-    'launcher=$(readlink -f -- "$0")',
-    'release=$(dirname -- "$(dirname -- "$launcher")")',
-    `exec "$release/node/bin/node" "$release/${entry}" "$@"`,
-    '',
-  ].join('\n');
+const seaConfigFile = 'sea-config.json';
 
-export function writeLaunchers(releaseRoot: string): void {
-  const binDirectory = join(releaseRoot, 'bin');
-  mkdirSync(binDirectory, { recursive: true });
-  for (const [name, entry] of Object.entries(launcherEntries)) {
-    const launcher = join(binDirectory, name);
-    writeFileSync(launcher, launcherScript(entry), { mode: 0o755 });
-    chmodSync(launcher, 0o755);
-  }
+export function releaseAssetFiles({
+  repositoryRoot,
+  releaseStamp,
+  phonePageDigest,
+}: {
+  readonly repositoryRoot: string;
+  readonly releaseStamp: string;
+  readonly phonePageDigest: string;
+}): Readonly<Record<PackagedTextKey, string>> {
+  return {
+    'registration-inventory': join(repositoryRoot, packagedTexts['registration-inventory'].path),
+    'release-stamp': releaseStamp,
+    'phone-page-digest': phonePageDigest,
+  };
 }
 
-export function workspacePackageNames(repositoryRoot: string): Set<string> {
-  const workspaceYaml = readFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8');
-  const directories: readonly string[] = [
-    '.',
-    ...enumerateWorkspacePackages(repositoryRoot, workspaceYaml),
-  ];
-  return new Set(
-    directories.map(
-      (directory) =>
-        Schema.decodeUnknownSync(packageNameSchema)(
-          JSON.parse(readFileSync(join(repositoryRoot, directory, 'package.json'), 'utf8')),
-        ).name,
-    ),
-  );
-}
-
-interface DirectoryEntry {
-  readonly name: string;
-  readonly path: string;
-  readonly stats: ReturnType<typeof lstatSync> & object;
-}
-
-const directoryEntries = (directory: string): DirectoryEntry[] =>
-  readdirSync(directory).map((name) => {
-    const path = join(directory, name);
-    return { name, path, stats: lstatSync(path) };
-  });
-
-const walk = (directory: string, visit: (entry: DirectoryEntry) => void): void => {
-  for (const entry of directoryEntries(directory)) {
-    visit(entry);
-    if (entry.stats.isDirectory()) walk(entry.path, visit);
-  }
-};
-
-const isPackageRoot = (directory: string): boolean => {
-  const parent = dirname(directory);
-  const owner = basename(parent).startsWith('@') ? dirname(parent) : parent;
-  return (
-    basename(owner) === 'node_modules' &&
-    !basename(directory).startsWith('.') &&
-    existsSync(join(directory, 'package.json')) &&
-    lstatSync(join(directory, 'package.json')).isFile()
+const prebuiltAddons = (packageRoot: string): readonly string[] => {
+  const prebuilds = join(packageRoot, 'prebuilds');
+  if (!existsSync(prebuilds)) return [];
+  return readdirSync(prebuilds, { recursive: true, encoding: 'utf8' }).filter((entry) =>
+    entry.endsWith('.node'),
   );
 };
 
-const packageDirectories = (root: string): string[] => {
-  const directories: string[] = [];
-  walk(root, ({ path, stats }) => {
-    if (stats.isDirectory() && isPackageRoot(path)) directories.push(path);
-  });
-  return directories.sort();
+const runtimePackageDirectory = 'apps/local-runtime';
+const databasePackage = 'better-sqlite3-multiple-ciphers';
+
+const databasePackageRoot = (repositoryRoot: string): string => {
+  const load = createRequire(join(repositoryRoot, runtimePackageDirectory, 'package.json'));
+  return dirname(load.resolve(`${databasePackage}/package.json`));
 };
 
-const nativeModuleFile = join('build', 'Release', 'better_sqlite3.node');
-
-const pruneNativeBuild = (directory: string): void => {
-  rmSync(join(directory, 'prebuilds'), { recursive: true, force: true });
-  const binding = join(directory, nativeModuleFile);
-  if (!existsSync(binding)) {
+const databaseAddonFile = (repositoryRoot: string): string => {
+  const packageRoot = databasePackageRoot(repositoryRoot);
+  const prebuilt = prebuiltAddons(packageRoot);
+  if (prebuilt.length > 0) {
     throw new Error(
-      `${directory} has no ${nativeModuleFile} built from source. Run pnpm install on the release platform and make the better-sqlite3-multiple-ciphers build succeed (pnpm-workspace.yaml allows it); do not ship a prebuilt binary.`,
+      `${join(packageRoot, 'prebuilds')} still holds ${prebuilt.join(', ')}, so the install did not build better-sqlite3-multiple-ciphers from source. Install on the release platform with the patch that removes its prebuilds; do not ship a prebuilt binary.`,
     );
   }
-  const kept = mkdtempSync(join(directory, '.binding-'));
-  renameSync(binding, join(kept, 'better_sqlite3.node'));
-  rmSync(join(directory, 'build'), { recursive: true, force: true });
-  mkdirSync(join(directory, 'build', 'Release'), { recursive: true });
-  renameSync(join(kept, 'better_sqlite3.node'), binding);
-  rmSync(kept, { recursive: true, force: true });
+  const built = join(packageRoot, 'build', 'Release', 'better_sqlite3.node');
+  if (!existsSync(built)) {
+    throw new Error(
+      `${built} is missing. Run pnpm install on the release platform and make the better-sqlite3-multiple-ciphers build succeed (pnpm-workspace.yaml allows it).`,
+    );
+  }
+  return built;
 };
 
-export function pruneDeployedTree(root: string): void {
-  const testFiles: string[] = [];
-  walk(root, ({ path, stats }) => {
-    if (!stats.isDirectory() && testCandidate.test(path)) testFiles.push(path);
-  });
-  for (const file of testFiles) rmSync(file, { force: true });
-  for (const directory of packageDirectories(root)) {
-    if (basename(directory) === 'better-sqlite3-multiple-ciphers') pruneNativeBuild(directory);
+export function releaseAddonFiles(
+  repositoryRoot: string,
+): Readonly<Record<PackagedAddonKey, string>> {
+  return {
+    'better-sqlite3': databaseAddonFile(repositoryRoot),
+    'peer-uid': join(repositoryRoot, packagedAddons['peer-uid'].source.path),
+  };
+}
+
+export function releaseAddonPackages(
+  repositoryRoot: string,
+): Readonly<Record<PackagedAddonKey, string>> {
+  return {
+    'better-sqlite3': databasePackageRoot(repositoryRoot),
+    'peer-uid': join(repositoryRoot, runtimePackageDirectory),
+  };
+}
+
+const addonPackageManifestSchema = Schema.Struct({
+  name: Schema.String,
+  version: Schema.String,
+  dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+
+const addonPackageManifest = (packageDirectory: string) =>
+  Schema.decodeUnknownSync(addonPackageManifestSchema, { onExcessProperty: 'preserve' })(
+    JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8')),
+  );
+
+const installedVersion = (packageDirectory: string, dependency: string): string | undefined => {
+  for (const candidate of [
+    join(packageDirectory, 'node_modules', dependency),
+    join(dirname(packageDirectory), dependency),
+  ]) {
+    if (!existsSync(join(candidate, 'package.json'))) continue;
+    return addonPackageManifest(candidate).version;
   }
+  return undefined;
+};
+
+export function uncoveredAddonDependencies(input: {
+  readonly addonPackages: readonly string[];
+  readonly bundledComponents: ReadonlySet<string>;
+  readonly compiledNotices: CompiledNotices;
+}): readonly string[] {
+  return input.addonPackages.flatMap((packageDirectory) => {
+    const manifest = addonPackageManifest(packageDirectory);
+    const recorded = input.compiledNotices[`${manifest.name}@${manifest.version}`];
+    const noticed = new Set((recorded?.components ?? []).map(({ component }) => component));
+    return Object.entries(manifest.dependencies ?? {}).flatMap(([name, range]) => {
+      if (range.startsWith('workspace:')) return [];
+      const version = installedVersion(packageDirectory, name);
+      if (version === undefined) {
+        return [`${name}, declared by ${manifest.name}, is not installed`];
+      }
+      const component = `${name} ${version}`;
+      return input.bundledComponents.has(component) || noticed.has(component)
+        ? []
+        : [`${component}, a dependency of ${manifest.name} ${manifest.version}`];
+    });
+  });
+}
+
+export function copyReleaseAddons({
+  repositoryRoot,
+  releaseRoot,
+}: {
+  readonly repositoryRoot: string;
+  readonly releaseRoot: string;
+}): void {
+  const directory = join(releaseRoot, releaseAddonDirectory);
+  mkdirSync(directory, { recursive: true });
+  const files = releaseAddonFiles(repositoryRoot);
+  for (const key of packagedAddonKeys) {
+    const addon = packagedAddons[key];
+    const source = files[key];
+    if (!existsSync(source)) {
+      throw new Error(
+        `${source} is missing, so the release cannot ship ${addon.file}. Build the workspace on the release platform before this step.`,
+      );
+    }
+    copyFileSync(source, join(directory, addon.file));
+  }
+}
+
+export function buildReleaseProgram({
+  releaseRoot,
+  mainFile,
+  assets,
+  nodeExecutable,
+  workingDirectory,
+}: {
+  readonly releaseRoot: string;
+  readonly mainFile: string;
+  readonly assets: Readonly<Record<PackagedTextKey, string>>;
+  readonly nodeExecutable: string;
+  readonly workingDirectory: string;
+}): void {
+  for (const [key, file] of Object.entries(assets)) {
+    if (!existsSync(file)) {
+      throw new Error(
+        `${file} is missing, so the release program would hold no ${key} asset and the shipped code that reads it would fail. Build the workspace and write the release files before this step.`,
+      );
+    }
+  }
+  const binDirectory = join(releaseRoot, releaseBinDirectory);
+  mkdirSync(binDirectory, { recursive: true });
+  const program = join(binDirectory, releaseLauncherProgram);
+  const configPath = join(workingDirectory, seaConfigFile);
+  writeFileSync(
+    configPath,
+    `${JSON.stringify(
+      {
+        main: mainFile,
+        output: program,
+        disableExperimentalSEAWarning: true,
+        mainFormat: 'module',
+        executable: nodeExecutable,
+        assets,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  execFileSync(process.execPath, ['--build-sea', configPath], {
+    stdio: ['ignore', process.stderr, process.stderr],
+  });
+  chmodSync(program, 0o755);
+  for (const name of releaseLauncherNames) {
+    if (name === releaseLauncherProgram) continue;
+    symlinkSync(releaseLauncherProgram, join(binDirectory, name));
+  }
+}
+
+export function workspaceComponents(repositoryRoot: string): readonly WorkspaceComponent[] {
+  const workspaceYaml = readFileSync(join(repositoryRoot, 'pnpm-workspace.yaml'), 'utf8');
+  return ['.', ...enumerateWorkspacePackages(repositoryRoot, workspaceYaml)].map((directory) => {
+    const manifest = Schema.decodeUnknownSync(workspaceManifestSchema, {
+      onExcessProperty: 'preserve',
+    })(JSON.parse(readFileSync(join(repositoryRoot, directory, 'package.json'), 'utf8')));
+    return { name: manifest.name, directory, license: manifest.license };
+  });
 }
 
 const noticeSection = (component: string, license: string, texts: readonly string[]): string =>
   [noticeSeparator, `Component: ${component}`, `License: ${license}`, '', ...texts, ''].join('\n');
 
 const compiledSections = ({
-  manifest,
+  bundled,
   files,
   compiledNotices,
 }: {
-  readonly manifest: PackageManifest;
+  readonly bundled: BundledPackage;
   readonly files: readonly PackageFile[];
   readonly compiledNotices: CompiledNotices;
 }): string[] => {
   const binaries = files.filter(({ name }) => name.endsWith('.node'));
   if (binaries.length === 0) return [];
-  const key = `${String(manifest.name)}@${String(manifest.version)}`;
+  const key = `${bundled.name}@${bundled.version}`;
   const recorded = compiledNotices[key];
   const binaryPaths = binaries.map(({ relativePath }) => relativePath);
   if (recorded === undefined || !binaryPaths.includes(recorded.binary)) {
@@ -330,62 +438,101 @@ const compiledSections = ({
   }
   return recorded.components.map((component) =>
     noticeSection(
-      `${component.component}, compiled into ${String(manifest.name)} ${String(manifest.version)}`,
+      `${component.component}, compiled into ${bundled.name} ${bundled.version}`,
       component.license,
       [component.text.join('\n')],
     ),
   );
 };
 
+const workspaceSection = ({
+  repositoryRoot,
+  component,
+}: {
+  readonly repositoryRoot: string;
+  readonly component: WorkspaceComponent;
+}): string => {
+  const licenseFile = join(repositoryRoot, component.directory, 'LICENSE');
+  if (!existsSync(licenseFile)) {
+    throw new Error(
+      `${component.directory} is in the release program under ${component.license}, which is not ${runtimeLicense}, and it ships no LICENSE of its own for ${releaseNoticesFile}. Add its licence text at ${component.directory}/LICENSE.`,
+    );
+  }
+  return noticeSection(component.name, component.license, [
+    readFileSync(licenseFile, 'utf8').trim(),
+  ]);
+};
+
 export function writeThirdPartyNotices({
+  repositoryRoot,
   releaseRoot,
   nodeVersion,
-  workspaceNames,
+  nodeLicenseFile,
+  bundled,
+  bundledWorkspace,
+  addonPackages,
   recordedLicenses,
   compiledNotices,
 }: {
+  readonly repositoryRoot: string;
   readonly releaseRoot: string;
   readonly nodeVersion: string;
-  readonly workspaceNames: ReadonlySet<string>;
+  readonly nodeLicenseFile: string;
+  readonly bundled: readonly BundledPackage[];
+  readonly bundledWorkspace: readonly WorkspaceComponent[];
+  readonly addonPackages: readonly string[];
   readonly recordedLicenses: RecordedLicenses;
   readonly compiledNotices: CompiledNotices;
 }): void {
   const components = new Map<string, string>();
-  for (const directory of packageDirectories(join(releaseRoot, 'lib'))) {
-    const manifest = Schema.decodeUnknownSync(packageManifestSchema)(
-      JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')),
-    );
-    if (typeof manifest.name === 'string' && workspaceNames.has(manifest.name)) continue;
-    const component = `${String(manifest.name)} ${String(manifest.version)}`;
+  for (const dependency of bundled) {
+    const component = `${dependency.name} ${dependency.version}`;
     if (components.has(component)) continue;
+    const directory = join(repositoryRoot, dependency.directory);
     const files: readonly PackageFile[] = packageFiles(directory);
     const licenses: readonly string[] = licenseTexts(files);
     if (licenses.length === 0) {
       throw new Error(
-        `${component} ships no license file for ${noticesFile}. Use a version or replacement that ships its license text; do not ship it without a notice.`,
+        `${component} ships no license file for ${releaseNoticesFile}. Use a version or replacement that ships its license text; do not ship it without a notice.`,
       );
     }
-    const recorded = recordedLicenses[`${String(manifest.name)}@${String(manifest.version)}`];
+    const recorded = recordedLicenses[`${dependency.name}@${dependency.version}`];
     if (recorded === undefined) {
       throw new Error(
-        `${String(manifest.name)}@${String(manifest.version)} ships without a recorded licence in ${recordPath}`,
+        `${dependency.name}@${dependency.version} ships without a recorded licence in ${recordPath}`,
       );
     }
     components.set(
       component,
       [
         noticeSection(component, recorded.license, licenses),
-        ...compiledSections({ manifest, files, compiledNotices }),
+        ...compiledSections({ bundled: dependency, files, compiledNotices }),
       ].join('\n'),
     );
   }
-  const nodeLicense = readFileSync(join(releaseRoot, 'node', 'LICENSE'), 'utf8').trim();
+  for (const component of bundledWorkspace) {
+    if (component.license === runtimeLicense) continue;
+    components.set(component.name, workspaceSection({ repositoryRoot, component }));
+  }
+  const uncovered = uncoveredAddonDependencies({
+    addonPackages,
+    bundledComponents: new Set(components.keys()),
+    compiledNotices,
+  });
+  if (uncovered.length > 0) {
+    throw new Error(
+      `the release ships a native addon built from a package whose dependency has no notice in ${releaseNoticesFile}: ${uncovered.join(
+        '; ',
+      )}. Each one compiles into the shipped addon, so record it as a component of that addon's package in ${compiledNoticesPath} with its licence text, or drop the dependency.`,
+    );
+  }
+  const nodeLicense = readFileSync(nodeLicenseFile, 'utf8').trim();
   const sections = [
     noticeSection(`Node.js ${nodeVersion}`, 'MIT', [nodeLicense]),
     ...[...components.keys()].sort().map((component) => components.get(component)),
   ];
   writeFileSync(
-    join(releaseRoot, noticesFile),
+    join(releaseRoot, releaseNoticesFile),
     [
       `Third-party notices for ${basename(releaseRoot)}`,
       '',
@@ -403,7 +550,7 @@ export function copyShippedTexts({
   readonly repositoryRoot: string;
   readonly releaseRoot: string;
 }): void {
-  for (const file of shippedTexts) {
+  for (const file of releaseLegalTexts) {
     mkdirSync(dirname(join(releaseRoot, file)), { recursive: true });
     copyFileSync(join(repositoryRoot, file), join(releaseRoot, file));
   }
@@ -428,20 +575,21 @@ const builtPhonePageHash = (
 
 export function publishPhonePageHash({
   repositoryRoot,
-  releaseRoot,
+  stagingDirectory,
   outputDirectory,
   topLevel,
 }: {
   readonly repositoryRoot: string;
-  readonly releaseRoot: string;
+  readonly stagingDirectory: string;
   readonly outputDirectory: string;
   readonly topLevel: string;
-}): PhonePageHash {
+}): PhonePageHash & { readonly digestFile: string } {
   const { source, pageSha256 } = builtPhonePageHash(repositoryRoot);
   const file = `${topLevel}-phone-page.sha256`;
-  copyFileSync(source, join(releaseRoot, 'lib', 'cli', 'phone-page.sha256'));
+  const digestFile = join(stagingDirectory, phonePageDigestFile);
+  copyFileSync(source, digestFile);
   copyFileSync(source, join(outputDirectory, file));
-  return { pageSha256, file };
+  return { pageSha256, file, digestFile };
 }
 
 export function copyReleaseReadme({
@@ -451,7 +599,7 @@ export function copyReleaseReadme({
   readonly repositoryRoot: string;
   readonly releaseRoot: string;
 }): void {
-  copyFileSync(join(repositoryRoot, readmeSource), join(releaseRoot, 'README.md'));
+  copyFileSync(join(repositoryRoot, releaseReadmeFile), join(releaseRoot, releaseReadmeFile));
 }
 
 const curlDownload = (url: string, destination: string): void => {
@@ -527,6 +675,7 @@ export async function buildReleaseTarball({
   try {
     const topLevel = releaseTopLevel(beta);
     const releaseRoot = join(staging, topLevel);
+    mkdirSync(releaseRoot, { recursive: true });
     pnpm(repositoryRoot, [
       'turbo',
       'run',
@@ -535,40 +684,52 @@ export async function buildReleaseTarball({
       '--filter=@stendar/mcp...',
       '--filter=@stendar/phone-page...',
     ]);
-    for (const [name, directory] of [
-      ['@stendar/cli', 'cli'],
-      ['@stendar/mcp', 'mcp'],
-    ] as const) {
-      pnpm(repositoryRoot, [
-        '--config.hoist-workspace-packages=false',
-        '--filter',
-        name,
-        'deploy',
-        '--legacy',
-        '--prod',
-        '--no-optional',
-        join(releaseRoot, 'lib', directory),
-      ]);
-    }
-    writeFileSync(
-      join(releaseRoot, 'lib', 'cli', 'release.json'),
-      `${JSON.stringify({ version, commit }, null, 2)}\n`,
-    );
+    const releaseStamp = join(staging, releaseStampFile);
+    writeFileSync(releaseStamp, releaseStampText({ version, commit }));
     const phonePage = publishPhonePageHash({
       repositoryRoot,
-      releaseRoot,
+      stagingDirectory: staging,
       outputDirectory,
       topLevel,
     });
-    pruneDeployedTree(join(releaseRoot, 'lib'));
-    await acquireNode({ artifact, directory: join(releaseRoot, 'node'), download: curlDownload });
-    writeLaunchers(releaseRoot);
+    const bundle = await bundleReleaseProgram({
+      repositoryRoot,
+      entry: bundleEntry,
+      outputFile: join(staging, bundleFile),
+    });
+    const nodeDirectory = join(staging, 'node');
+    await acquireNode({ artifact, directory: nodeDirectory, download: curlDownload });
+    buildReleaseProgram({
+      releaseRoot,
+      mainFile: bundle.outputFile,
+      assets: releaseAssetFiles({
+        repositoryRoot,
+        releaseStamp,
+        phonePageDigest: phonePage.digestFile,
+      }),
+      nodeExecutable: join(nodeDirectory, 'bin', 'node'),
+      workingDirectory: staging,
+    });
+    copyReleaseAddons({ repositoryRoot, releaseRoot });
     copyShippedTexts({ repositoryRoot, releaseRoot });
     copyReleaseReadme({ repositoryRoot, releaseRoot });
+    const components = new Map(
+      workspaceComponents(repositoryRoot).map((component) => [component.directory, component]),
+    );
     writeThirdPartyNotices({
+      repositoryRoot,
       releaseRoot,
       nodeVersion: artifact.version,
-      workspaceNames: workspacePackageNames(repositoryRoot),
+      nodeLicenseFile: join(nodeDirectory, 'LICENSE'),
+      bundled: bundle.packages,
+      bundledWorkspace: bundledWorkspaceDirectories({
+        metafile: bundle.metafile,
+        directories: [...components.keys()],
+      }).flatMap((directory) => {
+        const component = components.get(directory);
+        return component === undefined ? [] : [component];
+      }),
+      addonPackages: Object.values(releaseAddonPackages(repositoryRoot)),
       recordedLicenses: Schema.decodeUnknownSync(recordedLicensesSchema)(
         readRecord(repositoryRoot),
       ),

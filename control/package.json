@@ -378,6 +378,10 @@
       "types": "./dist/resources/assembly.d.ts",
       "import": "./dist/resources/assembly.js"
     },
+    "./resources/packaged": {
+      "types": "./dist/resources/packaged.d.ts",
+      "import": "./dist/resources/packaged.js"
+    },
     "./resources/process-signal": {
       "types": "./dist/resources/process-signal.d.ts",
       "import": "./dist/resources/process-signal.js"

@@ -45,7 +45,7 @@ if (probed.kind === 'empty') {
 const roots: string[] = [];
 
 const developmentRelease = {
-  root: '/opt/stendar-release',
+  layout: { kind: 'source', root: '/opt/stendar-release' },
   stamp: { kind: 'development' },
 } as const;
 

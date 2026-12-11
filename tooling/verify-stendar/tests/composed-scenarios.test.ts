@@ -309,13 +309,25 @@ describe('verify-stendar composed scenarios', () => {
     ]);
   });
 
-  it('detects private keys and credential-shaped values even when they were not registered', () => {
+  it('detects private keys, credential-shaped values, custody handles and signed tokens even when they were not registered', () => {
     expect(forbiddenEvidenceMaterial('-----BEGIN PRIVATE KEY-----')).toBe('privateKey');
     expect(
       forbiddenEvidenceMaterial(
         'stendar_credential_credential_12345678901234567890_abcdefghijklmnopqrstuvwxyzABCDEFGH1',
       ),
     ).toBe('stendarSecret');
+    for (const prefix of ['pcr', 'mcr', 'rcr']) {
+      const handle = `${prefix}_${'0123456789abcdef'.repeat(2)}`;
+      expect(forbiddenEvidenceMaterial(`{"handle":"${handle}"}`)).toBe('custodyHandle');
+    }
+    const token = [
+      JSON.stringify({ alg: 'ES256', typ: 'JWT' }),
+      JSON.stringify({ iss: 'cdp' }),
+      'signature-bytes',
+    ]
+      .map((part) => Buffer.from(part).toString('base64url'))
+      .join('.');
+    expect(forbiddenEvidenceMaterial(`authorization: Bearer ${token}`)).toBe('signedToken');
     expect(forbiddenEvidenceMaterial('{"kind":"verified"}')).toBeUndefined();
   });
 

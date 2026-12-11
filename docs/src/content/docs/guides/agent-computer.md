@@ -176,7 +176,7 @@ Grok Bot's cloud computer is one hosted agent computer. The agent runs there as 
 
 ### Install on Grok Bot's computer
 
-Follow [Install and set up](#install-and-set-up). An update brings back `/workspace` without folders named `node_modules`, `dist` or `build`, among others, and the release keeps its code in `node_modules` folders. Your home directory comes back with them, so an unpacked release kept there stays whole, and you can run `stendar install` from it again later. Grok Bot's updates also omit `~/.local/state`, which is why the profile keeps the state in `~/stendar/state`.
+Follow [Install and set up](#install-and-set-up). An update brings back `/workspace` without folders named `node_modules`, `dist` or `build`, among others. A release holds no folder of those names, so an unpacked release stays whole wherever you keep it, and you can run `stendar install` from it again later. Grok Bot's updates also omit `~/.local/state`, which is why the profile keeps the state in `~/stendar/state`.
 
 ### Connect Grok Bot
 

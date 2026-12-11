@@ -312,7 +312,7 @@ describe('CI selection preserves checks for shared inputs', () => {
 const selection = {
   testPrefixes: ['tests/integration/coinbase-exchange-'],
   fastLane: {
-    needsBuild: ['tests/integration/packed-install-launch.test.ts'],
+    needsBuild: ['tests/integration/release-tarball.test.ts'],
     slowLaneOnly: ['tests/integration/squashed-tree.test.ts'],
     readers: [
       {
@@ -351,7 +351,7 @@ const alwaysExcluded = [
   '--exclude',
   'tests/integration/coinbase-exchange-*',
   '--exclude',
-  'tests/integration/packed-install-launch.test.ts',
+  'tests/integration/release-tarball.test.ts',
   '--exclude',
   'tests/integration/squashed-tree.test.ts',
 ];

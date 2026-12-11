@@ -1,5 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
+import { matching } from '../../tests/matchers.js';
 
 type TerminationModule = typeof import('../src/resources/termination.js');
 
@@ -735,6 +740,36 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
       const code = await exited;
 
       expect({ exitsBeforeLimit, code }).toEqual({ exitsBeforeLimit: [], code: 130 });
+    });
+  });
+});
+
+describe('a process entry whose run never settles', () => {
+  const entry = pathToFileURL(resolve(import.meta.dirname, '../src/resources/termination.ts')).href;
+
+  it('exits 13 with one line on stderr once the event loop empties, so a supervisor restarts it instead of reading a clean stop', () => {
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        [
+          `import { runUntilTermination } from ${JSON.stringify(entry)};`,
+          'void runUntilTermination(() => new Promise(() => undefined));',
+          '',
+        ].join('\n'),
+      ],
+      {
+        cwd: resolve(import.meta.dirname, '..'),
+        env: { ...isolatedChildEnvironment(), PATH: '/usr/bin:/bin' },
+        encoding: 'utf8',
+        timeout: 60_000,
+      },
+    );
+
+    expect({ status: child.status, stderr: child.stderr.split('\n') }).toEqual({
+      status: 13,
+      stderr: [matching.stringContaining('never settled'), ''],
     });
   });
 });

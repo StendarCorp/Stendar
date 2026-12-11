@@ -36,9 +36,9 @@ const passing: CoinbaseMarketOrderObservation = {
   initialAuditVerified: true,
   connection: {
     exitCode: 0,
-    rail: 'verification_fixture',
+    rail: 'live_rail',
     state: 'active',
-    booksAccountId: 'coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
+    booksAccountId: 'coinbase:live:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
     observationHealth: 'healthy',
   },
   enableLive: {
@@ -49,7 +49,7 @@ const passing: CoinbaseMarketOrderObservation = {
   },
   buy: trade('BUY', '60610.00'),
   agentPricing: {
-    listedAccountId: 'coinbase:fixture:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
+    listedAccountId: 'coinbase:live:4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56',
     quote: { bid: '59990', ask: '60010.00' },
     priceBound: '60610',
     priceBoundSetBy: 'stendar',
@@ -105,13 +105,14 @@ const failedIds = (observation: CoinbaseMarketOrderObservation): string[] =>
     .map((result) => result.id);
 
 describe('coinbase-market-order scenario declaration', () => {
-  it('passes the runner declaration rules for a verification-entry scenario', () => {
+  it('passes the runner declaration rules for a scenario that launches its own daemon against the fake Coinbase exchange', () => {
     expect(scenarioDeclarationFailures([coinbaseMarketOrderScenario])).toEqual([]);
   });
 
   it('declares a Coinbase fixture that the fixture schema accepts and that cannot transfer', () => {
     const { daemon } = coinbaseMarketOrderScenario;
-    if (daemon.kind !== 'verification-entry') throw new Error('expected the verification entry');
+    if (daemon.kind !== 'production-entry-fake-coinbase')
+      throw new Error('expected the production entry against the fake Coinbase exchange');
     const coinbase = CoinbaseFixtureConfigurationSchema.safeParse(daemon.coinbaseConfiguration);
     expect(coinbase.success).toBe(true);
     expect(coinbase.data?.permissions.canTransfer).toBe(false);
@@ -119,7 +120,8 @@ describe('coinbase-market-order scenario declaration', () => {
 
   it('declares a product whose price increment is coarser than its quote increment, so a worst price rounded to the quote increment fails the scenario', () => {
     const { daemon } = coinbaseMarketOrderScenario;
-    if (daemon.kind !== 'verification-entry') throw new Error('expected the verification entry');
+    if (daemon.kind !== 'production-entry-fake-coinbase')
+      throw new Error('expected the production entry against the fake Coinbase exchange');
     const [product] = CoinbaseFixtureConfigurationSchema.parse(
       daemon.coinbaseConfiguration,
     ).products;
@@ -147,7 +149,7 @@ describe('coinbase-market-order invariants', () => {
     expect(
       failedIds({
         ...passing,
-        connection: { ...passing.connection, booksAccountId: 'coinbase:fixture:other' },
+        connection: { ...passing.connection, booksAccountId: 'coinbase:live:other' },
       }),
     ).toEqual(['market-connection-added-and-enabled']);
   });

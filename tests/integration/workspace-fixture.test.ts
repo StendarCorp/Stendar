@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
-import { lintWorkspaceFixture, withWorkspaceFixture } from '../workspace-fixture.js';
+import {
+  lintAsWorkspaceFile,
+  lintWorkspaceFixture,
+  withWorkspaceFixture,
+} from '../workspace-fixture.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
@@ -21,6 +25,31 @@ describe('integration: a lint fixture runs in a workspace copy outside the worki
     expect(control.status, control.output).toBe(1);
     expect(control.output).toContain('stored-json(one-owner)');
     expect(tests.status, tests.output).toBe(0);
+  });
+
+  it('lints a source as the workspace file at the repository path it names, and leaves the repository file alone', () => {
+    const path = 'control/src/contracts/shell-words.ts';
+    const before = readFileSync(join(repositoryRoot, path));
+
+    const result = lintAsWorkspaceFile({ path, source: parse });
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('stored-json(one-owner)');
+    expect(result.output).toContain(path);
+    expect(readFileSync(join(repositoryRoot, path)).equals(before)).toBe(true);
+  });
+
+  it('puts the workspace copy file back once the lint returns, so a later lint reads it as the repository holds it', () => {
+    const path = 'control/src/contracts/shell-words.ts';
+
+    lintAsWorkspaceFile({ path, source: parse });
+
+    const inCopy = withWorkspaceFixture(
+      { parent: 'control/src', files: { 'module.ts': parse } },
+      (directory) => readFileSync(join(directory, '../../..', path), 'utf8'),
+    );
+
+    expect(inCopy).toBe(readFileSync(join(repositoryRoot, path), 'utf8'));
   });
 
   it('lints the fixture with the type-aware root script', () => {

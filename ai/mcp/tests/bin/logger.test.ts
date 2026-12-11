@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { describeError } from '../../src/bin/logger.js';
+import { describeError } from '../../src/programs/logger.js';
 import { matching } from '../../../../tests/matchers.js';
 
-const loggerUrl = new URL('../../src/bin/logger.ts', import.meta.url).href;
+const loggerUrl = new URL('../../src/programs/logger.ts', import.meta.url).href;
 
 describe('MCP diagnostic transport', () => {
   it('flushes redacted child logs before fatal exit without writing MCP stdout', () => {

@@ -32,7 +32,6 @@ import { composedDaemonStartLockPath } from './child-env.js';
 import { localWork, LocalWorkFailed, type LocalWorkError } from './local-work.js';
 import {
   daemonExitWaitMs,
-  resolveBuiltDaemonEntry,
   spawnEnrollmentDaemonAs,
   stopOutcomeOf,
   stopRecordedDaemon,
@@ -55,15 +54,19 @@ import {
   unusableLockMessage,
   type ProcessLockAttempt,
 } from './process-lock.js';
+import { internalRoleArguments } from '../release/release-layout.js';
+import {
+  releaseBinDirectory,
+  releaseLauncherNames,
+  releaseLauncherProgram,
+} from '@stendar/control/resources/packaged';
 import { SealedUnlockKey, UnlockKeyPath, type SealingHost } from './unlock-key.js';
 import {
   entryKind,
   installedVersion,
-  isCompleteRelease,
   keptInstallationOf,
   launcherLink,
   launcherLinkState,
-  launcherNames,
   launcherTarget,
   placeRelease,
   ReleaseChange,
@@ -81,7 +84,7 @@ import {
   type ReleaseLayout,
   type UnusableLock,
 } from './release-install.js';
-import { releaseBetaNumber } from './release-stamp.js';
+import { unpackedRelease } from './release-stamp.js';
 import { readUnlockPassphrase } from './unlock-passphrase.js';
 
 const SYSTEMD_MINIMUM_VERSION = 251;
@@ -371,11 +374,14 @@ const writeRootFile = (target: string, contents: string): void => {
   requireReplaced(replaceStateFileSync({ path: target, contents, mode: 0o644 }));
 };
 
-const systemUnit = (input: {
-  readonly paths: SystemPaths;
-  readonly daemonEntry: string;
-}): string => {
-  const current = path.join(input.paths.programDirectory, 'current');
+const systemUnit = (input: { readonly paths: SystemPaths; readonly version: string }): string => {
+  const program = path.join(
+    input.paths.programDirectory,
+    'releases',
+    input.version,
+    releaseBinDirectory,
+    releaseLauncherProgram,
+  );
   return [
     '[Unit]',
     'Description=Stendar local runtime',
@@ -391,7 +397,7 @@ const systemUnit = (input: {
     'UMask=0077',
     `Environment=HOME=${input.paths.stateDirectory}`,
     `WorkingDirectory=${input.paths.stateDirectory}`,
-    `ExecStart=${path.join(current, 'node', 'bin', 'node')} ${path.join(current, input.daemonEntry)}`,
+    `ExecStart=${program} ${internalRoleArguments.daemon}`,
     `LoadCredentialEncrypted=${SYSTEM_INSTALLATION.unlockKeyCredential}`,
     `LoadCredential=${SYSTEM_INSTALLATION.unlockCredential}`,
     `RuntimeDirectory=${path.basename(input.paths.runtimeDirectory)}`,
@@ -477,7 +483,7 @@ const releaseRefusal = (
   const unexpected =
     installed.kind === 'unexpected'
       ? installed.path
-      : launcherNames
+      : releaseLauncherNames
           .filter((name) => launcherLinkState(layout, name) === 'foreign')
           .map((name) => launcherLink(layout, name))
           .at(0);
@@ -560,18 +566,15 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
     refuseSystem(runtime, 'install', refusal);
     return;
   }
-  const source = releaseSourceOf(runtime);
-  const beta =
-    source.stamp.kind === 'release' ? releaseBetaNumber(source.stamp.version) : undefined;
-  if (source.stamp.kind !== 'release' || beta === undefined || !isCompleteRelease(source.root)) {
+  const release = unpackedRelease(releaseSourceOf(runtime));
+  if (release.kind !== 'release') {
     refuseSystem(runtime, 'install', {
       reason: 'not-a-release',
-      message:
-        'Run stendar install --system from the bin directory of an unpacked Stendar release.',
+      message: `Stendar installs the release the running program belongs to, and ${release.detail}. Run stendar install --system from the bin directory of an unpacked Stendar release.`,
     });
     return;
   }
-  const { version } = source.stamp;
+  const { root: releaseRoot, version, beta } = release;
   const programRefusal = rootProgramDirectory(host);
   if (programRefusal !== undefined) {
     refuseSystem(runtime, 'install', programRefusal);
@@ -625,15 +628,14 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
           if (directoryRefusal !== undefined) return directoryRefusal;
         }
         ensureServiceLog(host, accounts);
-        const daemonEntry = path.relative(source.root, resolveBuiltDaemonEntry());
         mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
-        placeRelease(change, source.root, target);
+        placeRelease(change, releaseRoot, target);
+        writeRootFile(host.paths.unitPath, systemUnit({ paths: host.paths, version }));
         replaceWithLink(change, layout.current, path.join('releases', version));
         mkdirSync(layout.bin, { recursive: true, mode: 0o755 });
-        for (const name of launcherNames) {
+        for (const name of releaseLauncherNames) {
           replaceWithLink(change, launcherLink(layout, name), launcherTarget(layout, name));
         }
-        writeRootFile(host.paths.unitPath, systemUnit({ paths: host.paths, daemonEntry }));
         await host.run('systemctl', ['daemon-reload']);
         return undefined;
       },
@@ -651,7 +653,7 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
       version,
       release: target,
       unit: host.paths.unitPath,
-      links: launcherNames.map((name) => launcherLink(layout, name)),
+      links: releaseLauncherNames.map((name) => launcherLink(layout, name)),
     });
     runtime.stderr.write(
       'Stendar is installed as a system service, and nothing is enabled yet. Run sudo stendar setup --system next.\n',
@@ -727,7 +729,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
           await host.run('systemctl', ['daemon-reload']);
           removed.push(host.paths.unitPath);
         }
-        for (const name of launcherNames) {
+        for (const name of releaseLauncherNames) {
           if (launcherLinkState(layout, name) === 'managed') {
             const link = launcherLink(layout, name);
             removeInstalled(change, link);

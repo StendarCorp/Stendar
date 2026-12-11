@@ -296,9 +296,7 @@ const platformSection = (runtime: IntegrationRuntime) => {
 };
 
 const stendarVersion = (runtime: IntegrationRuntime): string =>
-  releaseVersionLine(
-    runtime.release?.stamp ?? readReleaseStamp(new URL('../../', import.meta.url)),
-  );
+  releaseVersionLine(runtime.release?.stamp ?? readReleaseStamp());
 
 const errorCode = (cause: unknown): string =>
   cause instanceof Error && 'code' in cause && typeof cause.code === 'string'

@@ -122,6 +122,9 @@ importers:
       effect:
         specifier: 4.0.0-rc.112
         version: 4.0.0-rc.112
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
       istanbul-lib-coverage:
         specifier: ^3.2.2
         version: 3.2.2
@@ -602,6 +605,9 @@ importers:
       '@stendar/feature-exchange':
         specifier: workspace:*
         version: link:../../features/exchange
+      '@stendar/mcp':
+        specifier: workspace:*
+        version: link:../../ai/mcp
       commander:
         specifier: ^14.0.3
         version: 14.0.3
@@ -721,6 +727,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: ^2.3.0
         version: 2.3.0
+      '@stendar/cli':
+        specifier: workspace:*
+        version: link:../../interfaces/cli
       '@stendar/client-protocol':
         specifier: workspace:*
         version: link:../../harness/client-protocol
@@ -733,6 +742,9 @@ importers:
       '@stendar/paired-phone-protocol':
         specifier: workspace:*
         version: link:../../harness/paired-phone-protocol
+      '@stendar/provider-coinbase':
+        specifier: workspace:*
+        version: link:../../sdk/provider-coinbase
       '@stendar/relay':
         specifier: workspace:*
         version: link:../../apps/relay

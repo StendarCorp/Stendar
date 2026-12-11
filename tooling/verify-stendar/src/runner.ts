@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import {
   appendFileSync,
   chmodSync,
@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -37,6 +38,7 @@ import {
   recordProcess,
   signalProcess,
 } from '@stendar/control/resources/process-signal';
+import { defectOnRejection } from '@stendar/control/resources';
 
 import { delay } from './bounded-io.js';
 import { readComposedLiveness } from './composed-client.js';
@@ -54,16 +56,25 @@ import {
   type OwnedDaemonProof,
 } from './process-ownership.js';
 import {
-  releaseDaemonLaunch,
-  stageReleaseVerificationEntry,
-  type VerificationEntryLaunch,
-} from './release-verification-entry.js';
+  commandOnPath,
+  elevationAvailable,
+  elevationOptIn,
+  hostRedirectCapability,
+  namespaceCommands,
+  type HostRedirectCapability,
+} from './fake-coinbase/privilege.js';
+import { NamespaceDaemonPlanSchema } from './fake-coinbase/configuration.js';
+import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
+import { opensslCommand } from './fake-coinbase/tls.js';
+import { openFakeCoinbaseWorld, type FakeCoinbaseWorld } from './fake-coinbase/world.js';
+import { releaseDaemonLaunch } from './installed-daemon.js';
 import { productionScenarios } from './scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from './terminal-driver.js';
 import { inheritedProcessEnvironment } from './process-environment.js';
 import {
   createRunSecrets,
   createScenarioTools,
+  definedEnvironment,
   localRuntimeBindings,
   prepareScratchLayout,
   verifierAdmissionDescriptor,
@@ -93,7 +104,9 @@ import {
   type VerifierSummary,
   builtCliEntry,
   builtDaemonEntry,
+  builtFakeCoinbaseFront,
   builtMcpEntry,
+  builtNamespaceDaemonLauncher,
   builtVerificationDaemonEntry,
 } from './types.js';
 
@@ -125,7 +138,8 @@ function entryLaunch(entry: string): ProductLaunch {
 }
 
 function launchedEntry(launch: ProductLaunch): string {
-  return launch.args[0] ?? launch.command;
+  const [first] = launch.args;
+  return first !== undefined && isAbsolute(first) ? first : launch.command;
 }
 
 function resolvedPath(path: string): string | undefined {
@@ -157,9 +171,10 @@ function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
   if (bin === undefined || !isAbsolute(bin)) return refused('it is not an absolute path');
   const cli = join(bin, 'stendar');
   const mcp = join(bin, 'stendar-mcp-stdio');
-  let releaseRoot: string;
+  let release: InstalledRelease;
   try {
-    releaseRoot = dirname(dirname(realpathSync(cli)));
+    const program = realpathSync(cli);
+    release = { bin, root: dirname(dirname(program)), program };
     realpathSync(mcp);
   } catch (cause) {
     return refused(
@@ -170,11 +185,11 @@ function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
   try {
     daemon =
       input.daemonEntry === undefined
-        ? releaseDaemonLaunch(releaseRoot)
+        ? releaseDaemonLaunch(release)
         : entryLaunch(resolve(input.root, input.daemonEntry));
   } catch (cause) {
     return refused(
-      `${releaseRoot} has no local-runtime entry beside its CLI (${causeMessage(cause)})`,
+      `${release.root} has no local-runtime entry beside its CLI (${causeMessage(cause)})`,
     );
   }
   return {
@@ -182,28 +197,14 @@ function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
     cli: { command: cli, args: [] },
     mcp: { command: mcp, args: [] },
     daemon,
-    installedRelease: { bin, root: releaseRoot },
+    installedRelease: release,
   };
 }
 
-function verificationEntryLaunch(
-  input: RunVerifierInput,
-  entrypoints: ResolvedEntrypoints,
-  scenarioScratch: string,
-): VerificationEntryLaunch {
-  if (input.verificationDaemonEntry !== undefined || entrypoints.installedRelease === undefined) {
-    return {
-      kind: 'ready',
-      launch: entryLaunch(
-        resolve(input.root, input.verificationDaemonEntry ?? builtVerificationDaemonEntry),
-      ),
-    };
-  }
-  return stageReleaseVerificationEntry({
-    workspaceRoot: input.root,
-    releaseRoot: entrypoints.installedRelease.root,
-    stagingRoot: join(scenarioScratch, 'release-entry'),
-  });
+function verificationEntryLaunch(input: RunVerifierInput): ProductLaunch {
+  return entryLaunch(
+    resolve(input.root, input.verificationDaemonEntry ?? builtVerificationDaemonEntry),
+  );
 }
 
 function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
@@ -286,6 +287,18 @@ export function scenarioDeclarationFailures(registry: readonly ScenarioModule[])
     ...(scenario.daemon.kind === 'verification-entry' && scenario.prerequisites.length > 0
       ? [`${scenario.name} launches the verification entry and must declare no prerequisites`]
       : []),
+    ...(scenario.daemon.kind === 'production-entry-fake-coinbase' &&
+    scenario.prerequisites.length > 0
+      ? [
+          `${scenario.name} launches its own daemon against the fake Coinbase exchange and must declare no prerequisites`,
+        ]
+      : []),
+    ...(scenario.daemon.kind === 'verification-entry' &&
+    scenario.applicability.build !== 'workspace'
+      ? [
+          `${scenario.name} launches the verification entry, which composes workspace modules, and must declare the workspace build`,
+        ]
+      : []),
     ...scenario.prerequisites
       .filter((prerequisite) => {
         const kind = kinds.get(prerequisite);
@@ -304,6 +317,7 @@ export function selectScenarios(input: RunVerifierInput): {
   readonly skipped: readonly { readonly name: string; readonly reason: string }[];
   readonly unmetPlatform: boolean;
   readonly missingPseudoTerminal: ReadonlySet<string>;
+  readonly hostRedirect: HostRedirectCapability;
   readonly unknown: readonly string[];
   readonly context: 'local' | 'ci';
   readonly os: string;
@@ -332,6 +346,18 @@ export function selectScenarios(input: RunVerifierInput): {
       ? needsPseudoTerminal.map((scenario) => scenario.name)
       : [],
   );
+  const hostRedirect = selected.some(
+    (scenario) => scenario.daemon.kind === 'production-entry-fake-coinbase',
+  )
+    ? hostRedirectCapability({
+        uid: process.getuid?.(),
+        commands: [...namespaceCommands, opensslCommand],
+        locate: (command) => commandOnPath(command),
+        canElevate: elevationAvailable,
+        context,
+        optIn: elevationOptIn(),
+      })
+    : { kind: 'available' as const, elevate: [] };
   return {
     registry,
     selected,
@@ -340,6 +366,7 @@ export function selectScenarios(input: RunVerifierInput): {
     ),
     unmetPlatform: verdicts.some(({ skip }) => skip?.kind === 'unmet-platform'),
     missingPseudoTerminal,
+    hostRedirect,
     unknown: requested
       ? requested.filter(
           (name) =>
@@ -729,11 +756,19 @@ const daemonStartArguments = [
   '--automation',
 ] as const;
 
+interface NamespaceLaunch {
+  readonly world: FakeCoinbaseWorld;
+  readonly elevate: readonly string[];
+  readonly launcherProgram: string;
+  readonly directory: string;
+}
+
 interface LaunchGroup {
   readonly kind: ScenarioModule['daemon']['kind'];
   readonly scenarios: readonly ScenarioModule[];
   readonly scratchRoot: string;
   readonly launch: ProductLaunch;
+  readonly namespace?: NamespaceLaunch;
   readonly protocol: DaemonHandle['protocol'];
   readonly logName: string;
   readonly startupNonce: string;
@@ -870,6 +905,117 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           closeSync(stderrFd);
         }
       };
+      const launchInNamespace = async (
+        startupNonce: string,
+        start: DaemonStart,
+      ): Promise<DaemonHandle> => {
+        const namespace = group.namespace;
+        if (namespace === undefined) {
+          throw new Error('this group runs no daemon in a fake Coinbase mount namespace');
+        }
+        const unlockPassphraseFile = join(namespace.directory, 'unlock-passphrase');
+        writeFileSync(unlockPassphraseFile, verifierUnlockPassphrase, { mode: 0o600 });
+        const pidFile = join(namespace.directory, 'daemon.pid');
+        const admissionSocketPath = join(namespace.directory, 'admit.sock');
+        rmSync(pidFile, { force: true });
+        rmSync(admissionSocketPath, { force: true });
+        const admissionServer = start === 'create' ? createServer() : undefined;
+        const connected =
+          admissionServer === undefined
+            ? undefined
+            : new Promise<Socket>((settle, refuse) => {
+                admissionServer.once('connection', settle);
+                admissionServer.once('error', refuse);
+              });
+        void connected?.catch(() => undefined);
+        if (admissionServer !== undefined) {
+          await new Promise<void>((settle, refuse) => {
+            admissionServer.once('error', refuse);
+            admissionServer.listen(admissionSocketPath, () => settle());
+          });
+        }
+        try {
+          const planPath = join(namespace.directory, 'daemon-plan.json');
+          writeFileSync(
+            planPath,
+            JSON.stringify(
+              NamespaceDaemonPlanSchema.parse({
+                hostsFile: namespace.world.hostsFile,
+                loopbackHosts: [...namespace.world.loopbackHosts],
+                loopbackAddress: namespace.world.loopbackAddress,
+                uid: process.getuid?.() ?? 0,
+                gid: process.getgid?.() ?? 0,
+                unlockPassphraseFile,
+                unlockDescriptor: verifierUnlockDescriptor,
+                admission:
+                  start === 'create'
+                    ? {
+                        socketPath: admissionSocketPath,
+                        descriptor: verifierAdmissionDescriptor,
+                      }
+                    : null,
+                pidFile,
+                stdoutLog: join(run.evidenceRoot, `${group.logName}.stdout.log`),
+                stderrLog: join(run.evidenceRoot, `${group.logName}.stderr.log`),
+                command: group.launch.command,
+                args: [...group.launch.args],
+                environment: definedEnvironment({
+                  ...daemonEnvironment(startupNonce),
+                  STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
+                  ...(start === 'create'
+                    ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
+                    : {}),
+                }),
+              }),
+            ),
+            { mode: 0o600 },
+          );
+          const launcher = namespaceDaemonLaunch({
+            elevate: namespace.elevate,
+            nodeExecutable: process.execPath,
+            programPath: namespace.launcherProgram,
+            planPath,
+          });
+          const launched = await runProductCommand({
+            command: launcher.command,
+            args: [...launcher.args],
+            cwd: input.root,
+            env: inheritedProcessEnvironment(),
+            signal,
+          });
+          appendFileSync(
+            join(run.evidenceRoot, `${group.logName}.launcher.log`),
+            `${launched.stdout}${launched.stderr}`,
+            { mode: 0o600 },
+          );
+          if (launched.status !== 0) {
+            throw new Error(
+              `the fake Coinbase namespace launcher exited ${String(launched.status)}: ${launched.stderr.trim()}`,
+            );
+          }
+          const pid = Number(readFileSync(pidFile, 'utf8').trim());
+          if (!Number.isSafeInteger(pid) || pid <= 0) {
+            throw new Error('the namespace launcher recorded no daemon pid');
+          }
+          const startTime = await waitForStartTime(pid, signal, readStartTime);
+          if (!present(startTime)) {
+            state.refusedSignals.push(pid);
+            throw new Error('daemon start time was not proved');
+          }
+          const entry = commandLineEntry(pid, launchedEntry(group.launch));
+          if (entry === undefined) {
+            state.refusedSignals.push(pid);
+            throw new Error('the daemon in the mount namespace does not run the expected entry');
+          }
+          if (connected !== undefined) {
+            admission = admitThroughDescriptor(await connected);
+          }
+          return handle(pid, startTime, startupNonce, entry);
+        } finally {
+          admissionServer?.close();
+          rmSync(admissionSocketPath, { force: true });
+        }
+      };
       const launchThroughCli = async (
         startupNonce: string,
         start: DaemonStart,
@@ -918,8 +1064,19 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         }
         return handle(launched.pid, startTime, startupNonce, entry);
       };
-      const launchDaemon =
-        group.kind === 'production-entry' ? launchThroughCli : launchVerificationEntry;
+      const launchDaemon = ((): ((
+        startupNonce: string,
+        start: DaemonStart,
+      ) => Promise<DaemonHandle>) => {
+        switch (group.kind) {
+          case 'production-entry':
+            return launchThroughCli;
+          case 'production-entry-fake-coinbase':
+            return launchInNamespace;
+          case 'verification-entry':
+            return launchVerificationEntry;
+        }
+      })();
       const daemon = yield* Effect.acquireRelease(
         Effect.tryPromise({
           try: async () => ({ current: await launchDaemon(group.startupNonce, 'create') }),
@@ -1147,16 +1304,11 @@ function runProgram(
           { mode: 0o600 },
         );
       }
-      const launch = verificationEntryLaunch(input, entrypoints, scenarioScratch);
-      if (launch.kind === 'refused') {
-        failScenario(scenario, launch.detail, scenarioResults, true);
-        continue;
-      }
       const verification = yield* runGroup(run, {
         kind: 'verification-entry',
         scenarios: [scenario],
         scratchRoot: scenarioScratch,
-        launch: launch.launch,
+        launch: verificationEntryLaunch(input),
         protocol: input.verificationDaemonEntry === undefined ? 'composed-ipc' : 'test-http',
         logName: `${scenario.name}.daemon`,
         startupNonce: randomUUID(),
@@ -1189,6 +1341,87 @@ function runProgram(
         failScenario(
           scenario,
           'verification daemon did not reach nonce-bound liveness',
+          scenarioResults,
+          true,
+        );
+      }
+    }
+    for (const scenario of runnable) {
+      const daemon = scenario.daemon;
+      if (daemon.kind !== 'production-entry-fake-coinbase') continue;
+      if (selection.hostRedirect.kind === 'unavailable') {
+        failScenario(scenario, selection.hostRedirect.detail, scenarioResults, true);
+        continue;
+      }
+      const elevate = selection.hostRedirect.elevate;
+      const scenarioScratch = join(scratchRoot, scenario.name);
+      mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
+      prepareScratchLayout(scenarioScratch);
+      const worldDirectory = join(scenarioScratch, 'coinbase');
+      mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
+      const opened = yield* defectOnRejection(
+        async (): Promise<
+          | { readonly kind: 'open'; readonly world: FakeCoinbaseWorld }
+          | { readonly kind: 'refused'; readonly detail: string }
+        > => {
+          try {
+            return {
+              kind: 'open',
+              world: await openFakeCoinbaseWorld({
+                directory: worldDirectory,
+                exchangeConfiguration: daemon.coinbaseConfiguration,
+                elevate,
+                uid: process.getuid?.() ?? 0,
+                gid: process.getgid?.() ?? 0,
+                logPath: join(evidenceRoot, `${scenario.name}.coinbase.log`),
+                programPath: resolve(input.root, builtFakeCoinbaseFront),
+                signal,
+              }),
+            };
+          } catch (cause) {
+            return { kind: 'refused', detail: causeMessage(cause) };
+          }
+        },
+      );
+      if (opened.kind === 'refused') {
+        failScenario(
+          scenario,
+          `the fake Coinbase exchange did not open: ${opened.detail}`,
+          scenarioResults,
+          true,
+        );
+        continue;
+      }
+      const world = opened.world;
+      const redirected = yield* runGroup(run, {
+        kind: 'production-entry-fake-coinbase',
+        scenarios: [scenario],
+        scratchRoot: scenarioScratch,
+        launch: entrypoints.daemon,
+        namespace: {
+          world,
+          elevate,
+          launcherProgram: resolve(input.root, builtNamespaceDaemonLauncher),
+          directory: worldDirectory,
+        },
+        protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
+        logName: `${scenario.name}.daemon`,
+        startupNonce: randomUUID(),
+        environment: { NODE_EXTRA_CA_CERTS: world.caCertificatePath },
+        readCoinbaseRecord: () =>
+          Effect.runPromise(readCoinbaseFixtureRecord(world.stateDirectory)),
+        readCoinbaseOrders: () =>
+          Effect.runPromise(readCoinbaseFixtureOrders(world.stateDirectory)),
+      }).pipe(Effect.ensuring(defectOnRejection(() => world.close())));
+      verificationRuntimes.push({
+        scenario: scenario.name,
+        daemonPid: redirected.daemon.pid,
+        startupNonce: redirected.daemon.startupNonce,
+      });
+      if (!redirected.ready) {
+        failScenario(
+          scenario,
+          'the daemon in the fake Coinbase namespace did not reach nonce-bound liveness',
           scenarioResults,
           true,
         );

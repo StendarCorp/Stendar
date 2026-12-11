@@ -3,7 +3,7 @@ import {
   ProviderTransportNotSent,
   ProviderTransportUncertain,
   providerRequestHost,
-  type ProviderHttpRequest,
+  type ProviderHttpMethod,
   type ProviderHttpResponse,
   type ProviderHttpTransport,
 } from '@stendar/control/resources';
@@ -49,6 +49,20 @@ export interface CoinbaseFixture {
   readonly close: () => Effect.Effect<void>;
 }
 
+export interface CoinbaseExchangeRequest {
+  readonly host: string;
+  readonly method: ProviderHttpMethod;
+  readonly path: string;
+  readonly query: ReadonlyArray<readonly [string, string]>;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string | Uint8Array | null;
+}
+
+export interface CoinbaseExchange {
+  readonly serve: (request: CoinbaseExchangeRequest) => CoinbaseExchangeReply;
+  readonly close: () => Effect.Effect<void>;
+}
+
 const brokeragePath = '/api/v3/brokerage';
 const historicalPath = `${brokeragePath}/orders/historical/`;
 const productPath = `${brokeragePath}/products/`;
@@ -77,7 +91,7 @@ const parameterRoute = (
 ): Route | null =>
   parameter !== undefined && pathParameter.test(parameter) ? { endpoint, parameter } : null;
 
-const routeFor = (request: ProviderHttpRequest): Route | null => {
+const routeFor = (request: Pick<CoinbaseExchangeRequest, 'method' | 'path'>): Route | null => {
   const fixed = fixedRoutes[`${request.method} ${request.path}`];
   if (fixed !== undefined) return { endpoint: fixed, parameter: null };
   if (request.method !== 'GET') return null;
@@ -163,7 +177,7 @@ const accountsPageBody = ({
   };
 };
 
-type Reply =
+export type CoinbaseExchangeReply =
   | {
       readonly kind: 'respond';
       readonly response: ProviderHttpResponse;
@@ -178,9 +192,9 @@ type Reply =
 const respond = (
   response: ProviderHttpResponse,
   fault: CoinbaseFixtureLoggedFaultKind | null = null,
-): Reply => ({ kind: 'respond', response, fault });
+): CoinbaseExchangeReply => ({ kind: 'respond', response, fault });
 
-const faultReply = (fault: CoinbaseFixtureResponseFaultKind): Reply => {
+const faultReply = (fault: CoinbaseFixtureResponseFaultKind): CoinbaseExchangeReply => {
   switch (fault) {
     case 'hold':
       return { kind: 'hold', fault };
@@ -203,7 +217,7 @@ const keyPermissionsReply = ({
 }: {
   readonly configuration: CoinbaseFixtureConfiguration;
   readonly occurrence: number;
-}): Reply => {
+}): CoinbaseExchangeReply => {
   const fault = responseFaultFor({
     configuration,
     endpoint: 'key_permissions',
@@ -233,9 +247,9 @@ const accountsReply = ({
 }: {
   readonly configuration: CoinbaseFixtureConfiguration;
   readonly transaction: CoinbaseFixtureTransaction;
-  readonly request: ProviderHttpRequest;
+  readonly request: CoinbaseExchangeRequest;
   readonly occurrence: number;
-}): Reply => {
+}): CoinbaseExchangeReply => {
   const cursor = request.query.find(([name]) => name === 'cursor')?.[1];
   const started = transaction.snapshotsStarted();
   const lastIndex = configuration.balances.length - 1;
@@ -256,12 +270,12 @@ const accountsReply = ({
 interface RouteContext {
   readonly configuration: CoinbaseFixtureConfiguration;
   readonly transaction: CoinbaseFixtureTransaction;
-  readonly request: ProviderHttpRequest;
+  readonly request: CoinbaseExchangeRequest;
   readonly occurrence: number;
   readonly now: Date;
 }
 
-const queryValues = (request: ProviderHttpRequest, name: string): readonly string[] =>
+const queryValues = (request: CoinbaseExchangeRequest, name: string): readonly string[] =>
   request.query.filter(([key]) => key === name).map(([, value]) => value);
 
 const fillsOf = (transaction: CoinbaseFixtureTransaction, orderId: string) =>
@@ -270,7 +284,7 @@ const fillsOf = (transaction: CoinbaseFixtureTransaction, orderId: string) =>
 const createdReply = (
   order: CoinbaseFixtureOrderRow,
   fault: 'drop_response' | 'hold' | null,
-): Reply => {
+): CoinbaseExchangeReply => {
   switch (fault) {
     case 'drop_response':
       return { kind: 'reset', fault };
@@ -291,7 +305,7 @@ const createOrder = ({
   request,
   occurrence,
   now,
-}: RouteContext): Reply => {
+}: RouteContext): CoinbaseExchangeReply => {
   const parsed = CreateOrderRequestSchema.safeParse(request.body ?? '');
   if (!parsed.success) return respond(errorResponse(400));
   const body = parsed.data;
@@ -354,7 +368,10 @@ const observedOrder = (order: CoinbaseFixtureOrderRow): CoinbaseFixtureOrderRow 
   }
 };
 
-const historicalOrder = ({ configuration, transaction }: RouteContext, orderId: string): Reply => {
+const historicalOrder = (
+  { configuration, transaction }: RouteContext,
+  orderId: string,
+): CoinbaseExchangeReply => {
   const stored = transaction.order(orderId);
   if (stored === null) return respond(errorResponse(404));
   const order = observedOrder(stored);
@@ -393,7 +410,12 @@ const postLateFills = ({
   }
 };
 
-const listFills = ({ configuration, transaction, request, now }: RouteContext): Reply => {
+const listFills = ({
+  configuration,
+  transaction,
+  request,
+  now,
+}: RouteContext): CoinbaseExchangeReply => {
   const orderIds = queryValues(request, 'order_ids');
   const limit = pageLimit(
     request,
@@ -419,7 +441,7 @@ const listFills = ({ configuration, transaction, request, now }: RouteContext): 
   );
 };
 
-const previewOrder = ({ configuration, request }: RouteContext): Reply => {
+const previewOrder = ({ configuration, request }: RouteContext): CoinbaseExchangeReply => {
   const parsed = PreviewOrderRequestSchema.safeParse(request.body ?? '');
   if (!parsed.success) return respond(errorResponse(400));
   const ticker = configuration.tickers[parsed.data.product_id];
@@ -439,19 +461,19 @@ const previewOrder = ({ configuration, request }: RouteContext): Reply => {
   );
 };
 
-const transactionSummary = ({ configuration }: RouteContext): Reply =>
+const transactionSummary = ({ configuration }: RouteContext): CoinbaseExchangeReply =>
   configuration.feeRates === undefined
     ? respond(errorResponse(404))
     : respond(jsonResponse(200, transactionSummaryBody(configuration.feeRates)));
 
-const product = ({ configuration }: RouteContext, productId: string): Reply => {
+const product = ({ configuration }: RouteContext, productId: string): CoinbaseExchangeReply => {
   const configured = configuration.products.find((entry) => entry.productId === productId);
   return configured === undefined
     ? respond(errorResponse(404))
     : respond(jsonResponse(200, productBody(configured)));
 };
 
-const ticker = ({ configuration, now }: RouteContext, productId: string): Reply => {
+const ticker = ({ configuration, now }: RouteContext, productId: string): CoinbaseExchangeReply => {
   const configured = configuration.tickers[productId];
   return configured === undefined
     ? respond(errorResponse(404))
@@ -498,7 +520,11 @@ const cancelResult = ({
   return { success: true, failure_reason: 'UNKNOWN_CANCEL_FAILURE_REASON', order_id: orderId };
 };
 
-const cancelOrders = ({ configuration, transaction, request }: RouteContext): Reply => {
+const cancelOrders = ({
+  configuration,
+  transaction,
+  request,
+}: RouteContext): CoinbaseExchangeReply => {
   const parsed = CancelOrdersRequestSchema.safeParse(request.body ?? '');
   if (!parsed.success) return respond(errorResponse(400));
   return respond(
@@ -510,7 +536,7 @@ const cancelOrders = ({ configuration, transaction, request }: RouteContext): Re
   );
 };
 
-const timeBound = (request: ProviderHttpRequest, name: string): number | null | undefined => {
+const timeBound = (request: CoinbaseExchangeRequest, name: string): number | null | undefined => {
   const [value] = queryValues(request, name);
   if (value === undefined) return null;
   const milliseconds = Date.parse(value);
@@ -520,7 +546,7 @@ const timeBound = (request: ProviderHttpRequest, name: string): number | null | 
 const defaultFillsLimit = 100;
 
 const pageLimit = (
-  request: ProviderHttpRequest,
+  request: CoinbaseExchangeRequest,
   defaultLimit: number,
   configuration: CoinbaseFixtureConfiguration,
 ): number | null => {
@@ -530,13 +556,17 @@ const pageLimit = (
   return Math.min(Number(value), configuration.pageSize);
 };
 
-const pageOffset = (request: ProviderHttpRequest): number | null => {
+const pageOffset = (request: CoinbaseExchangeRequest): number | null => {
   const [value] = queryValues(request, 'cursor');
   if (value === undefined || value === '') return 0;
   return cursorDigits.test(value) ? Number(value) : null;
 };
 
-const searchOrders = ({ configuration, transaction, request }: RouteContext): Reply => {
+const searchOrders = ({
+  configuration,
+  transaction,
+  request,
+}: RouteContext): CoinbaseExchangeReply => {
   const productIds = queryValues(request, 'product_ids');
   const start = timeBound(request, 'start_date');
   const end = timeBound(request, 'end_date');
@@ -581,7 +611,7 @@ const routeReply = ({
 }: {
   readonly route: Route;
   readonly context: RouteContext;
-}): Reply => {
+}): CoinbaseExchangeReply => {
   switch (route.endpoint) {
     case 'key_permissions':
       return keyPermissionsReply(context);
@@ -623,14 +653,14 @@ const handleRequest = ({
   readonly configuration: CoinbaseFixtureConfiguration;
   readonly keys: ReadonlyMap<string, KeyObject>;
   readonly clock: () => Date;
-  readonly request: ProviderHttpRequest;
-}): Reply => {
+  readonly request: CoinbaseExchangeRequest;
+}): CoinbaseExchangeReply => {
   const now = clock();
   const receivedAt = now.toISOString();
   const verification = verifyCoinbaseJwt({
     authorization: authorizationHeader(request.headers),
     keys,
-    uri: `${request.method} ${providerRequestHost(request.destination)}${request.path}`,
+    uri: `${request.method} ${request.host}${request.path}`,
     nowMilliseconds: now.getTime(),
   });
   const route = routeFor(request);
@@ -663,7 +693,7 @@ const handleRequest = ({
 };
 
 const replyEffect = (
-  reply: Reply,
+  reply: CoinbaseExchangeReply,
   host: string,
 ): Effect.Effect<ProviderHttpResponse, ProviderTransportUncertain> => {
   switch (reply.kind) {
@@ -680,7 +710,7 @@ const replyEffect = (
   }
 };
 
-export const openCoinbaseFixture = ({
+export const openCoinbaseExchange = ({
   stateDirectory,
   configuration,
   clock,
@@ -688,7 +718,7 @@ export const openCoinbaseFixture = ({
   readonly stateDirectory: string;
   readonly configuration: CoinbaseFixtureConfiguration;
   readonly clock: () => Date;
-}): Effect.Effect<CoinbaseFixture, CoinbaseFixtureUnavailable> =>
+}): Effect.Effect<CoinbaseExchange, CoinbaseFixtureUnavailable> =>
   Effect.map(openCoinbaseFixtureStore(stateDirectory), (store) => {
     const keys = new Map(
       configuration.keys.map(({ keyName, publicKeyPem }) => [
@@ -697,24 +727,43 @@ export const openCoinbaseFixture = ({
       ]),
     );
     return {
-      transport: {
-        send: (request) => {
-          const host = providerRequestHost(request.destination);
-          if (
-            request.destination.kind !== 'connector_rail' ||
-            request.destination.rail !== 'verification_fixture'
-          ) {
-            return Effect.fail(new ProviderTransportNotSent({ reason: 'rail_not_allowed', host }));
-          }
-          if (host !== COINBASE_FIXTURE_HOST) {
-            return Effect.fail(new ProviderTransportNotSent({ reason: 'host_not_allowed', host }));
-          }
-          return Effect.flatMap(
-            Effect.sync(() => handleRequest({ store, configuration, keys, clock, request })),
-            (reply) => replyEffect(reply, host),
-          );
-        },
-      },
+      serve: (request) => handleRequest({ store, configuration, keys, clock, request }),
       close: () => Effect.sync(() => store.close()),
     };
   });
+
+export const openCoinbaseFixture = (input: {
+  readonly stateDirectory: string;
+  readonly configuration: CoinbaseFixtureConfiguration;
+  readonly clock: () => Date;
+}): Effect.Effect<CoinbaseFixture, CoinbaseFixtureUnavailable> =>
+  Effect.map(openCoinbaseExchange(input), (exchange) => ({
+    transport: {
+      send: (request) => {
+        const host = providerRequestHost(request.destination);
+        if (
+          request.destination.kind !== 'connector_rail' ||
+          request.destination.rail !== 'verification_fixture'
+        ) {
+          return Effect.fail(new ProviderTransportNotSent({ reason: 'rail_not_allowed', host }));
+        }
+        if (host !== COINBASE_FIXTURE_HOST) {
+          return Effect.fail(new ProviderTransportNotSent({ reason: 'host_not_allowed', host }));
+        }
+        return Effect.flatMap(
+          Effect.sync(() =>
+            exchange.serve({
+              host,
+              method: request.method,
+              path: request.path,
+              query: request.query,
+              headers: request.headers,
+              body: request.body,
+            }),
+          ),
+          (reply) => replyEffect(reply, host),
+        );
+      },
+    },
+    close: exchange.close,
+  }));
