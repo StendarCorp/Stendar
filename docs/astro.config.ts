@@ -40,6 +40,10 @@ export default defineConfig({
       favicon: '/favicon.png',
       description: siteDescription,
       head: [
+        {
+          tag: 'meta',
+          attrs: { name: 'msvalidate.01', content: '682A41BE097BE157C646F4E80D2A9D7C' },
+        },
         { tag: 'meta', attrs: { property: 'og:image', content: socialCard } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
