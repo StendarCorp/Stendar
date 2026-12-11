@@ -149,13 +149,12 @@ const containsCommit = (repositoryRoot: string, commit: string, ref: string): bo
   }
 };
 
-export function confirmReleaseCommit({
-  repositoryRoot,
-  commit,
-}: {
+interface Checkout {
   readonly repositoryRoot: string;
   readonly commit: string;
-}): void {
+}
+
+function confirmCheckout({ repositoryRoot, commit }: Checkout): void {
   if (!/^[0-9a-f]{40}$/.test(commit)) {
     throw new Error(
       'the release commit must be a full 40-character lowercase commit SHA. Pass --commit "$(git rev-parse HEAD)" rather than a branch, tag or short SHA.',
@@ -167,16 +166,30 @@ export function confirmReleaseCommit({
       `the checkout is at ${head}, not the release commit ${commit}. Check out ${commit} and build from there.`,
     );
   }
-  if (!containsCommit(repositoryRoot, commit, 'refs/remotes/origin/main')) {
-    throw new Error(
-      `release commit ${commit} is not on origin/main. Merge the change to main first and release a commit from main; fetch origin/main if it is stale.`,
-    );
-  }
   if (gitOutput(repositoryRoot, ['status', '--porcelain']).length > 0) {
     throw new Error(
       'the release checkout has uncommitted changes. Commit and merge them, or build from a clean checkout of the release commit.',
     );
   }
+}
+
+export function confirmReleaseCommit(checkout: Checkout): void {
+  confirmCheckout(checkout);
+  const { repositoryRoot, commit } = checkout;
+  if (!containsCommit(repositoryRoot, commit, 'refs/remotes/origin/main')) {
+    throw new Error(
+      `release commit ${commit} is not on origin/main. Merge the change to main first and release a commit from main; fetch origin/main if it is stale.`,
+    );
+  }
+}
+
+export function confirmInstallationCandidate(
+  checkout: Checkout,
+  eventCommit: string | undefined,
+): void {
+  if (eventCommit !== checkout.commit)
+    throw new Error('Installation test requires the exact event commit');
+  confirmCheckout(checkout);
 }
 
 const sha256Of = async (file: string): Promise<string> => {
@@ -673,22 +686,33 @@ const requireEmptyOutput = (outputDirectory: string): void => {
   mkdirSync(outputDirectory, { recursive: true });
 };
 
-export async function buildReleaseTarball({
+interface TarballInput extends Checkout {
+  readonly beta: string;
+  readonly outputDirectory: string;
+}
+
+export async function buildReleaseTarball(
+  input: TarballInput & { readonly channel: ReleaseChannel; readonly repository: string },
+): Promise<ReleaseTarball> {
+  confirmReleaseCommit(input);
+  const built = await packageCheckout(input);
+  const { outputDirectory, repository, channel, beta } = input;
+  const { tarball, digest } = built;
+  writeFileSync(join(outputDirectory, `${tarball}.sha256`), `${digest}  ${tarball}\n`);
+  writeFileSync(
+    join(outputDirectory, releaseInstallScriptName),
+    releaseInstallScript({ repository, channel, beta, sha256: digest }),
+    { mode: 0o644 },
+  );
+  return built;
+}
+
+async function packageCheckout({
   repositoryRoot,
   commit,
   beta,
-  channel,
-  repository,
   outputDirectory,
-}: {
-  readonly repositoryRoot: string;
-  readonly commit: string;
-  readonly beta: string;
-  readonly channel: ReleaseChannel;
-  readonly repository: string;
-  readonly outputDirectory: string;
-}): Promise<ReleaseTarball> {
-  confirmReleaseCommit({ repositoryRoot, commit });
+}: TarballInput): Promise<ReleaseTarball> {
   const version = releaseVersion(beta);
   const artifact: NodeArtifact = nodeArtifact('linux_x64');
   requireBuildHost(artifact);
@@ -774,12 +798,6 @@ export async function buildReleaseTarball({
       topLevel,
     ]);
     const digest = await sha256Of(tarballPath);
-    writeFileSync(join(outputDirectory, `${tarball}.sha256`), `${digest}  ${tarball}\n`);
-    writeFileSync(
-      join(outputDirectory, releaseInstallScriptName),
-      releaseInstallScript({ repository, channel, beta, sha256: digest }),
-      { mode: 0o644 },
-    );
     return { version, tarball, tarballPath, digest, phonePage };
   } finally {
     rmSync(staging, { recursive: true, force: true });
@@ -789,6 +807,7 @@ export async function buildReleaseTarball({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({
     options: {
+      'test-install': { type: 'boolean' },
       commit: { type: 'string' },
       beta: { type: 'string' },
       channel: { type: 'string' },
@@ -797,28 +816,28 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     },
     strict: true,
   });
-  if (
-    values.commit === undefined ||
-    values.beta === undefined ||
-    values.channel === undefined ||
-    values.repository === undefined ||
-    values.out === undefined
-  ) {
+  if (values.commit === undefined || values.beta === undefined || values.out === undefined)
     throw new TypeError(
-      'usage: release-tarball.ts --commit <sha> --beta <n> --channel nightly|stable --repository <owner/name> --out <directory>',
+      'usage: release-tarball.ts --commit <sha> --beta <n> --out <directory> (--test-install | --channel nightly|stable --repository <owner/name>)',
     );
-  }
-  const channel = releaseChannels.find((candidate) => candidate === values.channel);
-  if (channel === undefined) {
-    throw new TypeError(`--channel must be nightly or stable, not ${values.channel}`);
-  }
-  const built = await buildReleaseTarball({
+  const input = {
     repositoryRoot: fileURLToPath(new URL('../../', import.meta.url)),
     commit: values.commit,
     beta: values.beta,
-    channel,
-    repository: values.repository,
     outputDirectory: resolve(values.out),
-  });
-  process.stdout.write(`${built.digest}  ${built.tarball}\n`);
+  };
+  if (values['test-install']) {
+    if (values.channel !== undefined || values.repository !== undefined)
+      throw new TypeError('An installation test cannot specify a release destination');
+    confirmInstallationCandidate(input, process.env.GITHUB_SHA);
+    await packageCheckout(input);
+  } else {
+    const channel = releaseChannels.find((candidate) => candidate === values.channel);
+    if (channel === undefined || values.repository === undefined)
+      throw new TypeError(
+        'A release requires --channel nightly|stable and --repository <owner/name>',
+      );
+    const built = await buildReleaseTarball({ ...input, channel, repository: values.repository });
+    process.stdout.write(`${built.digest}  ${built.tarball}\n`);
+  }
 }

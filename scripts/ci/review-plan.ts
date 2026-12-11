@@ -165,6 +165,15 @@ function directRisk(path: string) {
   )?.[0];
 }
 
+function onlyListLimits(repo: string, base: string, head: string, path: string) {
+  const normalize = (revision: string) =>
+    git(repo, 'show', `${revision}:${path}`).replace(
+      /^(export const ACTION_LIST_(?:DEFAULT|MAXIMUM)_LIMIT = )[1-9][0-9]*;$/gm,
+      '$1;',
+    );
+  return normalize(base) === normalize(head);
+}
+
 const releaseInput = (path: string) =>
   path === '.github/workflows/ci.yml' ||
   path === requiredRegistry ||
@@ -395,9 +404,14 @@ function classify(
   for (const path of paths) {
     const risk = directRisk(path);
     if (risk) {
-      reviewerCount = 2;
+      const pagination =
+        path === 'control/src/actions/index.ts' &&
+        before.get(path) === '100644' &&
+        after.get(path) === '100644' &&
+        onlyListLimits(repo, mergeBase, head, path);
+      if (!pagination) reviewerCount = 2;
       add(
-        risk,
+        pagination ? 'action-list-pagination' : risk,
         path,
         'change',
         4,

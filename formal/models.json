@@ -33,7 +33,14 @@
       "repro-phone-approval",
       "repro-plan-twice",
       "repro-weak-close"
-    ]
+    ],
+    "violations": {
+      "repro-allowance-count": "OrdersWithinGrantCount",
+      "repro-early-close": "LedgerCoversVenue",
+      "repro-phone-approval": "ApprovalNeedsConfirmingRoute",
+      "repro-plan-twice": "PlanOrderedOnce",
+      "repro-weak-close": "LedgerCoversVenue"
+    }
   },
   {
     "model": "formal/Pairing.tla",
@@ -50,6 +57,12 @@
       "repro-pairing-relay",
       "repro-pairing-tag-code-only",
       "repro-pairing-tag-role"
-    ]
+    ],
+    "violations": {
+      "repro-pairing-phone-count": "GuessesWithinAttempts",
+      "repro-pairing-relay": "AttackerPairedOnlyByGuess",
+      "repro-pairing-tag-code-only": "CodeOnlyGuessed",
+      "repro-pairing-tag-role": "PhoneStoresOnlyTheDaemon"
+    }
   }
 ]

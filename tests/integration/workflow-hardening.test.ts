@@ -1492,6 +1492,14 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
+  it('uses the nonpublishing install test only in CI and keeps the release builder on the main-only path', () => {
+    const steps = jobSteps('release-installed');
+    const build = steps[installedRunOrder(steps).build]?.run;
+    expect(build).toContain('release-tarball.ts --test-install --commit "$RELEASE_COMMIT"');
+    expect(build).not.toContain('--channel');
+    expect(workflow('release-build.yml')).not.toContain('--test-install');
+  });
+
   it('builds the release tarball nightly, installs it into a temporary home, and then runs verify-stendar in installed mode against its bin directory', () => {
     const order = installedRunOrder(jobSteps('release-installed'));
 

@@ -23,6 +23,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   acquireNode,
   buildReleaseProgram,
+  confirmInstallationCandidate,
   confirmReleaseCommit,
   publishPhonePageHash,
   releaseAssetFiles,
@@ -130,6 +131,23 @@ describe('release commit confirmation', () => {
     expect(() => confirmReleaseCommit({ repositoryRoot: root, commit: side })).toThrow(
       `release commit ${side} is not on origin/main`,
     );
+  });
+
+  it('checks the exact clean installation candidate while refusing it for publication', () => {
+    const { root, onMain } = fixtureRepository();
+    writeFileSync(path.join(root, 'tracked.txt'), 'candidate\n');
+    git(root, ['commit', '--quiet', '-am', 'candidate']);
+    const commit = git(root, ['rev-parse', 'HEAD']);
+    const candidate = { repositoryRoot: root, commit };
+    expect(() => confirmInstallationCandidate(candidate, commit)).not.toThrow();
+    expect(() => confirmReleaseCommit(candidate)).toThrow('is not on origin/main');
+    expect(() => confirmInstallationCandidate(candidate, onMain)).toThrow('event commit');
+    expect(() => confirmInstallationCandidate(candidate, undefined)).toThrow('event commit');
+    expect(() => confirmInstallationCandidate({ ...candidate, commit: onMain }, onMain)).toThrow(
+      'checkout is at',
+    );
+    writeFileSync(path.join(root, 'tracked.txt'), 'dirty\n');
+    expect(() => confirmInstallationCandidate(candidate, commit)).toThrow('uncommitted changes');
   });
 
   it('refuses when the checkout is not the requested commit', () => {

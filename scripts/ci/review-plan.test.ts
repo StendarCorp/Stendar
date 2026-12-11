@@ -327,6 +327,22 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(plan.checks).toContain('admission-policy-tests');
   });
 
+  it('keeps one reviewer for action list page limits alone and two for a mixed execution edit', () => {
+    const r = repository();
+    const path = 'control/src/actions/index.ts';
+    const limits = (page: number, duration: number) =>
+      `export const ACTION_LIST_DEFAULT_LIMIT = ${page};\nexport const PLAN_VALIDITY_MINIMUM_MILLISECONDS = ${duration};\n`;
+    r.write(path, limits(50, 60000));
+    const base = r.commit('initial limits');
+    r.write(path, limits(51, 60000));
+    const list = planChange({ repo: r.repo, base, head: r.commit('change page size') });
+    expect(list.reviewerCount).toBe(1);
+    expect(list.verificationDepth).toBe(4);
+    expect(list.models).toContain('MoneyActions.tla');
+    r.write(path, limits(51, 30000));
+    expect(planChange({ repo: r.repo, base, head: r.commit('change both') }).reviewerCount).toBe(2);
+  });
+
   it('requires both independent incident reviews after moving an order outside its old owner', () => {
     const r = repository();
     const path = 'control/src/actions/assembly.ts';

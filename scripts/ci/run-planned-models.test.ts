@@ -49,8 +49,15 @@ function fixture() {
   write('fixture.jar', 'selected tool');
   const target = MODELS.find(({ model }) => model === 'formal/Pairing.tla');
   assert(target);
-  const proposedConfig = 'new-configuration';
+  const proposedConfig = 'repro-new-configuration';
   const configurations = [...target.configurations, proposedConfig];
+  const money = MODELS.find(({ model }) => model === 'formal/MoneyActions.tla');
+  assert(money);
+  write(money.model, 'money model');
+  for (const cfg of money.configurations)
+    write('formal/configs/' + cfg + '.cfg', 'money configuration');
+  for (const name of ['generate.ts', 'traces.json', 'replay.cfg'])
+    write('formal/conformance/' + name, '');
   write(target.model, 'old specification');
   for (const cfg of target.configurations)
     write('formal/configs/' + cfg + '.cfg', 'candidate configuration');
@@ -67,8 +74,11 @@ function fixture() {
       if (readFileSync(process.env.STENDAR_TLA2TOOLS_JAR, 'utf8') !== 'selected tool') throw new Error("incorrect tool");
       if (readFileSync(new URL('Pairing.tla',import.meta.url),'utf8') !== 'new specification') throw new Error("incorrect model");
       for (const name of process.argv.slice(2)) {
+        const owner = MODELS.find(({configurations})=>configurations.includes(name));
+        if (owner?.model === 'formal/MoneyActions.tla') continue;
         if (!MODELS.some(({ model, configurations }) => model === 'formal/Pairing.tla' && configurations.includes(name))) throw new Error('incorrect specification for ' + name);
         const contents = readFileSync(new URL('configs/' + name + '.cfg', import.meta.url), 'utf8');
+        if (contents.startsWith('violated:') && owner.violations?.[name] !== contents.slice(9)) throw new Error('wrong expected violation');
         if (contents === 'reject') throw new Error('rejected configuration ' + name);
         console.log('checked configuration ' + name);
       }
@@ -99,12 +109,22 @@ function fixture() {
       },
     );
   };
-  return { configurations, proposedConfig, commit, run, write };
+  const register = (violations: Record<string, string>) => {
+    write('formal/models.json', JSON.stringify([{ ...target, configurations, violations }]));
+    return commit('register expectations');
+  };
+  const verify = (revision = head) =>
+    run(
+      ['model:Pairing.tla', 'model:MoneyActions.tla', 'model-conformance'],
+      ['Pairing.tla', 'MoneyActions.tla'],
+      revision,
+    );
+  return { configurations, proposedConfig, commit, run, write, register, verify };
 }
 
 it('requires the protected model driver to accept the newly registered proposed configuration', () => {
-  const { configurations, run } = fixture();
-  const result = run(['model:Pairing.tla'], ['Pairing.tla']);
+  const { configurations, verify } = fixture();
+  const result = verify();
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.split('\n')).toEqual(
     matching.arrayContaining(configurations.map((name) => 'checked configuration ' + name)),
@@ -112,9 +132,9 @@ it('requires the protected model driver to accept the newly registered proposed 
 });
 
 it('fails the planned check when the protected driver rejects a proposed configuration', () => {
-  const { proposedConfig, write, run, commit } = fixture();
+  const { proposedConfig, write, verify, commit } = fixture();
   write(`formal/configs/${proposedConfig}.cfg`, 'reject');
-  const result = run(['model:Pairing.tla'], ['Pairing.tla'], commit('rejected configuration'));
+  const result = verify(commit('rejected configuration'));
   expect(result.stderr).toContain('rejected configuration ' + proposedConfig);
   expect(result.status).not.toBe(0);
 });
@@ -124,7 +144,26 @@ it('rejects a model list that disagrees with the selected checks', () => {
   expect(run([], ['Pairing.tla']).status).not.toBe(0);
 });
 
-it('rejects a model plan that omits the changed specification', () => {
+it('rejects an internally consistent plan that omits the changed specification', () => {
   const { run } = fixture();
-  expect(run(['model:MoneyActions.tla'], ['MoneyActions.tla']).status).not.toBe(0);
+  const result = run(['model:MoneyActions.tla', 'model-conformance'], ['MoneyActions.tla']);
+  expect(result.stderr).toContain('Missing required model: Pairing.tla');
+  expect(result.status).not.toBe(0);
+});
+
+it('accepts a proposed counterexample only for its declared invariant', () => {
+  const { proposedConfig, write, register, verify } = fixture();
+  write(`formal/configs/${proposedConfig}.cfg`, 'violated:GuessesWithinAttempts');
+  const expected = verify(register({ [proposedConfig]: 'GuessesWithinAttempts' }));
+  expect(expected.status, expected.stderr).toBe(0);
+  const wrong = verify(register({ [proposedConfig]: 'AnotherInvariant' }));
+  expect(wrong.stderr).toContain('wrong expected violation');
+  expect(wrong.status).not.toBe(0);
+});
+
+it('refuses to change a protected expectation while adding a configuration', () => {
+  const { register, verify } = fixture();
+  const result = verify(register({ 'repro-pairing-phone-count': 'OtherInvariant' }));
+  expect(result.stderr).toContain('Changed protected expectation');
+  expect(result.status).not.toBe(0);
 });

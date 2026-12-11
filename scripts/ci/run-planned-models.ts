@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
-import { MONEY_SPECIFICATION } from '../../formal/check.ts';
+import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
 import { decodeModelRegistry, MODELS } from '../../formal/drift.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
 
@@ -43,11 +43,18 @@ function registryFor(head: string) {
       const owner = owners.get(name);
       if (owner !== undefined && owner !== entry.model)
         throw new Error(`Conflicting specification for model configuration ${name}`);
+      if (
+        owner !== undefined &&
+        Object.hasOwn(entry.violations, name) &&
+        existing?.violations[name] !== entry.violations[name]
+      )
+        throw new Error('Changed protected expectation for ' + name);
       if (owner === undefined) extended.add(entry.model);
       owners.set(name, entry.model);
     }
     registry.set(entry.model, {
       model: entry.model,
+      violations: { ...entry.violations, ...existing?.violations },
       paths: [...new Set([...(existing?.paths ?? []), ...entry.paths])],
       configurations: [...new Set([...(existing?.configurations ?? []), ...entry.configurations])],
     });
@@ -84,6 +91,18 @@ if (
   selected.checks.includes('model-conformance') !== selected.models.includes(MONEY_SPECIFICATION)
 ) {
   throw new Error('The protected plan and model obligations disagree');
+}
+const changed = reviewGitText(
+  process.cwd(),
+  'diff',
+  '--no-renames',
+  '--name-only',
+  '-z',
+  base + '...' + head,
+  '--',
+).split('\0');
+for (const model of relevantSpecifications(changed)) {
+  if (!selected.models.includes(model)) throw new Error('Missing required model: ' + model);
 }
 const { registry, extended } = registryFor(head);
 const models = registry.filter(

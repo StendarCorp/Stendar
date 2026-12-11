@@ -10,6 +10,7 @@ function strings(value: unknown): value is string[] {
 export function decodeModelRegistry(source: string) {
   const entries: unknown = JSON.parse(source);
   if (!Array.isArray(entries)) throw new Error('Expected an array of formal model registrations');
+  const registered = new Set<string>();
   return entries.map((entry: unknown) => {
     if (
       entry === null ||
@@ -24,7 +25,30 @@ export function decodeModelRegistry(source: string) {
       !entry.configurations.every((name) => /^[a-z0-9][a-z0-9-]*$/u.test(name))
     )
       throw new Error('Invalid formal model registration');
-    return { model: entry.model, paths: entry.paths, configurations: entry.configurations };
+    for (const name of entry.configurations) {
+      if (registered.has(name)) throw new Error('Duplicate model configuration: ' + name);
+      registered.add(name);
+    }
+    const expected = 'violations' in entry ? entry.violations : {};
+    if (expected === null || typeof expected !== 'object' || Array.isArray(expected))
+      throw new Error('Expected a map of reproduced violations');
+    const violations: Record<string, string> = {};
+    for (const [name, property] of Object.entries(expected)) {
+      if (
+        !entry.configurations.includes(name) ||
+        !name.startsWith('repro-') ||
+        typeof property !== 'string' ||
+        !/^[A-Za-z][A-Za-z0-9_]*$/u.test(property)
+      )
+        throw new Error('Invalid expected violation for ' + name);
+      violations[name] = property;
+    }
+    return {
+      model: entry.model,
+      paths: entry.paths,
+      configurations: entry.configurations,
+      violations,
+    };
   });
 }
 
