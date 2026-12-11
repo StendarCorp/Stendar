@@ -1892,14 +1892,15 @@ describe('change verification checks formatting and lint on the merged tree', ()
 
 describe('change verification runs the authored-files check before the full verifier', () => {
   it('runs the root script tests before the authored-files check when the change touches a script or the module data', () => {
+    const inventory = 'scripts/ci/modules.json';
+    const data = { modules: [{ id: 'orders', roots: ['runtime.ts'], moneyPath: true }] };
     for (const [path, content] of [
-      [
-        'scripts/ci/modules.json',
-        '{"modules":[{"id":"orders","roots":["runtime.ts"],"moneyPath":true}]}\n',
-      ],
+      [inventory, JSON.stringify(data, null, 2) + '\n'],
       ['scripts/security/check.mjs', 'changed\n'],
     ] as const) {
       const repo = repository();
+      repo.write(inventory, JSON.stringify(data) + '\n');
+      const base = repo.commit();
       repo.write(path, content);
       const order: string[] = [];
       const tests = scriptTestsRunner({
@@ -1909,6 +1910,7 @@ describe('change verification runs the authored-files check before the full veri
       });
       const result = verifyChange({
         ...repo,
+        base,
         head: repo.commit(),
         scriptTestsRunner: tests,
         authoredFilesRunner: authoredFilesRunner(passingScan, {
@@ -1923,7 +1925,11 @@ describe('change verification runs the authored-files check before the full veri
       expect(tests.calls, path).toEqual([
         { cwd: repo.cwd, evidenceDirectory: dirname(evidencePath(result.evidence.summary)) },
       ]);
-      expect(result, path).toMatchObject({ status: 'passed', reason: 'full-verifier-passed' });
+      expect(result, path).toMatchObject({
+        status: 'passed',
+        reason: 'full-verifier-passed',
+        integrationFiles: null,
+      });
       expect(readSummary(result.evidence.summary).evidence.scriptTests).toBe(
         join(dirname(evidencePath(result.evidence.summary)), 'script-tests.log'),
       );
