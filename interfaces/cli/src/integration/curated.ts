@@ -1403,6 +1403,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, (key, secretFd, automation) =>
     Effect.mapError(humanLogin(key, secretFd, automation), (error) =>
+      !runtime.stdinIsTTY &&
       error instanceof CuratedLoginRejected &&
       error.message === loginPassphraseRefusals.terminalRequired
         ? doctorLoginTerminalRequired

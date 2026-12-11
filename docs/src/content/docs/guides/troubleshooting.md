@@ -248,9 +248,9 @@ For `migration_blocked`, the daemon opens state that any earlier build from the 
 
 ### Login
 
-| Cause           | Needs action | Next step                                                                               | Needs a secret |
-| --------------- | ------------ | --------------------------------------------------------------------------------------- | -------------- |
-| `login_refused` | Yes          | Run `stendar doctor` again. If the login is refused again, send this report to support. | Yes            |
+| Cause           | Needs action | Next step                                                                                                                                                                                                                     | Needs a secret |
+| --------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `login_refused` | Yes          | If Doctor could not prompt because no terminal was available, run `stendar doctor` yourself in a terminal. For other login refusals, run `stendar doctor` again and send the report to support if the login is refused again. | Yes            |
 
 Doctor reports every refused login as `login_refused`.
 

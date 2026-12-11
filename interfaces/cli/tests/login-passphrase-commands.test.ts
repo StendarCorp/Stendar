@@ -628,14 +628,17 @@ it('tells the user to run stendar doctor in an interactive terminal when it cann
 
 it('retains Doctor support guidance when a terminal fails to enter raw mode', async () => {
   if (live === undefined) throw new Error('the fixture listener did not start');
+  const stdin = new StuckTerminal();
   const { code, err } = await run({
     argv: ['doctor'],
     env: live.env,
-    channel: { stdin: new StuckTerminal(), stdinIsTTY: true, descriptor: false },
+    channel: { stdin, stdinIsTTY: true, descriptor: false },
   });
 
   expect(code).toBe(5);
   expect(err).toContain(doctorLoginSupportAdvice);
+  expect(err).not.toContain('Login passphrase:');
+  expect(stdin.reads).toBe(0);
 });
 
 const descriptors: ReadonlyMap<number, string> = new Map([
