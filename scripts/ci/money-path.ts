@@ -3,7 +3,10 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { contains, modulesPath, readModules, registrationInventoryInputs } from './modules.ts';
-import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
+import {
+  createTypeScriptImportResolver,
+  type TypeScriptImportResolver,
+} from './typescript-import-resolver.ts';
 
 type ModuleRecord = ReturnType<typeof readModules>[number];
 
@@ -104,16 +107,23 @@ export function reviewedModuleTouches({
 
 export function repositoryImports(
   repoRoot: string,
-): (file: string, runtimeOnly?: boolean) => string[] {
-  const resolver = createTypeScriptImportResolver({ repoRoot });
-  return (file, runtimeOnly = false) =>
-    resolver
-      .resolve(file)
-      .flatMap((edge) =>
-        edge.kind === 'repository' && !(runtimeOnly && edge.typeOnly)
-          ? [edge.resolvedFile, ...edge.reExportChain]
-          : [],
-      );
+  resolver: Pick<TypeScriptImportResolver, 'resolve'> = createTypeScriptImportResolver({
+    repoRoot,
+  }),
+) {
+  return (file: string, runtimeOnly = false) => {
+    const files = new Set<string>();
+    let uncertain = false;
+    for (const edge of resolver.resolve(file)) {
+      if (edge.kind === 'path-literal' || (runtimeOnly && edge.typeOnly)) continue;
+      if (edge.kind === 'repository') files.add(edge.resolvedFile);
+      if ('reExportChain' in edge) {
+        for (const dependency of edge.reExportChain ?? []) files.add(dependency);
+      }
+      if (edge.kind !== 'repository' && edge.kind !== 'external') uncertain = true;
+    }
+    return { files: [...files], uncertain };
+  };
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -170,12 +180,21 @@ export function checkMoneyPath({
     throw new MoneyPathError(
       'commit or stash tracked changes first; imports are read from the checkout',
     );
-  return reviewedModuleTouches({
+  const importsOf = repositoryImports(cwd);
+  let uncertain = false;
+  const touches = reviewedModuleTouches({
     changedFiles: changedFilesBetween({ cwd, base: baseCommit, head: headCommit }),
     modules: markedModules(readModules(cwd)),
     trackedFiles: git(cwd, 'ls-files', '-z').split('\0').filter(Boolean),
-    importsOf: repositoryImports(cwd),
+    importsOf: (file) => {
+      const imports = importsOf(file);
+      uncertain ||= imports.uncertain;
+      return imports.files;
+    },
   });
+  if (!touches.length && uncertain)
+    throw new MoneyPathError('A protected dependency could not be classified');
+  return touches;
 }
 
 export function formatTouches(touches: readonly ModuleTouch[]): string {

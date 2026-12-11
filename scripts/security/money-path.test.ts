@@ -114,7 +114,7 @@ describe('money-path helper', { timeout: 30_000 }, () => {
   });
 
   it('resolves real repository imports, including the barrel they pass through', () => {
-    const imports = repositoryImports(repoRoot)('control/src/books/index.ts');
+    const { files: imports } = repositoryImports(repoRoot)('control/src/books/index.ts');
     expect(imports).toContain('control/src/contracts/decimal.ts');
     expect(imports).toContain('control/src/contracts/index.ts');
   });
@@ -236,7 +236,7 @@ describe('boot inventory inputs', { timeout: 30_000 }, () => {
       const file = pending.pop() as string;
       if (loaded.has(file)) continue;
       loaded.add(file);
-      pending.push(...importsOf(file));
+      pending.push(...importsOf(file).files);
     }
     expect(registrationInventoryInputs).toEqual(matching.arrayContaining([...loaded]));
   });

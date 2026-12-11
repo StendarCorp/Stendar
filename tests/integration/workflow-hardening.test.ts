@@ -14,7 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
-import { assert, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 
 import { MODELLED_PATHS, MODEL_PATHS } from '../../formal/drift.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
@@ -595,28 +595,30 @@ describe('workflow security and required CI contracts', () => {
     });
   });
 
-  it('plans the full unlanded stack with protected policy and model drivers and rejects invalid plans', () => {
-    const steps = jobSteps('review-plan');
-    const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
-    expect(steps[checkout]?.with).toEqual({
-      ref: '${{ env.TURBO_SCM_HEAD }}',
-      'fetch-depth': 0,
-      'persist-credentials': false,
+  describe('protected change planning', () => {
+    const directories: string[] = [];
+    afterEach(() => {
+      for (const directory of directories.splice(0))
+        rmSync(directory, { recursive: true, force: true });
     });
-    const useBase = steps[checkout + 1]?.run;
-    const plan = steps.find((step) => step.id === 'plan')?.run;
-    assert(useBase && plan);
-    const executeModels = steps.find(
-      (step) => step.name === 'Verify the models in the protected plan',
-    )?.run;
-    assert(executeModels);
 
-    const dir = mkdtempSync(join(tmpdir(), 'review-plan-ci-'));
-    const temp = join(dir, 'temp');
-    const repo = join(dir, 'source');
-    const path = 'scripts/ci/review-plan.ts';
-    const queueChecks = ['queue-integration', 'queue-source-end-states'];
-    try {
+    function fixture() {
+      const steps = jobSteps('review-plan');
+      const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
+      const useBase = steps[checkout + 1]?.run;
+      const plan = steps.find((step) => step.id === 'plan')?.run;
+      assert(useBase && plan);
+      const executeModels = steps.find(
+        (step) => step.name === 'Verify the models in the protected plan',
+      )?.run;
+      assert(executeModels);
+
+      const dir = mkdtempSync(join(tmpdir(), 'review-plan-ci-'));
+      const temp = join(dir, 'temp');
+      const repo = join(dir, 'source');
+      const path = 'scripts/ci/review-plan.ts';
+      const queueChecks = ['queue-integration', 'queue-source-end-states'];
+      directories.push(dir);
       mkdirSync(temp);
       mkdirSync(repo);
       const env = {
@@ -709,7 +711,6 @@ describe('workflow security and required CI contracts', () => {
           env: { ...env, GITHUB_EVENT_NAME: event, TURBO_SCM_BASE: target, TURBO_SCM_HEAD: head },
         });
       };
-      expect(run(initial, initial).status).not.toBe(0);
       mkdirSync(join(repo, 'scripts/ci'), { recursive: true });
       const writePolicy = (overrides: Readonly<Record<string, unknown>> = {}) => {
         writeFileSync(
@@ -745,26 +746,12 @@ describe('workflow security and required CI contracts', () => {
         JSON.stringify([{ ...example, configurations: ['original', 'added'] }]),
       );
       const tip = commit('stacked child');
-      const rollout = run(head, tip, initial);
-      expect(rollout.status, rollout.stderr).toBe(0);
-      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=true\n');
-      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
-      const policyBase = readFileSync(env.GITHUB_OUTPUT, 'utf8').match(/^policy_base=(\w+)$/m)?.[1];
-      expect(policyBase).toBe(initial);
-      const jobs = parsedWorkflow('ci.yml').jobs;
-      expect(jobs['review-plan']?.outputs?.policy_base).toBe(
-        '${{ steps.plan.outputs.policy_base }}',
-      );
-      expect(jobs['pull-request-model']?.env?.TURBO_SCM_BASE).toBe(
-        '${{ needs.review-plan.outputs.policy_base }}',
-      );
       const legacy = jobSteps('pull-request-model');
       const prepare = legacy.find((step) => step.name === 'Prepare protected model drivers')?.run;
       assert(prepare);
-      git('checkout', '-q', '--detach', tip);
       writeFileSync(env.GITHUB_ENV, '');
       const checks = legacy.filter((step) => step.run?.startsWith('node "${STENDAR_FORMAL_DIR'));
-      expect(checks).toHaveLength(2);
+      assert(checks.length === 2);
       const runBootstrap = (revision: string) =>
         spawnSync(
           'bash',
@@ -782,45 +769,113 @@ describe('workflow security and required CI contracts', () => {
             encoding: 'utf8',
             env: {
               ...env,
-              TURBO_SCM_BASE: policyBase,
+              TURBO_SCM_BASE: initial,
               TURBO_SCM_HEAD: revision,
             },
           },
         );
-      const bootstrapRun = runBootstrap(tip);
-      expect(bootstrapRun.status, bootstrapRun.stderr).toBe(0);
-      for (const driver of drivers.slice(1))
-        expect(bootstrapRun.stdout).toContain('protected ' + driver);
-      expect(bootstrapRun.stdout).toContain('candidate');
-      expect(bootstrapRun.stdout).toContain('checked original: original data');
-      expect(bootstrapRun.stdout).toContain('checked added: new data');
+      return {
+        base,
+        head,
+        initial,
+        tip,
+        queueChecks,
+        env,
+        temp,
+        drivers,
+        example,
+        registry,
+        newConfig,
+        git,
+        commit,
+        writePolicy,
+        run,
+        runBootstrap,
+      };
+    }
+
+    it('checks out the proposed head without persisting credentials', () => {
+      const checkout = jobSteps('review-plan').find((step) =>
+        step.uses?.startsWith('actions/checkout@'),
+      );
+      expect(checkout?.with).toEqual({
+        ref: '${{ env.TURBO_SCM_HEAD }}',
+        'fetch-depth': 0,
+        'persist-credentials': false,
+      });
+    });
+
+    it('refuses bootstrap when the proposed head has no planner', () => {
+      const { initial, run } = fixture();
+      expect(run(initial, initial).status).not.toBe(0);
+    });
+
+    it('uses the protected common ancestor for bootstrap of an unlanded stack', () => {
+      const { head, tip, initial, env, run } = fixture();
+      const result = run(head, tip, initial);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=true\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain(`policy_base=${initial}\n`);
+      const jobs = parsedWorkflow('ci.yml').jobs;
+      expect(jobs['review-plan']?.outputs?.policy_base).toBe(
+        '${{ steps.plan.outputs.policy_base }}',
+      );
+      expect(jobs['pull-request-model']?.env?.TURBO_SCM_BASE).toBe(
+        '${{ needs.review-plan.outputs.policy_base }}',
+      );
+    });
+
+    it('runs the protected bootstrap drivers over the proposed model and registered configurations', () => {
+      const { tip, drivers, runBootstrap } = fixture();
+      const result = runBootstrap(tip);
+      expect(result.status, result.stderr).toBe(0);
+      for (const driver of drivers.slice(1)) expect(result.stdout).toContain('protected ' + driver);
+      expect(result.stdout).toContain('candidate');
+      expect(result.stdout).toContain('checked original: original data');
+      expect(result.stdout).toContain('checked added: new data');
+    });
+
+    it('propagates a refusal from the protected bootstrap model checker', () => {
+      const { newConfig, commit, runBootstrap } = fixture();
       writeFileSync(newConfig, 'reject');
-      const rejected = runBootstrap(commit('reject proposed configuration'));
-      expect(rejected.stderr).toContain('rejected configuration added');
-      expect(rejected.status).not.toBe(0);
+      const result = runBootstrap(commit('reject proposed configuration'));
+      expect(result.stderr).toContain('rejected configuration added');
+      expect(result.status).not.toBe(0);
+    });
+
+    it('refuses an invalid proposed bootstrap registry', () => {
+      const { registry, example, commit, runBootstrap } = fixture();
       writeFileSync(
         registry,
         JSON.stringify([{ ...example, configurations: ['original', 'invalid configuration'] }]),
       );
-      const invalidRegistry = runBootstrap(commit('register an invalid configuration name'));
-      expect(invalidRegistry.stderr).toContain('Invalid proposed model registry');
-      expect(invalidRegistry.status).not.toBe(0);
-      const accepted = run(base, head);
-      expect(accepted.status, accepted.stderr).toBe(0);
-      expect(accepted.stdout).toContain('protected drift.ts');
-      expect(accepted.stdout).toContain('used protected model driver');
+      const result = runBootstrap(commit('register an invalid configuration name'));
+      expect(result.stderr).toContain('Invalid proposed model registry');
+      expect(result.status).not.toBe(0);
+    });
+
+    it('uses the protected drift check and model runner when bootstrap is disabled', () => {
+      const { base, head, env, run } = fixture();
+      const result = run(base, head);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('protected drift.ts');
+      expect(result.stdout).toContain('used protected model driver');
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=false\n');
-      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=false\n');
-      writePolicy({ checks: [...queueChecks, 'installed-release'] });
-      const selected = commit('require installation');
-      for (const [target, candidate, event] of [
-        [head, tip, 'pull_request'],
-        [base, head, 'merge_group'],
-      ] as const) {
-        const planned = run(target, candidate, selected, event);
-        expect(planned.status, planned.stderr).toBe(0);
-        expect(planned.stdout).toContain('protected drift.ts');
-        expect(planned.stdout).toContain('used protected model driver at ' + base);
+    });
+
+    it.each(['pull_request', 'merge_group'])(
+      'plans the correct pinned comparison for %s',
+      (event) => {
+        const { base, head, tip, queueChecks, temp, writePolicy, git, commit, run } = fixture();
+        git('checkout', '-q', '--detach', base);
+        writePolicy({ checks: [...queueChecks, 'installed-release'] });
+        const main = commit('advance protected main');
+        const [target, candidate] = event === 'pull_request' ? [head, tip] : [base, head];
+        const result = run(target, candidate, main, event);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain('protected drift.ts');
+        expect(result.stdout).toContain('used protected model driver at ' + base);
         expect(
           JSON.parse(readFileSync(join(temp, 'stendar-review-plan.json'), 'utf8')),
         ).toMatchObject({
@@ -828,27 +883,49 @@ describe('workflow security and required CI contracts', () => {
           head: candidate,
           checks: queueChecks,
         });
-      }
-      expect(run(selected, head).status).toBe(0);
+      },
+    );
+
+    it('selects installed-release from the protected plan', () => {
+      const { base, head, queueChecks, env, writePolicy, commit, run } = fixture();
+      const ordinary = run(base, head);
+      expect(ordinary.status, ordinary.stderr).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=false\n');
+      writePolicy({ checks: [...queueChecks, 'installed-release'] });
+      const selected = run(commit('require installation'), head);
+      expect(selected.status, selected.stderr).toBe(0);
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
-      for (const invalid of [{ wardenCount: 9 }, { head: base }, { checks: [] }]) {
-        writePolicy(invalid);
-        const broken = commit('broken policy');
-        expect(run(broken, head).status).not.toBe(0);
+    });
+
+    it.each(['warden count', 'head pin', 'queue checks'] as const)(
+      'rejects a protected plan with invalid %s',
+      (field) => {
+        const { base, head, env, writePolicy, commit, run } = fixture();
+        const overrides = {
+          'warden count': { wardenCount: 9 },
+          'head pin': { head: base },
+          'queue checks': { checks: [] },
+        };
+        writePolicy(overrides[field]);
+        expect(run(commit('invalid plan'), head).status).not.toBe(0);
         expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
-      }
+      },
+    );
+
+    it.each(['ambiguous', 'unrelated'])('rejects %s protected ancestry', (ancestry) => {
+      const { base, head, tip, env, git, commit, run } = fixture();
+      git('checkout', '-q', '--detach', base);
+      const selected = commit('advance protected main');
       const tree = git('rev-parse', base + '^{tree}');
       const mainMerge = git('commit-tree', tree, '-p', selected, '-p', head, '-m', 'main merge');
-      const stackMerge = git('commit-tree', tree, '-p', head, '-p', selected, '-m', 'stack merge');
-      const unrelated = git('commit-tree', tree, '-m', 'separate history');
-      for (const target of [stackMerge, unrelated]) {
-        expect(run(target, tip, mainMerge).status).not.toBe(0);
-        expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
-        expect(readFileSync(env.GITHUB_ENV, 'utf8')).toBe('');
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+      const target =
+        ancestry === 'ambiguous'
+          ? git('commit-tree', tree, '-p', head, '-p', selected, '-m', 'stack merge')
+          : git('commit-tree', tree, '-m', 'separate history');
+      expect(run(target, tip, mainMerge).status).not.toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
+      expect(readFileSync(env.GITHUB_ENV, 'utf8')).toBe('');
+    });
   });
 
   it('checks renamed modelled paths against the mapping that owns each tree', () => {

@@ -106,6 +106,14 @@ export function selectChangeIntegration({
       !sameEntries(before.testPrefixes, after.testPrefixes) ||
       comparisons.some(({ roots, paths }) => touchesRoots(paths, roots.changedRoots)),
     testPrefixes,
+    testPrefixesAt: (revision: string) => {
+      for (const file of [selectionFile, modulesPath]) {
+        const entry = reviewGitText(cwd, 'ls-tree', '-z', revision, '--', file);
+        if (entry && !/^100(?:644|755) blob /.test(entry))
+          throw new Error(`${file} must be a regular file at ${revision}`);
+      }
+      return checkedRoots(revision).testPrefixes;
+    },
     filesIn: (trackedFiles: readonly string[]) => integrationFiles(trackedFiles, testPrefixes),
   };
 }

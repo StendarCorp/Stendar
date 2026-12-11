@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
@@ -16,6 +16,11 @@ import {
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
 import { reviewDiff, reviewGitText } from './review-git.ts';
+import {
+  createTypeScriptImportResolver,
+  type TypeScriptImportResolver,
+  type TypeScriptImportResolverOptions,
+} from './typescript-import-resolver.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
@@ -24,6 +29,14 @@ type Count = 0 | 1 | 2;
 type Reason = { readonly rule: string; readonly path: string; readonly side: Side };
 type Pair = { readonly base: string; readonly head: string };
 type TargetContext = { readonly reviewed: Pair; readonly prospective: Pair };
+type PlanRequest = Pair & {
+  readonly repo: string;
+  readonly targetContext?: TargetContext | undefined;
+};
+type CreateResolver = (
+  options: TypeScriptImportResolverOptions,
+) => Pick<TypeScriptImportResolver, 'resolve'>;
+type DependencyFiles = (file: string, runtimeOnly?: boolean) => readonly string[];
 
 export const planCheckNames = [
   'admission-policy-tests',
@@ -236,7 +249,7 @@ function onlyAddsRegistrations(repo: string, base: string, head: string, path: s
 }
 
 function dependencyReach(
-  importsOf: ReturnType<typeof repositoryImports>,
+  importsOf: DependencyFiles,
   files: ReadonlyMap<string, string>,
   changed: readonly string[],
 ) {
@@ -260,7 +273,7 @@ function dependencyReach(
 }
 
 function protectedRuntimeCaller(
-  importsOf: ReturnType<typeof repositoryImports>,
+  importsOf: DependencyFiles,
   files: ReadonlyMap<string, string>,
   protectedSources: ReadonlySet<string>,
 ) {
@@ -285,9 +298,8 @@ function protectedRuntimeCaller(
 
 function classify(
   repo: string,
-  base: string,
-  head: string,
-  targetContext?: TargetContext,
+  { base, head, targetContext }: Omit<PlanRequest, 'repo'>,
+  createResolver: CreateResolver,
 ): ReviewPlan {
   const mergeBase = git(repo, 'merge-base', '--all', base, head).trim();
   if (!/^[\da-f]{40}$/.test(mergeBase)) throw new Error('A unique merge base is required');
@@ -400,15 +412,45 @@ function classify(
     );
   }
   for (const [side, revision, tree] of views) {
-    if (side === 'candidate' || side === 'reviewed' || side === 'prospective')
+    if (side === 'candidate' || side === 'reviewed' || side === 'prospective') {
+      const testPrefixes = integration.testPrefixesAt(revision);
+      for (const path of paths) {
+        if (
+          before.has(path) &&
+          !independentCases.has(path) &&
+          !protectedProof(path, integration.testPrefixes) &&
+          protectedProof(path, testPrefixes)
+        )
+          add('existing-protected-proof', path, side, 4, 2, 'invariant-proof');
+      }
       git(repo, 'read-tree', '--reset', '-u', revision);
-    else git(repo, 'checkout', '--quiet', '--detach', revision);
+    } else git(repo, 'checkout', '--quiet', '--detach', revision);
     const modules = readModules(repo);
     const marked = markedModules(modules);
     let resolver: ReturnType<typeof repositoryImports> | undefined;
-    const importsOf: ReturnType<typeof repositoryImports> = (file, runtimeOnly) => {
-      resolver ??= repositoryImports(repo);
-      return resolver(file, runtimeOnly);
+    const uncertain = new Set<string>();
+    const importsOf: DependencyFiles = (file, runtimeOnly) => {
+      resolver ??= repositoryImports(
+        repo,
+        createResolver({
+          repoRoot: repo,
+          dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
+        }),
+      );
+      const imports = resolver(file, runtimeOnly);
+      if (imports.uncertain && !uncertain.has(file)) {
+        uncertain.add(file);
+        add(
+          'unclassified-protected-dependency',
+          file,
+          side,
+          4,
+          2,
+          'invariant-proof',
+          ...sharedInvariantChecks,
+        );
+      }
+      return imports.files;
     };
     const protectedModules = modules.filter(
       (module) => module.moneyPath || module.custody || trustOwners.has(module.id),
@@ -517,15 +559,12 @@ function classify(
   };
 }
 
-export function planChange({
-  repo,
-  base,
-  head,
-  targetContext,
-}: Pair & {
-  readonly repo: string;
-  readonly targetContext?: TargetContext | undefined;
-}): ReviewPlan {
+export function planChange(
+  { repo, base, head, targetContext }: PlanRequest,
+  {
+    createResolver = createTypeScriptImportResolver,
+  }: { readonly createResolver?: CreateResolver } = {},
+): ReviewPlan {
   for (const sha of new Set([
     base,
     head,
@@ -551,7 +590,7 @@ export function planChange({
       resolve(repo),
       checkout,
     );
-    return classify(checkout, base, head, targetContext);
+    return classify(checkout, { base, head, targetContext }, createResolver);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

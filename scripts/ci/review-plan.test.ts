@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,6 +15,7 @@ import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import policyRoot from '../security/policy-root.json' with { type: 'json' };
 import { planChange, planCheckNames } from './review-plan.ts';
+import type { ImportEdge } from './typescript-import-resolver.ts';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -86,7 +95,101 @@ function repository() {
   return { repo, base, commit, git, write };
 }
 
+function contextualInterval() {
+  const r = repository();
+  const file = 'src/cli/sample.test.ts';
+  const marker = 'src/cli/context.ts';
+  const policy = 'scripts/ci/integration-selection.json';
+  const writePolicy = (testPrefixes: string[]) =>
+    r.write(policy, JSON.stringify({ harnessRoots: ['src/orders'], testPrefixes }));
+  writePolicy(['tests/ordinary-']);
+  r.write(file, 'export const sample = 1;');
+  const base = r.commit('prepare inert policy and sample');
+  r.write(file, 'export const sample = 2;');
+  const head = r.commit('edit ordinary sample');
+  r.git('checkout', '-q', '--detach', base);
+  r.write(marker, 'export const context = true;');
+  writePolicy([file]);
+  const proposal = r.commit('record context fixture policy');
+  const targetContext = {
+    reviewed: { base, head: proposal },
+    prospective: { base: head, head: proposal },
+  };
+  return { file, marker, request: { repo: r.repo, base, head, targetContext } };
+}
+
 describe('review plan', { timeout: 30_000 }, () => {
+  it.each(['reviewed', 'prospective'] as const)(
+    'retains a dependency resolved only in the %s context',
+    (side) => {
+      const { file, marker, request } = contextualInterval();
+      const markerValue = side === 'reviewed' ? '1' : '2';
+      const dependency: ImportEdge = {
+        kind: 'repository',
+        specifier: './sample.js',
+        resolvedFile: file,
+        reExportChain: [],
+        typeOnly: false,
+      };
+      const plan = planChange(request, {
+        createResolver: ({ repoRoot }) => ({
+          resolve: (from) =>
+            from === 'src/orders/send.ts' &&
+            existsSync(join(repoRoot, marker)) &&
+            readFileSync(join(repoRoot, file), 'utf8').includes(markerValue)
+              ? [dependency]
+              : [],
+        }),
+      });
+      expect(plan.reasons).toContainEqual({
+        rule: 'protected-source-dependency',
+        path: file,
+        side,
+      });
+    },
+  );
+
+  it.each(['reviewed', 'prospective'] as const)(
+    'keeps a zero-Warden classification unavailable when the %s dependency graph is unknown',
+    (side) => {
+      const { file, marker, request } = contextualInterval();
+      const markerValue = side === 'reviewed' ? '1' : '2';
+      const unknown: ImportEdge = { kind: 'unresolved', specifier: './sample.js', typeOnly: false };
+      const plan = planChange(request, {
+        createResolver: ({ repoRoot }) => ({
+          resolve: (from) =>
+            from === 'src/orders/send.ts' &&
+            existsSync(join(repoRoot, marker)) &&
+            readFileSync(join(repoRoot, file), 'utf8').includes(markerValue)
+              ? [unknown]
+              : [],
+        }),
+      });
+      expect(plan.reasons).toContainEqual({
+        rule: 'unclassified-protected-dependency',
+        path: 'src/orders/send.ts',
+        side,
+      });
+      expect(plan.wardenCount).toBe(2);
+    },
+  );
+
+  it('classifies existing proof under both effective policies for the target interval', () => {
+    const { file, request } = contextualInterval();
+    const plan = planChange(request);
+    expect(plan.reasons).toEqual(
+      matching.arrayContaining(
+        (['reviewed', 'prospective'] as const).map((side) => ({
+          rule: 'existing-protected-proof',
+          path: file,
+          side,
+        })),
+      ),
+    );
+    expect(plan.wardenCount).toBe(2);
+    expect(plan.checks).toContain('invariant-proof');
+  });
+
   it('defines what satisfies every check a reviewer can receive', () => {
     const guide = readFileSync(
       new URL('../../.agents/skills/warden-check/references/change-proof.md', import.meta.url),

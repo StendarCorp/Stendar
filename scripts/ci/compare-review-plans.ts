@@ -42,7 +42,10 @@ function changedPlannerInput(paths: ReadonlySet<string>) {
   const inputs = new Set(['scripts/ci/review-plan.ts']);
   for (const file of inputs) {
     if (paths.has(file)) return true;
-    for (const dependency of importsOf(file, true)) inputs.add(dependency);
+    const imports = importsOf(file, true);
+    if (imports.uncertain)
+      throw new ReviewRequired('The protected change planner dependencies could not be classified');
+    for (const dependency of imports.files) inputs.add(dependency);
   }
   return false;
 }

@@ -821,7 +821,7 @@ export function isVerifyChangeEntrypoint({
 
 const isEntrypoint = isVerifyChangeEntrypoint({
   invokedPath: process.argv[1],
-  module: import.meta,
+  module: { main: import.meta.main, url: import.meta.url },
 });
 if (isEntrypoint && corepackMissing()) {
   process.stderr.write(
