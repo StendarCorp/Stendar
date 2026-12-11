@@ -121,6 +121,7 @@ describe('workflow script inventory', () => {
     "pnpm --filter='!@fixture/a' verify",
     "pnpm --filter='{packages/a}' verify",
     "pnpm --filter='[origin/main]' verify",
+    'pnpm --filter=${{ matrix.package }} verify',
     'pnpm --reporter append-only -r verify',
   ])('checks every possible package script for %s', (run) => {
     const paths = inventoryIssues(run).map((issue) => issue.split(':')[0]);
@@ -139,9 +140,10 @@ describe('workflow script inventory', () => {
   it.each([
     ['pnpm --unknown-option value verify', 'Unresolved pnpm option'],
     ["sh -c '$COMMAND'", 'Unresolved shell command string'],
-    ['pnpm --filter=${{ matrix.package }} verify', 'Unresolved pnpm workspace expression'],
+    ["pnpm --filter='${{' verify", 'Unresolved pnpm workspace expression'],
     ['pnpm workspace-helper doc.ts', 'Unresolved pnpm executable'],
     ['pnpm turbo run "$task"', 'Expected a literal Turbo task name'],
+    ['pnpm turbo run build "$task"', 'Expected a literal Turbo task name'],
   ])('identifies the workflow step containing %s', (run, reason) => {
     const issues = inventoryIssues(run);
     expect(issues).toHaveLength(1);

@@ -610,7 +610,13 @@ jobs:
       - name: Build workspace
         env:
           TURBO_CACHE_MAX_AGE: 7d
-        run: corepack pnpm turbo build ${{ needs.scope.outputs.affected == 'true' && '--affected' || '' }}
+          CI_AFFECTED: ${{ needs.scope.outputs.affected }}
+        run: |
+          if [[ "$CI_AFFECTED" == true ]]; then
+            corepack pnpm turbo build --affected
+          else
+            corepack pnpm turbo build
+          fi
 
       - name: Assert native bindings load
         if: needs.scope.outputs.runtime == 'true'

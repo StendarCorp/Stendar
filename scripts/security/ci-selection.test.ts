@@ -153,7 +153,8 @@ describe('CI selection preserves checks for shared inputs', () => {
         'ai/mcp/src/contract-fixture.ts': true,
         'control/src/contract-fixture.ts': true,
         'tests/integration/docs-pages.ts': true,
-        'tooling/verify-stendar/src/contract-fixture.ts': false,
+        'tooling/verify-stendar/src/contract-fixture.ts': true,
+        'apps/phone-page/src/contract-fixture.ts': false,
         'README.md': false,
       })) {
         writeFileSync(path.join(cwd, file), '\nfixture change\n', { flag: 'a' });

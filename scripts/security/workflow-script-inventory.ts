@@ -120,7 +120,10 @@ function turboPlanner(root: string) {
           ),
         );
         if (valueOptions.has(word)) i++;
-      } else if (!word.startsWith('-') && /^[\w@/#.:-]+$/u.test(word)) tasks.push(word);
+      } else if (!word.startsWith('-')) {
+        if (!/^[\w@/#.:-]+$/u.test(word)) throw new Error('Expected a literal Turbo task name');
+        tasks.push(word);
+      }
     }
     if (!tasks.length) throw new Error('Expected a literal Turbo task name');
     const planAllCandidateWorkspaces = filters.some((filter) => /[`$]/u.test(filter));

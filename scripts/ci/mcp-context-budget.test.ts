@@ -204,7 +204,10 @@ describe('the MCP context budget check', () => {
     (subject) => {
       const { commit, budget, check } = repository();
       const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
-      commit({ [BUDGET_PATH]: budget(1020) }, 'feat: add tool\n\nContext-Budget-Raised: new schema');
+      commit(
+        { [BUDGET_PATH]: budget(1020) },
+        'feat: add tool\n\nContext-Budget-Raised: new schema',
+      );
       const head = commit({}, subject);
       const pr = check(base, head);
       expect(pr.status).toBe(1);
@@ -218,23 +221,27 @@ describe('the MCP context budget check', () => {
     'Co-authored-by: Contributor <contributor@example.com>',
     '---------\n\nCo-authored-by: Contributor <contributor@example.com>',
     '* fix: illustrative body bullet',
-  ])('explains why the merge queue could misread an authored paragraph ending in %s', (paragraph) => {
-    const { commit, budget, check } = repository();
-    const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
-    const head = commit(
-      { [BUDGET_PATH]: budget(1020) },
-      'feat: add tool\n\nContext-Budget-Raised: sample reason\n\n' + paragraph,
-    );
-    const pr = check(base, head);
-    expect(pr.status).toBe(1);
-    expect(pr.stderr).toContain('merge queue');
-    expect(pr.stderr).toContain('Context-Budget-Raised');
-  });
+  ])(
+    'explains why the merge queue could misread an authored paragraph ending in %s',
+    (paragraph) => {
+      const { commit, budget, check } = repository();
+      const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+      const head = commit(
+        { [BUDGET_PATH]: budget(1020) },
+        'feat: add tool\n\nContext-Budget-Raised: sample reason\n\n' + paragraph,
+      );
+      const pr = check(base, head);
+      expect(pr.status).toBe(1);
+      expect(pr.stderr).toContain('merge queue');
+      expect(pr.stderr).toContain('Context-Budget-Raised');
+    },
+  );
 
   it('preserves a native waiver when GitHub moves its adjacent co-author into a separate footer', () => {
     const { git, commit, budget, check } = repository();
     const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
-    const reason = 'Context-Budget-Raised: two sentences that point agents to the quote read, 416 bytes';
+    const reason =
+      'Context-Budget-Raised: two sentences that point agents to the quote read, 416 bytes';
     const coauthor = 'Co-authored-by: Contributor <contributor@example.com>';
     const head = commit(
       { [BUDGET_PATH]: budget(1416) },

@@ -1,7 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-import { changeMessages, changeRanges, changeWaivers, type ChangeMessages } from './change-trailers.ts';
+import {
+  changeMessages,
+  changeRanges,
+  changeWaivers,
+  type ChangeMessages,
+} from './change-trailers.ts';
 
 export const BUDGET_PATH = 'ai/mcp/context-budget.json';
 

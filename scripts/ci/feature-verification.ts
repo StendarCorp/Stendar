@@ -618,8 +618,7 @@ function selectedValue(
       if (!member || mentionsReceiver(dereference(checker, member))) break;
       value = member;
     } else break;
-    for (const token of access.getChildren())
-      if (token !== receiver) resolvedSelectors.add(token);
+    for (const token of access.getChildren()) if (token !== receiver) resolvedSelectors.add(token);
     receiver = access;
   }
   return value;

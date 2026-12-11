@@ -996,7 +996,10 @@ packages:
             ['one space', ' '],
           ].map(([start, character]): [string, string, string] => [
             `gypfile with a hash after a paragraph that starts with ${start}`,
-            review.replace('Fixture patch.\n', `Fixture patch.\n\n${character}Outside the bullet.\n`),
+            review.replace(
+              'Fixture patch.\n',
+              `Fixture patch.\n\n${character}Outside the bullet.\n`,
+            ),
             'SECURITY.md:9: ' + misplacedDigest,
           ]),
           ...(
@@ -1108,27 +1111,24 @@ packages:
         securityText: patchReviewFor(patchText),
         unreadableReview: false,
       })),
-    ])(
-      'reports $change as a high patch finding',
-      async (fixture) => {
-        const { patchText, expected, securityText, unreadableReview } = fixture;
-        const repoRoot = await createFixtureRepo();
-        await writePatch(repoRoot, patchText);
-        if (securityText !== undefined) {
-          await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
-          await writeFile(path.join(repoRoot, 'SECURITY.md'), securityText);
-        }
-        if (unreadableReview) {
-          denyReadsOf(path.join(repoRoot, 'SECURITY.md'));
-        }
+    ])('reports $change as a high patch finding', async (fixture) => {
+      const { patchText, expected, securityText, unreadableReview } = fixture;
+      const repoRoot = await createFixtureRepo();
+      await writePatch(repoRoot, patchText);
+      if (securityText !== undefined) {
+        await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+        await writeFile(path.join(repoRoot, 'SECURITY.md'), securityText);
+      }
+      if (unreadableReview) {
+        denyReadsOf(path.join(repoRoot, 'SECURITY.md'));
+      }
 
-        for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
-          const { findings } = scan(repoRoot);
-          expect(findings).toEqual(expected);
-          if ('reason' in fixture) expect(findings[0]?.message).toContain(fixture.reason);
-        }
-      },
-    );
+      for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+        const { findings } = scan(repoRoot);
+        expect(findings).toEqual(expected);
+        if ('reason' in fixture) expect(findings[0]?.message).toContain(fixture.reason);
+      }
+    });
 
     it('reports a patch hunk that changes the value of an existing lifecycle script', async () => {
       const repoRoot = await createFixtureRepo();
