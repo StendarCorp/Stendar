@@ -16,7 +16,7 @@ export function changeRanges(cwd: string, base: string, head: string, queuedSqua
 const constituentSubject =
   /^\* (?=(?:(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()\s]+\))?!?: \S|Merge (?:branch|remote-tracking branch|pull request) \S|Apply suggestions? from code review$))/mu;
 const gitRevertSubject =
-  /^\* (?=Revert ".+"\n\nThis reverts commit (?:[a-f0-9]{40}|[a-f0-9]{64})(?:, reversing\nchanges made to (?:[a-f0-9]{40}|[a-f0-9]{64}))?\.$)/mu;
+  /^\* (?=(?:Revert|Reapply) ".+"\n\nThis reverts commit (?:[a-f0-9]{40}|[a-f0-9]{64})(?:, reversing\nchanges made to (?:[a-f0-9]{40}|[a-f0-9]{64}))?\.$)/mu;
 const appendedCoauthors =
   /\n\n(?:---------\n\n)?(?:co-authored-by:[^\n]+\n)*co-authored-by:[^\n]+$/iu;
 

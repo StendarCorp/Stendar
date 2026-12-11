@@ -731,6 +731,11 @@ describe('feature changes the runtime verifier must cover', () => {
       '\n\n* Revert "docs(mcp): add an example"\n\nThis reverts commit 74953b8368184a794008d53bb443ab661444d797.',
     ],
     [
+      'Git revert-of-revert subject and object ID',
+      '* feat(mcp): add demo\n\n',
+      '\n\n* Reapply "docs(mcp): add an example"\n\nThis reverts commit 74953b8368184a794008d53bb443ab661444d797.',
+    ],
+    [
       'Git merge revert subject and object IDs',
       '* feat(mcp): add demo\n\n',
       '\n\n* Revert "Merge sample branch"\n\nThis reverts commit 916165fd1a9db6254ddee5ed380e250e62df1cda, reversing\nchanges made to 4c2ad494bd406238b38ed0d849b2873bd5a93815.',
