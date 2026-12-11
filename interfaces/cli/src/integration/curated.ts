@@ -138,7 +138,12 @@ import {
   accountRemoteStore,
   systemAgentAccounts,
 } from './agent-account.js';
-import { daemonAnswersLiveness, registerDoctorCommand, type DoctorLogin } from './doctor.js';
+import {
+  daemonAnswersLiveness,
+  doctorLoginTerminalRequired,
+  registerDoctorCommand,
+  type DoctorLogin,
+} from './doctor.js';
 import { registerSupportBundleCommand } from './support-bundle.js';
 import {
   registerMessagingCommands,
@@ -171,6 +176,7 @@ import {
 } from './secret-input.js';
 import {
   loginPassphraseReadLimit,
+  loginPassphraseRefusals,
   automationOption,
   automationRequested,
   markerGate,
@@ -1395,7 +1401,15 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   registerAuditCommands(program, bind);
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
     connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
-  registerDoctorCommand(program, runtime, humanLogin);
+  registerDoctorCommand(program, runtime, (key, secretFd, automation) =>
+    Effect.mapError(humanLogin(key, secretFd, automation), (error) =>
+      !runtime.stdinIsTTY &&
+      error instanceof CuratedLoginRejected &&
+      error.message === loginPassphraseRefusals.terminalRequired
+        ? doctorLoginTerminalRequired
+        : error,
+    ),
+  );
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
     daemonAnswers: daemonAnswersLiveness,

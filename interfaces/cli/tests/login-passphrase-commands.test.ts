@@ -1,9 +1,19 @@
+import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { createSecureContext } from 'node:tls';
+import { fileURLToPath } from 'node:url';
 import type { Command } from 'commander';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
@@ -24,9 +34,12 @@ import type { IntegrationRuntime } from '../src/integration/execute.js';
 import { runIntegrationArgv } from '../src/integration/register.js';
 import type { SecretInputStream } from '../src/integration/secret-input.js';
 import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
+import { matching } from '../../../tests/matchers.js';
 import {
   loginRefusalTexts,
   separateTerminal,
+  StuckTerminal,
   trackSecretAllocations,
   TypedTerminal,
 } from './passphrase-terminal-harness.js';
@@ -34,6 +47,10 @@ import {
 const unlockPassphrase = 'login-rule-table-unlock-passphrase-5530';
 const overLimit = 'x'.repeat(13_000);
 const tooLong = 'invalid-secret: too-long';
+const doctorSecretGuidance =
+  'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
+const doctorLoginSupportAdvice =
+  'login login_refused: Run `stendar doctor` again. If the login is refused again, send this report to support.';
 const loginDescriptor = 7;
 const unlockDescriptor = 8;
 const codeDescriptor = 9;
@@ -260,7 +277,7 @@ const loginCommands: readonly LoginCommand[] = [
   {
     ...enrolled(['doctor']),
     login: 'doctor-part',
-    typedPassphraseRefusal: { code: 5, message: 'login_refused' },
+    typedPassphraseRefusal: { code: 5, message: doctorLoginSupportAdvice },
     provesTheReadPath: true,
   },
   {
@@ -582,6 +599,69 @@ const envFor = (command: LoginCommand, extra: NodeJS.ProcessEnv = {}): NodeJS.Pr
   if (live === undefined) throw new Error('the live daemon did not start');
   return { ...live.env, ...extra };
 };
+
+it('keeps Doctor step secret guidance in the shared renderer', () => {
+  const cliSource = new URL('../src/', import.meta.url);
+  const directWriters = readdirSync(cliSource, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && file.name.endsWith('.ts'))
+    .map((file) => path.join(file.parentPath, file.name))
+    .filter((file) => {
+      const source = readFileSync(file, 'utf8');
+      return source.includes('DOCTOR_SECRET_STEP_TEXT') || source.includes(doctorSecretGuidance);
+    });
+
+  expect(directWriters).toEqual([]);
+});
+
+it('tells the user to run stendar doctor in an interactive terminal when it cannot prompt', async () => {
+  if (live === undefined) throw new Error('the fixture listener did not start');
+  const env = { ...isolatedChildEnvironment(), ...live.env };
+  const cli = fileURLToPath(new URL('../dist/bin/stendar.js', import.meta.url));
+  const { code, out, err } = await new Promise<{ code: number; out: string; err: string }>(
+    (resolve, reject) => {
+      const child = execFile(
+        process.execPath,
+        [cli, 'doctor'],
+        { env, timeout: 10_000 },
+        (error, out, err) => {
+          const exitCode = error === null ? 0 : error.code;
+          if (typeof exitCode === 'number') resolve({ code: exitCode, out, err });
+          else reject(error);
+        },
+      );
+      child.stdin?.end();
+    },
+  );
+
+  const step = `Run \`stendar doctor\` again. ${doctorSecretGuidance}`;
+  expect(code).toBe(5);
+  expect(err).toBe(
+    `login login_refused: ${step}\nReview this report before you send it to anyone.\n`,
+  );
+  expect(JSON.parse(out)).toMatchObject({
+    result: {
+      kind: 'doctor',
+      parts: matching.arrayContaining([
+        { kind: 'login', state: 'refused', cause: 'login_refused', needsAction: true, step },
+      ]),
+    },
+  });
+}, 20_000);
+
+it('retains Doctor support guidance when a terminal fails to enter raw mode', async () => {
+  if (live === undefined) throw new Error('the fixture listener did not start');
+  const stdin = new StuckTerminal();
+  const { code, err } = await run({
+    argv: ['doctor'],
+    env: live.env,
+    channel: { stdin, stdinIsTTY: true, descriptor: false },
+  });
+
+  expect(code).toBe(5);
+  expect(err).toContain(doctorLoginSupportAdvice);
+  expect(err).not.toContain('Login passphrase:');
+  expect(stdin.reads).toBe(0);
+});
 
 const descriptors: ReadonlyMap<number, string> = new Map([
   [unlockDescriptor, unlockPassphrase],

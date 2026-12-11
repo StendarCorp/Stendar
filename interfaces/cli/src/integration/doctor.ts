@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import type { Command } from 'commander';
-import { Effect, type Scope } from 'effect';
+import { Cause, Effect, type Scope } from 'effect';
 import {
   createInstallationTrustRecordReader,
   daemonLogPath,
@@ -85,6 +85,15 @@ const keepAliveStep = plainStep(
 
 const rotateRemoteToken =
   'Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install)';
+
+const loginRefusedRow = hostRow({
+  partKind: 'login',
+  cause: 'login_refused',
+  needsAction: true,
+  step: secretStep(
+    'Run `stendar doctor` again. If the login is refused again, send this report to support.',
+  ),
+});
 
 export const doctorHostRows: readonly DoctorCauseRow[] = [
   hostRow({ partKind: 'node', cause: 'node_supported', needsAction: false, step: null }),
@@ -341,14 +350,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     needsAction: true,
     step: supportStep,
   }),
-  hostRow({
-    partKind: 'login',
-    cause: 'login_refused',
-    needsAction: true,
-    step: secretStep(
-      'Run `stendar doctor` again. If the login is refused again, send this report to support.',
-    ),
-  }),
+  loginRefusedRow,
   hostRow({
     partKind: 'start_failure',
     cause: 'unlock_passphrase_rejected',
@@ -760,9 +762,12 @@ export type DoctorLogin = (
   automation: boolean,
 ) => Effect.Effect<DoctorConnection, unknown, Scope.Scope>;
 
+export const doctorLoginTerminalRequired = Symbol('doctor login requires a terminal');
+
 export type DaemonParts =
   | { readonly kind: 'read'; readonly parts: readonly DoctorPart[] }
   | { readonly kind: 'refused' }
+  | { readonly kind: 'terminal-required' }
   | { readonly kind: 'unread' };
 
 type RelayAddress =
@@ -878,12 +883,19 @@ const readDaemonParts = (
     withProcessSessionKey((key) =>
       Effect.scoped(
         Effect.matchCauseEffect(login(key, secretFd, automation), {
-          onFailure: () =>
-            Effect.succeed<DaemonRead>({
-              daemon: { kind: 'refused' },
+          onFailure: (cause) => {
+            const [failure] = cause.reasons;
+            const terminalRequired =
+              cause.reasons.length === 1 &&
+              failure !== undefined &&
+              Cause.isFailReason(failure) &&
+              failure.error === doctorLoginTerminalRequired;
+            return Effect.succeed<DaemonRead>({
+              daemon: { kind: terminalRequired ? 'terminal-required' : 'refused' },
               credentials: undefined,
               relay: unreadRelay,
-            }),
+            });
+          },
           onSuccess: (connection) =>
             Effect.gen(function* () {
               const daemon = yield* readDoctorDaemonParts(connection);
@@ -951,7 +963,13 @@ export const doctorReportParts = (
     case 'read':
       return [...hostParts, ...daemon.parts];
     case 'refused':
-      return [...hostParts, renderHostPart({ cause: 'login_refused', state: 'refused' })];
+    case 'terminal-required': {
+      const row =
+        daemon.kind === 'terminal-required'
+          ? { ...loginRefusedRow, step: secretStep('Run `stendar doctor` again.') }
+          : loginRefusedRow;
+      return [...hostParts, renderDoctorPart(row, { cause: row.cause, state: 'refused' }, 'human')];
+    }
     case 'unread':
       return [...hostParts];
   }
