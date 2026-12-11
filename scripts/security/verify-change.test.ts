@@ -2315,6 +2315,7 @@ describe('change verification runs the exchange integration files when a money p
       JSON.stringify({
         modules: [
           { id: 'orders', roots: ['runtime.ts'], moneyPath: true },
+          { id: 'additional-custody', roots: ['custody.ts'] },
           {
             id: 'tooling',
             roots: ['scripts', 'package.json', 'pnpm-workspace.yaml', 'tests', 'fixtures', 'docs'],
@@ -2323,6 +2324,7 @@ describe('change verification runs the exchange integration files when a money p
         ],
       }),
     );
+    repo.write('custody.ts');
     repo.write(selectionFile, selection('legacy'));
     repo.write('fixtures/legacy/helper.ts');
     repo.write('fixtures/target/helper.ts');
@@ -2362,6 +2364,47 @@ describe('change verification runs the exchange integration files when a money p
     30_000,
   );
 
+  it.each(['harness', 'prefix', 'ownership'])(
+    'selects retained exchange proof for a change to %s coverage alone',
+    (change) => {
+      const repo = selectionRepository();
+      if (change === 'ownership') {
+        const inventory = 'scripts/ci/modules.json';
+        const modules = readFileSync(join(repo.cwd, inventory), 'utf8');
+        repo.write(
+          inventory,
+          modules.replace('"id":"additional-custody"', '"id":"additional-custody","custody":true'),
+        );
+      } else {
+        repo.write(
+          selectionFile,
+          JSON.stringify({
+            harnessRoots: [change === 'harness' ? 'fixtures/target' : 'fixtures/legacy'],
+            testPrefixes: [
+              change === 'prefix' ? 'tests/integration/target-' : 'tests/integration/legacy-',
+            ],
+          }),
+        );
+      }
+      const head = repo.commit();
+      expect(planChange({ repo: repo.cwd, base: repo.base, head }).checks).toContain(
+        'exchange-integration',
+      );
+      expect(
+        verifyChange({
+          ...repo,
+          head,
+          integrationRunner: stepRunner({ log: 'integration.log' }),
+          runner: passingRunner(repo),
+        }),
+      ).toMatchObject({
+        status: 'passed',
+        integrationFiles: ['tests/integration/legacy-proof.test.ts'],
+      });
+    },
+    30_000,
+  );
+
   it('honors target policy introduced after the PR merge base and runs its merged test file', () => {
     const repo = selectionRepository();
     repo.git('checkout', '-qb', 'branch');
@@ -2397,7 +2440,7 @@ describe('change verification runs the exchange integration files when a money p
     (root, required) => {
       const repo = selectionRepository();
       repo.git('checkout', '-qb', 'branch');
-      repo.write(selectionFile, selection('modern'));
+      if (required) repo.write(selectionFile, selection('modern'));
       const file = 'fixtures/' + root + '/addition.ts';
       repo.write(file);
       const head = repo.commit();

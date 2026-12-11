@@ -407,6 +407,18 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(plan.checks).toContain('full-source-verification');
   });
 
+  it.each(['.github/workflows/ci.yml', 'tooling/verify-stendar/src/required-end-states.ts'])(
+    'requires installed verification after changing %s',
+    (file) => {
+      const r = repository();
+      r.write(file, 'fixture');
+      const base = r.commit('add installed verification input');
+      r.write(file, 'updated fixture');
+      const head = r.commit('update installed verification input');
+      expect(planChange({ repo: r.repo, base, head }).checks).toContain('installed-release');
+    },
+  );
+
   it('checks the installed release for the canonical installation layout', () => {
     const r = repository();
     r.write('control/src/lifecycle/installation-layout.ts', 'export const launcher = "run";');

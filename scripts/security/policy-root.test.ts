@@ -36,6 +36,13 @@ describe('policy-root inventory', () => {
     }
   });
 
+  it.each(['formal/drift.ts', 'formal/check.ts', 'formal/conformance/generate.ts'])(
+    'classifies formal verification driver %s as policy-sensitive',
+    (file) => {
+      expect(isPolicyRootPath(file)).toBe(true);
+    },
+  );
+
   it('classifies every pnpm patch applied at install as a policy-sensitive path', () => {
     const patchPaths = stringEntriesOf(
       parseDependencyConfiguration(readRepoFile('pnpm-workspace.yaml')),
