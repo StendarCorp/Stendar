@@ -246,7 +246,7 @@ const prebuiltAddons = (packageRoot: string): readonly string[] => {
 };
 
 const runtimePackageDirectory = 'apps/local-runtime';
-const databasePackage = 'better-sqlite3-multiple-ciphers';
+export const databasePackage = 'better-sqlite3-multiple-ciphers';
 
 const databasePackageRoot = (repositoryRoot: string): string => {
   const load = createRequire(join(repositoryRoot, runtimePackageDirectory, 'package.json'));

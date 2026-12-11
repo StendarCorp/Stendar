@@ -1,21 +1,21 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isSea } from 'node:sea';
 
 import Database from 'better-sqlite3-multiple-ciphers';
 
-import { packagedAddons, releaseAddonDirectory } from '../../control/src/resources/packaged.ts';
+import { packagedAddonPathIn } from '../../control/src/resources/packaged.ts';
 
 const [, , storedValue] = process.argv;
 if (storedValue === undefined) {
   throw new Error('pass the value the probe should store in SQLite and read back');
 }
 
-const nativeBinding = join(
-  dirname(dirname(process.execPath)),
-  releaseAddonDirectory,
-  packagedAddons['better-sqlite3'].file,
+const program = realpathSync(process.execPath);
+const nativeBinding = packagedAddonPathIn(
+  { kind: 'release', program, shipped: { kind: 'release', root: dirname(dirname(program)) } },
+  'better-sqlite3',
 );
 
 const directory = mkdtempSync(join(tmpdir(), 'stendar-sea-probe-'));

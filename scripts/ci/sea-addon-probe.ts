@@ -1,6 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,7 +24,12 @@ import {
 } from '../../control/src/resources/packaged.ts';
 import { nodeArtifact } from '../security/node-artifact.ts';
 import { releaseBundleOptions } from './release-bundle.ts';
-import { releaseAddonFiles, writeSingleExecutable } from './release-tarball.ts';
+import {
+  databasePackage,
+  releaseAddonFiles,
+  releaseAddonPackages,
+  writeSingleExecutable,
+} from './release-tarball.ts';
 
 const probeProgramEntry = 'scripts/ci/sea-addon-probe-program.ts';
 
@@ -100,6 +113,19 @@ export async function buildSeaAddonProbe({
   const work = mkdtempSync(join(tmpdir(), 'stendar-sea-probe-build-'));
   try {
     const mainFile = join(work, 'probe.mjs');
+    const bundled = realpathSync(
+      dirname(
+        createRequire(join(repositoryRoot, 'package.json')).resolve(
+          `${databasePackage}/package.json`,
+        ),
+      ),
+    );
+    const shipped = realpathSync(releaseAddonPackages(repositoryRoot)['better-sqlite3']);
+    if (bundled !== shipped) {
+      throw new Error(
+        `the probe would bundle ${databasePackage} from ${bundled}, but the release ships the SQLite module of ${shipped}. Pin the same version in the root package.json as in apps/local-runtime and install again.`,
+      );
+    }
     await build(
       releaseBundleOptions({ repositoryRoot, entry: probeProgramEntry, outputFile: mainFile }),
     );
@@ -112,7 +138,8 @@ export async function buildSeaAddonProbe({
       assets: {},
       workingDirectory: work,
     });
-    if (process.platform === 'darwin') execFileSync('codesign', ['--sign', '-', program]);
+    if (process.platform === 'darwin')
+      execFileSync('codesign', ['--force', '--sign', '-', program]);
     const addonDirectory = join(directory, releaseAddonDirectory);
     mkdirSync(addonDirectory, { recursive: true });
     copyFileSync(
@@ -135,11 +162,17 @@ const probeEnvironment = (): NodeJS.ProcessEnv =>
     }),
   );
 
-export function runSeaAddonProbe(program: string): ProbeReport {
+export function runSeaAddonProbe({
+  program,
+  env,
+}: {
+  readonly program: string;
+  readonly env: NodeJS.ProcessEnv;
+}): ProbeReport {
   const stored = `stendar-sea-probe-${randomUUID()}`;
   const stdout = execFileSync(program, [stored], {
     encoding: 'utf8',
-    env: probeEnvironment(),
+    env,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   return parseProbeReport({
@@ -166,7 +199,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const program = await buildSeaAddonProbe({ repositoryRoot, directory: resolve(values.out) });
-  const report = runSeaAddonProbe(program);
+  const report = runSeaAddonProbe({ program, env: probeEnvironment() });
   const line = `The single executable on ${report.platform}-${report.arch} (Node ${report.node}) loaded ${report.addon} and read back a row from SQLite ${report.sqlite}.`;
   process.stdout.write(`${line}\n`);
   const summary = process.env.GITHUB_STEP_SUMMARY;

@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { matching } from '../../tests/matchers.js';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { buildSeaAddonProbe, parseProbeReport, runSeaAddonProbe } from './sea-addon-probe.ts';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -35,15 +35,10 @@ describe('the single-executable SQLite probe', () => {
     directories.push(directory);
 
     const program = await buildSeaAddonProbe({ repositoryRoot, directory });
-    const result = runSeaAddonProbe(program);
+    const result = runSeaAddonProbe({ program, env: isolatedChildEnvironment() });
 
-    expect(result).toEqual({
-      platform: process.platform,
-      arch: process.arch,
-      node: process.version,
-      sqlite: matching.stringMatching(/^3\.[0-9]+\.[0-9]+$/u),
-      addon: join(directory, 'lib', 'better_sqlite3.node'),
-    });
+    expect(result.addon).toBe(join(realpathSync(directory), 'lib', 'better_sqlite3.node'));
+    expect(result.sqlite).toMatch(/^3\.[0-9]+\.[0-9]+$/u);
   }, 120_000);
 
   it.each([

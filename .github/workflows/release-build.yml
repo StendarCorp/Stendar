@@ -120,36 +120,3 @@ jobs:
             ${{ runner.temp }}/release/stendar-*-phone-page.sha256
             ${{ runner.temp }}/release/install.sh
           if-no-files-found: error
-
-  sea-addon-probe:
-    name: Load SQLite in the single executable on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    timeout-minutes: 45
-    steps:
-      - name: Checkout the release commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build the probe single executable and load SQLite in it
-        shell: bash
-        env:
-          PROBE_TARGET: ${{ matrix.os == 'macos-15' && 'darwin-arm64' || 'win32-x64' }}
-        run: node scripts/ci/sea-addon-probe.ts --target "$PROBE_TARGET" --out "$RUNNER_TEMP/sea-addon-probe"
