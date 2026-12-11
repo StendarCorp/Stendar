@@ -67,19 +67,20 @@ function turboPlanner(root: string) {
   const cache = new Map<string, ReturnType<typeof decodeTurboPlan>>();
   return (words: string[], directory: string) => {
     if (words[0] === 'run') words.shift();
-    const tasks: string[] = [];
-    while (words[0] && /^[\w@/#:-]+$/u.test(words[0]) && !words[0].startsWith('-'))
-      tasks.push(words.shift()!);
-    if (!tasks.length) throw new Error('Expected a literal Turbo task name');
     const separator = words.indexOf('--');
-    const flags = separator === -1 ? words : words.slice(0, separator);
+    const options = separator === -1 ? words : words.slice(0, separator);
+    const tasks: string[] = [];
     const filters: string[] = [];
-    for (let i = 0; i < flags.length; i++) {
-      if (flags[i] === '--filter') filters.push(flags[++i] ?? '');
-      else if (flags[i]?.startsWith('--filter=')) filters.push(flags[i]!.slice(9));
+    for (let i = 0; i < options.length; i++) {
+      const word = options[i]!;
+      if (word === '--filter' || word === '-F') filters.push(options[++i] ?? '');
+      else if (word.startsWith('--filter=')) filters.push(word.slice(9));
+      else if (word === '--concurrency') i++;
+      else if (!word.startsWith('-') && /^[\w@/#.:-]+$/u.test(word)) tasks.push(word);
     }
-    // Plan all candidate workspaces when CI chooses the filter at runtime.
-    const selectors = filters.some((filter) => /[`$]/u.test(filter))
+    if (!tasks.length) throw new Error('Expected a literal Turbo task name');
+    const planAllCandidateWorkspaces = filters.some((filter) => /[`$]/u.test(filter));
+    const selectors = planAllCandidateWorkspaces
       ? []
       : filters.map((filter) => '--filter=' + filter);
     const args = [

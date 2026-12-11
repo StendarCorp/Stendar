@@ -83,7 +83,7 @@ describe('workflow script inventory', () => {
       'packages/a/package.json': JSON.stringify({
         name: '@fixture/a',
         version: '1.0.0',
-        scripts: { build: 'tsx build.ts ignored.ts' },
+        scripts: { build: 'tsx build.ts ignored.ts', verify: 'node verify.ts' },
       }),
       'packages/b/package.json': JSON.stringify({
         name: '@fixture/b',
@@ -93,7 +93,7 @@ describe('workflow script inventory', () => {
       'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
       'pnpm-lock.yaml':
         "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  packages/a: {}\n  packages/b: {}\n",
-      'turbo.json': JSON.stringify({ tasks: { build: {}, probe: {}, '//#docs': {} } }),
+      'turbo.json': JSON.stringify({ tasks: { build: {}, verify: {}, probe: {}, '//#docs': {} } }),
       '.github/workflows/ci.yml': JSON.stringify({
         jobs: {
           check: {
@@ -108,6 +108,7 @@ describe('workflow script inventory', () => {
       'scripts/security/policy-root.json': '{"protectedPaths":[]}',
       'packages/a/build.ts': '',
       'packages/a/ignored.ts': '',
+      'packages/a/verify.ts': '',
       'packages/b/build.ts': '',
       'packages/b/observed.ts': '',
       'doc.ts': '',
@@ -128,6 +129,24 @@ describe('workflow script inventory', () => {
         'packages/b/observed.ts',
         'setup.mjs',
       ]);
+      for (const [run, expected] of [
+        [
+          'pnpm turbo run build --filter=@fixture/a verify',
+          ['packages/a/build.ts', 'packages/a/verify.ts'],
+        ],
+        ['pnpm turbo run --filter @fixture/a build', ['packages/a/build.ts']],
+      ] as const) {
+        writeFileSync(
+          join(root, '.github/workflows/ci.yml'),
+          JSON.stringify({ jobs: { check: { steps: [{ run }] } } }),
+        );
+        expect
+          .soft(
+            workflowScriptInventoryIssues(root).map((issue) => issue.split(':')[0]),
+            run,
+          )
+          .toEqual(expected);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
