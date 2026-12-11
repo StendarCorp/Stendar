@@ -93,9 +93,9 @@ function readAt({ cwd, commit }: Revision, path: string): string | undefined {
   return git(cwd, 'show', `${commit}:${path}`);
 }
 
-function modulesAt(revision: Revision): readonly ModuleRecord[] {
+export function modulesAt(revision: Revision): readonly ModuleRecord[] | undefined {
   const source = readAt(revision, modulesPath);
-  return source === undefined ? [] : parseModules(source);
+  return source === undefined ? undefined : parseModules(source);
 }
 
 const closingTokens = new Set([
@@ -349,8 +349,8 @@ function featureSurfaces({
   readonly after: Revision;
   readonly changedPaths: readonly string[];
 }): { readonly before: FeatureSurface; readonly after: FeatureSurface } {
-  const beforeModules = modulesAt(before);
-  const afterModules = modulesAt(after);
+  const beforeModules = modulesAt(before) ?? [];
+  const afterModules = modulesAt(after) ?? [];
   const surfaces = policy.interfaceSurfaces.map(({ kind, moduleIds, declarations }) => ({
     kind,
     declarations,

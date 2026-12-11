@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
 
-import { runFeatureVerificationCheck } from './feature-verification.ts';
+import { modulesAt, runFeatureVerificationCheck } from './feature-verification.ts';
 import {
   fixProofScope,
   fixProofWithoutRuns,
@@ -416,7 +416,7 @@ export function selectIntegrationFiles({
 }: {
   readonly changedPaths: readonly string[];
   readonly trackedFiles: readonly string[];
-  readonly modules?: ReturnType<typeof readModules>;
+  readonly modules?: ReturnType<typeof readModules> | undefined;
 }): { readonly selected: boolean; readonly files: string[] } {
   const { changedRoots, testPrefixes } = modules
     ? changedIntegrationRoots(modules)
@@ -567,10 +567,13 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     const headCommit = result.head;
     const mergeBase = git('merge-base', '--all', result.base, result.head).trim();
     if (!/^[a-f0-9]{40,64}$/.test(mergeBase)) throw new Error('Expected one merge base');
-    result.comparison = `${mergeBase}..${result.head}`;
-    const paths = git('diff', '--no-renames', '--name-only', '-z', result.comparison, '--')
-      .split('\0')
-      .filter(Boolean);
+    const comparison = `${mergeBase}..${headCommit}`;
+    result.comparison = comparison;
+    const changedPaths = (...filters: string[]) =>
+      git('diff', '--no-renames', '--name-only', '-z', ...filters, comparison, '--')
+        .split('\0')
+        .filter(Boolean);
+    const paths = changedPaths();
     if (paths.length === 0) throw new Error('Comparison has no changed paths');
     const checkTree = ({
       directory,
@@ -751,11 +754,21 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.evidence.staticChecks = staticChecks.log ?? null;
       if (staticChecks.status !== 0 || staticChecks.error) throw new Error('Static checks failed');
       result.reason = 'integration-failed';
-      const integration = selectIntegrationFiles({
-        changedPaths: paths,
-        trackedFiles: gitIn(tree, 'ls-files', '-z').split('\0').filter(Boolean),
-      });
-      if (integration.selected) {
+      const trackedFiles = gitIn(tree, 'ls-files', '-z').split('\0').filter(Boolean);
+      const revisions = [
+        [mergeBase, '--diff-filter=a'],
+        [headCommit, '--diff-filter=d'],
+      ] as const;
+      const integration = revisions
+        .map(([commit, filter]) =>
+          selectIntegrationFiles({
+            modules: modulesAt({ cwd, commit }),
+            changedPaths: changedPaths(filter),
+            trackedFiles,
+          }),
+        )
+        .find(({ selected }) => selected);
+      if (integration) {
         result.integrationFiles = integration.files;
         if (integration.files.length === 0)
           throw new Error('A money or exchange path changed and no integration file matched');

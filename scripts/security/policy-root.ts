@@ -1,5 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
-import policyRoot from './policy-root.json' with { type: 'json' };
+import { Schema } from 'effect';
+
+const policyRoot = Schema.decodeUnknownSync(
+  Schema.Struct({ version: Schema.Literal(1), protectedPaths: Schema.Array(Schema.String) }),
+)(JSON.parse(readFileSync(new URL('./policy-root.json', import.meta.url), 'utf8')));
 
 export function isPolicyRootPath(path: string): boolean {
   return policyRoot.protectedPaths.some((pattern) => {
