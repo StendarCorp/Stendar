@@ -1914,7 +1914,9 @@ function resolvedEdges({
       },
     ];
   }
-  if (!names.length) {
+  const jsonDefault =
+    initialPath.endsWith('.json') && names.length === 1 && names[0]?.name === 'default';
+  if (!names.length || jsonDefault) {
     if (followAll) {
       return resolveExportAll({
         file: resolved.resolvedFileName,

@@ -224,6 +224,37 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(rows.sort()).toEqual([...planCheckNames, 'model:<specification>'].sort());
   });
 
+  it('keeps review across unrelated edits when an order uses a JSON default import', () => {
+    const r = repository();
+    const terms = 'src/cli/terms.json';
+    r.write(terms, '{"precision": 2}');
+    r.write(
+      'src/orders/send.ts',
+      "import terms from '../cli/terms.json' with { type: 'json' }; export const precision = terms.precision;",
+    );
+    const base = r.commit('load order terms');
+    r.write('src/cli/display.ts', 'export const heading = "Orders";');
+    const unrelated = r.commit('edit display');
+    expect(planChange({ repo: r.repo, base, head: unrelated }).requiresFreshReview).toBe(false);
+    r.write(terms, '{"precision": 3}');
+    const changed = r.commit('change order precision');
+    const plan = planChange({ repo: r.repo, base: unrelated, head: changed });
+    expect(plan.requiresFreshReview).toBe(true);
+    expect(plan.reasons).toContainEqual({
+      rule: 'protected-source-dependency',
+      path: terms,
+      side: 'base',
+    });
+    r.write(
+      'src/orders/send.ts',
+      "import terms from '../cli/missing.json' with { type: 'json' }; export const precision = terms.precision;",
+    );
+    const missing = r.commit('missing terms');
+    r.write('src/cli/display.ts', 'export const heading = "Trading";');
+    const next = r.commit('another edit');
+    expect(planChange({ repo: r.repo, base: missing, head: next }).requiresFreshReview).toBe(true);
+  });
+
   it('keeps the queue proofs for a plain guide edit without requesting incident review', () => {
     const r = repository();
     r.write('docs/src/content/docs/guide.md', 'edited guide\n');
