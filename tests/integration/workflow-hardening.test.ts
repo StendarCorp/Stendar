@@ -1495,7 +1495,7 @@ describe('workflow security and required CI contracts', () => {
   it('uses the nonpublishing install test only in CI and keeps the release builder on the main-only path', () => {
     const steps = jobSteps('release-installed');
     const build = steps[installedRunOrder(steps).build]?.run;
-    expect(build).toContain('release-tarball.ts --test-install --commit "$RELEASE_COMMIT"');
+    expect(build).toContain('release-tarball.ts --test-install --commit "$GITHUB_SHA"');
     expect(build).not.toContain('--channel');
     expect(workflow('release-build.yml')).not.toContain('--test-install');
   });

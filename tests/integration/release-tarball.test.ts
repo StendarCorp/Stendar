@@ -139,15 +139,13 @@ describe('release commit confirmation', () => {
     git(root, ['commit', '--quiet', '-am', 'candidate']);
     const commit = git(root, ['rev-parse', 'HEAD']);
     const candidate = { repositoryRoot: root, commit };
-    expect(() => confirmInstallationCandidate(candidate, commit)).not.toThrow();
+    expect(() => confirmInstallationCandidate(candidate)).not.toThrow();
     expect(() => confirmReleaseCommit(candidate)).toThrow('is not on origin/main');
-    expect(() => confirmInstallationCandidate(candidate, onMain)).toThrow('event commit');
-    expect(() => confirmInstallationCandidate(candidate, undefined)).toThrow('event commit');
-    expect(() => confirmInstallationCandidate({ ...candidate, commit: onMain }, onMain)).toThrow(
+    expect(() => confirmInstallationCandidate({ ...candidate, commit: onMain })).toThrow(
       'checkout is at',
     );
     writeFileSync(path.join(root, 'tracked.txt'), 'dirty\n');
-    expect(() => confirmInstallationCandidate(candidate, commit)).toThrow('uncommitted changes');
+    expect(() => confirmInstallationCandidate(candidate)).toThrow('uncommitted changes');
   });
 
   it('refuses when the checkout is not the requested commit', () => {

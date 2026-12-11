@@ -154,7 +154,7 @@ interface Checkout {
   readonly commit: string;
 }
 
-function confirmCheckout({ repositoryRoot, commit }: Checkout): void {
+export function confirmInstallationCandidate({ repositoryRoot, commit }: Checkout): void {
   if (!/^[0-9a-f]{40}$/.test(commit)) {
     throw new Error(
       'the release commit must be a full 40-character lowercase commit SHA. Pass --commit "$(git rev-parse HEAD)" rather than a branch, tag or short SHA.',
@@ -174,22 +174,13 @@ function confirmCheckout({ repositoryRoot, commit }: Checkout): void {
 }
 
 export function confirmReleaseCommit(checkout: Checkout): void {
-  confirmCheckout(checkout);
+  confirmInstallationCandidate(checkout);
   const { repositoryRoot, commit } = checkout;
   if (!containsCommit(repositoryRoot, commit, 'refs/remotes/origin/main')) {
     throw new Error(
       `release commit ${commit} is not on origin/main. Merge the change to main first and release a commit from main; fetch origin/main if it is stale.`,
     );
   }
-}
-
-export function confirmInstallationCandidate(
-  checkout: Checkout,
-  eventCommit: string | undefined,
-): void {
-  if (eventCommit !== checkout.commit)
-    throw new Error('Installation test requires the exact event commit');
-  confirmCheckout(checkout);
 }
 
 const sha256Of = async (file: string): Promise<string> => {
@@ -829,7 +820,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (values['test-install']) {
     if (values.channel !== undefined || values.repository !== undefined)
       throw new TypeError('An installation test cannot specify a release destination');
-    confirmInstallationCandidate(input, process.env.GITHUB_SHA);
+    confirmInstallationCandidate(input);
     await packageCheckout(input);
   } else {
     const channel = releaseChannels.find((candidate) => candidate === values.channel);

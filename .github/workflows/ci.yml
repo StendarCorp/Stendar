@@ -1065,7 +1065,6 @@ jobs:
       contents: read
     timeout-minutes: 15
     env:
-      RELEASE_COMMIT: ${{ github.sha }}
       RELEASE_BETA: '1'
     steps:
       - name: Start the job clock
@@ -1096,7 +1095,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/ci/release-tarball.ts --test-install --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
+          node scripts/ci/release-tarball.ts --test-install --commit "$GITHUB_SHA" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
 
       - name: Check the release tarball contents
         shell: bash
