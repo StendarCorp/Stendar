@@ -1,18 +1,11 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { repositoryImports } from './money-path.ts';
+import { reviewGit as git } from './review-git.ts';
 import { planChange, type ReviewPlan } from './review-plan.ts';
 
 type Pair = Pick<ReviewPlan, 'base' | 'head'>;
-
-function git(repo: string, ...args: string[]) {
-  return execFileSync('git', ['--no-replace-objects', '-C', repo, ...args], {
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-}
 
 function pins(base: string, head: string): Pair {
   if (![base, head].every((sha) => /^[a-f0-9]{40}$/.test(sha)))

@@ -419,6 +419,57 @@ describe('Parser-grounded comment and suppression checks', () => {
       ).toEqual([]);
     });
 
+    it('rejects comments in workflow shell steps while preserving quoted hashes and heredoc bodies', () => {
+      const workflow = '.github/workflows/check.yml';
+      const source = [
+        'jobs:',
+        '  check:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: |',
+        '          # Bootstrap the checkout',
+        '          echo "# quoted"',
+        "          cat <<'EOF'",
+        '          # data',
+        '          EOF',
+        '      - shell: sh',
+        '        run: |',
+        '          echo done # trailing comment',
+        '      - shell: python',
+        '        run: |',
+        '          print("""',
+        '          # data',
+        '          """)',
+        '      - run: >-',
+        '          echo "# data"',
+        '          # folded trailing comment',
+        "      - run: 'echo done # inline comment'",
+        '      - run: "echo \\"# data\\" # inline comment"',
+        '',
+      ].join('\n');
+      expect(locatedFindings(workflow, source)).toEqual(
+        [6, 13, 21, 22, 23].map((line) => ({ file: workflow, line, compliantPath: removeComment })),
+      );
+    });
+
+    it('reports an unterminated heredoc at its workflow line under an inherited shell', () => {
+      const workflow = '.github/workflows/check.yaml';
+      const source = [
+        'defaults: {run: {shell: python}}',
+        'jobs:',
+        '  check:',
+        '    defaults: {run: {shell: bash}}',
+        '    steps:',
+        '      - run: |',
+        '          cat <<EOF',
+        '          data',
+        '',
+      ].join('\n');
+      expect(locatedFindings(workflow, source)).toEqual([
+        { file: workflow, line: 7, compliantPath: fixSyntax },
+      ]);
+    });
+
     it('fails closed on invalid YAML and names the line of the error', () => {
       expect(locatedFindings(file, 'name: check\nname: duplicate\n')).toEqual([
         { file, line: 2, compliantPath: fixSyntax },

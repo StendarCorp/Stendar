@@ -4,7 +4,7 @@
 
 A review family identifies the model vendor. Fresh sessions, accounts and model variants from one vendor belong to one family. The implementation family is the vendor that made the change. Maintainers designate the single-Warden reviewer and the two distinct vendor families in their review assignments.
 
-The author saves the protected planner's JSON with the review record. Its `base` is the tip of the PR's target branch at planning time. Its `head` is the proposed commit. Its `mergeBase` is the common ancestor used to find changed files. Use protected code to read both commits as data. Treat a stack parent as proposed code until it lands on protected main.
+The author saves the protected planner's JSON with the review record. For a PR targeting protected main, `base` is the event's target tip and `head` is the proposed commit. The planner uses their common ancestor (`mergeBase`) to find changed files. For a PR targeting an unmerged stack parent, plan the full proposed stack from the unique common ancestor of the target and protected main. Load the planner and model drivers from that protected commit. Retarget the PR to main and verify the resulting comparison before admission.
 
 | Required Wardens | Who reviews and when                                                                                                                                                                                                               |
 | ---------------: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

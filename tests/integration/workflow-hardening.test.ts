@@ -595,7 +595,7 @@ describe('workflow security and required CI contracts', () => {
     });
   });
 
-  it('evaluates the base policy against the proposed commits and fails closed on an invalid plan', () => {
+  it('plans the full unlanded stack with protected policy and model drivers and rejects invalid plans', () => {
     const steps = jobSteps('review-plan');
     const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
     expect(steps[checkout]?.with).toEqual({
@@ -624,6 +624,7 @@ describe('workflow security and required CI contracts', () => {
         PATH: process.env.PATH,
         GITHUB_WORKSPACE: repo,
         RUNNER_TEMP: temp,
+        GITHUB_ENV: join(temp, 'env'),
         GITHUB_OUTPUT: join(temp, 'outputs'),
         GITHUB_STEP_SUMMARY: join(temp, 'summary'),
       };
@@ -661,13 +662,22 @@ describe('workflow security and required CI contracts', () => {
       }
       writeFileSync(join(formal, 'Example.tla'), 'base');
       const initial = commit('initial');
-      const run = (base: string, head: string) => {
+      const run = (target: string, head: string, main = target, event = 'pull_request') => {
+        git('update-ref', 'refs/remotes/origin/main', main);
         git('checkout', '-q', '--detach', head);
+        writeFileSync(env.GITHUB_ENV, '');
         writeFileSync(env.GITHUB_OUTPUT, '');
-        return spawnSync('bash', ['-ec', useBase + '\n' + plan], {
+        const commands = [
+          `(\n${useBase}\n)`,
+          'set -a',
+          'source "$GITHUB_ENV"',
+          plan,
+          executeModels,
+        ];
+        return spawnSync('bash', ['-ec', commands.join('\n')], {
           cwd: repo,
           encoding: 'utf8',
-          env: { ...env, TURBO_SCM_BASE: base, TURBO_SCM_HEAD: head },
+          env: { ...env, GITHUB_EVENT_NAME: event, TURBO_SCM_BASE: target, TURBO_SCM_HEAD: head },
         });
       };
       expect(run(initial, initial).status).not.toBe(0);
@@ -687,21 +697,36 @@ describe('workflow security and required CI contracts', () => {
       };
       writePolicy();
       const modelDriver = join(repo, 'scripts/ci/run-planned-models.ts');
-      writeFileSync(modelDriver, "console.log('used protected model driver');");
+      writeFileSync(
+        modelDriver,
+        "console.log('used protected model driver at ' + process.argv[2]);",
+      );
       const base = commit('trusted policy');
       writeFileSync(modelDriver, 'throw new Error("proposed driver executed");');
       writeFileSync(join(repo, path), 'throw new Error("candidate code executed");');
       for (const driver of drivers)
         writeFileSync(join(formal, driver), 'throw new Error("proposed model driver ran");');
-      writeFileSync(join(formal, 'Example.tla'), 'candidate');
       const head = commit('proposed policy');
-      expect(run(initial, head).status).toBe(0);
+      writeFileSync(join(formal, 'Example.tla'), 'candidate');
+      const tip = commit('stacked child');
+      const rollout = run(head, tip, initial);
+      expect(rollout.status, rollout.stderr).toBe(0);
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=true\n');
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
+      const policyBase = readFileSync(env.GITHUB_OUTPUT, 'utf8').match(/^policy_base=(\w+)$/m)?.[1];
+      expect(policyBase).toBe(initial);
+      const jobs = parsedWorkflow('ci.yml').jobs;
+      expect(jobs['review-plan']?.outputs?.policy_base).toBe(
+        '${{ steps.plan.outputs.policy_base }}',
+      );
+      expect(jobs['pull-request-model']?.env?.TURBO_SCM_BASE).toBe(
+        '${{ needs.review-plan.outputs.policy_base }}',
+      );
       const legacy = jobSteps('pull-request-model');
       const prepare = legacy.find((step) => step.name === 'Prepare protected model drivers')?.run;
       assert(prepare);
-      git('checkout', '-q', '--detach', head);
+      git('checkout', '-q', '--detach', tip);
+      writeFileSync(env.GITHUB_ENV, '');
       const checks = legacy.filter((step) => step.run?.startsWith('node "${STENDAR_FORMAL_DIR'));
       expect(checks).toHaveLength(2);
       const bootstrapRun = spawnSync(
@@ -720,9 +745,8 @@ describe('workflow security and required CI contracts', () => {
           encoding: 'utf8',
           env: {
             ...env,
-            GITHUB_ENV: join(temp, 'env'),
-            TURBO_SCM_BASE: initial,
-            TURBO_SCM_HEAD: head,
+            TURBO_SCM_BASE: policyBase,
+            TURBO_SCM_HEAD: tip,
           },
         },
       );
@@ -732,18 +756,28 @@ describe('workflow security and required CI contracts', () => {
       expect(bootstrapRun.stdout).toContain('candidate');
       const accepted = run(base, head);
       expect(accepted.status, accepted.stderr).toBe(0);
-      const models = spawnSync('bash', ['-ec', executeModels], {
-        cwd: repo,
-        encoding: 'utf8',
-        env: { ...env, TURBO_SCM_BASE: base, TURBO_SCM_HEAD: head },
-      });
-      expect(models.status, models.stderr).toBe(0);
-      expect(models.stdout).toContain('protected drift.ts');
-      expect(models.stdout).toContain('used protected model driver');
+      expect(accepted.stdout).toContain('protected drift.ts');
+      expect(accepted.stdout).toContain('used protected model driver');
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=false\n');
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=false\n');
       writePolicy({ checks: [...queueChecks, 'installed-release'] });
       const selected = commit('require installation');
+      for (const [target, candidate, event] of [
+        [head, tip, 'pull_request'],
+        [base, head, 'merge_group'],
+      ] as const) {
+        const planned = run(target, candidate, selected, event);
+        expect(planned.status, planned.stderr).toBe(0);
+        expect(planned.stdout).toContain('protected drift.ts');
+        expect(planned.stdout).toContain('used protected model driver at ' + base);
+        expect(
+          JSON.parse(readFileSync(join(temp, 'stendar-review-plan.json'), 'utf8')),
+        ).toMatchObject({
+          base,
+          head: candidate,
+          checks: queueChecks,
+        });
+      }
       expect(run(selected, head).status).toBe(0);
       expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
       for (const invalid of [{ wardenCount: 9 }, { head: base }, { checks: [] }]) {
@@ -751,6 +785,15 @@ describe('workflow security and required CI contracts', () => {
         const broken = commit('broken policy');
         expect(run(broken, head).status).not.toBe(0);
         expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
+      }
+      const tree = git('rev-parse', base + '^{tree}');
+      const mainMerge = git('commit-tree', tree, '-p', selected, '-p', head, '-m', 'main merge');
+      const stackMerge = git('commit-tree', tree, '-p', head, '-p', selected, '-m', 'stack merge');
+      const unrelated = git('commit-tree', tree, '-m', 'separate history');
+      for (const target of [stackMerge, unrelated]) {
+        expect(run(target, tip, mainMerge).status).not.toBe(0);
+        expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
+        expect(readFileSync(env.GITHUB_ENV, 'utf8')).toBe('');
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

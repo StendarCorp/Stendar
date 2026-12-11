@@ -398,6 +398,7 @@ export function runTypecheck({
 }
 
 export const isPrivilegedOperatorGuide = (path: string): boolean =>
+  path === 'README.md' ||
   /^docs\/src\/content\/docs\/(?:getting-started\/(?:first-order|index|installation)|guides\/(?:agent-computer|cli|coinbase|connections|financial-controls|headless-server|live-controls|mcp|paired-phones|remote-agents|security|telegram-decisions|troubleshooting))\.md$/.test(
     path,
   );

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
 import { MONEY_SPECIFICATION } from '../../formal/check.ts';
 import { MODELS } from '../../formal/drift.ts';
+import { reviewGit, reviewGitText } from './review-git.ts';
 
 const plan = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -40,30 +41,34 @@ if (models.length === 0) {
   const scratch = mkdtempSync(join(tmpdir(), 'stendar-reviewed-models-'));
   try {
     const copyBlob = (sha: string, path: string) => {
-      const entry = execFileSync('git', ['ls-tree', sha, '--', path], { encoding: 'utf8' });
+      const entry = reviewGitText(process.cwd(), 'ls-tree', sha, '--', path);
       if (!/^100(?:644|755) blob /.test(entry))
         throw new Error('Missing regular model input: ' + path);
       const target = join(scratch, path);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(
-        target,
-        execFileSync('git', ['show', sha + ':' + path], { maxBuffer: 64 * 1024 * 1024 }),
-      );
+      writeFileSync(target, reviewGit(process.cwd(), 'show', sha + ':' + path));
     };
     for (const driver of ['formal/check.ts', 'formal/drift.ts']) copyBlob(base, driver);
     const configs = models.flatMap(({ configurations }) => [...configurations]);
     for (const { model } of models) copyBlob(head, model);
     for (const config of configs) copyBlob(head, 'formal/configs/' + config + '.cfg');
-    execFileSync(process.execPath, [join(scratch, 'formal/check.ts'), ...configs], {
-      stdio: 'inherit',
-    });
+    const runDriver = (file: string, ...args: string[]) =>
+      execFileSync(process.execPath, [join(scratch, file), ...args], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          TMPDIR: tmpdir(),
+          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+          STENDAR_TLA2TOOLS_JAR: process.env.STENDAR_TLA2TOOLS_JAR,
+        },
+        stdio: 'inherit',
+      });
+    runDriver('formal/check.ts', ...configs);
     if (conformance) {
       copyBlob(base, 'formal/conformance/generate.ts');
       for (const name of ['replay.cfg', 'traces.json'])
         copyBlob(head, 'formal/conformance/' + name);
-      execFileSync(process.execPath, [join(scratch, 'formal/conformance/generate.ts'), '--check'], {
-        stdio: 'inherit',
-      });
+      runDriver('formal/conformance/generate.ts', '--check');
     }
     console.log('Passed protected model checks for ' + selected.models.join(', '));
   } finally {

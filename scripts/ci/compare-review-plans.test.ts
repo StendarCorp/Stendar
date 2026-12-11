@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { compareReviewPlans } from './compare-review-plans.ts';
 import { planChange } from './review-plan.ts';
 
@@ -98,17 +99,22 @@ function fixture() {
 }
 
 describe('protected plan comparison', { timeout: 30_000 }, () => {
-  it('matches both artifacts to their exact revisions when the queue and PR have different merge bases', () => {
-    const { subject, candidate, queue, reviewed, queued, ancestor, base } = fixture();
+  it('replays both artifacts in the supplied repository when the queue and PR have different merge bases', () => {
+    const { subject, candidate, queue, reviewed, queued, ancestor, base, git, dir } = fixture();
+    const callerRepo = join(dir, 'caller.git');
+    git('init', '-q', '--bare', callerRepo);
     expect(reviewed.mergeBase).toBe(ancestor);
     expect(queued.mergeBase).toBe(base);
     compareReviewPlans(['pr', ...subject]);
     const result = spawnSync(
       process.execPath,
       [resolve('scripts/ci/compare-review-plans.ts'), 'queue', ...subject, candidate, queue],
-      { encoding: 'utf8' },
+      {
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, GIT_DIR: callerRepo },
+      },
     );
-    expect(result.status, result.stderr).toBe(0);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it('refuses bootstrap even if both files resemble a later planner output', () => {

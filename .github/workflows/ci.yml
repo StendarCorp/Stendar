@@ -82,6 +82,7 @@ jobs:
     outputs:
       bootstrap: ${{ steps.plan.outputs.bootstrap }}
       installed_release: ${{ steps.plan.outputs.installed_release }}
+      policy_base: ${{ steps.plan.outputs.policy_base }}
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -92,8 +93,16 @@ jobs:
           ref: ${{ env.TURBO_SCM_HEAD }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Use policy from the base commit
-        run: git switch --detach "$TURBO_SCM_BASE"
+      - name: Use policy from protected main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! base=$(git merge-base --all refs/remotes/origin/main "$TURBO_SCM_BASE") || [[ ! $base =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Planning requires one common ancestor of the target and protected main as the merge base.' >&2
+            exit 1
+          fi
+          git switch --detach "$base"
+          printf 'TURBO_SCM_BASE=%s\n' "$base" >> "$GITHUB_ENV"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - name: Setup Node.js
@@ -123,7 +132,6 @@ jobs:
               then (.checks | index("installed-release") != null | tostring)
               else error("unrecognized plan or mismatched commits") end' "$plan")
           else
-            # The first change introducing this policy cannot use its proposed selector.
             git cat-file -e "${TURBO_SCM_HEAD}:scripts/ci/review-plan.ts"
             jq -n --arg base "$TURBO_SCM_BASE" --arg head "$TURBO_SCM_HEAD" \
               '{status:"bootstrap",base:$base,head:$head,checks:["queue-integration","queue-source-end-states","installed-release"]}' > "$plan"
@@ -132,6 +140,7 @@ jobs:
           fi
           echo "bootstrap=$bootstrap" >> "$GITHUB_OUTPUT"
           printf 'installed_release=%s\n' "$installed" >> "$GITHUB_OUTPUT"
+          printf 'policy_base=%s\n' "$TURBO_SCM_BASE" >> "$GITHUB_OUTPUT"
           echo '### Verification and review obligations' >> "$GITHUB_STEP_SUMMARY"
           jq -c 'del(.reasons) + {reasonCount: (.reasons | length)}' "$plan" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
           echo 'The plan artifact includes the matching rules. Individual jobs report execution results.' >> "$GITHUB_STEP_SUMMARY"
@@ -456,6 +465,8 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 35
+    env:
+      TURBO_SCM_BASE: ${{ needs.review-plan.outputs.policy_base }}
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"

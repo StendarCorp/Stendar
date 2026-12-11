@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
 
 import { contains, modulesPath, parseModules } from './modules.ts';
+import { reviewGitText as git } from './review-git.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
@@ -79,7 +79,6 @@ export interface FeatureVerification {
   readonly failures: readonly string[];
 }
 
-const maxBuffer = 64 * 1024 * 1024;
 const launcherFlagPrefix = 'launcher flag ';
 
 function isProductSource(path: string): boolean {
@@ -89,13 +88,9 @@ function isProductSource(path: string): boolean {
   );
 }
 
-function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer });
-}
-
 function readAt({ cwd, commit }: Revision, path: string): string | undefined {
-  if (git(cwd, ['ls-tree', '-z', commit, '--', path]) === '') return undefined;
-  return git(cwd, ['show', `${commit}:${path}`]);
+  if (git(cwd, 'ls-tree', '-z', commit, '--', path) === '') return undefined;
+  return git(cwd, 'show', `${commit}:${path}`);
 }
 
 function modulesAt(revision: Revision): readonly ModuleRecord[] {
@@ -453,11 +448,12 @@ export function trailerValuesIn({
   readonly commits: string;
   readonly trailer: string;
 }): string[] {
-  return git(cwd, [
+  return git(
+    cwd,
     'log',
     `--format=%(trailers:key=${trailer},valueonly,separator=%x00)%x00`,
     commits,
-  ])
+  )
     .split('\0')
     .map((value) => value.trim())
     .filter(Boolean);

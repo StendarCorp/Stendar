@@ -51,10 +51,19 @@ function repository() {
         { id: 'control-lifecycle', roots: ['control/src/lifecycle'] },
         { id: 'local-runtime-redesign-tests', roots: ['apps/local-runtime/tests/redesign'] },
         { id: 'docs', roots: ['docs'] },
-        { id: 'tests', roots: ['tests'] },
+        { id: 'repository-integration-tests', roots: ['tests'], tooling: true },
         { id: 'repository-ci-tooling', roots: ['scripts/ci'] },
         { id: 'package-verify-stendar', roots: ['tooling/verify-stendar'] },
-        { id: 'root', roots: ['.gitleaks.toml', 'package.json', 'pnpm-workspace.yaml'] },
+        {
+          id: 'root',
+          roots: [
+            '.gitleaks.toml',
+            'README.md',
+            'CONTRIBUTING.md',
+            'package.json',
+            'pnpm-workspace.yaml',
+          ],
+        },
       ],
     }),
   );
@@ -175,6 +184,7 @@ describe('review plan', { timeout: 30_000 }, () => {
     '.agents/skills/warden-check/references/review-evidence.md',
     '.agents/patches/wording.patch',
     '.agents/skills/poteto-mode/playbooks/opening-a-pr.md',
+    'CONTRIBUTING.md',
     '.agents/skills/poteto-mode/worker.md',
     '.agents/skills/verify-stendar/SKILL.md',
     '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
@@ -218,6 +228,48 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write(path, 'export const verify = (orders: number) => orders >= 0;');
     const head = r.commit('test: relax proof');
     expect(planChange({ repo: r.repo, base, head }).wardenCount).toBe(2);
+  });
+
+  it.each(['coinbase-exchange-flow', 'exchange-lifecycle-flow'])(
+    'requires two Wardens to weaken or remove the existing %s proof and one to add an independent case',
+    (suite) => {
+      const r = repository();
+      const path = 'tests/integration/' + suite + '.test.ts';
+      const proof = "it('records the fill', () => expect(fills()).toHaveLength(1));\n";
+      r.write(path, proof);
+      const base = r.commit('test: verify recorded fill');
+      r.write(
+        path,
+        proof + "it('refuses a duplicate order', () => expect(orders()).toHaveLength(1));\n",
+      );
+      const added = r.commit('test: cover duplicate order');
+      expect(planChange({ repo: r.repo, base, head: added }).wardenCount).toBe(1);
+      r.write(path, proof.replace('toHaveLength(1)', 'toBeDefined()'));
+      const weakened = r.commit('test: relax recorded fill assertion');
+      expect(planChange({ repo: r.repo, base, head: weakened }).wardenCount).toBe(2);
+      rmSync(join(r.repo, path));
+      const removed = r.commit('test: remove fill proof');
+      expect(planChange({ repo: r.repo, base, head: removed }).wardenCount).toBe(2);
+    },
+  );
+
+  it('requires two Wardens to replace a shared integration harness for credential submission', () => {
+    const r = repository();
+    const path = 'tests/integration/connection-lifecycle-harness.ts';
+    r.write(path, 'export const observed = () => readVenueRequests();');
+    const base = r.commit('test: record submitted requests');
+    r.write(path, 'export const observed = () => [];');
+    const head = r.commit('test: change evidence source');
+    expect(planChange({ repo: r.repo, base, head }).wardenCount).toBe(2);
+  });
+
+  it('reviews the shipped installation instructions in the root README as operator guidance', () => {
+    const r = repository();
+    r.write('README.md', 'Install and start the daemon.');
+    const head = r.commit('docs: describe setup');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect([plan.verificationDepth, plan.wardenCount]).toEqual([3, 1]);
+    expect(plan.checks).toContain('full-source-verification');
   });
 
   it('checks the installed release for the canonical installation layout', () => {

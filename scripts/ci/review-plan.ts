@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -14,7 +13,9 @@ import {
   reviewedModuleTouches,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
+import { reviewGitText } from './review-git.ts';
 import {
+  integrationSelection,
   isPlainDocumentPath,
   isPrivilegedOperatorGuide,
   selectIntegrationFiles,
@@ -63,29 +64,15 @@ export interface ReviewPlan {
 }
 
 const git = (cwd: string, ...args: string[]): string =>
-  execFileSync(
-    'git',
-    [
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'core.symlinks=false',
-      '-c',
-      'submodule.recurse=false',
-      ...args,
-    ],
-    {
-      cwd,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_NO_REPLACE_OBJECTS: '1',
-      },
-    },
+  reviewGitText(
+    cwd,
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'core.symlinks=false',
+    '-c',
+    'submodule.recurse=false',
+    ...args,
   );
 
 function treeEntries(repo: string, revision: string) {
@@ -103,7 +90,7 @@ const deliveryPolicy = (path: string) =>
   /^(?:scripts\/(?:ci|security|lint|open-source|skills)\/|patches\/|\.githooks\/|\.github\/(?:actions|workflows)\/|\.agents\/(?:patches\/|agents\/|docs\/harness\/|(?:pstack|skill-sources)\.json$|skills\/(?:(?:code-review|warden-check|poteto-mode)\/|verify-stendar\/(?:SKILL\.md$|helpers\/))))/.test(
     path,
   ) ||
-  /^(?:AGENTS\.md|CLAUDE\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
+  /^(?:AGENTS\.md|CLAUDE\.md|CONTRIBUTING\.md|\.gitleaks\.toml|\.oxlintrc\.json|\.nvmrc|tsconfig\.json|package\.json|pnpm-(?:lock|workspace)\.yaml|turbo\.json|\.gitattributes)$/.test(
     path,
   ) ||
   /^tests\/integration\/(?:workflow-hardening|publish-hardening|merge-queue|secret-scan|supply-chain|release-|vitest\.config\.)/.test(
@@ -155,9 +142,9 @@ const protectedProof = (path: string) =>
   /^tooling\/verify-stendar\/src\/(?:(?:runner|financial-support|coinbase-fixture-support|scenario-support)\.ts|scenarios\/(?:coinbase-exchange-lifecycle|exchange-lifecycle|connection-enrollment-observation|request-decision|proposal-decision|paired-phone|terminal-rule|messaging-decision|approval-card|audit-evidence|credential-revocation|emergency-stop|standing-authorization|coinbase-market-order|release-install)\.ts)$/.test(
     path,
   ) ||
-  /^tests\/integration\/(?:coinbase-exchange-(?:built-process|conjunction|recovery)|exchange-lifecycle-(?:built-process|faults|races|recovery|standing|storage-fault)|decision-challenge-policy|secret-reader-policy)\.test\.ts$/.test(
-    path,
-  ) ||
+  (path.endsWith('.ts') &&
+    integrationSelection.testPrefixes.some((prefix) => path.startsWith(prefix))) ||
+  /^tests\/integration\/(?:decision-challenge-policy|secret-reader-policy)\.test\.ts$/.test(path) ||
   /^apps\/local-runtime\/tests\/redesign\/(?:agent-card-|audit-|authority-|books-|call-record|cipher-|coinbase-|configured-protected-|connection-|connections-|control-change-|coordination-|credential-|exchange-|installation-|operation-authority-|paired-phone-|passphrase-|principal-|protected-secret-|service-credential|trusted-time-)/.test(
     path,
   );
