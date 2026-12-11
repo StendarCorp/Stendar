@@ -1147,7 +1147,7 @@ function readReviewedPatches(
         seen.add(selector);
       }
     } else if (LINE_OUTSIDE_LIST_ITEM_CONTENT.test(line)) {
-      patchPath = selector ? /^- \*\*Patch\.\*\* `([^`]+\.patch)` \S/u.exec(line)?.[1] : undefined;
+      patchPath = selector ? /^- \*\*Patch\.\*\* `([^`]+)` \S/u.exec(line)?.[1] : undefined;
       if (
         patchPath &&
         (path.win32.isAbsolute(patchPath) ||

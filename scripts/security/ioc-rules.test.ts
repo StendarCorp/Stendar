@@ -442,6 +442,26 @@ packages:
     }
   });
 
+  it('checks the registered patch path and digest regardless of the filename suffix', async () => {
+    const repoRoot = await createFixtureRepo();
+    const target = 'vendor/pkg.diff';
+    await mkdir(path.join(repoRoot, 'vendor'));
+    await writeFile(path.join(repoRoot, target), GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': target });
+    const review = patchReviewFor(GYPFILE_PATCH).replace('patches/pkg@1.0.0.patch', target);
+    const security = path.join(repoRoot, 'SECURITY.md');
+    await writeFile(security, review);
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs])
+      expect(scan(repoRoot).findings).toEqual([]);
+
+    await writeFile(security, review.replace(target, 'vendor/other.diff'));
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.path).toBe(target);
+      expect(finding?.message).toContain('review names a different patch path');
+    }
+  });
+
   it('uses the current review beside a historical record for another version', async () => {
     const repoRoot = await createFixtureRepo();
     await writePatch(repoRoot, GYPFILE_PATCH);

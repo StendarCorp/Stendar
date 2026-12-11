@@ -207,6 +207,29 @@ describe('the MCP context budget check', () => {
     expect(check(base, head).status).toBe(1);
   });
 
+  it('honors the same spaced trailer as Git in ordinary commits and squash constituents', () => {
+    const { commit, git, budget, check } = repository();
+    const base = commit({ [BUDGET_PATH]: budget(1000) }, 'chore: base');
+    const reason = 'wider tool schema';
+    const message = 'feat: more tools\n\nContext-Budget-Raised \t: ' + reason;
+    const head = commit({ [BUDGET_PATH]: budget(1010) }, message);
+    expect(
+      git('show', '-s', '--format=%(trailers:key=Context-Budget-Raised,valueonly)', head),
+    ).toBe(reason);
+    const pullRequest = check(base, head);
+    expect([pullRequest.status, pullRequest.stdout]).toEqual([
+      0,
+      matching.stringContaining(reason),
+    ]);
+    git('checkout', '--quiet', '--detach', base);
+    const squash = commit(
+      { [BUDGET_PATH]: budget(1010) },
+      'feat: more tools (#1)\n\n* ' + message + '\n\n* docs: update guide',
+    );
+    const queue = check(base, squash, 'merge_group');
+    expect([queue.status, queue.stdout]).toEqual([0, matching.stringContaining(reason)]);
+  });
+
   it.each(['pull_request', 'merge_group'])(
     'rejects an illustrative budget waiver on %s',
     (event) => {

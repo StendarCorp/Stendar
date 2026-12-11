@@ -469,6 +469,65 @@ describe('feature changes the runtime verifier must cover', () => {
     expect(repo.check(repo.commit(), base).changedScenarios).toEqual([scenario]);
   });
 
+  it.each(['move', 'copy'])(
+    'requires an executable change after a registered scenario %s',
+    (kind) => {
+      const repo = repository();
+      const other = scenario.replace('demo.ts', 'other.ts');
+      const otherMap = featureMap.replace('demo.md', 'other.md');
+      const otherRegistration = "import { demoScenario as other } from './other.js';";
+      if (kind === 'move') {
+        rmSync(join(repo.cwd, scenario));
+        rmSync(join(repo.cwd, featureMap));
+        repo.write(registry, otherRegistration + '\nexport const productionScenarios = [other];');
+      } else {
+        repo.write(
+          registry,
+          otherRegistration +
+            '\n' +
+            registration.replace('[demoScenario]', '[demoScenario, other]'),
+        );
+      }
+      const source =
+        kind === 'move'
+          ? originalScenario
+          : originalScenario.replace("name: 'demo'", "name: 'other'");
+      repo.write(other, source);
+      repo.write(otherMap, '# Other\nCheck the new flag.\n');
+      repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+      expect(repo.check(repo.commit())).toMatchObject({
+        changedScenarios: [],
+        failures: [matching.any(String)],
+      });
+      repo.write(other, source.replace("['status']", "['--demo-mode']"));
+      expect(repo.check(repo.commit())).toMatchObject({ changedScenarios: [other], failures: [] });
+    },
+  );
+
+  it('compares an existing scenario with its own earlier phase', () => {
+    const repo = repository();
+    const other = scenario.replace('demo.ts', 'other.ts');
+    const changedPhase = originalScenario.replace("['status']", "['doctor']");
+    repo.write(other, changedPhase.replace("name: 'demo'", "name: 'other'"));
+    repo.write(
+      registry,
+      "import { demoScenario as other } from './other.js';\n" +
+        registration.replace('[demoScenario]', '[demoScenario, other]'),
+    );
+    const base = repo.commit();
+    repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+    repo.write(scenario, changedPhase);
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [scenario],
+      failures: [matching.any(String)],
+    });
+    repo.write(featureMap, '# Demo\nCheck the changed phase.\n');
+    expect(repo.check(repo.commit(), base)).toMatchObject({
+      changedScenarios: [scenario],
+      failures: [],
+    });
+  });
+
   it('compares shorthand phase properties by their key and executable value', () => {
     const repo = repository();
     const phase = (name: string, property: string, command = 'status') =>
@@ -620,6 +679,10 @@ describe('feature changes the runtime verifier must cover', () => {
       marker: 'Verifier-Exemption: example reason\n\nThe change still requires verification.',
       allowed: false,
     },
+    {
+      marker: 'Verifier-Exemption: example reason\n\n* Revert "sample text"\n\nMore work remains.',
+      allowed: false,
+    },
     { marker: 'Verifier-Exemption: example reason\n\n* More work remains', allowed: false },
     { marker: 'Verifier-Exemption: example reason\n\n* note: more work remains', allowed: false },
     { marker: 'Verifier-Exemption: existing coverage exercises the option', allowed: true },
@@ -662,6 +725,16 @@ describe('feature changes the runtime verifier must cover', () => {
       '\n\n---------\n\nCo-authored-by: Contributor <contributor@example.com>',
     ],
     ['merge subject', '* feat(mcp): add demo\n\n', "\n\n* Merge branch 'main' into feature"],
+    [
+      'Git revert subject and object ID',
+      '* feat(mcp): add demo\n\n',
+      '\n\n* Revert "docs(mcp): add an example"\n\nThis reverts commit 74953b8368184a794008d53bb443ab661444d797.',
+    ],
+    [
+      'Git merge revert subject and object IDs',
+      '* feat(mcp): add demo\n\n',
+      '\n\n* Revert "Merge sample branch"\n\nThis reverts commit 916165fd1a9db6254ddee5ed380e250e62df1cda, reversing\nchanges made to 4c2ad494bd406238b38ed0d849b2873bd5a93815.',
+    ],
     ['suggestion subject', '* feat(mcp): add demo\n\n', '\n\n* Apply suggestions from code review'],
   ])('keeps the feature waiver in a queue squash with %s', (_shape, prefix, suffix) => {
     const repo = repository();

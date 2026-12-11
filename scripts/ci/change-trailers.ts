@@ -15,6 +15,8 @@ export function changeRanges(cwd: string, base: string, head: string, queuedSqua
 
 const constituentSubject =
   /^\* (?=(?:(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()\s]+\))?!?: \S|Merge (?:branch|remote-tracking branch|pull request) \S|Apply suggestions? from code review$))/mu;
+const gitRevertSubject =
+  /^\* (?=Revert ".+"\n\nThis reverts commit (?:[a-f0-9]{40}|[a-f0-9]{64})(?:, reversing\nchanges made to (?:[a-f0-9]{40}|[a-f0-9]{64}))?\.$)/mu;
 const appendedCoauthors =
   /\n\n(?:---------\n\n)?(?:co-authored-by:[^\n]+\n)*co-authored-by:[^\n]+$/iu;
 
@@ -24,12 +26,17 @@ export function trailerValuesInMessage(
   trailer: string,
   queuedSquash: boolean,
 ): string[] {
-  const prefix = trailer.toLowerCase() + ':';
+  const key = trailer.toLowerCase();
+  const prefix = key + ':';
   const parts = queuedSquash
-    ? message.trimEnd().replace(appendedCoauthors, '').split(constituentSubject)
+    ? message
+        .trimEnd()
+        .replace(appendedCoauthors, '')
+        .split(constituentSubject)
+        .flatMap((part) => part.split(gitRevertSubject))
     : [message];
   return parts
-    .filter((part) => part.toLowerCase().includes(prefix))
+    .filter((part) => part.toLowerCase().includes(key))
     .flatMap((part) =>
       git(cwd, ['interpret-trailers', '--parse'], part.trimEnd() + '\n').split('\n'),
     )

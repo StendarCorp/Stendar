@@ -13,7 +13,7 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import type { DoctorCauseRow } from '@stendar/control/doctor';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
-import { doctorHostRows } from '../../interfaces/cli/src/integration/doctor.ts';
+import { doctorHostRows } from '../../interfaces/cli/src/integration/index.ts';
 import { makeDoctorPartSources } from '../../apps/local-runtime/src/composition/doctor-part-sources.js';
 
 import { readDocsPage } from './docs-pages.ts';

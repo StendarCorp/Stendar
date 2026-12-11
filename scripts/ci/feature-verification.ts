@@ -686,13 +686,23 @@ function changedScenarioBodies(
 ): string[] {
   const root = posix.dirname(policy.scenarioRoot);
   if (!changedPaths.some((file) => contains(root, file) && file.endsWith('.ts'))) return [];
+  const previousRegistry = registeredScenarios(before);
   const registry = registeredScenarios(after);
-  const files = [...registry.keys()];
-  const oldModules = phaseProgram(before, root, files);
-  const newModules = phaseProgram(after, root, files);
+  const oldModules = phaseProgram(before, root, [
+    ...new Set([...previousRegistry.keys(), ...registry.keys()]),
+  ]);
+  const newModules = phaseProgram(after, root, [...registry.keys()]);
+  const previousPhases = new Map(
+    [...previousRegistry].map(
+      ([path, exported]) => [path, scenarioBody(oldModules, path, exported)] as const,
+    ),
+  );
+  const knownPhases = new Set(previousPhases.values());
   return [...registry].flatMap(([path, exported]) => {
     const body = scenarioBody(newModules, path, exported);
-    return body !== undefined && body !== scenarioBody(oldModules, path, exported) ? [path] : [];
+    if (body === undefined || (!previousRegistry.has(path) && knownPhases.has(body))) return [];
+    const previous = previousPhases.get(path) ?? scenarioBody(oldModules, path, exported);
+    return body === previous ? [] : [path];
   });
 }
 
