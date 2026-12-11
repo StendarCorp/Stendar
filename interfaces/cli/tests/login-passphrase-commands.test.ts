@@ -31,6 +31,7 @@ import { matching } from '../../../tests/matchers.js';
 import {
   loginRefusalTexts,
   separateTerminal,
+  StuckTerminal,
   trackSecretAllocations,
   TypedTerminal,
 } from './passphrase-terminal-harness.js';
@@ -38,6 +39,8 @@ import {
 const unlockPassphrase = 'login-rule-table-unlock-passphrase-5530';
 const overLimit = 'x'.repeat(13_000);
 const tooLong = 'invalid-secret: too-long';
+const doctorLoginSupportAdvice =
+  'login login_refused: Run `stendar doctor` again. If the login is refused again, send this report to support.';
 const loginDescriptor = 7;
 const unlockDescriptor = 8;
 const codeDescriptor = 9;
@@ -264,11 +267,7 @@ const loginCommands: readonly LoginCommand[] = [
   {
     ...enrolled(['doctor']),
     login: 'doctor-part',
-    typedPassphraseRefusal: {
-      code: 5,
-      message:
-        'login login_refused: Run `stendar doctor` again. If the login is refused again, send this report to support.',
-    },
+    typedPassphraseRefusal: { code: 5, message: doctorLoginSupportAdvice },
     provesTheReadPath: true,
   },
   {
@@ -626,6 +625,18 @@ it('tells the user to run stendar doctor in an interactive terminal when it cann
     },
   });
 }, 20_000);
+
+it('retains Doctor support guidance when a terminal fails to enter raw mode', async () => {
+  if (live === undefined) throw new Error('the fixture listener did not start');
+  const { code, err } = await run({
+    argv: ['doctor'],
+    env: live.env,
+    channel: { stdin: new StuckTerminal(), stdinIsTTY: true, descriptor: false },
+  });
+
+  expect(code).toBe(5);
+  expect(err).toContain(doctorLoginSupportAdvice);
+});
 
 const descriptors: ReadonlyMap<number, string> = new Map([
   [unlockDescriptor, unlockPassphrase],
