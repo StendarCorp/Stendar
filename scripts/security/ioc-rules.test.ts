@@ -371,6 +371,77 @@ packages:
     },
   );
 
+  it('accepts the real review after examples and ignores headings inside fenced code', async () => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    const review = patchReviewFor(GYPFILE_PATCH);
+    const prefix = [
+      '## Secure coding',
+      '',
+      '````md',
+      '## Dependency reviews',
+      '```',
+      '````',
+      '',
+      '<!--',
+      '## Dependency reviews',
+      '-->',
+      '',
+      '<pre>',
+      '## Dependency reviews',
+      '</pre>',
+      '',
+    ].join('\n');
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), prefix + '\n' + review);
+    expect(scanRepoForIocs(repoRoot).findings).toEqual([]);
+    expect(scanPatchesForIocs(repoRoot).findings).toEqual([]);
+  });
+
+  it.each([
+    ['../outside.patch', 'repository-relative', 5],
+    ['/outside.patch', 'repository-relative', 5],
+    ['patches/../../outside.patch', 'repository-relative', 5],
+  ] as const)('explains why the review path %s was refused', async (target, reason, line) => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    const review = patchReviewFor(GYPFILE_PATCH).replace('patches/pkg@1.0.0.patch', target);
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), review);
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.message).toContain('SECURITY.md:' + line);
+      expect(finding?.message).toContain(reason);
+    }
+  });
+
+  it('refuses an ambiguous preamble before interpreting its apparent review heading', async () => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    await writeFile(
+      path.join(repoRoot, 'SECURITY.md'),
+      '<example\n~~~\n\n' + patchReviewFor(GYPFILE_PATCH),
+    );
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.message).toContain('SECURITY.md:2: ambiguous Markdown block');
+    }
+  });
+
+  it('refuses a duplicate package version heading even if only one entry has a digest', async () => {
+    const repoRoot = await createFixtureRepo();
+    await writePatch(repoRoot, GYPFILE_PATCH);
+    await setPatchedDependencies(repoRoot, { 'pkg@1.0.0': 'patches/pkg@1.0.0.patch' });
+    const review = patchReviewFor(GYPFILE_PATCH) + '\n### pkg 1.0.0\n';
+    await writeFile(path.join(repoRoot, 'SECURITY.md'), review);
+    for (const scan of [scanRepoForIocs, scanPatchesForIocs]) {
+      const [finding] = scan(repoRoot).findings;
+      expect(finding?.message).toContain('SECURITY.md:9');
+      expect(finding?.message).toContain('duplicate package version');
+    }
+  });
+
   it('uses the current review beside a historical record for another version', async () => {
     const repoRoot = await createFixtureRepo();
     await writePatch(repoRoot, GYPFILE_PATCH);
