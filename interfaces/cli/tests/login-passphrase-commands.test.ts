@@ -999,20 +999,6 @@ describe('every command that reads the unlock passphrase follows the terminal ru
       }
     },
   );
-
-  it('refuses --accept-unlock-passphrase in setup without the automation flag before it reads a passphrase', async () => {
-    const terminal = new TypedTerminal([unlockPassphrase, unlockPassphrase]);
-    const result = await run({
-      argv: [...setupUnlockCommand.argv(), '--accept-unlock-passphrase'],
-      env: freshEnv(),
-      channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
-      descriptors: unlockDescriptors,
-    });
-    expect(result.code, result.err).toBe(2);
-    expect(result.err).toContain(loginRefusalTexts.terminalRequired);
-    expect(result.err).not.toContain('Unlock passphrase: ');
-    expect(terminal.rawModes).toEqual([]);
-  });
 });
 
 describe('stendar setup applies the terminal rule to its own login passphrase read', () => {

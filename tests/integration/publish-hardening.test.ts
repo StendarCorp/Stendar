@@ -520,7 +520,6 @@ const fixtureRelease = (): { readonly workspace: string; readonly release: strin
     join(release, controlDirectory),
     { name: '@stendar/control' },
     {
-      'dist/identity/common-passwords.password-list': 'password\n',
       'tests/identity.test.ts': '',
     },
   );
@@ -659,14 +658,6 @@ const releaseFaults: readonly {
       rmSync(join(release, runtimeDirectory, '.generated/registration-inventory.json')),
     failures: [
       'missing the registration inventory local-runtime/.generated/registration-inventory.json',
-    ],
-  },
-  {
-    fault: 'the password list is missing',
-    apply: (release) =>
-      rmSync(join(release, controlDirectory, 'dist/identity/common-passwords.password-list')),
-    failures: [
-      'missing the password list @stendar/control/dist/identity/common-passwords.password-list',
     ],
   },
   {

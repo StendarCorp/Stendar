@@ -67,10 +67,7 @@ import {
   createGovernanceOperations,
   governanceOperationScopeSources,
 } from '@stendar/control/governance/operations';
-import {
-  makeGovernanceAcknowledgmentRecords,
-  recordAcknowledgment,
-} from '@stendar/control/governance/assembly';
+import { makeGovernanceAcknowledgmentRecords } from '@stendar/control/governance/assembly';
 import { LIFECYCLE_CAPABILITY_ACTIVATION } from '@stendar/control/lifecycle';
 import type {
   PassphraseDerivationResource,
@@ -338,13 +335,6 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
       clock: input.clock,
       appendAudit: (context, record) => {
         appendAuditRecord(context, { persistence: audit, record });
-      },
-      recordAcknowledgment: (context, acknowledgment) => {
-        recordAcknowledgment(context, {
-          access: input.access,
-          appendAudit: appendAcknowledgmentAudit,
-          acknowledgment,
-        });
       },
     });
     const records = makeGovernanceAcknowledgmentRecords({

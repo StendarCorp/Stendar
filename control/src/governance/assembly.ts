@@ -15,7 +15,6 @@ import {
   type AcknowledgmentKind,
   type AcknowledgmentRecord,
   type GovernanceAcknowledgmentRecords,
-  type PassphraseWarningKind,
   type RecordAcknowledgmentInput,
 } from './index.js';
 
@@ -98,30 +97,6 @@ const sameKeys = (value: Readonly<Record<string, unknown>>, keys: readonly strin
   return actual.length === keys.length && keys.every((key) => actual.includes(key));
 };
 
-const parseWarningKinds = (value: unknown): readonly PassphraseWarningKind[] => {
-  if (!Array.isArray(value)) throw inputError('subject');
-  const keys = Reflect.ownKeys(value);
-  if (
-    keys.some(
-      (key) => key !== 'length' && (typeof key !== 'string' || !/^(0|[1-9]\d*)$/u.test(key)),
-    )
-  ) {
-    throw inputError('subject');
-  }
-  if (value.length === 0 || value.length > 2) throw inputError('subject');
-  const kinds: PassphraseWarningKind[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    if (!Object.hasOwn(value, index)) throw inputError('subject');
-    const descriptor = Object.getOwnPropertyDescriptor(value, index);
-    if (descriptor === undefined || !('value' in descriptor)) throw inputError('subject');
-    const kind: unknown = descriptor.value;
-    if (kind !== 'short' && kind !== 'common') throw inputError('subject');
-    kinds.push(kind);
-  }
-  if (new Set(kinds).size !== kinds.length) throw inputError('subject');
-  return [...kinds].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-};
-
 const parseSubject = (
   value: unknown,
 ): { readonly kind: AcknowledgmentKind; readonly digest: string } => {
@@ -134,13 +109,6 @@ const parseSubject = (
     const revision = printableText(record.explanationTextRevision, maximumRevisionBytes);
     if (revision === undefined) throw inputError('subject');
     return { kind: 'setup_authority_disclosure', digest: canonicalJsonSha256(revision) };
-  }
-  if (
-    record.kind === 'passphrase_strength_override' &&
-    sameKeys(record, ['kind', 'warningKinds'])
-  ) {
-    const warningKinds = parseWarningKinds(record.warningKinds);
-    return { kind: 'passphrase_strength_override', digest: canonicalJsonSha256(warningKinds) };
   }
   if (
     record.kind === 'recovery_codes_declined' &&

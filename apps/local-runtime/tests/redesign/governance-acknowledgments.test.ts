@@ -25,6 +25,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
+import { matching } from '../../../../tests/matchers.js';
 
 const directories: string[] = [];
 const children: ChildProcess[] = [];
@@ -250,12 +251,6 @@ describe('governance acknowledgment records', () => {
               }),
             );
             records.recordAcknowledgment(context, {
-              id: 'ack-override',
-              humanId: 'human-1',
-              recordedAt: '2026-09-24T00:00:01.000Z',
-              subject: { kind: 'passphrase_strength_override', warningKinds: ['short'] },
-            });
-            records.recordAcknowledgment(context, {
               id: 'ack-declined',
               humanId: 'human-1',
               recordedAt: '2026-09-24T00:00:02.000Z',
@@ -265,26 +260,56 @@ describe('governance acknowledgment records', () => {
         ),
       );
       const disclosure = await Effect.runPromise(records.readAcknowledgment('ack-disclosure'));
-      const override = await Effect.runPromise(records.readAcknowledgment('ack-override'));
       const declined = await Effect.runPromise(records.readAcknowledgment('ack-declined'));
       const humanRecords = await Effect.runPromise(records.listAcknowledgments('human-1'));
-      return { disclosure, override, declined, humanRecords };
+      return { disclosure, declined, humanRecords };
     });
 
     expect(listed.disclosure?.subjectDigest).toBe(disclosureDigest);
-    expect(listed.override?.subjectDigest).toBe(
-      'af042324503d36b54ba39d7fda4c1c864b04cda57accbe551ba523ab822682f4',
-    );
     expect(listed.declined?.subjectDigest).toBe(declinedDigest);
     expect(listed.humanRecords.map((record) => record.id)).toEqual([
       'ack-disclosure',
-      'ack-override',
       'ack-declined',
     ]);
     expect(listed.humanRecords.map((record) => record.subjectDigest)).toEqual([
       disclosureDigest,
-      'af042324503d36b54ba39d7fda4c1c864b04cda57accbe551ba523ab822682f4',
       declinedDigest,
+    ]);
+  });
+
+  it('still reads a passphrase strength override that an earlier build stored', async () => {
+    const databasePath = createDatabasePath();
+    const overrideDigest = 'af042324503d36b54ba39d7fda4c1c864b04cda57accbe551ba523ab822682f4';
+    const stored = await withRecords(databasePath, async ({ resource, records }) => {
+      await Effect.runPromise(installSchema(resource));
+      await Effect.runPromise(
+        resource.write((context) =>
+          Effect.sync(() => {
+            resource
+              .writeTransaction(context)
+              .execute(
+                'INSERT INTO stendar_governance_acknowledgments (id, human_id, kind, subject_digest, recorded_at, audit_ordinal) VALUES (?, ?, ?, ?, ?, ?)',
+                [
+                  'ack-earlier-override',
+                  'human-1',
+                  'passphrase_strength_override',
+                  overrideDigest,
+                  '2026-09-24T00:00:01.000Z',
+                  1,
+                ],
+              );
+          }),
+        ),
+      );
+      return Effect.runPromise(records.listAcknowledgments('human-1'));
+    });
+
+    expect(stored).toEqual([
+      matching.objectContaining({
+        id: 'ack-earlier-override',
+        kind: 'passphrase_strength_override',
+        subjectDigest: overrideDigest,
+      }),
     ]);
   });
 

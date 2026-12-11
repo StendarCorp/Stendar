@@ -132,7 +132,7 @@ Then setup asks for two different secrets, each twice, without echo:
 - The **unlock passphrase** decrypts Stendar's stored secrets each time the daemon starts. It proves nothing about you and never approves anything.
 - The **login passphrase** proves that you are the human who decides. Commands that read your account or decide something ask for it.
 
-Setup refuses a login passphrase equal to the unlock passphrase. It warns about either passphrase when it is shorter than fifteen characters or on the common-password list, and asks whether to use it anyway. Never give either passphrase, a recovery code, or an exchange key to an agent.
+Setup refuses a login passphrase equal to the unlock passphrase. Never give either passphrase, a recovery code, or an exchange key to an agent.
 
 Setup then records encrypted-file custody, which means the daemon keeps your secrets in an encrypted file that the unlock passphrase decrypts. It starts the daemon and enrolls you, which registers you as the human who decides.
 

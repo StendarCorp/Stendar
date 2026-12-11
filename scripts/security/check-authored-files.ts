@@ -664,30 +664,6 @@ function scanFormatFindings({
     }
     return { findings };
   }
-  if (classification.scanner === 'password-list') {
-    const findings: AuthoredFileFinding[] = [];
-    const lines = source.split(/\r?\n/u);
-    if (lines.at(-1) === '') lines.pop();
-    lines.forEach((line, index) => {
-      if (line.length === 0) {
-        findings.push({
-          file,
-          line: index + 1,
-          message: `${file}:${index + 1}: remove the empty password-list entry.`,
-          compliantPath: 'remove the empty password-list entry',
-        });
-      }
-      if (line.includes('\u0000')) {
-        findings.push({
-          file,
-          line: index + 1,
-          message: `${file}:${index + 1}: remove the NUL byte from password-list data.`,
-          compliantPath: 'remove the NUL byte from password-list data',
-        });
-      }
-    });
-    return { findings };
-  }
   const lexedScanner = Object.hasOwn(lexedCommentScanners, classification.scanner)
     ? lexedCommentScanners[classification.scanner]
     : undefined;
