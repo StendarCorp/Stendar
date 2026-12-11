@@ -965,14 +965,13 @@ describe('change verification binds decisions to a clean committed comparison', 
       `${pinnedPnpm.error ?? ''}\n${pinnedPnpm.stdout}\n${pinnedPnpm.stderr}`,
     ).toBe(0);
     const repo = typescriptRepository();
-    repo.write(
+    for (const file of [
       'scripts/security/check-workflow-hardening.ts',
-      readFileSync(new URL('./check-workflow-hardening.ts', import.meta.url), 'utf8'),
-    );
-    repo.write(
-      'scripts/security/yaml-config.ts',
-      readFileSync(new URL('./yaml-config.ts', import.meta.url), 'utf8'),
-    );
+      ...repositoryImportClosure('scripts/security/workflow-script-inventory.ts'),
+      'scripts/security/policy-root.json',
+    ]) {
+      repo.write(file, readFileSync(join(workspaceRoot, file), 'utf8'));
+    }
     writeStaticChecks(repo, ['Check workflow hardening']);
     const base = repo.commit();
     repo.write(

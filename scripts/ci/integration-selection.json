@@ -17,6 +17,8 @@
     "needsBuild": [
       "tests/integration/built-process-lifecycle.test.ts",
       "tests/integration/decision-material-renderers.test.ts",
+      "tests/integration/docs-mcp-tools.test.ts",
+      "tests/integration/doctor-cause-rows.test.ts",
       "tests/integration/log-redaction-secret-shapes.test.ts",
       "tests/integration/mcp-setup-default-scopes.test.ts",
       "tests/integration/operation-id-published.test.ts",
@@ -49,14 +51,9 @@
         "reads": ["docs/"],
         "tests": [
           "tests/integration/docs-agent-discovery.test.ts",
-          "tests/integration/docs-mcp-tools.test.ts",
           "tests/integration/security-contact-alignment.test.ts",
           "tests/integration/turbo-task-graph.test.ts"
         ]
-      },
-      {
-        "reads": ["ai/mcp/src/"],
-        "tests": ["tests/integration/docs-mcp-tools.test.ts"]
       }
     ]
   }

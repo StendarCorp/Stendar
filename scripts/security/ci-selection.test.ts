@@ -182,22 +182,22 @@ describe('CI selection preserves checks for shared inputs', () => {
     });
   });
 
-  it.each([
-    ['docs/src/content/docs/guides/troubleshooting.md', '@stendar/docs'],
-    ['interfaces/cli/src/integration/host-doctor-rows.ts', '@stendar/cli'],
-  ])(
-    'checks Doctor guidance against the registered CLI and daemon rows when %s changes',
-    (file, affected) => {
+  it('keeps package selection on the affected graph for changes covered by the cross-workspace documentation contracts', () => {
+    const docs = { name: '@stendar/docs', path: 'docs' };
+    for (const [file, affected] of [
+      ['docs/src/content/docs/guides/troubleshooting.md', docs.name],
+      ['interfaces/cli/src/integration/host-doctor-rows.ts', '@stendar/cli'],
+    ] as const) {
       expect(
         selectCiScope({
           event: 'pull_request',
           changed: [file],
-          packages: [...packages, { name: '@stendar/docs', path: 'docs' }],
+          packages: [...packages, docs],
           affectedPackages: [affected],
         }),
-      ).toEqual({ affected: true, runtime: true, packages: ['local-runtime'] });
-    },
-  );
+      ).toEqual({ affected: true, runtime: false, packages: [] });
+    }
+  });
 
   it('adds each reader once, in name order, beside the affected packages', () => {
     expect(
@@ -395,7 +395,6 @@ describe('the pull request fast lane runs the root contract tests a change can b
 
   const docsReaderTests = [
     'tests/integration/docs-agent-discovery.test.ts',
-    'tests/integration/docs-mcp-tools.test.ts',
     'tests/integration/security-contact-alignment.test.ts',
     'tests/integration/turbo-task-graph.test.ts',
   ];
@@ -404,7 +403,6 @@ describe('the pull request fast lane runs the root contract tests a change can b
     ['docs/src/content/docs/guides/new-page.md', docsReaderTests],
     ['docs/src/lib/navigation.ts', docsReaderTests],
     ['docs/src/pages/stendar-logo.png.ts', docsReaderTests],
-    ['ai/mcp/src/server.ts', ['tests/integration/docs-mcp-tools.test.ts']],
   ])(
     'runs the root tests that compare the docs with the code when only %s changes',
     (file, tests) => {

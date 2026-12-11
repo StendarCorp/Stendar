@@ -2,6 +2,10 @@
   "$schema": "https://turbo.build/schema.json",
   "globalPassThroughEnv": ["pnpm_config_verify_deps_before_run"],
   "tasks": {
+    "//#test:docs-contracts": {
+      "dependsOn": ["@stendar/cli#build", "@stendar/mcp#build"],
+      "cache": false
+    },
     "//#test:integration": {
       "dependsOn": ["^build", "local-runtime#build"],
       "env": ["STENDAR_TEST_LANE", "STENDAR_PROPERTY_SEED"],

@@ -145,11 +145,6 @@ export function selectCiScope(options: {
       'scripts/ci/select-scope.ts requires the affected package graph. Pass affectedPackages from packageGraph(["--affected"]); do not fall back to an empty list, which would skip affected packages.',
     );
   }
-  if (
-    affectedPackages.includes('@stendar/cli') ||
-    changed.includes('docs/src/content/docs/guides/troubleshooting.md')
-  )
-    added.add('local-runtime');
   const readingPackages = [...added].sort();
   if (readingPackages.some((name) => !packages.some((pkg) => pkg.name === name))) return fullScope;
   return {

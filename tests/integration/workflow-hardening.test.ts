@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -9,19 +9,18 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, posix, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
-import { forEachChild, parse, type SyntaxNode } from 'unbash';
 import { assert, describe, expect, it } from 'vitest';
-import { parseCLI } from 'vitest/node';
 
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
+import { workflowScriptInventoryIssues } from '../../scripts/security/workflow-script-inventory.ts';
 import { matching } from '../matchers.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
 
@@ -213,127 +212,12 @@ const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
   ),
 });
 
-function trackedWorkflowScripts(): Set<string> {
-  const index = execFileSync('git', ['ls-files', '--stage', '-z'], { cwd: root, encoding: 'utf8' });
-  const scripts = new Set<string>();
-  for (const record of index.split('\0')) {
-    const file = record.slice(record.indexOf('\t') + 1);
-    if (record.startsWith('100755 ') || /\.(?:[cm]?[jt]sx?|sh|py)$/u.test(file)) scripts.add(file);
-  }
-  return scripts;
-}
-
-function workflowScriptReferences(
-  run: string,
-  workingDirectory: string,
-  scripts: ReadonlySet<string>,
-  packageDirs: ReadonlyMap<string, string> = new Map(),
-): string[] {
-  const files: string[] = [];
-  function visit(node: SyntaxNode): void {
-    if (node.type === 'Command' && node.name) {
-      const words = [
-        node.name.value,
-        ...node.args.map((arg) => (arg.type === 'Word' ? arg.value : arg.text)),
-      ];
-      let dir = workingDirectory;
-      if (words[0] === 'corepack') words.shift();
-      if (words[0] === 'pnpm' && words.includes('exec')) {
-        const filter = words.indexOf('--filter');
-        if (filter >= 0) dir = packageDirs.get(words[filter + 1] ?? '') ?? dir;
-        words.splice(0, words.indexOf('exec') + 1);
-      }
-      if (words[0] === 'env' || words[0] === 'exec' || words[0] === 'command') {
-        words.shift();
-        while (words[0] && /^(?:[A-Za-z_]\w*=|-)/u.test(words[0])) words.shift();
-      }
-      const command = words.shift();
-      let operands: (string | undefined)[];
-      if (command === 'vitest') {
-        const { options, filter } = parseCLI([command, ...words]);
-        operands = options.config ? [options.config, ...filter] : filter;
-      } else if (command && /^(?:node|bash|sh|python3?|source|\.)$/u.test(command)) {
-        operands = [words.find((word) => !word.startsWith('-'))];
-      } else {
-        operands = [command];
-      }
-      for (const operand of operands) {
-        const file = operand && posix.join(dir, operand);
-        if (file && scripts.has(file)) files.push(file);
-      }
-    }
-    forEachChild(node, visit);
-  }
-  visit(parse(run));
-  return files;
-}
-
 const securitySuite = securitySuiteFiles();
 const securitySuiteWorkspaceImports = workspacePackageImports(securitySuite);
 
 describe('workflow security and required CI contracts', () => {
-  it.each([
-    'tools/check.sh --gate',
-    'node --enable-source-maps tools/check.mjs',
-    'env CI=true ./tools/check --gate',
-    'bash "tools/with space/check.sh"',
-  ])('protects the tracked script referenced by %s', (line) => {
-    const scripts = new Set([
-      'tools/check.sh',
-      'tools/check.mjs',
-      'tools/check',
-      'tools/with space/check.sh',
-    ]);
-    expect(workflowScriptReferences(line, '.', scripts)).toHaveLength(1);
-  });
-
-  it('inventories the config and test modules loaded by the workflow test runner', () => {
-    const config = 'tests/integration/vitest.config.ts';
-    const tests = [
-      'scripts/security/policy-root.test.ts',
-      'scripts/security/check-agent-reads.test.ts',
-    ];
-    const run = ['corepack pnpm exec vitest run --config', config, ...tests].join(' ');
-    expect(workflowScriptReferences(run, '.', new Set([config, ...tests]))).toEqual([
-      config,
-      ...tests,
-    ]);
-  });
-
-  it('only inventories an executed script when other commands use tracked files as data', () => {
-    const scripts = new Set(['control/src/doctor/index.ts', 'tools/check.sh']);
-    expect(
-      workflowScriptReferences(
-        'git diff --exit-code -- control/src/doctor/index.ts && tools/check.sh control/src/doctor/index.ts',
-        '.',
-        scripts,
-      ),
-    ).toEqual(['tools/check.sh']);
-  });
-
   it('covers repository scripts launched by workflow run steps in the policy inventory', () => {
-    const { protectedPaths } = readJson(
-      'scripts/security/policy-root.json',
-      Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
-    );
-    const scripts = trackedWorkflowScripts();
-    const packageDirs = new Map(deriveWorkspacePackages(root).map((pkg) => [pkg.name, pkg.path]));
-    const missing = new Set<string>();
-    for (const { jobs } of deriveCiWorkflows(root)) {
-      for (const { steps } of jobs) {
-        for (const { run, workingDirectory } of steps) {
-          for (const file of workflowScriptReferences(
-            run ?? '',
-            workingDirectory ?? '.',
-            scripts,
-            packageDirs,
-          )) {
-            if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
-          }
-        }
-      }
-    }
-    expect([...missing].sort()).toEqual([]);
+    expect(workflowScriptInventoryIssues(root)).toEqual([]);
   });
 
   it.each([

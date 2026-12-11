@@ -136,7 +136,7 @@ describe('internal reference check', () => {
   );
 
   it('checks static section references in script messages and ignores comments and test fixtures', () => {
-    const broken = 'Follow AGENTS.md "Old policy"';
+    const broken = 'Follow `AGENTS.md` "Old policy"';
     expect(
       issues({
         'SECURITY.md': '## Secure coding',
@@ -146,7 +146,7 @@ describe('internal reference check', () => {
           '// AGENTS.md#comment',
           "const valid = 'See SECURITY.md#secure-coding and ../../docs/guide.md#start.';",
           "const broken = 'See SECURITY.md#old.';",
-          'throw new Error(`Invalid: ${path}. ' + broken + '.`);',
+          'throw new Error(`Invalid: ${path}. ' + broken.replaceAll('`', '\\`') + '.`);',
           "const external = 'See https://example.org/AGENTS.md#remote';",
         ].join('\n'),
         'scripts/ci/rules.test.ts': 'const fixture = ' + JSON.stringify(broken),

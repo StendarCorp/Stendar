@@ -345,7 +345,7 @@ export function findInternalReferences({
 }
 
 const policyDocument = /^(?:(?:AGENTS|CONTRIBUTING|SECURITY)\.md$|(?:\.agents|\.claude|docs)\/)/u;
-const policyName = /(?:AGENTS|CONTRIBUTING|SECURITY)\.md/u.source;
+const policyName = /`?(?:AGENTS|CONTRIBUTING|SECURITY)\.md`?/u.source;
 const quotedName = /(?:"[^"]+"|“[^”]+”|'[^']+'|‘[^’]+’)/u.source;
 const quotedPolicySection = new RegExp(
   String.raw`${policyName}\s+(?:(?:under|section)\s+)?${quotedName}|(?<!\w)${quotedName}(?:\s+(?:section|terms))?\s+(?:in|of)\s+(?:root\s+)?${policyName}`,
@@ -401,7 +401,7 @@ function policySectionIssues(sources: ReadonlyMap<string, string | undefined>): 
       for (const { text, line } of scriptPolicyLiterals(file, source)) {
         for (const match of text.matchAll(literalSection)) {
           const target = match[0].replace(/[.,;:!?]+$/u, '');
-          checkSection(file, line, target, /^\.\.?\//u.test(target) ? file : 'AGENTS.md');
+          checkSection(file, line, target, /^\.\.?\//u.test(target) ? file : '.');
         }
         if (quotedPolicySection.test(text))
           failures.push(
