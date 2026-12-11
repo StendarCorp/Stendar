@@ -4,7 +4,7 @@ Read the plan's `checks` to find the evidence required for the proposed change. 
 
 ## Verification depth
 
-`verificationDepth` summarizes the highest rule matched. Level 1 covers ordinary product documentation. Level 2 checks source or test changes with the full source verifier. Level 3 adds proof across a boundary, such as a built client calling a daemon or installing a release. Level 4 protects an invariant, such as who can approve an order, or the checks that control admission. Use `reasons` to identify the affected paths. Use `checks` for the actual obligations and `wardenCount` for the number of incident reviews.
+`verificationDepth` summarizes the highest rule matched. Level 1 covers ordinary product documentation. Level 2 checks source or test changes with the full source verifier. Level 3 adds proof across a boundary, such as a built client calling a daemon or installing a release. Level 4 protects an invariant, such as who can approve an order, or the checks that control admission. Every path matched by the [policy-root manifest](../../../../scripts/security/policy-root.json) requires level 4, two Wardens and admission policy tests. Use `reasons` to identify the affected paths. Use `checks` for the actual obligations and `wardenCount` for the number of incident reviews.
 
 ## Automated checks
 

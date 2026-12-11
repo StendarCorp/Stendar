@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
+import policyRoot from '../security/policy-root.json' with { type: 'json' };
 import { planChange, planCheckNames } from './review-plan.ts';
 
 const directories: string[] = [];
@@ -52,13 +53,15 @@ function repository() {
       modules: [
         { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
         { id: 'cli', roots: ['src/cli'] },
-        { id: 'skills', roots: ['.agents', 'scripts/skills'] },
+        { id: 'skills', roots: ['.agents', '.claude', 'scripts/skills'] },
         { id: 'control-lifecycle', roots: ['control/src/lifecycle'] },
         { id: 'local-runtime-redesign-tests', roots: ['apps/local-runtime/tests/redesign'] },
         { id: 'docs', roots: ['docs'] },
         { id: 'package-mcp', roots: ['ai/mcp'] },
         { id: 'repository-integration-tests', roots: ['tests'], tooling: true },
         { id: 'repository-ci-tooling', roots: ['scripts/ci', '.github'] },
+        { id: 'repository-security', roots: ['scripts/security'] },
+        { id: 'typescript-config', roots: ['tooling/typescript-config'] },
         { id: 'package-verify-stendar', roots: ['tooling/verify-stendar'] },
         {
           id: 'root',
@@ -150,22 +153,81 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(planChange({ repo: r.repo, base: r.base, head }).wardenCount).toBe(2);
   });
 
+  it('requires admission proof for every path in the policy-root inventory', () => {
+    const tracked = execFileSync('git', ['ls-files', '-z'], {
+      cwd: new URL('../../', import.meta.url),
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      encoding: 'utf8',
+    }).split('\0');
+    const prospective = policyRoot.protectedPaths
+      .map((pattern) => pattern.replace(/\/\*\*$/, '/future-input'))
+      .filter((file) => !/[{*?[]/.test(file));
+    const candidates = [...tracked, ...prospective];
+    const paths = new Set<string>();
+    for (const pattern of policyRoot.protectedPaths) {
+      const examples = candidates.filter((file) => posix.matchesGlob(file, pattern));
+      expect(examples.length, pattern).toBeGreaterThan(0);
+      for (const file of examples) paths.add(file);
+    }
+
+    const r = repository();
+    for (const file of paths) r.write(file, '{}\n');
+    r.write('package.json', '{"name":"policy-inputs"}');
+    r.write('pnpm-workspace.yaml', 'packages: []\n# updated workspace\n');
+    r.write(
+      'scripts/ci/modules.json',
+      JSON.stringify({
+        modules: [
+          { id: 'orders', roots: ['src/orders'], moneyPath: true },
+          {
+            id: 'inputs',
+            roots: [...new Set([...paths].map((file) => file.split('/')[0]))],
+            tooling: true,
+          },
+        ],
+      }),
+    );
+    const head = r.commit('change every inventoried policy input');
+    const plan = planChange({ repo: r.repo, base: r.base, head });
+    expect(
+      plan.reasons
+        .filter(({ rule }) => rule === 'review-or-admission-policy')
+        .map(({ path }) => path),
+    ).toEqual([...paths].sort());
+    expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+    expect(plan.checks).toContain('admission-policy-tests');
+  });
+
   it('requires admission proof for the inputs that govern intake, scanning and required checks', () => {
     const r = repository();
     const paths = [
       'SECURITY.md',
       '.agents/docs/issue-tracker.md',
+      '.agents/skills/tdd/SKILL.md',
+      '.claude/agents/poteto-agent.md',
+      '.claude/hooks/.shared/env.sh',
+      '.claude/hooks/session-start.sh',
+      '.claude/settings.json',
+      '.claude/skills',
+      '.github/actions/setup/action.yml',
+      '.github/DISCUSSION_TEMPLATE/discussions.yml',
       '.github/ISSUE_TEMPLATE/bug_report.yml',
+      '.github/PULL_REQUEST_TEMPLATE.md',
+      '.github/dependabot.yaml',
       '.github/dependabot.yml',
       '.gitignore',
       '.oxfmtrc.json',
       'ai/mcp/context-budget.json',
       'ai/mcp/package.json',
       'ai/mcp/vitest.config.ts',
+      'ai/mcp/tests/tsconfig.json',
+      'ai/mcp/tests/vitest.ci.config.mts',
       'tests/applicability.ts',
+      'tests/isolated-home.ts',
       'tests/matchers.ts',
       'tests/rule-owners.ts',
       'tests/workspace-fixture.ts',
+      'tooling/typescript-config/base.json',
     ];
     for (const path of paths) r.write(path, '{}\n');
     const head = r.commit('chore: change admission inputs');
@@ -177,6 +239,25 @@ describe('review plan', { timeout: 30_000 }, () => {
     ).toEqual(paths.sort());
     expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
     expect(plan.checks).toContain('admission-policy-tests');
+  });
+
+  it('uses the protected manifest when the proposal replaces its policy paths', () => {
+    const r = repository();
+    const manifest = 'scripts/security/policy-root.json';
+    const hook = '.claude/hooks/session-start.sh';
+    const guide = 'docs/src/content/docs/guide.md';
+    r.write(manifest, JSON.stringify({ version: 1, protectedPaths: [manifest, hook] }));
+    const base = r.commit('base policy inventory');
+    r.write(manifest, JSON.stringify({ version: 1, protectedPaths: [guide] }));
+    r.write(hook, '#!/bin/sh\n');
+    r.write(guide, 'Edited guide.\n');
+    const head = r.commit('chore: revise inventory');
+    const plan = planChange({ repo: r.repo, base, head });
+    expect(
+      plan.reasons
+        .filter(({ rule }) => rule === 'review-or-admission-policy')
+        .map(({ path }) => path),
+    ).toEqual([hook, manifest]);
   });
 
   it('detects removal of an existing required end state while admitting additions to the registry', () => {
@@ -276,7 +357,7 @@ describe('review plan', { timeout: 30_000 }, () => {
   });
 
   it.each(['coinbase-exchange-flow', 'exchange-lifecycle-flow'])(
-    'requires two Wardens to weaken or remove the existing %s proof and one to add an independent case',
+    'requires admission proof when adding a case to, weakening or removing %s',
     (suite) => {
       const r = repository();
       const path = 'tests/integration/' + suite + '.test.ts';
@@ -288,13 +369,15 @@ describe('review plan', { timeout: 30_000 }, () => {
         proof + "it('refuses a duplicate order', () => expect(orders()).toHaveLength(1));\n",
       );
       const added = r.commit('test: cover duplicate order');
-      expect(planChange({ repo: r.repo, base, head: added }).wardenCount).toBe(1);
       r.write(path, proof.replace('toHaveLength(1)', 'toBeDefined()'));
       const weakened = r.commit('test: relax recorded fill assertion');
-      expect(planChange({ repo: r.repo, base, head: weakened }).wardenCount).toBe(2);
       rmSync(join(r.repo, path));
       const removed = r.commit('test: remove fill proof');
-      expect(planChange({ repo: r.repo, base, head: removed }).wardenCount).toBe(2);
+      for (const head of [added, weakened, removed]) {
+        const plan = planChange({ repo: r.repo, base, head });
+        expect([plan.verificationDepth, plan.wardenCount]).toEqual([4, 2]);
+        expect(plan.checks).toContain('admission-policy-tests');
+      }
     },
   );
 

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
+import { isPolicyRootPath } from '../security/policy-root.ts';
 import { runFeatureVerificationCheck } from './feature-verification.ts';
 import { contains, readModules } from './modules.ts';
 import {
@@ -86,42 +87,6 @@ function treeEntries(repo: string, revision: string) {
 
 const proofPath = (path: string) =>
   /(?:^|\/)(?:tests?|__tests__)\/|\.(?:spec|test)\.[^/]+$/.test(path);
-const admissionFiles = new Set([
-  'AGENTS.md',
-  'CLAUDE.md',
-  'CONTRIBUTING.md',
-  'SECURITY.md',
-  '.agents/docs/issue-tracker.md',
-  '.github/CODEOWNERS',
-  '.github/PULL_REQUEST_TEMPLATE.md',
-  '.gitattributes',
-  '.gitignore',
-  '.gitleaks.toml',
-  '.nvmrc',
-  '.oxfmtrc.json',
-  '.oxlintrc.json',
-  'ai/mcp/context-budget.json',
-  'package.json',
-  'pnpm-lock.yaml',
-  'pnpm-workspace.yaml',
-  'tests/applicability.ts',
-  'tests/matchers.ts',
-  'tests/rule-owners.ts',
-  'tests/workspace-fixture.ts',
-  'tsconfig.json',
-  'turbo.json',
-]);
-const deliveryPolicy = (path: string) =>
-  admissionFiles.has(path) ||
-  /^(?:scripts\/(?:ci|security|lint|open-source|skills)\/|patches\/|\.githooks\/|\.github\/(?:(?:actions|workflows|ISSUE_TEMPLATE)\/|dependabot\.ya?ml$)|\.agents\/(?:patches\/|agents\/|docs\/harness\/|(?:pstack|skill-sources)\.json$|skills\/(?:(?:code-review|warden-check|poteto-mode)\/|verify-stendar\/(?:SKILL\.md$|helpers\/))))/.test(
-    path,
-  ) ||
-  /^(?:control|docs|(?:ai|apps|features|harness|interfaces|sdk|tooling)\/[^/]+)\/(?:package\.json|vitest\.config\.[cm]?[jt]s|(?:tests\/)?tsconfig\.json)$/.test(
-    path,
-  ) ||
-  /^tests\/integration\/(?:workflow-hardening|publish-hardening|merge-queue|secret-scan|supply-chain|release-|vitest\.config\.)/.test(
-    path,
-  );
 const releaseInput = (path: string) =>
   /^(?:\.github\/workflows\/release(?:-build)?\.yml|scripts\/ci\/(?:release-|install-)|scripts\/security\/node-artifact|tests\/integration\/(?:release-|packed-install)|tooling\/verify-stendar\/src\/(?:release-verification|scenarios\/release-install)|interfaces\/cli\/src\/integration\/(?:release-(?:stamp|install)|system-install)|control\/src\/lifecycle\/(?:system-installation|installation-layout))/.test(
     path,
@@ -352,7 +317,7 @@ function classify(repo: string, base: string, head: string): ReviewPlan {
     );
     if (isPrivilegedOperatorGuide(path))
       add('privileged-operator-guidance', path, 'change', 3, 1, 'integrated-behavior');
-    if (deliveryPolicy(path))
+    if (isPolicyRootPath(path))
       add('review-or-admission-policy', path, 'change', 4, 2, 'admission-policy-tests');
     const registry = path === scenarioRegistry || path === requiredRegistry;
     if (

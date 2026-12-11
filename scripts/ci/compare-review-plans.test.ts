@@ -49,12 +49,26 @@ function fixture() {
   write('package.json', '{"name":"fixture","private":true}');
   write('pnpm-workspace.yaml', 'packages: []\n');
   write(
+    'scripts/security/policy-root.json',
+    JSON.stringify({ version: 1, protectedPaths: ['scripts/security/**'] }),
+  );
+  write(
     'scripts/ci/modules.json',
     JSON.stringify({
       modules: [
         { id: 'docs', roots: ['docs'] },
         { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
-        { id: 'root', roots: ['AGENTS.md', 'package.json', 'pnpm-workspace.yaml', 'scripts/ci'] },
+        {
+          id: 'root',
+          roots: [
+            '.claude',
+            'AGENTS.md',
+            'package.json',
+            'pnpm-workspace.yaml',
+            'scripts/ci',
+            'scripts/security',
+          ],
+        },
       ],
     }),
   );
@@ -346,6 +360,28 @@ describe('review and verification outcomes', { timeout: 30_000 }, () => {
 });
 
 describe('protected policy changes', { timeout: 30_000 }, () => {
+  it('refuses to carry review across a change to agent settings on the target', () => {
+    const { repo, git, base, head, write, commit } = fixture();
+    git('switch', '--detach', base);
+    write('.claude/settings.json', '{}');
+    const advanced = commit('update agent settings');
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+      eligible: false,
+      reason: 'The net target change requires Warden review',
+    });
+  });
+
+  it('requires fresh review when the target manifest drops its protected paths', () => {
+    const { repo, git, base, head, write, commit } = fixture();
+    git('switch', '--detach', base);
+    write('scripts/security/policy-root.json', JSON.stringify({ version: 1, protectedPaths: [] }));
+    const advanced = commit('update policy manifest');
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+      eligible: false,
+      reason: 'The protected change planner or an imported policy input changed',
+    });
+  });
+
   it('refuses to reinterpret earlier receipts under changed planner source dependencies', () => {
     const { repo, git, base, head, write, commit } = fixture();
     git('switch', '--detach', base);

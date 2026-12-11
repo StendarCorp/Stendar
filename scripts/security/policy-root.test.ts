@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { parseDependencyConfiguration } from './ioc-rules.ts';
+import { isPolicyRootPath } from './policy-root.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -24,21 +25,23 @@ function stringEntriesOf(container: unknown, key: string): string[] {
 }
 
 describe('policy-root inventory', () => {
+  it('protects the agent settings, hook tree and shared compiler and test setup', () => {
+    for (const file of [
+      '.claude/settings.json',
+      '.claude/hooks/session-start.sh',
+      'tooling/typescript-config/base.json',
+      'tests/isolated-home.ts',
+    ]) {
+      expect(isPolicyRootPath(file), file).toBe(true);
+    }
+  });
+
   it('classifies every pnpm patch applied at install as a policy-sensitive path', () => {
     const patchPaths = stringEntriesOf(
       parseDependencyConfiguration(readRepoFile('pnpm-workspace.yaml')),
       'patchedDependencies',
     ).map((patchPath) => path.posix.normalize(patchPath));
-    const protectedPaths = stringEntriesOf(
-      JSON.parse(readRepoFile('scripts/security/policy-root.json')),
-      'protectedPaths',
-    );
-
     expect(patchPaths).not.toEqual([]);
-    expect(
-      patchPaths.filter(
-        (patchPath) => !protectedPaths.some((glob) => path.posix.matchesGlob(patchPath, glob)),
-      ),
-    ).toEqual([]);
+    expect(patchPaths.filter((patchPath) => !isPolicyRootPath(patchPath))).toEqual([]);
   });
 });

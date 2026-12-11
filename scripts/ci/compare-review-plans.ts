@@ -53,6 +53,7 @@ class ReviewRequired extends Error {}
 class CandidateMismatch extends Error {}
 
 function changedPlannerInput(paths: ReadonlySet<string>) {
+  if (paths.has('scripts/security/policy-root.json')) return true;
   const importsOf = repositoryImports(fileURLToPath(new URL('../../', import.meta.url)));
   const inputs = new Set(['scripts/ci/review-plan.ts']);
   for (const file of inputs) {
