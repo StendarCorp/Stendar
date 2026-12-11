@@ -12,7 +12,6 @@ import {
 } from 'node:fs';
 import type { Socket } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { Cause, Data, Effect, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
@@ -207,10 +206,17 @@ import { makeProviderHttpTransport } from '../adapters/provider-http-transport.j
 import { makePhonePush } from './phone-push.js';
 import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-sqlite.js';
 import {
+  packagedText,
+  programFilesRoot,
+  programLayout,
+  type ProgramLayout,
+} from '@stendar/control/resources/packaged';
+import {
   RegistrationInventorySchema,
   compareRegistrationSnapshot,
   repositoryPathOfModule,
   type CompositionRegistrationSnapshotEntry,
+  type RegistrationHandler,
   type RegistrationInventory,
 } from './registration-comparison.js';
 import {
@@ -229,7 +235,6 @@ import {
   enrollmentClientPath,
   type DaemonStartupFailureReason,
   resolveRunningInstallationLayout,
-  runningBuildRoot,
 } from '@stendar/client-protocol/installation';
 import type { SqliteProductDatabaseResource } from '../adapters/sqlite-product-database.js';
 import { systemClockReadings, type ClockReadings } from '../adapters/trusted-clock.js';
@@ -310,6 +315,7 @@ export {
   compareRegistrationSnapshot,
   repositoryPathOfModule,
   type CompositionRegistrationSnapshotEntry,
+  type RegistrationHandler,
   type RegistrationInventory,
 } from './registration-comparison.js';
 export { makeDoctorPartSources };
@@ -411,17 +417,30 @@ export const resolveDaemonLayout = (input: {
   };
 };
 
-const runtimePackage = {
-  name: 'local-runtime',
-  root: fileURLToPath(new URL('../../', import.meta.url)),
+const runtimePackageName = 'local-runtime';
+
+const runtimePackageIn = (
+  checkoutRoot: string,
+  packages: RegistrationInventory['packages'],
+): { readonly name: string; readonly root: string } => {
+  const directory = packages.find((entry) => entry.name === runtimePackageName)?.directory;
+  if (directory === undefined) {
+    throw new Error(
+      `the registration inventory of this build names no ${runtimePackageName} package, so the daemon cannot tell which repository file registered an operation; run the local-runtime build to generate it`,
+    );
+  }
+  return { name: runtimePackageName, root: path.join(checkoutRoot, directory) };
 };
 
-const registrationInventoryPath = fileURLToPath(
-  new URL('../../.generated/registration-inventory.json', import.meta.url),
-);
-
-const readRegistrationInventorySync = (): RegistrationInventory =>
-  RegistrationInventorySchema.parse(JSON.parse(readFileSync(registrationInventoryPath, 'utf8')));
+const readRegistrationInventorySync = (): RegistrationInventory => {
+  const inventory = packagedText('registration-inventory');
+  if (inventory === undefined) {
+    throw new Error(
+      'the registration inventory is missing from this build; run the local-runtime build to generate it',
+    );
+  }
+  return RegistrationInventorySchema.parse(JSON.parse(inventory));
+};
 
 const loadRegistrationInventory = (
   supplied: unknown,
@@ -817,7 +836,8 @@ const fixtureHandlerRejection = (
     readonly admittedToolingOwnerModuleIds: readonly string[];
   },
 ): FixtureCompositionRejected | undefined => {
-  const handlerPath = normalizeRepositoryPath(entry.handlerPath);
+  if (entry.handler.kind === 'packaged') return undefined;
+  const handlerPath = normalizeRepositoryPath(entry.handler.repositoryPath);
   if (
     underRoot(handlerPath, fixtureRoot) ||
     roots.testOnly.some((root) => underRoot(handlerPath, root)) ||
@@ -834,19 +854,27 @@ const capturedRegistration = ({
   origin,
   declaredRegistrations,
   packages,
+  layout,
 }: {
   readonly definition: OperationDefinition;
   readonly origin: string;
   readonly declaredRegistrations: RegistrationInventory['registrations'];
   readonly packages: RegistrationInventory['packages'];
+  readonly layout: ProgramLayout;
 }): CompositionRegistrationSnapshotEntry => {
   const namespace = definition.contract.operationId;
-  const handlerPath =
-    repositoryPathOfModule({
-      modulePath: origin,
-      packages,
-      runtimePackage,
-    }) ?? origin;
+  const handler: RegistrationHandler =
+    layout.kind === 'release'
+      ? { kind: 'packaged' }
+      : {
+          kind: 'module',
+          repositoryPath:
+            repositoryPathOfModule({
+              modulePath: origin,
+              packages,
+              runtimePackage: runtimePackageIn(layout.root, packages),
+            }) ?? origin,
+        };
   const registration = declaredRegistrations.find((entry) => entry.namespace === namespace);
   if (registration === undefined) {
     return {
@@ -854,7 +882,7 @@ const capturedRegistration = ({
       ownerModuleId: compositionModuleId,
       sourcePath: namespace,
       targetInterface: namespace,
-      handlerPath,
+      handler,
       registeredByModuleId: compositionModuleId,
       capturedModuleIds: [compositionModuleId],
     };
@@ -864,7 +892,7 @@ const capturedRegistration = ({
     ownerModuleId: registration.ownerModuleId,
     sourcePath: registration.sourcePath,
     targetInterface: registration.targetInterface,
-    handlerPath,
+    handler,
     registeredByModuleId: registration.registeredByModuleId,
     capturedModuleIds: [registration.ownerModuleId],
   };
@@ -875,6 +903,7 @@ export const checkCompositionRegistrations = (input: {
   readonly definitions: readonly OperationDefinition[];
   readonly additionalSnapshotEntries: readonly CompositionRegistrationSnapshotEntry[];
   readonly lineagePosture: LineagePosture;
+  readonly layout: ProgramLayout;
 }): Effect.Effect<void, FixtureCompositionRejected | UndeclaredRegistration> =>
   Effect.gen(function* () {
     const { includedModuleIds } = registrationScopeFor(input.lineagePosture);
@@ -895,6 +924,7 @@ export const checkCompositionRegistrations = (input: {
           origin,
           declaredRegistrations,
           packages: input.inventory.packages,
+          layout: input.layout,
         }),
       );
     }
@@ -1177,7 +1207,7 @@ export const createDaemonLogger = (input: {
       pathPlaceholders: directoryPlaceholders([
         [located?.stateDirectory, '<state>'],
         [located?.configDirectory, '<config>'],
-        [runningBuildRoot?.root, '<release>'],
+        [programFilesRoot(programLayout), '<release>'],
         [located?.homeDirectory, '<home>'],
       ]),
       write: (_level, payload) => {
@@ -1753,6 +1783,7 @@ export const productionDaemon = (
       definitions: registeredDefinitions,
       additionalSnapshotEntries: input.additionalSnapshotEntries ?? [],
       lineagePosture: exchangeLifecycle.lineagePosture,
+      layout: programLayout,
     });
     const registry = makeOperationRegistry(registeredDefinitions, {
       mintCatalogRevision: () => 'catalog_production_composition',

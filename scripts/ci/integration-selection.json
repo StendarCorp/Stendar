@@ -20,8 +20,8 @@
       "tests/integration/log-redaction-secret-shapes.test.ts",
       "tests/integration/mcp-setup-default-scopes.test.ts",
       "tests/integration/operation-id-published.test.ts",
-      "tests/integration/packed-install-launch.test.ts",
       "tests/integration/publish-hardening.test.ts",
+      "tests/integration/release-tarball.test.ts",
       "tests/integration/verifier-diagnostics-catalog.test.ts",
       "tests/integration/verify-stendar-credential-enrollment.test.ts",
       "tests/integration/verify-stendar-mcp-stdio.test.ts"
@@ -34,7 +34,8 @@
           ".oxlintrc.json",
           ".oxfmtrc.json",
           "package.json",
-          "pnpm-lock.yaml"
+          "pnpm-lock.yaml",
+          "pnpm-workspace.yaml"
         ],
         "tests": [
           "tests/integration/*-policy.test.ts",
@@ -57,6 +58,10 @@
       {
         "reads": ["ai/mcp/src/"],
         "tests": ["tests/integration/docs-mcp-tools.test.ts"]
+      },
+      {
+        "reads": ["interfaces/cli/package.json", "ai/mcp/package.json"],
+        "tests": ["tests/integration/release-entry-policy.test.ts"]
       }
     ]
   }

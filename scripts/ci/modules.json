@@ -21,12 +21,18 @@
         "interfaces/cli/src/evidence-verify.ts",
         "interfaces/cli/src/index.ts",
         "interfaces/cli/src/output.ts",
+        "interfaces/cli/src/supported-node.ts",
         "interfaces/cli/tests"
       ]
     },
     {
       "id": "cli-integration",
       "roots": ["interfaces/cli/src/integration"],
+      "custody": true
+    },
+    {
+      "id": "cli-release",
+      "roots": ["interfaces/cli/src/programs", "interfaces/cli/src/release"],
       "custody": true
     },
     {
@@ -871,6 +877,7 @@
         "control/tests/secret-effects.test.ts",
         "control/tests/read-snapshot.test.ts",
         "control/tests/secret-holder.test.ts",
+        "control/tests/packaged-resources.test.ts",
         "control/tests/process-signal.test.ts",
         "control/tests/protected-secret-custody.test.ts",
         "control/tests/state-file.test.ts",

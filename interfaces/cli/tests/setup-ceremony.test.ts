@@ -960,7 +960,7 @@ describe('setup and login ceremonies', () => {
           env: paths.env,
           stdin: secretStdin(`${strongPassphrase}\n`),
           release: {
-            root: paths.root,
+            layout: { kind: 'source', root: paths.root },
             stamp:
               kind === 'release'
                 ? { kind, version: recorded, commit: '0123456789abcdef0123456789abcdef01234567' }
@@ -984,7 +984,7 @@ describe('setup and login ceremonies', () => {
   it('setup over state that already holds a database keeps the setup release record of the build that set it up', async () => {
     const paths = await layout();
     const stamp = (version: string) => ({
-      root: paths.root,
+      layout: { kind: 'source' as const, root: paths.root },
       stamp: {
         kind: 'release' as const,
         version,

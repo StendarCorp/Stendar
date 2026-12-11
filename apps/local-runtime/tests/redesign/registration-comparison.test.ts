@@ -62,7 +62,7 @@ const capturedRegistration = (
   overrides: Partial<CompositionRegistrationSnapshotEntry> = {},
 ): CompositionRegistrationSnapshotEntry => ({
   ...declaredRegistration(namespace),
-  handlerPath: 'features/transfer/src/handler.ts',
+  handler: { kind: 'module', repositoryPath: 'features/transfer/src/handler.ts' },
   registeredByModuleId: 'local-runtime-composition',
   capturedModuleIds: [],
   ...overrides,
@@ -107,13 +107,13 @@ describe('boot registration comparison', () => {
       ],
       packages: [],
     };
-    const snapshot = [
+    const snapshot: readonly CompositionRegistrationSnapshotEntry[] = [
       {
         namespace: 'actions.transfer.propose',
         ownerModuleId: 'control-actions',
         sourcePath: 'control/src/actions/registration.ts',
         targetInterface: 'control/src/actions/index.ts',
-        handlerPath: 'control/src/actions/handler.ts',
+        handler: { kind: 'module', repositoryPath: 'control/src/actions/handler.ts' },
         registeredByModuleId: 'local-runtime-composition',
         capturedModuleIds: [],
       },
@@ -195,7 +195,7 @@ describe('boot registration comparison', () => {
         [declaredRegistration('actions.feature-handler')],
         [
           capturedRegistration('actions.feature-handler', {
-            handlerPath: 'features/exchange/src/handler.ts',
+            handler: { kind: 'module', repositoryPath: 'features/exchange/src/handler.ts' },
           }),
         ],
       ),
@@ -208,7 +208,7 @@ describe('boot registration comparison', () => {
         [declaredRegistration('actions.unowned-handler')],
         [
           capturedRegistration('actions.unowned-handler', {
-            handlerPath: 'outside/handler.ts',
+            handler: { kind: 'module', repositoryPath: 'outside/handler.ts' },
           }),
         ],
       ),
@@ -224,7 +224,7 @@ describe('boot registration comparison', () => {
         [
           capturedRegistration('actions.control-capture', {
             ...registration,
-            handlerPath: 'control/src/actions/handler.ts',
+            handler: { kind: 'module', repositoryPath: 'control/src/actions/handler.ts' },
             capturedModuleIds: ['feature-transfer'],
           }),
         ],

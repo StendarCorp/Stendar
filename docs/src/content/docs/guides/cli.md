@@ -222,7 +222,27 @@ stendar audit export
 
 `stendar audit read` reads one page of audit records. A control-change record's `actorId` names the human, agent or automation that created, routed, withdrew or decided the request, and is `null` when the request expired. `--limit` accepts 1 to 50 and defaults to 50. Any other limit exits `2` before the command connects. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it and expires after ten minutes.
 
-The export command writes a derived JSONL file and a signed evidence manifest. The local audit chain remains authoritative.
+`stendar audit export` writes a derived JSONL file, a signed JSON manifest, and an Ed25519 public key in PEM format. The local audit chain remains authoritative.
+
+### Verify an export offline
+
+The export result lists the filenames in `manifestReference`, `publicKeyReference`, and `exportFileReference`. Find those files in `audit-exports` under your [state directory](/getting-started/installation/#what-the-install-writes).
+
+On a [system install](/getting-started/installation/#a-headless-linux-server), the `stendar` service account owns `/var/lib/stendar/audit-exports`. Ask the system administrator for copies of your three export files that you can read.
+
+Run the command with paths to the three files from your own export.
+
+```bash
+stendar evidence verify ./example.manifest.json \
+  --public-key ./example.public-key.pem \
+  --export ./example.jsonl
+```
+
+The command verifies the manifest signature against the supplied public key and checks the JSONL file's SHA-256 digest and byte count against the manifest. It checks each exported record's hash and the links between exported records with consecutive ordinals. It also checks that the last record matches the manifest's `auditHead`.
+
+On success, the command exits `0` and prints a JSON report with `"valid": true`. If the report says `"valid": false`, see `issues` for the verification failures.
+
+The offline check covers the records in your workspace's export. To check the full local audit chain, run `stendar audit verify`.
 
 ## Look up a disclosure failure
 

@@ -383,7 +383,7 @@ const walkThrough = async (
     context,
     release,
     layout,
-    version: releaseStamp(release.root).version,
+    version: releaseStamp(release, layout.home).version,
     secrets: {
       login: `quick start login ${randomBytes(18).toString('base64url')}`,
       unlock: `quick start unlock ${randomBytes(18).toString('base64url')}`,

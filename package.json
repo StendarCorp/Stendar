@@ -65,6 +65,7 @@
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "catalog:",
     "effect": "4.0.0-rc.112",
+    "esbuild": "^0.28.1",
     "istanbul-lib-coverage": "^3.2.2",
     "js-yaml": "4.3.2",
     "knip": "catalog:",
@@ -90,6 +91,7 @@
     "ignoreBinaries": [
       "gcc",
       "java",
+      "mount",
       "pwsh",
       "script"
     ],
@@ -152,7 +154,6 @@
           "tests/fixtures/*-compile-fail/*.ts"
         ],
         "ignoreDependencies": [
-          "local-runtime",
           "tsx"
         ],
         "ignoreIssues": {
@@ -168,6 +169,8 @@
       },
       "tooling/verify-stendar": {
         "entry": [
+          "src/fake-coinbase/front-program.ts",
+          "src/fake-coinbase/namespace-daemon-program.ts",
           "tests/fake-*.ts",
           "tests/*-harness.ts"
         ]

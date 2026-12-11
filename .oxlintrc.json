@@ -29,6 +29,11 @@
     {
       "name": "decision-challenge-policy",
       "specifier": "./scripts/lint/decision-challenge-policy.ts"
+    },
+    { "name": "release-entry-policy", "specifier": "./scripts/lint/release-entry-policy.ts" },
+    {
+      "name": "packaged-program-policy",
+      "specifier": "./scripts/lint/packaged-program-policy.ts"
     }
   ],
   "env": {
@@ -514,6 +519,10 @@
                 "reason": "bounds each daemon HTTP call"
               },
               {
+                "path": "tooling/verify-stendar/src/fake-coinbase/world.ts",
+                "reason": "bounds the wait for the fake Coinbase exchange to announce its port and each TLS handshake probe against it"
+              },
+              {
                 "path": "tooling/verify-stendar/src/mcp-stdio-client.ts",
                 "reason": "bounds the wait for the MCP child to exit"
               },
@@ -632,6 +641,76 @@
               {
                 "path": "control/src/resources/process-signal.ts",
                 "reason": "reads the process state, checks a recorded start time, and is the only linted code that sends a signal by PID or process group"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "ai/mcp/src/**",
+        "apps/local-runtime/src/**",
+        "control/src/**",
+        "features/*/src/**",
+        "harness/*/src/**",
+        "interfaces/*/src/**",
+        "sdk/*/src/**"
+      ],
+      "rules": {
+        "release-entry-policy/no-module-await": "error"
+      }
+    },
+    {
+      "files": [
+        "ai/mcp/src/**",
+        "apps/local-runtime/src/**",
+        "control/src/**",
+        "features/*/src/**",
+        "harness/*/src/**",
+        "interfaces/*/src/**",
+        "sdk/*/src/**"
+      ],
+      "rules": {
+        "packaged-program-policy/no-module-location": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "control/src/resources/packaged.ts",
+                "reason": "the one module that tells a release executable from a build that ships files, reads the release assets, and holds the control package's own packaged files"
+              },
+              {
+                "path": "interfaces/cli/src/release/internal-program.ts",
+                "reason": "names the entry of each internal program, which only the package that carries it can resolve outside a release"
+              }
+            ],
+            "guards": [
+              {
+                "path": "apps/local-runtime/src/composition/executable-entry.ts",
+                "reason": "the daemon entry runs itself when node is given its path, which it can only tell by comparing its own module URL with the invoked path"
+              }
+            ]
+          }
+        ],
+        "packaged-program-policy/one-sea-reader": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "control/src/resources/packaged.ts",
+                "reason": "the one module that asks node:sea whether this program is the release executable and reads the assets built into it"
+              }
+            ]
+          }
+        ],
+        "packaged-program-policy/one-database-opener": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "apps/local-runtime/src/adapters/sqlite-connection.ts",
+                "reason": "the one module that opens a SQLite database, with the addon path the release resolves"
               }
             ]
           }

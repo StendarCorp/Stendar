@@ -90,12 +90,12 @@ function importMetaMember(node: Node | null | undefined, name: string, sourceCod
 function anchoredHere(node: Node | null | undefined, sourceCode: SourceCode): boolean {
   if (importMetaMember(node, 'url', sourceCode) || importMetaMember(node, 'filename', sourceCode))
     return true;
-  const converted = namedCall(node, 'fileURLToPath');
+  const converted = namedCall(node, 'fileURLToPath', sourceCode);
   return converted !== undefined && importMetaMember(converted.arguments[0], 'url', sourceCode);
 }
 
 function ownRequireMaker(node: Node | null | undefined, sourceCode: SourceCode): boolean {
-  const made = namedCall(node, 'createRequire');
+  const made = namedCall(node, 'createRequire', sourceCode);
   return made !== undefined && anchoredHere(made.arguments[0], sourceCode);
 }
 
@@ -160,11 +160,11 @@ const plugin: Plugin = {
         schema: [],
         messages: {
           undeclared:
-            "{{file}} ships in its package and imports '{{name}}', which {{manifest}} does not declare. In the workspace the import resolves through a package that declares it higher up, but a packed or deployed install holds only the package's declared dependencies, so the import fails there. Add '{{name}}' to dependencies in {{manifest}} (with 'workspace:*' for a workspace package) and update the lockfile with pnpm install, or remove the import.",
+            "{{file}} ships in its package and imports '{{name}}', which {{manifest}} does not declare. Here the import resolves only because another manifest declares it where Node finds it from this package, so it breaks as soon as that package drops it, and Turbo orders each build from the declared graph, so an undeclared workspace package can build after the package that imports it. Add '{{name}}' to dependencies in {{manifest}} (with 'workspace:*' for a workspace package) and update the lockfile with pnpm install, or remove the import.",
           undeclaredDevelopment:
             "{{file}} imports '{{name}}', which {{manifest}} does not declare. It resolves only through a package that declares it higher up in the workspace, so it breaks when that package drops it or when this package installs on its own. Add '{{name}}' to devDependencies in {{manifest}} (with 'workspace:*' for a workspace package) and update the lockfile with pnpm install, or remove the import.",
           development:
-            "{{file}} ships in its package and loads '{{name}}' at run time, but {{manifest}} lists it only in devDependencies, which a packed or deployed install leaves out. Move '{{name}}' to dependencies in {{manifest}} and update the lockfile with pnpm install, or, when the file uses only its types, make the import or re-export type-only with 'import type' or 'export type'.",
+            "{{file}} ships in its package and loads '{{name}}' at run time, but {{manifest}} lists it only in devDependencies. The release bundles every module its shipped code reaches, and its third-party notices cover the production dependencies of the lockfile, so the release build fails on a development dependency it bundled without a recorded licence. Move '{{name}}' to dependencies in {{manifest}} and update the lockfile with pnpm install, or, when the file uses only its types, make the import or re-export type-only with 'import type' or 'export type'.",
         },
       },
       create(context) {

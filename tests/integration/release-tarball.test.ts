@@ -7,38 +7,61 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { Schema } from 'effect';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   acquireNode,
+  buildReleaseProgram,
   confirmReleaseCommit,
   publishPhonePageHash,
-  writeLaunchers,
+  releaseAssetFiles,
 } from '../../scripts/ci/release-tarball.ts';
 import type { NodeArtifact } from '../../scripts/ci/release-tarball.ts';
+import {
+  packagedText,
+  packagedTextKeys,
+  packagedTexts,
+  type PackagedTextKey,
+} from '../../control/src/resources/packaged.ts';
 import { releaseVersion } from '../../scripts/ci/release-plan.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
+
+const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 const scratchRoots: string[] = [];
+const programRoots: string[] = [];
 
-const scratch = (prefix: string): string => {
+const temporaryDirectory = (prefix: string, roots: string[]): string => {
   const directory = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
-  scratchRoots.push(directory);
+  roots.push(directory);
   return directory;
 };
 
-afterEach(() => {
-  for (const directory of scratchRoots.splice(0)) {
+const scratch = (prefix: string): string => temporaryDirectory(prefix, scratchRoots);
+
+const removeDirectories = (roots: string[]): void => {
+  for (const directory of roots.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
+};
+
+afterEach(() => {
+  removeDirectories(scratchRoots);
+});
+
+afterAll(() => {
+  removeDirectories(programRoots);
 });
 
 const git = (repository: string, args: readonly string[]): string =>
@@ -214,71 +237,178 @@ describe('bundled Node acquisition', () => {
   });
 });
 
-const recordingNode = '#!/bin/sh\nfor argument in "$0" "$@"; do printf "%s\\n" "$argument"; done\n';
+const assetKeys: readonly PackagedTextKey[] = packagedTextKeys;
 
-const fixtureRelease = (): string => {
-  const release = path.join(scratch('stendar-launcher-'), 'stendar 0.1.0-beta.1');
-  mkdirSync(path.join(release, 'node', 'bin'), { recursive: true });
-  writeFileSync(path.join(release, 'node', 'bin', 'node'), recordingNode);
-  chmodSync(path.join(release, 'node', 'bin', 'node'), 0o755);
-  writeLaunchers(release);
-  return release;
+const moduleTextKeys = assetKeys.filter((key) => packagedTexts[key].kind === 'module');
+
+const assetBody = (key: PackagedTextKey): string => `the ${key} this release carries`;
+
+const writeAsset = (directory: string, key: PackagedTextKey): string => {
+  const file = path.join(directory, `${key}.txt`);
+  writeFileSync(file, assetBody(key));
+  return file;
 };
 
-const launchedLines = (command: string, env: NodeJS.ProcessEnv): readonly string[] => {
-  const result = spawnSync(command, ['first argument', '--flag'], { encoding: 'utf8', env });
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout.split('\n').filter((line) => line.length > 0);
+const assetFixtures = (directory: string): Readonly<Record<PackagedTextKey, string>> => ({
+  'registration-inventory': writeAsset(directory, 'registration-inventory'),
+  'release-stamp': writeAsset(directory, 'release-stamp'),
+  'phone-page-digest': writeAsset(directory, 'phone-page-digest'),
+});
+
+const launcherFixture = `import { getAsset, isSea } from 'node:sea';
+
+const keys = ${JSON.stringify([...assetKeys])};
+
+process.stdout.write(
+  \`\${JSON.stringify({
+    sea: isSea(),
+    execPath: process.execPath,
+    argv: process.argv,
+    assets: Object.fromEntries(keys.map((key) => [key, getAsset(key, 'utf8')])),
+  })}\n\`,
+);
+`;
+
+const ProgramReportSchema = Schema.Struct({
+  sea: Schema.Boolean,
+  execPath: Schema.String,
+  argv: Schema.Array(Schema.String),
+  assets: Schema.Record(Schema.String, Schema.String),
+});
+
+const programReport = Schema.decodeUnknownSync(ProgramReportSchema);
+
+type ProgramReport = typeof ProgramReportSchema.Type;
+
+const builtProgram = (): { readonly release: string; readonly program: string } => {
+  const staging = temporaryDirectory('stendar-program-', programRoots);
+  const release = path.join(staging, 'stendar-0.1.0-beta.1');
+  const mainFile = path.join(staging, 'stendar.mjs');
+  writeFileSync(mainFile, launcherFixture);
+
+  buildReleaseProgram({
+    releaseRoot: release,
+    mainFile,
+    assets: assetFixtures(staging),
+    nodeExecutable: process.execPath,
+    workingDirectory: staging,
+  });
+
+  return { release, program: path.join(release, 'bin', 'stendar') };
 };
 
-describe('release launchers', () => {
-  it('writes every launcher as an executable file with no group or other write permission', () => {
-    const release = fixtureRelease();
+const launched = (
+  command: string,
+  args: readonly string[],
+): { status: number | null; stdout: string; stderr: string } => {
+  const result = spawnSync(command, args, {
+    encoding: 'utf8',
+    env: { ...isolatedChildEnvironment(), PATH: '/usr/bin:/bin' },
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout.trim().split('\n').at(-1) ?? '',
+    stderr: result.stderr,
+  };
+};
 
-    for (const name of ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio']) {
-      expect(statSync(path.join(release, 'bin', name)).mode & 0o777, name).toBe(0o755);
-    }
+const reported = (command: string, args: readonly string[]): ProgramReport => {
+  const run = launched(command, args);
+  expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+  return programReport(JSON.parse(run.stdout));
+};
+
+describe('the release program', () => {
+  let release = '';
+  let program = '';
+
+  beforeAll(() => {
+    const built = builtProgram();
+    release = built.release;
+    program = built.program;
   });
 
-  it('runs the bundled Node by absolute path on the CLI entry and both MCP entries with the caller arguments', () => {
-    const release = fixtureRelease();
-    const env = { PATH: '/usr/bin:/bin' };
-
-    expect(launchedLines(path.join(release, 'bin', 'stendar'), env)).toEqual([
-      path.join(release, 'node', 'bin', 'node'),
-      path.join(release, 'lib', 'cli', 'dist', 'bin', 'stendar.js'),
-      'first argument',
-      '--flag',
-    ]);
-    expect(launchedLines(path.join(release, 'bin', 'stendar-mcp-stdio'), env)).toEqual([
-      path.join(release, 'node', 'bin', 'node'),
-      path.join(release, 'lib', 'mcp', 'dist', 'bin', 'stdio.js'),
-      'first argument',
-      '--flag',
-    ]);
-    expect(launchedLines(path.join(release, 'bin', 'stendar-mcp-http'), env)).toEqual([
-      path.join(release, 'node', 'bin', 'node'),
-      path.join(release, 'lib', 'mcp', 'dist', 'bin', 'streamable-http.js'),
-      'first argument',
-      '--flag',
-    ]);
+  it('is one executable that every other shipped command links to', () => {
+    expect({
+      mode: statSync(program).mode & 0o777,
+      links: ['stendar-mcp-http', 'stendar-mcp-stdio'].map((name) =>
+        readlinkSync(path.join(release, 'bin', name)),
+      ),
+    }).toEqual({ mode: 0o755, links: ['stendar', 'stendar'] });
   });
 
-  it('finds the bundled Node through a chain of absolute and relative symbolic links in other directories', () => {
-    const release = fixtureRelease();
-    const links = scratch('stendar-launcher-links-');
-    mkdirSync(path.join(links, 'local', 'bin'), { recursive: true });
-    symlinkSync(path.join(release, 'bin', 'stendar'), path.join(links, 'current-stendar'));
-    symlinkSync('../../current-stendar', path.join(links, 'local', 'bin', 'stendar'));
+  it.each(['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio'])(
+    'runs as one executable whose own path is the program and whose second argument names %s',
+    (name) => {
+      const command = path.join(release, 'bin', name);
+      const report = reported(command, ['--flag']);
 
-    expect(
-      launchedLines('stendar', { PATH: `${path.join(links, 'local', 'bin')}:/usr/bin:/bin` }),
-    ).toEqual([
-      path.join(release, 'node', 'bin', 'node'),
-      path.join(release, 'lib', 'cli', 'dist', 'bin', 'stendar.js'),
-      'first argument',
-      '--flag',
-    ]);
+      expect({
+        sea: report.sea,
+        execPath: report.execPath,
+        invoked: path.basename(report.argv[1] ?? ''),
+        rest: report.argv.slice(2),
+      }).toEqual({ sea: true, execPath: program, invoked: name, rest: ['--flag'] });
+    },
+  );
+
+  it('carries every packaged text the shipped code reads as an asset of the executable', () => {
+    const report = reported(program, []);
+
+    expect(report.assets).toEqual(
+      Object.fromEntries(assetKeys.map((key) => [key, assetBody(key)])),
+    );
+  });
+
+  it('refuses to build a program that would carry no asset for a packaged text', () => {
+    const staging = scratch('stendar-missing-asset-');
+    const mainFile = path.join(staging, 'stendar.mjs');
+    writeFileSync(mainFile, launcherFixture);
+    const assets = assetFixtures(staging);
+    rmSync(assets['release-stamp']);
+
+    expect(() =>
+      buildReleaseProgram({
+        releaseRoot: path.join(staging, 'stendar-0.1.0-beta.1'),
+        mainFile,
+        assets,
+        nodeExecutable: process.execPath,
+        workingDirectory: staging,
+      }),
+    ).toThrow('would hold no release-stamp asset');
+  });
+});
+
+describe('the release assets', () => {
+  it('names a file for every packaged text, generating the two that only a release carries', () => {
+    const files = releaseAssetFiles({
+      repositoryRoot,
+      releaseStamp: '/staging/release.json',
+      phonePageDigest: '/staging/phone-page.sha256',
+    });
+
+    expect({
+      keys: Object.keys(files).toSorted(),
+      present: moduleTextKeys.every((key) => existsSync(files[key])),
+      generated: [files['release-stamp'], files['phone-page-digest']],
+    }).toEqual({
+      keys: [...assetKeys].toSorted(),
+      present: true,
+      generated: ['/staging/release.json', '/staging/phone-page.sha256'],
+    });
+  });
+
+  it('names, for every text that ships beside a module, the file whose bytes that module reads in a checkout', () => {
+    const files = releaseAssetFiles({
+      repositoryRoot,
+      releaseStamp: '/staging/release.json',
+      phonePageDigest: '/staging/phone-page.sha256',
+    });
+
+    expect(moduleTextKeys.length).toBeGreaterThan(0);
+    expect(moduleTextKeys.map((key) => readFileSync(files[key] ?? '', 'utf8'))).toEqual(
+      moduleTextKeys.map((key) => packagedText(key)),
+    );
   });
 });
 
@@ -288,28 +418,31 @@ const pageBuild = (text?: string) => {
     mkdirSync(path.join(repositoryRoot, 'apps', 'phone-page', 'dist'), { recursive: true });
     writeFileSync(path.join(repositoryRoot, 'apps', 'phone-page', 'dist', 'page.sha256'), text);
   }
-  const releaseRoot = path.join(scratch('stendar-page-release-'), 'stendar-0.1.0-beta.1');
-  mkdirSync(path.join(releaseRoot, 'lib', 'cli'), { recursive: true });
-  return { repositoryRoot, releaseRoot, outputDirectory: scratch('stendar-page-output-') };
+  return {
+    repositoryRoot,
+    stagingDirectory: scratch('stendar-page-staging-'),
+    outputDirectory: scratch('stendar-page-output-'),
+  };
 };
 
 describe('phone page SHA-256 in the release', () => {
-  it('puts the page SHA-256 that the phone page build wrote beside the CLI package and beside the tarball, byte for byte', () => {
+  it('writes the page SHA-256 that the phone page build wrote for the program asset and beside the tarball, byte for byte', () => {
     const pageSha256 = createHash('sha256').update('the phone page').digest('hex');
     const build = pageBuild(`${pageSha256}\n`);
 
     const published = publishPhonePageHash({ ...build, topLevel: 'stendar-0.1.0-beta.1' });
 
-    expect(published).toEqual({
+    expect({
+      pageSha256: published.pageSha256,
+      file: published.file,
+      asset: readFileSync(published.digestFile, 'utf8'),
+      beside: readFileSync(path.join(build.outputDirectory, published.file), 'utf8'),
+    }).toEqual({
       pageSha256,
       file: 'stendar-0.1.0-beta.1-phone-page.sha256',
+      asset: `${pageSha256}\n`,
+      beside: `${pageSha256}\n`,
     });
-    expect(
-      readFileSync(path.join(build.releaseRoot, 'lib', 'cli', 'phone-page.sha256'), 'utf8'),
-    ).toBe(`${pageSha256}\n`);
-    expect(readFileSync(path.join(build.outputDirectory, published.file), 'utf8')).toBe(
-      `${pageSha256}\n`,
-    );
   });
 
   it('refuses to publish a page SHA-256 that the phone page build did not write', () => {
@@ -323,9 +456,7 @@ describe('phone page SHA-256 in the release', () => {
       ).toThrow(
         'apps/phone-page/dist/page.sha256 must hold the one-line page SHA-256 that the phone page build writes',
       );
-      expect(existsSync(path.join(build.releaseRoot, 'lib', 'cli', 'phone-page.sha256'))).toBe(
-        false,
-      );
+      expect(existsSync(path.join(build.stagingDirectory, 'phone-page.sha256'))).toBe(false);
     }
   });
 });

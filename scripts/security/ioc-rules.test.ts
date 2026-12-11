@@ -14,6 +14,7 @@ import {
   scanPatchesForIocs,
   scanRepoForIocs,
 } from './ioc-rules.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { matching } from '../../tests/matchers.js';
 
 const isStringRecord = (value: unknown): value is Record<string, string> =>
@@ -3012,7 +3013,7 @@ async function runScannerCli(
       process.execPath,
       [scannerPath, ...args],
       {
-        env: { ...process.env, ...env },
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, ...env },
         maxBuffer: 1024 * 1024,
       },
       (error, stdout, stderr) => {

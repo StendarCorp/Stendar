@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -58,6 +57,7 @@ import {
 import type { SealingHost } from '../src/integration/unlock-key.js';
 import { adviceWords } from './advised-commands.js';
 import { damagedLockRows } from './damaged-lock.js';
+import { releaseSourceAt, unpackedReleaseTree } from './unpacked-release.js';
 import { treeSnapshot } from './file-tree.js';
 import { heldLock, heldStartLock } from './start-lock.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
@@ -85,23 +85,10 @@ const clientGid = 992;
 
 const unpackedRelease = (root: string, beta: number) => {
   const version = `0.1.0-beta.${String(beta)}`;
-  const releaseRoot = path.join(root, `unpacked-${String(beta)}`, `stendar-${version}`);
-  for (const directory of ['bin', 'node/bin', 'lib/cli']) {
-    mkdirSync(path.join(releaseRoot, directory), { recursive: true });
-  }
-  for (const launcher of [
-    'bin/stendar',
-    'bin/stendar-mcp-http',
-    'bin/stendar-mcp-stdio',
-    'node/bin/node',
-  ]) {
-    writeFileSync(path.join(releaseRoot, launcher), '#!/bin/sh\n');
-    chmodSync(path.join(releaseRoot, launcher), 0o777);
-  }
-  writeFileSync(
-    path.join(releaseRoot, 'lib', 'cli', 'release.json'),
-    `${JSON.stringify({ version, commit })}\n`,
-  );
+  const releaseRoot = unpackedReleaseTree({
+    root: path.join(root, `unpacked-${String(beta)}`),
+    version,
+  });
   const stamp: ReleaseStamp = { kind: 'release', version, commit };
   return { version, root: releaseRoot, stamp };
 };
@@ -307,7 +294,7 @@ const run = async (
     host: facts(input.kernelRelease, input.processStartTime),
     nodeEngineRange: cliPackage.engines.node,
     systemHost: input.system.host,
-    ...(input.release === undefined ? {} : { release: input.release }),
+    ...(input.release === undefined ? {} : { release: releaseSourceAt(input.release) }),
   });
   return {
     code,
@@ -399,10 +386,54 @@ describe('stendar install --system', () => {
         `StandardError=append:${path.join(system.paths.stateDirectory, 'daemon-stderr.log')}`,
       ]),
     );
+    expect(unit).toContain(`ExecStart=${path.join(installed, 'bin', 'stendar')} __daemon`);
     expect(unit.some((line) => line.startsWith('MemoryDenyWriteExecute'))).toBe(false);
     expect(modeOf(system.paths.unitPath)).toBe(0o644);
     expect(system.calls).toContain('systemctl daemon-reload');
     expect(system.calls.some((call) => /systemctl (enable|start)/u.test(call))).toBe(false);
+  });
+
+  it('writes the unit before it moves current, so a run that cannot write the unit leaves no current link and no command link', async () => {
+    const system = fakeSystem();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    mkdirSync(system.paths.unitPath, { recursive: true });
+
+    const outcome = await run(['install', '--system'], { system, release });
+
+    expect(outcome.code).not.toBe(0);
+    expect(readdirSync(path.join(system.paths.programDirectory, 'releases'))).toEqual([
+      release.version,
+    ]);
+    expect(readdirSync(system.paths.unitPath)).toEqual([]);
+    expect(existsSync(path.join(system.paths.programDirectory, 'current'))).toBe(false);
+    expect(existsSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(false);
+    expect(system.calls).not.toContain('systemctl daemon-reload');
+  });
+
+  it('installs a complete service on a second run after one that placed the release and then failed', async () => {
+    const system = fakeSystem();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    mkdirSync(system.paths.unitPath, { recursive: true });
+    expect((await run(['install', '--system'], { system, release })).code).not.toBe(0);
+    rmSync(system.paths.unitPath, { recursive: true });
+
+    const outcome = await run(['install', '--system'], { system, release });
+
+    expect(outcome.result).toMatchObject({ kind: 'system-installed', version: release.version });
+    const installed = path.join(system.paths.programDirectory, 'releases', release.version);
+    expect(readdirSync(path.join(system.paths.programDirectory, 'releases'))).toEqual([
+      release.version,
+    ]);
+    expect(readFileSync(system.paths.unitPath, 'utf8')).toContain(
+      `ExecStart=${path.join(installed, 'bin', 'stendar')} __daemon`,
+    );
+    expect(readlinkSync(path.join(system.paths.programDirectory, 'current'))).toBe(
+      path.join('releases', release.version),
+    );
+    expect(readlinkSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(
+      path.join(system.paths.programDirectory, 'current', 'bin', 'stendar'),
+    );
+    expect(system.calls).toContain('systemctl daemon-reload');
   });
 
   it('does not follow a link planted at the service log in the state directory', async () => {
@@ -434,6 +465,9 @@ describe('stendar install --system', () => {
     expect(
       (await run(['install', '--system'], { system, release: unpackedRelease(base, 2) })).code,
     ).toBe(0);
+    expect(readFileSync(system.paths.unitPath, 'utf8')).toContain(
+      `ExecStart=${path.join(system.paths.programDirectory, 'releases', '0.1.0-beta.2', 'bin', 'stendar')} __daemon`,
+    );
     expect(
       (await run(['install', '--system'], { system, release: unpackedRelease(base, 3) })).result,
     ).toEqual({

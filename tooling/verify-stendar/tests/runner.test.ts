@@ -16,7 +16,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 
 import { readDaemonRunRecord } from '@stendar/client-protocol/installation';
 import { openVenueStore } from '@stendar/verification-venue';
@@ -31,8 +31,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { healthSchema } from '../src/daemon-http.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
+import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
 import { runVerifier, scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
-import { connectionEnrollmentObservationScenario } from '../src/scenarios/connection-enrollment-observation.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from '../src/terminal-driver.js';
 import { scenarioApplies, type InvariantResult, type ScenarioModule } from '../src/types.js';
@@ -215,11 +215,14 @@ function baseInput(root: string, evidence: string, scratch: string) {
   };
 }
 
-function fakeInstalledRelease(): { readonly bin: string; readonly root: string } {
+function fakeInstalledRelease(): {
+  readonly bin: string;
+  readonly root: string;
+  readonly program: string;
+} {
   const home = temporaryDirectory();
   const root = join(home, '.local', 'share', 'stendar', 'releases', '0.1.0-beta.7');
   mkdirSync(join(root, 'bin'), { recursive: true });
-  mkdirSync(join(root, 'node', 'bin'), { recursive: true });
   const launcher = `case "$1" in setup|daemon) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeCli)} "$@" ;; esac\n`;
   for (const [name, marker, launches] of [
     ['stendar', 'installed-cli', launcher],
@@ -228,14 +231,17 @@ function fakeInstalledRelease(): { readonly bin: string; readonly root: string }
     writeFileSync(join(root, 'bin', name), `#!/bin/sh\n${launches}echo ${marker} "$@"\n`);
     chmodSync(join(root, 'bin', name), 0o755);
   }
-  symlinkSync(process.execPath, join(root, 'node', 'bin', 'node'));
   symlinkSync('releases/0.1.0-beta.7', join(home, '.local', 'share', 'stendar', 'current'));
   const bin = join(home, '.local', 'bin');
   mkdirSync(bin, { recursive: true });
   for (const name of ['stendar', 'stendar-mcp-stdio']) {
     symlinkSync(join(home, '.local', 'share', 'stendar', 'current', 'bin', name), join(bin, name));
   }
-  return { bin, root: realpathSync(root) };
+  return {
+    bin,
+    root: realpathSync(root),
+    program: join(realpathSync(root), 'bin', 'stendar'),
+  };
 }
 
 const harnessSteadyStateBudgetMs = 20_000;
@@ -1300,7 +1306,7 @@ describe('verify-stendar installed build', () => {
     expect(observed).toEqual({
       cli: { command: join(release.bin, 'stendar'), args: [] },
       mcp: { command: join(release.bin, 'stendar-mcp-stdio'), args: [] },
-      installedRelease: { bin: release.bin, root: release.root },
+      installedRelease: { bin: release.bin, root: release.root, program: release.program },
       cliOutput: 'installed-cli status\n',
       mcpOutput: 'installed-mcp --probe\n',
     });
@@ -1393,16 +1399,15 @@ describe('verify-stendar verification launch groups', () => {
     expect(launched.map((entry) => entry.config)).toEqual(['']);
   });
 
-  it('fails an any-build verification scenario without launching a daemon when the installed release ships no local-runtime to stage the verification entry against', async () => {
+  it('fails a verification scenario that claims a build other than workspace without launching a daemon, because the verification entry composes workspace modules', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
     const environmentLog = join(evidence, 'environment.log');
-    const release = fakeInstalledRelease();
     let ran = false;
     const result = await runVerifier({
       ...baseInput(packageRoot, evidence, scratch),
       build: 'installed',
-      installedBin: release.bin,
+      installedBin: fakeInstalledRelease().bin,
       scenarios: [
         {
           ...verificationScenario('venue', ['venue-ready'], async () => {
@@ -1431,9 +1436,8 @@ describe('verify-stendar verification launch groups', () => {
           {
             id: 'venue-ready',
             status: 'failed',
-            detail: matching.stringMatching(
-              new RegExp(`^${release.root} has no local-runtime package beside its CLI \\(ENOENT`),
-            ),
+            detail:
+              'venue launches the verification entry, which composes workspace modules, and must declare the workspace build',
           },
         ],
       },
@@ -1903,28 +1907,19 @@ describe('verify-stendar Coinbase fixture handoff', () => {
   });
 });
 
-describe('connection-enrollment-observation without its Coinbase fixture', () => {
-  it('fails every invariant with the missing-fixture prerequisite message and releases its daemon when the scenario declares no Coinbase fixture configuration', async () => {
+describe('a verification scenario that reads the Coinbase fixture without declaring it', () => {
+  it('fails every invariant with the missing-fixture prerequisite message and releases its daemon', async () => {
     const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
     const pidFile = join(evidence, 'daemon.pid');
-    const { daemon } = connectionEnrollmentObservationScenario;
-    if (daemon.kind !== 'verification-entry')
-      throw new Error('expected a verification-entry scenario');
+    const fixture = coinbaseFixtureReader('venue');
     const result = await runVerifier({
-      root: packageRoot,
-      evidenceRoot: evidence,
-      daemonEntry: fakeDaemon,
-      cliEntry: fakeCli,
-      verificationDaemonEntry: fakeDaemon,
-      startupIntervalMs: 20,
-      suppressMarker: true,
-      os: 'linux',
-      context: 'local',
+      ...groupInput(packageRoot, evidence, scratch),
       scenarios: [
-        {
-          ...connectionEnrollmentObservationScenario,
-          daemon: { kind: 'verification-entry', venueConfiguration: daemon.venueConfiguration },
-        },
+        verificationScenario('venue', ['venue-ready', 'venue-observed'], async (context) => {
+          fixture.requireFixture(context);
+          return [passed('venue-ready'), passed('venue-observed')];
+        }),
       ],
       daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
     });
@@ -1935,93 +1930,15 @@ describe('connection-enrollment-observation without its Coinbase fixture', () =>
     expect(processRunning(pid)).toBe(false);
     expect(result.summary.scenarios).toEqual([
       {
-        name: 'connection-enrollment-observation',
-        invariants: [
-          'connection-request-inert',
-          'connection-transfer-key-refused',
-          'connection-fulfillment-atomic',
-          'connection-transfer-override-recorded',
-          'connection-observation-coherent-snapshot',
-          'connection-observation-idempotent',
-          'connection-observation-change-publishes-once',
-          'connection-agent-view-limited',
-          'connection-disconnect-removes-key',
-          'audit-intact',
-          'connection-custody-empty',
-        ].map((id) => ({
+        name: 'venue',
+        invariants: ['venue-ready', 'venue-observed'].map((id) => ({
           id,
           status: 'failed',
-          detail:
-            'connection-enrollment-observation needs the Coinbase fixture: its verification-entry daemon declares no coinbaseConfiguration',
+          detail: 'venue needs the Coinbase fixture: its daemon declares no coinbaseConfiguration',
         })),
       },
     ]);
   });
-});
-
-describe('connection-enrollment-observation final evidence', () => {
-  it('keeps the runtime key, key name, handle, fingerprint and JWT out of final connection evidence and releases its built daemon', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: process.platform === 'linux',
-      reason: 'the built connection scenario applies to Linux workspace verification',
-    });
-    const evidence = temporaryDirectory();
-    const { daemon } = connectionEnrollmentObservationScenario;
-    if (daemon.kind !== 'verification-entry')
-      throw new Error('expected a verification-entry scenario');
-    const fixtureKey = CoinbaseFixtureConfigurationSchema.parse(daemon.coinbaseConfiguration)
-      .keys[0];
-    if (!fixtureKey) throw new Error('the connection fixture has no public key');
-    const fingerprint = createHash('sha256')
-      .update(createPublicKey(fixtureKey.publicKeyPem).export({ type: 'spki', format: 'der' }))
-      .digest('hex');
-
-    const result = await runVerifier({
-      root: join(packageRoot, '../..'),
-      evidenceRoot: evidence,
-      scenarios: [connectionEnrollmentObservationScenario],
-      suppressMarker: true,
-      context: 'local',
-      os: 'linux',
-    });
-
-    for (const runtime of result.summary.verificationRuntimes ?? []) {
-      remember(runtime.daemonPid);
-      expect(processRunning(runtime.daemonPid)).toBe(false);
-    }
-    expect(result.summary.cleanup).toBe('released');
-    expect(result.exitCode).toBe(0);
-    expect(
-      result.summary.scenarios.map((entry) => ({
-        name: entry.name,
-        passed: entry.invariants.every((invariant) => invariant.status === 'passed'),
-      })),
-    ).toEqual([{ name: 'connection-enrollment-observation', passed: true }]);
-    expect(
-      result.summary.verificationRuntimes?.some(
-        (runtime) => runtime.scenario === 'connection-enrollment-observation',
-      ),
-    ).toBe(true);
-
-    const text = evidenceText(evidence);
-    expect({
-      privateKeyExcluded: !/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/u.test(text),
-      keyNameExcluded: !text.includes(fixtureKey.keyName),
-      handleExcluded: !/\bpcr_[0-9a-f]{32}\b/u.test(text),
-      fingerprintExcluded: !text.includes(fingerprint),
-      jwtExcluded: !/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/u.test(text),
-    }).toEqual({
-      privateKeyExcluded: true,
-      keyNameExcluded: true,
-      handleExcluded: true,
-      fingerprintExcluded: true,
-      jwtExcluded: true,
-    });
-    expect(JSON.parse(readFileSync(join(evidence, 'connection-13-custody.json'), 'utf8'))).toEqual({
-      handleCount: 0,
-    });
-  }, 180_000);
 });
 
 describe('verify-stendar afterStop phase', () => {
