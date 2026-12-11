@@ -44,7 +44,7 @@
     "@stendar/provider-coinbase": "workspace:*",
     "@stendar/relay-channel": "workspace:*",
     "@stendar/relay-protocol": "workspace:*",
-    "better-sqlite3-multiple-ciphers": "13.0.3",
+    "better-sqlite3-multiple-ciphers": "catalog:",
     "effect": "4.0.0-rc.112",
     "ws": "8.23.1",
     "zod": "catalog:"

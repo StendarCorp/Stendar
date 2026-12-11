@@ -164,6 +164,10 @@ function jobSteps(name: string): readonly WorkflowStep[] {
 
 const githubStandardRunners = new Set(['ubuntu-latest', 'ubuntu-slim', 'ubuntu-24.04']);
 
+const portabilityProbeRunners: Readonly<Record<string, ReadonlySet<string>>> = {
+  '.github/workflows/nightly.yml sea-addon-probe': new Set(['macos-15', 'windows-2025']),
+};
+
 type CiWorkflow = ReturnType<typeof deriveCiWorkflows>[number];
 
 function stringMatching(pattern: RegExp): unknown {
@@ -187,7 +191,14 @@ function jobsOffStandardRunners(workflows: readonly CiWorkflow[]): string[] {
   return workflows.flatMap(({ path, jobs }) =>
     jobs.flatMap((job) =>
       (job.uses !== null && checkedWorkflows.has(job.uses) ? [] : runnerLabels(job))
-        .filter((label) => typeof label !== 'string' || !githubStandardRunners.has(label))
+        .filter(
+          (label) =>
+            typeof label !== 'string' ||
+            !(
+              githubStandardRunners.has(label) ||
+              portabilityProbeRunners[`${path} ${job.id}`]?.has(label) === true
+            ),
+        )
         .map((label) => `${path} ${job.id}: ${JSON.stringify(label)}`),
     ),
   );
@@ -241,11 +252,11 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
-  it('runs every workflow job on a standard GitHub-hosted runner', () => {
+  it('runs every workflow job on a standard GitHub-hosted Ubuntu runner, apart from the nightly SQLite probe on macOS and Windows', () => {
     expect(jobsOffStandardRunners(deriveCiWorkflows(root))).toEqual([]);
   });
 
-  it('reports a third-party, self-hosted, runner-group, larger or unresolved matrix runner, or a workflow called from outside the repository, as off the standard GitHub-hosted runners', () => {
+  it('reports a third-party, self-hosted, runner-group, larger or unresolved matrix runner, a macOS runner outside the nightly SQLite probe, or a workflow called from outside the repository, as off the standard GitHub-hosted runners', () => {
     const job = (
       id: string,
       runsOn: unknown,
@@ -269,6 +280,7 @@ describe('workflow security and required CI contracts', () => {
             job('standard', 'ubuntu-latest'),
             job('standard-matrix', '${{ matrix.os }}', { os: ['ubuntu-latest', 'ubuntu-slim'] }),
             job('third-party', 'blacksmith-4vcpu-ubuntu-2404'),
+            job('sea-addon-probe', 'macos-15'),
             job('self-hosted', ['self-hosted', 'linux']),
             job('group', { group: 'larger-runners' }),
             job('larger-matrix', '${{ matrix.os }}', { os: ['ubuntu-latest-4-cores'] }),
@@ -282,6 +294,7 @@ describe('workflow security and required CI contracts', () => {
       ]),
     ).toEqual([
       'outside.yml third-party: "blacksmith-4vcpu-ubuntu-2404"',
+      'outside.yml sea-addon-probe: "macos-15"',
       'outside.yml self-hosted: ["self-hosted","linux"]',
       'outside.yml group: {"group":"larger-runners"}',
       'outside.yml larger-matrix: "ubuntu-latest-4-cores"',
@@ -1155,13 +1168,13 @@ describe('nightly and stable release contracts', () => {
   const publishSteps = (name: string) => parsedWorkflow(name).jobs.publish?.steps ?? [];
 
   it('plans, builds its own channel through the shared release build, and only then publishes', () => {
-    for (const [name, channel] of [
-      [nightlyWorkflow, 'nightly'],
-      [stableWorkflow, 'stable'],
+    for (const [name, channel, jobIds] of [
+      [nightlyWorkflow, 'nightly', ['plan', 'build', 'sea-addon-probe', 'publish']],
+      [stableWorkflow, 'stable', ['plan', 'build', 'publish']],
     ] as const) {
       const { jobs } = parsedWorkflow(name);
 
-      expect(Object.keys(jobs), name).toEqual(['plan', 'build', 'publish']);
+      expect(Object.keys(jobs), name).toEqual(jobIds);
       expect(jobs.build?.uses, name).toBe(`./.github/workflows/${releaseBuildWorkflow}`);
       expect(jobs.build?.needs, name).toBe('plan');
       expect(jobs.build?.with, name).toEqual({
