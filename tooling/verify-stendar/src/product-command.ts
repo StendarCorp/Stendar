@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 
@@ -159,15 +160,16 @@ export async function runProductCommand(options: {
   const onAbort = () => terminate();
   const timeout =
     options.timeoutMs === undefined ? undefined : setTimeout(terminate, options.timeoutMs);
+  let stopping: Disposable | undefined;
   if (options.signal.aborted) onAbort();
-  else options.signal.addEventListener('abort', onAbort, { once: true });
+  else stopping = addAbortListener(options.signal, onAbort);
   if (options.input !== undefined) child.stdin!.end(options.input);
   else child.stdin!.end();
   const status = await new Promise<number | null>((resolve, reject) => {
     child.once('error', reject);
     child.once('close', (code) => resolve(code));
   });
-  options.signal.removeEventListener('abort', onAbort);
+  stopping?.[Symbol.dispose]();
   if (timeout !== undefined) clearTimeout(timeout);
   await Promise.all(stops);
   if (termination.failure !== undefined) throw termination.failure;

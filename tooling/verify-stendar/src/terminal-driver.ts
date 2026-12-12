@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -219,8 +220,9 @@ export async function driveTerminal(options: {
     });
   }
   const onAbort = () => fail(new Error('terminal command was aborted'));
+  let stopping: Disposable | undefined;
   if (options.signal.aborted) onAbort();
-  else options.signal.addEventListener('abort', onAbort, { once: true });
+  else stopping = addAbortListener(options.signal, onAbort);
   armDeadline();
   try {
     const status = await new Promise<number | null>((resolve, reject) => {
@@ -257,6 +259,6 @@ export async function driveTerminal(options: {
     if (deadline !== undefined) clearTimeout(deadline);
     if (release !== undefined) clearTimeout(release);
     if (recheck !== undefined) clearTimeout(recheck);
-    options.signal.removeEventListener('abort', onAbort);
+    stopping?.[Symbol.dispose]();
   }
 }

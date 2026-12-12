@@ -1,6 +1,14 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -173,8 +181,61 @@ describe('Fake Coinbase front stop', () => {
     expect(processRunning(pid)).toBe(true);
   });
 
+  const ignoringTermination = 'ignoring termination';
   const frontThatIgnoresTermination = (lifetimeMilliseconds: number): string =>
-    `process.on('SIGTERM', () => undefined); setTimeout(() => undefined, ${String(lifetimeMilliseconds)});`;
+    `process.on('SIGTERM', () => undefined); process.stderr.write('${ignoringTermination}\\n'); setTimeout(() => undefined, ${String(lifetimeMilliseconds)});`;
+
+  const announcedOn = (stream: NodeJS.ReadableStream | null): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (stream === null) {
+        reject(new Error('the front of this test has no output to announce on'));
+        return;
+      }
+      let announced = '';
+      const onData = (chunk: Buffer) => {
+        announced += chunk.toString('utf8');
+        if (!announced.includes(ignoringTermination)) return;
+        stream.off('data', onData);
+        stream.off('end', onEnd);
+        resolve();
+      };
+      const onEnd = () => {
+        stream.off('data', onData);
+        reject(
+          new Error('the front ended its output before it announced that it ignores termination'),
+        );
+      };
+      stream.on('data', onData);
+      stream.once('end', onEnd);
+    });
+
+  const announcedInLog = (input: {
+    directory: string;
+    logPath: string;
+    opening: Promise<unknown>;
+  }): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const announcedYet = (): boolean =>
+        existsSync(input.logPath) &&
+        readFileSync(input.logPath, 'utf8').includes(ignoringTermination);
+      const finish = (outcome: () => void) => {
+        watcher.close();
+        outcome();
+      };
+      const watcher = watch(input.directory, () => {
+        if (announcedYet()) finish(resolve);
+      });
+      void input.opening.then((settled) => {
+        finish(() =>
+          reject(
+            new Error('the world settled before its front announced that it ignores termination', {
+              cause: settled,
+            }),
+          ),
+        );
+      });
+      if (announcedYet()) finish(resolve);
+    });
 
   it('ends the process it started the front through when the front announced no process id', async () => {
     const front = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000);'], {
@@ -196,11 +257,11 @@ describe('Fake Coinbase front stop', () => {
 
   it('fails naming the process it started the front through when that process survives a termination signal', async () => {
     const front = spawn(process.execPath, ['-e', frontThatIgnoresTermination(3_000)], {
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       env: isolatedChildEnvironment(),
     });
     started.push(front);
-    await once(front, 'spawn');
+    await announcedOn(front.stderr);
 
     await expect(
       stopFront({
@@ -218,15 +279,19 @@ describe('Fake Coinbase front stop', () => {
     const program = join(directory, 'stubborn-front.js');
     writeFileSync(program, frontThatIgnoresTermination(3_000));
 
-    const failure: unknown = await openWorld({
+    const run = new AbortController();
+    const opening = openWorld({
       directory,
       programPath: program,
-      signal: AbortSignal.timeout(50),
+      signal: run.signal,
       stopDeadlineMilliseconds: stopDeadlineMilliseconds,
     }).then(
       (world) => world,
       (cause: unknown) => cause,
     );
+    await announcedInLog({ directory, logPath: join(directory, 'front.log'), opening });
+    run.abort();
+    const failure: unknown = await opening;
 
     expect(failure).toBeInstanceOf(AggregateError);
     const reasons = failure instanceof AggregateError ? failure.errors : [];
@@ -234,6 +299,21 @@ describe('Fake Coinbase front stop', () => {
       'Error: the run stopped before the fake Coinbase exchange listened',
       matching.stringContaining('did not end after a termination signal'),
     ]);
+  });
+
+  it('keeps the reason the run stopped when the run stopped before the world began waiting for the exchange', async () => {
+    const directory = worldDirectory();
+    const program = join(directory, 'quiet-front.js');
+    writeFileSync(program, 'setTimeout(() => undefined, 3000);');
+
+    await expect(
+      openWorld({
+        directory,
+        programPath: program,
+        signal: AbortSignal.abort(),
+        stopDeadlineMilliseconds: stopDeadlineMilliseconds,
+      }),
+    ).rejects.toThrow('the run stopped before the fake Coinbase exchange listened');
   });
 
   it('records a front that could not be started in its log and needs no kill', async () => {
