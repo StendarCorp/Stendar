@@ -77,11 +77,17 @@ export interface TypeScriptImportResolutionMemo {
   readonly snapshots: Map<string, Map<string, MemoizedVariant[]>>;
 }
 
+type LockedExternalPackage = (input: {
+  readonly packagePath: string;
+  readonly specifier: string;
+}) => string | undefined;
+
 export interface TypeScriptImportResolverOptions {
   readonly repoRoot: string;
   readonly memo?: TypeScriptImportResolutionMemo | undefined;
   readonly dependencyRoot?: string | null | undefined;
   readonly previousSnapshot?: PreviousResolutionSnapshot | null | undefined;
+  readonly lockedExternalPackage?: LockedExternalPackage | undefined;
 }
 
 export interface TypeScriptImportResolver {
@@ -185,6 +191,7 @@ interface ResolutionContext {
   readonly moduleFacts: Map<string, ModuleFacts>;
   readonly namedNodes: Map<string, NamedNode>;
   readonly semanticForFile: (file: string) => SemanticProgram;
+  readonly lockedExternalPackage?: LockedExternalPackage | undefined;
 }
 
 interface ImportName {
@@ -971,6 +978,25 @@ function resolveModule({
   return { ...result, resolvedFileName: resolvedFile };
 }
 
+function lockedExternalName(specifier: string, file: string, context: ResolutionContext) {
+  if (!context.lockedExternalPackage || !file.startsWith(`${context.repoRoot}${path.sep}`))
+    return undefined;
+  const options = context.optionsForFile(file);
+  if (Object.hasOwn(options, 'baseUrl')) return undefined;
+  for (const pattern of Object.keys(options.paths ?? {})) {
+    const star = pattern.indexOf('*');
+    if (
+      star === -1
+        ? pattern === specifier
+        : specifier.startsWith(pattern.slice(0, star)) &&
+          specifier.endsWith(pattern.slice(star + 1))
+    )
+      return undefined;
+  }
+  const packagePath = owningPackagePath(context.repoRoot, file, context.host.fileExists) ?? '';
+  return context.lockedExternalPackage({ packagePath, specifier });
+}
+
 function bindingNameIncludes(bindingName: ts.BindingName, name: string): boolean {
   if (ts.isIdentifier(bindingName)) return bindingName.text === name;
   return bindingName.elements.some(
@@ -1329,6 +1355,15 @@ function resolveGraphTarget({
       typeOnly,
       context,
     });
+  }
+  const packageName = lockedExternalName(specifier, file, context);
+  if (packageName) {
+    return {
+      kind: 'external',
+      packageName,
+      identity: `${packageName}\0${symbol ?? '*'}`,
+      typeOnly,
+    };
   }
   return { kind: 'unresolved', specifier, typeOnly };
 }
@@ -1859,6 +1894,9 @@ function resolvedEdges({
   }
   const resolved = resolveModule({ specifier, containingFile, context });
   if (!resolved) {
+    const packageName = lockedExternalName(specifier, containingFile, context);
+    if (packageName)
+      return [{ kind: 'external', specifier, packageName, reExportChain: [], typeOnly }];
     return [{ kind: 'unresolved', specifier, typeOnly }];
   }
   const initialPath = repositoryPath(context.repoRoot, resolved.resolvedFileName);
@@ -1876,7 +1914,9 @@ function resolvedEdges({
       },
     ];
   }
-  if (!names.length) {
+  const jsonDefault =
+    initialPath.endsWith('.json') && names.length === 1 && names[0]?.name === 'default';
+  if (!names.length || jsonDefault) {
     if (followAll) {
       return resolveExportAll({
         file: resolved.resolvedFileName,
@@ -2193,7 +2233,12 @@ function resolvedQualifiedImportType({
     ];
   }
   const resolved = resolveModule({ specifier, containingFile, context });
-  if (!resolved) return [{ kind: 'unresolved', specifier, typeOnly: true }];
+  if (!resolved) {
+    const packageName = lockedExternalName(specifier, containingFile, context);
+    return packageName
+      ? [{ kind: 'external', specifier, packageName, reExportChain: [], typeOnly: true }]
+      : [{ kind: 'unresolved', specifier, typeOnly: true }];
+  }
   const initialPath = repositoryPath(context.repoRoot, resolved.resolvedFileName);
   if (initialPath.startsWith('..') || initialPath === '') {
     return [{ kind: 'unresolved', specifier, typeOnly: true }];
@@ -2420,7 +2465,8 @@ function pathLiteralSpecifier(node: ts.Node): string | undefined {
 export function createTypeScriptImportResolver(
   options: TypeScriptImportResolverOptions,
 ): TypeScriptImportResolver {
-  const { repoRoot, memo, dependencyRoot, previousSnapshot } = options;
+  const { repoRoot, dependencyRoot, previousSnapshot, lockedExternalPackage } = options;
+  const memo = lockedExternalPackage ? undefined : options.memo;
   const canonicalRoot = realpathSync(resolve(repoRoot));
   const canonicalDependencyRoot =
     dependencyRoot && resolve(dependencyRoot) !== canonicalRoot ? resolve(dependencyRoot) : null;
@@ -2711,6 +2757,7 @@ export function createTypeScriptImportResolver(
       moduleFacts,
       namedNodes,
       semanticForFile,
+      lockedExternalPackage,
     };
     const syntaxAst = sourceFile(absoluteFile, { ...context, sourceFiles });
     const isNodeModuleSpecifier = (specifier: string): boolean =>

@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,12 +10,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
-import { assert, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 
+import { MODELLED_PATHS, MODEL_PATHS } from '../../formal/drift.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
@@ -408,15 +410,17 @@ describe('workflow security and required CI contracts', () => {
     );
     const fastLaneEvent =
       "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
-    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-model']) {
+    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'review-plan']) {
       expect(job(ci, name), name).toContain(`    if: ${fastLaneEvent}\n`);
       expect(job(ci, name), name).not.toMatch(/^    needs:/m);
     }
+    const bootstrap = parsedWorkflow('ci.yml').jobs['pull-request-model'];
+    expect(bootstrap?.needs).toBe('review-plan');
+    expect(bootstrap?.if).toBe("needs.review-plan.outputs.bootstrap == 'true'");
     expect(job(ci, 'pull-request-checks')).toContain(`    if: always() && (${fastLaneEvent})\n`);
     for (const name of [
       'static-analysis',
       'build-test',
-      'release-installed',
       'supply-chain-firewall',
       'dependency-audit',
     ]) {
@@ -604,6 +608,448 @@ describe('workflow security and required CI contracts', () => {
     });
   });
 
+  describe('protected change planning', () => {
+    const directories: string[] = [];
+    afterEach(() => {
+      for (const directory of directories.splice(0))
+        rmSync(directory, { recursive: true, force: true });
+    });
+
+    function fixture() {
+      const steps = jobSteps('review-plan');
+      const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
+      const useBase = steps[checkout + 1]?.run;
+      const plan = steps.find((step) => step.id === 'plan')?.run;
+      assert(useBase && plan);
+      const executeModels = steps.find(
+        (step) => step.name === 'Verify the models in the protected plan',
+      )?.run;
+      assert(executeModels);
+
+      const dir = mkdtempSync(join(tmpdir(), 'review-plan-ci-'));
+      const temp = join(dir, 'temp');
+      const repo = join(dir, 'source');
+      const path = 'scripts/ci/review-plan.ts';
+      const queueChecks = ['queue-integration', 'queue-source-end-states'];
+      directories.push(dir);
+      mkdirSync(temp);
+      mkdirSync(repo);
+      const env = {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH,
+        GITHUB_WORKSPACE: repo,
+        RUNNER_TEMP: temp,
+        GITHUB_ENV: join(temp, 'env'),
+        GITHUB_OUTPUT: join(temp, 'outputs'),
+        GITHUB_STEP_SUMMARY: join(temp, 'summary'),
+      };
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=fixture',
+            '-c',
+            'user.email=fixture@localhost',
+            '-c',
+            'commit.gpgSign=false',
+            ...args,
+          ],
+          { cwd: repo, env, encoding: 'utf8' },
+        ).trim();
+      const commit = (message: string) => {
+        git('add', '.');
+        git('commit', '--allow-empty', '-qm', message);
+        return git('rev-parse', 'HEAD');
+      };
+      git('init', '-q');
+      writeFileSync(join(repo, '.nvmrc'), process.versions.node);
+      mkdirSync(join(repo, 'scripts/ci'), { recursive: true });
+      writeFileSync(join(repo, 'scripts/ci/job-time-budget.ts'), '');
+      const formal = join(repo, 'formal');
+      mkdirSync(join(formal, 'conformance'), { recursive: true });
+      const drivers = ['drift.ts', 'check.ts', 'conformance/generate.ts'];
+      for (const driver of drivers) {
+        writeFileSync(
+          join(formal, driver),
+          `console.log('protected ' + ${JSON.stringify(driver)});`,
+        );
+      }
+      const example = { model: 'formal/Example.tla', paths: [], configurations: ['original'] };
+      writeFileSync(
+        join(formal, 'drift.ts'),
+        `
+        import { pathToFileURL } from 'node:url';
+        export const MODELS = ${JSON.stringify([example])};
+        if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+          if (process.argv.length !== 4) throw new Error('protected drift requires two refs');
+          console.log('protected drift.ts');
+        }
+      `,
+      );
+      writeFileSync(
+        join(formal, 'check.ts'),
+        `
+        import { readFileSync } from 'node:fs';
+        import { MODELS } from './drift.ts';
+        console.log('protected check.ts');
+        for (const { configurations } of MODELS) {
+          for (const name of configurations) {
+            const input = readFileSync(new URL('configs/' + name + '.cfg', import.meta.url), 'utf8');
+            if (input === 'reject') throw new Error('rejected configuration ' + name);
+            console.log('checked ' + name + ': ' + input);
+          }
+        }
+      `,
+      );
+      mkdirSync(join(formal, 'configs'));
+      writeFileSync(join(formal, 'configs/original.cfg'), 'original data');
+      writeFileSync(join(formal, 'Example.tla'), 'base');
+      const initial = commit('initial');
+      const run = (target: string, head: string, main = target, event = 'pull_request') => {
+        git('update-ref', 'refs/remotes/origin/main', main);
+        git('checkout', '-q', '--detach', head);
+        writeFileSync(env.GITHUB_ENV, '');
+        writeFileSync(env.GITHUB_OUTPUT, '');
+        const commands = [
+          `(\n${useBase}\n)`,
+          'set -a',
+          'source "$GITHUB_ENV"',
+          plan,
+          executeModels,
+        ];
+        return spawnSync('bash', ['-ec', commands.join('\n')], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: { ...env, GITHUB_EVENT_NAME: event, TURBO_SCM_BASE: target, TURBO_SCM_HEAD: head },
+        });
+      };
+      mkdirSync(join(repo, 'scripts/ci'), { recursive: true });
+      const writePolicy = (overrides: Readonly<Record<string, unknown>> = {}) => {
+        writeFileSync(
+          join(repo, path),
+          `
+          const [base, head] = process.argv.slice(2);
+          console.log(JSON.stringify({
+            version: 2, base, head, mergeBase: base, verificationDepth: 1,
+            checks: ${JSON.stringify(queueChecks)}, models: [], reasons: [], reviewerCount: 1, requiresFreshReview: false,
+            ...${JSON.stringify(overrides)},
+          }));
+        `,
+        );
+      };
+      writePolicy();
+      const modelDriver = join(repo, 'scripts/ci/run-planned-models.ts');
+      writeFileSync(
+        modelDriver,
+        "console.log('used protected model driver at ' + process.argv[2]);",
+      );
+      const base = commit('trusted policy');
+      writeFileSync(modelDriver, 'throw new Error("proposed driver executed");');
+      writeFileSync(join(repo, path), 'throw new Error("candidate code executed");');
+      for (const driver of drivers)
+        writeFileSync(join(formal, driver), 'throw new Error("proposed model driver ran");');
+      const head = commit('proposed policy');
+      writeFileSync(join(formal, 'Example.tla'), 'candidate');
+      const newConfig = join(formal, 'configs/added.cfg');
+      const registry = join(formal, 'models.json');
+      writeFileSync(newConfig, 'new data');
+      writeFileSync(
+        registry,
+        JSON.stringify([{ ...example, configurations: ['original', 'added'] }]),
+      );
+      const tip = commit('stacked child');
+      const legacy = jobSteps('pull-request-model');
+      const prepare = legacy.find((step) => step.name === 'Prepare protected model drivers')?.run;
+      assert(prepare);
+      writeFileSync(env.GITHUB_ENV, '');
+      const checks = legacy.filter((step) => step.run?.startsWith('node "${STENDAR_FORMAL_DIR'));
+      assert(checks.length === 2);
+      const runBootstrap = (revision: string) =>
+        spawnSync(
+          'bash',
+          [
+            '-ec',
+            [
+              prepare,
+              'source "$GITHUB_ENV"',
+              ...checks.map((step) => step.run),
+              'cat "$STENDAR_FORMAL_DIR/Example.tla"',
+            ].join('\n'),
+          ],
+          {
+            cwd: repo,
+            encoding: 'utf8',
+            env: {
+              ...env,
+              TURBO_SCM_BASE: initial,
+              TURBO_SCM_HEAD: revision,
+            },
+          },
+        );
+      return {
+        base,
+        head,
+        initial,
+        tip,
+        queueChecks,
+        env,
+        temp,
+        drivers,
+        example,
+        registry,
+        newConfig,
+        git,
+        commit,
+        writePolicy,
+        run,
+        runBootstrap,
+      };
+    }
+
+    it('checks out the proposed head without persisting credentials', () => {
+      const checkout = jobSteps('review-plan').find((step) =>
+        step.uses?.startsWith('actions/checkout@'),
+      );
+      expect(checkout?.with).toEqual({
+        ref: '${{ env.TURBO_SCM_HEAD }}',
+        'fetch-depth': 0,
+        'persist-credentials': false,
+      });
+    });
+
+    it('refuses bootstrap when the proposed head has no planner', () => {
+      const { initial, run } = fixture();
+      expect(run(initial, initial).status).not.toBe(0);
+    });
+
+    it('uses the protected common ancestor for bootstrap of an unlanded stack', () => {
+      const { head, tip, initial, env, run } = fixture();
+      const result = run(head, tip, initial);
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=true\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain(`policy_base=${initial}\n`);
+      const jobs = parsedWorkflow('ci.yml').jobs;
+      expect(jobs['review-plan']?.outputs?.policy_base).toBe(
+        '${{ steps.plan.outputs.policy_base }}',
+      );
+      expect(jobs['pull-request-model']?.env?.TURBO_SCM_BASE).toBe(
+        '${{ needs.review-plan.outputs.policy_base }}',
+      );
+    });
+
+    it('runs the protected bootstrap drivers over the proposed model and registered configurations', () => {
+      const { tip, drivers, runBootstrap } = fixture();
+      const result = runBootstrap(tip);
+      expect(result.status, result.stderr).toBe(0);
+      for (const driver of drivers.slice(1)) expect(result.stdout).toContain('protected ' + driver);
+      expect(result.stdout).toContain('candidate');
+      expect(result.stdout).toContain('checked original: original data');
+      expect(result.stdout).toContain('checked added: new data');
+    });
+
+    it('propagates a refusal from the protected bootstrap model checker', () => {
+      const { newConfig, commit, runBootstrap } = fixture();
+      writeFileSync(newConfig, 'reject');
+      const result = runBootstrap(commit('reject proposed configuration'));
+      expect(result.stderr).toContain('rejected configuration added');
+      expect(result.status).not.toBe(0);
+    });
+
+    it('refuses an invalid proposed bootstrap registry', () => {
+      const { registry, example, commit, runBootstrap } = fixture();
+      writeFileSync(
+        registry,
+        JSON.stringify([{ ...example, configurations: ['original', 'invalid configuration'] }]),
+      );
+      const result = runBootstrap(commit('register an invalid configuration name'));
+      expect(result.stderr).toContain('Invalid proposed model registry');
+      expect(result.status).not.toBe(0);
+    });
+
+    it('uses the protected drift check and model runner when bootstrap is disabled', () => {
+      const { base, head, env, run } = fixture();
+      const result = run(base, head);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('protected drift.ts');
+      expect(result.stdout).toContain('used protected model driver');
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('bootstrap=false\n');
+    });
+
+    it.each(['pull_request', 'merge_group'])(
+      'plans the correct pinned comparison for %s',
+      (event) => {
+        const { base, head, tip, queueChecks, temp, writePolicy, git, commit, run } = fixture();
+        git('checkout', '-q', '--detach', base);
+        writePolicy({
+          reviewerCount: 2,
+          requiresFreshReview: true,
+          checks: [...queueChecks, 'installed-release'],
+        });
+        const main = commit('advance protected main');
+        const [target, candidate] = event === 'pull_request' ? [head, tip] : [base, head];
+        const result = run(target, candidate, main, event);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain('protected drift.ts');
+        expect(result.stdout).toContain('used protected model driver at ' + base);
+        expect(
+          JSON.parse(readFileSync(join(temp, 'stendar-review-plan.json'), 'utf8')),
+        ).toMatchObject({
+          base,
+          head: candidate,
+          checks: queueChecks,
+        });
+      },
+    );
+
+    it('selects installed-release from the protected plan', () => {
+      const { base, head, queueChecks, env, writePolicy, commit, run } = fixture();
+      const ordinary = run(base, head);
+      expect(ordinary.status, ordinary.stderr).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=false\n');
+      writePolicy({
+        reviewerCount: 2,
+        requiresFreshReview: true,
+        checks: [...queueChecks, 'installed-release'],
+      });
+      const selected = run(commit('require installation'), head);
+      expect(selected.status, selected.stderr).toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('installed_release=true\n');
+    });
+
+    it.each([
+      'legacy version',
+      'no reviewer',
+      'extra reviewers',
+      'fresh review flag',
+      'head pin',
+      'queue checks',
+    ] as const)('rejects a protected plan with invalid %s', (field) => {
+      const { base, head, env, writePolicy, commit, run } = fixture();
+      const overrides = {
+        'legacy version': { version: 1 },
+        'no reviewer': { reviewerCount: 0 },
+        'extra reviewers': { reviewerCount: 3 },
+        'fresh review flag': { requiresFreshReview: 'false' },
+        'head pin': { head: base },
+        'queue checks': { checks: [] },
+      };
+      writePolicy(overrides[field]);
+      expect(run(commit('invalid plan'), head).status).not.toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
+    });
+
+    it.each(['ambiguous', 'unrelated'])('rejects %s protected ancestry', (ancestry) => {
+      const { base, head, tip, env, git, commit, run } = fixture();
+      git('checkout', '-q', '--detach', base);
+      const selected = commit('advance protected main');
+      const tree = git('rev-parse', base + '^{tree}');
+      const mainMerge = git('commit-tree', tree, '-p', selected, '-p', head, '-m', 'main merge');
+      const target =
+        ancestry === 'ambiguous'
+          ? git('commit-tree', tree, '-p', head, '-p', selected, '-m', 'stack merge')
+          : git('commit-tree', tree, '-m', 'separate history');
+      expect(run(target, tip, mainMerge).status).not.toBe(0);
+      expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('');
+      expect(readFileSync(env.GITHUB_ENV, 'utf8')).toBe('');
+    });
+  });
+
+  it('checks renamed modelled paths against the mapping that owns each tree', () => {
+    const protectedChecks = jobSteps('review-plan').find(
+      (step) => step.name === 'Verify the models in the protected plan',
+    )?.run;
+    assert(protectedChecks);
+    const directory = mkdtempSync(join(tmpdir(), 'model-drift-rename-'));
+    const repo = join(directory, 'source');
+    const oldPath = 'apps/phone-page/src/pairing.ts';
+    const newPath = 'apps/phone-page/src/pairing-flow.ts';
+    const model = 'formal/Pairing.tla';
+    const mapping = 'formal/models.json';
+    try {
+      mkdirSync(repo);
+      const write = (file: string, contents: string) => {
+        mkdirSync(join(repo, dirname(file)), { recursive: true });
+        writeFileSync(join(repo, file), contents);
+      };
+      const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH };
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=fixture',
+            '-c',
+            'user.email=fixture@localhost',
+            '-c',
+            'commit.gpgSign=false',
+            ...args,
+          ],
+          { cwd: repo, encoding: 'utf8', env },
+        ).trim();
+      const commit = (message: string) => {
+        git('add', '.');
+        git('commit', '-qm', message);
+        return git('rev-parse', 'HEAD');
+      };
+      git('init', '-q');
+      for (const path of [...MODELLED_PATHS, ...MODEL_PATHS]) write(path, path);
+      copyFileSync(join(root, mapping), join(repo, mapping));
+      copyFileSync(join(root, 'formal/drift.ts'), join(repo, 'formal/drift.ts'));
+      write('scripts/ci/run-planned-models.ts', 'console.log("after protected drift");');
+      const original = readFileSync(join(repo, mapping), 'utf8');
+      const base = commit('protected model inventory');
+      git('mv', oldPath, newPath);
+      write(mapping, original.replace(oldPath, newPath));
+      const moved = commit('rename mapped source');
+      git('commit', '--allow-empty', '-qm', 'Model-Unchanged: preserves the pairing flow');
+      const explained = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '--detach', moved);
+      write(model, 'updated model');
+      const updated = commit('update its model');
+      write(mapping, original.replace(oldPath, newPath + '.missing'));
+      const missing = commit('declare a missing target');
+      const run = (tree: string, head: string, command: string) => {
+        git('checkout', '-q', '--detach', tree);
+        return spawnSync('bash', ['-ec', command], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            ...env,
+            RUNNER_TEMP: directory,
+            GITHUB_WORKSPACE: repo,
+            TURBO_SCM_BASE: base,
+            TURBO_SCM_HEAD: head,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+          },
+        });
+      };
+      for (const status of ['planned', 'bootstrap']) {
+        writeFileSync(
+          join(directory, 'stendar-review-plan.json'),
+          JSON.stringify({ status, models: [] }),
+        );
+        const accepted = run(base, updated, protectedChecks);
+        expect(accepted.status, accepted.stderr).toBe(0);
+        expect(run(base, explained, protectedChecks).status).toBe(0);
+        const refusal = run(base, moved, protectedChecks);
+        expect(refusal.status).not.toBe(0);
+        expect(refusal.stderr).toContain('but not formal/Pairing.tla');
+      }
+      const candidateCheck = jobSteps('pull-request-static').find(
+        (step) => step.name === 'Check the proposed formal model mapping',
+      )?.run;
+      assert(candidateCheck);
+      expect(run(updated, updated, candidateCheck).status).toBe(0);
+      const invalid = run(missing, missing, candidateCheck);
+      expect(invalid.status).not.toBe(0);
+      expect(invalid.stderr).toContain(newPath + '.missing');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('runs Integration and source verification on a merge group even when scope is skipped and waits for both', () => {
     const { jobs } = parsedWorkflow('ci.yml');
     const integration = jobs['integration-test'];
@@ -617,14 +1063,19 @@ describe('workflow security and required CI contracts', () => {
       );
       expect(job?.['continue-on-error'] ?? false).toBe(false);
     }
-    expect(required?.needs).toHaveLength(5);
+    expect(jobs['release-installed']?.needs).toEqual(['scope', 'review-plan']);
+    expect(jobs['release-installed']?.if).toBe(
+      "${{ !cancelled() && (needs.scope.result == 'success' || (github.event_name == 'merge_group' && needs.review-plan.result == 'success' && needs.review-plan.outputs.installed_release == 'true')) }}",
+    );
     expect(new Set(required?.needs)).toEqual(
       new Set([
         'pull-request-static',
         'pull-request-unit-tests',
         'pull-request-model',
+        'review-plan',
         'integration-test',
         'verify-stendar',
+        'release-installed',
       ]),
     );
     expect(required?.['continue-on-error'] ?? false).toBe(false);
@@ -633,7 +1084,11 @@ describe('workflow security and required CI contracts', () => {
 
   it('requires explicit success from every fast job and both merge-group jobs', () => {
     const [step] = jobSteps('pull-request-checks');
-    const fast = { STATIC_RESULT: 'success', UNIT_RESULT: 'success', MODEL_RESULT: 'success' };
+    const fast = {
+      STATIC_RESULT: 'success',
+      UNIT_RESULT: 'success',
+      PLAN_RESULT: 'success',
+    };
 
     assert(step?.run);
     expect(step.if).toBeUndefined();
@@ -642,8 +1097,12 @@ describe('workflow security and required CI contracts', () => {
       STATIC_RESULT: '${{ needs.pull-request-static.result }}',
       UNIT_RESULT: '${{ needs.pull-request-unit-tests.result }}',
       MODEL_RESULT: '${{ needs.pull-request-model.result }}',
+      BOOTSTRAP: '${{ needs.review-plan.outputs.bootstrap }}',
       INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
       SOURCE_VERIFIER_RESULT: '${{ needs.verify-stendar.result }}',
+      PLAN_RESULT: '${{ needs.review-plan.result }}',
+      INSTALLED_REQUIRED: '${{ needs.review-plan.outputs.installed_release }}',
+      INSTALLED_RESULT: '${{ needs.release-installed.result }}',
     });
     const run = step.run;
     const status = (event: string, overrides = {}) =>
@@ -652,8 +1111,13 @@ describe('workflow security and required CI contracts', () => {
           ...isolatedChildEnvironment(),
           PATH: process.env.PATH,
           GITHUB_EVENT_NAME: event,
+          GITHUB_STEP_SUMMARY: '/dev/null',
           INTEGRATION_RESULT: 'success',
           SOURCE_VERIFIER_RESULT: 'success',
+          INSTALLED_REQUIRED: 'false',
+          MODEL_RESULT: 'skipped',
+          BOOTSTRAP: 'false',
+          INSTALLED_RESULT: 'skipped',
           ...fast,
           ...overrides,
         },
@@ -663,7 +1127,38 @@ describe('workflow security and required CI contracts', () => {
       status('pull_request', { INTEGRATION_RESULT: 'skipped', SOURCE_VERIFIER_RESULT: 'skipped' }),
     ).toBe(0);
     expect(status('merge_group')).toBe(0);
+    for (const event of ['pull_request', 'merge_group']) {
+      expect(status(event, { BOOTSTRAP: 'true', MODEL_RESULT: 'success' })).toBe(0);
+      expect(status(event, { BOOTSTRAP: 'true', MODEL_RESULT: 'skipped' })).toBe(1);
+      expect(status(event, { BOOTSTRAP: 'false', MODEL_RESULT: 'failure' })).toBe(1);
+      expect(status(event, { BOOTSTRAP: 'false', MODEL_RESULT: 'success' })).toBe(1);
+      expect(status(event, { BOOTSTRAP: '' })).toBe(1);
+    }
+    expect(status('merge_group', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: 'success' })).toBe(
+      0,
+    );
+    expect(
+      status('pull_request', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: 'skipped' }),
+    ).toBe(0);
+    const directory = mkdtempSync(join(tmpdir(), 'ci-summary-'));
+    try {
+      const summary = join(directory, 'summary');
+      expect(
+        status('merge_group', {
+          GITHUB_STEP_SUMMARY: summary,
+          INSTALLED_REQUIRED: 'true',
+          INSTALLED_RESULT: 'failure',
+        }),
+      ).toBe(1);
+      expect(readFileSync(summary, 'utf8')).toContain('| Installed release | failure |');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    expect(status('merge_group', { INSTALLED_REQUIRED: '' })).toBe(1);
     for (const result of ['failure', 'skipped', 'cancelled', '']) {
+      expect(status('merge_group', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: result })).toBe(
+        1,
+      );
       for (const name of ['INTEGRATION_RESULT', 'SOURCE_VERIFIER_RESULT']) {
         expect(
           status('merge_group', { [name]: result }),
@@ -813,10 +1308,11 @@ describe('workflow security and required CI contracts', () => {
     const steps = jobSteps('pull-request-model');
     const runs = steps.map((step) => step.run);
 
-    expect(runs).toContain('node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"');
-    expect(runs).toContain('node formal/check.ts --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"');
     expect(runs).toContain(
-      'node formal/conformance/generate.ts --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
+      'node "${STENDAR_FORMAL_DIR:-formal}/check.ts" --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
+    );
+    expect(runs).toContain(
+      'node "${STENDAR_FORMAL_DIR:-formal}/conformance/generate.ts" --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"',
     );
     expect(job(workflow('ci.yml'), 'pull-request-model')).not.toMatch(/pnpm install|cache:/);
   });
@@ -826,7 +1322,6 @@ describe('workflow security and required CI contracts', () => {
       'secret-scan',
       'pull-request-static',
       'pull-request-unit-tests',
-      'pull-request-model',
       'integration-test',
       'verify-stendar',
     ]) {
@@ -995,6 +1490,14 @@ describe('workflow security and required CI contracts', () => {
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
+  });
+
+  it('uses the nonpublishing install test only in CI and keeps the release builder on the main-only path', () => {
+    const steps = jobSteps('release-installed');
+    const build = steps[installedRunOrder(steps).build]?.run;
+    expect(build).toContain('release-tarball.ts --test-install --commit "$GITHUB_SHA"');
+    expect(build).not.toContain('--channel');
+    expect(workflow('release-build.yml')).not.toContain('--test-install');
   });
 
   it('builds the release tarball nightly, installs it into a temporary home, and then runs verify-stendar in installed mode against its bin directory', () => {

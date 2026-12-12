@@ -20,6 +20,7 @@ import { dump } from 'js-yaml';
 import { afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { failureGuidance } from '../ci/verify-change-guidance.ts';
+import { planChange } from '../ci/review-plan.ts';
 import { recordProcess } from '../../control/src/resources/process-signal.ts';
 import { readStaticChecks } from '../ci/run-static-checks.ts';
 import { resolveTypeScriptImports } from '../ci/typescript-import-resolver.ts';
@@ -394,6 +395,7 @@ const authoredFilesCheckSources = repositoryImportClosure(
 
 function scannerRepository() {
   const repo = repository();
+  repo.write('orders.ts', 'export {};\n');
   for (const path of [
     ...authoredFilesCheckSources,
     'scripts/security/authored-files.json',
@@ -409,11 +411,16 @@ function scannerRepository() {
     const roots = repo
       .git('ls-files', '-z')
       .split('\0')
-      .filter(Boolean)
+      .filter((file) => file && file !== 'orders.ts')
       .map((file) => file.split('/')[0]);
     repo.write(
       'scripts/ci/modules.json',
-      `${JSON.stringify({ modules: [{ id: 'fixture', roots: [...new Set(roots)] }] })}\n`,
+      JSON.stringify({
+        modules: [
+          { id: 'orders', roots: ['orders.ts'], moneyPath: true },
+          { id: 'fixture', roots: [...new Set(roots)] },
+        ],
+      }),
     );
     return commitWithoutOwner();
   };
@@ -1885,11 +1892,15 @@ describe('change verification checks formatting and lint on the merged tree', ()
 
 describe('change verification runs the authored-files check before the full verifier', () => {
   it('runs the root script tests before the authored-files check when the change touches a script or the module data', () => {
+    const inventory = 'scripts/ci/modules.json';
+    const data = { modules: [{ id: 'orders', roots: ['runtime.ts'], moneyPath: true }] };
     for (const [path, content] of [
-      ['scripts/ci/modules.json', '{"modules":[]}\n'],
+      [inventory, JSON.stringify(data, null, 2) + '\n'],
       ['scripts/security/check.mjs', 'changed\n'],
     ] as const) {
       const repo = repository();
+      repo.write(inventory, JSON.stringify(data) + '\n');
+      const base = repo.commit();
       repo.write(path, content);
       const order: string[] = [];
       const tests = scriptTestsRunner({
@@ -1899,6 +1910,7 @@ describe('change verification runs the authored-files check before the full veri
       });
       const result = verifyChange({
         ...repo,
+        base,
         head: repo.commit(),
         scriptTestsRunner: tests,
         authoredFilesRunner: authoredFilesRunner(passingScan, {
@@ -1913,7 +1925,11 @@ describe('change verification runs the authored-files check before the full veri
       expect(tests.calls, path).toEqual([
         { cwd: repo.cwd, evidenceDirectory: dirname(evidencePath(result.evidence.summary)) },
       ]);
-      expect(result, path).toMatchObject({ status: 'passed', reason: 'full-verifier-passed' });
+      expect(result, path).toMatchObject({
+        status: 'passed',
+        reason: 'full-verifier-passed',
+        integrationFiles: null,
+      });
       expect(readSummary(result.evidence.summary).evidence.scriptTests).toBe(
         join(dirname(evidencePath(result.evidence.summary)), 'script-tests.log'),
       );
@@ -1941,7 +1957,10 @@ describe('change verification runs the authored-files check before the full veri
 
   it('fails with the script tests reason before the authored-files check when the root script tests fail', () => {
     const repo = repository();
-    repo.write('scripts/ci/modules.json', '{"modules":[]}\n');
+    repo.write(
+      'scripts/ci/modules.json',
+      '{"modules":[{"id":"orders","roots":["runtime.ts"],"moneyPath":true}]}\n',
+    );
     const later: string[] = [];
     const result = verifyChange({
       ...repo,
@@ -2316,6 +2335,275 @@ describe('change verification runs the exchange integration files when a money p
     repo.write('tests/integration/exchange-lifecycle-harness.ts', 'harness\n');
     repo.write('tests/integration/workflow-hardening.test.ts', 'workflow\n');
   };
+
+  const selection = (name: string) =>
+    JSON.stringify({
+      harnessRoots: ['fixtures/' + name],
+      testPrefixes: ['tests/integration/' + name + '-'],
+    });
+  const selectionFile = 'scripts/ci/integration-selection.json';
+  function selectionRepository() {
+    const repo = repository();
+    repo.write('package.json', fixtureRootPackage());
+    repo.write('pnpm-workspace.yaml', 'packages: []\n');
+    repo.write(
+      'scripts/ci/modules.json',
+      JSON.stringify({
+        modules: [
+          { id: 'orders', roots: ['runtime.ts'], moneyPath: true },
+          { id: 'additional-custody', roots: ['custody.ts'] },
+          {
+            id: 'tooling',
+            roots: ['scripts', 'package.json', 'pnpm-workspace.yaml', 'tests', 'fixtures', 'docs'],
+            tooling: true,
+          },
+        ],
+      }),
+    );
+    repo.write('custody.ts');
+    repo.write(selectionFile, selection('legacy'));
+    repo.write('fixtures/legacy/helper.ts');
+    repo.write('fixtures/target/helper.ts');
+    repo.write('tests/integration/legacy-proof.test.ts');
+    repo.write('docs/src/content/docs/reference/venue.md');
+    return { ...repo, base: repo.commit() };
+  }
+
+  it.each(['retired', 'added'])(
+    'runs the retained proofs from both policies when only the %s harness matches',
+    (change) => {
+      const repo = selectionRepository();
+      repo.write(selectionFile, selection('modern'));
+      repo.write('tests/integration/modern-proof.test.ts');
+      if (change === 'retired') repo.git('rm', '-q', 'fixtures/legacy/helper.ts');
+      else repo.write('fixtures/modern/helper.ts');
+      const head = repo.commit();
+      expect(planChange({ repo: repo.cwd, base: repo.base, head }).checks).toContain(
+        'exchange-integration',
+      );
+      const integration = stepRunner({ log: 'integration.log' });
+      const result = verifyChange({
+        ...repo,
+        head,
+        integrationRunner: integration,
+        runner: passingRunner(repo),
+      });
+      expect(result).toMatchObject({
+        status: 'passed',
+        integrationFiles: [
+          'tests/integration/legacy-proof.test.ts',
+          'tests/integration/modern-proof.test.ts',
+        ],
+      });
+      expect(existsSync(evidencePath(result.evidence.integration))).toBe(true);
+    },
+    30_000,
+  );
+
+  it.each(['harness', 'prefix', 'ownership'])(
+    'selects retained exchange proof for a change to %s coverage alone',
+    (change) => {
+      const repo = selectionRepository();
+      if (change === 'ownership') {
+        const inventory = 'scripts/ci/modules.json';
+        const modules = readFileSync(join(repo.cwd, inventory), 'utf8');
+        repo.write(
+          inventory,
+          modules.replace('"id":"additional-custody"', '"id":"additional-custody","custody":true'),
+        );
+      } else {
+        repo.write(
+          selectionFile,
+          JSON.stringify({
+            harnessRoots: [change === 'harness' ? 'fixtures/target' : 'fixtures/legacy'],
+            testPrefixes: [
+              change === 'prefix' ? 'tests/integration/target-' : 'tests/integration/legacy-',
+            ],
+          }),
+        );
+      }
+      const head = repo.commit();
+      expect(planChange({ repo: repo.cwd, base: repo.base, head }).checks).toContain(
+        'exchange-integration',
+      );
+      expect(
+        verifyChange({
+          ...repo,
+          head,
+          integrationRunner: stepRunner({ log: 'integration.log' }),
+          runner: passingRunner(repo),
+        }),
+      ).toMatchObject({
+        status: 'passed',
+        integrationFiles: ['tests/integration/legacy-proof.test.ts'],
+      });
+    },
+    30_000,
+  );
+
+  it('honors target policy introduced after the PR merge base and runs its merged test file', () => {
+    const repo = selectionRepository();
+    repo.git('checkout', '-qb', 'branch');
+    repo.write('fixtures/target/helper.ts', 'updated\n');
+    const head = repo.commit();
+    repo.git('checkout', '-q', 'main');
+    repo.write(selectionFile, selection('target'));
+    repo.write('tests/integration/target-proof.test.ts');
+    const base = repo.commit();
+    repo.git('checkout', '-q', 'branch');
+    expect(planChange({ repo: repo.cwd, base, head }).checks).toContain('exchange-integration');
+    const result = verifyChange({
+      ...repo,
+      base,
+      head,
+      integrationRunner: stepRunner({ log: 'integration.log' }),
+      runner: passingRunner(repo),
+    });
+    expect(result).toMatchObject({
+      status: 'passed',
+      integrationFiles: [
+        'tests/integration/legacy-proof.test.ts',
+        'tests/integration/target-proof.test.ts',
+      ],
+    });
+  }, 30_000);
+
+  it.each([
+    ['legacy', true],
+    ['ordinary', false],
+  ] as const)(
+    'keeps the protected target decision for an addition under %s across PR and queue comparisons',
+    (root, required) => {
+      const repo = selectionRepository();
+      repo.git('checkout', '-qb', 'branch');
+      if (required) repo.write(selectionFile, selection('modern'));
+      const file = 'fixtures/' + root + '/addition.ts';
+      repo.write(file);
+      const head = repo.commit();
+      repo.git('checkout', '-q', 'main');
+      repo.write('docs/src/content/docs/reference/venue.md', 'clarified venue\n');
+      const advanced = repo.commit();
+      repo.git('checkout', head, '--', selectionFile, file);
+      const queued = repo.commit();
+      for (const [base, candidate] of [
+        [repo.base, head],
+        [advanced, head],
+        [advanced, queued],
+      ] as const) {
+        repo.git('checkout', '-q', '--detach', candidate);
+        const plan = planChange({ repo: repo.cwd, base, head: candidate });
+        expect(plan.checks.includes('exchange-integration')).toBe(required);
+        const result = verifyChange({
+          ...repo,
+          base,
+          head: candidate,
+          integrationRunner: stepRunner({ log: 'integration.log' }),
+          runner: passingRunner(repo),
+        });
+        expect(result).toMatchObject({
+          status: 'passed',
+          integrationFiles: required ? ['tests/integration/legacy-proof.test.ts'] : null,
+        });
+      }
+    },
+    30_000,
+  );
+
+  it('runs the exchange proof for a reference page declared as a harness input', () => {
+    const repo = selectionRepository();
+    const guide = 'docs/src/content/docs/reference/venue.md';
+    repo.write(
+      selectionFile,
+      JSON.stringify({ harnessRoots: [guide], testPrefixes: ['tests/integration/legacy-'] }),
+    );
+    const base = repo.commit();
+    repo.write(guide, 'revised venue inputs\n');
+    const head = repo.commit();
+    const plan = planChange({ repo: repo.cwd, base, head });
+    expect(plan.checks).toContain('exchange-integration');
+    expect(plan.checks).toContain('full-source-verification');
+    const result = verifyChange({
+      ...repo,
+      base,
+      head,
+      integrationRunner: stepRunner({ log: 'integration.log' }),
+      runner: passingRunner(repo),
+    });
+    expect(result).toMatchObject({
+      status: 'passed',
+      integrationFiles: ['tests/integration/legacy-proof.test.ts'],
+    });
+  }, 30_000);
+
+  it('refuses a retirement that leaves no matching integration proof in the merged checkout', () => {
+    const repo = selectionRepository();
+    repo.write(selectionFile, selection('modern'));
+    repo.git('rm', '-q', 'fixtures/legacy/helper.ts', 'tests/integration/legacy-proof.test.ts');
+    const head = repo.commit();
+    expect(planChange({ repo: repo.cwd, base: repo.base, head }).checks).toContain(
+      'exchange-integration',
+    );
+    const result = verifyChange({ ...repo, head, runner: passingRunner(repo) });
+    expect(result).toMatchObject({
+      status: 'failed',
+      reason: 'integration-failed',
+      integrationFiles: [],
+      evidence: { integration: null, verifier: null },
+    });
+  }, 30_000);
+
+  it('refuses to replace a deleted integration policy with the tool checkout defaults', () => {
+    const repo = selectionRepository();
+    repo.git('rm', '-q', selectionFile);
+    const head = repo.commit();
+    expect(() => planChange({ repo: repo.cwd, base: repo.base, head })).toThrow(selectionFile);
+    const result = verifyChange({ ...repo, head, runner: passingRunner(repo) });
+    expect(result).toMatchObject({
+      status: 'failed',
+      reason: 'integration-failed',
+      evidence: { integration: null, verifier: null },
+    });
+  }, 30_000);
+
+  it('runs exchange proofs from the merged tree when the proposal retires a protected module and its last file', () => {
+    const repo = repository();
+    const retained = { id: 'orders', roots: ['runtime.ts'], moneyPath: true };
+    const retired = { id: 'vault', roots: ['retired/vault'], custody: true };
+    const tooling = {
+      id: 'tooling',
+      roots: ['scripts', 'package.json', 'pnpm-workspace.yaml', 'tests'],
+      tooling: true,
+    };
+    const inventory = 'scripts/ci/modules.json';
+    repo.write('package.json', fixtureRootPackage());
+    repo.write('pnpm-workspace.yaml', 'packages: []\n');
+    repo.write('tests/fixture.ts');
+    repo.write(inventory, JSON.stringify({ modules: [retained, retired, tooling] }));
+    repo.write('retired/vault/position.ts');
+    repo.commit();
+    repo.git('checkout', '-qb', 'branch');
+    repo.git('rm', '-q', 'retired/vault/position.ts');
+    repo.write(inventory, JSON.stringify({ modules: [retained, tooling] }));
+    const head = repo.commit();
+    repo.git('checkout', '-q', 'main');
+    repo.git('checkout', head, '--', inventory);
+    repo.git('rm', '-q', 'retired/vault/position.ts');
+    writeExchangeTests(repo);
+    const base = repo.commit();
+    repo.git('checkout', '-q', 'branch');
+    expect(planChange({ repo: repo.cwd, base, head }).checks).toContain('exchange-integration');
+    const integration = stepRunner({ log: 'integration.log' });
+    const result = verifyChange({
+      ...repo,
+      base,
+      head,
+      integrationRunner: integration,
+      runner: passingRunner(repo),
+    });
+    expect(result).toMatchObject({ status: 'passed', integrationFiles: exchangeTests });
+    expect(integration.calls).toEqual([matching.objectContaining({ files: exchangeTests })]);
+    expect(existsSync(evidencePath(result.evidence.integration))).toBe(true);
+  }, 30_000);
 
   it('selects every exchange integration file for a change under each money path, custody and harness root, and none for another path', () => {
     const changedFor = (root: string) =>
