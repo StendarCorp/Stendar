@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,7 +71,7 @@ function fixture(overrides: Fixture = {}): string {
 
 const violations = (content: string) => findWorkflowViolations('fixture.yml', content);
 const noSecretsFix =
-  'remove the reference, because only the stable release publish job reads its protected environment secrets';
+  'remove the reference, because only the stable release publish job and the merge queue token step read their protected environment secrets';
 
 describe('workflow hardening check', () => {
   it('passes every committed workflow', () => {
@@ -498,6 +498,34 @@ describe('workflow hardening check', () => {
       ).toEqual(['nightly.yml jobs.publish sets defaults.run.shell to [object Object]; use bash']);
     });
 
+    it('refuses a variable at the workflow level that could load code into the publish job', () => {
+      expect(
+        findWorkflowViolations(
+          'release.yml',
+          stable().replace('jobs:', 'env:\n  NODE_OPTIONS: --import=./run.mjs\njobs:'),
+        ),
+      ).toEqual([
+        'release.yml sets NODE_OPTIONS; a job with write access sets only GH_TOKEN and RELEASE_ variables, so no variable can load code into its shell',
+      ]);
+    });
+
+    it('refuses variables that the workflow or the publish job sets from an expression, which the check cannot read', () => {
+      const unread = (where: string) =>
+        `${where} sets env from an expression; a job with write access names each variable, so the check can refuse one that loads code into its shell`;
+      expect(
+        findWorkflowViolations(
+          'release.yml',
+          stable().replace('jobs:', 'env: ${{ fromJSON(inputs.env) }}\njobs:'),
+        ),
+      ).toEqual([unread('release.yml')]);
+      expect(
+        findWorkflowViolations(
+          'release.yml',
+          stable({ publish: { env: '${{ fromJSON(inputs.env) }}' } }),
+        ),
+      ).toEqual([unread('release.yml jobs.publish')]);
+    });
+
     it('refuses a publish job that calls another workflow with its write access', () => {
       expect(
         findWorkflowViolations(
@@ -539,6 +567,365 @@ describe('workflow hardening check', () => {
       ).toEqual([
         'release.yml runs on pull_request, so its publish job may not write; trigger a release only on a schedule, by dispatch, or by a tag push',
         'release.yml runs on a branch push, so its publish job may not write; trigger a release only on a schedule, by dispatch, or by a tag push',
+      ]);
+    });
+  });
+
+  describe('merge queue job', () => {
+    const manifest = JSON.parse(
+      readFileSync(new URL('./workflow-actions.json', import.meta.url), 'utf8'),
+    ) as Record<string, { sha: string }>;
+    const pinned = (name: string) => `${name}@${manifest[name]?.sha ?? ''}`;
+    const tokenStep: Step = {
+      name: 'Token',
+      id: 'token',
+      uses: pinned('actions/create-github-app-token'),
+      with: {
+        'app-id': '${{ secrets.QUEUE_APP_ID }}',
+        'private-key': '${{ secrets.QUEUE_APP_PRIVATE_KEY }}',
+        'permission-contents': 'write',
+        'permission-merge-queues': 'write',
+        'permission-pull-requests': 'write',
+      },
+    };
+    const enqueueRun = `set -euo pipefail
+gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"
+`;
+    const queueEnv = {
+      GH_TOKEN: '${{ steps.token.outputs.token }}',
+      QUEUE_PULL_REQUEST_ID: '${{ needs.admit.outputs.pull-request-id }}',
+      QUEUE_HEAD: '${{ inputs.head }}',
+    };
+    const enqueueStep = (run = enqueueRun): Step => ({ name: 'Enqueue', env: queueEnv, run });
+    const sameAttempt = `${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt`;
+    const differs = (path: string) =>
+      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit, runs on main in the same run attempt on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
+    const admitDiffers = (path: string) =>
+      `merge-queue.yml jobs.admit${path} differs from the one admit job this check allows; the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget`;
+    const admitStep: Step = {
+      name: 'Admit',
+      id: 'admit',
+      env: {
+        GH_TOKEN: '${{ github.token }}',
+        QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+        QUEUE_HEAD: '${{ inputs.head }}',
+      },
+      run: 'node scripts/ci/queue-admission.ts',
+    };
+    const admitSteps: Step[] = [
+      { name: 'Clock', run: 'echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"' },
+      { uses: pinned('actions/checkout'), with: { 'persist-credentials': false } },
+      { uses: pinned('actions/setup-node'), with: { 'node-version-file': '.nvmrc' } },
+      admitStep,
+      { run: 'node scripts/ci/job-time-budget.ts 5' },
+    ];
+
+    interface QueueFixture {
+      on?: unknown;
+      env?: unknown;
+      defaults?: unknown;
+      enqueue?: Job;
+      admit?: Job;
+      jobs?: Record<string, Job>;
+    }
+
+    function queue(overrides: QueueFixture = {}): string {
+      const { on = { workflow_dispatch: { inputs: { head: { type: 'string' } } } } } = overrides;
+      return dump(
+        {
+          name: 'Queue fixture',
+          on,
+          permissions: { contents: 'read', 'id-token': 'none' },
+          env: overrides.env,
+          defaults: overrides.defaults,
+          jobs: {
+            ...overrides.jobs,
+            admit: {
+              name: 'Admit the pull request',
+              if: mainOnly,
+              'runs-on': 'ubuntu-24.04',
+              permissions: {
+                contents: 'read',
+                'pull-requests': 'read',
+                checks: 'read',
+                statuses: 'read',
+              },
+              'timeout-minutes': 5,
+              outputs: {
+                'pull-request-id': '${{ steps.admit.outputs.pull-request-id }}',
+                'run-attempt': '${{ github.run_attempt }}',
+              },
+              steps: admitSteps,
+              ...overrides.admit,
+            },
+            enqueue: {
+              name: 'Queue the reviewed head',
+              needs: 'admit',
+              if: sameAttempt,
+              'runs-on': 'ubuntu-24.04',
+              environment: 'merge-queue',
+              permissions: {},
+              'timeout-minutes': 5,
+              steps: [tokenStep, enqueueStep()],
+              ...overrides.enqueue,
+            },
+          },
+        },
+        { skipInvalid: true },
+      );
+    }
+
+    const queueViolations = (content: string) => findWorkflowViolations('merge-queue.yml', content);
+    const withSteps = (...steps: Step[]) => queue({ enqueue: { steps } });
+
+    it('passes a dispatch-only enqueue job on main that hands its environment key only to the token step and makes the one enqueue call with the reviewed head', () => {
+      expect(queueViolations(queue())).toEqual([]);
+    });
+
+    it('refuses the queue key in another workflow file or another job of the queue workflow, in any letter case', () => {
+      expect(findWorkflowViolations('ci.yml', queue())).toEqual([
+        `ci.yml jobs.enqueue reads the secrets context; ${noSecretsFix}`,
+      ]);
+      expect(findWorkflowViolations('ci.yml', queue().replaceAll('secrets.', 'SECRETS.'))).toEqual([
+        `ci.yml jobs.enqueue reads the secrets context; ${noSecretsFix}`,
+      ]);
+      expect(queueViolations(queue().replace('  enqueue:', '  queue:'))).toEqual([
+        `merge-queue.yml jobs.queue reads the secrets context; ${noSecretsFix}`,
+      ]);
+    });
+
+    it.each([
+      ['push', { push: { branches: ['main'] }, workflow_dispatch: null }],
+      ['pull_request', ['pull_request', 'workflow_dispatch']],
+      ['schedule', { schedule: [{ cron: '0 5 * * *' }] }],
+    ])('refuses a queue workflow that %s can start', (trigger, on) => {
+      expect(queueViolations(queue({ on }))).toEqual([
+        `merge-queue.yml runs on ${trigger}, so its enqueue job may not read the queue App key; start it only by workflow_dispatch`,
+      ]);
+    });
+
+    it.each([
+      ['another environment', { environment: 'production' }, '.environment'],
+      ['no environment', { environment: undefined }, '.environment'],
+      ['an environment with a URL', { environment: { name: 'merge-queue' } }, '.environment'],
+      ['no condition', { if: undefined }, '.if'],
+      ['no check of the run attempt', { if: mainOnly }, '.if'],
+      ['a negated condition', { if: `!(${sameAttempt})` }, '.if'],
+      ['a condition that always runs', { if: `always() && ${sameAttempt}` }, '.if'],
+      ['no admission job before it', { needs: [] }, '.needs'],
+      [
+        'GITHUB_TOKEN access',
+        { permissions: { 'pull-requests': 'read' } },
+        '.permissions.pull-requests',
+      ],
+      ['a self-hosted runner', { 'runs-on': ['self-hosted'] }, '.runs-on'],
+      ['a matrix', { strategy: { matrix: { attempt: [1, 2] } } }, '.strategy'],
+      ['a container', { container: { image: 'node:26' } }, '.container'],
+      ['services', { services: { cache: { image: 'redis' } } }, '.services'],
+      ['outputs', { outputs: { token: 'none' } }, '.outputs'],
+      ['a job variable', { env: { BASH_ENV: 'run.sh' } }, '.env'],
+      ['job variables from an expression', { env: '${{ fromJSON(inputs.env) }}' }, '.env'],
+      ['a job default shell', { defaults: { run: { shell: 'sh' } } }, '.defaults'],
+      [
+        'a timeout from an expression',
+        { 'timeout-minutes': '${{ inputs.timeout }}' },
+        '.timeout-minutes',
+      ],
+      ['a called workflow', { uses: './queue.yml', steps: undefined }, '.steps'],
+    ])('refuses an enqueue job with %s', (_case, enqueue, path) => {
+      expect(queueViolations(queue({ enqueue }))).toEqual([differs(path)]);
+    });
+
+    it.each([
+      ['a checkout first', [checkout, tokenStep, enqueueStep()], '.steps'],
+      ['a second token step', [tokenStep, tokenStep, enqueueStep()], '.steps'],
+      ['a second enqueue', [tokenStep, enqueueStep(), enqueueStep()], '.steps'],
+      [
+        'a token permission left at read',
+        [
+          {
+            ...tokenStep,
+            with: { ...(tokenStep.with as Step), 'permission-merge-queues': 'read' },
+          },
+          enqueueStep(),
+        ],
+        '.steps[0].with.permission-merge-queues',
+      ],
+      [
+        'a token permission the enqueue does not need',
+        [
+          {
+            ...tokenStep,
+            with: { ...(tokenStep.with as Step), 'permission-workflows': 'write' },
+          },
+          enqueueStep(),
+        ],
+        '.steps[0].with.permission-workflows',
+      ],
+      [
+        'token step variables',
+        [{ ...tokenStep, env: { NODE_OPTIONS: '--require ./x' } }, enqueueStep()],
+        '.steps[0].env',
+      ],
+      [
+        'a head from another expression',
+        [tokenStep, { ...enqueueStep(), env: { ...queueEnv, QUEUE_HEAD: '${{ github.sha }}' } }],
+        '.steps[1].env.QUEUE_HEAD',
+      ],
+      [
+        'a variable that loads code into the enqueue shell',
+        [tokenStep, { ...enqueueStep(), env: { ...queueEnv, BASH_ENV: 'run.sh' } }],
+        '.steps[1].env.BASH_ENV',
+      ],
+      [
+        'enqueue variables from an expression',
+        [tokenStep, { ...enqueueStep(), env: '${{ fromJSON(inputs.env) }}' }],
+        '.steps[1].env',
+      ],
+      ['another shell', [tokenStep, { ...enqueueStep(), shell: 'python {0}' }], '.steps[1].shell'],
+      [
+        'an expression in a step name',
+        [tokenStep, { ...enqueueStep(), name: 'Queue ${{ steps.token.outputs.token }}' }],
+        '.steps[1].name',
+      ],
+    ])('refuses enqueue steps with %s', (_case, steps, path) => {
+      expect(queueViolations(withSteps(...steps))).toEqual([differs(path)]);
+    });
+
+    it.each([
+      ['an extra command', `${enqueueRun}printenv GH_TOKEN\n`],
+      ['a heredoc', `cat > "$RUNNER_TEMP/x" <<EOF\nEOF\n${enqueueRun}`],
+      [
+        'a mutation hidden behind a comma',
+        enqueueRun.replace(
+          '{ mergeQueueEntry { position } } }',
+          '{ mergeQueueEntry { position } } m: mergePullRequest,(input: {pullRequestId: $pullRequest}) { clientMutationId } }',
+        ),
+      ],
+      ['a null head', enqueueRun.replace('expectedHeadOid: $head', 'expectedHeadOid: null')],
+      ['a literal head', enqueueRun.replace('"$QUEUE_HEAD"', `'${'f'.repeat(40)}'`)],
+      ['an expression for the head', enqueueRun.replace('"$QUEUE_HEAD"', "'${{ inputs.head }}'")],
+      [
+        'a queue jump',
+        enqueueRun.replace('expectedHeadOid: $head', 'expectedHeadOid: $head, jump: true'),
+      ],
+    ])('refuses an enqueue script with %s', (_case, run) => {
+      expect(queueViolations(withSteps(tokenStep, enqueueStep(run)))).toEqual([
+        differs('.steps[1].run'),
+      ]);
+    });
+
+    it.each([
+      ['a tag', 'actions/create-github-app-token@v3'],
+      ['a SHA other than the manifest pin', `actions/create-github-app-token@${'e'.repeat(40)}`],
+    ])(
+      'refuses a token action named by %s, which could run other code with the queue key',
+      (_case, uses) => {
+        expect(queueViolations(withSteps({ ...tokenStep, uses }, enqueueStep()))).toEqual([
+          differs('.steps[0].uses'),
+          'merge-queue.yml jobs.enqueue reads the secrets context outside its token step; pass the queue App key only to the token action as its credentials',
+        ]);
+      },
+    );
+
+    it.each([
+      ['no admit job', { admit: undefined }, ''],
+      [
+        'another output',
+        { outputs: { 'pull-request-id': '${{ inputs.pull-request }}' } },
+        '.outputs.pull-request-id',
+      ],
+      [
+        'a step that keeps going after a failure',
+        { 'continue-on-error': true },
+        '.continue-on-error',
+      ],
+      [
+        'statuses access left out',
+        { permissions: { contents: 'read', 'pull-requests': 'read', checks: 'read' } },
+        '.permissions.statuses',
+      ],
+      [
+        'an extra step before admission',
+        { steps: [{ run: 'echo NODE_OPTIONS=--import=./x.mjs >> "$GITHUB_ENV"' }, ...admitSteps] },
+        '.steps',
+      ],
+      [
+        'another admission script',
+        {
+          steps: admitSteps.map((step) =>
+            step === admitStep
+              ? { ...admitStep, run: 'echo pull-request-id=x >> "$GITHUB_OUTPUT"' }
+              : step,
+          ),
+        },
+        '.steps[3].run',
+      ],
+      [
+        'a checkout at another SHA',
+        { steps: admitSteps.map((step, index) => (index === 1 ? checkout : step)) },
+        '.steps[1].uses',
+      ],
+    ])(
+      'refuses an admit job with %s, because the enqueue job trusts what it admits',
+      (_case, admit, path) => {
+        const content =
+          path === ''
+            ? queue().replace(/ {2}admit:[\s\S]*?(?= {2}enqueue:)/, '')
+            : queue({ admit });
+        expect(queueViolations(content)).toEqual([admitDiffers(path)]);
+      },
+    );
+
+    it.each([
+      ['a step variable', { env: { '${{ secrets.QUEUE_APP_PRIVATE_KEY }}': 'x' }, run: 'env' }],
+      [
+        'an action input',
+        {
+          uses: pinned('actions/checkout'),
+          with: { 'persist-credentials': false, '${{ secrets.QUEUE_APP_PRIVATE_KEY }}': 'x' },
+        },
+      ],
+    ])('refuses the queue key written as the name of %s in another job', (_case, step) => {
+      const steal = queue({
+        jobs: {
+          steal: {
+            'runs-on': 'ubuntu-24.04',
+            environment: 'merge-queue',
+            permissions: {},
+            steps: [step],
+          },
+        },
+      });
+      expect(queueViolations(steal)).toEqual([
+        `merge-queue.yml jobs.steal reads the secrets context; ${noSecretsFix}`,
+      ]);
+    });
+
+    it('refuses the queue key outside the token credentials', () => {
+      const leaked: Step = {
+        ...enqueueStep(),
+        env: { ...queueEnv, GH_TOKEN: '${{ secrets.QUEUE_APP_PRIVATE_KEY }}' },
+      };
+      expect(queueViolations(withSteps(tokenStep, leaked))).toEqual([
+        differs('.steps[1].env.GH_TOKEN'),
+        'merge-queue.yml jobs.enqueue reads the secrets context outside its token step; pass the queue App key only to the token action as its credentials',
+      ]);
+    });
+
+    it('refuses a workflow variable or default shell that would reach the enqueue job', () => {
+      const loads = (name: string) =>
+        `merge-queue.yml sets ${name}; the merge queue job sets only GH_TOKEN and QUEUE_ variables, so no variable can load code into its shell`;
+      expect(
+        queueViolations(
+          queue({ env: { NODE_OPTIONS: '--import=./run.mjs', 'BASH_FUNC_gh%%': '() { true; }' } }),
+        ),
+      ).toEqual([loads('NODE_OPTIONS'), loads('BASH_FUNC_gh%%')]);
+      expect(queueViolations(queue({ env: '${{ fromJSON(inputs.env) }}' }))).toEqual([
+        'merge-queue.yml sets env from an expression; the merge queue job names each variable, so the check can refuse one that loads code into its shell',
+      ]);
+      expect(queueViolations(queue({ defaults: { run: { shell: 'sh' } } }))).toEqual([
+        'merge-queue.yml sets defaults.run.shell to sh; use bash',
       ]);
     });
   });

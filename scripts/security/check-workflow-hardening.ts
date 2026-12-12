@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import process from 'node:process';
 
@@ -29,27 +30,41 @@ const cacheSaveAction = 'actions/cache/save@';
 const checkoutAction = 'actions/checkout@';
 const mainOnlyCacheFix = `restore with actions/cache/restore and save with actions/cache/save under if: ${mainBranchCondition}`;
 const noSecretsFix =
-  'remove the reference, because only the stable release publish job reads its protected environment secrets';
+  'remove the reference, because only the stable release publish job and the merge queue token step read their protected environment secrets';
 const gitleaksScan =
   /(?:^|[\s;&|(])(?:[^\s;&|()]*\/)?gitleaks\s+(?:git|dir|directory|file|detect|protect|stdin)\b.*$/gm;
 const directoryScan =
   /gitleaks\s+(?:dir|directory|file)\b|gitleaks\s+detect\b.*\s--no-git(?=\s|=|$)/;
 const fullRedaction = /\s--redact(?:=100)?(?=\s|$)/;
 const ignoresAllowMarkers = /\s--ignore-gitleaks-allow(?=\s|$)/;
-const secretsContext = /\bsecrets\b/;
+const secretsContext = /\bsecrets\b/i;
 const expressionOpen = '${{';
 const expressionClose = '}}';
 
-type ReleasePublishJob = { readonly job: string; readonly environment: string | undefined };
+type ReleasePublishJob = {
+  readonly kind: 'release-publish';
+  readonly job: string;
+  readonly environment: string | undefined;
+};
+type MergeQueueJob = {
+  readonly kind: 'merge-queue';
+  readonly job: string;
+  readonly admission: string;
+  readonly environment: string;
+};
+type PrivilegedJob = ReleasePublishJob | MergeQueueJob;
 
-const releasePublishJobs = new Map<string, ReleasePublishJob>([
-  ['nightly.yml', { job: 'publish', environment: undefined }],
-  ['release.yml', { job: 'publish', environment: 'stable-release' }],
+const privilegedJobs = new Map<string, PrivilegedJob>([
+  ['nightly.yml', { kind: 'release-publish', job: 'publish', environment: undefined }],
+  ['release.yml', { kind: 'release-publish', job: 'publish', environment: 'stable-release' }],
+  [
+    'merge-queue.yml',
+    { kind: 'merge-queue', job: 'enqueue', admission: 'admit', environment: 'merge-queue' },
+  ],
 ]);
 const releaseWriteScopes = new Set(['contents', 'id-token', 'attestations']);
 const releaseTriggers = new Set(['schedule', 'workflow_dispatch', 'push']);
 const releasePublishActions = ['actions/download-artifact@', 'actions/attest-build-provenance@'];
-const publishEnvironmentVariable = /^(?:GH_TOKEN|RELEASE_[A-Z_]+)$/;
 const publishShell = 'bash';
 const shellVariable = /\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g;
 const shellSyntax = /[$`;&|<>()\\]/;
@@ -58,6 +73,102 @@ const publishCommand = /^(?:set -euo pipefail|cd |sha256sum |gh release create |
 const notesHeredoc = /^cat > "\$RUNNER_TEMP\/[\w.-]+" <<([A-Z]+)$/;
 const publishCommandFix =
   'a job with write access runs only set, cd, lowercase assignments, sha256sum, a cat heredoc of release notes, and gh release create, with no command substitution, pipe, redirection, or command list';
+const queueTrigger = 'workflow_dispatch';
+function pinnedAction(name: string): string {
+  const manifest: unknown = JSON.parse(
+    readFileSync(new URL('./workflow-actions.json', import.meta.url), 'utf8'),
+  );
+  const entry = isMapping(manifest) ? manifest[name] : undefined;
+  if (!isMapping(entry) || typeof entry.sha !== 'string') {
+    throw new Error(`scripts/security/workflow-actions.json has no SHA for ${name}`);
+  }
+  return `${name}@${entry.sha}`;
+}
+
+const tokenAction = 'actions/create-github-app-token';
+const tokenCredentials = new Set(['app-id', 'private-key']);
+const enqueueRun = `set -euo pipefail
+gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"`;
+const queueLabels = new Set(['name', 'timeout-minutes']);
+const queueShapeFix =
+  'the enqueue job needs admit, runs on main in the same run attempt on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD';
+const admitShapeFix =
+  'the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget';
+
+function admitJob(): YamlMapping {
+  return {
+    if: mainBranchCondition,
+    'runs-on': 'ubuntu-24.04',
+    permissions: { contents: 'read', 'pull-requests': 'read', checks: 'read', statuses: 'read' },
+    outputs: {
+      'pull-request-id': '${{ steps.admit.outputs.pull-request-id }}',
+      'run-attempt': '${{ github.run_attempt }}',
+    },
+    steps: [
+      { run: 'echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"' },
+      { uses: pinnedAction('actions/checkout'), with: { 'persist-credentials': false } },
+      { uses: pinnedAction('actions/setup-node'), with: { 'node-version-file': '.nvmrc' } },
+      {
+        id: 'admit',
+        env: {
+          GH_TOKEN: '${{ github.token }}',
+          QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+          QUEUE_HEAD: '${{ inputs.head }}',
+        },
+        run: 'node scripts/ci/queue-admission.ts',
+      },
+      { run: 'node scripts/ci/job-time-budget.ts 5' },
+    ],
+  };
+}
+
+function enqueueJob(environment: string): YamlMapping {
+  return {
+    needs: 'admit',
+    if: `${mainBranchCondition} && needs.admit.outputs.run-attempt == github.run_attempt`,
+    'runs-on': 'ubuntu-24.04',
+    environment,
+    permissions: {},
+    steps: [
+      {
+        id: 'token',
+        uses: pinnedAction(tokenAction),
+        with: {
+          'app-id': '${{ secrets.QUEUE_APP_ID }}',
+          'private-key': '${{ secrets.QUEUE_APP_PRIVATE_KEY }}',
+          'permission-contents': 'write',
+          'permission-merge-queues': 'write',
+          'permission-pull-requests': 'write',
+        },
+      },
+      {
+        env: {
+          GH_TOKEN: '${{ steps.token.outputs.token }}',
+          QUEUE_PULL_REQUEST_ID: '${{ needs.admit.outputs.pull-request-id }}',
+          QUEUE_HEAD: '${{ inputs.head }}',
+        },
+        run: enqueueRun,
+      },
+    ],
+  };
+}
+
+type PrivilegedLimits = {
+  readonly holder: string;
+  readonly variables: RegExp;
+  readonly variableNames: string;
+};
+
+const releaseLimits: PrivilegedLimits = {
+  holder: 'a job with write access',
+  variables: /^(?:GH_TOKEN|RELEASE_[A-Z_]+)$/,
+  variableNames: 'GH_TOKEN and RELEASE_',
+};
+const queueLimits: PrivilegedLimits = {
+  holder: 'the merge queue job',
+  variables: /^(?:GH_TOKEN|QUEUE_[A-Z_]+)$/,
+  variableNames: 'GH_TOKEN and QUEUE_',
+};
 
 function triggerNames(on: unknown): string[] {
   if (typeof on === 'string') return [on];
@@ -126,11 +237,12 @@ function expressionBodies(value: unknown): string[] {
     return items.flatMap(expressionBodies);
   }
   if (isMapping(value)) {
-    return Object.entries(value).flatMap(([key, entry]) =>
-      key === 'if' && typeof entry === 'string' && !entry.includes('${{')
+    return Object.entries(value).flatMap(([key, entry]) => [
+      ...stringExpressions(key),
+      ...(key === 'if' && typeof entry === 'string' && !entry.includes('${{')
         ? [entry]
-        : expressionBodies(entry),
-    );
+        : expressionBodies(entry)),
+    ]);
   }
   return [];
 }
@@ -218,6 +330,73 @@ function defaultShell(container: YamlMapping): unknown {
   return isMapping(run) ? run.shell : undefined;
 }
 
+function variableViolations(env: unknown, where: string, limits: PrivilegedLimits): string[] {
+  if (env !== undefined && !isMapping(env)) {
+    return [
+      `${where} sets env from an expression; ${limits.holder} names each variable, so the check can refuse one that loads code into its shell`,
+    ];
+  }
+  return Object.keys(isMapping(env) ? env : {})
+    .filter((name) => !limits.variables.test(name))
+    .map(
+      (name) =>
+        `${where} sets ${name}; ${limits.holder} sets only ${limits.variableNames} variables, so no variable can load code into its shell`,
+    );
+}
+
+function workflowContainmentViolations(
+  workflow: YamlMapping,
+  file: string,
+  limits: PrivilegedLimits,
+): string[] {
+  const violations: string[] = [];
+  const shell = defaultShell(workflow);
+  if (shell !== undefined && shell !== publishShell) {
+    violations.push(`${file} sets defaults.run.shell to ${shellLabel(shell)}; use ${publishShell}`);
+  }
+  violations.push(...variableViolations(workflow.env, file, limits));
+  return violations;
+}
+
+function containmentViolations(
+  id: string,
+  job: YamlMapping,
+  workflow: YamlMapping,
+  file: string,
+  exception: ReleasePublishJob,
+): string[] {
+  const where = `${file} jobs.${id}`;
+  const violations = workflowContainmentViolations(workflow, file, releaseLimits);
+  const shell = defaultShell(job);
+  if (shell !== undefined && shell !== publishShell) {
+    violations.push(
+      `${where} sets defaults.run.shell to ${shellLabel(shell)}; use ${publishShell}`,
+    );
+  }
+  violations.push(...variableViolations(job.env, where, releaseLimits));
+  if (environmentName(job.environment) !== exception.environment) {
+    violations.push(
+      `${where} must run in ${exception.environment === undefined ? 'no environment' : `the ${exception.environment} environment`}`,
+    );
+  }
+  if ('uses' in job) {
+    violations.push(`${where} calls another workflow; ${releaseLimits.holder} runs its own steps`);
+  }
+  return violations;
+}
+
+function stepContainmentViolations(
+  step: YamlMapping,
+  where: string,
+  limits: PrivilegedLimits,
+): string[] {
+  const violations = variableViolations(step.env, where, limits);
+  if (step.shell !== undefined && step.shell !== publishShell) {
+    violations.push(`${where} runs in shell ${shellLabel(step.shell)}; use ${publishShell}`);
+  }
+  return violations;
+}
+
 function releasePublishViolations(
   id: string,
   job: YamlMapping,
@@ -238,17 +417,6 @@ function releasePublishViolations(
       );
     }
   }
-  const workflowShell = defaultShell(workflow);
-  if (workflowShell !== undefined && workflowShell !== publishShell) {
-    violations.push(
-      `${file} sets defaults.run.shell to ${shellLabel(workflowShell)}; use ${publishShell}`,
-    );
-  }
-  if (environmentName(job.environment) !== exception.environment) {
-    violations.push(
-      `${where} must run in ${exception.environment === undefined ? 'no environment' : `the ${exception.environment} environment`}`,
-    );
-  }
   const steps: readonly unknown[] = Array.isArray(job.steps) ? job.steps : [];
   steps.forEach((step, index) => {
     const uses = isMapping(step) && typeof step.uses === 'string' ? step.uses.toLowerCase() : '';
@@ -261,26 +429,8 @@ function releasePublishViolations(
       violations.push(...publishStepViolations(step, `${where}.steps[${index}]`));
     }
   });
-  violations.push(...publishEnvironmentViolations(job.env, where));
-  const jobShell = defaultShell(job);
-  if (jobShell !== undefined && jobShell !== publishShell) {
-    violations.push(
-      `${where} sets defaults.run.shell to ${shellLabel(jobShell)}; use ${publishShell}`,
-    );
-  }
-  if ('uses' in job) {
-    violations.push(`${where} calls another workflow; a job with write access runs its own steps`);
-  }
+  violations.push(...containmentViolations(id, job, workflow, file, exception));
   return violations;
-}
-
-function publishEnvironmentViolations(env: unknown, where: string): string[] {
-  return Object.keys(isMapping(env) ? env : {})
-    .filter((name) => !publishEnvironmentVariable.test(name))
-    .map(
-      (name) =>
-        `${where} sets ${name}; a job with write access sets only GH_TOKEN and RELEASE_ variables, so no variable can load code into its shell`,
-    );
 }
 
 function shellCommands(script: string): {
@@ -314,11 +464,7 @@ function shellCommands(script: string): {
 }
 
 function publishStepViolations(step: YamlMapping, where: string): string[] {
-  const violations: string[] = [];
-  violations.push(...publishEnvironmentViolations(step.env, where));
-  if (step.shell !== undefined && step.shell !== publishShell) {
-    violations.push(`${where} runs in shell ${shellLabel(step.shell)}; use ${publishShell}`);
-  }
+  const violations = stepContainmentViolations(step, where, releaseLimits);
   if (typeof step.run !== 'string') return violations;
   const { commands, bodies, unterminated } = shellCommands(step.run);
   for (const command of commands) {
@@ -336,6 +482,100 @@ function publishStepViolations(step: YamlMapping, where: string): string[] {
   return violations;
 }
 
+function withoutTokenCredentials(job: YamlMapping): YamlMapping {
+  const reference = pinnedAction(tokenAction);
+  const steps: readonly unknown[] = Array.isArray(job.steps) ? job.steps : [];
+  return {
+    ...job,
+    steps: steps.map((step) =>
+      isMapping(step) && step.uses === reference && isMapping(step.with)
+        ? {
+            ...step,
+            with: Object.fromEntries(
+              Object.entries(step.with).filter(([input]) => !tokenCredentials.has(input)),
+            ),
+          }
+        : step,
+    ),
+  };
+}
+
+function withoutLabels(value: YamlMapping): YamlMapping {
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([key, entry]) =>
+        !queueLabels.has(key) ||
+        !(
+          typeof entry === 'number' ||
+          (typeof entry === 'string' && !entry.includes(expressionOpen))
+        ),
+    ),
+  );
+}
+
+function comparableStep(step: unknown): unknown {
+  if (!isMapping(step)) return step;
+  return {
+    ...withoutLabels(step),
+    ...(typeof step.run === 'string' ? { run: step.run.trimEnd() } : {}),
+  };
+}
+
+function comparableJob(job: unknown): unknown {
+  if (!isMapping(job)) return job;
+  const steps: readonly unknown[] = Array.isArray(job.steps) ? job.steps : [];
+  return Array.isArray(job.steps)
+    ? { ...withoutLabels(job), steps: steps.map(comparableStep) }
+    : withoutLabels(job);
+}
+
+function firstDifference(actual: unknown, expected: unknown, path: string): string | undefined {
+  if (isMapping(expected)) {
+    if (!isMapping(actual)) return path;
+    for (const key of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
+      const found = firstDifference(actual[key], expected[key], `${path}.${key}`);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return path;
+    const items: readonly unknown[] = actual;
+    for (const [index, item] of expected.entries()) {
+      const found = firstDifference(items[index], item, `${path}[${index}]`);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  return actual === expected ? undefined : path;
+}
+
+function mergeQueueViolations(
+  id: string,
+  workflow: YamlMapping,
+  file: string,
+  exception: MergeQueueJob,
+): string[] {
+  const violations: string[] = [];
+  for (const trigger of triggerNames(workflow.on).filter((name) => name !== queueTrigger)) {
+    violations.push(
+      `${file} runs on ${trigger}, so its ${id} job may not read the queue App key; start it only by ${queueTrigger}`,
+    );
+  }
+  violations.push(...workflowContainmentViolations(workflow, file, queueLimits));
+  const jobs: YamlMapping = isMapping(workflow.jobs) ? workflow.jobs : {};
+  for (const [name, expected, fix] of [
+    [id, enqueueJob(exception.environment), queueShapeFix],
+    [exception.admission, admitJob(), admitShapeFix],
+  ] as const) {
+    const found = firstDifference(comparableJob(jobs[name]), expected, `${file} jobs.${name}`);
+    if (found !== undefined) {
+      violations.push(`${found} differs from the one ${name} job this check allows; ${fix}`);
+    }
+  }
+  return violations;
+}
+
 function grantsWrite(permissions: unknown): boolean {
   return isMapping(permissions) && Object.values(permissions).includes('write');
 }
@@ -343,17 +583,28 @@ function grantsWrite(permissions: unknown): boolean {
 function jobViolations(id: string, job: unknown, workflow: YamlMapping, file: string): string[] {
   const where = `${file} jobs.${id}`;
   if (!isMapping(job)) return [`${where} is not a job mapping`];
-  const exception = releasePublishJobs.get(basename(file));
-  const publishJob = exception?.job === id;
+  const exception = privilegedJobs.get(basename(file));
+  const privileged = exception?.job === id ? exception : undefined;
   const violations = permissionViolations(
     job.permissions,
     where,
-    publishJob ? releaseWriteScopes : undefined,
+    privileged?.kind === 'release-publish' ? releaseWriteScopes : undefined,
   );
-  if (publishJob && (grantsWrite(job.permissions) || readsSecrets(job))) {
-    violations.push(...releasePublishViolations(id, job, workflow, file, exception));
-  }
-  if (readsSecrets(job) && !(publishJob && exception.environment !== undefined)) {
+  if (privileged?.kind === 'release-publish') {
+    if (grantsWrite(job.permissions) || readsSecrets(job)) {
+      violations.push(...releasePublishViolations(id, job, workflow, file, privileged));
+    }
+    if (readsSecrets(job) && privileged.environment === undefined) {
+      violations.push(`${where} reads the secrets context; ${noSecretsFix}`);
+    }
+  } else if (privileged?.kind === 'merge-queue') {
+    violations.push(...mergeQueueViolations(id, workflow, file, privileged));
+    if (readsSecrets(withoutTokenCredentials(job))) {
+      violations.push(
+        `${where} reads the secrets context outside its token step; pass the queue App key only to the token action as its credentials`,
+      );
+    }
+  } else if (readsSecrets(job)) {
     violations.push(`${where} reads the secrets context; ${noSecretsFix}`);
   }
   if ('secrets' in job) {
