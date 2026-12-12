@@ -1228,7 +1228,11 @@ const setupDaemonStopRefusal = (
 
 export type SetupRun =
   | { readonly kind: 'stopped'; readonly exitCode: number }
-  | { readonly kind: 'completed'; readonly finish: () => number };
+  | {
+      readonly kind: 'completed';
+      readonly finish: () => number;
+      readonly beforeFailure: () => void;
+    };
 
 type RunSetup = (runtime: IntegrationRuntime) => Effect.Effect<SetupRun, unknown>;
 
@@ -1327,39 +1331,41 @@ const setupUnderSystemLock = (input: {
       if (run.kind === 'stopped') return run.exitCode;
       const passphrase = captured;
       if (passphrase === undefined) return run.finish();
-      const stop = {
-        stateDirectory: host.paths.stateDirectory,
-        waitMilliseconds: runtime.setupDaemonExitWaitMs ?? daemonExitWaitMs,
-      };
-      const stopRefusal = setupDaemonStopRefusal(stop, yield* stopRecordedDaemon(stop));
-      if (stopRefusal !== undefined) {
-        run.finish();
-        runtime.stderr.write(`${stopRefusal}\n`);
-        runtime.setExitCode(integrationExitCodes.protocolError);
-        return integrationExitCodes.protocolError;
-      }
-      giveServiceItsFiles(host, accounts);
-      yield* localWork('Enabling the Stendar service', () =>
-        host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]),
-      );
-      const started = yield* localWork('Starting the Stendar service', () =>
-        startSystemService(host, plan.source === 'passphrase' ? passphrase : undefined),
-      );
-      if (started.kind !== 'started') {
-        run.finish();
-        runtime.stderr.write(
-          `Setup finished, but the Stendar service did not become ready. Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start.\n`,
+      return yield* Effect.gen(function* () {
+        const stop = {
+          stateDirectory: host.paths.stateDirectory,
+          waitMilliseconds: runtime.setupDaemonExitWaitMs ?? daemonExitWaitMs,
+        };
+        const stopRefusal = setupDaemonStopRefusal(stop, yield* stopRecordedDaemon(stop));
+        if (stopRefusal !== undefined) {
+          run.beforeFailure();
+          runtime.stderr.write(`${stopRefusal}\n`);
+          runtime.setExitCode(integrationExitCodes.protocolError);
+          return integrationExitCodes.protocolError;
+        }
+        giveServiceItsFiles(host, accounts);
+        yield* localWork('Enabling the Stendar service', () =>
+          host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]),
         );
-        runtime.setExitCode(integrationExitCodes.protocolError);
-        return integrationExitCodes.protocolError;
-      }
-      const sealing =
-        plan.source === 'unattended'
-          ? yield* localWork('Reading how the unlock key is sealed', () => unlockKeySealing(host))
-          : undefined;
-      runtime.stderr.write(systemSetupFinishedMessage(plan.source));
-      if (sealing === 'host-key') runtime.stderr.write(hostKeyOnlyWarning);
-      return run.finish();
+        const started = yield* localWork('Starting the Stendar service', () =>
+          startSystemService(host, plan.source === 'passphrase' ? passphrase : undefined),
+        );
+        if (started.kind !== 'started') {
+          run.beforeFailure();
+          runtime.stderr.write(
+            `Setup finished, but the Stendar service did not become ready. Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start.\n`,
+          );
+          runtime.setExitCode(integrationExitCodes.protocolError);
+          return integrationExitCodes.protocolError;
+        }
+        const sealing =
+          plan.source === 'unattended'
+            ? yield* localWork('Reading how the unlock key is sealed', () => unlockKeySealing(host))
+            : undefined;
+        runtime.stderr.write(systemSetupFinishedMessage(plan.source));
+        if (sealing === 'host-key') runtime.stderr.write(hostKeyOnlyWarning);
+        return run.finish();
+      }).pipe(Effect.onError(() => Effect.sync(run.beforeFailure)));
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {

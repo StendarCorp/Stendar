@@ -685,6 +685,9 @@ const setupRunOf = (runtime: IntegrationRuntime, end: SetupEnd): SetupRun => {
   if (typeof end !== 'number') {
     return {
       kind: 'completed',
+      beforeFailure: () => {
+        runtime.stderr.write(`${unseenRecoveryCodes}\n`);
+      },
       finish: () =>
         reportCommandFailure(runtime, integrationExitCodes.rejection, unseenRecoveryCodes, {
           requestId: end.requestId,
@@ -693,7 +696,7 @@ const setupRunOf = (runtime: IntegrationRuntime, end: SetupEnd): SetupRun => {
     };
   }
   return end === integrationExitCodes.success
-    ? { kind: 'completed', finish: () => end }
+    ? { kind: 'completed', finish: () => end, beforeFailure: () => undefined }
     : { kind: 'stopped', exitCode: end };
 };
 

@@ -1443,10 +1443,27 @@ const systemSetupRuntime = (
 
 const stopped = (exitCode: number): SetupRun => ({ kind: 'stopped', exitCode });
 
-const completed = (finish: () => number = () => integrationExitCodes.success): SetupRun => ({
+const completed = (): SetupRun => ({
   kind: 'completed',
-  finish,
+  finish: () => integrationExitCodes.success,
+  beforeFailure: () => undefined,
 });
+
+const codesNotShown = 'Enrollment completed, but its recovery codes were never shown.';
+
+const completedWithoutCodes = (setupRuntime: IntegrationRuntime): SetupRun => ({
+  kind: 'completed',
+  finish: () => {
+    setupRuntime.stderr.write(`${codesNotShown}\n`);
+    setupRuntime.setExitCode(integrationExitCodes.rejection);
+    return integrationExitCodes.rejection;
+  },
+  beforeFailure: () => {
+    setupRuntime.stderr.write(`${codesNotShown}\n`);
+  },
+});
+
+const timesIn = (text: string, part: string): number => text.split(part).length - 1;
 
 const setUpSystem = (
   system: FakeSystem,
@@ -1454,7 +1471,7 @@ const setUpSystem = (
   options: {
     readonly recordRun?: (stateDirectory: string) => void;
     readonly exitWaitMs?: number;
-    readonly finish?: (setupRuntime: IntegrationRuntime) => number;
+    readonly codesNotShown?: boolean;
   } = {},
 ) => {
   const recordRun =
@@ -1487,8 +1504,7 @@ const setUpSystem = (
             unlockPassphrase: Buffer.from(fixturePassphrase),
           });
           recordRun(system.paths.stateDirectory);
-          const finish = options.finish;
-          return finish === undefined ? completed() : completed(() => finish(setupRuntime));
+          return options.codesNotShown === true ? completedWithoutCodes(setupRuntime) : completed();
         }),
       { requested: 'passphrase', choose: Effect.succeed('passphrase') },
     ),
@@ -1523,15 +1539,8 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
   it('stops the daemon that setup started, enables and starts the service, and only then reports the exit and message of an enrollment that finished without showing its recovery codes', async () => {
     const system = installedSystem();
     const daemon = await setupDaemonChild('clearInterval(keepAlive);');
-    const codesNotShown = 'Enrollment completed, but its recovery codes were never shown.';
 
-    const setup = setUpSystem(system, daemon, {
-      finish: (setupRuntime) => {
-        setupRuntime.stderr.write(`${codesNotShown}\n`);
-        setupRuntime.setExitCode(integrationExitCodes.rejection);
-        return integrationExitCodes.rejection;
-      },
-    });
+    const setup = setUpSystem(system, daemon, { codesNotShown: true });
 
     expect(await setup.finished).toBe(integrationExitCodes.rejection);
     expect(readDaemonRunRecord(system.paths.stateDirectory)).toMatchObject({
@@ -1545,6 +1554,43 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     const finished = setup.stderr().indexOf(systemSetupFinishedMessage('passphrase'));
     expect(finished).toBeGreaterThanOrEqual(0);
     expect(setup.stderr().indexOf(codesNotShown)).toBeGreaterThan(finished);
+  });
+
+  it('fails with the error naming the step, and says once that the recovery codes were never shown, when enabling the service fails after an enrollment that never showed them', async () => {
+    const installed = installedSystem();
+    const system: FakeSystem = {
+      ...installed,
+      host: {
+        ...installed.host,
+        run: async (command, args, input) => {
+          if (command === 'systemctl' && args[0] === 'enable') {
+            throw new Error('systemctl is not responding');
+          }
+          return installed.host.run(command, args, input);
+        },
+      },
+    };
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+
+    const setup = setUpSystem(system, daemon, { codesNotShown: true });
+
+    await expect(setup.finished).rejects.toThrow(
+      'Enabling the Stendar service failed: systemctl is not responding',
+    );
+    expect(timesIn(setup.stderr(), codesNotShown)).toBe(1);
+    expect(serviceTurnedOn(installed)).toEqual([]);
+  });
+
+  it('exits as a protocol error and says once each that the service did not become ready and that the recovery codes were never shown, when the service fails to start after an enrollment that never showed them', async () => {
+    const system = installedSystem();
+    system.starts = () => 'failed';
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+
+    const setup = setUpSystem(system, daemon, { codesNotShown: true });
+
+    expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+    expect(timesIn(setup.stderr(), codesNotShown)).toBe(1);
+    expect(timesIn(setup.stderr(), 'the Stendar service did not become ready')).toBe(1);
   });
 
   it('neither enables nor starts the service, names the process and says how to stop it, when the daemon that setup started still runs after the stop wait', async () => {
