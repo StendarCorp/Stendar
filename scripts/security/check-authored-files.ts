@@ -18,7 +18,7 @@ import {
   type Scalar,
 } from 'yaml';
 import { ModulesError, modulesPath, ownershipFailures, readModules } from '../ci/modules.ts';
-import { checkInternalReferences, readTrackedText } from './internal-references.ts';
+import { checkInternalReferences } from './internal-references.ts';
 import {
   type AuthoredFileClassification,
   classifyAuthoredFilePath,
@@ -38,7 +38,14 @@ import {
 import { scanCComments } from './c-comment-scanner.ts';
 import { scanCssComments } from './css-comment-scanner.ts';
 import { scanTlaComments } from './tla-comment-scanner.ts';
-import { checkRepositoryPersonalEmailAddresses } from './personal-email-addresses.ts';
+import { findPersonalEmailAddresses } from './personal-email-addresses.ts';
+import {
+  decodeUtf8,
+  encodingCompliantPath,
+  readTrackedFile,
+  type TrackedText,
+  unreadableTrackedFile,
+} from './tracked-text.ts';
 
 type JsonRecord = { readonly [key: string]: unknown };
 
@@ -47,6 +54,7 @@ export type AuthoredFileFinding = {
   readonly line?: number;
   readonly message: string;
   readonly compliantPath: string;
+  readonly notText?: true;
   readonly suppressionDirective?: string;
   readonly suppressionOnly?: boolean;
 };
@@ -140,8 +148,6 @@ const gitleaksAllowCompliantPath =
   'remove the gitleaks allow marker; list a synthetic fixture in scripts/security/secret-path-policy.json instead';
 const jsonlLimitCompliantPath =
   'split the JSONL data so each file and record stays within the scan limits';
-const encodingCompliantPath = 'save the file as UTF-8 text with no NUL characters';
-const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const typeScriptLineCommentDirective =
   /^\/?\s*@(?:(ts-expect-error|ts-ignore)|(ts-nocheck)(?=[\s:]|$))/u;
 const typeScriptBlockCommentDirective = /^[/*]*\s*@(ts-expect-error|ts-ignore)/u;
@@ -728,6 +734,7 @@ function scanFormatFindings({
           line,
           message: `${file}:${line}:${column}: cannot prove zero comments in a file that holds a NUL character, as UTF-16 text read as UTF-8 does. Fix: ${encodingCompliantPath}.`,
           compliantPath: encodingCompliantPath,
+          notText: true,
         },
       ],
     };
@@ -929,19 +936,17 @@ function decodeAuthoredText({
 }):
   | { readonly kind: 'text'; readonly source: string }
   | { readonly kind: 'refused'; readonly finding: AuthoredFileFinding } {
-  try {
-    return { kind: 'text', source: strictUtf8.decode(bytes) };
-  } catch (cause) {
-    if (!(cause instanceof TypeError)) throw cause;
-    return {
-      kind: 'refused',
-      finding: {
-        file,
-        message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
-        compliantPath: encodingCompliantPath,
-      },
-    };
-  }
+  const decoded = decodeUtf8(bytes);
+  if (decoded.kind === 'text') return decoded;
+  return {
+    kind: 'refused',
+    finding: {
+      file,
+      message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
+      compliantPath: encodingCompliantPath,
+      notText: true,
+    },
+  };
 }
 
 function scanAuthoredFiles({
@@ -994,6 +999,18 @@ export type AuthoredFilesResult = {
   unsupportedFormats: AuthoredFileScan['unsupportedFormats'];
 };
 
+const scanResult = ({
+  findings,
+  categories,
+  scanned,
+  unsupportedFormats,
+}: AuthoredFileScan): AuthoredFilesResult => ({
+  failures: findings.map((finding) => finding.message),
+  categories,
+  scanned,
+  unsupportedFormats,
+});
+
 export function checkAuthoredFiles({
   files,
   readBytes,
@@ -1001,16 +1018,7 @@ export function checkAuthoredFiles({
   readonly files: readonly string[];
   readonly readBytes: (file: string) => Uint8Array;
 }): AuthoredFilesResult {
-  const { findings, categories, scanned, unsupportedFormats } = scanAuthoredFiles({
-    files,
-    readBytes,
-  });
-  return {
-    failures: findings.map((finding) => finding.message),
-    categories,
-    scanned,
-    unsupportedFormats,
-  };
+  return scanResult(scanAuthoredFiles({ files, readBytes }));
 }
 
 function markdownPlacementGuidance(policy: MarkdownPlacementPolicy): string {
@@ -1076,21 +1084,39 @@ function repositoryModuleFailures(repoRoot: string, files: readonly string[]): s
 export function checkRepositoryAuthoredFiles(): AuthoredFilesResult {
   const repoRoot = resolve(dirname(scriptPath), '../..');
   const files = trackedRepositoryFiles(repoRoot);
-  const result = checkAuthoredFiles({
+  const scan = scanAuthoredFiles({
     files,
     readBytes: (file) => readRepositoryBytes(repoRoot, file),
   });
-  const moduleFailures = repositoryModuleFailures(repoRoot, files);
-  const addressFailures = checkRepositoryPersonalEmailAddresses(repoRoot);
-  const referenceFailures = checkInternalReferences({
-    files,
-    readSource: (file) => readTrackedText(repoRoot, file),
-  });
+  const refusedText = new Set(
+    scan.findings.filter((finding) => finding.notText).map((finding) => finding.file),
+  );
+  const readTextOnce = (file: string): TrackedText => {
+    try {
+      return readTrackedFile({ repoRoot, file });
+    } catch (cause) {
+      return { kind: 'refused', failure: unreadableTrackedFile({ file, cause }) };
+    }
+  };
+  const texts = new Map<string, TrackedText>();
+  const readSource = (file: string): string | undefined => {
+    if (refusedText.has(file)) return undefined;
+    const text = texts.get(file) ?? readTextOnce(file);
+    texts.set(file, text);
+    return text.kind === 'text' ? text.source : undefined;
+  };
+  const addressFailures = findPersonalEmailAddresses({ files, readSource });
+  const referenceFailures = checkInternalReferences({ files, readSource });
+  const textFailures = [...texts.values()].flatMap((text) =>
+    text.kind === 'refused' ? [text.failure] : [],
+  );
+  const result = scanResult(scan);
   return {
     ...result,
     failures: [
       ...result.failures,
-      ...moduleFailures,
+      ...repositoryModuleFailures(repoRoot, files),
+      ...textFailures,
       ...addressFailures,
       ...referenceFailures,
       ...checkMarkdownPlacement({ files }),
