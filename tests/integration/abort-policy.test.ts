@@ -62,6 +62,18 @@ const listeners = [
     'export const watch = (signal: AbortSignal, input: [string, () => void]) => signal.addEventListener(...input);',
   ],
   [
+    'an events waiter whose event comes from a spread tuple',
+    "import { once } from 'node:events';\nexport const stopped = (signal: AbortSignal) => once(...([signal, 'abort'] as const));",
+  ],
+  [
+    'an events once taken off the module namespace',
+    "import * as events from 'node:events';\nconst wait = events.once;\nexport const stopped = (signal: AbortSignal) => wait(signal, 'abort');",
+  ],
+  [
+    'an events once destructured from the default import',
+    "import events from 'node:events';\nconst { once: wait } = events;\nexport const stopped = (signal: AbortSignal) => wait(signal, 'abort');",
+  ],
+  [
     'an addEventListener kept as a value',
     "export const watch = (signal: AbortSignal, stop: () => void) => EventTarget.prototype.addEventListener.call(signal, 'abort', stop);",
   ],
@@ -98,9 +110,10 @@ describe('integration: abort listeners also run for a signal that already aborte
   it('accepts addAbortListener and listeners for other events', () => {
     const result = lintSource(
       [
-        "import { addAbortListener, once } from 'node:events';",
+        "import events, { addAbortListener, once } from 'node:events';",
         'export const watch = (signal: AbortSignal, stop: () => void) => addAbortListener(signal, stop);',
         "export const closed = (stream: NodeJS.EventEmitter) => once(stream, 'close');",
+        "export const ended = (stream: NodeJS.EventEmitter) => events.once(stream, 'end');",
         "export const data = (stream: NodeJS.ReadableStream, seen: () => void) => stream.on('data', seen);",
         "export const typed = (target: EventTarget, seen: () => void) => target.addEventListener('message', seen);",
         'export const removed = (signal: AbortSignal, stop: () => void) => {',

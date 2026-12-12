@@ -1,4 +1,4 @@
-import type { Node, Plugin, Variable } from './plugin-api.ts';
+import type { Node, NodeOf, Plugin, Variable } from './plugin-api.ts';
 import {
   binding,
   memberName,
@@ -46,21 +46,44 @@ const plugin: Plugin = {
           else if (name === undefined && unreadable)
             report(node, `${label} with an event name this rule cannot read`);
         };
+        const eventsModule = (node: Node | null | undefined) => {
+          const current = unwrapped(node);
+          if (current?.type !== 'Identifier') return false;
+          const variable = binding(current, sourceCode);
+          return variable !== undefined && eventNamespaces.has(variable);
+        };
+        const namespaceWaiter = (node: Node | null | undefined) => {
+          const current = unwrapped(node);
+          return (
+            current?.type === 'MemberExpression' &&
+            eventsModule(current.object) &&
+            emitterWaiters.has(memberName(current, sourceCode))
+          );
+        };
         const boundWaiter = (callee: Node) => {
           const current = unwrapped(callee);
           if (current?.type === 'Identifier') {
             const variable = binding(current, sourceCode);
             return variable !== undefined && waiterBindings.has(variable);
           }
-          if (current?.type !== 'MemberExpression') return false;
-          const object = unwrapped(current.object);
-          if (object?.type !== 'Identifier') return false;
-          const variable = binding(object, sourceCode);
-          return (
-            variable !== undefined &&
-            eventNamespaces.has(variable) &&
-            emitterWaiters.has(memberName(current, sourceCode))
-          );
+          return namespaceWaiter(current);
+        };
+        const argumentAt = (input: { node: NodeOf<'CallExpression'>; index: number }) => {
+          const { node, index } = input;
+          const spread = node.arguments
+            .slice(0, index + 1)
+            .find((argument) => argument.type === 'SpreadElement');
+          return spread ?? node.arguments[index];
+        };
+        const destructuredFrom = (pattern: Node) => {
+          const parent = pattern.parent;
+          if (parent?.type === 'VariableDeclarator' && parent.id === pattern) return parent.init;
+          if (
+            (parent?.type === 'AssignmentExpression' || parent?.type === 'AssignmentPattern') &&
+            parent.left === pattern
+          )
+            return parent.right;
+          return undefined;
         };
         const calleeName = (callee: Node): string | null | undefined => {
           const current = unwrapped(callee);
@@ -91,14 +114,14 @@ const plugin: Plugin = {
             if (name === 'addEventListener')
               checkEvent({
                 node,
-                event: node.arguments[0],
+                event: argumentAt({ node, index: 0 }),
                 label: 'an addEventListener',
                 unreadable: true,
               });
             else if (boundWaiter(node.callee))
               checkEvent({
                 node,
-                event: node.arguments[1],
+                event: argumentAt({ node, index: 1 }),
                 label: 'an events waiter',
                 unreadable: true,
               });
@@ -111,8 +134,11 @@ const plugin: Plugin = {
               });
           },
           MemberExpression(node) {
-            if (memberName(node, sourceCode) === 'addEventListener' && !called(node))
+            if (called(node)) return;
+            if (memberName(node, sourceCode) === 'addEventListener')
               report(node, 'an addEventListener kept as a value');
+            else if (namespaceWaiter(node))
+              report(node, `the events ${String(memberName(node, sourceCode))} kept as a value`);
           },
           Property(node) {
             if (node.parent?.type !== 'ObjectPattern') return;
@@ -122,6 +148,8 @@ const plugin: Plugin = {
                 : staticString(node.key, sourceCode);
             if (key === 'addEventListener')
               report(node, 'an addEventListener taken out of its target');
+            else if (emitterWaiters.has(key) && eventsModule(destructuredFrom(node.parent)))
+              report(node, `the events ${String(key)} taken out of the events module`);
           },
           'Identifier:exit'(node) {
             if (!valueReference(node) || called(node)) return;
