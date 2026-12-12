@@ -74,15 +74,26 @@ const notesHeredoc = /^cat > "\$RUNNER_TEMP\/[\w.-]+" <<([A-Z]+)$/;
 const publishCommandFix =
   'a job with write access runs only set, cd, lowercase assignments, sha256sum, a cat heredoc of release notes, and gh release create, with no command substitution, pipe, redirection, or command list';
 const queueTrigger = 'workflow_dispatch';
+const actionSha = /^[0-9a-f]{40}$/;
+
+export function actionPin(manifest: unknown, name: string): string {
+  const entry = isMapping(manifest) ? manifest[name] : undefined;
+  if (!isMapping(entry)) {
+    throw new Error(`scripts/security/workflow-actions.json has no entry for ${name}`);
+  }
+  if (typeof entry.sha !== 'string' || !actionSha.test(entry.sha)) {
+    throw new Error(
+      `scripts/security/workflow-actions.json pins ${name} to ${JSON.stringify(entry.sha)}, not a full lowercase 40-character commit SHA`,
+    );
+  }
+  return `${name}@${entry.sha}`;
+}
+
 function pinnedAction(name: string): string {
   const manifest: unknown = JSON.parse(
     readFileSync(new URL('./workflow-actions.json', import.meta.url), 'utf8'),
   );
-  const entry = isMapping(manifest) ? manifest[name] : undefined;
-  if (!isMapping(entry) || typeof entry.sha !== 'string') {
-    throw new Error(`scripts/security/workflow-actions.json has no SHA for ${name}`);
-  }
-  return `${name}@${entry.sha}`;
+  return actionPin(manifest, name);
 }
 
 const tokenAction = 'actions/create-github-app-token';

@@ -8,6 +8,7 @@ import { dump } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 
 import {
+  actionPin,
   findWorkflowHardeningViolations,
   findWorkflowViolations,
   outsideTextTriggers,
@@ -571,11 +572,57 @@ describe('workflow hardening check', () => {
     });
   });
 
+  describe('action manifest pin', () => {
+    const sha = 'f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc';
+
+    it('names an action at its full manifest SHA', () => {
+      expect(
+        actionPin(
+          { 'actions/create-github-app-token': { version: 'v3.4.0', sha } },
+          'actions/create-github-app-token',
+        ),
+      ).toBe(`actions/create-github-app-token@${sha}`);
+    });
+
+    it.each([
+      [
+        'a manifest that is not a mapping',
+        ['actions/checkout'],
+        'has no entry for actions/checkout',
+      ],
+      ['a missing entry', {}, 'has no entry for actions/checkout'],
+      [
+        'an entry that is not a mapping',
+        { 'actions/checkout': sha },
+        'has no entry for actions/checkout',
+      ],
+      [
+        'a missing SHA',
+        { 'actions/checkout': { version: 'v7.0.1' } },
+        'pins actions/checkout to undefined',
+      ],
+      ['an empty SHA', { 'actions/checkout': { sha: '' } }, 'pins actions/checkout to ""'],
+      [
+        'a short SHA',
+        { 'actions/checkout': { sha: sha.slice(0, 12) } },
+        `pins actions/checkout to "${sha.slice(0, 12)}"`,
+      ],
+      [
+        'an uppercase SHA',
+        { 'actions/checkout': { sha: sha.toUpperCase() } },
+        `pins actions/checkout to "${sha.toUpperCase()}"`,
+      ],
+      ['a tag', { 'actions/checkout': { sha: 'v7.0.1' } }, 'pins actions/checkout to "v7.0.1"'],
+    ])('refuses %s instead of pinning to it', (_case, manifest, message) => {
+      expect(() => actionPin(manifest, 'actions/checkout')).toThrow(message);
+    });
+  });
+
   describe('merge queue job', () => {
-    const manifest = JSON.parse(
+    const manifest: unknown = JSON.parse(
       readFileSync(new URL('./workflow-actions.json', import.meta.url), 'utf8'),
-    ) as Record<string, { sha: string }>;
-    const pinned = (name: string) => `${name}@${manifest[name]?.sha ?? ''}`;
+    );
+    const pinned = (name: string) => actionPin(manifest, name);
     const tokenStep: Step = {
       name: 'Token',
       id: 'token',

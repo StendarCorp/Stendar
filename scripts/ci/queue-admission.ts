@@ -17,7 +17,9 @@ export type PullRequestFacts = {
   readonly merged: boolean;
   readonly draft: boolean;
   readonly head: string;
+  readonly headRepositoryId: number | undefined;
   readonly base: string;
+  readonly baseRepositoryId: number;
   readonly authorAssociation: string;
   readonly labels: readonly string[];
 };
@@ -53,21 +55,16 @@ const pullRequestNumber = /^[1-9][0-9]{0,9}$/;
 const pullRequestNodeId = /^PR_[A-Za-z0-9_-]+$/;
 
 function passes(check: RequiredCheck, facts: QueueFacts): boolean {
-  const runs = facts.checkRuns
-    .filter(
-      (candidate) =>
-        candidate.name === check.context &&
-        (check.appId === undefined || candidate.appId === check.appId),
-    )
-    .map((candidate) => candidate.conclusion === 'success');
-  const statuses =
+  const runs = facts.checkRuns.filter((candidate) => candidate.name === check.context);
+  const statuses = facts.statuses.filter((candidate) => candidate.context === check.context);
+  const everyResultPassed =
+    runs.every((candidate) => candidate.conclusion === 'success') &&
+    statuses.every((candidate) => candidate.state === 'success');
+  const qualifying =
     check.appId === undefined
-      ? facts.statuses
-          .filter((candidate) => candidate.context === check.context)
-          .map((candidate) => candidate.state === 'success')
-      : [];
-  const results = [...runs, ...statuses];
-  return results.length > 0 && results.every(Boolean);
+      ? runs.length + statuses.length
+      : runs.filter((candidate) => candidate.appId === check.appId).length;
+  return everyResultPassed && qualifying > 0;
 }
 
 export function admit(request: QueueRequest, facts: QueueFacts): Admission {
@@ -89,6 +86,14 @@ export function admit(request: QueueRequest, facts: QueueFacts): Admission {
   if (pullRequest.base !== queueBranch) {
     reasons.push(
       `pull request ${request.pullRequest} targets ${pullRequest.base}; only pull requests into ${queueBranch} use the merge queue`,
+    );
+  }
+  if (
+    pullRequest.headRepositoryId === undefined ||
+    pullRequest.headRepositoryId !== pullRequest.baseRepositoryId
+  ) {
+    reasons.push(
+      `pull request ${request.pullRequest} ${pullRequest.headRepositoryId === undefined ? 'has no source repository that GitHub can name' : 'comes from another repository'}; only a branch in this repository is queued, and a maintainer re-makes an outside change in their own pull request`,
     );
   }
   if (pullRequest.head !== request.head) {
@@ -176,12 +181,23 @@ function flag(value: unknown, where: string): boolean {
   return value;
 }
 
-function optionalId(value: unknown, where: string): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
-    throw new TypeError(`${where} is not an integer`);
+function positiveId(value: unknown, where: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(`${where} is not a positive integer`);
   }
   return value;
+}
+
+function count(value: unknown, where: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`${where} is not a count`);
+  }
+  return value;
+}
+
+function optionalId(value: unknown, where: string): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  return positiveId(value, where);
 }
 
 const accessLevels: readonly ActorAccess[] = [
@@ -216,13 +232,23 @@ export function parsePullRequest(body: unknown): PullRequestFacts {
   if (!pullRequestNodeId.test(id)) {
     throw new TypeError(`the pull request node id ${JSON.stringify(id)} is not a pull request id`);
   }
+  const head = fields(pull.head, 'the pull request head');
+  const base = fields(pull.base, 'the pull request base');
   return {
     id,
     state,
     merged: flag(pull.merged, 'the pull request merged flag'),
     draft: flag(pull.draft, 'the pull request draft flag'),
-    head: text(fields(pull.head, 'the pull request head').sha, 'the pull request head SHA'),
-    base: text(fields(pull.base, 'the pull request base').ref, 'the pull request base branch'),
+    head: text(head.sha, 'the pull request head SHA'),
+    headRepositoryId:
+      head.repo === null || head.repo === undefined
+        ? undefined
+        : positiveId(fields(head.repo, 'the head repository').id, 'the head repository id'),
+    base: text(base.ref, 'the pull request base branch'),
+    baseRepositoryId: positiveId(
+      fields(base.repo, 'the base repository').id,
+      'the base repository id',
+    ),
     authorAssociation: text(pull.author_association, 'the pull request author association'),
     labels: list(pull.labels, 'the pull request labels').map((label) =>
       text(fields(label, 'a pull request label').name, 'a pull request label name'),
@@ -230,8 +256,8 @@ export function parsePullRequest(body: unknown): PullRequestFacts {
   };
 }
 
-export function parseRequiredChecks(body: unknown): RequiredCheck[] {
-  return list(body, 'the branch rules')
+export function parseRequiredChecks(rules: readonly unknown[]): RequiredCheck[] {
+  return rules
     .map((rule) => fields(rule, 'a branch rule'))
     .filter((rule) => rule.type === 'required_status_checks')
     .flatMap((rule) =>
@@ -249,8 +275,8 @@ export function parseRequiredChecks(body: unknown): RequiredCheck[] {
     });
 }
 
-export function parseCheckRuns(body: unknown): CheckRun[] {
-  return list(fields(body, 'the check runs').check_runs, 'the check run list').map((entry) => {
+export function parseCheckRuns(entries: readonly unknown[]): CheckRun[] {
+  return entries.map((entry) => {
     const run = fields(entry, 'a check run');
     const app = run.app === null || run.app === undefined ? undefined : fields(run.app, 'its app');
     return {
@@ -261,8 +287,8 @@ export function parseCheckRuns(body: unknown): CheckRun[] {
   });
 }
 
-export function parseStatuses(body: unknown): CommitStatus[] {
-  return list(fields(body, 'the combined status').statuses, 'the status list').map((entry) => {
+export function parseStatuses(entries: readonly unknown[]): CommitStatus[] {
+  return entries.map((entry) => {
     const status = fields(entry, 'a commit status');
     return {
       context: text(status.context, 'a status context'),
@@ -278,6 +304,61 @@ function expectOk(response: GitHubResponse, what: string): unknown {
   return response.body;
 }
 
+const pageSize = 100;
+const pageLimit = 10;
+
+type Page = { readonly items: readonly unknown[]; readonly total: number | undefined };
+
+async function readEveryPage(
+  github: GitHubReader,
+  path: string,
+  what: string,
+  page: (body: unknown) => Page,
+): Promise<unknown[]> {
+  const items: unknown[] = [];
+  let total: number | undefined;
+  for (let number = 1; number <= pageLimit; number += 1) {
+    const read = page(
+      expectOk(
+        await github.get(
+          `${path}${path.includes('?') ? '&' : '?'}per_page=${pageSize}&page=${number}`,
+        ),
+        what,
+      ),
+    );
+    items.push(...read.items);
+    if (read.total === undefined) {
+      if (read.items.length < pageSize) return items;
+      continue;
+    }
+    if (total !== undefined && read.total !== total) {
+      throw new Error(
+        `GitHub counted ${total} and then ${read.total} ${what} while admission read them; admission needs one complete list`,
+      );
+    }
+    total = read.total;
+    if (items.length === total) return items;
+    if (items.length > total || read.items.length < pageSize) {
+      throw new Error(
+        `GitHub listed ${items.length} of the ${total} ${what}; admission needs the complete list`,
+      );
+    }
+  }
+  throw new Error(
+    `GitHub listed more than ${pageSize * pageLimit} ${what}; admission reads at most ${pageLimit} pages and needs the complete list`,
+  );
+}
+
+function counted(key: string, where: string): (body: unknown) => Page {
+  return (body) => {
+    const page = fields(body, where);
+    return {
+      items: list(page[key], `${where} ${key}`),
+      total: count(page.total_count, `${where} total count`),
+    };
+  };
+}
+
 export async function readQueueFacts(
   github: GitHubReader,
   repository: string,
@@ -287,18 +368,31 @@ export async function readQueueFacts(
   const [access, pull, rules, statuses] = await Promise.all([
     github.get(`${repo}/collaborators/${encodeURIComponent(request.actor)}/permission`),
     github.get(`${repo}/pulls/${request.pullRequest}`),
-    github.get(`${repo}/rules/branches/${queueBranch}?per_page=100`),
-    github.get(`${repo}/commits/${request.head}/status?per_page=100`),
+    readEveryPage(
+      github,
+      `${repo}/rules/branches/${queueBranch}`,
+      `rules of ${queueBranch}`,
+      (body) => ({
+        items: list(body, `the rules of ${queueBranch}`),
+        total: undefined,
+      }),
+    ),
+    readEveryPage(
+      github,
+      `${repo}/commits/${request.head}/status`,
+      `statuses of ${request.head}`,
+      counted('statuses', 'the combined status'),
+    ),
   ]);
-  const requiredChecks = parseRequiredChecks(expectOk(rules, `the rules of ${queueBranch}`));
+  const requiredChecks = parseRequiredChecks(rules);
   const runs = await Promise.all(
     requiredChecks.map(async (check) =>
       parseCheckRuns(
-        expectOk(
-          await github.get(
-            `${repo}/commits/${request.head}/check-runs?check_name=${encodeURIComponent(check.context)}&filter=latest&per_page=100`,
-          ),
-          `the ${check.context} check runs`,
+        await readEveryPage(
+          github,
+          `${repo}/commits/${request.head}/check-runs?check_name=${encodeURIComponent(check.context)}&filter=latest`,
+          `${check.context} check runs`,
+          counted('check_runs', 'the check runs'),
         ),
       ),
     ),
@@ -308,7 +402,7 @@ export async function readQueueFacts(
     pullRequest: parsePullRequest(expectOk(pull, `pull request ${request.pullRequest}`)),
     requiredChecks,
     checkRuns: runs.flat(),
-    statuses: parseStatuses(expectOk(statuses, `the statuses of ${request.head}`)),
+    statuses: parseStatuses(statuses),
   };
 }
 

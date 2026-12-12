@@ -23,7 +23,9 @@ const ready: QueueFacts = {
     merged: false,
     draft: false,
     head: reviewed,
+    headRepositoryId: 7,
     base: 'main',
+    baseRepositoryId: 7,
     authorAssociation: 'MEMBER',
     labels: [],
   },
@@ -128,6 +130,58 @@ describe('merge queue admission', () => {
     ]);
   });
 
+  it.each([
+    [
+      'a commit status with its name failed',
+      { statuses: [...ready.statuses, { context: 'Pull request checks', state: 'failure' }] },
+    ],
+    [
+      'a commit status with its name is pending',
+      { statuses: [...ready.statuses, { context: 'Pull request checks', state: 'pending' }] },
+    ],
+    [
+      'a check run with its name from another app failed',
+      {
+        checkRuns: [
+          ...ready.checkRuns,
+          { name: 'Pull request checks', appId: 1, conclusion: 'failure' },
+        ],
+      },
+    ],
+  ] as const)(
+    'refuses a required check pinned to an app when its run from that app passed but %s',
+    (_case, change) => {
+      expect(reasons({ ...ready, ...change })).toEqual([
+        `required check Pull request checks has not passed at ${reviewed}; wait for it to succeed, or fix the change and review the new head`,
+      ]);
+    },
+  );
+
+  it('admits a required check pinned to an app when every run and status with its name passed', () => {
+    expect(
+      admit(request, {
+        ...ready,
+        checkRuns: [
+          ...ready.checkRuns,
+          { name: 'Pull request checks', appId: 1, conclusion: 'success' },
+        ],
+        statuses: [...ready.statuses, { context: 'Pull request checks', state: 'success' }],
+      }),
+    ).toEqual({ kind: 'admitted', pullRequestId: 'PR_kwDOexample42' });
+  });
+
+  it('refuses a pull request from a branch in another repository, whoever wrote it', () => {
+    expect(reasons(withPullRequest({ headRepositoryId: 8 }))).toEqual([
+      'pull request 42 comes from another repository; only a branch in this repository is queued, and a maintainer re-makes an outside change in their own pull request',
+    ]);
+  });
+
+  it('refuses a pull request whose source repository GitHub cannot name, such as a deleted fork', () => {
+    expect(reasons(withPullRequest({ headRepositoryId: undefined }))).toEqual([
+      'pull request 42 has no source repository that GitHub can name; only a branch in this repository is queued, and a maintainer re-makes an outside change in their own pull request',
+    ]);
+  });
+
   it('refuses a pull request whose required commit status is pending', () => {
     expect(reasons({ ...ready, statuses: [{ context: 'license/cla', state: 'pending' }] })).toEqual(
       [
@@ -199,8 +253,8 @@ describe('merge queue facts from the GitHub REST API', () => {
     state: 'open',
     merged: false,
     draft: false,
-    head: { sha: reviewed, ref: 'feat/queue' },
-    base: { ref: 'main' },
+    head: { sha: reviewed, ref: 'feat/queue', repo: { id: 7, full_name: 'owner/repo' } },
+    base: { ref: 'main', repo: { id: 7, full_name: 'owner/repo' } },
     author_association: 'OWNER',
     labels: [{ name: 'enhancement' }],
   };
@@ -228,26 +282,32 @@ describe('merge queue facts from the GitHub REST API', () => {
     };
   }
 
+  const page = (path: string, number = 1) =>
+    `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${number}`;
+  const statusPath = `/repos/owner/repo/commits/${reviewed}/status`;
+  const runsPath = `/repos/owner/repo/commits/${reviewed}/check-runs?check_name=Pull%20request%20checks&filter=latest`;
+  const claRunsPath = `/repos/owner/repo/commits/${reviewed}/check-runs?check_name=license%2Fcla&filter=latest`;
+  const rulesPath = '/repos/owner/repo/rules/branches/main';
+  const passingRun = {
+    name: 'Pull request checks',
+    conclusion: 'success',
+    app: { id: actionsApp },
+  };
+
   const responses = {
     '/repos/owner/repo/collaborators/maintainer/permission': ok({
       permission: 'write',
       role_name: 'maintain',
     }),
     '/repos/owner/repo/pulls/42': ok(pullRequest),
-    '/repos/owner/repo/rules/branches/main?per_page=100': ok(rules),
-    [`/repos/owner/repo/commits/${reviewed}/status?per_page=100`]: ok({
+    [page(rulesPath)]: ok(rules),
+    [page(statusPath)]: ok({
       state: 'success',
+      total_count: 1,
       statuses: [{ context: 'license/cla', state: 'success' }],
     }),
-    [`/repos/owner/repo/commits/${reviewed}/check-runs?check_name=Pull%20request%20checks&filter=latest&per_page=100`]:
-      ok({
-        total_count: 1,
-        check_runs: [
-          { name: 'Pull request checks', conclusion: 'success', app: { id: actionsApp } },
-        ],
-      }),
-    [`/repos/owner/repo/commits/${reviewed}/check-runs?check_name=license%2Fcla&filter=latest&per_page=100`]:
-      ok({ total_count: 0, check_runs: [] }),
+    [page(runsPath)]: ok({ total_count: 1, check_runs: [passingRun] }),
+    [page(claRunsPath)]: ok({ total_count: 0, check_runs: [] }),
   };
 
   it('reads the pull request, the dispatcher, the ruleset checks and the results at the reviewed head into facts that admit it', async () => {
@@ -287,6 +347,118 @@ describe('merge queue facts from the GitHub REST API', () => {
         request,
       ),
     ).rejects.toThrow('GitHub answered 403 when reading pull request 42');
+  });
+
+  it('reads the head repository so that a pull request from a fork is refused', async () => {
+    const facts = await readQueueFacts(
+      reader({
+        ...responses,
+        '/repos/owner/repo/pulls/42': ok({
+          ...pullRequest,
+          head: { ...pullRequest.head, repo: { id: 8, full_name: 'outsider/repo' } },
+        }),
+      }),
+      repository,
+      request,
+    );
+
+    expect(admit(request, facts).kind).toBe('refused');
+    expect(facts.pullRequest.headRepositoryId).toBe(8);
+  });
+
+  it('reads a deleted source repository as unnamed, so admission refuses it', async () => {
+    const facts = await readQueueFacts(
+      reader({
+        ...responses,
+        '/repos/owner/repo/pulls/42': ok({
+          ...pullRequest,
+          head: { ...pullRequest.head, repo: null },
+        }),
+      }),
+      repository,
+      request,
+    );
+
+    expect(facts.pullRequest.headRepositoryId).toBeUndefined();
+    expect(admit(request, facts).kind).toBe('refused');
+  });
+
+  it('reads every page of check runs, branch rules and statuses before deciding', async () => {
+    const failedRun = {
+      name: 'Pull request checks',
+      conclusion: 'failure',
+      app: { id: actionsApp },
+    };
+    const fullPage = Array.from({ length: 100 }, () => passingRun);
+    const otherRules = Array.from({ length: 100 }, () => ({ type: 'deletion', parameters: null }));
+    const facts = await readQueueFacts(
+      reader({
+        ...responses,
+        [page(rulesPath)]: ok(otherRules),
+        [page(rulesPath, 2)]: ok(rules),
+        [page(runsPath)]: ok({ total_count: 101, check_runs: fullPage }),
+        [page(runsPath, 2)]: ok({ total_count: 101, check_runs: [failedRun] }),
+      }),
+      repository,
+      request,
+    );
+
+    expect(facts.requiredChecks).toEqual(ready.requiredChecks);
+    expect(facts.checkRuns).toHaveLength(101);
+    expect(reasons(facts)).toEqual([
+      `required check Pull request checks has not passed at ${reviewed}; wait for it to succeed, or fix the change and review the new head`,
+    ]);
+  });
+
+  it.each([
+    [
+      'check runs whose count exceeds the runs GitHub listed',
+      { [page(runsPath)]: ok({ total_count: 2, check_runs: [passingRun] }) },
+      'GitHub listed 1 of the 2 Pull request checks check runs; admission needs the complete list',
+    ],
+    [
+      'statuses whose count exceeds the statuses GitHub listed',
+      {
+        [page(statusPath)]: ok({
+          state: 'success',
+          total_count: 3,
+          statuses: [{ context: 'license/cla', state: 'success' }],
+        }),
+      },
+      `GitHub listed 1 of the 3 statuses of ${reviewed}; admission needs the complete list`,
+    ],
+    [
+      'check runs whose count changed between pages',
+      {
+        [page(runsPath)]: ok({
+          total_count: 101,
+          check_runs: Array.from({ length: 100 }, () => passingRun),
+        }),
+        [page(runsPath, 2)]: ok({ total_count: 102, check_runs: [passingRun, passingRun] }),
+      },
+      'GitHub counted 101 and then 102 Pull request checks check runs while admission read them; admission needs one complete list',
+    ],
+    [
+      'check runs without a count',
+      { [page(runsPath)]: ok({ check_runs: [passingRun] }) },
+      'the check runs total count is not a count',
+    ],
+  ])('fails instead of deciding on %s', async (_case, changes, message) => {
+    await expect(
+      readQueueFacts(reader({ ...responses, ...changes }), repository, request),
+    ).rejects.toThrow(message);
+  });
+
+  it('fails instead of deciding when the branch rules run past the pages admission reads', async () => {
+    const fullPage = Array.from({ length: 100 }, () => ({ type: 'deletion', parameters: null }));
+    const pages = Object.fromEntries(
+      Array.from({ length: 10 }, (_, index) => [page(rulesPath, index + 1), ok(fullPage)]),
+    );
+    await expect(
+      readQueueFacts(reader({ ...responses, ...pages }), repository, request),
+    ).rejects.toThrow(
+      'GitHub listed more than 1000 rules of main; admission reads at most 10 pages and needs the complete list',
+    );
   });
 
   it('rejects a pull request node id that is not a pull request id, so the enqueue never names another object', async () => {
