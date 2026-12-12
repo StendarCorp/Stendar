@@ -81,6 +81,7 @@ import {
   beginChange,
   type ChangeInFlight,
   type InvocationOutcomeUnknown,
+  recoveryCodesInLostAnswer,
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId, withoutRejectedHumanId } from './enrolled-human.js';
 import {
@@ -335,23 +336,51 @@ const rememberClient = (configDirectory: string, record: EnrollmentClientRecord)
   writeEnrollmentClient(configDirectory, record);
 };
 
-const printReceipt = (input: {
+type ReceiptOutput = {
   readonly runtime: IntegrationRuntime;
   readonly requestId: string;
   readonly configDirectory: string;
   readonly attemptId: string;
   readonly payload: Record<string, unknown>;
-}): number | undefined => {
-  const parsed = receiptResult(input.payload);
-  if (parsed === undefined) return undefined;
-  showRecoveryCodes(input.runtime, input.payload);
+};
+
+const rememberReceipt = (
+  input: ReceiptOutput,
+  parsed: NonNullable<ReturnType<typeof receiptResult>>,
+): void => {
   rememberClient(input.configDirectory, {
     version: 'enrollment-client.v1',
     attemptId: input.attemptId,
     ...(parsed.humanId === undefined ? {} : { humanId: parsed.humanId }),
     receipt: parsed.receipt,
   });
+};
+
+const printReceipt = (input: ReceiptOutput): number | undefined => {
+  const parsed = receiptResult(input.payload);
+  if (parsed === undefined) return undefined;
+  showRecoveryCodes(input.runtime, input.payload);
+  rememberReceipt(input, parsed);
   return succeed(input.runtime, input.requestId, parsed.receipt, 'Enrolled.');
+};
+
+const unseenRecoveryCodes = `Enrollment completed, but ${recoveryCodesInLostAnswer} Those codes were never shown, and the set stays active until you replace it.`;
+
+const createdCodesNotHeld = (receipt: unknown, payload: Record<string, unknown>): boolean =>
+  isRecord(receipt) &&
+  isRecord(receipt.recoveryCodes) &&
+  receipt.recoveryCodes.kind === 'created' &&
+  !(Array.isArray(payload.recoveryCodes) && payload.recoveryCodes.length > 0);
+
+const printCompletion = (input: ReceiptOutput): number | undefined => {
+  const parsed = receiptResult(input.payload);
+  if (parsed === undefined) return undefined;
+  if (!createdCodesNotHeld(parsed.receipt, input.payload)) return printReceipt(input);
+  rememberReceipt(input, parsed);
+  return reportCommandFailure(input.runtime, integrationExitCodes.rejection, unseenRecoveryCodes, {
+    requestId: input.requestId,
+    failureCode: 'recovery_codes_not_shown',
+  });
 };
 
 const readReceipt = async (input: {
@@ -1413,12 +1442,12 @@ const completeAdmittedAttempt = (input: {
           payload?.kind === 'enrolled' ||
           payload?.kind === 'already-completed'
         ) {
-          const printed = printReceipt({
+          const printed = printCompletion({
             runtime,
             requestId,
             configDirectory,
             attemptId,
-            payload: payload.kind === 'receipt' && isRecord(payload.receipt) ? payload : payload,
+            payload,
           });
           if (printed !== undefined) return printed;
         }

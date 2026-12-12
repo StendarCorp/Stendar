@@ -48,6 +48,8 @@ Every setup choice follows [Answer a prompt at the terminal](#answer-a-prompt-at
 
 Non-interactive setup needs `--unlock-secret-fd` and `--automation`. It verifies the installation trust record before sending the login passphrase. The ceremony can create eight single-use recovery codes and a global approval route. Recovery codes appear once.
 
+When the enrollment completes but its answer is lost, setup reads the enrollment receipt and records the enrollment. If setup created recovery codes, they were only in the lost answer, so setup shows none and does not report success. It exits `2` with `recovery_codes_not_shown` and names `stendar recovery-codes replace`. That command logs in and shows a new set, which replaces the set nobody saw.
+
 Setup does this when it stops early or gets a signal:
 
 - When setup stops after admission without enrolling, including after Ctrl-C, it cancels its enrollment attempt and stops the daemon it started, so the next run can start at once. It leaves that daemon running only when the daemon reports an enrollment that is pending, complete, or in recovery, and says so when a stop fails.
