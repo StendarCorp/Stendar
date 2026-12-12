@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as dns from 'node:dns';
+import { addAbortListener } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -177,7 +178,8 @@ export const runExecutableEntry = async (
       resume(Effect.void);
       return;
     }
-    signal.addEventListener('abort', () => resume(Effect.void), { once: true });
+    const stopping = addAbortListener(signal, () => resume(Effect.void));
+    return Effect.sync(() => stopping[Symbol.dispose]());
   });
   try {
     await Effect.runPromise(

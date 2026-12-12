@@ -204,20 +204,16 @@ const collectStartupFailure = (child: ChildProcess): Effect.Effect<Buffer | unde
     }
     chunks.push(chunk);
   });
-  const drained = Effect.callback<void>((resume, signal) => {
+  const drained = Effect.callback<void>((resume) => {
     if (ended) {
       resume(Effect.void);
       return;
     }
     const finish = (): void => resume(Effect.void);
     for (const event of startupFailureStreamEnds) stream.once(event, finish);
-    signal.addEventListener(
-      'abort',
-      () => {
-        for (const event of startupFailureStreamEnds) stream.off(event, finish);
-      },
-      { once: true },
-    );
+    return Effect.sync(() => {
+      for (const event of startupFailureStreamEnds) stream.off(event, finish);
+    });
   });
   return drained.pipe(
     Effect.timeoutOption(startupFailureDrainMs),
@@ -246,20 +242,14 @@ const startupExit = (
   child: ChildProcess,
   handoff: Effect.Effect<Buffer | undefined>,
 ): Effect.Effect<DaemonExitReason> =>
-  Effect.callback<void>((resume, signal) => {
+  Effect.callback<void>((resume) => {
     if (hasExited(child)) {
       resume(Effect.void);
       return;
     }
     const onExit = (): void => resume(Effect.void);
     child.once('exit', onExit);
-    signal.addEventListener(
-      'abort',
-      () => {
-        child.off('exit', onExit);
-      },
-      { once: true },
-    );
+    return Effect.sync(() => child.off('exit', onExit));
   }).pipe(
     Effect.andThen(handoff),
     Effect.map((bytes) => {
@@ -308,7 +298,7 @@ const awaitReadiness = (
   );
 
 export const probeSocket = (socketPath: string): Effect.Effect<boolean> =>
-  Effect.callback((resume, signal) => {
+  Effect.callback((resume) => {
     const socket = connect(socketPath);
     let settled = false;
     const finish = (open: boolean): void => {
@@ -320,13 +310,7 @@ export const probeSocket = (socketPath: string): Effect.Effect<boolean> =>
     };
     socket.once('connect', () => finish(true));
     socket.once('error', () => finish(false));
-    signal.addEventListener(
-      'abort',
-      () => {
-        socket.destroy();
-      },
-      { once: true },
-    );
+    return Effect.sync(() => socket.destroy());
   });
 
 const serviceStatePollRounds = 10;
@@ -425,7 +409,7 @@ export const spawnEnrollmentDaemonAs =
     );
 
 const exitsWithin = (child: ChildProcess, milliseconds: number): Effect.Effect<boolean> =>
-  Effect.callback((resume, signal) => {
+  Effect.callback((resume) => {
     if (hasExited(child)) {
       resume(Effect.succeed(true));
       return;
@@ -441,7 +425,7 @@ const exitsWithin = (child: ChildProcess, milliseconds: number): Effect.Effect<b
     const onExit = (): void => finish(true);
     const timer = setTimeout(() => finish(false), milliseconds);
     child.once('exit', onExit);
-    signal.addEventListener('abort', detach, { once: true });
+    return Effect.sync(detach);
   });
 
 const stopChild = (child: ChildProcess): Effect.Effect<void> =>

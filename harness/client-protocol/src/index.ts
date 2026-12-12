@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addAbortListener } from 'node:events';
 import { connect as connectNet } from 'node:net';
 import { connect as connectTls, type PeerCertificate, type TLSSocket } from 'node:tls';
 import { createHash, X509Certificate } from 'node:crypto';
@@ -775,7 +776,7 @@ export const createPinnedLocalIpcClientProtocolTransport = (input: {
       const finish = (action: () => void): void => {
         if (settled) return;
         settled = true;
-        input.signal?.removeEventListener('abort', onAbort);
+        stopping?.[Symbol.dispose]();
         action();
       };
       const fail = (cause: unknown): void => {
@@ -785,7 +786,8 @@ export const createPinnedLocalIpcClientProtocolTransport = (input: {
           reject(cause);
         });
       };
-      input.signal?.addEventListener('abort', onAbort, { once: true });
+      const stopping =
+        input.signal === undefined ? undefined : addAbortListener(input.signal, onAbort);
       if (signalAborted(input.signal)) {
         onAbort();
         return;
