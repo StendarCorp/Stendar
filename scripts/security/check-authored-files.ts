@@ -140,6 +140,8 @@ const gitleaksAllowCompliantPath =
   'remove the gitleaks allow marker; list a synthetic fixture in scripts/security/secret-path-policy.json instead';
 const jsonlLimitCompliantPath =
   'split the JSONL data so each file and record stays within the scan limits';
+const encodingCompliantPath = 'save the file as UTF-8 text with no NUL characters';
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const typeScriptLineCommentDirective =
   /^\/?\s*@(?:(ts-expect-error|ts-ignore)|(ts-nocheck)(?=[\s:]|$))/u;
 const typeScriptBlockCommentDirective = /^[/*]*\s*@(ts-expect-error|ts-ignore)/u;
@@ -690,6 +692,21 @@ function parseDiagnostics(sourceFile: ts.SourceFile): readonly ParseDiagnostic[]
   return entries;
 }
 
+function unsupportedFormatFinding({
+  file,
+  classification,
+}: {
+  readonly file: string;
+  readonly classification: AuthoredFileClassification;
+}): AuthoredFileFinding {
+  const format = classification.format ?? classification.category;
+  return {
+    file,
+    message: `${file}: no safe comment/suppression parser for ${format}; add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`,
+    compliantPath: `add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope`,
+  };
+}
+
 function scanFormatFindings({
   file,
   source,
@@ -699,14 +716,18 @@ function scanFormatFindings({
   readonly source: string;
   readonly classification: AuthoredFileClassification;
 }): FormatScan {
-  if (!classification.scanner || classification.scanner === 'unsupported') {
-    const format = classification.format ?? classification.category;
+  if (!classification.scanner || classification.scanner === 'unsupported')
+    return { findings: [unsupportedFormatFinding({ file, classification })] };
+  const nul = /\0/u.exec(source);
+  if (nul) {
+    const { line, column } = locate(lineStarts(source), nul.index);
     return {
       findings: [
         {
           file,
-          message: `${file}: no safe comment/suppression parser for ${format}; add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`,
-          compliantPath: `add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope`,
+          line,
+          message: `${file}:${line}:${column}: cannot prove zero comments in a file that holds a NUL character, as UTF-16 text read as UTF-8 does. Fix: ${encodingCompliantPath}.`,
+          compliantPath: encodingCompliantPath,
         },
       ],
     };
@@ -899,12 +920,36 @@ type AuthoredFileScan = {
   unsupportedFormats: { [format: string]: { count: number; example: string } };
 };
 
+function decodeAuthoredText({
+  file,
+  bytes,
+}: {
+  readonly file: string;
+  readonly bytes: Uint8Array;
+}):
+  | { readonly kind: 'text'; readonly source: string }
+  | { readonly kind: 'refused'; readonly finding: AuthoredFileFinding } {
+  try {
+    return { kind: 'text', source: strictUtf8.decode(bytes) };
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause;
+    return {
+      kind: 'refused',
+      finding: {
+        file,
+        message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
+        compliantPath: encodingCompliantPath,
+      },
+    };
+  }
+}
+
 function scanAuthoredFiles({
   files,
-  readSource,
+  readBytes,
 }: {
   readonly files: readonly string[];
-  readonly readSource: (file: string) => string;
+  readonly readBytes: (file: string) => Uint8Array;
 }): AuthoredFileScan {
   const findings: AuthoredFileFinding[] = [];
   const categories: AuthoredFileScan['categories'] = {};
@@ -928,9 +973,14 @@ function scanAuthoredFiles({
       continue;
     }
     if (classification.scanner) {
-      findings.push(
-        ...scanAuthoredFileFindings({ file, source: readSource(file), classification }),
-      );
+      const decoded = decodeAuthoredText({ file, bytes: readBytes(file) });
+      if (decoded.kind === 'text')
+        findings.push(
+          ...scanAuthoredFileFindings({ file, source: decoded.source, classification }),
+        );
+      else if (classification.scanner === 'unsupported')
+        findings.push(unsupportedFormatFinding({ file, classification }));
+      else findings.push(decoded.finding);
       scanned += 1;
     }
   }
@@ -946,14 +996,14 @@ export type AuthoredFilesResult = {
 
 export function checkAuthoredFiles({
   files,
-  readSource,
+  readBytes,
 }: {
   readonly files: readonly string[];
-  readonly readSource: (file: string) => string;
+  readonly readBytes: (file: string) => Uint8Array;
 }): AuthoredFilesResult {
   const { findings, categories, scanned, unsupportedFormats } = scanAuthoredFiles({
     files,
-    readSource,
+    readBytes,
   });
   return {
     failures: findings.map((finding) => finding.message),
@@ -1004,13 +1054,13 @@ function trackedRepositoryFiles(repoRoot: string): string[] {
   return [...new Set(files)];
 }
 
-function readRepositorySource(repoRoot: string, file: string): string {
+function readRepositoryBytes(repoRoot: string, file: string): Uint8Array {
   const fullPath = join(repoRoot, file);
   if (!lstatSync(fullPath).isFile())
     throw new Error(
       `${file}: checked authored files must be regular files, not symlinks; put authored content in its owning module.`,
     );
-  return readFileSync(fullPath, 'utf8');
+  return readFileSync(fullPath);
 }
 
 function repositoryModuleFailures(repoRoot: string, files: readonly string[]): string[] {
@@ -1028,7 +1078,7 @@ export function checkRepositoryAuthoredFiles(): AuthoredFilesResult {
   const files = trackedRepositoryFiles(repoRoot);
   const result = checkAuthoredFiles({
     files,
-    readSource: (file) => readRepositorySource(repoRoot, file),
+    readBytes: (file) => readRepositoryBytes(repoRoot, file),
   });
   const moduleFailures = repositoryModuleFailures(repoRoot, files);
   const addressFailures = checkRepositoryPersonalEmailAddresses(repoRoot);

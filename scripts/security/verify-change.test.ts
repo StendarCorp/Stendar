@@ -2287,6 +2287,36 @@ describe('change verification runs the authored-files check before the full veri
       ).failures,
     ).toEqual(['orphan/added.ts: assign this file to one module root in scripts/ci/modules.json']);
   });
+
+  it('refuses a CSS or shell file saved as UTF-16 in the standalone authored-files check, even when it holds no comment', () => {
+    const repo = scannerRepository();
+    const utf16 = {
+      'styles/site.css': Buffer.from('\ufeffbody { color: red; }\n', 'utf16le'),
+      'scripts/run.sh': Buffer.from('\ufeffecho ready\n', 'utf16le').swap16(),
+    };
+    for (const [path, bytes] of Object.entries(utf16)) {
+      mkdirSync(join(repo.cwd, dirname(path)), { recursive: true });
+      writeFileSync(join(repo.cwd, path), bytes);
+    }
+    repo.commit();
+    const run = spawnSync(
+      process.execPath,
+      [join(repo.cwd, 'scripts/security/check-authored-files.ts')],
+      { cwd: repo.cwd, encoding: 'utf8' },
+    );
+    expect(run.status, run.stderr).toBe(1);
+    expect(
+      Schema.decodeUnknownSync(scanSchema, { onExcessProperty: 'preserve' })(JSON.parse(run.stdout))
+        .failures,
+    ).toEqual(
+      Object.keys(utf16)
+        .toSorted()
+        .map(
+          (file) =>
+            `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: save the file as UTF-8 text with no NUL characters.`,
+        ),
+    );
+  });
 });
 
 describe('change verification runs the exchange integration files when a money path, a custody module or their harness changes', () => {
