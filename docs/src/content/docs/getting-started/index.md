@@ -191,6 +191,7 @@ Doctor reports the Node version, the platform, the daemon's run state, and under
 
 ## Next steps
 
+- Get emergency authority before you trade. Nobody holds it after setup, you included, so `stendar emergency stop` refuses with `forbidden` and names the command to run. Run `stendar emergency authority --capability stop --scope global` and `stendar emergency authority --capability resume --scope global`, then check your grants with `stendar emergency list`. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) explains the scopes.
 - To read balances, [connect Coinbase](/guides/coinbase/) with a view-only key for a dedicated portfolio.
 - To place market orders, give the key view and trade permission. Leave transfer permission off. Review [how approvals work](/guides/financial-controls/#how-approvals-work) before [turning on live trading](/guides/live-controls/#turn-on-live-trading). The beta has [no paper trading mode](/guides/live-controls/#no-paper-mode-on-coinbase).
 - Use the [installation reference](/getting-started/installation/) to find what Stendar writes, when the daemon stops, and how to uninstall.
