@@ -88,8 +88,6 @@ Present the two reports under `## Standards` and `## Spec` headings, verbatim or
 
 Keep the check and sweep each reviewer named beside its finding. The [bug-class rule](../../../AGENTS.md#fix-bug-classes-at-the-source) makes that check part of the fix.
 
-Sort each finding about a bug that already exists in code the change does not touch by the alpha bar in [Verification and review](../../../AGENTS.md#verification-and-review) in root `AGENTS.md`. Sorting is not reranking.
-
 End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes — that's the reranking the separation exists to prevent.
 
 ## Why two axes
