@@ -43,6 +43,7 @@ export type AuthoredFileFinding = {
   readonly line?: number;
   readonly message: string;
   readonly compliantPath: string;
+  readonly notText?: true;
   readonly suppressionDirective?: string;
   readonly suppressionOnly?: boolean;
 };
@@ -612,6 +613,7 @@ function scanFormatFindings({
           line,
           message: `${file}:${line}:${column}: cannot prove zero comments in a file that holds a NUL character, as UTF-16 text read as UTF-8 does. Fix: ${encodingCompliantPath}.`,
           compliantPath: encodingCompliantPath,
+          notText: true,
         },
       ],
     };
@@ -821,6 +823,7 @@ function decodeAuthoredText({
       file,
       message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
       compliantPath: encodingCompliantPath,
+      notText: true,
     },
   };
 }
@@ -965,15 +968,13 @@ export function checkRepositoryAuthoredFiles(): AuthoredFilesResult {
     readBytes: (file) => readRepositoryBytes(repoRoot, file),
   });
   const refusedText = new Set(
-    scan.findings
-      .filter((finding) => finding.compliantPath === encodingCompliantPath)
-      .map((finding) => finding.file),
+    scan.findings.filter((finding) => finding.notText).map((finding) => finding.file),
   );
   const readTextOnce = (file: string): TrackedText => {
     try {
-      return readTrackedFile(repoRoot, file);
+      return readTrackedFile({ repoRoot, file });
     } catch (cause) {
-      return { kind: 'refused', failure: unreadableTrackedFile(file, cause) };
+      return { kind: 'refused', failure: unreadableTrackedFile({ file, cause }) };
     }
   };
   const texts = new Map<string, TrackedText>();

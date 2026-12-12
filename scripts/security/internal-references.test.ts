@@ -14,6 +14,7 @@ import {
   trackedPaths,
 } from './internal-references.ts';
 import { withoutRepositoryEnvironment } from './git-environment.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { matching } from '../../tests/matchers.js';
 
 const CHECKER = fileURLToPath(new URL('./internal-references.ts', import.meta.url));
@@ -128,7 +129,10 @@ describe('internal reference check', () => {
       'docs/guide.md': Buffer.from(`\ufeffSee ${privateIssueLink}\n`, 'utf16le'),
     });
     try {
-      const result = spawnSync(process.execPath, [CHECKER, root], { encoding: 'utf8' });
+      const result = spawnSync(process.execPath, [CHECKER, root], {
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      });
       expect({ status: result.status, stderr: result.stderr }).toEqual({
         status: 1,
         stderr:

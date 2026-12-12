@@ -347,7 +347,7 @@ export function checkInternalReferences({
     try {
       sources.set(file, readSource(file));
     } catch (cause) {
-      failures.push(unreadableTrackedFile(file, cause));
+      failures.push(unreadableTrackedFile({ file, cause }));
     }
   }
   const sourceOf = (file: string): string | undefined => sources.get(file);
@@ -383,7 +383,7 @@ export function checkRepositoryInternalReferences({
 }: { readonly repoRoot?: string } = {}): string[] {
   return checkInternalReferences({
     files: [...new Set(trackedFiles(repoRoot))],
-    readSource: (file) => readTrackedText(repoRoot, file),
+    readSource: (file) => readTrackedText({ repoRoot, file }),
   });
 }
 

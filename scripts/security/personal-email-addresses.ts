@@ -47,7 +47,7 @@ export function findPersonalEmailAddresses({
     try {
       source = readSource(file);
     } catch (cause) {
-      failures.push(unreadableTrackedFile(file, cause));
+      failures.push(unreadableTrackedFile({ file, cause }));
       continue;
     }
     if (source === undefined) continue;
@@ -71,7 +71,7 @@ export function checkRepositoryPersonalEmailAddresses(repoRoot: string): string[
     .filter(Boolean);
   return findPersonalEmailAddresses({
     files: [...new Set(files)],
-    readSource: (file) => readTrackedText(repoRoot, file),
+    readSource: (file) => readTrackedText({ repoRoot, file }),
   });
 }
 

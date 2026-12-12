@@ -28,7 +28,10 @@ describe('tracked text for the privacy checks', () => {
   it('reads UTF-8 text as it is stored, keeping a byte order mark', () => {
     const root = repositoryWith({ 'page.md': '\ufefftext\n' });
 
-    expect(readTrackedFile(root, 'page.md')).toEqual({ kind: 'text', source: '\ufefftext\n' });
+    expect(readTrackedFile({ repoRoot: root, file: 'page.md' })).toEqual({
+      kind: 'text',
+      source: '\ufefftext\n',
+    });
   });
 
   it('skips a tracked symlink', () => {
@@ -36,13 +39,15 @@ describe('tracked text for the privacy checks', () => {
     mkdirSync(join(root, 'docs'));
     symlinkSync('docs', join(root, 'linked'));
 
-    expect(readTrackedFile(root, 'linked')).toEqual({ kind: 'skipped' });
+    expect(readTrackedFile({ repoRoot: root, file: 'linked' })).toEqual({ kind: 'skipped' });
   });
 
   it('refuses bytes that are not UTF-8, such as UTF-16 with a byte order mark, and names the fix', () => {
     const root = repositoryWith({ 'page.txt': Buffer.from('\ufeffhello\n', 'utf16le') });
 
-    expect(readTrackedFile(root, 'page.txt')).toEqual(refusal('page.txt', 'is not UTF-8 text'));
+    expect(readTrackedFile({ repoRoot: root, file: 'page.txt' })).toEqual(
+      refusal('page.txt', 'is not UTF-8 text'),
+    );
   });
 
   it('refuses text that holds a NUL character, such as UTF-16 without a byte order mark, at the line of the first one', () => {
@@ -50,7 +55,7 @@ describe('tracked text for the privacy checks', () => {
       'page.txt': Buffer.concat([Buffer.from('one\n'), Buffer.from('two\n', 'utf16le')]),
     });
 
-    expect(readTrackedFile(root, 'page.txt')).toEqual(
+    expect(readTrackedFile({ repoRoot: root, file: 'page.txt' })).toEqual(
       refusal('page.txt:2', 'holds a NUL character'),
     );
   });
@@ -58,7 +63,7 @@ describe('tracked text for the privacy checks', () => {
   it('skips a PNG that holds only picture chunks', () => {
     const root = repositoryWith({ 'picture.png': png() });
 
-    expect(readTrackedFile(root, 'picture.png')).toEqual({ kind: 'skipped' });
+    expect(readTrackedFile({ repoRoot: root, file: 'picture.png' })).toEqual({ kind: 'skipped' });
   });
 
   it('refuses a PNG with a chunk that can hold text', () => {
@@ -66,6 +71,8 @@ describe('tracked text for the privacy checks', () => {
       'tagged.png': png(pngChunk('tEXt', Buffer.from('Comment\0hello'))),
     });
 
-    expect(readTrackedFile(root, 'tagged.png')).toEqual(refusal('tagged.png', 'is not UTF-8 text'));
+    expect(readTrackedFile({ repoRoot: root, file: 'tagged.png' })).toEqual(
+      refusal('tagged.png', 'is not UTF-8 text'),
+    );
   });
 });

@@ -2317,7 +2317,11 @@ describe('change verification runs the authored-files check before the full veri
     const run = spawnSync(
       process.execPath,
       [join(repo.cwd, 'scripts/security/check-authored-files.ts')],
-      { cwd: repo.cwd, encoding: 'utf8' },
+      {
+        cwd: repo.cwd,
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      },
     );
     const fix =
       'Fix: save the file as UTF-8 text with no NUL characters, or commit an image as a PNG that holds only picture chunks.';

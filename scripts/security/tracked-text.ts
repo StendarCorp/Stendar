@@ -25,12 +25,20 @@ export type TrackedText =
   | { readonly kind: 'skipped' }
   | { readonly kind: 'refused'; readonly failure: string };
 
-const refused = (at: string, reason: string): TrackedText => ({
+const refused = ({
+  at,
+  reason,
+}: {
+  readonly at: string;
+  readonly reason: string;
+}): TrackedText => ({
   kind: 'refused',
   failure: `${at}: this tracked file ${reason}, so it was not checked. Fix: ${textCompliantPath}.`,
 });
 
-export function readTrackedFile(repoRoot: string, file: string): TrackedText {
+export type TrackedFile = { readonly repoRoot: string; readonly file: string };
+
+export function readTrackedFile({ repoRoot, file }: TrackedFile): TrackedText {
   const fullPath = join(repoRoot, file);
   const stats = lstatSync(fullPath);
   if (stats.isSymbolicLink()) return { kind: 'skipped' };
@@ -38,19 +46,19 @@ export function readTrackedFile(repoRoot: string, file: string): TrackedText {
   const bytes = readFileSync(fullPath);
   if (pngContents(bytes).kind === 'picture-only') return { kind: 'skipped' };
   const decoded = decodeUtf8(bytes);
-  if (decoded.kind === 'not-utf8') return refused(file, 'is not UTF-8 text');
+  if (decoded.kind === 'not-utf8') return refused({ at: file, reason: 'is not UTF-8 text' });
   const nul = decoded.source.indexOf('\0');
   if (nul === -1) return decoded;
-  return refused(
-    `${file}:${decoded.source.slice(0, nul).split('\n').length}`,
-    'holds a NUL character',
-  );
+  return refused({
+    at: `${file}:${decoded.source.slice(0, nul).split('\n').length}`,
+    reason: 'holds a NUL character',
+  });
 }
 
 class RefusedTrackedText extends Error {}
 
-export function readTrackedText(repoRoot: string, file: string): string | undefined {
-  const text = readTrackedFile(repoRoot, file);
+export function readTrackedText(tracked: TrackedFile): string | undefined {
+  const text = readTrackedFile(tracked);
   if (text.kind === 'refused') throw new RefusedTrackedText(text.failure);
   return text.kind === 'text' ? text.source : undefined;
 }
@@ -62,7 +70,13 @@ const failureCode = (cause: unknown): string =>
       ? cause.message
       : String(cause);
 
-export const unreadableTrackedFile = (file: string, cause: unknown): string => {
+export const unreadableTrackedFile = ({
+  file,
+  cause,
+}: {
+  readonly file: string;
+  readonly cause: unknown;
+}): string => {
   if (cause instanceof RefusedTrackedText) return cause.message;
   const reason = failureCode(cause);
   const step =

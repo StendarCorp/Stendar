@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { assetRecordPath, compiledNoticesPath, recordPath } from '../open-source/check-licenses.ts';
-import { withoutRepositoryEnvironment } from './git-environment.ts';
 import {
   checkRepositoryPersonalEmailAddresses,
   findPersonalEmailAddresses,
@@ -13,7 +13,11 @@ import {
 import { readTrackedText } from './tracked-text.ts';
 
 const address = (local: string, domain: string) => [local, domain].join('@');
-const scratchEnv = { ...withoutRepositoryEnvironment(process.env), GIT_CONFIG_NOSYSTEM: '1' };
+const scratchEnv = {
+  ...isolatedChildEnvironment(),
+  PATH: process.env.PATH,
+  GIT_CONFIG_NOSYSTEM: '1',
+};
 
 function scan(files: Record<string, string | undefined>) {
   return findPersonalEmailAddresses({
@@ -99,7 +103,7 @@ describe('personal mailbox addresses in tracked files', () => {
     expect(
       findPersonalEmailAddresses({
         files: ['deleted.md'],
-        readSource: (file: string) => readTrackedText(root, file),
+        readSource: (file: string) => readTrackedText({ repoRoot: root, file }),
       }),
     ).toEqual([
       'deleted.md: this tracked file could not be read (ENOENT), so it was not checked. Restore it, or remove it from the index with git rm.',
