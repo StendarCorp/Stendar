@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
   checkAuthoredFiles,
@@ -13,13 +14,13 @@ import {
 import { requireLane } from '../../tests/applicability.js';
 import { matching } from '../../tests/matchers.js';
 
-function check(sources: Record<string, string>) {
+function check(sources: Record<string, string | Uint8Array>) {
   return checkAuthoredFiles({
     files: Object.keys(sources),
-    readSource: (file: string) => {
+    readBytes: (file: string) => {
       const source = sources[file];
       if (source === undefined) throw new Error(`the fixture has no source for ${file}`);
-      return source;
+      return typeof source === 'string' ? Buffer.from(source, 'utf8') : source;
     },
   });
 }
@@ -801,14 +802,14 @@ describe('Parser-grounded comment and suppression checks', () => {
         endWithLineFeed,
       ],
       [
-        'a null character in a line splice',
-        `int a;\n/\\\0\n/\n${hidden}int b;\n`,
+        'a control character in a line splice',
+        `int a;\n/\\\x01\n/\n${hidden}int b;\n`,
         2,
         removeOrEscape,
       ],
       [
-        'a null character before a directive',
-        `\0#include <a'b.h> /* '\n${hidden}*/\nint b;\n`,
+        'a control character before a directive',
+        `\x01#include <a'b.h> /* '\n${hidden}*/\nint b;\n`,
         1,
         removeOrEscape,
       ],
@@ -1661,6 +1662,90 @@ describe('Parser-grounded comment and suppression checks', () => {
     expect(scanAuthoredFile({ file: 'control/broken.json', source: '{"a":1} trailing' })).toEqual(
       matching.arrayContaining([matching.stringContaining('invalid syntax')]),
     );
+  });
+});
+
+describe('Text encoding of scanned files', () => {
+  const saveAsUtf8 = 'save the file as UTF-8 text with no NUL characters';
+  const notUtf8 = (file: string) =>
+    `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${saveAsUtf8}.`;
+  const holdsNul = (file: string, line: number, column: number) =>
+    `${file}:${line}:${column}: cannot prove zero comments in a file that holds a NUL character, as UTF-16 text read as UTF-8 does. Fix: ${saveAsUtf8}.`;
+  const utf16le = (text: string) => Buffer.from(text, 'utf16le');
+  const utf16WithByteOrderMarks = (text: string) => [
+    Buffer.concat([Buffer.from([0xff, 0xfe]), utf16le(text)]),
+    Buffer.concat([Buffer.from([0xfe, 0xff]), utf16le(text).swap16()]),
+  ];
+  const stylesheet = 'docs/src/styles/docs.css';
+  const script = 'scripts/security/scan.sh';
+
+  it('refuses a CSS or shell file saved as UTF-16 instead of scanning it for comments', () => {
+    const sources = [
+      [stylesheet, 'a{color:red}\n/* hidden */\n'],
+      [script, 'echo hi\n# hidden\n'],
+    ] as const;
+    for (const [file, text] of sources) {
+      for (const bytes of utf16WithByteOrderMarks(text)) {
+        expect(check({ [file]: bytes }).failures, bytes.subarray(0, 2).toString('hex')).toEqual([
+          notUtf8(file),
+        ]);
+      }
+      expect(check({ [file]: utf16le(text) }).failures, 'no byte order mark').toEqual([
+        holdsNul(file, 1, 2),
+      ]);
+    }
+  });
+
+  it('refuses CSS or shell text that holds a NUL character and names where the first one is', () => {
+    const cases = [
+      [stylesheet, 'a{color:red}\nb{}\0/* hidden */\n', 2, 4],
+      [script, 'echo hi\necho\0# hidden\n', 2, 5],
+      [script, 'e\0c\0h\0o\0\n\0#\0 \0h\0i\0\n\0', 1, 2],
+    ] as const;
+    for (const [file, source, line, column] of cases) {
+      expect(scanAuthoredFileFindings({ file, source }), JSON.stringify(source)).toEqual([
+        {
+          file,
+          line,
+          message: holdsNul(file, line, column),
+          compliantPath: saveAsUtf8,
+        },
+      ]);
+    }
+  });
+
+  it('refuses UTF-16 bytes in every format the inventory gives a comment scanner, so no scanner reads them as UTF-8', () => {
+    const { formats } = Schema.decodeUnknownSync(
+      Schema.Struct({
+        formats: Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            extensions: Schema.Array(Schema.String),
+            names: Schema.Array(Schema.String),
+            scanner: Schema.String,
+          }),
+        ),
+      }),
+    )(JSON.parse(readFileSync(new URL('./authored-files.json', import.meta.url), 'utf8')));
+    const scanned = formats.filter((format) => format.scanner !== 'unsupported');
+    expect(scanned.length).toBeGreaterThan(0);
+    for (const format of scanned) {
+      const file = format.names[0] ?? `control/sample${format.extensions[0] ?? ''}`;
+      expect(classifyAuthoredFile(file).format, file).toBe(format.name);
+      for (const bytes of utf16WithByteOrderMarks('x\n')) {
+        expect(check({ [file]: bytes }).failures, file).toEqual([notUtf8(file)]);
+      }
+    }
+  });
+
+  it('scans UTF-8 bytes that start with a byte order mark and counts the mark as column 1', () => {
+    const file = 'control/settings.toml';
+    expect(
+      check({ [file]: Buffer.from([0xef, 0xbb, 0xbf, ...Buffer.from('# c\na = "\u00e9"\n')]) })
+        .failures,
+    ).toEqual([
+      `${file}:1:2: remove the comment or suppression; preserve required reasoning in names, types, tests, or policy documents.`,
+    ]);
   });
 });
 
