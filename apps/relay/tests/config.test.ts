@@ -1,8 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { RelayConfigError, parseRelayConfig } from '../src/index.js';
+import { RelayConfigError, parseRelayConfig as parseEnvironment } from '../src/index.js';
+
+const testSecret = randomBytes(32).toString('base64url');
+const parseRelayConfig = (environment: Record<string, string>) =>
+  parseEnvironment({ RELAY_EDGE_SECRET: testSecret, ...environment });
 
 const documentedVariables = [
   ...readFileSync(new URL('../README.md', import.meta.url), 'utf8').matchAll(
@@ -33,10 +38,33 @@ const integerSettings = [
 ];
 
 describe('relay configuration', () => {
-  it('listens on loopback port 8080 with open admission, no page, no trusted proxy, and the documented limits by default', () => {
+  it.each([
+    { name: 'missing', environment: {} },
+    { name: 'empty', environment: { RELAY_EDGE_SECRET: '' } },
+    { name: 'blank', environment: { RELAY_EDGE_SECRET: ' ' } },
+  ])('refuses a $name edge secret during configuration parsing', ({ environment }) => {
+    expect(() => parseEnvironment(environment)).toThrow(
+      new RelayConfigError('RELAY_EDGE_SECRET must be configured.'),
+    );
+  });
+
+  it('refuses an edge secret with a line break without reporting its value', () => {
+    const error = refusal({ RELAY_EDGE_SECRET: `${testSecret}\nfixture` });
+    expect(error.message).toContain('RELAY_EDGE_SECRET');
+    expect(error.message).not.toContain(testSecret);
+  });
+
+  it('accepts a 1,024-byte edge secret and refuses longer values', () => {
+    const secret = randomBytes(768).toString('base64url');
+    expect(parseRelayConfig({ RELAY_EDGE_SECRET: secret }).edgeSecret).toBe(secret);
+    expect(refusal({ RELAY_EDGE_SECRET: `${secret}x` }).message).toContain('RELAY_EDGE_SECRET');
+  });
+
+  it('defaults to loopback port 8080 with open admission, no page, no trusted proxy, and the documented limits', () => {
     expect(parseRelayConfig({})).toEqual({
       host: '127.0.0.1',
       port: 8_080,
+      edgeSecret: testSecret,
       admission: { kind: 'open' },
       pageDirectory: undefined,
       trustedProxies: [],
@@ -54,7 +82,7 @@ describe('relay configuration', () => {
     });
   });
 
-  it('treats an empty value of every documented variable exactly as if it were unset', () => {
+  it('treats an empty value of every documented optional variable exactly as if it were unset', () => {
     expect(documentedVariables).toContain('STENDAR_RELAY_ADMISSION');
     expect(documentedVariables).toContain('STENDAR_RELAY_SHARED_SECRET');
     for (const name of documentedVariables) {

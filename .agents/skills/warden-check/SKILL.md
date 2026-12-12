@@ -100,7 +100,7 @@ Return one report for your assignment through the trusted review channel.
 
 - Identify the repository, base and head SHAs, depth, round, role and reviewer family.
 - State the scope checked and evidence inspected. The primary reviewer covers standards, spec and correctness. In follow-up rounds, account for each open item and any regression caused by the corrections.
-- List Critical and Should Fix findings in priority order. Include the location, expected and observed behavior, impact, reproduction or evidence, proposed fix and regression check. Separate optional suggestions and unrelated bugs.
+- List Critical and Should Fix findings in priority order. Include the location, expected and observed behavior, impact, reproduction or evidence, proposed fix and regression check. Keep optional suggestions separate. List unrelated bugs under “Pre-existing bugs”.
 - Give a verdict of `ready` or `findings`. A missing required proof or unverified requirement prevents a ready verdict. If the primary reviewer identifies unplanned direct financial risk, request the second reviewer as described in [review evidence](references/review-evidence.md).
 
 Green CI alone cannot establish correctness. Do not edit the branch, request a fresh round or take queue action.

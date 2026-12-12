@@ -23,6 +23,14 @@ import {
   type RunningRelay,
 } from '../src/index.js';
 
+export const testEdgeSecret = randomBytes(32).toString('base64url');
+export const testEdgeHeader = `x-relay-edge-secret: ${testEdgeSecret}`;
+
+const edgeHeaders = (headers: Record<string, string> | undefined) => ({
+  'x-relay-edge-secret': testEdgeSecret,
+  ...headers,
+});
+
 interface ManualClock extends RelayClock {
   readonly advance: (milliseconds: number) => void;
 }
@@ -129,7 +137,7 @@ const peerOf = (socket: WebSocket): TestPeer => {
 
 export const openPeer = (url: string, headers: Record<string, string> = {}): Promise<TestPeer> =>
   new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, { headers });
+    const socket = new WebSocket(url, { headers: edgeHeaders(headers) });
     socket.once('open', () => {
       resolve(peerOf(socket));
     });
@@ -141,7 +149,7 @@ export const refusedUpgradeStatus = (
   headers: Record<string, string> = {},
 ): Promise<number> =>
   new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, { headers });
+    const socket = new WebSocket(url, { headers: edgeHeaders(headers) });
     socket.once('unexpected-response', (_request, response) => {
       resolve(response.statusCode ?? 0);
       socket.terminate();
@@ -155,7 +163,11 @@ export const refusedUpgradeStatus = (
 const rawSockets = new Set<Socket>();
 const pageResponses = new Set<IncomingMessage>();
 
-export const upgradeRequest = (target: string, headers: Record<string, string> = {}): string =>
+export const upgradeRequest = (
+  target: string,
+  headers: Record<string, string> = {},
+  edgeHeaderLines: readonly string[] = [testEdgeHeader],
+): string =>
   [
     `GET ${target} HTTP/1.1`,
     'Host: relay.test',
@@ -163,6 +175,7 @@ export const upgradeRequest = (target: string, headers: Record<string, string> =
     'Upgrade: websocket',
     'Sec-WebSocket-Version: 13',
     `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}`,
+    ...edgeHeaderLines,
     ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
     '',
     '',
@@ -232,7 +245,13 @@ export const requestPage = (
 ): Promise<PageResponse> =>
   new Promise((resolve, reject) => {
     const outgoing = request(
-      { host: '127.0.0.1', port, path, method: options.method ?? 'GET', headers: options.headers },
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: options.method ?? 'GET',
+        headers: edgeHeaders(options.headers),
+      },
       (response) => {
         const chunks: Buffer[] = [];
         response.on('data', (chunk: Buffer) => {
@@ -258,7 +277,7 @@ export const openPageResponse = (
 ): Promise<IncomingMessage> =>
   new Promise((resolve, reject) => {
     const outgoing = request(
-      { host: '127.0.0.1', port, path, headers, agent: false },
+      { host: '127.0.0.1', port, path, headers: edgeHeaders(headers), agent: false },
       (response) => {
         pageResponses.add(response);
         resolve(response);
@@ -315,7 +334,7 @@ export interface TestRelay {
 
 export const startTestRelay = async (
   options: {
-    readonly env?: Record<string, string>;
+    readonly env?: Record<string, string | undefined>;
     readonly admissionCheck?: AdmissionCheck;
     readonly logLines?: string[];
   } = {},
@@ -323,7 +342,11 @@ export const startTestRelay = async (
   const logLines = options.logLines ?? [];
   const clock = manualClock();
   const relay = await startRelay({
-    config: parseRelayConfig({ STENDAR_RELAY_PORT: '0', ...options.env }),
+    config: parseRelayConfig({
+      STENDAR_RELAY_PORT: '0',
+      RELAY_EDGE_SECRET: testEdgeSecret,
+      ...options.env,
+    }),
     logger: relayLogger((_level, payload) => {
       logLines.push(payload);
     }),

@@ -4,11 +4,11 @@
 
 The implementer saves the protected planner's JSON with the review record. For a PR targeting protected main, `base` is the event's target tip and `head` is the proposed commit. The planner uses their common ancestor (`mergeBase`) to find changed files. For a PR targeting an unmerged stack parent, plan the full proposed stack from the unique common ancestor of the target and protected main. Load the planner and model drivers from that protected commit. Retarget the PR to main and verify the resulting comparison before admission.
 
-After opening the PR, the implementer creates one private review task linked to the implementation task. Reuse it through merge. The implementer keeps the original task, handles all corrections and monitors CI and the queue. Reviewers return their reports on the review task and never change the branch.
+For every PR, create or reuse one private review task under the implementation task. Route it to the independent primary reviewer even when `pnpm money-path` reports no match. Keep the same task through merge. The implementer keeps the original task, handles all corrections and monitors CI and the queue. Reviewers return their reports on the review task and never change the branch.
 
 Send each reviewer the repository, reachable commit, base and head SHAs, approved scope, round, assignment, protected plan and relevant proof. Exclude the other report for this round from the assignment. Check both SHAs before reviewing. Follow the version 2 plan's `reviewerCount`.
 
-- **One reviewer.** A fresh reviewer from a different model vendor than the implementer checks [standards and spec](../../code-review/SKILL.md) and [correctness](../SKILL.md) together.
+- **Primary review on every PR.** A fresh reviewer from a different model vendor than the implementer checks [standards and spec](../../code-review/SKILL.md) and [correctness](../SKILL.md) together.
 - **Two reviewers.** Dispatch the primary review and a fresh, read-only session from the implementation vendor concurrently. Give both the same comparison and evidence. Neither sees the other's report until both finish. The second reviewer independently examines the high-risk behavior and its proof.
 
 Reserve the second review for changes that directly determine who can move funds, the submitted terms or number of executions, or whether an executable passes authenticity checks. The review count does not follow the verification depth. If the primary reviewer discovers such a risk on a single-review assignment, record the reason and request a second review with `dual-ready` or `dual-findings`. The prefix adds the second reviewer to this round even if the primary reviewer found no defects. Keep its review independent and retain the primary report.
