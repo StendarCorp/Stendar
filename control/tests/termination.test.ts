@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -714,7 +715,7 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
       void runUntilTermination(
         (signal) =>
           new Promise<number>((resolve) => {
-            signal.addEventListener('abort', () => {
+            addAbortListener(signal, () => {
               aborted.push(signal.aborted);
               resolve(0);
             });

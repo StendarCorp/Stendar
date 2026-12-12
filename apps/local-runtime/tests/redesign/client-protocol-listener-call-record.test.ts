@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import {
   createClientProtocolAuthorizationHeader,
@@ -364,7 +365,7 @@ describe('the client protocol listener call record', () => {
         wait: (request, _principal, signal) => {
           waitStarted.signal();
           return new Promise((resolve) => {
-            signal.addEventListener('abort', () => {
+            addAbortListener(signal, () => {
               resolve({
                 kind: 'record-unchanged',
                 record: request.record,
@@ -514,7 +515,7 @@ describe('the client protocol listener call record', () => {
         wait: (_request, _principal, signal) => {
           waitStarted.signal();
           return new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => {
+            addAbortListener(signal, () => {
               reject(new Error('the facility failed'));
             });
           });

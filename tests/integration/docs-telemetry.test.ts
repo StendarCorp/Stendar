@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
@@ -93,11 +94,12 @@ async function serve(
     stderr += chunk;
   });
 
+  let timing: Disposable | undefined;
   try {
     const url = await new Promise<string>((resolve, reject) => {
       const failed = (): void =>
         reject(new Error(`Docs ${command} did not start\n${stdout}\n${stderr}`));
-      AbortSignal.timeout(commandTimeout).addEventListener('abort', failed, { once: true });
+      timing = addAbortListener(AbortSignal.timeout(commandTimeout), failed);
       child.once('error', reject);
       child.once('close', failed);
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -111,6 +113,7 @@ async function serve(
     expect(await response.text()).toContain(pageTitle);
     onReady?.({ origin: new URL(url).origin, env: serverEnv });
   } finally {
+    timing?.[Symbol.dispose]();
     if (child.pid !== undefined) await stopChild(child, { group: true });
   }
 }
