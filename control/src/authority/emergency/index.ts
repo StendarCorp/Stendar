@@ -64,6 +64,74 @@ export type EmergencySelfScope = z.infer<typeof selfScopeSchema>;
 export type EmergencyCapability = z.infer<typeof EmergencyCapabilitySchema>;
 export type EmergencyAuthorityProposal = z.infer<typeof EmergencyAuthorityProposalSchema>;
 
+export const EmergencyRestrictionIdSchema = z.string().regex(emergencyRestrictionIdPattern);
+export const EmergencyScopeKeySchema = z.string().min(1).max(256);
+const cancelledActionIdSchema = z.string().regex(/^act_[0-9a-f]{32}$/u);
+const revokedCountSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const selfStopVersionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
+const bareResult = <const Kinds extends readonly [string, ...string[]]>(kinds: Kinds) =>
+  z.object({ kind: z.enum(kinds) }).strict();
+
+const reusedKeySchema = z
+  .object({ kind: z.literal('rejected'), reason: z.literal('idempotency-mismatch') })
+  .strict();
+
+const EmergencySelfStopSettingSchema = z
+  .object({
+    principalKind: selfScopeSchema.shape.principalKind,
+    principalId: selfScopeSchema.shape.principalId,
+    enabled: z.boolean(),
+    version: selfStopVersionSchema,
+  })
+  .strict();
+
+export const EmergencyStopOutputSchema = z.union([
+  z
+    .object({
+      kind: z.literal('stopped'),
+      restrictionId: EmergencyRestrictionIdSchema,
+      scopeKey: EmergencyScopeKeySchema,
+      cancelledActionIds: z.array(cancelledActionIdSchema).nullable(),
+      replayed: z.boolean(),
+    })
+    .strict(),
+  bareResult(['forbidden', 'unknown']),
+  reusedKeySchema,
+]);
+
+export const EmergencyResumeOutputSchema = z.union([
+  z
+    .object({
+      kind: z.literal('resumed'),
+      restrictionId: EmergencyRestrictionIdSchema,
+      scopeKey: EmergencyScopeKeySchema,
+    })
+    .strict(),
+  bareResult(['not_stopped', 'forbidden', 'unknown']),
+  reusedKeySchema,
+]);
+
+export const EmergencySelfStopOutputSchema = z.union([
+  z
+    .object({
+      kind: z.enum(['set', 'version_conflict']),
+      setting: EmergencySelfStopSettingSchema,
+    })
+    .strict(),
+  bareResult(['unknown']),
+]);
+
+export const EmergencyGrantRevokeOutputSchema = z.union([
+  z.object({ kind: z.literal('revoked'), revokedCount: revokedCountSchema }).strict(),
+  bareResult(['none_active']),
+]);
+
+export type EmergencyStopOutput = z.infer<typeof EmergencyStopOutputSchema>;
+export type EmergencyResumeOutput = z.infer<typeof EmergencyResumeOutputSchema>;
+export type EmergencySelfStopOutput = z.infer<typeof EmergencySelfStopOutputSchema>;
+export type EmergencyGrantRevokeOutput = z.infer<typeof EmergencyGrantRevokeOutputSchema>;
+
 export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId' | 'bindingId'> & {
   readonly principalKind: 'human' | EmergencySelfScope['principalKind'];
   readonly principalId: string;

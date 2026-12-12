@@ -16,6 +16,7 @@ const allowedIntegrationImports = new Set([
   '@stendar/control/authority/capability-controls',
   '@stendar/control/authority/control-changes',
   '@stendar/control/authority/decisions',
+  '@stendar/control/authority/emergency',
   '@stendar/control/authority/messaging',
   '@stendar/control/authority/proposals',
   '@stendar/control/authority/provider-operations',

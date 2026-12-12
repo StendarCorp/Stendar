@@ -644,9 +644,19 @@ const quotes = [
   { kind: 'quote' as const, correlationId: null },
 ];
 
+const forbiddenWithNextStep = (capability: string, scope: string) => ({
+  status: 2,
+  kind: 'forbidden',
+  stderr: `You hold no emergency ${capability} authority that covers scope ${scope}, so Stendar refused the ${capability}. Nobody holds emergency authority until they ask for it, the first human included. Get it, then run the ${capability} again:\n  stendar emergency authority --capability ${capability} --scope ${scope}\n`,
+});
+
 const passingEmergency: EmergencyStopObservation = {
   initialAuditVerified: true,
   principalId: emergencyPrincipal,
+  freshOwner: {
+    stop: forbiddenWithNextStep('stop', 'global'),
+    resume: forbiddenWithNextStep('resume', selfScopeKey),
+  },
   p1: {
     proposed: detailedAction(emergencyP1, 'awaiting_approval'),
     afterStop: cancelledByStop,
@@ -665,6 +675,11 @@ const passingEmergency: EmergencyStopObservation = {
     listedActionIds: [emergencyP3],
   },
   revocation: { revokeKind: 'revoked', resumeAfterKind: 'forbidden' },
+  globalStop: {
+    authority: { kind: 'emergency-authority-granted', capability: 'stop' },
+    stop: { kind: 'stopped', scopeKey: 'global' },
+    list: { kind: 'emergency', restrictionScopeKeys: ['global'] },
+  },
   venueRequests: quotes,
   eventTypes: [
     'identity.human.enrolled',
@@ -681,12 +696,14 @@ const passingEmergency: EmergencyStopObservation = {
 
 const emergencyInvariantIds = [
   'emergency-audit-initial-chain',
+  'emergency-fresh-owner-refusal-names-next-step',
   'emergency-self-stop-cancels-pending',
   'emergency-new-proposal-denied',
   'emergency-agent-cannot-resume',
   'emergency-human-resumes',
   'emergency-resume-revives-nothing',
   'emergency-revoked-authority-cannot-resume',
+  'emergency-authorized-owner-stops-globally',
   'emergency-audit-final-chain',
 ];
 
@@ -699,6 +716,39 @@ const failingEmergency: readonly {
     id: 'emergency-audit-initial-chain',
     observation: { ...passingEmergency, initialAuditVerified: false },
     detail: 'initial audit chain',
+  },
+  {
+    id: 'emergency-fresh-owner-refusal-names-next-step',
+    observation: {
+      ...passingEmergency,
+      freshOwner: {
+        ...passingEmergency.freshOwner,
+        stop: { ...passingEmergency.freshOwner.stop, stderr: '' },
+      },
+    },
+    detail: 'stendar emergency authority --capability stop --scope global',
+  },
+  {
+    id: 'emergency-fresh-owner-refusal-names-next-step',
+    observation: {
+      ...passingEmergency,
+      freshOwner: {
+        ...passingEmergency.freshOwner,
+        resume: forbiddenWithNextStep('stop', selfScopeKey),
+      },
+    },
+    detail: `stendar emergency authority --capability resume --scope ${selfScopeKey}`,
+  },
+  {
+    id: 'emergency-fresh-owner-refusal-names-next-step',
+    observation: {
+      ...passingEmergency,
+      freshOwner: {
+        ...passingEmergency.freshOwner,
+        stop: { ...passingEmergency.freshOwner.stop, status: 0, kind: 'stopped' },
+      },
+    },
+    detail: 'printed stopped with exit 0',
   },
   {
     id: 'emergency-self-stop-cancels-pending',
@@ -856,6 +906,36 @@ const failingEmergency: readonly {
     detail: 'authority.emergency.grant.revoke 0 times',
   },
   {
+    id: 'emergency-authorized-owner-stops-globally',
+    observation: {
+      ...passingEmergency,
+      globalStop: {
+        ...passingEmergency.globalStop,
+        authority: { kind: 'emergency-authority-pending', capability: null },
+      },
+    },
+    detail: 'emergency-authority-pending',
+  },
+  {
+    id: 'emergency-authorized-owner-stops-globally',
+    observation: {
+      ...passingEmergency,
+      globalStop: { ...passingEmergency.globalStop, stop: { kind: 'forbidden', scopeKey: null } },
+    },
+    detail: 'printed forbidden at no scope',
+  },
+  {
+    id: 'emergency-authorized-owner-stops-globally',
+    observation: {
+      ...passingEmergency,
+      globalStop: {
+        ...passingEmergency.globalStop,
+        list: { kind: 'emergency', restrictionScopeKeys: [] },
+      },
+    },
+    detail: 'expected global among them',
+  },
+  {
     id: 'emergency-audit-final-chain',
     observation: { ...passingEmergency, finalAuditVerified: false },
     detail: 'final audit chain',
@@ -863,7 +943,7 @@ const failingEmergency: readonly {
 ];
 
 describe('emergency stop invariants', () => {
-  it('passes all eight invariants, in declaration order, for a self-stop that cancels P1, denies P2, refuses the agent resume, resumes only future proposals, and refuses a resume after the grant is revoked', () => {
+  it('passes all ten invariants, in declaration order, for a fresh owner whose refused stop and resume name the authority command, a self-stop that cancels P1, denies P2, refuses the agent resume, resumes only future proposals, refuses a resume after the grant is revoked, and an owner who then stops globally', () => {
     expect(emergencyStopInvariants(passingEmergency)).toEqual(
       emergencyInvariantIds.map((id) => ({ id, status: 'passed' })),
     );
