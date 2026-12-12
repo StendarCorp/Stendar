@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
@@ -273,10 +274,11 @@ async function connectedClient(
   const onAbort = () => {
     void client.close();
   };
+  let stopping: Disposable | undefined;
   if (input.signal.aborted) onAbort();
-  else input.signal.addEventListener('abort', onAbort, { once: true });
+  else stopping = addAbortListener(input.signal, onAbort);
   const close = async () => {
-    input.signal.removeEventListener('abort', onAbort);
+    stopping?.[Symbol.dispose]();
     writeFileSync(input.stderrPath, Buffer.concat(stderrChunks), { mode: 0o600 });
     await client.close();
   };
