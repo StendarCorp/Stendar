@@ -240,18 +240,18 @@ const unknownIdentity = (principalKind: SelfStopPrincipalKind, principalId: stri
   `Unknown ${principalKind} ${principalId}: the runtime has no identity record for it. Check the ID and run the command again.\n`;
 
 const missingAuthority = (capability: EmergencyCapability, scope: EmergencyScope): string =>
-  `You hold no emergency ${capability} authority that covers scope ${emergencyScopeKey(scope)}, so Stendar refused the ${capability}. Nobody holds emergency authority until they ask for it, the first human included. Get it, then run the ${capability} again:\n  ${posixCommand(['stendar', 'emergency', 'authority', '--capability', capability, '--scope', emergencyScopeKey(scope)])}\n`;
+  `You hold no emergency ${capability} authority that covers scope ${emergencyScopeKey(scope)}, so Stendar refused the ${capability}. Nobody holds emergency authority by default, the first human included. Get it, then run the ${capability} again:\n  ${posixCommand(['stendar', 'emergency', 'authority', '--capability', capability, '--scope', emergencyScopeKey(scope)])}\n`;
 
 const unknownScope = (scope: EmergencyScope): string =>
   scope.kind === 'self'
     ? unknownIdentity(scope.principalKind, scope.principalId)
     : `Stendar answered unknown for scope ${emergencyScopeKey(scope)}, so nothing changed. Check the scope and run the command again.\n`;
 
-const reusedKey = (change: EmergencyCapability): string =>
-  `Stendar refused the ${change} because its request key was already used for a different request, so nothing changed. Run the command again: each run sends a new key.\n`;
-
 const listAdvice = (what: string): string =>
   `See the active ${what} with:\n  stendar emergency list\n`;
+
+const reusedKey = (change: EmergencyCapability, scope: EmergencyScope): string =>
+  `Stendar refused the ${change} because its request key was already used, so nothing changed. ${listAdvice('stops')}If you still want to ${change} scope ${emergencyScopeKey(scope)} after that, run the ${change} again. Each run sends a new key.\n`;
 
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
   switch (result.kind) {
@@ -262,7 +262,7 @@ const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string
     case 'unknown':
       return unknownScope(scope);
     case 'rejected':
-      return reusedKey('stop');
+      return reusedKey('stop', scope);
   }
 };
 
@@ -277,20 +277,22 @@ const resumeRefusal = (result: EmergencyResumeOutput, scope: EmergencyScope): st
     case 'unknown':
       return unknownScope(scope);
     case 'rejected':
-      return reusedKey('resume');
+      return reusedKey('resume', scope);
   }
 };
 
 const revokeRefusal = (
   result: EmergencyGrantRevokeOutput,
   command: Extract<EmergencyCommand, { readonly kind: 'emergency-revoke-authority' }>,
+  sessionHumanId: string,
 ): string | null => {
   switch (result.kind) {
     case 'revoked':
       return null;
     case 'none_active': {
       const scope = emergencyScopeKey(command.scope);
-      return command.holderHumanId === undefined
+      const own = command.holderHumanId === undefined || command.holderHumanId === sessionHumanId;
+      return own
         ? `You hold no active emergency ${command.capability} authority at scope ${scope}, so nothing was revoked. ${listAdvice('grants')}`
         : `Human ${command.holderHumanId} holds no active emergency ${command.capability} authority at scope ${scope}, so nothing was revoked.\n`;
     }
@@ -332,7 +334,7 @@ const selfStopRefusal = (
 };
 
 const report = <Result>(
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   value: unknown,
   schema: ResultSchema<Result>,
   refusal: (result: Result) => string | null,
@@ -342,7 +344,7 @@ const report = <Result>(
   const parsed = schema.safeParse(value);
   if (parsed.success) {
     const message = refusal(parsed.data);
-    if (message !== null) runtime.stderr.write(message);
+    if (message !== null) runtime.afterOutput(message);
   }
   return resultExitCode(value, emergencySuccessKinds);
 };
@@ -372,7 +374,7 @@ const grantAuthority = (
   });
 
 const durableScopeChange = (
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
   change: EmergencyCapability,
   scope: EmergencyScope,
@@ -395,7 +397,7 @@ const durableScopeChange = (
 
 const revokeAuthority = (
   command: Extract<EmergencyCommand, { readonly kind: 'emergency-revoke-authority' }>,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -410,13 +412,13 @@ const revokeAuthority = (
       },
     );
     return report(runtime, result, EmergencyGrantRevokeOutputSchema, (revoke) =>
-      revokeRefusal(revoke, command),
+      revokeRefusal(revoke, command, connection.session.humanId),
     );
   });
 
 const configureSelfStop = (
   command: Extract<EmergencyCommand, { readonly kind: 'emergency-self-stop' }>,
-  runtime: CuratedRuntime,
+  runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {

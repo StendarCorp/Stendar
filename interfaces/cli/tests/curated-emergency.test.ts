@@ -515,13 +515,13 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'forbidden' }));
       expect(result.stderr).toBe(
-        `You hold no emergency ${capability} authority that covers scope ${scope}, so Stendar refused the ${capability}. Nobody holds emergency authority until they ask for it, the first human included. Get it, then run the ${capability} again:\n  stendar emergency authority --capability ${capability} --scope ${shellScope}\n`,
+        `You hold no emergency ${capability} authority that covers scope ${scope}, so Stendar refused the ${capability}. Nobody holds emergency authority by default, the first human included. Get it, then run the ${capability} again:\n  stendar emergency authority --capability ${capability} --scope ${shellScope}\n`,
       );
     },
   );
 
   it.each(['stop', 'resume'])(
-    '%s whose idempotency key the daemon already holds for other terms prints the rejection, says a new run sends a new key on stderr, and exits 2',
+    '%s whose idempotency key the daemon already holds prints the rejection, names the command that lists active stops before any new run on stderr, and exits 2',
     async (subcommand) => {
       const rejection = { kind: 'rejected', reason: 'idempotency-mismatch' };
       const refused = world(() => rejection);
@@ -531,7 +531,7 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejection));
       expect(result.stderr).toBe(
-        `Stendar refused the ${subcommand} because its request key was already used for a different request, so nothing changed. Run the command again: each run sends a new key.\n`,
+        `Stendar refused the ${subcommand} because its request key was already used, so nothing changed. See the active stops with:\n  stendar emergency list\nIf you still want to ${subcommand} scope global after that, run the ${subcommand} again. Each run sends a new key.\n`,
       );
     },
   );
@@ -553,6 +553,34 @@ describe('stendar emergency stop and resume durability', () => {
       );
     },
   );
+
+  it('writes the refusal explanation to stderr only after the result reaches stdout', async () => {
+    const refused = world(() => ({ kind: 'forbidden' }));
+    const writes: string[] = [];
+    const recording = (stream: string) =>
+      new Writable({
+        write(_chunk, _encoding, done) {
+          writes.push(stream);
+          done();
+        },
+      });
+    const runtime: CuratedRuntime = {
+      stdout: recording('stdout'),
+      stderr: recording('stderr'),
+      connect: () => refused.client,
+      writeDescriptor: () => undefined,
+    };
+
+    const exitCode = await executeCuratedCommand(
+      { kind: 'emergency-stop', scope: { kind: 'global' } },
+      runtime,
+    );
+
+    expect(exitCode).toBe(2);
+    expect(writes.at(0)).toBe('stdout');
+    expect(writes.at(-1)).toBe('stderr');
+    expect(writes.indexOf('stderr')).toBeGreaterThan(writes.lastIndexOf('stdout'));
+  });
 
   it('prints a stop result that matches no refusal without writing to stderr', async () => {
     const odd = { kind: 'forbidden', reason: 'not-in-the-contract' };
@@ -618,6 +646,29 @@ describe('stendar emergency revoke-authority', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'none_active' }));
+    expect(result.stderr).toBe(
+      'You hold no active emergency stop authority at scope global, so nothing was revoked. See the active grants with:\n  stendar emergency list\n',
+    );
+  });
+
+  it('names the command that lists grants on stderr when --human gives the session human, who holds no active grant with those terms', async () => {
+    const none = world(() => ({ kind: 'none_active' }));
+
+    const result = await run(
+      [
+        'emergency',
+        'revoke-authority',
+        '--capability',
+        'stop',
+        '--scope',
+        'global',
+        '--human',
+        'human-1',
+      ],
+      none.client,
+    );
+
+    expect(result.exitCode).toBe(2);
     expect(result.stderr).toBe(
       'You hold no active emergency stop authority at scope global, so nothing was revoked. See the active grants with:\n  stendar emergency list\n',
     );

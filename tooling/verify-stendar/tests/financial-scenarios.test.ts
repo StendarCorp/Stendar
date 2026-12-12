@@ -647,7 +647,7 @@ const quotes = [
 const forbiddenWithNextStep = (capability: string, scope: string) => ({
   status: 2,
   kind: 'forbidden',
-  stderr: `You hold no emergency ${capability} authority that covers scope ${scope}, so Stendar refused the ${capability}. Nobody holds emergency authority until they ask for it, the first human included. Get it, then run the ${capability} again:\n  stendar emergency authority --capability ${capability} --scope ${scope}\n`,
+  stderr: `You hold no emergency ${capability} authority that covers scope ${scope}, so Stendar refused the ${capability}. Nobody holds emergency authority by default, the first human included. Get it, then run the ${capability} again:\n  stendar emergency authority --capability ${capability} --scope ${scope}\n`,
 });
 
 const passingEmergency: EmergencyStopObservation = {
