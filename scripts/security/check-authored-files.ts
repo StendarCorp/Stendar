@@ -5,7 +5,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { ParseError, parseTOML } from 'toml-eslint-parser';
 import ts from 'typescript';
-import { type CST, Composer, LineCounter, Parser, type YAMLError } from 'yaml';
+import {
+  CST,
+  Composer,
+  type Document,
+  isAlias,
+  isMap,
+  isScalar,
+  isSeq,
+  LineCounter,
+  Parser,
+  type Scalar,
+} from 'yaml';
 import { ModulesError, modulesPath, ownershipFailures, readModules } from '../ci/modules.ts';
 import { checkInternalReferences } from './internal-references.ts';
 import {
@@ -295,6 +306,111 @@ function yamlCommentTokens(tokens: readonly CST.Token[]): { offset: number; sour
   return comments;
 }
 
+function yamlScalarSourceOffsets({
+  value,
+  token,
+  end,
+}: {
+  readonly value: string;
+  readonly token: CST.BlockScalar | CST.FlowScalar;
+  readonly end: number;
+}): number[] {
+  const single = token.type === 'single-quoted-scalar';
+  const double = token.type === 'double-quoted-scalar';
+  const source = single || double ? token.source.slice(1, -1) : token.source;
+  const start =
+    token.type === 'block-scalar' ? end - source.length : token.offset + Number(single || double);
+  const units = single
+    ? /''|\S/gu
+    : double
+      ? /\\(?:x..|u....|U........|\r?\n|[\s\S])|\S/gu
+      : /\S+/gu;
+  const offsets: number[] = [];
+  let previousEnd = start;
+  for (const match of source.matchAll(units)) {
+    const unit = match[0];
+    const decoded =
+      double && unit.startsWith('\\')
+        ? CST.resolveAsScalar({ ...token, source: '"' + unit + '"' }).value
+        : single && unit === "''"
+          ? "'"
+          : unit;
+    for (let index = 0; index < decoded.length; index += 1) {
+      if (/\s/u.test(decoded.charAt(index))) continue;
+      while (/\s/u.test(value.charAt(offsets.length))) offsets.push(previousEnd);
+      offsets.push(start + match.index + index);
+    }
+    previousEnd = start + match.index + unit.length;
+  }
+  while (offsets.length < value.length) offsets.push(previousEnd);
+  return offsets;
+}
+
+function workflowShellFindings({
+  document,
+  file,
+  lineCounter,
+}: {
+  readonly document: Document.Parsed;
+  readonly file: string;
+  readonly lineCounter: LineCounter;
+}): CommentSpan[] {
+  const resolveNode = (node: unknown): unknown => (isAlias(node) ? node.resolve(document) : node);
+  const at = (node: unknown, ...keys: string[]): unknown => {
+    let value = resolveNode(node);
+    for (const key of keys) {
+      if (!isMap(value)) return undefined;
+      value = resolveNode(value.get(key, true));
+    }
+    return value;
+  };
+  const jobs = at(document.contents, 'jobs');
+  if (!isMap(jobs)) return [];
+  const workflowShell = at(document.contents, 'defaults', 'run', 'shell');
+  const scanned = new Set<Scalar>();
+  const findings: CommentSpan[] = [];
+  for (const { value: job } of jobs.items) {
+    const steps = at(job, 'steps');
+    if (!isSeq(steps)) continue;
+    const jobShell = at(job, 'defaults', 'run', 'shell') ?? workflowShell;
+    for (const step of steps.items) {
+      const shell = at(step, 'shell') ?? jobShell;
+      const interpreter = isScalar(shell) ? shell.value : (shell ?? 'bash');
+      if (typeof interpreter !== 'string' || !/^(?:\S*\/)?(?:ba)?sh(?:\s|$)/u.test(interpreter))
+        continue;
+      const run = at(step, 'run');
+      if (!isScalar(run) || typeof run.value !== 'string' || !run.range || scanned.has(run))
+        continue;
+      const token = run.srcToken;
+      if (!CST.isScalar(token)) continue;
+      scanned.add(run);
+      const scan = scanShellComments(run.value);
+      if (scan.comments?.length === 0) continue;
+      const offsets = yamlScalarSourceOffsets({ value: run.value, token, end: run.range[1] });
+      if (scan.syntaxError) {
+        const { line, column, reason } = scan.syntaxError;
+        const offset = offsets[(lineStarts(run.value)[line - 1] ?? 0) + column - 1] ?? run.range[1];
+        findings.push({
+          start: offset,
+          end: offset,
+          finding: syntaxFinding({ file, line: lineCounter.linePos(offset).line, reason }),
+        });
+      } else {
+        for (const comment of scan.comments) {
+          const start = offsets[comment.start] ?? token.offset;
+          const { line, col } = lineCounter.linePos(start);
+          findings.push({
+            start,
+            end: (offsets[comment.end - 1] ?? start) + 1,
+            finding: commentFinding({ file, line, column: col, commentText: comment.text }),
+          });
+        }
+      }
+    }
+  }
+  return findings;
+}
+
 function scanYamlFindings({
   file,
   source,
@@ -304,16 +420,17 @@ function scanYamlFindings({
 }): FormatScan {
   const lineCounter = new LineCounter();
   let tokens: CST.Token[];
-  let errors: YAMLError[];
+  let documents: Document.Parsed[];
+  const workflow = /^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file);
   try {
     tokens = [
       ...new Parser((offset) => {
         lineCounter.addNewLine(offset);
       }).parse(source),
     ];
-    errors = [...new Composer().compose(tokens, true, source.length)].flatMap(
-      (document) => document.errors,
-    );
+    documents = [
+      ...new Composer({ keepSourceTokens: workflow }).compose(tokens, true, source.length),
+    ];
   } catch (error) {
     if (error instanceof RangeError)
       return {
@@ -321,6 +438,7 @@ function scanYamlFindings({
       };
     throw error;
   }
+  const errors = documents.flatMap((document) => document.errors);
   if (errors.length) {
     return {
       findings: errors.map((error) =>
@@ -342,7 +460,10 @@ function scanYamlFindings({
         finding: commentFinding({ file, line, column: col, commentText: comment.source }),
       };
     });
-  return { parsedSpans: comments };
+  const shellComments = workflow
+    ? documents.flatMap((document) => workflowShellFindings({ document, file, lineCounter }))
+    : [];
+  return { parsedSpans: [...comments, ...shellComments] };
 }
 
 function scanTomlFindings({

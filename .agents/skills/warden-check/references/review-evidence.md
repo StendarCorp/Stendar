@@ -1,0 +1,51 @@
+# Hand off a review and verify its evidence
+
+## Assign the pinned change
+
+The implementer saves the protected planner's JSON with the review record. For a PR targeting protected main, `base` is the event's target tip and `head` is the proposed commit. The planner uses their common ancestor (`mergeBase`) to find changed files. For a PR targeting an unmerged stack parent, plan the full proposed stack from the unique common ancestor of the target and protected main. Load the planner and model drivers from that protected commit. Retarget the PR to main and verify the resulting comparison before admission.
+
+For every PR, create or reuse one private review task under the implementation task. Route it to the independent primary reviewer even when `pnpm money-path` reports no match. Keep the same task through merge. The implementer keeps the original task, handles all corrections and monitors CI and the queue. Reviewers return their reports on the review task and never change the branch.
+
+Send each reviewer the repository, reachable commit, base and head SHAs, approved scope, round, assignment, protected plan and relevant proof. Exclude the other report for this round from the assignment. Check both SHAs before reviewing. Follow the version 2 plan's `reviewerCount`.
+
+- **Primary review on every PR.** A fresh reviewer from a different model vendor than the implementer checks [standards and spec](../../code-review/SKILL.md) and [correctness](../SKILL.md) together.
+- **Two reviewers.** Dispatch the primary review and a fresh, read-only session from the implementation vendor concurrently. Give both the same comparison and evidence. Neither sees the other's report until both finish. The second reviewer independently examines the high-risk behavior and its proof.
+
+Reserve the second review for changes that directly determine who can move funds, the submitted terms or number of executions, or whether an executable passes authenticity checks. The review count does not follow the verification depth. If the primary reviewer discovers such a risk on a single-review assignment, record the reason and request a second review with `dual-ready` or `dual-findings`. The prefix adds the second reviewer to this round even if the primary reviewer found no defects. Keep its review independent and retain the primary report.
+
+## Resolve findings in at most three rounds
+
+Count rounds per PR across pushes, retries, task handoffs and restarts. Both reviewers on the same assignment count as one round. A duplicate delivery, a pending reviewer, a CI retry or an eligible base refresh consumes no additional round.
+
+1. In round one, review the full change. In every round, wait for all assigned reports before making corrections. Keep missing reports pending. A ready result from every reviewer with no unresolved blockers ends review immediately.
+2. The implementer combines duplicate findings, checks each claim against the code and evidence, and records one disposition per item. Record the evidence for any rejection. A single reviewer can establish a defect. Escalate unresolved material disagreement, especially financial risk, to a maintainer and block admission. The implementer cannot turn a reviewer's findings verdict into a pass.
+3. If another round is available, fix the confirmed defects together. Replan and reverify the corrected change. On the same task, send the assigned reviewers the combined findings, dispositions, prior comparison, corrective diff and updated proof. Rounds two and three cover those findings and any changed behavior or regressions since the preceding review. Do not repeat discovery on unchanged code. Each required reviewer checks the shared list, regardless of who reported an item.
+4. After round three, if findings remain or another review would be required, stop automated work and escalate the blocked PR for a human decision. Never start a fourth round, reset the count or admit the PR on a timeout. Carry forward unresolved findings and any remaining verification limits.
+
+## Record the result on the PR
+
+Each reviewer returns a private [report](../SKILL.md#output-format). Before admission the implementer checks each authenticated verdict against the assigned session, vendor, role, round and comparison. Verify signed results when the review service is active. During the maintainer-authorized manual process, verify the original session and report against those same fields and retain the private reference. A comment alone cannot authenticate a verdict. A missing or invalid receipt blocks admission. Never use manual evidence to bypass a required check.
+
+For the review summary, publish only the base, head, depth, round, required reviewer count, verdict for each slot and a link to the public CI plan when available. Keep private task links, accounts, sessions, assignments and sensitive findings out of the public summary.
+
+## Compare the plans for admission and the queue
+
+Run the comparison tool from a clean checkout of protected main. Obtain the original base, head, and saved plan (`reviewed.json`) from the authenticated review record. For the current PR, take the base and head from GitHub and download `pr.json` from the successful planning job's `stendar-review-plan` artifact. Verify the repository, event, workflow, and commits for each download. When the PR run used an older base, merge current main into the branch and push the resulting change.
+
+A pass may carry forward when main advances. Compare the net change between the two protected tips. Identical Git trees need no plan for that interval. Otherwise, the net change must leave all the PR's paths alone. The protected planner must classify that exact net change on the protected tips and in the clean merged trees for the reviewed and prospective comparisons, including their dependency graphs. Each context must return `requiresFreshReview: false`. If the planner cannot establish either context, the pass cannot carry forward. Compare each PR diff from its own merge base. Every changed path, before and after file mode, and before and after object must match exactly, including whitespace. The current plan must fit within the reviewed depth, reviewer count, checks and models.
+
+Check that the original authenticated passes cover the current assignments, including any explicit escalation. If a slot lacks a pass, obtain the missing result within the round limit. For a correction or ineligible carry, use the next round to review the changed comparison, including newly affected behavior. If the prior review cannot establish what remains covered, hold for a maintainer.
+
+Record a successful carry as its own event in the trusted review channel. Record the original and current commit pairs, exact change comparison, net path overlap, intervening plan, current obligations, and the original authenticated runs used for each role. Keep the signatures bound to their original assignments. Summarize the decision and commit pairs on the PR.
+
+```sh
+node scripts/ci/compare-review-plans.ts pr "$repo" "$base" "$head" reviewed.json pr.json --reviewed "$reviewed_base" "$reviewed_head"
+```
+
+For the queue, identify the single-PR candidate and verify the live base, signed commit, parent and expected tree under [pull request delivery](../../../../AGENTS.md#pull-request-delivery). Download `queue.json` from the successful plan job on that exact `merge_group` candidate. Check the candidate against the reviewed comparison before accepting its checks.
+
+```sh
+node scripts/ci/compare-review-plans.ts queue "$repo" "$base" "$head" reviewed.json pr.json "$candidate" queue.json --reviewed "$reviewed_base" "$reviewed_head" --queue-base "$queue_base"
+```
+
+Every new PR comparison needs its own local verification and CI evidence. Every rebuilt queue candidate needs its own CI evidence. Pending CI or a missing, expired, or mismatched artifact keeps admission waiting for valid evidence. Retain eligible receipts while obtaining it. The comparison tool checks Git and the plans. The merger verifies receipt coverage and the proof for each selected obligation in [change proof](./change-proof.md).

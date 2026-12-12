@@ -1,16 +1,9 @@
 ---
 name: code-review
-description: Review committed, staged, or working-tree changes against a pinned baseline for standards and spec fidelity. Report the axes separately, using parallel reviewers when useful and permitted. Use for branch, PR, work-in-progress, or "review since X" requests.
+description: Check standards and spec fidelity against a pinned baseline. Use for branch, PR, work-in-progress, or "review since X" requests.
 ---
 
-Two-axis review of the selected changes against a pinned baseline:
-
-- **Standards** — does the code conform to this repo's documented coding standards?
-- **Spec** — does the code faithfully implement the originating issue / spec?
-
-Only a reviewer that did not author the change runs this procedure. That reviewer is a fresh subagent that an implementation run launches before its pull request opens, a fresh subagent that an implementation run launches to review the fixes it made after an earlier review, or a user-requested reviewer. An author never reviews its own change in its own context. Before opening its pull request, an implementation run delegates both axes to two fresh read-only reviewer subagents and fixes their findings itself. The direct-review fallback below does not apply to an author's own change. If an author cannot delegate, it stops and reports why.
-
-Default to parallel reviewers when independent breadth is useful and delegation is permitted. The limit on nested delegation in [Delegation and operating safety](../../../AGENTS.md#delegation-and-operating-safety) binds the reviewer slices, not the agent that requests the review. When delegation is disproportionate, unavailable, or forbidden, run both axes directly and report them separately. Identify that result as a direct review, not an independent review, and record why delegation was unavailable.
+Use one fresh read-only session that did not author the change. For a PR, the primary reviewer covers both axes and [correctness](../warden-check/SKILL.md) in that session. Follow the [review procedure](../warden-check/references/review-evidence.md) for the scope of each round. Do not delegate additional reviews.
 
 Read root `AGENTS.md` before reviewing. Its [Engineering](../../../AGENTS.md#engineering) section is the canonical engineering policy for both review axes. Read `.agents/docs/issue-tracker.md` for GitHub operations. Missing required instructions are a blocker, not a reason to install personal setup skills.
 
@@ -62,39 +55,11 @@ Each smell reads _what it is_ → _how to fix_; match it against the diff:
 - **Middle Man** — a class or function that mostly just delegates onward. → cut it, call the real target direct.
 - **Refused Bequest** — a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
 
-### 4. Review both axes
+### 4. Check the change and report once
 
-For a delegated review, launch the two read-only reviewers in parallel with no nested delegation. Give both the same captured target, comparison command, commit list where applicable, and authorized untracked additions. For a direct review, apply the same briefs in separate passes without claiming context independence.
+- Check the documented standards from step 3. Cite the rule and the affected code for each violation. If a check missed it, identify the gap. Treat the smell baseline as advisory.
+- Check every `Fix-Proof-Exemption` trailer against the [fix proof requirements](../verify-stendar/SKILL.md). Report an unsupported exemption.
+- Compare the change to the spec from step 2. Identify missing or incorrect behavior and scope drift. Cite the requirement and observed result. If an existing command starts creating, changing or removing a retained local file, check its verification map for that side effect.
+- For PR delivery, include these results in one [review report](../warden-check/SKILL.md#output-format). For a standalone request, report the target, evidence, findings and unverified items together. Missing requirements leave the spec check unverified.
 
-**Standards review brief** — include:
-
-- The pinned review target and its evidence from step 1.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full — the sub-agent has no other access to it.
-- The reason in every `Fix-Proof-Exemption` trailer of the target's commits, with this addition to the brief: "Check that each fix-proof exemption reason holds. It holds when the fix must change an interface that its regression test needs, so no test written against the base's interface can fail by assertion there. It also holds when the proof is a script check rather than a Vitest test. Report a reason that does not hold as a hard violation."
-- The brief: "Report — per file/hunk where relevant — (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls — documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces, unless it slipped past the check meant to catch it; then the finding is against that check. For each hard violation, name the deterministic check that would ban its class and the other places the class already occurs, or say why no check can. Under 400 words."
-
-**Spec review brief** — include:
-
-- The same pinned review target and evidence.
-- The recorded spec or original task from step 2.
-- If an existing command starts creating, changing, or removing a retained local file, check that the verification map links to a test for that side effect or marks it unverified.
-- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep), not counting a check and sweep that fix a bug class at its source; (c) requirements that look implemented but where the implementation looks wrong, each with the deterministic check that would ban its class and the other places the class already occurs, or why no check can. Quote the spec line for each finding. Under 400 words."
-
-If the spec is missing, do not launch a Spec reviewer. Report that axis as unverified in either execution mode.
-
-### 5. Aggregate
-
-Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings — the two axes are deliberately separate (see _Why two axes_).
-
-Keep the check and sweep each reviewer named beside its finding. The [bug-class rule](../../../AGENTS.md#fix-bug-classes-at-the-source) makes that check part of the fix.
-
-End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes — that's the reranking the separation exists to prevent.
-
-## Why two axes
-
-A change can pass one axis and fail the other:
-
-- Code that follows every standard but implements the wrong thing → **Standards pass, Spec fail.**
-- Code that does exactly what the issue asked but breaks the project's conventions → **Spec pass, Standards fail.**
-
-Reporting them separately stops one axis from masking the other.
+For each defect, identify the cause and the check that would catch it under [Fix bug classes at the source](../../../AGENTS.md#fix-bug-classes-at-the-source). Separate optional suggestions and unrelated bugs from blockers.
