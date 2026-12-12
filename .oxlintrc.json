@@ -650,7 +650,7 @@
     },
     {
       "files": ["**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
-      "excludeFiles": ["apps/phone-page/**"],
+      "excludeFiles": ["apps/phone-page/src/**"],
       "rules": {
         "abort-policy/abort-listener": "error"
       }
