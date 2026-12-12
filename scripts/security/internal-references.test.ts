@@ -14,6 +14,7 @@ import {
   trackedPaths,
 } from './internal-references.ts';
 import { withoutRepositoryEnvironment } from './git-environment.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { matching } from '../../tests/matchers.js';
 
 const CHECKER = fileURLToPath(new URL('./internal-references.ts', import.meta.url));
@@ -77,7 +78,7 @@ function check(patches: Record<string, string>, repository: Record<string, strin
 const deadMessage = (at: string, target: string) =>
   `${at}: "${target}" links to a path that is not in the repository; link to a tracked file or drop the link.`;
 
-function repositoryWith(files: Record<string, string>) {
+function repositoryWith(files: Record<string, string | Uint8Array>) {
   const root = mkdtempSync(join(tmpdir(), 'internal-references-'));
   for (const [path, contents] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -117,6 +118,25 @@ describe('internal reference check', () => {
         status: 1,
         stderr:
           'docs/gone.md: this tracked file could not be read (ENOENT), so it was not checked. Restore it, or remove it from the index with git rm.\n',
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a tracked file saved as UTF-16 instead of skipping the references in it', () => {
+    const root = repositoryWith({
+      'docs/guide.md': Buffer.from(`\ufeffSee ${privateIssueLink}\n`, 'utf16le'),
+    });
+    try {
+      const result = spawnSync(process.execPath, [CHECKER, root], {
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      });
+      expect({ status: result.status, stderr: result.stderr }).toEqual({
+        status: 1,
+        stderr:
+          'docs/guide.md: this tracked file is not UTF-8 text, so it was not checked. Fix: save the file as UTF-8 text with no NUL characters, or commit an image as a PNG that holds only picture chunks.\n',
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
