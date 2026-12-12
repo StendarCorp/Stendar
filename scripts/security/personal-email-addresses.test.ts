@@ -1,15 +1,19 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assetRecordPath, compiledNoticesPath, recordPath } from '../open-source/check-licenses.ts';
+import { withoutRepositoryEnvironment } from './git-environment.ts';
 import {
+  checkRepositoryPersonalEmailAddresses,
   findPersonalEmailAddresses,
   readTrackedTextFile,
   thirdPartyAttributionRecords,
 } from './personal-email-addresses.ts';
 
 const address = (local: string, domain: string) => [local, domain].join('@');
+const scratchEnv = { ...withoutRepositoryEnvironment(process.env), GIT_CONFIG_NOSYSTEM: '1' };
 
 function scan(files: Record<string, string | undefined>) {
   return findPersonalEmailAddresses({
@@ -75,8 +79,17 @@ describe('personal mailbox addresses in tracked files', () => {
     );
   });
 
-  it('skips binary files', () => {
-    expect(scan({ 'image.png': `\0${address('a', 'gmail.com')}` })).toEqual([]);
+  it('refuses a tracked file that holds a NUL character instead of skipping the address in it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'stendar-personal-email-'));
+    directories.push(root);
+    writeFileSync(join(root, 'page.md'), `intro\nWrite to ${address('a', 'gmail.com')}\0\n`);
+    const git = spawnSync('git', ['init', '--quiet'], { cwd: root, env: scratchEnv });
+    expect(git.status).toBe(0);
+    expect(spawnSync('git', ['add', '.'], { cwd: root, env: scratchEnv }).status).toBe(0);
+
+    expect(checkRepositoryPersonalEmailAddresses(root)).toEqual([
+      'page.md:2: this tracked file holds a NUL character, so it was not checked. Fix: save the file as UTF-8 text with no NUL characters, or commit an image as a PNG that holds only picture chunks.',
+    ]);
   });
 
   it('reads a regular file', () => {

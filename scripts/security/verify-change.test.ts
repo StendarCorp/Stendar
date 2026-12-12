@@ -2298,6 +2298,40 @@ describe('change verification runs the authored-files check before the full veri
         ),
     );
   });
+
+  it('refuses once each tracked text file saved as UTF-16 or holding a NUL character in the standalone authored-files check, so no personal address or internal reference in it goes unchecked', () => {
+    const repo = scannerRepository();
+    const address = ['maintainer', 'gmail.com'].join('@');
+    const reference = ['https://github.com/StendarCorp', 'Marketing/issues/12'].join('/');
+    const files = {
+      'notes/address-nul.txt': Buffer.from(`Write to ${address}\0\n`),
+      'notes/address-utf16.txt': Buffer.from(`\ufeffWrite to ${address}\n`, 'utf16le'),
+      'notes/reference-nul.txt': Buffer.from(`See ${reference}\0\n`),
+      'notes/reference-utf16.txt': Buffer.from(`\ufeffSee ${reference}\n`, 'utf16le').swap16(),
+    };
+    for (const [path, bytes] of Object.entries(files)) {
+      mkdirSync(join(repo.cwd, dirname(path)), { recursive: true });
+      writeFileSync(join(repo.cwd, path), bytes);
+    }
+    repo.commit();
+    const run = spawnSync(
+      process.execPath,
+      [join(repo.cwd, 'scripts/security/check-authored-files.ts')],
+      { cwd: repo.cwd, encoding: 'utf8' },
+    );
+    const fix =
+      'Fix: save the file as UTF-8 text with no NUL characters, or commit an image as a PNG that holds only picture chunks.';
+    expect(run.status, run.stderr).toBe(1);
+    expect(
+      Schema.decodeUnknownSync(scanSchema, { onExcessProperty: 'preserve' })(JSON.parse(run.stdout))
+        .failures,
+    ).toEqual([
+      `notes/address-nul.txt:1: this tracked file holds a NUL character, so it was not checked. ${fix}`,
+      `notes/address-utf16.txt: this tracked file is not UTF-8 text, so it was not checked. ${fix}`,
+      `notes/reference-nul.txt:1: this tracked file holds a NUL character, so it was not checked. ${fix}`,
+      `notes/reference-utf16.txt: this tracked file is not UTF-8 text, so it was not checked. ${fix}`,
+    ]);
+  });
 });
 
 describe('change verification runs the exchange integration files when a money path, a custody module or their harness changes', () => {
