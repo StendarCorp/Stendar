@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { addAbortListener } from 'node:events';
 import {
   appendFileSync,
   mkdirSync,
@@ -84,13 +85,13 @@ const waitForListening = (front: ChildProcess, signal: AbortSignal): Promise<Lis
     };
     const settle = (finish: () => void) => {
       clearTimeout(deadline);
-      signal.removeEventListener('abort', onAbort);
+      stopping[Symbol.dispose]();
       front.stdout?.off('data', onData);
       front.off('exit', onExit);
       front.off('error', onError);
       finish();
     };
-    signal.addEventListener('abort', onAbort, { once: true });
+    const stopping = addAbortListener(signal, onAbort);
     front.once('exit', onExit);
     front.once('error', onError);
     front.stdout?.on('data', onData);
