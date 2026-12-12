@@ -3,7 +3,7 @@ name: code-review
 description: Check standards and spec fidelity against a pinned baseline. Use for branch, PR, work-in-progress, or "review since X" requests.
 ---
 
-Use one fresh read-only session that did not author the change. For a PR, the primary reviewer covers both axes and [correctness](../warden-check/SKILL.md) in that session. Follow the [review procedure](../warden-check/references/review-evidence.md) for the scope of each round. Do not delegate additional reviews.
+Use one fresh read-only session that did not author the change. For a PR, the primary reviewer covers both axes and [correctness](../warden-check/SKILL.md) in that session by default. On a split primary, this session covers standards and spec, and a separate Warden session covers correctness. Follow the [review procedure](../warden-check/references/review-evidence.md) for the scope of each round. Do not delegate additional reviews.
 
 Read root `AGENTS.md` before reviewing. Its [Engineering](../../../AGENTS.md#engineering) section is the canonical engineering policy for both review axes. Read `.agents/docs/issue-tracker.md` for GitHub operations. Missing required instructions are a blocker, not a reason to install personal setup skills.
 
