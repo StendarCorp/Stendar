@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
 
 import { contains, modulesPath, parseModules } from './modules.ts';
+import { reviewGitText as git } from './review-git.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
@@ -79,7 +79,6 @@ export interface FeatureVerification {
   readonly failures: readonly string[];
 }
 
-const maxBuffer = 64 * 1024 * 1024;
 const launcherFlagPrefix = 'launcher flag ';
 
 function isProductSource(path: string): boolean {
@@ -89,18 +88,14 @@ function isProductSource(path: string): boolean {
   );
 }
 
-function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer });
+export function readAt({ cwd, commit }: Revision, path: string): string | undefined {
+  if (git(cwd, 'ls-tree', '-z', commit, '--', path) === '') return undefined;
+  return git(cwd, 'show', `${commit}:${path}`);
 }
 
-function readAt({ cwd, commit }: Revision, path: string): string | undefined {
-  if (git(cwd, ['ls-tree', '-z', commit, '--', path]) === '') return undefined;
-  return git(cwd, ['show', `${commit}:${path}`]);
-}
-
-function modulesAt(revision: Revision): readonly ModuleRecord[] {
+export function modulesAt(revision: Revision): readonly ModuleRecord[] | undefined {
   const source = readAt(revision, modulesPath);
-  return source === undefined ? [] : parseModules(source);
+  return source === undefined ? undefined : parseModules(source);
 }
 
 const closingTokens = new Set([
@@ -354,8 +349,8 @@ function featureSurfaces({
   readonly after: Revision;
   readonly changedPaths: readonly string[];
 }): { readonly before: FeatureSurface; readonly after: FeatureSurface } {
-  const beforeModules = modulesAt(before);
-  const afterModules = modulesAt(after);
+  const beforeModules = modulesAt(before) ?? [];
+  const afterModules = modulesAt(after) ?? [];
   const surfaces = policy.interfaceSurfaces.map(({ kind, moduleIds, declarations }) => ({
     kind,
     declarations,
@@ -453,11 +448,12 @@ export function trailerValuesIn({
   readonly commits: string;
   readonly trailer: string;
 }): string[] {
-  return git(cwd, [
+  return git(
+    cwd,
     'log',
     `--format=%(trailers:key=${trailer},valueonly,separator=%x00)%x00`,
     commits,
-  ])
+  )
     .split('\0')
     .map((value) => value.trim())
     .filter(Boolean);

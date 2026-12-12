@@ -1,8 +1,11 @@
-import { readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { relevantSpecifications, specificationFor } from '../../formal/check.ts';
+import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
 import { driftProblem, MODELS } from '../../formal/drift.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 
@@ -14,6 +17,43 @@ const pathOf = (model: string): string => {
 };
 
 describe('the formal models and the code each one describes', () => {
+  it('accepts a newly registered counterexample only for the invariant TLC actually violates', async ({
+    onTestFinished,
+  }) => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'stendar-counterexample-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const name = 'repro-new-pairing';
+    for (const file of ['check.ts', 'drift.ts', 'Pairing.tla'])
+      copyFileSync(resolve(root, 'formal', file), resolve(dir, file));
+    mkdirSync(resolve(dir, 'configs'));
+    copyFileSync(
+      resolve(root, 'formal/configs/repro-pairing-phone-count.cfg'),
+      resolve(dir, 'configs', name + '.cfg'),
+    );
+    const jar = await cachedJar();
+    const check = (property: string) => {
+      const model = {
+        model: 'formal/Pairing.tla',
+        paths: [],
+        configurations: [name],
+        violations: { [name]: property },
+      };
+      writeFileSync(resolve(dir, 'models.json'), JSON.stringify([model]));
+      return spawnSync(process.execPath, ['check.ts', name], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, STENDAR_TLA2TOOLS_JAR: jar },
+      });
+    };
+    const match = check('GuessesWithinAttempts');
+    expect(match.status, match.stdout + match.stderr).toBe(0);
+    const mismatch = check('TypeOK');
+    expect(mismatch.status).toBe(1);
+    expect(mismatch.stdout).toContain(
+      'expected TypeOK to be violated, got: Error: Invariant GuessesWithinAttempts',
+    );
+  });
+
   it('runs every configuration in formal/configs against the one model that lists it', () => {
     const configurations = readdirSync(resolve(root, 'formal/configs'))
       .filter((file) => file.endsWith('.cfg'))
@@ -31,7 +71,7 @@ describe('the formal models and the code each one describes', () => {
 
   it('refuses a configuration that no model lists', () => {
     expect(() => specificationFor('repro-not-listed')).toThrow(
-      'formal/configs/repro-not-listed.cfg belongs to no model in formal/drift.ts',
+      'formal/configs/repro-not-listed.cfg belongs to no model in formal/models.json',
     );
   });
 

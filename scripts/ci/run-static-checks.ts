@@ -110,6 +110,9 @@ export const notChecks = {
   'pull-request-model': {
     'Start the job clock': setup,
     Checkout: setup,
+    'Restore protected model setup': setup,
+    'Prepare protected model drivers':
+      'hosted bootstrap reads model data from the PR and drivers from the protected base; local verification tests the merged tree',
     'Setup Node.js': setup,
     'Check the job stayed inside its time budget': setup,
   },
@@ -263,6 +266,7 @@ const cleanCheckout = (cwd: string): Checkout => {
 
 const comparedCommits = new Map<unknown, Commit>([
   ['${{ github.event.pull_request.base.sha }}', 'base'],
+  ['${{ needs.review-plan.outputs.policy_base }}', 'base'],
   ['${{ github.event.pull_request.head.sha }}', 'head'],
   [
     "${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}",
@@ -378,6 +382,7 @@ function runCheck(
     return;
   }
   const env = check.packages ? withoutImplicitInstall() : withoutInstalledPackages();
+  if (check.job === 'pull-request-model') env.STENDAR_FORMAL_DIR = 'formal';
   for (const [name, commit] of Object.entries(check.commits)) env[name] = compared[commit];
   const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
     cwd: checkout.directory,

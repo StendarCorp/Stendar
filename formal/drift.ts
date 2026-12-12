@@ -1,63 +1,60 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const MODELS = [
-  {
-    model: 'formal/MoneyActions.tla',
-    paths: [
-      'control/src/actions/assembly.ts',
-      'control/src/actions/index.ts',
-      'control/src/actions/submission-proofs.ts',
-      'control/src/authority/reservations/assembly.ts',
-      'control/src/coordination/action-worker.ts',
-      'control/src/coordination/cancellation.ts',
-      'control/src/coordination/commitment.ts',
-      'control/src/coordination/emergency-stop.ts',
-      'control/src/coordination/execution-start.ts',
-      'control/src/coordination/expiry.ts',
-      'control/src/coordination/financial-support.ts',
-      'control/src/coordination/outcome-recording.ts',
-      'control/src/coordination/paired-phone-decision.ts',
-      'control/src/coordination/proposal-acceptance.ts',
-      'control/src/coordination/proposal-decision.ts',
-      'control/src/coordination/reconciliation.ts',
-      'control/src/coordination/restart-classification.ts',
-      'features/exchange/src/execution-port.ts',
-    ],
-    configurations: [
-      'coinbase',
-      'conclusive',
-      'limits',
-      'mixed-routes',
-      'one-plan',
-      'phone-no-passkey',
-      'repro-allowance-count',
-      'repro-early-close',
-      'repro-phone-approval',
-      'repro-plan-twice',
-      'repro-weak-close',
-    ],
-  },
-  {
-    model: 'formal/Pairing.tla',
-    paths: [
-      'apps/local-runtime/src/composition/relay-links.ts',
-      'apps/phone-page/src/pairing.ts',
-      'harness/paired-phone-protocol/src/messages.ts',
-      'harness/relay-channel/src/cpace.ts',
-      'harness/relay-channel/src/pairing-code-proof.ts',
-    ],
-    configurations: [
-      'pairing',
-      'repro-pairing-phone-count',
-      'repro-pairing-relay',
-      'repro-pairing-tag-code-only',
-      'repro-pairing-tag-role',
-    ],
-  },
-] as const;
+function strings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((part: unknown) => typeof part === 'string');
+}
+
+export function decodeModelRegistry(source: string) {
+  const entries: unknown = JSON.parse(source);
+  if (!Array.isArray(entries)) throw new Error('Expected an array of formal model registrations');
+  const registered = new Set<string>();
+  return entries.map((entry: unknown) => {
+    if (
+      entry === null ||
+      typeof entry !== 'object' ||
+      !('model' in entry) ||
+      typeof entry.model !== 'string' ||
+      !/^formal\/[A-Za-z][A-Za-z0-9_]*\.tla$/u.test(entry.model) ||
+      !('paths' in entry) ||
+      !strings(entry.paths) ||
+      !('configurations' in entry) ||
+      !strings(entry.configurations) ||
+      !entry.configurations.every((name) => /^[a-z0-9][a-z0-9-]*$/u.test(name))
+    )
+      throw new Error('Invalid formal model registration');
+    for (const name of entry.configurations) {
+      if (registered.has(name)) throw new Error('Duplicate model configuration: ' + name);
+      registered.add(name);
+    }
+    const expected = 'violations' in entry ? entry.violations : {};
+    if (expected === null || typeof expected !== 'object' || Array.isArray(expected))
+      throw new Error('Expected a map of reproduced violations');
+    const violations: Record<string, string> = {};
+    for (const [name, property] of Object.entries(expected)) {
+      if (
+        !entry.configurations.includes(name) ||
+        !name.startsWith('repro-') ||
+        typeof property !== 'string' ||
+        !/^[A-Za-z][A-Za-z0-9_]*$/u.test(property)
+      )
+        throw new Error('Invalid expected violation for ' + name);
+      violations[name] = property;
+    }
+    return {
+      model: entry.model,
+      paths: entry.paths,
+      configurations: entry.configurations,
+      violations,
+    };
+  });
+}
+
+export const MODELS = decodeModelRegistry(
+  readFileSync(new URL('models.json', import.meta.url), 'utf8'),
+);
 
 export const MODELLED_PATHS: readonly string[] = MODELS.flatMap((entry) => entry.paths);
 

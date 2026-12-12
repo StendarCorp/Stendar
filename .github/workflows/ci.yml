@@ -72,6 +72,103 @@ jobs:
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 10
 
+  review-plan:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    name: Plan change verification and review
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    outputs:
+      bootstrap: ${{ steps.plan.outputs.bootstrap }}
+      installed_release: ${{ steps.plan.outputs.installed_release }}
+      policy_base: ${{ steps.plan.outputs.policy_base }}
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TURBO_SCM_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use policy from protected main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! base=$(git merge-base --all refs/remotes/origin/main "$TURBO_SCM_BASE") || [[ ! $base =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Planning requires one common ancestor of the target and protected main as the merge base.' >&2
+            exit 1
+          fi
+          git switch --detach "$base"
+          printf 'TURBO_SCM_BASE=%s\n' "$base" >> "$GITHUB_ENV"
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
+      - name: Install selection tools
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Produce the plan for these commits
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/stendar-review-plan.json"
+          if [[ -f scripts/ci/review-plan.ts ]]; then
+            bootstrap=false
+            node scripts/ci/review-plan.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" --repo "$GITHUB_WORKSPACE" > "$plan"
+            installed=$(jq -er --arg base "$TURBO_SCM_BASE" --arg head "$TURBO_SCM_HEAD" '
+              if .version == 2 and .base == $base and .head == $head
+                and (.verificationDepth | IN(1, 2, 3, 4))
+                and (.reviewerCount | IN(1, 2))
+                and (.requiresFreshReview | type == "boolean")
+                and (.reasons | type == "array")
+                and (.checks | type == "array" and all(.[]; type == "string")
+                  and contains(["queue-integration", "queue-source-end-states"]))
+              then (.checks | index("installed-release") != null | tostring)
+              else error("unrecognized plan or mismatched commits") end' "$plan")
+          else
+            git cat-file -e "${TURBO_SCM_HEAD}:scripts/ci/review-plan.ts"
+            jq -n --arg base "$TURBO_SCM_BASE" --arg head "$TURBO_SCM_HEAD" \
+              '{status:"bootstrap",base:$base,head:$head,checks:["queue-integration","queue-source-end-states","installed-release"]}' > "$plan"
+            installed=true
+            bootstrap=true
+          fi
+          echo "bootstrap=$bootstrap" >> "$GITHUB_OUTPUT"
+          printf 'installed_release=%s\n' "$installed" >> "$GITHUB_OUTPUT"
+          printf 'policy_base=%s\n' "$TURBO_SCM_BASE" >> "$GITHUB_OUTPUT"
+          echo '### Verification and review obligations' >> "$GITHUB_STEP_SUMMARY"
+          jq -c 'del(.reasons) + {reasonCount: (.reasons | length)}' "$plan" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          echo 'The plan artifact includes the matching rules. Individual jobs report execution results.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stendar-review-plan
+          path: ${{ runner.temp }}/stendar-review-plan.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Verify the models in the protected plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/stendar-review-plan.json"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.renames GIT_CONFIG_VALUE_0=false \
+            node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+          if jq -e '.status == "bootstrap"' "$plan" >/dev/null; then
+            echo 'First rollout uses the existing model check.'
+          else
+            node scripts/ci/run-planned-models.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" "$plan"
+            jq -r '"Model checks completed for \(.head). The job log lists the configurations checked."' "$plan" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 45
+
   secret-scan:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-slim
@@ -259,6 +356,9 @@ jobs:
       - name: Check the generated daemon log error names
         run: corepack pnpm check:log-error-names
 
+      - name: Check the proposed formal model mapping
+        run: node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+
       - name: Check test discovery
         run: corepack pnpm check:test-discovery
 
@@ -359,12 +459,15 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 30
 
   pull-request-model:
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    needs: review-plan
+    if: needs.review-plan.outputs.bootstrap == 'true'
     name: Pull request model check
     runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 35
+    env:
+      TURBO_SCM_BASE: ${{ needs.review-plan.outputs.policy_base }}
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -372,22 +475,84 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.TURBO_SCM_HEAD }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Restore protected model setup
+        run: git restore --source="$TURBO_SCM_BASE" --worktree -- .nvmrc scripts/ci/job-time-budget.ts
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
 
-      - name: Check each formal model changed with the code it describes
-        run: node formal/drift.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+      - name: Prepare protected model drivers
+        shell: bash
+        run: |
+          set -euo pipefail
+          drivers=$(mktemp -d "$RUNNER_TEMP/bootstrap-models.XXXXXX")
+          mkdir -p "$drivers/configs" "$drivers/conformance"
+          for file in drift.ts check.ts conformance/generate.ts; do
+            git show "$TURBO_SCM_BASE:formal/$file" > "$drivers/$file"
+          done
+          registry=formal/models.json
+          entry=$(git ls-tree "$TURBO_SCM_HEAD" -- "$registry")
+          if [[ -n $entry ]]; then
+            [[ $entry =~ ^100(644|755)' blob ' ]] || exit 1
+            protected=$(node --input-type=module - "$drivers/drift.ts" <<'JS'
+          import { pathToFileURL } from "node:url";
+          const { MODELS } = await import(pathToFileURL(process.argv[2]));
+          process.stdout.write(JSON.stringify(MODELS));
+          JS
+            )
+            git show "$TURBO_SCM_HEAD:$registry" | jq -es --argjson protected "$protected" '
+              def valid:
+                type == "object"
+                and (.model | type == "string" and test("\\Aformal/[A-Za-z][A-Za-z0-9_]*\\.tla\\z"))
+                and (.paths | type == "array" and all(.[]; type == "string"))
+                and (.configurations | type == "array" and all(.[];
+                  type == "string" and test("\\A[a-z0-9][a-z0-9-]*\\z")));
+              if length == 1 and (.[0] | type == "array" and all(.[]; valid))
+              then $protected + .[0]
+              else error("Invalid proposed model registry") end
+              | group_by(.model)
+              | map({model: .[0].model, paths: ([.[].paths[]] | unique),
+                     configurations: ([.[].configurations[]] | unique)})
+              | if ([.[].configurations[]] | length == (unique | length)) then .
+                else error("Conflicting specifications for a model configuration") end
+            ' > "$drivers/models.json"
+            echo 'export { default as MODELS } from "./models.json" with { type: "json" };' > "$drivers/drift.ts"
+          fi
+          {
+            git ls-tree -rz --name-only "$TURBO_SCM_BASE" -- formal
+            if [[ -f "$drivers/models.json" ]]; then
+              jq -rj '.[] | (.model + "\u0000"), (.configurations[] | "formal/configs/" + . + ".cfg\u0000")' "$drivers/models.json"
+            fi
+          } |
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              formal/*.tla|formal/configs/*.cfg|formal/conformance/replay.cfg|formal/conformance/traces.json)
+                entry=$(git ls-tree "$TURBO_SCM_HEAD" -- "$file")
+                [[ $entry =~ ^100(644|755)' blob ' ]] || exit 1
+                git show "$TURBO_SCM_HEAD:$file" > "$drivers/${file#formal/}"
+                ;;
+            esac
+          done
+          git ls-tree -rz --name-only "$TURBO_SCM_HEAD" -- formal/configs |
+          while IFS= read -r -d '' file; do
+            if [[ $file == *.cfg && ! -f "$drivers/${file#formal/}" ]]; then
+              printf 'Unregistered model configuration: %q\n' "$file" >&2
+              exit 1
+            fi
+          done
+          echo "STENDAR_FORMAL_DIR=$drivers" >> "$GITHUB_ENV"
 
       - name: Model-check each formal model whose model or modelled code changed
-        run: node formal/check.ts --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+        run: node "${STENDAR_FORMAL_DIR:-formal}/check.ts" --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
       - name: Check the conformance traces match the model
-        run: node formal/conformance/generate.ts --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
+        run: node "${STENDAR_FORMAL_DIR:-formal}/conformance/generate.ts" --check --if-changed "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD"
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 35
@@ -400,8 +565,10 @@ jobs:
         pull-request-static,
         pull-request-unit-tests,
         pull-request-model,
+        review-plan,
         integration-test,
         verify-stendar,
+        release-installed,
       ]
     runs-on: ubuntu-slim
     permissions: {}
@@ -412,6 +579,10 @@ jobs:
           STATIC_RESULT: ${{ needs.pull-request-static.result }}
           UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
           MODEL_RESULT: ${{ needs.pull-request-model.result }}
+          BOOTSTRAP: ${{ needs.review-plan.outputs.bootstrap }}
+          PLAN_RESULT: ${{ needs.review-plan.result }}
+          INSTALLED_REQUIRED: ${{ needs.review-plan.outputs.installed_release }}
+          INSTALLED_RESULT: ${{ needs.release-installed.result }}
           INTEGRATION_RESULT: ${{ needs.integration-test.result }}
           SOURCE_VERIFIER_RESULT: ${{ needs.verify-stendar.result }}
         shell: bash
@@ -422,9 +593,36 @@ jobs:
             test "$2" = success
           }
 
+          cat >> "$GITHUB_STEP_SUMMARY" <<REPORT
+          ### CI job results
+
+          | Job | Outcome |
+          | --- | --- |
+          | Protected plan and models | ${PLAN_RESULT:-missing} |
+          | Static checks | ${STATIC_RESULT:-missing} |
+          | Unit tests | ${UNIT_RESULT:-missing} |
+          | Bootstrap model check | ${MODEL_RESULT:-missing} |
+          | Integration | ${INTEGRATION_RESULT:-missing} |
+          | Source end states | ${SOURCE_VERIFIER_RESULT:-missing} |
+          | Installed release | ${INSTALLED_RESULT:-missing} |
+          REPORT
+
           require_success pull-request-static "$STATIC_RESULT"
           require_success pull-request-unit-tests "$UNIT_RESULT"
-          require_success pull-request-model "$MODEL_RESULT"
+          require_success review-plan "$PLAN_RESULT"
+          case "$BOOTSTRAP:$MODEL_RESULT" in
+            true:success|false:skipped) ;;
+            *) echo 'Model check outcome disagrees with the protected plan' >&2; exit 1 ;;
+          esac
+          case "$INSTALLED_REQUIRED" in
+            true)
+              if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+                require_success installed-release "$INSTALLED_RESULT"
+              fi
+              ;;
+            false) ;;
+            *) echo 'Missing installed-release decision' >&2; exit 1 ;;
+          esac
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             require_success integration-test "$INTEGRATION_RESULT"
             require_success source-end-states "$SOURCE_VERIFIER_RESULT"
@@ -860,13 +1058,13 @@ jobs:
 
   release-installed:
     name: Install the release tarball and verify it
-    needs: scope
+    needs: [scope, review-plan]
+    if: ${{ !cancelled() && (needs.scope.result == 'success' || (github.event_name == 'merge_group' && needs.review-plan.result == 'success' && needs.review-plan.outputs.installed_release == 'true')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     timeout-minutes: 15
     env:
-      RELEASE_COMMIT: ${{ github.sha }}
       RELEASE_BETA: '1'
     steps:
       - name: Start the job clock
@@ -897,7 +1095,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/ci/release-tarball.ts --commit "$RELEASE_COMMIT" --beta "$RELEASE_BETA" --channel nightly --repository "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/release"
+          node scripts/ci/release-tarball.ts --test-install --commit "$GITHUB_SHA" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
 
       - name: Check the release tarball contents
         shell: bash
