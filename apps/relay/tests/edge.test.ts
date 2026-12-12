@@ -17,10 +17,37 @@ import {
   upgradeRequest,
 } from './relay-harness.js';
 
+const httpRequest = ({
+  method,
+  target,
+  headers = [],
+}: {
+  readonly method: string;
+  readonly target: string;
+  readonly headers?: readonly string[];
+}): string =>
+  [
+    `${method} ${target} HTTP/1.1`,
+    'Host: relay.test',
+    'Connection: close',
+    ...headers,
+    '',
+    '',
+  ].join('\r\n');
+
 const pageRequest = (...headers: string[]): string =>
-  ['GET / HTTP/1.1', 'Host: relay.test', 'Connection: close', ...headers, '', ''].join('\r\n');
+  httpRequest({ method: 'GET', target: '/', headers });
 
 const status = (response: string): number => Number(response.split(' ', 2)[1]);
+const body = (response: string): string => response.slice(response.indexOf('\r\n\r\n') + 4);
+const headerValue = (response: string, name: string): string | undefined =>
+  response
+    .slice(0, response.indexOf('\r\n\r\n'))
+    .split('\r\n')
+    .find((line) => line.toLowerCase().startsWith(`${name.toLowerCase()}:`))
+    ?.slice(name.length + 1)
+    .trim();
+const wrongEdgeHeader = 'x-relay-edge-secret: wrong-fixture-value';
 const manyHeaders = Array.from({ length: 1_050 }, () => 'x: y');
 
 describe('the relay edge', () => {
@@ -65,7 +92,7 @@ describe('the relay edge', () => {
 
   it.each([
     { name: 'missing', headers: [] },
-    { name: 'incorrect', headers: ['x-relay-edge-secret: wrong-fixture-value'] },
+    { name: 'incorrect', headers: [wrongEdgeHeader] },
     { name: 'repeated', headers: [testEdgeHeader, testEdgeHeader] },
   ])('returns 403 for a $name edge header on HTTP and WebSocket requests', async ({ headers }) => {
     const { relay } = await startTestRelay();
@@ -130,6 +157,125 @@ describe('the relay edge', () => {
       ).status,
     ).toBe(404);
     expect((await requestPage(relay.port, '/')).status).toBe(429);
+  });
+});
+
+describe('the relay health check', () => {
+  it('answers a plain GET on /health with 200 and a fixed body without the edge header', async () => {
+    const { relay } = await startTestRelay();
+    const response = await rawExchange(
+      relay.port,
+      httpRequest({ method: 'GET', target: '/health' }),
+    );
+    expect(status(response)).toBe(200);
+    expect(headerValue(response, 'Content-Type')).toBe('text/plain; charset=utf-8');
+    expect(body(response)).toBe('ok\n');
+  });
+
+  it('answers a plain HEAD on /health with the GET status, type and length and no body', async () => {
+    const { relay } = await startTestRelay();
+    const response = await rawExchange(
+      relay.port,
+      httpRequest({ method: 'HEAD', target: '/health' }),
+    );
+    expect(status(response)).toBe(200);
+    expect(headerValue(response, 'Content-Type')).toBe('text/plain; charset=utf-8');
+    expect(headerValue(response, 'Content-Length')).toBe('3');
+    expect(body(response)).toBe('');
+  });
+
+  it('closes the connection after a health check that asked to keep it open', async () => {
+    const { relay } = await startTestRelay();
+    const response = await rawExchange(
+      relay.port,
+      'GET /health HTTP/1.1\r\nHost: relay.test\r\nConnection: keep-alive\r\n\r\n',
+    );
+    expect(status(response)).toBe(200);
+    expect(headerValue(response, 'Connection')).toBe('close');
+  });
+
+  it.each([
+    { name: 'a trailing slash', method: 'GET', target: '/health/', headers: [], sentBody: '' },
+    { name: 'a query', method: 'GET', target: '/health?probe=1', headers: [], sentBody: '' },
+    {
+      name: 'an absolute target',
+      method: 'GET',
+      target: 'http://relay.test/health',
+      headers: [],
+      sentBody: '',
+    },
+    {
+      name: 'another method',
+      method: 'POST',
+      target: '/health',
+      headers: ['Content-Length: 0'],
+      sentBody: '',
+    },
+    {
+      name: 'a request body',
+      method: 'GET',
+      target: '/health',
+      headers: ['Content-Length: 2'],
+      sentBody: 'hi',
+    },
+    {
+      name: 'a chunked request body',
+      method: 'GET',
+      target: '/health',
+      headers: ['Transfer-Encoding: chunked'],
+      sentBody: '2\r\nhi\r\n0\r\n\r\n',
+    },
+    {
+      name: 'an expectation',
+      method: 'GET',
+      target: '/health',
+      headers: ['Expect: 100-continue'],
+      sentBody: '',
+    },
+    {
+      name: 'an Upgrade header',
+      method: 'GET',
+      target: '/health',
+      headers: ['Upgrade: websocket'],
+      sentBody: '',
+    },
+  ])(
+    'keeps the edge check on a /health request with $name',
+    async ({ method, target, headers, sentBody }) => {
+      const { relay } = await startTestRelay();
+      for (const edge of [[], [wrongEdgeHeader]]) {
+        const request = httpRequest({ method, target, headers: [...headers, ...edge] });
+        expect(status(await rawExchange(relay.port, `${request}${sentBody}`))).toBe(403);
+      }
+    },
+  );
+
+  it('keeps the edge check on a WebSocket upgrade to /health', async () => {
+    const { relay } = await startTestRelay();
+    expect(status(await rawExchange(relay.port, upgradeRequest('/health', {}, [])))).toBe(403);
+    expect(
+      status(await rawExchange(relay.port, upgradeRequest('/health', {}, [wrongEdgeHeader]))),
+    ).toBe(403);
+  });
+
+  it('answers health checks from a trusted proxy without charging the forwarded client address', async () => {
+    const { relay } = await startTestRelay({
+      env: {
+        STENDAR_RELAY_TRUSTED_PROXIES: '127.0.0.1',
+        STENDAR_RELAY_MAX_NEW_CONNECTIONS_PER_ADDRESS_PER_MINUTE: '1',
+      },
+    });
+    const check = httpRequest({
+      method: 'GET',
+      target: '/health',
+      headers: ['X-Forwarded-For: 192.0.2.8'],
+    });
+    expect(status(await rawExchange(relay.port, check))).toBe(200);
+    expect(status(await rawExchange(relay.port, check))).toBe(200);
+    const page = await requestPage(relay.port, '/', {
+      headers: { 'X-Forwarded-For': '192.0.2.8' },
+    });
+    expect(page.status).toBe(404);
   });
 });
 

@@ -21,6 +21,7 @@ import { systemClock, type RelayClock } from './clock.js';
 import type { RelayConfig } from './config.js';
 import { connectionLimits } from './connection-limits.js';
 import { relayEdgePolicy } from './edge.js';
+import { answerHealthCheck } from './health.js';
 import { requestPathname, servePage } from './page.js';
 
 export interface RunningRelay {
@@ -314,6 +315,7 @@ export const startRelay = async (options: {
   ): void => {
     if (refusedSockets.has(request.socket)) return;
     response.setHeader('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
+    if (answerHealthCheck(request, response)) return;
     if (!admitEdge(request.headersDistinct)) {
       response.writeHead(403, { Connection: 'close' }).end();
       return;
