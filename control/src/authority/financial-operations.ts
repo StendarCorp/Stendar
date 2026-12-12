@@ -56,7 +56,13 @@ import {
 } from './approval-settings/index.js';
 import {
   EmergencyCapabilitySchema,
+  EmergencyGrantRevokeOutputSchema,
+  EmergencyRestrictionIdSchema,
+  EmergencyScopeKeySchema,
+  EmergencyResumeOutputSchema,
   EmergencyScopeSchema,
+  EmergencySelfStopOutputSchema,
+  EmergencyStopOutputSchema,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -465,7 +471,7 @@ export type FinancialAuthorityDurableOperation =
   | typeof EMERGENCY_STOP_OPERATION
   | typeof EMERGENCY_RESUME_OPERATION;
 
-const restrictionId = z.string().regex(/^emr_[0-9a-f]{32}$/u);
+const restrictionId = EmergencyRestrictionIdSchema;
 const emergencyGrantId = z.string().regex(/^emg_[0-9a-f]{32}$/u);
 const standingAuthorizationIdSchema = z.string().regex(/^sta_[0-9a-f]{32}$/u);
 const version = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -491,19 +497,6 @@ const emergencyRequestSchema = z
     idempotencyKey: token,
     callerRequestId: token,
     scope: EmergencyScopeSchema,
-  })
-  .strict();
-
-const idempotencyMismatchSchema = z
-  .object({ kind: z.literal('rejected'), reason: z.literal('idempotency-mismatch') })
-  .strict();
-
-const selfStopSettingSchema = z
-  .object({
-    principalKind: selfScopeShape.principalKind,
-    principalId: selfScopeShape.principalId,
-    enabled: z.boolean(),
-    version,
   })
   .strict();
 
@@ -550,19 +543,7 @@ export const emergencyStopContract = {
     EMERGENCY_STOP_OPERATION,
     'Stop new and unstarted financial work at an emergency scope',
     emergencyRequestSchema,
-    z.union([
-      z
-        .object({
-          kind: z.literal('stopped'),
-          restrictionId,
-          scopeKey: token,
-          cancelledActionIds: z.array(actionId).nullable(),
-          replayed: z.boolean(),
-        })
-        .strict(),
-      bareKinds(['forbidden', 'unknown']),
-      idempotencyMismatchSchema,
-    ]),
+    EmergencyStopOutputSchema,
     ['operation-reference.v1'],
   ),
   execution: durableExecution,
@@ -577,11 +558,7 @@ export const emergencyResumeContract = {
     EMERGENCY_RESUME_OPERATION,
     'Lift an emergency stop for future proposals at its scope',
     emergencyRequestSchema,
-    z.union([
-      z.object({ kind: z.literal('resumed'), restrictionId, scopeKey: token }).strict(),
-      bareKinds(['not_stopped', 'forbidden', 'unknown']),
-      idempotencyMismatchSchema,
-    ]),
+    EmergencyResumeOutputSchema,
     ['operation-reference.v1'],
   ),
   execution: durableExecution,
@@ -603,7 +580,7 @@ export const emergencyListContract = {
           z
             .object({
               restrictionId,
-              scopeKey: token,
+              scopeKey: EmergencyScopeKeySchema,
               scope: EmergencyScopeSchema,
               stoppedAt: timestamp,
             })
@@ -614,7 +591,7 @@ export const emergencyListContract = {
             .object({
               grantId: emergencyGrantId,
               capability: EmergencyCapabilitySchema,
-              scopeKey: token,
+              scopeKey: EmergencyScopeKeySchema,
             })
             .strict(),
         ),
@@ -640,15 +617,7 @@ export const emergencySelfStopEnableContract = {
         expectedVersion: version,
       })
       .strict(),
-    z.union([
-      z
-        .object({
-          kind: z.enum(['set', 'version_conflict']),
-          setting: selfStopSettingSchema,
-        })
-        .strict(),
-      bareKinds(['unknown']),
-    ]),
+    EmergencySelfStopOutputSchema,
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
@@ -668,15 +637,7 @@ export const emergencySelfStopDisableContract = {
         expectedVersion: version,
       })
       .strict(),
-    z.union([
-      z
-        .object({
-          kind: z.enum(['set', 'version_conflict']),
-          setting: selfStopSettingSchema,
-        })
-        .strict(),
-      bareKinds(['unknown']),
-    ]),
+    EmergencySelfStopOutputSchema,
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },
@@ -696,10 +657,7 @@ export const emergencyGrantRevokeContract = {
         scope: EmergencyScopeSchema,
       })
       .strict(),
-    z.union([
-      z.object({ kind: z.literal('revoked'), revokedCount: positiveInteger }).strict(),
-      bareKinds(['none_active']),
-    ]),
+    EmergencyGrantRevokeOutputSchema,
     ['operation-reference.v1'],
   ),
   stateEffect: { kind: 'mutation' as const },

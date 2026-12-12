@@ -27,13 +27,20 @@ import {
   EMERGENCY_SELF_STOP_DISABLE_OPERATION,
   EMERGENCY_SELF_STOP_ENABLE_OPERATION,
 } from '@stendar/control/authority';
+import {
+  emergencyScopeKey,
+  EmergencyGrantRevokeOutputSchema,
+  type EmergencyGrantRevokeOutput,
+  EmergencyResumeOutputSchema,
+  type EmergencyResumeOutput,
+  EmergencySelfStopOutputSchema,
+  type EmergencySelfStopOutput,
+  EmergencyStopOutputSchema,
+  type EmergencyStopOutput,
+} from '@stendar/control/authority/emergency';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 
 type SelfStopPrincipalKind = 'agent' | 'automation';
-
-interface SelfPrincipal {
-  readonly principalKind: SelfStopPrincipalKind;
-  readonly principalId: string;
-}
 
 type EmergencyScope =
   | { readonly kind: 'global' }
@@ -223,14 +230,119 @@ export const registerEmergencyCommands = (
   );
 };
 
-const report = (runtime: CuratedRuntime, value: unknown, principal?: SelfPrincipal): number => {
-  const result = record(value);
-  if (result === undefined || containsSecretField(value)) return malformed(runtime);
+interface ResultSchema<Result> {
+  readonly safeParse: (
+    value: unknown,
+  ) => { readonly success: true; readonly data: Result } | { readonly success: false };
+}
+
+const unknownIdentity = (principalKind: SelfStopPrincipalKind, principalId: string): string =>
+  `Unknown ${principalKind} ${principalId}: the runtime has no identity record for it. Check the ID and run the command again.\n`;
+
+const missingAuthority = (capability: EmergencyCapability, scope: EmergencyScope): string =>
+  `You hold no emergency ${capability} authority that covers scope ${emergencyScopeKey(scope)}, so Stendar refused the ${capability}. Nobody holds emergency authority until they ask for it, the first human included. Get it, then run the ${capability} again:\n  ${posixCommand(['stendar', 'emergency', 'authority', '--capability', capability, '--scope', emergencyScopeKey(scope)])}\n`;
+
+const unknownScope = (scope: EmergencyScope): string =>
+  scope.kind === 'self'
+    ? unknownIdentity(scope.principalKind, scope.principalId)
+    : `Stendar answered unknown for scope ${emergencyScopeKey(scope)}, so nothing changed. Check the scope and run the command again.\n`;
+
+const reusedKey = (change: EmergencyCapability): string =>
+  `Stendar refused the ${change} because its request key was already used for a different request, so nothing changed. Run the command again: each run sends a new key.\n`;
+
+const listAdvice = (what: string): string =>
+  `See the active ${what} with:\n  stendar emergency list\n`;
+
+const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
+  switch (result.kind) {
+    case 'stopped':
+      return null;
+    case 'forbidden':
+      return missingAuthority('stop', scope);
+    case 'unknown':
+      return unknownScope(scope);
+    case 'rejected':
+      return reusedKey('stop');
+  }
+};
+
+const resumeRefusal = (result: EmergencyResumeOutput, scope: EmergencyScope): string | null => {
+  switch (result.kind) {
+    case 'resumed':
+      return null;
+    case 'forbidden':
+      return missingAuthority('resume', scope);
+    case 'not_stopped':
+      return `No emergency stop is active at scope ${emergencyScopeKey(scope)}, so there is nothing to resume. ${listAdvice('stops')}`;
+    case 'unknown':
+      return unknownScope(scope);
+    case 'rejected':
+      return reusedKey('resume');
+  }
+};
+
+const revokeRefusal = (
+  result: EmergencyGrantRevokeOutput,
+  command: Extract<EmergencyCommand, { readonly kind: 'emergency-revoke-authority' }>,
+): string | null => {
+  switch (result.kind) {
+    case 'revoked':
+      return null;
+    case 'none_active': {
+      const scope = emergencyScopeKey(command.scope);
+      return command.holderHumanId === undefined
+        ? `You hold no active emergency ${command.capability} authority at scope ${scope}, so nothing was revoked. ${listAdvice('grants')}`
+        : `Human ${command.holderHumanId} holds no active emergency ${command.capability} authority at scope ${scope}, so nothing was revoked.\n`;
+    }
+  }
+};
+
+const selfStopRefusal = (
+  result: EmergencySelfStopOutput,
+  command: Extract<EmergencyCommand, { readonly kind: 'emergency-self-stop' }>,
+  expectedVersion: number,
+): string | null => {
+  switch (result.kind) {
+    case 'set':
+      return null;
+    case 'version_conflict': {
+      const { principalKind, principalId, enabled, version } = result.setting;
+      const state = enabled ? 'enabled' : 'disabled';
+      const conflict = `The self-stop setting of ${principalKind} ${principalId} is ${state} at version ${String(version)}, not version ${String(expectedVersion)}, so nothing changed.`;
+      if (enabled === command.enabled) {
+        return `${conflict} It is already ${state}, so there is nothing to change.\n`;
+      }
+      const next = posixCommand([
+        'stendar',
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        principalKind,
+        '--principal-id',
+        principalId,
+        command.enabled ? '--enable' : '--disable',
+        '--expected-version',
+        String(version),
+      ]);
+      return `${conflict} To change it from version ${String(version)}, run:\n  ${next}\n`;
+    }
+    case 'unknown':
+      return unknownIdentity(command.principalKind, command.principalId);
+  }
+};
+
+const report = <Result>(
+  runtime: CuratedRuntime,
+  value: unknown,
+  schema: ResultSchema<Result>,
+  refusal: (result: Result) => string | null,
+): number => {
+  if (record(value) === undefined || containsSecretField(value)) return malformed(runtime);
   output(runtime, value);
-  if (principal !== undefined && result.kind === 'unknown') {
-    runtime.stderr.write(
-      `Unknown ${principal.principalKind} ${principal.principalId}: the runtime has no identity record for it.\n`,
-    );
+  const parsed = schema.safeParse(value);
+  if (parsed.success) {
+    const message = refusal(parsed.data);
+    if (message !== null) runtime.stderr.write(message);
   }
   return resultExitCode(value, emergencySuccessKinds);
 };
@@ -262,7 +374,7 @@ const grantAuthority = (
 const durableScopeChange = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,
-  change: 'stop' | 'resume',
+  change: EmergencyCapability,
   scope: EmergencyScope,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -274,7 +386,32 @@ const durableScopeChange = (
       { ...identity, scope },
       identity,
     );
-    return report(runtime, result, scope.kind === 'self' ? scope : undefined);
+    return change === 'stop'
+      ? report(runtime, result, EmergencyStopOutputSchema, (stop) => stopRefusal(stop, scope))
+      : report(runtime, result, EmergencyResumeOutputSchema, (resume) =>
+          resumeRefusal(resume, scope),
+        );
+  });
+
+const revokeAuthority = (
+  command: Extract<EmergencyCommand, { readonly kind: 'emergency-revoke-authority' }>,
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const result = yield* changeState(
+      connection,
+      succeededOrReported,
+      EMERGENCY_GRANT_REVOKE_OPERATION,
+      {
+        capability: command.capability,
+        scope: command.scope,
+        ...(command.holderHumanId === undefined ? {} : { holderHumanId: command.holderHumanId }),
+      },
+    );
+    return report(runtime, result, EmergencyGrantRevokeOutputSchema, (revoke) =>
+      revokeRefusal(revoke, command),
+    );
   });
 
 const configureSelfStop = (
@@ -291,14 +428,19 @@ const configureSelfStop = (
         enabled ? EMERGENCY_SELF_STOP_ENABLE_OPERATION : EMERGENCY_SELF_STOP_DISABLE_OPERATION,
         { principalKind, principalId, expectedVersion },
       );
-    const first = yield* configure(command.expectedVersion ?? 0);
+    const reportAt = (result: unknown, expectedVersion: number) =>
+      report(runtime, result, EmergencySelfStopOutputSchema, (selfStop) =>
+        selfStopRefusal(selfStop, command, expectedVersion),
+      );
+    const firstVersion = command.expectedVersion ?? 0;
+    const first = yield* configure(firstVersion);
     const conflict = record(first);
     if (command.expectedVersion !== undefined || conflict?.kind !== 'version_conflict') {
-      return report(runtime, first, command);
+      return reportAt(first, firstVersion);
     }
     const currentVersion = integer(record(conflict.setting)?.version);
     if (currentVersion === undefined) return malformed(runtime);
-    return report(runtime, yield* configure(currentVersion), command);
+    return reportAt(yield* configure(currentVersion), currentVersion);
   });
 
 export const runEmergencyCommand = (
@@ -316,17 +458,7 @@ export const runEmergencyCommand = (
     case 'emergency-authority':
       return grantAuthority(command, runtime, connection);
     case 'emergency-revoke-authority':
-      return simple(
-        runtime,
-        connection,
-        EMERGENCY_GRANT_REVOKE_OPERATION,
-        {
-          capability: command.capability,
-          scope: command.scope,
-          ...(command.holderHumanId === undefined ? {} : { holderHumanId: command.holderHumanId }),
-        },
-        emergencySuccessKinds,
-      );
+      return revokeAuthority(command, runtime, connection);
     case 'emergency-self-stop':
       return configureSelfStop(command, runtime, connection);
   }

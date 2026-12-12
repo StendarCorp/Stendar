@@ -482,18 +482,87 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
       expect(result.stderr).toBe(
-        'Unknown agent agent-typo: the runtime has no identity record for it.\n',
+        'Unknown agent agent-typo: the runtime has no identity record for it. Check the ID and run the command again.\n',
       );
     },
   );
 
-  it('resume prints a not_stopped refusal and exits 2', async () => {
+  it('resume prints a not_stopped refusal, names the command that lists active stops on stderr, and exits 2', async () => {
     const refused = world(() => ({ kind: 'not_stopped' }));
 
     const result = await run(['emergency', 'resume', '--scope', 'global'], refused.client);
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'not_stopped' }));
+    expect(result.stderr).toBe(
+      'No emergency stop is active at scope global, so there is nothing to resume. See the active stops with:\n  stendar emergency list\n',
+    );
+  });
+
+  it.each([
+    ['stop', 'global', 'global'],
+    ['resume', 'global', 'global'],
+    ['stop', 'connector:binding-a', 'connector:binding-a'],
+    ['resume', 'self:agent:agent-7', 'self:agent:agent-7'],
+    ['stop', 'workspace:team a', "'workspace:team a'"],
+  ])(
+    '%s at scope %s that the daemon forbids prints the forbidden refusal, names the emergency authority command for that capability and scope on stderr, and exits 2',
+    async (capability, scope, shellScope) => {
+      const refused = world(() => ({ kind: 'forbidden' }));
+
+      const result = await run(['emergency', capability, '--scope', scope], refused.client);
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'forbidden' }));
+      expect(result.stderr).toBe(
+        `You hold no emergency ${capability} authority that covers scope ${scope}, so Stendar refused the ${capability}. Nobody holds emergency authority until they ask for it, the first human included. Get it, then run the ${capability} again:\n  stendar emergency authority --capability ${capability} --scope ${shellScope}\n`,
+      );
+    },
+  );
+
+  it.each(['stop', 'resume'])(
+    '%s whose idempotency key the daemon already holds for other terms prints the rejection, says a new run sends a new key on stderr, and exits 2',
+    async (subcommand) => {
+      const rejection = { kind: 'rejected', reason: 'idempotency-mismatch' };
+      const refused = world(() => rejection);
+
+      const result = await run(['emergency', subcommand, '--scope', 'global'], refused.client);
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejection));
+      expect(result.stderr).toBe(
+        `Stendar refused the ${subcommand} because its request key was already used for a different request, so nothing changed. Run the command again: each run sends a new key.\n`,
+      );
+    },
+  );
+
+  it.each(['stop', 'resume'])(
+    '%s of a workspace scope the daemon answers unknown for prints the unknown refusal, asks on stderr to check the scope, and exits 2',
+    async (subcommand) => {
+      const refused = world(() => ({ kind: 'unknown' }));
+
+      const result = await run(
+        ['emergency', subcommand, '--scope', 'workspace:ws-typo'],
+        refused.client,
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+      expect(result.stderr).toBe(
+        'Stendar answered unknown for scope workspace:ws-typo, so nothing changed. Check the scope and run the command again.\n',
+      );
+    },
+  );
+
+  it('prints a stop result that matches no refusal without writing to stderr', async () => {
+    const odd = { kind: 'forbidden', reason: 'not-in-the-contract' };
+    const refused = world(() => odd);
+
+    const result = await run(['emergency', 'stop', '--scope', 'global'], refused.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(odd));
+    expect(result.stderr).toBe('');
   });
 });
 
@@ -539,7 +608,7 @@ describe('stendar emergency revoke-authority', () => {
     ]);
   });
 
-  it('prints none_active and exits 2 when the holder has no active grant with those terms', async () => {
+  it('prints none_active, names the command that lists grants on stderr, and exits 2 when the caller holds no active grant with those terms', async () => {
     const none = world(() => ({ kind: 'none_active' }));
 
     const result = await run(
@@ -549,6 +618,32 @@ describe('stendar emergency revoke-authority', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'none_active' }));
+    expect(result.stderr).toBe(
+      'You hold no active emergency stop authority at scope global, so nothing was revoked. See the active grants with:\n  stendar emergency list\n',
+    );
+  });
+
+  it('names the other human on stderr without list advice when --human gives a holder with no active grant', async () => {
+    const none = world(() => ({ kind: 'none_active' }));
+
+    const result = await run(
+      [
+        'emergency',
+        'revoke-authority',
+        '--capability',
+        'resume',
+        '--scope',
+        'connector:binding-a',
+        '--human',
+        'human-2',
+      ],
+      none.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toBe(
+      'Human human-2 holds no active emergency resume authority at scope connector:binding-a, so nothing was revoked.\n',
+    );
   });
 });
 
@@ -619,7 +714,7 @@ describe('stendar emergency self-stop', () => {
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
     expect(result.stderr).toBe(
-      'Unknown automation automation-typo: the runtime has no identity record for it.\n',
+      'Unknown automation automation-typo: the runtime has no identity record for it. Check the ID and run the command again.\n',
     );
     expect(configured.calls).toHaveLength(1);
   });
@@ -720,12 +815,41 @@ describe('stendar emergency self-stop', () => {
       ],
     ]);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(conflict));
+    expect(result.stderr).toBe(
+      'The self-stop setting of agent agent-7 is disabled at version 4, not version 2, so nothing changed. To change it from version 4, run:\n  stendar emergency self-stop --principal-kind agent --principal-id agent-7 --enable --expected-version 4\n',
+    );
+  });
+
+  it('says nothing needs to change when a version conflict shows the setting already in the requested state', async () => {
+    const conflict = { kind: 'version_conflict', setting: selfStopSetting(true, 4) };
+    const configured = selfStopWorld([conflict]);
+
+    const result = await run(
+      [
+        'emergency',
+        'self-stop',
+        '--principal-kind',
+        'agent',
+        '--principal-id',
+        'agent-7',
+        '--enable',
+        '--expected-version',
+        '2',
+      ],
+      configured.client,
+    );
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(conflict));
+    expect(result.stderr).toBe(
+      'The self-stop setting of agent agent-7 is enabled at version 4, not version 2, so nothing changed. It is already enabled, so there is nothing to change.\n',
+    );
   });
 
   it('retries at most once and exits 2 when the retry also conflicts', async () => {
-    const secondConflict = { kind: 'version_conflict', setting: selfStopSetting(true, 6) };
+    const secondConflict = { kind: 'version_conflict', setting: selfStopSetting(false, 6) };
     const configured = selfStopWorld([
-      { kind: 'version_conflict', setting: selfStopSetting(true, 5) },
+      { kind: 'version_conflict', setting: selfStopSetting(false, 5) },
       secondConflict,
     ]);
 
@@ -754,6 +878,9 @@ describe('stendar emergency self-stop', () => {
       ],
     ]);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(secondConflict));
+    expect(result.stderr).toBe(
+      'The self-stop setting of agent agent-7 is disabled at version 6, not version 5, so nothing changed. To change it from version 6, run:\n  stendar emergency self-stop --principal-kind agent --principal-id agent-7 --enable --expected-version 6\n',
+    );
   });
 
   it('exits 3 without retrying when a conflict carries no readable setting version', async () => {
