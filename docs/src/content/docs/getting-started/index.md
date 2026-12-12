@@ -28,16 +28,16 @@ Stendar runs inside WSL 2. Native Windows is not supported.
 
 ## Install with one command
 
-The release page gives a command like this one, for nightly `0.1.0-beta.394`:
+The release page gives a command like this one, for nightly `0.1.0-beta.566`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh | sh
 ```
 
 Without `curl`, use `wget`:
 
 ```sh
-wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh | sh
 ```
 
 `install.sh` downloads the tarball from the same release and checks it against the SHA-256 written into the script. It runs nothing from a tarball that does not match. It then runs `stendar install` from the tarball and deletes the download. It asks no questions, so your agent can run it.
@@ -45,7 +45,7 @@ wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0
 GitHub attests `install.sh` the same way as the tarball. The script pins the tarball's SHA-256, so checking the script also checks the tarball it installs. To check the script before it runs, download it and verify it with the GitHub CLI. Run `gh auth login` first if you have not used the GitHub CLI here.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh
 gh attestation verify install.sh --repo StendarCorp/Stendar \
   --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
 sh install.sh
@@ -55,10 +55,10 @@ For a stable release, use `StendarCorp/Stendar/.github/workflows/release.yml` as
 
 ## 1) Check the tarball
 
-Open a terminal in the directory that contains the tarball. Set `version` to the version in your filename. The command below uses nightly `0.1.0-beta.394` as an example.
+Open a terminal in the directory that contains the tarball. Set `version` to the version in your filename. The command below uses nightly `0.1.0-beta.566` as an example.
 
 ```sh
-version=0.1.0-beta.394
+version=0.1.0-beta.566
 ```
 
 Then check the tarball in one of two ways. The two checks prove different things:
