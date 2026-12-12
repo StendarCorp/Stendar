@@ -1,3 +1,5 @@
+import { addAbortListener } from 'node:events';
+
 export async function readBoundedResponse(
   response: Response,
   maximumBytes: number,
@@ -21,17 +23,16 @@ export async function readBoundedResponse(
 
 export function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
+    if (signal?.aborted === true) {
+      resolve();
+      return;
+    }
     const finish = () => {
       clearTimeout(timer);
-      signal?.removeEventListener('abort', finish);
+      stopping?.[Symbol.dispose]();
       resolve();
     };
     const timer = setTimeout(finish, ms);
-    if (signal === undefined) return;
-    if (signal.aborted) {
-      finish();
-      return;
-    }
-    signal.addEventListener('abort', finish, { once: true });
+    const stopping = signal === undefined ? undefined : addAbortListener(signal, finish);
   });
 }

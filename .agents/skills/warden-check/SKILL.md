@@ -9,7 +9,7 @@ Read [Engineering](../../../AGENTS.md#engineering) and the approved task. Follow
 
 ## When to run
 
-Every PR gets a correctness check. The primary reviewer includes [standards and spec](../code-review/SKILL.md) in the same report. A second reviewer independently checks the high-risk behavior when required by the [review procedure](references/review-evidence.md). It defines the scope for each round. A person can also request a standalone check.
+Every PR gets a correctness check. By default the primary reviewer includes [standards and spec](../code-review/SKILL.md) in the same report. On a split primary, a separate Warden session reports only its assigned correctness scope, and a separate code-review session reports standards and spec. A second reviewer independently checks the high-risk behavior when required by the [review procedure](references/review-evidence.md). It defines the scope for each round. A person can also request a standalone check.
 
 Run the planner from a clean checkout of protected code. Pass it the repository containing both commits as data.
 
@@ -99,7 +99,7 @@ Apply [Verification and review](../../../AGENTS.md#verification-and-review). Use
 Return one report for your assignment through the trusted review channel.
 
 - Identify the repository, base and head SHAs, depth, round, role and reviewer family.
-- State the scope checked and evidence inspected. The primary reviewer covers standards, spec and correctness. In follow-up rounds, account for each open item and any regression caused by the corrections.
+- State the scope checked and evidence inspected. A single-session primary covers standards, spec and correctness. A split Warden session covers its assigned correctness scope, and the primary is complete only after both component reports are checked under the [review procedure](references/review-evidence.md). In follow-up rounds, account for each open item and any regression caused by the corrections.
 - List Critical and Should Fix findings in priority order. Include the location, expected and observed behavior, impact, reproduction or evidence, proposed fix and regression check. Keep optional suggestions separate. List unrelated bugs under “Pre-existing bugs”.
 - Give a verdict of `ready` or `findings`. A missing required proof or unverified requirement prevents a ready verdict. If the primary reviewer identifies unplanned direct financial risk, request the second reviewer as described in [review evidence](references/review-evidence.md).
 
