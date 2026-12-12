@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { notRegularFile, unreadableTrackedFile } from './read-failures.ts';
+import { readTrackedText, unreadableTrackedFile } from './tracked-text.ts';
 
 const mailboxFamilies = [
   'aol',
@@ -51,7 +50,7 @@ export function findPersonalEmailAddresses({
       failures.push(unreadableTrackedFile(file, cause));
       continue;
     }
-    if (source === undefined || source.includes('\0')) continue;
+    if (source === undefined) continue;
     for (const [index, line] of source.split('\n').entries()) {
       for (const match of line.matchAll(addressPattern)) {
         failures.push(
@@ -63,14 +62,6 @@ export function findPersonalEmailAddresses({
   return failures;
 }
 
-export function readTrackedTextFile(repoRoot: string, file: string): string | undefined {
-  const fullPath = join(repoRoot, file);
-  const stats = lstatSync(fullPath);
-  if (stats.isSymbolicLink()) return undefined;
-  if (!stats.isFile()) throw notRegularFile(fullPath);
-  return readFileSync(fullPath, 'utf8');
-}
-
 export function checkRepositoryPersonalEmailAddresses(repoRoot: string): string[] {
   const files = execFileSync('git', ['ls-files', '-z', '--cached'], {
     cwd: repoRoot,
@@ -80,7 +71,7 @@ export function checkRepositoryPersonalEmailAddresses(repoRoot: string): string[
     .filter(Boolean);
   return findPersonalEmailAddresses({
     files: [...new Set(files)],
-    readSource: (file) => readTrackedTextFile(repoRoot, file),
+    readSource: (file) => readTrackedText(repoRoot, file),
   });
 }
 

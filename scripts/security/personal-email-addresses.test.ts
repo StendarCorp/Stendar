@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,9 +8,9 @@ import { withoutRepositoryEnvironment } from './git-environment.ts';
 import {
   checkRepositoryPersonalEmailAddresses,
   findPersonalEmailAddresses,
-  readTrackedTextFile,
   thirdPartyAttributionRecords,
 } from './personal-email-addresses.ts';
+import { readTrackedText } from './tracked-text.ts';
 
 const address = (local: string, domain: string) => [local, domain].join('@');
 const scratchEnv = { ...withoutRepositoryEnvironment(process.env), GIT_CONFIG_NOSYSTEM: '1' };
@@ -92,23 +92,6 @@ describe('personal mailbox addresses in tracked files', () => {
     ]);
   });
 
-  it('reads a regular file', () => {
-    const root = mkdtempSync(join(tmpdir(), 'stendar-personal-email-'));
-    directories.push(root);
-    writeFileSync(join(root, 'page.md'), 'text\n');
-
-    expect(readTrackedTextFile(root, 'page.md')).toBe('text\n');
-  });
-
-  it('skips a tracked symlink', () => {
-    const root = mkdtempSync(join(tmpdir(), 'stendar-personal-email-'));
-    directories.push(root);
-    mkdirSync(join(root, 'docs'));
-    symlinkSync('docs', join(root, 'linked'));
-
-    expect(readTrackedTextFile(root, 'linked')).toBeUndefined();
-  });
-
   it('fails and names a tracked file missing from the working tree', () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-personal-email-'));
     directories.push(root);
@@ -116,7 +99,7 @@ describe('personal mailbox addresses in tracked files', () => {
     expect(
       findPersonalEmailAddresses({
         files: ['deleted.md'],
-        readSource: (file: string) => readTrackedTextFile(root, file),
+        readSource: (file: string) => readTrackedText(root, file),
       }),
     ).toEqual([
       'deleted.md: this tracked file could not be read (ENOENT), so it was not checked. Restore it, or remove it from the index with git rm.',

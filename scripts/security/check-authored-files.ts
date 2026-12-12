@@ -7,7 +7,7 @@ import { ParseError, parseTOML } from 'toml-eslint-parser';
 import ts from 'typescript';
 import { type CST, Composer, LineCounter, Parser, type YAMLError } from 'yaml';
 import { ModulesError, modulesPath, ownershipFailures, readModules } from '../ci/modules.ts';
-import { checkInternalReferences, readTrackedText } from './internal-references.ts';
+import { checkInternalReferences } from './internal-references.ts';
 import {
   type AuthoredFileClassification,
   classifyAuthoredFilePath,
@@ -27,7 +27,8 @@ import {
 import { scanCComments } from './c-comment-scanner.ts';
 import { scanCssComments } from './css-comment-scanner.ts';
 import { scanTlaComments } from './tla-comment-scanner.ts';
-import { checkRepositoryPersonalEmailAddresses } from './personal-email-addresses.ts';
+import { findPersonalEmailAddresses } from './personal-email-addresses.ts';
+import { encodingCompliantPath, readTrackedText, strictUtf8 } from './tracked-text.ts';
 
 type JsonRecord = { readonly [key: string]: unknown };
 
@@ -129,8 +130,6 @@ const gitleaksAllowCompliantPath =
   'remove the gitleaks allow marker; list a synthetic fixture in scripts/security/secret-path-policy.json instead';
 const jsonlLimitCompliantPath =
   'split the JSONL data so each file and record stays within the scan limits';
-const encodingCompliantPath = 'save the file as UTF-8 text with no NUL characters';
-const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const typeScriptLineCommentDirective =
   /^\/?\s*@(?:(ts-expect-error|ts-ignore)|(ts-nocheck)(?=[\s:]|$))/u;
 const typeScriptBlockCommentDirective = /^[/*]*\s*@(ts-expect-error|ts-ignore)/u;
@@ -873,6 +872,18 @@ export type AuthoredFilesResult = {
   unsupportedFormats: AuthoredFileScan['unsupportedFormats'];
 };
 
+const scanResult = ({
+  findings,
+  categories,
+  scanned,
+  unsupportedFormats,
+}: AuthoredFileScan): AuthoredFilesResult => ({
+  failures: findings.map((finding) => finding.message),
+  categories,
+  scanned,
+  unsupportedFormats,
+});
+
 export function checkAuthoredFiles({
   files,
   readBytes,
@@ -880,16 +891,7 @@ export function checkAuthoredFiles({
   readonly files: readonly string[];
   readonly readBytes: (file: string) => Uint8Array;
 }): AuthoredFilesResult {
-  const { findings, categories, scanned, unsupportedFormats } = scanAuthoredFiles({
-    files,
-    readBytes,
-  });
-  return {
-    failures: findings.map((finding) => finding.message),
-    categories,
-    scanned,
-    unsupportedFormats,
-  };
+  return scanResult(scanAuthoredFiles({ files, readBytes }));
 }
 
 function markdownPlacementGuidance(policy: MarkdownPlacementPolicy): string {
@@ -955,24 +957,28 @@ function repositoryModuleFailures(repoRoot: string, files: readonly string[]): s
 export function checkRepositoryAuthoredFiles(): AuthoredFilesResult {
   const repoRoot = resolve(dirname(scriptPath), '../..');
   const files = trackedRepositoryFiles(repoRoot);
-  const result = checkAuthoredFiles({
+  const scan = scanAuthoredFiles({
     files,
     readBytes: (file) => readRepositoryBytes(repoRoot, file),
   });
-  const moduleFailures = repositoryModuleFailures(repoRoot, files);
-  const addressFailures = checkRepositoryPersonalEmailAddresses(repoRoot);
-  const referenceFailures = checkInternalReferences({
-    files,
-    readSource: (file) => readTrackedText(repoRoot, file),
-  });
+  const refusedText = new Set(
+    scan.findings
+      .filter((finding) => finding.compliantPath === encodingCompliantPath)
+      .map((finding) => finding.file),
+  );
+  const readSource = (file: string): string | undefined =>
+    refusedText.has(file) ? undefined : readTrackedText(repoRoot, file);
+  const result = scanResult(scan);
   return {
     ...result,
     failures: [
-      ...result.failures,
-      ...moduleFailures,
-      ...addressFailures,
-      ...referenceFailures,
-      ...checkMarkdownPlacement({ files }),
+      ...new Set([
+        ...result.failures,
+        ...repositoryModuleFailures(repoRoot, files),
+        ...findPersonalEmailAddresses({ files, readSource }),
+        ...checkInternalReferences({ files, readSource }),
+        ...checkMarkdownPlacement({ files }),
+      ]),
     ],
   };
 }
