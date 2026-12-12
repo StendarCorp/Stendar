@@ -28,7 +28,13 @@ import { scanCComments } from './c-comment-scanner.ts';
 import { scanCssComments } from './css-comment-scanner.ts';
 import { scanTlaComments } from './tla-comment-scanner.ts';
 import { findPersonalEmailAddresses } from './personal-email-addresses.ts';
-import { encodingCompliantPath, readTrackedText, strictUtf8 } from './tracked-text.ts';
+import {
+  decodeUtf8,
+  encodingCompliantPath,
+  readTrackedFile,
+  type TrackedText,
+  unreadableTrackedFile,
+} from './tracked-text.ts';
 
 type JsonRecord = { readonly [key: string]: unknown };
 
@@ -807,19 +813,16 @@ function decodeAuthoredText({
 }):
   | { readonly kind: 'text'; readonly source: string }
   | { readonly kind: 'refused'; readonly finding: AuthoredFileFinding } {
-  try {
-    return { kind: 'text', source: strictUtf8.decode(bytes) };
-  } catch (cause) {
-    if (!(cause instanceof TypeError)) throw cause;
-    return {
-      kind: 'refused',
-      finding: {
-        file,
-        message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
-        compliantPath: encodingCompliantPath,
-      },
-    };
-  }
+  const decoded = decodeUtf8(bytes);
+  if (decoded.kind === 'text') return decoded;
+  return {
+    kind: 'refused',
+    finding: {
+      file,
+      message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
+      compliantPath: encodingCompliantPath,
+    },
+  };
 }
 
 function scanAuthoredFiles({
@@ -966,19 +969,35 @@ export function checkRepositoryAuthoredFiles(): AuthoredFilesResult {
       .filter((finding) => finding.compliantPath === encodingCompliantPath)
       .map((finding) => finding.file),
   );
-  const readSource = (file: string): string | undefined =>
-    refusedText.has(file) ? undefined : readTrackedText(repoRoot, file);
+  const readTextOnce = (file: string): TrackedText => {
+    try {
+      return readTrackedFile(repoRoot, file);
+    } catch (cause) {
+      return { kind: 'refused', failure: unreadableTrackedFile(file, cause) };
+    }
+  };
+  const texts = new Map<string, TrackedText>();
+  const readSource = (file: string): string | undefined => {
+    if (refusedText.has(file)) return undefined;
+    const text = texts.get(file) ?? readTextOnce(file);
+    texts.set(file, text);
+    return text.kind === 'text' ? text.source : undefined;
+  };
+  const addressFailures = findPersonalEmailAddresses({ files, readSource });
+  const referenceFailures = checkInternalReferences({ files, readSource });
+  const textFailures = [...texts.values()].flatMap((text) =>
+    text.kind === 'refused' ? [text.failure] : [],
+  );
   const result = scanResult(scan);
   return {
     ...result,
     failures: [
-      ...new Set([
-        ...result.failures,
-        ...repositoryModuleFailures(repoRoot, files),
-        ...findPersonalEmailAddresses({ files, readSource }),
-        ...checkInternalReferences({ files, readSource }),
-        ...checkMarkdownPlacement({ files }),
-      ]),
+      ...result.failures,
+      ...repositoryModuleFailures(repoRoot, files),
+      ...textFailures,
+      ...addressFailures,
+      ...referenceFailures,
+      ...checkMarkdownPlacement({ files }),
     ],
   };
 }

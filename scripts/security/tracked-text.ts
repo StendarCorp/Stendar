@@ -4,17 +4,55 @@ import { join } from 'node:path';
 import { pngContents } from './png-chunks.ts';
 
 export const encodingCompliantPath = 'save the file as UTF-8 text with no NUL characters';
-export const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 const textCompliantPath = `${encodingCompliantPath}, or commit an image as a PNG that holds only picture chunks`;
 
-class UnreadableText extends Error {
-  readonly at: string;
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-  constructor({ at, reason }: { readonly at: string; readonly reason: string }) {
-    super(reason);
-    this.at = at;
+export function decodeUtf8(
+  bytes: Uint8Array,
+): { readonly kind: 'text'; readonly source: string } | { readonly kind: 'not-utf8' } {
+  try {
+    return { kind: 'text', source: strictUtf8.decode(bytes) };
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause;
+    return { kind: 'not-utf8' };
   }
+}
+
+export type TrackedText =
+  | { readonly kind: 'text'; readonly source: string }
+  | { readonly kind: 'skipped' }
+  | { readonly kind: 'refused'; readonly failure: string };
+
+const refused = (at: string, reason: string): TrackedText => ({
+  kind: 'refused',
+  failure: `${at}: this tracked file ${reason}, so it was not checked. Fix: ${textCompliantPath}.`,
+});
+
+export function readTrackedFile(repoRoot: string, file: string): TrackedText {
+  const fullPath = join(repoRoot, file);
+  const stats = lstatSync(fullPath);
+  if (stats.isSymbolicLink()) return { kind: 'skipped' };
+  if (!stats.isFile()) throw new Error(`${fullPath} is not a regular file or a symbolic link`);
+  const bytes = readFileSync(fullPath);
+  if (pngContents(bytes).kind === 'picture-only') return { kind: 'skipped' };
+  const decoded = decodeUtf8(bytes);
+  if (decoded.kind === 'not-utf8') return refused(file, 'is not UTF-8 text');
+  const nul = decoded.source.indexOf('\0');
+  if (nul === -1) return decoded;
+  return refused(
+    `${file}:${decoded.source.slice(0, nul).split('\n').length}`,
+    'holds a NUL character',
+  );
+}
+
+class RefusedTrackedText extends Error {}
+
+export function readTrackedText(repoRoot: string, file: string): string | undefined {
+  const text = readTrackedFile(repoRoot, file);
+  if (text.kind === 'refused') throw new RefusedTrackedText(text.failure);
+  return text.kind === 'text' ? text.source : undefined;
 }
 
 const failureCode = (cause: unknown): string =>
@@ -24,38 +62,8 @@ const failureCode = (cause: unknown): string =>
       ? cause.message
       : String(cause);
 
-const notRegularFile = (fullPath: string): Error =>
-  new Error(`${fullPath} is not a regular file or a symbolic link`);
-
-function decodeText(file: string, bytes: Buffer): string {
-  let source;
-  try {
-    source = strictUtf8.decode(bytes);
-  } catch (cause) {
-    if (!(cause instanceof TypeError)) throw cause;
-    throw new UnreadableText({ at: file, reason: 'is not UTF-8 text' });
-  }
-  const nul = source.indexOf('\0');
-  if (nul !== -1) {
-    const line = source.slice(0, nul).split('\n').length;
-    throw new UnreadableText({ at: `${file}:${line}`, reason: 'holds a NUL character' });
-  }
-  return source;
-}
-
-export function readTrackedText(repoRoot: string, file: string): string | undefined {
-  const fullPath = join(repoRoot, file);
-  const stats = lstatSync(fullPath);
-  if (stats.isSymbolicLink()) return undefined;
-  if (!stats.isFile()) throw notRegularFile(fullPath);
-  const bytes = readFileSync(fullPath);
-  if (pngContents(bytes).kind === 'picture-only') return undefined;
-  return decodeText(file, bytes);
-}
-
 export const unreadableTrackedFile = (file: string, cause: unknown): string => {
-  if (cause instanceof UnreadableText)
-    return `${cause.at}: this tracked file ${cause.message}, so it was not checked. Fix: ${textCompliantPath}.`;
+  if (cause instanceof RefusedTrackedText) return cause.message;
   const reason = failureCode(cause);
   const step =
     reason === 'ENOENT'

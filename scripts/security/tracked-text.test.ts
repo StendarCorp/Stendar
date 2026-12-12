@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { png, pngChunk } from './png-fixture.ts';
-import { readTrackedText, unreadableTrackedFile } from './tracked-text.ts';
+import { png, pngChunk } from '../../tests/png-fixture.ts';
+import { readTrackedFile } from './tracked-text.ts';
 
 const directories: string[] = [];
 
@@ -19,22 +19,16 @@ function repositoryWith(files: Record<string, string | Uint8Array>): string {
   return root;
 }
 
-const outcome = (root: string, file: string): string | undefined => {
-  try {
-    return readTrackedText(root, file);
-  } catch (cause) {
-    return unreadableTrackedFile(file, cause);
-  }
-};
-
-const fix =
-  'Fix: save the file as UTF-8 text with no NUL characters, or commit an image as a PNG that holds only picture chunks.';
+const refusal = (at: string, reason: string) => ({
+  kind: 'refused',
+  failure: `${at}: this tracked file ${reason}, so it was not checked. Fix: save the file as UTF-8 text with no NUL characters, or commit an image as a PNG that holds only picture chunks.`,
+});
 
 describe('tracked text for the privacy checks', () => {
   it('reads UTF-8 text as it is stored, keeping a byte order mark', () => {
-    const root = repositoryWith({ 'page.md': '﻿text\n' });
+    const root = repositoryWith({ 'page.md': '\ufefftext\n' });
 
-    expect(readTrackedText(root, 'page.md')).toBe('﻿text\n');
+    expect(readTrackedFile(root, 'page.md')).toEqual({ kind: 'text', source: '\ufefftext\n' });
   });
 
   it('skips a tracked symlink', () => {
@@ -42,34 +36,36 @@ describe('tracked text for the privacy checks', () => {
     mkdirSync(join(root, 'docs'));
     symlinkSync('docs', join(root, 'linked'));
 
-    expect(readTrackedText(root, 'linked')).toBeUndefined();
+    expect(readTrackedFile(root, 'linked')).toEqual({ kind: 'skipped' });
   });
 
-  it('refuses UTF-16 bytes, with or without a byte order mark, and text holding a NUL character, and names the fix', () => {
+  it('refuses bytes that are not UTF-8, such as UTF-16 with a byte order mark, and names the fix', () => {
+    const root = repositoryWith({ 'page.txt': Buffer.from('\ufeffhello\n', 'utf16le') });
+
+    expect(readTrackedFile(root, 'page.txt')).toEqual(refusal('page.txt', 'is not UTF-8 text'));
+  });
+
+  it('refuses text that holds a NUL character, such as UTF-16 without a byte order mark, at the line of the first one', () => {
     const root = repositoryWith({
-      'with-mark.txt': Buffer.from('﻿hello\n', 'utf16le'),
-      'without-mark.txt': Buffer.from('hello\n', 'utf16le'),
-      'nul.txt': 'one\ntwo\0\n',
+      'page.txt': Buffer.concat([Buffer.from('one\n'), Buffer.from('two\n', 'utf16le')]),
     });
 
-    expect(
-      ['with-mark.txt', 'without-mark.txt', 'nul.txt'].map((file) => outcome(root, file)),
-    ).toEqual([
-      `with-mark.txt: this tracked file is not UTF-8 text, so it was not checked. ${fix}`,
-      `without-mark.txt:1: this tracked file holds a NUL character, so it was not checked. ${fix}`,
-      `nul.txt:2: this tracked file holds a NUL character, so it was not checked. ${fix}`,
-    ]);
+    expect(readTrackedFile(root, 'page.txt')).toEqual(
+      refusal('page.txt:2', 'holds a NUL character'),
+    );
   });
 
-  it('skips a PNG that holds only picture chunks and refuses one with a chunk that can hold text', () => {
+  it('skips a PNG that holds only picture chunks', () => {
+    const root = repositoryWith({ 'picture.png': png() });
+
+    expect(readTrackedFile(root, 'picture.png')).toEqual({ kind: 'skipped' });
+  });
+
+  it('refuses a PNG with a chunk that can hold text', () => {
     const root = repositoryWith({
-      'picture.png': png(),
       'tagged.png': png(pngChunk('tEXt', Buffer.from('Comment\0hello'))),
     });
 
-    expect([outcome(root, 'picture.png'), outcome(root, 'tagged.png')]).toEqual([
-      undefined,
-      `tagged.png: this tracked file is not UTF-8 text, so it was not checked. ${fix}`,
-    ]);
+    expect(readTrackedFile(root, 'tagged.png')).toEqual(refusal('tagged.png', 'is not UTF-8 text'));
   });
 });

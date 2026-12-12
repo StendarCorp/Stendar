@@ -15,7 +15,7 @@ import {
   unreadPictures,
 } from './check-gitleaks-coverage.ts';
 import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
-import { png, pngChunk, pngSignature } from './png-fixture.ts';
+import { png, pngChunk, pngSignature } from '../../tests/png-fixture.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CHECKER = fileURLToPath(new URL('./check-gitleaks-coverage.ts', import.meta.url));
