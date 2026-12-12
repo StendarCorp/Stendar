@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
@@ -581,8 +582,9 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
   const state: ReleaseState = { refusedSignals: [], leftRunning: [], acquired: false };
   const controller = new AbortController();
   const abort = () => controller.abort();
+  let stopping: Disposable | undefined;
   if (input.signal?.aborted === true) abort();
-  else input.signal?.addEventListener('abort', abort, { once: true });
+  else if (input.signal !== undefined) stopping = addAbortListener(input.signal, abort);
   const scenarioResults = new Map<string, InvariantResult[]>();
   let summary: VerifierSummary;
   try {
@@ -639,7 +641,7 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
       },
     };
   } finally {
-    input.signal?.removeEventListener('abort', abort);
+    stopping?.[Symbol.dispose]();
   }
   if (selection.selected.length === 0 && selection.unmetPlatform) {
     summary = {

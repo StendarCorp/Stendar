@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { z } from 'zod';
 
 import { readBoundedResponse } from './bounded-io.js';
@@ -30,8 +31,7 @@ export async function readDaemonHealth(
 ): Promise<DaemonHealthRead> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1_000);
-  const onAbort = () => controller.abort();
-  signal.addEventListener('abort', onAbort, { once: true });
+  const stopping = addAbortListener(signal, () => controller.abort());
   let text: string;
   try {
     const response = await fetch(`${baseUrl}/local/health`, { signal: controller.signal });
@@ -41,7 +41,7 @@ export async function readDaemonHealth(
     return { kind: 'unanswered' };
   } finally {
     clearTimeout(timer);
-    signal.removeEventListener('abort', onAbort);
+    stopping[Symbol.dispose]();
   }
   return healthOf(text);
 }
@@ -57,8 +57,7 @@ export async function requestDaemonJson(input: {
 }): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
-  const onAbort = () => controller.abort();
-  input.signal.addEventListener('abort', onAbort, { once: true });
+  const stopping = addAbortListener(input.signal, () => controller.abort());
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(input.query ?? {})) {
     if (value !== undefined && value.length > 0) search.set(key, value);
@@ -85,6 +84,6 @@ export async function requestDaemonJson(input: {
     return JSON.parse(text) as unknown;
   } finally {
     clearTimeout(timer);
-    input.signal.removeEventListener('abort', onAbort);
+    stopping[Symbol.dispose]();
   }
 }
