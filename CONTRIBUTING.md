@@ -22,14 +22,13 @@ Never report a security vulnerability in an issue or a pull request. Follow [SEC
 4. Fill in the pull request template, including the checks you ran and what they printed.
 5. Sign the contributor licence agreement when the bot asks.
 
-## Follow checks and the merge queue
+## Follow your contribution
 
-Open the **Checks** tab on your pull request to see its automated results.
-When your pull request is in the merge queue, use the merge queue link at the bottom of the **Conversation** tab to see its queue status. The queue checks the proposed merge with the latest `main`. [GitHub's guide to viewing merge queues](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue#viewing-merge-queues)
+Open the **Checks** tab on your pull request to see its automated results. If a maintainer accepts your change, they restate it and open a maintainer-owned pull request for delivery. Once the delivery pull request is open, the maintainer closes your original pull request with a link to it. Follow that link to see the checks and when your change lands. Once the maintainer-owned pull request enters the queue, its **Conversation** tab shows the queue status. The queue checks the proposed merge with the latest `main`. [GitHub's guide to viewing merge queues](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue#viewing-merge-queues)
 
 ## Sign the contributor licence agreement
 
-Every contributor signs Stendar's contributor licence agreement (CLA) before a pull request can merge. A bot checks each pull request and posts a link to sign when your signature is missing. You sign once.
+Every contributor signs Stendar's contributor licence agreement (CLA) before their change can merge. This includes contributors whose change a maintainer remakes and credits in the delivery pull request. A bot checks each pull request and posts a link to sign when your signature is missing. You sign once.
 
 The CLA grants Stendar a licence to your contribution. It does not assign your copyright to Stendar, so you keep it.
 

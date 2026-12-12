@@ -8,6 +8,7 @@ import { enumerateWorkspacePackages } from '../open-source/check-readiness-class
 import { testCandidate } from '../security/check-test-discovery.ts';
 import { trailerValuesIn } from './feature-verification.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
+import { reviewGitText } from './review-git.ts';
 import { withoutImplicitInstall } from './run-static-checks.ts';
 
 export const fixProofExemptionTrailer = 'Fix-Proof-Exemption';
@@ -107,13 +108,15 @@ export function fixProofScope({
   readonly comparison: string;
 }): FixProofScope {
   const commits = `${base}..${head}`;
-  const fixCommits = git(cwd, ['log', '--no-merges', '--format=%H %s', commits])
+  const fixCommits = reviewGitText(cwd, 'log', '--no-merges', '--format=%H %s', commits)
     .split('\n')
     .filter((line) => fixSubject.test(line.slice(line.indexOf(' ') + 1)))
     .map((line) => line.slice(0, line.indexOf(' ')));
   if (fixCommits.length === 0)
     return { kind: 'not-applicable', detail: 'no commit has the fix type', fixCommits };
-  const changed = listed(git(cwd, ['diff', '--no-renames', '--name-only', '-z', comparison, '--']));
+  const changed = listed(
+    reviewGitText(cwd, 'diff', '--no-renames', '--name-only', '-z', comparison, '--'),
+  );
   const sources = changed.filter(isSourceChange);
   if (sources.length === 0)
     return {
@@ -124,7 +127,16 @@ export function fixProofScope({
   const exemptions = trailerValuesIn({ cwd, commits, trailer: fixProofExemptionTrailer });
   if (exemptions.length) return { kind: 'exempt', fixCommits, exemptions };
   const tests = listed(
-    git(cwd, ['diff', '--no-renames', '--name-only', '--diff-filter=d', '-z', comparison, '--']),
+    reviewGitText(
+      cwd,
+      'diff',
+      '--no-renames',
+      '--name-only',
+      '--diff-filter=d',
+      '-z',
+      comparison,
+      '--',
+    ),
   )
     .filter((path) => testCandidate.test(path))
     .sort();
