@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 import {
   checkAuthoredFiles,
@@ -11,6 +10,7 @@ import {
   scanAuthoredFile,
   scanAuthoredFileFindings,
 } from './check-authored-files.ts';
+import { authoredFormats } from './authored-file-classification.ts';
 import { requireLane } from '../../tests/applicability.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -1715,19 +1715,7 @@ describe('Text encoding of scanned files', () => {
   });
 
   it('refuses UTF-16 bytes in every format the inventory gives a comment scanner, so no scanner reads them as UTF-8', () => {
-    const { formats } = Schema.decodeUnknownSync(
-      Schema.Struct({
-        formats: Schema.Array(
-          Schema.Struct({
-            name: Schema.String,
-            extensions: Schema.Array(Schema.String),
-            names: Schema.Array(Schema.String),
-            scanner: Schema.String,
-          }),
-        ),
-      }),
-    )(JSON.parse(readFileSync(new URL('./authored-files.json', import.meta.url), 'utf8')));
-    const scanned = formats.filter((format) => format.scanner !== 'unsupported');
+    const scanned = authoredFormats.filter((format) => format.scanner !== 'unsupported');
     expect(scanned.length).toBeGreaterThan(0);
     for (const format of scanned) {
       const file = format.names[0] ?? `control/sample${format.extensions[0] ?? ''}`;
@@ -1735,6 +1723,16 @@ describe('Text encoding of scanned files', () => {
       for (const bytes of utf16WithByteOrderMarks('x\n')) {
         expect(check({ [file]: bytes }).failures, file).toEqual([notUtf8(file)]);
       }
+    }
+  });
+
+  it('names the missing parser, not the encoding, for a UTF-16 or NUL-bearing file in a format with no comment scanner', () => {
+    const file = 'control/main.rs';
+    const addParser = `${file}: no safe comment/suppression parser for rust; add a rust format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`;
+    for (const bytes of [...utf16WithByteOrderMarks('fn main() {}\n'), utf16le('fn main() {}\n')]) {
+      expect(check({ [file]: bytes }).failures, bytes.subarray(0, 2).toString('hex')).toEqual([
+        addParser,
+      ]);
     }
   });
 

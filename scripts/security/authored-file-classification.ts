@@ -34,6 +34,7 @@ export type AuthoredFileClassification =
 const inventory = Schema.decodeUnknownSync(inventorySchema)(
   JSON.parse(readFileSync(new URL('./authored-files.json', import.meta.url), 'utf8')),
 );
+export const authoredFormats = inventory.formats;
 const pstackVendoredPaths: readonly string[] = vendoredPaths(
   readManifest(fileURLToPath(new URL('../..', import.meta.url))),
 );

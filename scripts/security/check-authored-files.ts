@@ -571,6 +571,21 @@ function parseDiagnostics(sourceFile: ts.SourceFile): readonly ParseDiagnostic[]
   return entries;
 }
 
+function unsupportedFormatFinding({
+  file,
+  classification,
+}: {
+  readonly file: string;
+  readonly classification: AuthoredFileClassification;
+}): AuthoredFileFinding {
+  const format = classification.format ?? classification.category;
+  return {
+    file,
+    message: `${file}: no safe comment/suppression parser for ${format}; add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`,
+    compliantPath: `add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope`,
+  };
+}
+
 function scanFormatFindings({
   file,
   source,
@@ -580,6 +595,8 @@ function scanFormatFindings({
   readonly source: string;
   readonly classification: AuthoredFileClassification;
 }): FormatScan {
+  if (!classification.scanner || classification.scanner === 'unsupported')
+    return { findings: [unsupportedFormatFinding({ file, classification })] };
   const nul = /\0/u.exec(source);
   if (nul) {
     const { line, column } = locate(lineStarts(source), nul.index);
@@ -590,18 +607,6 @@ function scanFormatFindings({
           line,
           message: `${file}:${line}:${column}: cannot prove zero comments in a file that holds a NUL character, as UTF-16 text read as UTF-8 does. Fix: ${encodingCompliantPath}.`,
           compliantPath: encodingCompliantPath,
-        },
-      ],
-    };
-  }
-  if (!classification.scanner || classification.scanner === 'unsupported') {
-    const format = classification.format ?? classification.category;
-    return {
-      findings: [
-        {
-          file,
-          message: `${file}: no safe comment/suppression parser for ${format}; add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`,
-          compliantPath: `add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope`,
         },
       ],
     };
@@ -801,13 +806,14 @@ function decodeAuthoredText({
   readonly file: string;
   readonly bytes: Uint8Array;
 }):
-  | { readonly source: string; readonly finding?: undefined }
-  | { readonly finding: AuthoredFileFinding; readonly source?: undefined } {
+  | { readonly kind: 'text'; readonly source: string }
+  | { readonly kind: 'refused'; readonly finding: AuthoredFileFinding } {
   try {
-    return { source: strictUtf8.decode(bytes) };
+    return { kind: 'text', source: strictUtf8.decode(bytes) };
   } catch (cause) {
     if (!(cause instanceof TypeError)) throw cause;
     return {
+      kind: 'refused',
       finding: {
         file,
         message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
@@ -847,11 +853,13 @@ function scanAuthoredFiles({
     }
     if (classification.scanner) {
       const decoded = decodeAuthoredText({ file, bytes: readBytes(file) });
-      findings.push(
-        ...(decoded.finding
-          ? [decoded.finding]
-          : scanAuthoredFileFindings({ file, source: decoded.source, classification })),
-      );
+      if (decoded.kind === 'text')
+        findings.push(
+          ...scanAuthoredFileFindings({ file, source: decoded.source, classification }),
+        );
+      else if (classification.scanner === 'unsupported')
+        findings.push(unsupportedFormatFinding({ file, classification }));
+      else findings.push(decoded.finding);
       scanned += 1;
     }
   }
