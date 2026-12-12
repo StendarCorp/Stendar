@@ -46,6 +46,8 @@ describe('Authored technical inventory', () => {
       ['docs/src/styles/theme.scss', 'authored', 'css-preprocessor'],
       ['docs/src/styles/theme.sass', 'authored', 'css-preprocessor'],
       ['docs/src/styles/theme.less', 'authored', 'css-preprocessor'],
+      ['docs/public/BingSiteAuth.xml', 'authored', 'xml'],
+      ['docs/public/icon.svg', 'authored', 'markup'],
       ['internal/apps/relay/Makefile', 'authored', 'makefile'],
       ['features/generated/settings.json', 'authored', 'json'],
       ['features/payments/tests/fixtures/records.jsonl', 'authored-fixture', 'jsonl'],
@@ -1123,6 +1125,109 @@ describe('Parser-grounded comment and suppression checks', () => {
       const file = 'docs/src/styles/docs.css';
       expect(check({ [file]: ':root {\n  --sl-color-accent: #087b89;\n}\n' }).failures).toEqual([]);
       expect(check({ [file]: '/* reason */\n:root {}\n' }).failures).toEqual([
+        matching.stringContaining('remove the comment or suppression'),
+      ]);
+    });
+
+    it('rejects XML comments, but not comment markers in attribute values, CDATA sections or processing instructions', () => {
+      expect(
+        findingLines(
+          'docs/public/BingSiteAuth.xml',
+          [
+            '<?xml version="1.0"?>',
+            '<?note <!-- in a processing instruction --> ?>',
+            '<users note="--> in a double-quoted value" other = \'> --> in a single-quoted value\'>',
+            '\t<user><![CDATA[<!-- in CDATA --> ]] > text]]></user>',
+            '\t<!-- reason -->',
+            '\t<user>A</user> <!-- trailing',
+            '\t  spans lines -->',
+            '</users>',
+            '',
+          ].join('\n'),
+        ),
+      ).toEqual([
+        [5, removeComment],
+        [6, removeComment],
+      ]);
+    });
+
+    it('fails closed on an unclosed XML comment, CDATA section, processing instruction or tag, and on a DOCTYPE', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(findingLines(file, '<users>\n<!-- open\n</users>\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<users>\n<![CDATA[ open\n</users>\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<?xml version="1.0"\n<users/>\n')).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<users>\n<user\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<users a="<!-- x" <!-- y -->\n')).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<users a="open>\n</users>\n')).toEqual([[1, fixSyntax]]);
+      expect(
+        findingLines(file, '<?xml version="1.0"?>\n<!DOCTYPE users [<!-- hidden -->]>\n<users/>\n'),
+      ).toEqual([[2, fixSyntax]]);
+    });
+
+    it('fails closed on a quote outside an attribute value, so a stray quote cannot hide a comment', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(findingLines(file, "<users'>\n<!-- hidden -->\n<x '>\n</users>\n")).toEqual([
+        [1, fixSyntax],
+      ]);
+      expect(findingLines(file, "<a='>\n<!-- hidden -->\n'>\n")).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, "<a b='x'c='<!-- hidden -->'>\n</a>\n")).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<a b>\n<!-- hidden -->\n</a>\n')).toEqual([[1, fixSyntax]]);
+    });
+
+    it('fails closed on XML that holds a control character XML forbids', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(findingLines(file, '<a>\n\u0001<!-- hidden --></a>\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<a>\uFFFF</a>\n')).toEqual([[1, fixSyntax]]);
+    });
+
+    it('fails closed on XML that is not UTF-8, so another encoding cannot hide a comment', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(
+        findingLines(
+          file,
+          '<?xml version="1.0" encoding="UTF-7"?>\n<a>+ADwAIQ-+AC0ALQ- hidden +AC0ALQA+-</a>\n',
+        ),
+      ).toEqual([[1, fixSyntax]]);
+      const ebcdic = Buffer.from([
+        0x4c, 0x81, 0x6e, 0x4c, 0x5a, 0x60, 0x60, 0x40, 0x60, 0x60, 0x6e,
+      ]);
+      expect(findingLines(file, ebcdic.toString('utf8'))).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<?xml version="1.0" encoding="utf-8"?>\n<a/>\n')).toEqual([]);
+      expect(findingLines(file, '\uFEFF\n<a/>\n')).toEqual([]);
+    });
+
+    it('fails closed on an XML declaration that is not a strict UTF-8 declaration at the start of the file, and on a processing instruction with no target', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      const comment = '<a>+ADwAIQ-+AC0ALQ- hidden +AC0ALQA+-</a>\n';
+      for (const declaration of [
+        '\n<?xml version="1.0" encoding="UTF-7"?>\n',
+        '<?xml version="1.0"encoding="UTF-7"?>\n',
+        '<?xml version="1.0" encoding="UTF-7\'?>\n',
+        '<?XML version="1.0" encoding="UTF-7"?>\n',
+        '<a/><?xml version="1.0" encoding="UTF-7"?>\n',
+      ]) {
+        expect(findingLines(file, `${declaration}${comment}`), declaration).toEqual([
+          [declaration.startsWith('\n') ? 2 : 1, fixSyntax],
+        ]);
+      }
+      expect(
+        findingLines(file, "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>\n<a/>\n"),
+      ).toEqual([]);
+      expect(findingLines(file, '<?xml-stylesheet href="a.xsl"?>\n<a/>\n')).toEqual([]);
+      for (const source of [
+        '<? <!-- x --> ?><a/>\n',
+        '<?<!-- x -->?><a/>\n',
+        '<a><? <!-- x --> ?></a>\n',
+      ])
+        expect(findingLines(file, source), source).toEqual([[1, fixSyntax]]);
+    });
+
+    it('passes the Bing site verification file through the authored-file check and fails it with a comment', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      const verification =
+        '<?xml version="1.0"?>\n<users>\n\t<user>682A41BE097BE157C646F4E80D2A9D7C</user>\n</users>\n';
+      expect(check({ [file]: verification }).failures).toEqual([]);
+      expect(check({ [file]: `${verification}<!-- reason -->\n` }).failures).toEqual([
         matching.stringContaining('remove the comment or suppression'),
       ]);
     });

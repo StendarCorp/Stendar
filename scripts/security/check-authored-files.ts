@@ -14,13 +14,16 @@ import {
   matchesRepositoryRoot,
 } from './authored-file-classification.ts';
 import {
+  type LexedComment,
+  type LexedScan,
+  lineStarts,
+  locate,
   scanAnyHashComments,
   scanDotenvComments,
   scanIniComments,
   scanLineStartHashComments,
   scanShellComments,
 } from './hash-comment-scanners.ts';
-import type { LexedScan } from './hash-comment-scanners.ts';
 import { scanCComments } from './c-comment-scanner.ts';
 import { scanCssComments } from './css-comment-scanner.ts';
 import { scanTlaComments } from './tla-comment-scanner.ts';
@@ -368,6 +371,132 @@ function scanTomlFindings({
   return { parsedSpans: comments };
 }
 
+function xmlForbiddenCharacterAt(source: string): number {
+  for (let index = 0; index < source.length; index += 1) {
+    const code = source.charCodeAt(index);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code >= 0xfffe)
+      return index;
+  }
+  return -1;
+}
+
+const strictXmlDeclaration =
+  /^<\?xml version=(["'])1\.[0-9]+\1(?: encoding=(["'])utf-8\2)?(?: standalone=(["'])(?:yes|no)\3)? ?\?>$/iu;
+
+function scanXmlComments(source: string): LexedScan {
+  const starts = lineStarts(source);
+  const comments: LexedComment[] = [];
+  const syntaxError = (offset: number, reason: string): LexedScan => ({
+    syntaxError: { ...locate(starts, offset), reason },
+  });
+  const forbidden = xmlForbiddenCharacterAt(source);
+  if (forbidden !== -1)
+    return syntaxError(forbidden, 'the file holds a control character that XML 1.0 forbids');
+  const documentStart = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const firstMarkup = source.slice(documentStart).search(/\S/u) + documentStart;
+  if (source.charAt(firstMarkup) !== '<')
+    return syntaxError(
+      firstMarkup,
+      'the file does not start with <, so it may be XML in an encoding that this scanner cannot read',
+    );
+  const skipPast = (open: number, opener: string, closer: string, name: string) => {
+    const close = source.indexOf(closer, open + opener.length);
+    return close === -1
+      ? syntaxError(open, `${name} is not closed with ${closer}`)
+      : close + closer.length;
+  };
+  let index = source.indexOf('<');
+  while (index !== -1) {
+    let next: number | LexedScan;
+    if (source.startsWith('<!--', index)) {
+      next = skipPast(index, '<!--', '-->', 'an XML comment');
+      if (typeof next === 'number')
+        comments.push({
+          start: index,
+          end: next,
+          ...locate(starts, index),
+          text: source.slice(index, next),
+        });
+    } else if (source.startsWith('<![CDATA[', index)) {
+      next = skipPast(index, '<![CDATA[', ']]>', 'a CDATA section');
+    } else if (
+      source.startsWith('<?', index) &&
+      (index + 2 >= source.length || xmlNameStops.has(source.charAt(index + 2)))
+    ) {
+      next = syntaxError(index, 'a processing instruction has no target name');
+    } else if (source.startsWith('<?', index)) {
+      next = skipPast(index, '<?', '?>', 'a processing instruction');
+      if (
+        typeof next === 'number' &&
+        /^<\?xml(?:[ \t\r\n?]|$)/iu.test(source.slice(index, index + 6)) &&
+        (index !== documentStart || !strictXmlDeclaration.test(source.slice(index, next)))
+      )
+        next = syntaxError(
+          index,
+          'an XML declaration must open the file and name only version 1.x, UTF-8 and standalone, so no other encoding can hide a comment',
+        );
+    } else if (source.startsWith('<!', index)) {
+      next = syntaxError(
+        index,
+        'a DOCTYPE or other markup declaration can hold comments that this scanner does not read',
+      );
+    } else {
+      next = skipXmlTag(source, index, syntaxError);
+    }
+    if (typeof next !== 'number') return next;
+    index = source.indexOf('<', next);
+  }
+  return { comments };
+}
+
+const xmlNameStops = new Set([' ', '\t', '\n', '\r', '/', '>', '<', '=', '"', "'", '!', '?']);
+const xmlSpaces = new Set([' ', '\t', '\n', '\r']);
+
+function skipXmlTag(
+  source: string,
+  open: number,
+  syntaxError: (offset: number, reason: string) => LexedScan,
+): number | LexedScan {
+  const readWhile = (from: number, keep: (character: string) => boolean): number => {
+    let cursor = from;
+    while (cursor < source.length && keep(source.charAt(cursor))) cursor += 1;
+    return cursor;
+  };
+  const readName = (from: number) => readWhile(from, (character) => !xmlNameStops.has(character));
+  const skipSpace = (from: number) => readWhile(from, (character) => xmlSpaces.has(character));
+  const nameStart = source.charAt(open + 1) === '/' ? open + 2 : open + 1;
+  let cursor = readName(nameStart);
+  if (cursor === nameStart) return syntaxError(open, 'a tag has no name');
+  for (;;) {
+    const next = skipSpace(cursor);
+    if (next >= source.length) return syntaxError(open, 'a tag is not closed with >');
+    if (source.charAt(next) === '>') return next + 1;
+    if (source.startsWith('/>', next)) return next + 2;
+    if (next === cursor)
+      return syntaxError(next, 'a tag name or attribute is not followed by space, > or />');
+    const nameEnd = readName(next);
+    if (nameEnd === next)
+      return syntaxError(next, 'a tag holds a character where an attribute name belongs');
+    const equals = skipSpace(nameEnd);
+    if (source.charAt(equals) !== '=')
+      return syntaxError(equals, 'an attribute name is not followed by =');
+    const valueStart = skipSpace(equals + 1);
+    const quote = source.charAt(valueStart);
+    if (quote !== '"' && quote !== "'")
+      return syntaxError(valueStart, 'an attribute value is not in quotes');
+    const valueEnd = readWhile(
+      valueStart + 1,
+      (character) => character !== quote && character !== '<',
+    );
+    if (source.charAt(valueEnd) !== quote)
+      return syntaxError(
+        valueStart,
+        'an attribute value is not closed, or holds <, which XML forbids',
+      );
+    cursor = valueEnd + 1;
+  }
+}
+
 const lexedCommentScanners: Readonly<Record<string, (source: string) => LexedScan>> = {
   shell: scanShellComments,
   'hash-line': scanLineStartHashComments,
@@ -377,6 +506,7 @@ const lexedCommentScanners: Readonly<Record<string, (source: string) => LexedSca
   tla: scanTlaComments,
   c: scanCComments,
   css: scanCssComments,
+  xml: scanXmlComments,
 };
 
 function scanLexedCommentFindings({
