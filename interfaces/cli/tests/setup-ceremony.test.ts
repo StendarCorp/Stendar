@@ -4414,6 +4414,62 @@ describe("the agent's own computer profile", () => {
     }
   }, 180_000);
 
+  it.each(lostAnswers)(
+    'still explains the default policy after a fresh agent-computer enrollment whose answer was lost after it committed with $code, then exits 2 and names stendar recovery-codes replace for the codes it never showed',
+    async (lostAnswer) => {
+      const paths = await layout();
+      try {
+        await writeFile(
+          join(paths.config, 'install-profile.json'),
+          `${JSON.stringify({ version: 'install-profile.v1', profile: 'agent-computer', stateDirectory: paths.state })}\n`,
+        );
+        const setup = await run(
+          [
+            'setup',
+            '--route',
+            'global',
+            '--recovery-codes',
+            'create',
+            '--unlock-secret-fd',
+            unlockFd(),
+            '--automation',
+          ],
+          {
+            env: paths.env,
+            stdin: secretStdin(`${strongPassphrase}\n`),
+            sessionKey: heldKey(),
+            ceremony: async (endpoint, body) => {
+              const result = await openInstallationClient(endpoint).ceremony(body);
+              if (body.method === 'identity.enrollment.complete') throw lostAnswerError(lostAnswer);
+              return result;
+            },
+          },
+        );
+
+        expect(setup.code, setup.err).toBe(2);
+        expect(envelope(setup.out).result).toMatchObject({
+          kind: 'command-failed',
+          code: 'recovery_codes_not_shown',
+        });
+        const notice = setup.err.indexOf(
+          'With the default policy, an eligible proposal waits for your approval unless a standing authorization covers it.',
+        );
+        expect(notice).toBeGreaterThanOrEqual(0);
+        expect(setup.err.indexOf('stendar recovery-codes replace')).toBeGreaterThan(notice);
+
+        const again = await run(setupArgs(), {
+          env: paths.env,
+          stdin: secretStdin(`${strongPassphrase}\n`),
+        });
+        expect(again.code, again.err).toBe(0);
+        expect(envelope(again.out).result).toEqual({ kind: 'initialized' });
+      } finally {
+        await release(paths);
+      }
+    },
+    300_000,
+  );
+
   it('prints no approval notice after a same-user enrollment', async () => {
     const paths = await layout();
     try {

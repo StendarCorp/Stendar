@@ -147,7 +147,7 @@ import {
   type SettledSecretRead,
 } from './secret-input.js';
 import type { ProcessSessionKey } from './session-key.js';
-import { executeSystemSetup, installationProfileOf } from './system-install.js';
+import { executeSystemSetup, installationProfileOf, type SetupRun } from './system-install.js';
 import { readUnlockPassphrase, type UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const authorityExplanation = `Initial authority is the grant approval_routing:manage on the global scope. Enrollment does not add financial permissions. Otherwise unmatched approval requests reach this human only when the global route is accepted. Explanation ${SETUP_AUTHORITY_EXPLANATION_REVISION}.`;
@@ -372,15 +372,19 @@ const createdCodesNotHeld = (receipt: unknown, payload: Record<string, unknown>)
   receipt.recoveryCodes.kind === 'created' &&
   !(Array.isArray(payload.recoveryCodes) && payload.recoveryCodes.length > 0);
 
-const printCompletion = (input: ReceiptOutput): number | undefined => {
+type UnseenRecoveryCodes = {
+  readonly kind: 'recovery-codes-not-shown';
+  readonly requestId: string;
+};
+
+type SetupEnd = number | UnseenRecoveryCodes;
+
+const printCompletion = (input: ReceiptOutput): SetupEnd | undefined => {
   const parsed = receiptResult(input.payload);
   if (parsed === undefined) return undefined;
   if (!createdCodesNotHeld(parsed.receipt, input.payload)) return printReceipt(input);
   rememberReceipt(input, parsed);
-  return reportCommandFailure(input.runtime, integrationExitCodes.rejection, unseenRecoveryCodes, {
-    requestId: input.requestId,
-    failureCode: 'recovery_codes_not_shown',
-  });
+  return { kind: 'recovery-codes-not-shown', requestId: input.requestId };
 };
 
 const readReceipt = async (input: {
@@ -671,8 +675,27 @@ const answerSettledEnrollment = (input: {
   return undefined;
 };
 
-const setupSucceeded = (exit: Exit.Exit<number, unknown>): boolean =>
-  Exit.isSuccess(exit) && exit.value === integrationExitCodes.success;
+const enrollmentCompleted = (end: SetupEnd): boolean =>
+  typeof end !== 'number' || end === integrationExitCodes.success;
+
+const setupSucceeded = (exit: Exit.Exit<SetupEnd, unknown>): boolean =>
+  Exit.isSuccess(exit) && enrollmentCompleted(exit.value);
+
+const setupRunOf = (runtime: IntegrationRuntime, end: SetupEnd): SetupRun => {
+  if (typeof end !== 'number') {
+    return {
+      kind: 'completed',
+      finish: () =>
+        reportCommandFailure(runtime, integrationExitCodes.rejection, unseenRecoveryCodes, {
+          requestId: end.requestId,
+          failureCode: 'recovery_codes_not_shown',
+        }),
+    };
+  }
+  return end === integrationExitCodes.success
+    ? { kind: 'completed', finish: () => end }
+    : { kind: 'stopped', exitCode: end };
+};
 
 const stopUnenrolledDaemon = (
   runtime: IntegrationRuntime,
@@ -1080,7 +1103,7 @@ const executeSetup = (
   runtime: IntegrationRuntime,
   prepared: PreparedCommand,
   key: ProcessSessionKey | undefined,
-): Effect.Effect<number, unknown> => {
+): Effect.Effect<SetupRun, unknown> => {
   let unlockDigest: Buffer | undefined;
   let passphraseReadBeforeStart: SetupSecret | undefined;
   let spawnedDaemon = false;
@@ -1315,6 +1338,7 @@ const executeSetup = (
       }),
     ),
     exitingOnTermination,
+    Effect.map((end) => setupRunOf(runtime, end)),
   );
 };
 
@@ -1330,7 +1354,7 @@ const completeAdmittedAttempt = (input: {
   readonly passphraseReadBeforeStart: SetupSecret | undefined;
   readonly readLogin: () => Effect.Effect<SettledSecretRead>;
   readonly again: SetupAgain;
-}): Effect.Effect<number, unknown> =>
+}): Effect.Effect<SetupEnd, unknown> =>
   Effect.gen(function* () {
     const {
       runtime,
@@ -1766,17 +1790,13 @@ const executeSameAccountSetup = (
         `Install profile: ${profileLabels[step.profile]}.`,
       );
     }
-    const code = yield* executeSetup(runtime, prepared, key);
+    const run = yield* executeSetup(runtime, prepared, key);
+    if (run.kind === 'stopped') return run.exitCode;
     const receipt = prepared.command.kind === 'setup' && prepared.command.receipt;
-    if (
-      step.profile === 'agent-computer' &&
-      step.fresh &&
-      !receipt &&
-      code === integrationExitCodes.success
-    ) {
+    if (step.profile === 'agent-computer' && step.fresh && !receipt) {
       runtime.stderr.write(`${agentComputerApprovalNotice}\n`);
     }
-    return code;
+    return run.finish();
   });
 
 const executeSetupForProfile = (

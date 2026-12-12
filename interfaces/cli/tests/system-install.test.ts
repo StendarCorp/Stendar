@@ -36,7 +36,7 @@ import {
   startCollectingStartupFailure,
   type SpawnDaemon,
 } from '../src/integration/daemon-launch.js';
-import { integrationExitCodes } from '../src/integration/execute.js';
+import { integrationExitCodes, type IntegrationRuntime } from '../src/integration/execute.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
   resolveIntegrationRuntime,
@@ -50,6 +50,7 @@ import {
   prepareSetupUnlock,
   systemSetupFinishedMessage,
   unlockKeyOf,
+  type SetupRun,
   type SystemHost,
   type SystemPaths,
   type UnlockSourceChoice,
@@ -1440,12 +1441,20 @@ const systemSetupRuntime = (
   return { runtime, stderr: () => stderr, result: () => reportedResult(stdout) };
 };
 
+const stopped = (exitCode: number): SetupRun => ({ kind: 'stopped', exitCode });
+
+const completed = (finish: () => number = () => integrationExitCodes.success): SetupRun => ({
+  kind: 'completed',
+  finish,
+});
+
 const setUpSystem = (
   system: FakeSystem,
   daemon: { readonly child: ChildProcess; readonly pid: number; readonly startTimeTicks: string },
   options: {
     readonly recordRun?: (stateDirectory: string) => void;
     readonly exitWaitMs?: number;
+    readonly finish?: (setupRuntime: IntegrationRuntime) => number;
   } = {},
 ) => {
   const recordRun =
@@ -1471,14 +1480,15 @@ const setUpSystem = (
       (setupRuntime) =>
         Effect.gen(function* () {
           const spawnDaemon = setupRuntime.spawnSetupDaemon;
-          if (spawnDaemon === undefined) return integrationExitCodes.protocolError;
+          if (spawnDaemon === undefined) return stopped(integrationExitCodes.protocolError);
           yield* spawnDaemon({
             env: {},
             stateDirectory: system.paths.stateDirectory,
             unlockPassphrase: Buffer.from(fixturePassphrase),
           });
           recordRun(system.paths.stateDirectory);
-          return integrationExitCodes.success;
+          const finish = options.finish;
+          return finish === undefined ? completed() : completed(() => finish(setupRuntime));
         }),
       { requested: 'passphrase', choose: Effect.succeed('passphrase') },
     ),
@@ -1508,6 +1518,33 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
       'systemctl start stendar.service',
     ]);
     expect(setup.stderr()).toContain(systemSetupFinishedMessage('passphrase'));
+  });
+
+  it('stops the daemon that setup started, enables and starts the service, and only then reports the exit and message of an enrollment that finished without showing its recovery codes', async () => {
+    const system = installedSystem();
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+    const codesNotShown = 'Enrollment completed, but its recovery codes were never shown.';
+
+    const setup = setUpSystem(system, daemon, {
+      finish: (setupRuntime) => {
+        setupRuntime.stderr.write(`${codesNotShown}\n`);
+        setupRuntime.setExitCode(integrationExitCodes.rejection);
+        return integrationExitCodes.rejection;
+      },
+    });
+
+    expect(await setup.finished).toBe(integrationExitCodes.rejection);
+    expect(readDaemonRunRecord(system.paths.stateDirectory)).toMatchObject({
+      kind: 'present',
+      record: { pid: daemon.pid, end: { kind: 'stopped' } },
+    });
+    expect(serviceTurnedOn(system)).toEqual([
+      'systemctl enable stendar.service',
+      'systemctl start stendar.service',
+    ]);
+    const finished = setup.stderr().indexOf(systemSetupFinishedMessage('passphrase'));
+    expect(finished).toBeGreaterThanOrEqual(0);
+    expect(setup.stderr().indexOf(codesNotShown)).toBeGreaterThan(finished);
   });
 
   it('neither enables nor starts the service, names the process and says how to stop it, when the daemon that setup started still runs after the stop wait', async () => {
@@ -1579,7 +1616,7 @@ describe('sudo stendar setup --system before it prepares an unlock source', () =
   const ranSetup = (ran: { current: boolean }) =>
     Effect.sync(() => {
       ran.current = true;
-      return integrationExitCodes.success;
+      return completed();
     });
 
   it('refuses as not installed, and runs no setup, when the program directory is gone', async () => {
@@ -1646,7 +1683,7 @@ describe('the unlock key that a system setup seals', () => {
           () =>
             Effect.sync(() => {
               ran = true;
-              return integrationExitCodes.success;
+              return completed();
             }),
           unattended,
         ),
@@ -1674,7 +1711,7 @@ describe('the unlock key that a system setup seals', () => {
           Effect.sync(() => {
             rmSync(lock);
             mkdirSync(lock);
-            return integrationExitCodes.rejection;
+            return stopped(integrationExitCodes.rejection);
           }),
         unattended,
       ),
@@ -1721,7 +1758,7 @@ describe('the unlock key that a system setup seals', () => {
           Effect.sync(() => {
             rmSync(sealedKey(system));
             writeFileSync(sealedKey(system), 'sealed by another setup');
-            return integrationExitCodes.rejection;
+            return stopped(integrationExitCodes.rejection);
           }),
         unattended,
       ),
@@ -1736,7 +1773,11 @@ describe('the unlock key that a system setup seals', () => {
     const { runtime } = systemSetupRuntime(system);
 
     const code = await Effect.runPromise(
-      executeSystemSetup(runtime, () => Effect.succeed(integrationExitCodes.rejection), unattended),
+      executeSystemSetup(
+        runtime,
+        () => Effect.succeed(stopped(integrationExitCodes.rejection)),
+        unattended,
+      ),
     );
 
     expect(code).toBe(integrationExitCodes.rejection);
@@ -1754,7 +1795,7 @@ describe('the unlock key that a system setup seals', () => {
         () =>
           Effect.sync(() => {
             recordEncryptedFileCustody(system.paths.configDirectory);
-            return integrationExitCodes.rejection;
+            return stopped(integrationExitCodes.rejection);
           }),
         unattended,
       ),
