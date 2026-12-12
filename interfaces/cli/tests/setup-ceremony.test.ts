@@ -25,6 +25,8 @@ import {
 import { adviceWords } from './advised-commands.js';
 import {
   connectionLostAnswer,
+  lostAnswerError,
+  lostAnswers,
   lostAnswerStatement,
   timedOutAnswer,
   transportLostAfterWrite,
@@ -3229,6 +3231,67 @@ describe('setup and login ceremonies', () => {
       await release(paths);
     }
   }, 300_000);
+
+  it.each(lostAnswers)(
+    'refuses to report success when the answer to a completion that created recovery codes is lost after it committed with $code, names stendar recovery-codes replace, and that replace then logs in and shows a new set',
+    async (lostAnswer) => {
+      const paths = await layout();
+      const methods: string[] = [];
+      const unseen =
+        'Enrollment completed, but the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace. Those codes were never shown, and the set stays active until you replace it.';
+      try {
+        const lost = await run(
+          [
+            'setup',
+            '--route',
+            'global',
+            '--recovery-codes',
+            'create',
+            '--unlock-secret-fd',
+            unlockFd(),
+            '--automation',
+          ],
+          {
+            env: paths.env,
+            stdin: secretStdin(`${strongPassphrase}\n`),
+            sessionKey: heldKey(),
+            ceremony: async (endpoint, body) => {
+              const result = await openInstallationClient(endpoint).ceremony(body);
+              methods.push(result.method);
+              if (body.method === 'identity.enrollment.complete') throw lostAnswerError(lostAnswer);
+              return result;
+            },
+          },
+        );
+
+        expect(lost.code, lost.err).toBe(2);
+        expect(envelope(lost.out).result).toEqual({
+          kind: 'command-failed',
+          code: 'recovery_codes_not_shown',
+          message: unseen,
+        });
+        expect(methods).toContain('identity.enrollment.receipt');
+        expect(lost.err).toContain(unseen);
+        expect(lost.err).not.toContain('Enrolled.');
+        expect(recoveryCodesIn(lost.err)).toEqual([]);
+
+        const replaced = await run(['recovery-codes', 'replace', '--automation'], {
+          env: paths.env,
+          stdin: secretStdin(`${strongPassphrase}\n`),
+        });
+        expect(replaced.code, replaced.err).toBe(0);
+        expect(JSON.parse(replaced.out)).toEqual({
+          kind: 'recovery-codes-replaced',
+          count: 8,
+          version: 2,
+        });
+        expect(recoveryCodesIn(replaced.err)).toHaveLength(8);
+      } finally {
+        await release(paths);
+      }
+    },
+    300_000,
+  );
 
   it('keeps a human session inside the login process and gives a second process nothing to reuse', async () => {
     const paths = await layout();

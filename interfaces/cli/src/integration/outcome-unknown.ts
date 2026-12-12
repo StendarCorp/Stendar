@@ -536,6 +536,9 @@ const agentCredentialSteps = (
   }
 };
 
+export const recoveryCodesInLostAnswer =
+  'the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace.';
+
 const sameRecoveryCode =
   'run the same stendar recover command with the same recovery code: a recovery code is used up by the first recovery, so it cannot recover twice.';
 
@@ -571,9 +574,7 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
       return [
         `Run ${advice.setup} again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,
         ...(advice.recoveryCodesCreated
-          ? [
-              'If this enrollment completed, the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace.',
-            ]
+          ? [`If this enrollment completed, ${recoveryCodesInLostAnswer}`]
           : []),
       ].join(' ');
     case 'recovery-attempt':
