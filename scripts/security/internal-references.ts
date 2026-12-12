@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { classifyAuthoredFilePath } from './authored-file-classification.ts';
 import { gitOutputLines, withoutRepositoryEnvironment } from './git-environment.ts';
 import { entryAt, gitLineNumbers, linkedPath, markdownLinks, sourceLines } from './markdown.ts';
-import { notRegularFile, unreadableTrackedFile } from './read-failures.ts';
+import { readTrackedText, unreadableTrackedFile } from './tracked-text.ts';
 
 interface Link {
   readonly line: number;
@@ -347,7 +347,7 @@ export function checkInternalReferences({
     try {
       sources.set(file, readSource(file));
     } catch (cause) {
-      failures.push(unreadableTrackedFile(file, cause));
+      failures.push(unreadableTrackedFile({ file, cause }));
     }
   }
   const sourceOf = (file: string): string | undefined => sources.get(file);
@@ -372,16 +372,6 @@ export function checkInternalReferences({
   return failures;
 }
 
-export function readTrackedText(repoRoot: string, file: string): string | undefined {
-  const fullPath = join(repoRoot, file);
-  const stats = lstatSync(fullPath);
-  if (stats.isSymbolicLink()) return undefined;
-  if (!stats.isFile()) throw notRegularFile(fullPath);
-  const bytes = readFileSync(fullPath);
-  if (bytes.includes(0)) return undefined;
-  return bytes.toString('utf8');
-}
-
 export function trackedFiles(repoRoot: string): string[] {
   return execFileSync('git', ['ls-files', '-z', '--cached'], { cwd: repoRoot, encoding: 'utf8' })
     .split('\0')
@@ -393,7 +383,7 @@ export function checkRepositoryInternalReferences({
 }: { readonly repoRoot?: string } = {}): string[] {
   return checkInternalReferences({
     files: [...new Set(trackedFiles(repoRoot))],
-    readSource: (file) => readTrackedText(repoRoot, file),
+    readSource: (file) => readTrackedText({ repoRoot, file }),
   });
 }
 

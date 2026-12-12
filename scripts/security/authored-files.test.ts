@@ -1793,6 +1793,7 @@ describe('Text encoding of scanned files', () => {
           line,
           message: holdsNul(file, line, column),
           compliantPath: saveAsUtf8,
+          notText: true,
         },
       ]);
     }
