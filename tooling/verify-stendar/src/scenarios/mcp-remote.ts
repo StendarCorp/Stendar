@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -349,7 +350,7 @@ const startServer = async (input: {
     child.kill('SIGKILL');
     await exited;
   };
-  input.signal.addEventListener('abort', () => void stop(), { once: true });
+  addAbortListener(input.signal, () => void stop());
   const errored = new Promise<Error>((done) => {
     child.once('error', done);
   });

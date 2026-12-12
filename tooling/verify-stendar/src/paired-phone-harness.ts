@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { ConsoleLogger } from '@stendar/core';
 import {
   encodePairingProof,
@@ -94,8 +95,7 @@ export const timed = async <Value>(
   signal: AbortSignal,
 ): Promise<Timed<Value>> => {
   const settled = new AbortController();
-  const stop = () => settled.abort();
-  signal.addEventListener('abort', stop, { once: true });
+  const stopping = addAbortListener(signal, () => settled.abort());
   try {
     return await Promise.race([
       work.then((value) => ({ kind: 'value' as const, value })),
@@ -103,7 +103,7 @@ export const timed = async <Value>(
     ]);
   } finally {
     settled.abort();
-    signal.removeEventListener('abort', stop);
+    stopping[Symbol.dispose]();
   }
 };
 

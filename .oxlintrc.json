@@ -12,6 +12,7 @@
     { "name": "file-write-policy", "specifier": "./scripts/lint/file-write-policy.ts" },
     { "name": "stored-json", "specifier": "./scripts/lint/stored-json.ts" },
     { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
+    { "name": "abort-policy", "specifier": "./scripts/lint/abort-policy.ts" },
     { "name": "process-signal-policy", "specifier": "./scripts/lint/process-signal-policy.ts" },
     { "name": "exit-policy", "specifier": "./scripts/lint/exit-policy.ts" },
     { "name": "pnpm-policy", "specifier": "./scripts/lint/pnpm-policy.ts" },
@@ -645,6 +646,12 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "files": ["tooling/verify-stendar/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "abort-policy/abort-listener": "error"
       }
     },
     {
