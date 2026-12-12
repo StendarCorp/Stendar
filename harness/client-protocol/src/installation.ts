@@ -844,7 +844,7 @@ export const requestAdmission = (
   connected: Socket,
   publicKey: Uint8Array,
 ): Effect.Effect<AdmissionDecision | AdmissionFailure> =>
-  Effect.callback((resume, signal) => {
+  Effect.callback((resume) => {
     let settled = false;
     let received = '';
     const stop = (): void => {
@@ -892,18 +892,14 @@ export const requestAdmission = (
     connected.on('data', onData);
     connected.on('error', onError);
     connected.on('end', onEnd);
-    signal.addEventListener(
-      'abort',
-      () => {
-        if (settled) return;
-        settled = true;
-        stop();
-        connected.on('error', () => undefined);
-        if (!connected.destroyed) connected.destroy();
-      },
-      { once: true },
-    );
     send();
+    return Effect.sync(() => {
+      if (settled) return;
+      settled = true;
+      stop();
+      connected.on('error', () => undefined);
+      if (!connected.destroyed) connected.destroy();
+    });
   });
 
 export const enrollmentClientFileName = 'enrollment-receipt.json';

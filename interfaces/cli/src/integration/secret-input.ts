@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
+import { addAbortListener } from 'node:events';
 import {
   closeSync,
   constants,
@@ -764,6 +765,10 @@ export const readBounded = (
   signal?: AbortSignal,
 ): Promise<Buffer> =>
   new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(new Error('the read was abandoned'));
+      return;
+    }
     const owned = Buffer.alloc(limit);
     let total = 0;
     const take = (chunk: unknown): void => {
@@ -781,7 +786,7 @@ export const readBounded = (
     };
     stream.on('data', take);
     const stopWatching = finished(stream, (error) => {
-      signal?.removeEventListener('abort', abandon);
+      stopping?.[Symbol.dispose]();
       stream.off('data', take);
       if (total >= limit) resolve(owned);
       else if (error === undefined || error === null) resolve(owned.subarray(0, total));
@@ -790,7 +795,7 @@ export const readBounded = (
         reject(error);
       }
     });
-    signal?.addEventListener('abort', abandon, { once: true });
+    const stopping = signal === undefined ? undefined : addAbortListener(signal, abandon);
     stream.resume();
   });
 
@@ -920,7 +925,7 @@ export const readOwnedChunk = (input: {
       destructionCheck?.unref();
       stream.off('readable', onReadable);
       stream.off('end', onEnded);
-      signal.removeEventListener('abort', onAbort);
+      stopping[Symbol.dispose]();
       pauseOnceNoReaderRemains(stream);
       if (terminalEventObserved || (!stream.destroyed && stream.errored === null)) {
         releaseTerminalListeners();
@@ -981,7 +986,7 @@ export const readOwnedChunk = (input: {
     stream.on('close', onClosed);
     stream.on('end', onEnded);
     stream.on('readable', onReadable);
-    signal.addEventListener('abort', onAbort);
+    const stopping = addAbortListener(signal, onAbort);
     if (signal.aborted) {
       onAbort();
       return;
@@ -1133,10 +1138,10 @@ const discardedUntilQuiet = (input: {
       resolve('abandoned');
     };
     const stop = untilQuiet(input.stream, input.seenInterrupt, (drained) => {
-      input.interrupted.removeEventListener('abort', abandon);
+      stopping[Symbol.dispose]();
       resolve(drained);
     });
-    input.interrupted.addEventListener('abort', abandon, { once: true });
+    const stopping = addAbortListener(input.interrupted, abandon);
   });
 
 const discardedPastLimit = async (input: {
@@ -1324,7 +1329,7 @@ const readWaitedLine = async (
     typingLimit = setTimeout(abort, typingAfterTheWaitLimitMilliseconds);
   }, wait.milliseconds);
   stream.on('readable', keyArrived);
-  interrupted.addEventListener('abort', abort, { once: true });
+  const stopping = addAbortListener(interrupted, abort);
   try {
     const scanned = await scanProtectedLine(
       stream,
@@ -1358,7 +1363,7 @@ const readWaitedLine = async (
     clearTimeout(typingLimit);
     stream.off('readable', keyArrived);
     pauseOnceNoReaderRemains(stream);
-    interrupted.removeEventListener('abort', abort);
+    stopping[Symbol.dispose]();
   }
 };
 

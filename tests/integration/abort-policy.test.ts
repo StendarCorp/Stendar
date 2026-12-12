@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { lintWorkspaceFixture } from '../workspace-fixture.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { lintAsWorkspaceFile, lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const rule = 'abort-policy(abort-listener)';
 
@@ -122,6 +124,39 @@ describe('integration: abort listeners also run for a signal that already aborte
         '',
       ].join('\n'),
     );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+const nodeCode = [
+  ['the phone page build scripts', 'apps/phone-page/scripts'],
+  ['the phone page tests', 'apps/phone-page/tests'],
+  ['the command line source', 'interfaces/cli/src'],
+  ['the client protocol source', 'harness/client-protocol/src'],
+  ['the local runtime tests', 'apps/local-runtime/tests'],
+  ['the root integration tests', 'tests/integration'],
+] as const;
+
+const storedPairing = 'apps/phone-page/src/stored-pairing.ts';
+
+describe('integration: the abort listener rule covers all Node code and leaves out only browser source', () => {
+  it.each(nodeCode)('rejects an abort listener in %s', (_name, under) => {
+    const result = lintSource(
+      "export const watch = (signal: AbortSignal, stop: () => void) => signal.addEventListener('abort', stop);\n",
+      'module.ts',
+      under,
+    );
+    expect({ status: result.status, hits: result.hits }, result.output).toEqual({
+      status: 1,
+      hits: 1,
+    });
+  });
+
+  it('accepts the abort event of the phone page IndexedDB transaction, which is browser source with no node:events', () => {
+    const result = lintAsWorkspaceFile({
+      path: storedPairing,
+      source: readFileSync(join(import.meta.dirname, '../..', storedPairing), 'utf8'),
+    });
     expect(result.status, result.output).toBe(0);
   });
 });

@@ -649,7 +649,8 @@
       }
     },
     {
-      "files": ["tooling/verify-stendar/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "files": ["**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "excludeFiles": ["apps/phone-page/src/**"],
       "rules": {
         "abort-policy/abort-listener": "error"
       }

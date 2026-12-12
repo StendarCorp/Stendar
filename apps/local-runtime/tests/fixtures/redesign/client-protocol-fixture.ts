@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
@@ -549,18 +550,18 @@ export const createFixtureProtocolDispatcher = () => {
         if (record.version.value > request.lastObservedVersion.value) {
           clearInterval(interval);
           clearTimeout(timer);
-          signal.removeEventListener('abort', finish);
+          stopping[Symbol.dispose]();
           resolve();
         }
       }, 2);
       const finish = (): void => {
         clearInterval(interval);
         clearTimeout(timer);
-        signal.removeEventListener('abort', finish);
+        stopping[Symbol.dispose]();
         resolve();
       };
       const timer = setTimeout(finish, request.durationMs);
-      signal.addEventListener('abort', finish, { once: true });
+      const stopping = addAbortListener(signal, finish);
     });
     if (deniedPrincipals.has(owner)) {
       return rejected(request.requestId, 'RECORD_UNKNOWN', ['record'], 'record is not available');
