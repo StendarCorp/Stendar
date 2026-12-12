@@ -40,6 +40,11 @@
     "reason": "Code scanning."
   },
   {
+    "path": ".github/workflows/merge-queue.yml",
+    "classification": "public",
+    "reason": "Puts a reviewed pull request into the merge queue when a maintainer dispatches it on main."
+  },
+  {
     "path": ".github/workflows/mutation.yml",
     "classification": "public",
     "reason": "Weekly mutation baseline."

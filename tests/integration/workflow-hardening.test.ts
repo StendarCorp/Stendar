@@ -27,6 +27,7 @@ const root = process.cwd();
 const releaseBuildWorkflow = 'release-build.yml';
 const nightlyWorkflow = 'nightly.yml';
 const stableWorkflow = 'release.yml';
+const mergeQueueWorkflow = 'merge-queue.yml';
 const releaseWorkflows = new Set([releaseBuildWorkflow, nightlyWorkflow, stableWorkflow]);
 const workflowDirectory = resolve(root, '.github/workflows');
 
@@ -388,6 +389,10 @@ describe('workflow security and required CI contracts', () => {
       }
       if (file === stableWorkflow) {
         expect(Object.keys(parseWorkflowTriggers(content))).toEqual(['push']);
+        continue;
+      }
+      if (file === mergeQueueWorkflow) {
+        expect(Object.keys(parseWorkflowTriggers(content))).toEqual(['workflow_dispatch']);
         continue;
       }
       expect(content, file).toMatch(/^  workflow_dispatch:/m);
@@ -1201,6 +1206,32 @@ describe('nightly and stable release contracts', () => {
     expect(publish?.run).toMatch(/--target "\$RELEASE_COMMIT"/);
     expect(publish?.run).toMatch(/--prerelease/);
     expect(publish?.run).toMatch(/--latest=false/);
+  });
+
+  it('queues a pull request only by dispatch on main, after a read-only job in the same run attempt admits its reviewed head, through the merge-queue environment', () => {
+    const { on, jobs } = parsedWorkflow(mergeQueueWorkflow);
+    const admission = jobs.admit?.steps?.find((step) => step.id === 'admit');
+    const mainOnly = "github.ref == 'refs/heads/main'";
+
+    expect(Object.keys(on)).toEqual(['workflow_dispatch']);
+    expect(Object.keys(jobs)).toEqual(['admit', 'enqueue']);
+    expect(jobs.admit?.if).toBe(mainOnly);
+    expect(jobs.admit?.environment).toBeUndefined();
+    expect(admission?.run).toBe('node scripts/ci/queue-admission.ts');
+    expect(admission?.env).toEqual({
+      GH_TOKEN: '${{ github.token }}',
+      QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+      QUEUE_HEAD: '${{ inputs.head }}',
+    });
+    expect(jobs.enqueue?.needs).toBe('admit');
+    expect(jobs.admit?.outputs?.['run-attempt']).toBe('${{ github.run_attempt }}');
+    expect(jobs.enqueue?.if).toBe(
+      `${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt`,
+    );
+    expect(jobs.enqueue?.environment).toBe('merge-queue');
+    expect(jobs.enqueue?.steps?.at(-1)?.env?.QUEUE_PULL_REQUEST_ID).toBe(
+      '${{ needs.admit.outputs.pull-request-id }}',
+    );
   });
 
   it('publishes a stable release only on a v tag push, through the stable-release environment', () => {
