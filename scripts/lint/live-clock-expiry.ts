@@ -68,6 +68,7 @@ const unknown: Value = { kind: 'unknown' };
 const fixed: Value = { kind: 'fixed' };
 const dateFactories: ReadonlySet<string> = new Set(['Date.UTC', 'Date.parse']);
 const everyExport = '*';
+const daemonStartArgv = ['daemon', 'start'] as const;
 const fallbackOperators: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.QuestionQuestionToken,
   ts.SyntaxKind.BarBarToken,
@@ -123,6 +124,18 @@ function workspaceSourceFile(specifier: string): string | undefined {
 
 export function daemonStartModule(specifier: string, importer: string): string | undefined {
   return importedSourceFile(specifier, importer) ?? workspaceSourceFile(specifier);
+}
+
+function daemonStartCommand(node: ts.Node): boolean {
+  if (!ts.isArrayLiteralExpression(node)) return false;
+  const words = node.elements.map((element) =>
+    ts.isStringLiteral(element) || ts.isNoSubstitutionTemplateLiteral(element)
+      ? element.text
+      : undefined,
+  );
+  return words.some(
+    (word, index) => word === daemonStartArgv[0] && words[index + 1] === daemonStartArgv[1],
+  );
 }
 
 function importsDaemonStart(node: ts.Node, file: string, lists: ClockLists): boolean {
@@ -760,7 +773,7 @@ function analyse(source: ts.SourceFile, lists: ClockLists): ModuleFacts {
     const specifier = moduleSpecifierOf(node);
     const imported = specifier === undefined ? undefined : testModule(specifier, file);
     if (imported !== undefined) valueImports.push(imported);
-    if (importsDaemonStart(node, file, lists)) startsDaemon = true;
+    if (importsDaemonStart(node, file, lists) || daemonStartCommand(node)) startsDaemon = true;
     const site = expirySite(node);
     if (site !== undefined && pinned(evaluator.value(site.value)))
       fixedExpiries.push({

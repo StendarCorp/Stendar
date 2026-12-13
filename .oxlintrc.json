@@ -1016,14 +1016,6 @@
                 "reason": "Runs the production daemon program beside the verification venue, and it reads the real clock."
               },
               {
-                "path": "interfaces/cli/tests/doctor-command.test.ts",
-                "reason": "Starts the daemon and issues credentials to it."
-              },
-              {
-                "path": "interfaces/cli/tests/setup-ceremony.test.ts",
-                "reason": "Starts the daemon and issues credentials to it."
-              },
-              {
                 "path": "tests/integration/exchange-lifecycle-harness.ts",
                 "reason": "Drives a running daemon, which reads the real clock."
               }

@@ -605,6 +605,28 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     },
   );
 
+  it('rejects a fixed expiry in a test that runs the daemon start command', () => {
+    const result = lintLiveClock({
+      'module.ts': [
+        "export const argv = ['daemon', 'start', '--automation'];",
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+    });
+    expect(result.hits, result.output).toBe(1);
+  });
+
+  it('accepts a fixed expiry in a test that runs only another daemon command', () => {
+    const result = lintLiveClock({
+      'module.ts': [
+        "export const argv = ['daemon', 'status'];",
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+    });
+    expect(result.hits, result.output).toBe(0);
+  });
+
   it.each([
     ['a type-only import', `import type { productionDaemonProgram } from '${daemonSource}';`],
     ['an import of another export', `import { resolveDaemonLayout } from '${daemonSource}';`],
@@ -758,12 +780,20 @@ const exportedValueNames = (path: string): ReadonlySet<string> => {
       if (ts.isNamedExports(statement.exportClause))
         for (const element of statement.exportClause.elements)
           if (!element.isTypeOnly) names.add(element.name.text);
-    if (
-      ts.isVariableStatement(statement) &&
-      statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
-    )
+    const exported =
+      ts.canHaveModifiers(statement) &&
+      (ts.getModifiers(statement) ?? []).some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+      );
+    if (exported && ts.isVariableStatement(statement))
       for (const declaration of statement.declarationList.declarations)
         if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text);
+    if (
+      exported &&
+      (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
+      statement.name !== undefined
+    )
+      names.add(statement.name.text);
   }
   return names;
 };
@@ -817,6 +847,15 @@ const startsImportedBy = (
           if (!element.isTypeOnly && names.has((element.propertyName ?? element.name).text))
             named.add(element.name.text);
     }
+    if (
+      ts.isExportDeclaration(statement) &&
+      !statement.isTypeOnly &&
+      (statement.exportClause === undefined || ts.isNamespaceExport(statement.exportClause))
+    )
+      for (const name of statement.exportClause === undefined
+        ? names
+        : [statement.exportClause.name.text])
+        reexported.add(name);
     if (ts.isExportDeclaration(statement) && !statement.isTypeOnly)
       for (const element of statement.exportClause !== undefined &&
       ts.isNamedExports(statement.exportClause)
@@ -842,12 +881,17 @@ const exportedDaemonStarts = (path: string, starts: ReadonlyMap<string, Readonly
     ts.canHaveModifiers(node) &&
     (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
   for (const statement of source.statements) {
-    if (
-      (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
-      statement.name !== undefined
-    ) {
-      declarations.set(statement.name.text, statement);
-      if (isExported(statement)) exported.set(statement.name.text, statement.name.text);
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+      const local = statement.name?.text ?? 'default';
+      declarations.set(local, statement);
+      const isDefault = (ts.getModifiers(statement) ?? []).some(
+        (modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword,
+      );
+      if (isExported(statement)) exported.set(isDefault ? 'default' : local, local);
+    }
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      declarations.set('default', statement);
+      exported.set('default', 'default');
     }
     if (ts.isVariableStatement(statement))
       for (const declaration of statement.declarationList.declarations)
@@ -864,7 +908,10 @@ const exportedDaemonStarts = (path: string, starts: ReadonlyMap<string, Readonly
       for (const element of statement.exportClause.elements)
         exported.set(element.name.text, (element.propertyName ?? element.name).text);
   }
-  const starting = new Set(imported.named);
+  const starting = new Set([
+    ...imported.named,
+    ...[...exported].filter(([name]) => starts.get(path)?.has(name)).map(([, local]) => local),
+  ]);
   const usesStart = (node: ts.Node): boolean =>
     (ts.isIdentifier(node) && starting.has(node.text)) ||
     (ts.isPropertyAccessExpression(node) &&
