@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { assessDecision, parseDecision, type ReviewDecision } from './review-decision.ts';
+import {
+  assessDecision,
+  simulateEmergency,
+  parseDecision,
+  type ReviewDecision,
+} from './review-decision.ts';
 
 const primary: ReviewDecision = {
   pullRequest: 17,
@@ -69,8 +74,12 @@ describe('emergency review', () => {
     'reports %s and calls for retrospective review',
     (reason) => {
       const setting = JSON.stringify({ ...exception, reason });
-      const result = assessDecision(emergency, 2, setting, now);
+      expect(() => assessDecision(emergency, 2, setting, now)).toThrow(
+        /human authorization unverified/i,
+      );
+      const result = simulateEmergency(emergency, setting, now);
       expect(result).toContain(reason);
+      expect(result).toMatch(/simulation only/i);
       expect(result).toMatch(/retrospective review required/i);
       expect(result).not.toContain(primary.head);
     },

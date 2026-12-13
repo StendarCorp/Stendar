@@ -5,7 +5,12 @@ import { pathToFileURL } from 'node:url';
 import { compareReviewPlans } from './compare-review-plans.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { githubJson, readArtifact } from './review-artifacts.ts';
-import { assessDecision, parseDecision, type ReviewDecision } from './review-decision.ts';
+import {
+  assessDecision,
+  simulateEmergency,
+  parseDecision,
+  type ReviewDecision,
+} from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
 import {
@@ -149,7 +154,9 @@ async function observe() {
   const message =
     phase === 'record' && verdict === 'hold'
       ? 'Hold recorded'
-      : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
+      : phase === 'record' && verdict === 'emergency'
+        ? simulateEmergency(decision, process.env.REVIEW_EXCEPTION, Date.now())
+        : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   if (phase === 'record')
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
   return `${message}. PR ${pullRequest}, reviewed ${base}..${head}, round ${decision.round}, required reviewers ${count}.`;

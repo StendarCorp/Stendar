@@ -59,7 +59,7 @@ function utcMillis(value: unknown): number {
   return date.getTime();
 }
 
-function assessEmergency(
+export function simulateEmergency(
   decision: ReviewDecision,
   setting: string | undefined,
   now: number,
@@ -81,7 +81,7 @@ function assessEmergency(
   const expiresAt = utcMillis(value.expiresAt);
   if (!(issuedAt <= now && now < expiresAt && expiresAt - issuedAt <= 60 * 60 * 1000))
     throw new Error('Emergency exception needs an active time window of at most one hour');
-  return `Emergency exception (${reason}). Retrospective review required`;
+  return `Simulation only (${reason}). Human authorization unverified. Retrospective review required`;
 }
 
 export function assessDecision(
@@ -99,6 +99,6 @@ export function assessDecision(
     case 'hold':
       throw new Error('Review is on hold');
     case 'emergency':
-      return assessEmergency(decision, emergencySetting, now);
+      throw new Error(simulateEmergency(decision, emergencySetting, now));
   }
 }

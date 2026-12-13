@@ -60,7 +60,7 @@ The observer checks the latest decision again at queue admission and on each mer
 
 #### Simulate an emergency exception
 
-Only a maintainer with exclusive control of the setting should run this exercise. First confirm that agents, apps and workflows cannot edit the variable or supply an inherited value. A shared account name alone proves nothing about who approved a change.
+A repository variable cannot prove personal approval. A token with permission to edit variables can set the same value as the account owner. The observer records a valid simulation but always reports missing authorization at admission and in the queue.
 
 Under **Settings → Secrets and variables → Actions → Variables**, set the repository variable `STENDAR_EMERGENCY_REVIEW` to one JSON object. Use the PR number, full main and PR SHAs, UTC timestamps at most one hour apart and a public reason code of `incident`, `availability` or `funds-at-risk`. Replace the example values. Variables and workflow logs can be public.
 
@@ -75,7 +75,7 @@ Under **Settings → Secrets and variables → Actions → Variables**, set the 
 }
 ```
 
-Dispatch the observer with `emergency` and the current round. Use zero if review has yet to start. A change to either commit invalidates the exception. Delete the variable after the exercise. The proposed exception covers independent review alone and requires retrospective review. Keep the normal queue, verification, holds and CI checks. Activation requires a separate maintainer decision and a protected enforcement path.
+Dispatch the observer with `emergency` and the current round. Use zero if review has yet to start. A change to either commit invalidates the exception. Delete the variable after the exercise. The proposed exception covers independent review alone and requires retrospective review. Keep the normal queue, verification, holds and CI checks. Before activation, require a human-only approval channel, a workflow pinned outside the proposed change and a separate maintainer decision.
 
 ### Verify the merge
 
