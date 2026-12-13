@@ -23,7 +23,7 @@ import {
   standingAuthorizationId,
 } from '@stendar/control/authority/standing-authorizations';
 import { applyAcceptedStandingAuthorization } from '@stendar/control/authority/standing-authorizations/assembly';
-import { EffectFactsSchema } from '@stendar/control/contracts';
+import { canonicalJsonSha256, EffectFactsSchema } from '@stendar/control/contracts';
 import {
   HumanSessionPrincipalContextSchema,
   NonHumanCredentialPrincipalContextSchema,
@@ -1061,6 +1061,35 @@ describe('emergency stop transition', () => {
         { kind: 'rejected', reason: 'idempotency-mismatch' },
       ]);
       expect(await durableState(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('records a new stop when the key was never used at another scope, though another scope holds a stop whose plain key equals this key bound to a lift elsewhere', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const liftedElsewhere: EmergencyScope = { kind: 'connector', bindingId: venueA };
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, liftedElsewhere, 'stop-key-0'));
+      await resume(harness, liftedElsewhere, 'resume-key-0');
+      const lift = (await restrictionRows(harness)).find((row) => row['event'] === 'resume');
+      await stop(
+        harness,
+        stopInput(
+          human,
+          { kind: 'connector', bindingId: venueB },
+          canonicalJsonSha256({ idempotencyKey: 'stop-key-1', resumedBy: lift?.['id'] }),
+        ),
+      );
+
+      const result = await stop(
+        harness,
+        stopInput(human, { kind: 'workspace', workspaceId: 'workspace-beta' }, 'stop-key-1'),
+      );
+
+      expect(result).toMatchObject({
+        kind: 'stopped',
+        restriction: { scopeKey: 'workspace:workspace-beta' },
+        replayed: false,
+      });
     });
   });
 

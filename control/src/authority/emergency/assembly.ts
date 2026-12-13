@@ -94,6 +94,15 @@ const scopeColumns = [
 const createTable = (tableName: string, columns: readonly string[]): string =>
   `CREATE TABLE IF NOT EXISTS ${tableName} (${columns.join(', ')})`;
 
+export const EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] =
+  [
+    {
+      factId: EMERGENCY_FACT_IDS.restrictions,
+      tableName: 'stendar_authority_emergency_restrictions_resume',
+      createStatement: `CREATE INDEX IF NOT EXISTS stendar_authority_emergency_restrictions_resume ON ${restrictionsTable} (scope_key, sequence) WHERE event = 'resume'`,
+    },
+  ];
+
 export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] = [
   {
     factId: EMERGENCY_FACT_IDS.restrictions,

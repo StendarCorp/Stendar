@@ -85,6 +85,7 @@ import {
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
+import { EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
   MessagingChannelIdSchema,
@@ -500,6 +501,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   ...NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
   ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
+  ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
