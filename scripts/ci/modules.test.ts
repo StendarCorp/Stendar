@@ -1,13 +1,17 @@
+import { globSync } from 'node:fs';
+import { sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
   ModulesError,
+  contains,
   custodySourceRoots,
   moneyPathSourceRoots,
   ownershipFailures,
   parseModules,
   readModules,
 } from './modules.ts';
+import { isImportScanned, repositoryImports } from './money-path.ts';
 import { registrationInventory } from './registration-inventory.ts';
 import { matching } from '../../tests/matchers.js';
 
@@ -32,6 +36,29 @@ describe('module data', () => {
   it('accepts the repository module data', () => {
     expect(readModules(process.cwd()).length).toBeGreaterThan(0);
   });
+
+  it(
+    'keeps control independent of features and each feature independent of its peers',
+    { timeout: 30_000 },
+    () => {
+      const imports = repositoryImports(process.cwd());
+      const sources = globSync(['control/src/**/*', 'features/*/src/**/*'])
+        .map((file) => file.split(sep).join('/'))
+        .filter(isImportScanned);
+      expect(sources.length).toBeGreaterThan(0);
+      const failures: string[] = [];
+      for (const file of sources) {
+        const { files, uncertain } = imports(file);
+        if (uncertain) failures.push('Unresolved import in ' + file);
+        for (const dependency of files) {
+          if (!contains('features', dependency)) continue;
+          const feature = dependency.split('/').slice(0, 2).join('/');
+          if (!contains(feature, file)) failures.push(file + ' imports ' + dependency);
+        }
+      }
+      expect(failures).toEqual([]);
+    },
+  );
 
   it('rejects a flag that is not true', () => {
     expect(

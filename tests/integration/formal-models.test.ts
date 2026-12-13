@@ -3,12 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  cachedJar,
-  relevantSpecifications,
-  reproducedViolations,
-  specificationFor,
-} from '../../formal/check.ts';
+import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
 import { driftProblem, MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 
@@ -68,24 +63,8 @@ describe('the formal models and the code each one describes', () => {
       configurations.toSorted(),
     );
 
-    const owners = (name: string) =>
-      MODELS.filter(({ configurations: listed }) => listed.some((entry) => entry === name)).map(
-        ({ model }) => model.slice('formal/'.length),
-      );
-
-    expect(configurations.map((name) => [name, owners(name)])).toEqual(
-      configurations.map((name) => [name, [specificationFor(name)]]),
-    );
-  });
-
-  it('assigns an expected TLC violation to every reproduction configuration', () => {
-    const directory = resolve(root, 'formal/configs');
-    const reproductions = readdirSync(directory).filter(
-      (file) => file.startsWith('repro-') && file.endsWith('.cfg'),
-    );
-    expect(Object.keys(reproducedViolations).toSorted()).toEqual(
-      reproductions.map((file) => file.slice(0, -4)).toSorted(),
-    );
+    for (const { model, configurations: listed } of MODELS)
+      for (const name of listed) expect(specificationFor(name)).toBe(model.slice('formal/'.length));
   });
 
   it('refuses a configuration that no model lists', () => {

@@ -5,7 +5,7 @@ description: Check correctness, production risks and regression evidence in a pi
 
 # Warden check
 
-Read the approved task, [engineering standards](../../docs/engineering-review.md) and [secure coding rules](../../../SECURITY.md#secure-coding). Follow [Outside text](../../../AGENTS.md#outside-text) for any issue or PR reads. Work read-only in a fresh session that did not write the change.
+Read the approved task, [engineering standards](../../../AGENTS.md#engineering) and [secure coding rules](../../../SECURITY.md#secure-coding). Follow [Outside text](../../../AGENTS.md#outside-text) for any issue or PR reads. Work read-only in a fresh session that did not write the change.
 
 ## When to run
 
