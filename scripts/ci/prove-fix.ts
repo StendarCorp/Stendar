@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Schema } from 'effect';
 
@@ -61,6 +62,27 @@ export interface FixProof {
 
 export const provedOrOutOfScope = (verdict: FixProofVerdict): boolean =>
   verdict === 'proven' || verdict === 'not-applicable' || verdict === 'exempt';
+
+const provesFix = (entry: Pick<TestRecord, 'test' | 'base' | 'head'>) =>
+  entry.test !== null &&
+  entry.head === 'passed' &&
+  entry.base.length === baseRunsRequired &&
+  entry.base.every((outcome) => outcome === 'assertion-failed');
+
+export function reviewFixProof(proof: FixProof | null) {
+  if (!proof) return null;
+  const { base, head, fixCommits, verdict } = proof;
+  if (verdict === 'exempt') return { base, head, fixCommits, verdict, assertion: null };
+  const entry = proof.tests.find(provesFix);
+  if (verdict !== 'proven' || !entry) return null;
+  return {
+    base,
+    head,
+    fixCommits,
+    verdict,
+    assertion: { file: entry.file, test: entry.test, base: entry.base, head: entry.head },
+  };
+}
 
 export type FixProofScope =
   | { readonly kind: 'not-applicable'; readonly detail: string; readonly fixCommits: string[] }
@@ -149,6 +171,51 @@ export function fixProofScope({
     tests,
     testSidePaths: changed.filter(isTestSidePath).sort(),
   };
+}
+
+const reviewProofSchema = Schema.Struct({
+  base: Schema.String,
+  head: Schema.String,
+  fixCommits: Schema.Array(Schema.String),
+  verdict: Schema.Literals(['proven', 'exempt']),
+  assertion: Schema.NullOr(
+    Schema.Struct({
+      file: Schema.String,
+      test: Schema.String,
+      base: Schema.Array(Schema.Literal('assertion-failed')),
+      head: Schema.Literal('passed'),
+    }),
+  ),
+});
+
+export function requireReviewFixProof(input: Parameters<typeof fixProofScope>[0], json: string) {
+  let proof: typeof reviewProofSchema.Type;
+  try {
+    proof = Schema.decodeUnknownSync(reviewProofSchema, { onExcessProperty: 'error' })(
+      JSON.parse(json),
+    );
+  } catch {
+    throw new Error('Invalid PR fix proof JSON');
+  }
+  const scope = fixProofScope(input);
+  if (
+    proof.base !== input.base ||
+    proof.head !== input.head ||
+    !isDeepStrictEqual(proof.fixCommits, scope.fixCommits)
+  )
+    throw new Error('The fix proof covers different commits');
+  const { assertion } = proof;
+  if (scope.kind === 'exempt' && proof.verdict === 'exempt' && assertion === null) return;
+  if (
+    scope.kind === 'applicable' &&
+    proof.verdict === 'proven' &&
+    assertion !== null &&
+    scope.tests.includes(assertion.file) &&
+    assertion.test.trim() &&
+    provesFix(assertion)
+  )
+    return;
+  throw new Error('The fix proof does not satisfy the current PR obligation');
 }
 
 const reportSchema = Schema.Struct({
@@ -288,13 +355,7 @@ export function judgeFixProof({
       detail: `${headFailure.file}${headFailure.test ? ` > ${headFailure.test}` : ''} does not pass on the merged tree: ${headFailure.message ?? headFailure.outcome}`,
       tests,
     };
-  const proof = tests.find(
-    (test) =>
-      test.test !== null &&
-      test.head === 'passed' &&
-      test.base.length === baseRunsRequired &&
-      test.base.every((outcome) => outcome === 'assertion-failed'),
-  );
+  const proof = tests.find(provesFix);
   if (proof)
     return {
       verdict: 'proven',

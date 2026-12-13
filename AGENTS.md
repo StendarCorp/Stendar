@@ -18,7 +18,7 @@ Architecture tests may assert import, export and release contracts. Avoid tests 
 
 ### Fix bug classes at the source
 
-Show the check failing on the original fault. Find other instances of the cause. Explain what still needs judgment.
+Show the check failing on the bug. Repair checks that missed it. Find the same cause elsewhere. Explain judgment calls.
 
 ### Comments and authored technical files
 

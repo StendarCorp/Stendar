@@ -14,6 +14,16 @@ Send each reviewer the repository, reachable commit, base and head SHAs, approve
 
 Reserve the second review for changes that directly determine who can move funds, the submitted terms or number of executions, or whether an executable passes authenticity checks. The review count does not follow the verification depth. If the primary reviewer discovers such a risk on a single-review assignment, record the reason and request a second review with `dual-ready` or `dual-findings`. The prefix adds the second reviewer to this round even if the primary reviewer found no defects. Keep its review independent and retain the primary report.
 
+## Prove each correction
+
+Use the private review task for evidence that must cross platforms. Include the protected plan as JSON. The agent that runs a check records the command, relevant inputs, commit IDs and observed results there. Cite reachable commits and shared CI runs. A local path, transcript or link to a private workspace cannot supply another reviewer’s evidence. Remove sensitive values. Keep concurrent reports separate until all reviewers finish.
+
+For each confirmed finding, record the cause, where else you looked for it and what prevents it from recurring. If an existing check missed the bug, explain why and repair the check or how it runs. Findings can share proof when it demonstrates the correction for each one.
+
+Show the expected failure on the faulty revision and a pass on the corrected head. For a bug introduced within the PR, use the earlier faulty head or reverse just the correction in isolation. Include enough detail to repeat that comparison. For a rule that must hold across sequences of actions, name the invariant and exercise it in a model or against an independent reference. Follow the [change plan](change-proof.md) for required models and checks.
+
+For a claim that requires judgment, explain what a deterministic check cannot establish and how you assessed it. Each assigned reviewer checks the evidence in the normal follow-up. Missing proof keeps the finding open.
+
 ## Resolve findings in at most three rounds
 
 Count rounds per PR across pushes, retries, task handoffs and restarts. Both reviewers on the same assignment count as one round. A duplicate delivery, a pending reviewer, a CI retry or an eligible base refresh consumes no additional round.
@@ -38,6 +48,8 @@ A pass may carry forward when main advances. Compare the net change between the 
 Check that the original authenticated passes cover the current assignments, including any explicit escalation. If a slot lacks a pass, obtain the missing result within the round limit. For a correction or ineligible carry, use the next round to review the changed comparison, including newly affected behavior. If the prior review cannot establish what remains covered, hold for a maintainer.
 
 Record a successful carry as its own event in the trusted review channel. Record the original and current commit pairs, exact change comparison, net path overlap, intervening plan, current obligations, and the original authenticated runs used for each role. Keep the signatures bound to their original assignments. Summarize the decision and commit pairs on the PR.
+
+When the current PR plan selects `fix-proof`, the implementer copies the successful verifier summary’s `reviewFixProof` JSON to the private task. Include the exemption reason separately if one applied. For both commands below, the delivery agent sets `STENDAR_REVIEW_FIX_PROOF` to that JSON as data. Use the current PR result even if the squash drops the check. The command checks the revisions, fix commits and assertion outcomes or exemption against Git. Reviewers judge what the assertion proves and whether any exemption is justified.
 
 ```sh
 node scripts/ci/compare-review-plans.ts pr "$repo" "$base" "$head" reviewed.json pr.json --reviewed "$reviewed_base" "$reviewed_head"

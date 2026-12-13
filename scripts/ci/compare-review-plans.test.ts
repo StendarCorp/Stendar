@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { compareReviewPlans } from './compare-review-plans.ts';
 import { planChange } from './review-plan.ts';
+import { requireReviewFixProof } from './prove-fix.ts';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -117,6 +118,91 @@ function fixture() {
 }
 
 describe('protected plan comparison', { timeout: 30_000 }, () => {
+  it.each([false, true])('keeps the PR fix proof across a feature squash (exempt %s)', (exempt) => {
+    const { repo, git, base, write, commit, artifact } = fixture();
+    git('switch', '--detach', base);
+    write('src/orders/label.ts', 'export const label = "old";');
+    commit('feat: label orders');
+    const file = 'src/orders/label.test.ts';
+    write('src/orders/label.ts', 'export const label = "order";');
+    write(file, 'import { label } from "./label.ts";');
+    const head = commit(
+      'fix: correct the label' + (exempt ? '\n\nFix-Proof-Exemption: new entry point' : ''),
+    );
+    git('switch', '--detach', base);
+    git('checkout', head, '--', 'src/orders');
+    const candidate = commit('feat: label orders');
+    const pr = planChange({ repo, base, head });
+    const queue = planChange({ repo, base, head: candidate });
+    expect(pr.checks).toContain('fix-proof');
+    expect(queue.checks).not.toContain('fix-proof');
+    const record = artifact('original.json', pr);
+    const args = [
+      'queue',
+      repo,
+      base,
+      head,
+      record,
+      artifact('current.json', pr),
+      candidate,
+      artifact('squashed.json', queue),
+    ];
+    const compare = (json?: string) =>
+      spawnSync(process.execPath, [resolve('scripts/ci/compare-review-plans.ts'), ...args], {
+        encoding: 'utf8',
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          STENDAR_REVIEW_FIX_PROOF: json,
+        },
+      });
+    const required = { base, head, mergeBase: base };
+    expect(compareReviewPlans(args)).toEqual({ status: 'plans-match', requiredPrProof: required });
+    expect(compareReviewPlans(['pr', ...args.slice(1, 6)])).toMatchObject({
+      requiredPrProof: required,
+    });
+    if (!exempt) {
+      const missing = compare();
+      expect(missing.status).toBe(1);
+      expect(JSON.parse(missing.stdout)).toMatchObject({ status: 'verification-required' });
+    }
+    const assertion = {
+      file,
+      test: 'labels orders',
+      base: ['assertion-failed', 'assertion-failed'],
+      head: 'passed',
+    };
+    const proof = {
+      base,
+      head,
+      fixCommits: [head],
+      verdict: exempt ? 'exempt' : 'proven',
+      assertion: exempt ? null : assertion,
+    };
+    expect(compare(JSON.stringify(proof)).status).toBe(0);
+    for (const invalid of [
+      { ...proof, base: head },
+      { ...proof, head: candidate },
+      { ...proof, fixCommits: [candidate] },
+      { ...proof, verdict: exempt ? 'proven' : 'exempt', assertion: exempt ? assertion : null },
+      { ...proof, assertion: { ...assertion, file: 'unrelated.test.ts' } },
+      { ...proof, assertion: { ...assertion, base: ['assertion-failed'] } },
+      { ...proof, assertion: { ...assertion, head: 'error' } },
+    ]) {
+      expect(() =>
+        requireReviewFixProof(
+          { cwd: repo, base, head, comparison: `${base}..${head}` },
+          JSON.stringify(invalid),
+        ),
+      ).toThrow('fix proof');
+    }
+    if (!exempt) {
+      const malformed = compare('private error text');
+      expect(malformed.status).toBe(1);
+      expect(malformed.stdout).not.toContain('private error text');
+    }
+  });
+
   it('replays both artifacts in the supplied repository when the queue and PR have different merge bases', () => {
     const { subject, candidate, queue, reviewed, queued, ancestor, base, git, dir } = fixture();
     const callerRepo = join(dir, 'caller.git');
