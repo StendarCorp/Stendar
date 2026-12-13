@@ -3293,6 +3293,60 @@ describe('setup and login ceremonies', () => {
     300_000,
   );
 
+  it('still says once that the recovery codes were never shown, names the enrollment record that could not be written, and keeps the enrolled daemon, when the answer to a completion that created recovery codes is lost and the record cannot be written', async () => {
+    const paths = await layout();
+    const recordPath = join(paths.config, 'enrollment-receipt.json');
+    const unseen =
+      'Enrollment completed, but the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace. Those codes were never shown, and the set stays active until you replace it.';
+    const unwritable = `The enrollment record ${recordPath} could not be written (EISDIR). Repair or remove it, then run \`stendar setup --route global --recovery-codes create --unlock-secret-fd <unlock fd> --automation\` again.`;
+    try {
+      const lost = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'create',
+          '--unlock-secret-fd',
+          unlockFd(),
+          '--automation',
+        ],
+        {
+          env: paths.env,
+          stdin: secretStdin(`${strongPassphrase}\n`),
+          sessionKey: heldKey(),
+          ceremony: async (endpoint, body) => {
+            const result = await openInstallationClient(endpoint).ceremony(body);
+            if (body.method === 'identity.enrollment.complete') {
+              await rm(recordPath, { force: true });
+              await mkdir(recordPath);
+              throw lostAnswerError(connectionLostAnswer);
+            }
+            return result;
+          },
+        },
+      );
+
+      expect(lost.code, lost.err).toBe(2);
+      expect(envelope(lost.out).result).toEqual({
+        kind: 'command-failed',
+        code: 'enrollment_record_unwritable',
+        message: `${unwritable} ${unseen}`,
+      });
+      expect(lost.err.split(unseen)).toHaveLength(2);
+      expect(lost.err).toContain(unwritable);
+      expect(lost.err).not.toContain('Enrolled.');
+      expect(recoveryCodesIn(lost.err)).toEqual([]);
+      const running = await run(['daemon', 'status'], {
+        env: paths.env,
+        stdin: new UnreadInput(),
+      });
+      expect(running.out).toContain('"runState":"running"');
+    } finally {
+      await release(paths);
+    }
+  }, 300_000);
+
   it('keeps a human session inside the login process and gives a second process nothing to reuse', async () => {
     const paths = await layout();
     try {

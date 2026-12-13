@@ -375,16 +375,38 @@ const createdCodesNotHeld = (receipt: unknown, payload: Record<string, unknown>)
 type UnseenRecoveryCodes = {
   readonly kind: 'recovery-codes-not-shown';
   readonly requestId: string;
+  readonly failureCode: 'recovery_codes_not_shown' | 'enrollment_record_unwritable';
+  readonly message: string;
 };
 
 type SetupEnd = number | UnseenRecoveryCodes;
 
-const printCompletion = (input: ReceiptOutput): SetupEnd | undefined => {
+const unwritableRecordStep = (configDirectory: string, cause: unknown, again: SetupAgain): string =>
+  `The enrollment record ${enrollmentClientPath(configDirectory)} could not be written${errnoSuffix(cause)}. Repair or remove it, then run \`${again.setup}\` again.`;
+
+const unseenRecoveryCodesEnd = (
+  input: ReceiptOutput,
+  parsed: NonNullable<ReturnType<typeof receiptResult>>,
+  again: SetupAgain,
+): UnseenRecoveryCodes => {
+  const end = { kind: 'recovery-codes-not-shown', requestId: input.requestId } as const;
+  try {
+    rememberReceipt(input, parsed);
+  } catch (cause) {
+    return {
+      ...end,
+      failureCode: 'enrollment_record_unwritable',
+      message: `${unwritableRecordStep(input.configDirectory, cause, again)} ${unseenRecoveryCodes}`,
+    };
+  }
+  return { ...end, failureCode: 'recovery_codes_not_shown', message: unseenRecoveryCodes };
+};
+
+const printCompletion = (input: ReceiptOutput, again: SetupAgain): SetupEnd | undefined => {
   const parsed = receiptResult(input.payload);
   if (parsed === undefined) return undefined;
   if (!createdCodesNotHeld(parsed.receipt, input.payload)) return printReceipt(input);
-  rememberReceipt(input, parsed);
-  return { kind: 'recovery-codes-not-shown', requestId: input.requestId };
+  return unseenRecoveryCodesEnd(input, parsed, again);
 };
 
 const readReceipt = async (input: {
@@ -656,7 +678,7 @@ const answerSettledEnrollment = (input: {
       return reportCommandFailure(
         runtime,
         integrationExitCodes.rejection,
-        `The enrollment record ${enrollmentClientPath(input.configDirectory)} could not be written${errnoSuffix(restored.cause)}. Repair or remove it, then run \`${input.again.setup}\` again.`,
+        unwritableRecordStep(input.configDirectory, restored.cause, input.again),
         { requestId, failureCode: 'enrollment_record_unwritable' },
       );
     }
@@ -686,12 +708,12 @@ const setupRunOf = (runtime: IntegrationRuntime, end: SetupEnd): SetupRun => {
     return {
       kind: 'completed',
       beforeFailure: () => {
-        runtime.stderr.write(`${unseenRecoveryCodes}\n`);
+        runtime.stderr.write(`${end.message}\n`);
       },
       finish: () =>
-        reportCommandFailure(runtime, integrationExitCodes.rejection, unseenRecoveryCodes, {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, end.message, {
           requestId: end.requestId,
-          failureCode: 'recovery_codes_not_shown',
+          failureCode: end.failureCode,
         }),
     };
   }
@@ -1469,13 +1491,16 @@ const completeAdmittedAttempt = (input: {
           payload?.kind === 'enrolled' ||
           payload?.kind === 'already-completed'
         ) {
-          const printed = printCompletion({
-            runtime,
-            requestId,
-            configDirectory,
-            attemptId,
-            payload,
-          });
+          const printed = printCompletion(
+            {
+              runtime,
+              requestId,
+              configDirectory,
+              attemptId,
+              payload,
+            },
+            again,
+          );
           if (printed !== undefined) return printed;
         }
         const reason =
