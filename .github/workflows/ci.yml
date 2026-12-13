@@ -1073,51 +1073,39 @@ jobs:
           TURBO_CACHE_MAX_AGE: 7d
         run: corepack pnpm turbo build
 
-      - name: Probe what the first Chrome start on a fresh runner waits on
+      - name: Probe what the first Chrome start inside the test waits on
         run: |
           set -u
-          chrome=$(command -v google-chrome)
-          echo "chrome=$(readlink -f "$chrome") $("$chrome" --version)"
-          ls -la "$HOME/.cache" /var/cache/fontconfig 2>&1 | head -20
-          start_chrome() {
-            local label=$1; shift
-            local h p started
-            h=$(mktemp -d); p=$(mktemp -d); started=$(date +%s%3N)
-            HOME=$h "$@" "$chrome" --headless=new --no-sandbox --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-default-apps --disable-extensions --disable-sync --no-proxy-server --remote-debugging-port=0 --user-data-dir="$p" about:blank 2> "$RUNNER_TEMP/$label.err" &
-            local pid=$!
-            for _ in $(seq 1 600); do grep -q 'DevTools listening' "$RUNNER_TEMP/$label.err" && break; sleep 0.1; done
-            echo "$label: DevTools listening after $(( $(date +%s%3N) - started )) ms"
-            kill "$pid" 2>/dev/null; sleep 1; pkill -f "user-data-dir=$p" 2>/dev/null || true
-            ls -la "$h" "$h/.cache" 2>/dev/null | head -20
+          case_once() {
+            corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/chrome-page.test.ts -t 'first DevTools upgrade is rejected' --reporter=verbose 2>&1 | grep -E 'upgrade is rejected|Tests ' || true
           }
-          start_chrome first-traced strace -f -ttt -e trace=%file,%process,%network -o "$RUNNER_TEMP/first.trace"
-          start_chrome second
-          start_chrome third
-          /usr/bin/time -f 'fc-list %e s' fc-list > /dev/null
-          python3 -I - "$RUNNER_TEMP/first.trace" <<'PY'
+          strace -f -ttt -T -e trace=%process,%file,%network,poll,ppoll,epoll_wait,select,pselect6,futex,nanosleep,clock_nanosleep -o "$RUNNER_TEMP/case.trace" bash -c "$(declare -f case_once); case_once"
+          case_once
+          python3 -I - "$RUNNER_TEMP/case.trace" <<'PY'
           import collections, sys
           rows = []
           for line in open(sys.argv[1], errors='replace'):
               parts = line.split(None, 2)
               if len(parts) < 3: continue
-              try: rows.append((float(parts[1]), parts[0], parts[2].strip()[:200]))
+              try: rows.append((float(parts[1]), parts[0], parts[2].strip()[:220]))
               except ValueError: pass
           rows.sort()
-          print(f'events={len(rows)} span={rows[-1][0]-rows[0][0]:.2f}s')
-          gaps = sorted(((b[0]-a[0], k) for k, (a, b) in enumerate(zip(rows, rows[1:]))), reverse=True)[:12]
+          start = next((r[0] for r in rows if 'execve("/opt/google/chrome/chrome"' in r[2]), None)
+          print(f'events={len(rows)} chrome_exec_at={None if start is None else round(start-rows[0][0],2)}')
+          chrome = [r for r in rows if start is not None and start <= r[0] <= start + 40]
+          pids = {}
+          for t, pid, text in chrome:
+              if 'execve(' in text: pids[pid] = text[:140]
+          print('chrome processes:')
+          for pid, text in pids.items(): print(f'  {pid} {text}')
+          gaps = sorted(((b[0]-a[0], k) for k, (a, b) in enumerate(zip(chrome, chrome[1:]))), reverse=True)[:10]
           for gap, k in sorted(gaps, key=lambda g: g[1]):
-              print(f'--- gap {gap:.2f}s at +{rows[k][0]-rows[0][0]:.2f}s')
-              for t, pid, text in rows[max(0, k-2):k+2]:
-                  print(f'  +{t-rows[0][0]:.3f} {pid} {text}')
-          dirs = collections.Counter()
-          for t, pid, text in rows:
-              if 'openat(' in text and '"' in text:
-                  path = text.split('"')[1]
-                  dirs['/'.join(path.split('/')[:4])] += 1
-          print('most opened directories:', dirs.most_common(12))
-          execs = [r for r in rows if 'execve(' in r[2]]
-          for t, pid, text in execs[:30]:
-              print(f'  exec +{t-rows[0][0]:.3f} {pid} {text[:160]}')
+              print(f'--- gap {gap:.2f}s at +{chrome[k][0]-start:.2f}s')
+              for t, pid, text in chrome[max(0, k-4):k+2]:
+                  print(f'  +{t-start:.3f} {pid} {text}')
+          slow = sorted(((float(text.rsplit('<', 1)[1].rstrip('>')) if text.endswith('>') and '<' in text else 0, t, pid, text) for t, pid, text in chrome), reverse=True)[:15]
+          print('longest single calls:')
+          for d, t, pid, text in slow: print(f'  {d:.3f}s +{t-start:.3f} {pid} {text}')
           PY
 
       - name: Check the job stayed inside its time budget
