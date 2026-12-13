@@ -1,7 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
@@ -13,19 +23,38 @@ const docs = new URL('../../docs/', import.meta.url);
 const previewOrigin = 'http://127.0.0.1:4321';
 
 describe('built documentation for agents', () => {
+  let scratch: string;
   let outDir: string;
+  let otherChunk: string;
   const readOutput = (path: string) => readFileSync(join(outDir, path), 'utf8');
 
   beforeAll(() => {
-    outDir = mkdtempSync(join(tmpdir(), 'stendar-docs-'));
-    execFileSync(process.execPath, ['--run', 'astro', '--', 'build', '--outDir', outDir], {
-      cwd: fileURLToPath(docs),
-      timeout: 80000,
-    });
+    scratch = mkdtempSync(join(tmpdir(), 'stendar-docs-'));
+    const project = join(scratch, 'docs');
+    outDir = join(project, 'site');
+    otherChunk = join(project, '.astro', '.prerender', 'chunks', 'other.mjs');
+    mkdirSync(dirname(otherChunk), { recursive: true });
+    writeFileSync(otherChunk, 'export default 42;');
+    symlinkSync(new URL('../node_modules', docs), join(scratch, 'node_modules'), 'junction');
+    symlinkSync(new URL('node_modules', docs), join(project, 'node_modules'), 'junction');
+    symlinkSync(new URL('scripts', docs), join(project, 'scripts'), 'junction');
+    copyFileSync(new URL('package.json', docs), join(project, 'package.json'));
+    execFileSync(
+      process.execPath,
+      ['--run', 'astro', '--', 'build', '--root', fileURLToPath(docs), '--outDir', outDir],
+      {
+        cwd: project,
+        timeout: 80000,
+      },
+    );
   }, 90000);
 
   afterAll(() => {
-    if (outDir) rmSync(outDir, { recursive: true, force: true });
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it('preserves prerender chunks from other documentation builds', () => {
+    expect(existsSync(otherChunk)).toBe(true);
   });
 
   it('indexes every published documentation page by the absolute address of its Markdown file on the docs site', () => {
