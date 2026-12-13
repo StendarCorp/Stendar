@@ -729,16 +729,18 @@ const latestResumeForScope = (
   return row === undefined ? null : eventFromRow(row);
 };
 
+const storedStopKey = (idempotencyKey: string, resumedBy: string | null): string =>
+  resumedBy === null ? idempotencyKey : canonicalJsonSha256({ idempotencyKey, resumedBy });
+
 const stopIdempotencyKey = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   input: { readonly scopeKey: string; readonly idempotencyKey: string },
-): string => {
-  const resumed = latestResumeForScope(context, access, input.scopeKey);
-  return resumed === null
-    ? input.idempotencyKey
-    : canonicalJsonSha256({ idempotencyKey: input.idempotencyKey, resumedBy: resumed.id });
-};
+): string =>
+  storedStopKey(
+    input.idempotencyKey,
+    latestResumeForScope(context, access, input.scopeKey)?.id ?? null,
+  );
 
 export type StopKeyUse =
   | { readonly kind: 'unused' }
@@ -751,6 +753,9 @@ const storedText = (row: Row, column: string): string => {
   return value;
 };
 
+const storedOptionalText = (row: Row, column: string): string | null =>
+  row[column] === null ? null : storedText(row, column);
+
 const stopKeyUsedAtOtherScope = (
   context: TransactionContext,
   input: {
@@ -760,20 +765,11 @@ const stopKeyUsedAtOtherScope = (
     readonly scopeKey: string;
     readonly idempotencyKey: string;
   },
-): boolean => {
-  const resumeIds = input.access
-    .queryRows(context, `SELECT id FROM ${restrictionsTable} WHERE event = 'resume'`)
-    .map((row) => storedText(row, 'id'));
-  const storedKeys = new Set([
-    input.idempotencyKey,
-    ...resumeIds.map((resumedBy) =>
-      canonicalJsonSha256({ idempotencyKey: input.idempotencyKey, resumedBy }),
-    ),
-  ]);
-  return input.access
+): boolean =>
+  input.access
     .queryRows(
       context,
-      `SELECT id, idempotency_key FROM ${restrictionsTable} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND event = 'stop' AND scope_key <> ?`,
+      `SELECT stop.id, stop.idempotency_key, (SELECT lift.id FROM ${restrictionsTable} AS lift WHERE lift.scope_key = stop.scope_key AND lift.event = 'resume' AND lift.sequence < stop.sequence ORDER BY lift.sequence DESC LIMIT 1) AS resumed_by FROM ${restrictionsTable} AS stop WHERE stop.principal_kind = ? AND stop.principal_id = ? AND stop.workspace_id = ? AND stop.event = 'stop' AND stop.scope_key <> ?`,
       [
         input.principal.principalKind,
         input.principal.principalId,
@@ -781,8 +777,11 @@ const stopKeyUsedAtOtherScope = (
         input.scopeKey,
       ],
     )
-    .some((row) => storedKeys.has(storedText(row, 'idempotency_key')));
-};
+    .some(
+      (row) =>
+        storedText(row, 'idempotency_key') ===
+        storedStopKey(input.idempotencyKey, storedOptionalText(row, 'resumed_by')),
+    );
 
 export const lookupStopEvent = (
   context: TransactionContext,

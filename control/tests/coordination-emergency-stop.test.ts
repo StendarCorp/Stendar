@@ -1064,6 +1064,69 @@ describe('emergency stop transition', () => {
     });
   });
 
+  it('records a new stop when another agent reuses a key that an agent used at its own scope after a human lifted it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await seedAgentInWorkspace(harness, 'agent-1', 'default');
+      await seedAgentInWorkspace(harness, 'agent-2', 'default');
+      await stop(harness, stopInput(agent, selfScope('agent-1'), 'stop-key-0'));
+      await resume(harness, selfScope('agent-1'), 'resume-key-0');
+      await stop(harness, stopInput(agent, selfScope('agent-1'), 'stop-key-1'));
+
+      const results = await Promise.all(
+        ['stop-key-0', 'stop-key-1'].map((key) =>
+          stop(harness, stopInput(otherAgent, selfScope('agent-2'), key)),
+        ),
+      );
+
+      expect(results).toMatchObject([
+        { kind: 'stopped', restriction: { scopeKey: 'self:agent:agent-2' } },
+        { kind: 'stopped', restriction: { scopeKey: 'self:agent:agent-2' } },
+      ]);
+    });
+  });
+
+  it('records a new stop when a human in another workspace reuses a key used at another scope after a human lifted it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const lifted: EmergencyScope = { kind: 'connector', bindingId: venueA };
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, lifted, 'stop-key-0'));
+      await resume(harness, lifted, 'resume-key-0');
+      await stop(harness, stopInput(human, lifted, 'stop-key-1'));
+
+      const result = await stop(
+        harness,
+        stopInput(
+          { ...human, workspaceId: 'workspace-beta' },
+          { kind: 'connector', bindingId: venueB },
+          'stop-key-1',
+        ),
+      );
+
+      expect(result).toMatchObject({
+        kind: 'stopped',
+        restriction: { scopeKey: `connector:${venueB}` },
+        replayed: false,
+      });
+    });
+  });
+
+  it('returns idempotency-mismatch and writes nothing when a repeated stop finds a recorded stop whose stored intent does not match its scope', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      await harness.execute(
+        `UPDATE stendar_authority_emergency_restrictions SET intent_digest = ? WHERE event = 'stop'`,
+        ['e'.repeat(64)],
+      );
+      const before = await durableState(harness);
+
+      const result = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+
+      expect(result).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+      expect(await durableState(harness)).toStrictEqual(before);
+    });
+  });
+
   it('returns idempotency-mismatch and writes nothing when a key is repeated for the same scope under a changed operation contract digest', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);

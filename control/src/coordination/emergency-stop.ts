@@ -20,6 +20,7 @@ import {
 import type { MessagingChannelId } from '../authority/messaging/index.js';
 import {
   EmergencyScopeSchema,
+  emergencyScopeKey,
   restrictionAppliesTo,
   type EmergencyPrincipal,
   type EmergencyScope,
@@ -181,8 +182,9 @@ const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopR
     case 'bound-to-other-scope':
       return idempotencyMismatch;
     case 'recorded':
-      return use.restriction.idempotency.operationContractDigest ===
-        step.request.operationContractDigest
+      return use.restriction.idempotency.intentDigest ===
+        canonicalJsonSha256({ scopeKey: emergencyScopeKey(step.scope) }) &&
+        use.restriction.idempotency.operationContractDigest === step.request.operationContractDigest
         ? {
             kind: 'stopped',
             restriction: use.restriction,
