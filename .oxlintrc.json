@@ -996,8 +996,14 @@
           {
             "liveClocks": [
               {
-                "path": "apps/local-runtime/tests/redesign/composition-harness.ts",
-                "reason": "Starts the production daemon, which reads the real clock."
+                "path": "apps/local-runtime/src/composition/daemon.ts",
+                "exports": ["productionDaemon", "productionDaemonProgram"],
+                "reason": "Starts the production daemon, which reads the real clock unless the caller injects one."
+              },
+              {
+                "path": "apps/local-runtime/src/composition/index.ts",
+                "exports": ["productionDaemonProgram"],
+                "reason": "Re-exports the production daemon program, which reads the real clock unless the caller injects one."
               },
               {
                 "path": "interfaces/cli/tests/doctor-command.test.ts",

@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { parseScript } from '../ci/typescript-source.ts';
-import { importedSourceFile, listedOwner } from './owner-modules.ts';
-import type { JsonValue } from './plugin-api.ts';
+import { importedSourceFile, listedOwner, repositoryPath } from './owner-modules.ts';
+import { isJsonObject, stringArray, type JsonValue } from './plugin-api.ts';
 
 export interface Span {
   readonly start: number;
@@ -51,6 +51,7 @@ interface Holder {
 interface ModuleFacts {
   readonly source: ts.SourceFile;
   readonly valueImports: readonly string[];
+  readonly startsDaemon: boolean;
   readonly fixedExpiries: readonly FixedExpiry[];
 }
 
@@ -66,6 +67,53 @@ const fallbackOperators: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.BarBarToken,
   ts.SyntaxKind.AmpersandAmpersandToken,
 ]);
+
+function daemonStarts(lists: ClockLists, file: string): readonly string[] {
+  const path = repositoryPath(file);
+  return (Array.isArray(lists.liveClocks) ? lists.liveClocks : []).flatMap((entry) =>
+    isJsonObject(entry) && entry.path === path ? (stringArray(entry.exports) ?? []) : [],
+  );
+}
+
+function wholeLiveClock(lists: ClockLists, file: string): boolean {
+  const path = repositoryPath(file);
+  return (Array.isArray(lists.liveClocks) ? lists.liveClocks : []).some(
+    (entry) => isJsonObject(entry) && entry.path === path && entry.exports === undefined,
+  );
+}
+
+function importsDaemonStart(node: ts.Node, file: string, lists: ClockLists): boolean {
+  const specifier = moduleSpecifierOf(node);
+  const target = specifier === undefined ? undefined : importedSourceFile(specifier, file);
+  const starts = target === undefined ? [] : daemonStarts(lists, target);
+  if (starts.length === 0) return false;
+  if (ts.isImportDeclaration(node)) {
+    const clause = node.importClause;
+    if (clause === undefined) return false;
+    if (clause.name !== undefined && starts.includes('default')) return true;
+    const bindings = clause.namedBindings;
+    if (bindings === undefined) return false;
+    return (
+      ts.isNamespaceImport(bindings) ||
+      bindings.elements.some(
+        (element) =>
+          !element.isTypeOnly && starts.includes((element.propertyName ?? element.name).text),
+      )
+    );
+  }
+  if (ts.isExportDeclaration(node)) {
+    const clause = node.exportClause;
+    return (
+      clause === undefined ||
+      ts.isNamespaceExport(clause) ||
+      clause.elements.some(
+        (element) =>
+          !element.isTypeOnly && starts.includes((element.propertyName ?? element.name).text),
+      )
+    );
+  }
+  return true;
+}
 
 const sourceCache = new Map<string, ts.SourceFile | undefined>();
 const factsCache = new Map<string, ModuleFacts | undefined>();
@@ -663,11 +711,13 @@ function analyse(source: ts.SourceFile, lists: ClockLists): ModuleFacts {
   const file = source.fileName;
   const valueImports: string[] = [];
   const fixedExpiries: FixedExpiry[] = [];
+  let startsDaemon = false;
   const evaluator = new Evaluator(lists);
   const visit = (node: ts.Node): void => {
     const specifier = moduleSpecifierOf(node);
     const imported = specifier === undefined ? undefined : testModule(specifier, file);
     if (imported !== undefined) valueImports.push(imported);
+    if (importsDaemonStart(node, file, lists)) startsDaemon = true;
     const site = expirySite(node);
     if (site !== undefined && pinned(evaluator.value(site.value)))
       fixedExpiries.push({
@@ -678,7 +728,7 @@ function analyse(source: ts.SourceFile, lists: ClockLists): ModuleFacts {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { source, valueImports, fixedExpiries };
+  return { source, valueImports, startsDaemon, fixedExpiries };
 }
 
 function factsOf(file: string, lists: ClockLists): ModuleFacts | undefined {
@@ -689,15 +739,16 @@ function factsOf(file: string, lists: ClockLists): ModuleFacts | undefined {
   return factsCache.get(file);
 }
 
-function reachesLiveClock(file: string, valueImports: readonly string[], lists: ClockLists) {
-  if (listedOwner(lists.liveClocks, file)) return true;
+function reachesLiveClock(file: string, facts: ModuleFacts, lists: ClockLists) {
+  if (wholeLiveClock(lists, file) || facts.startsDaemon) return true;
   const visited = new Set<string>([file]);
-  const pending = [...valueImports];
+  const pending = [...facts.valueImports];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (visited.has(next)) continue;
     visited.add(next);
-    if (listedOwner(lists.liveClocks, next)) return true;
-    pending.push(...(factsOf(next, lists)?.valueImports ?? []));
+    const nextFacts = factsOf(next, lists);
+    if (wholeLiveClock(lists, next) || nextFacts?.startsDaemon === true) return true;
+    pending.push(...(nextFacts?.valueImports ?? []));
   }
   return false;
 }
@@ -742,7 +793,7 @@ function reachFrom(holder: Holder, lists: ClockLists, reach: Reach): void {
   if (
     facts === undefined ||
     listedOwner(lists.fixedDates, holder.file) ||
-    reachesLiveClock(holder.file, facts.valueImports, lists)
+    reachesLiveClock(holder.file, facts, lists)
   )
     return;
   const start = holder.node.getStart(facts.source);
@@ -820,7 +871,7 @@ export function liveClockFindings(
   const source = parseScript(file, text);
   if (source === undefined) return undefined;
   const facts = analyse(source, lists);
-  if (!reachesLiveClock(file, facts.valueImports, lists)) return undefined;
+  if (!reachesLiveClock(file, facts, lists)) return undefined;
   const imported: ImportedExpiry[] = [];
   const reported = new Set<string>();
   const reaches = new Map<string, Reach>();

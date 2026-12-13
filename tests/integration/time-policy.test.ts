@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { reasonedOwners, ruleSettings } from '../rule-owners.js';
 import { lintAsWorkspaceFile, lintWorkspaceFixture } from '../workspace-fixture.js';
@@ -572,6 +573,44 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     expect(result.output).not.toContain('RangeError');
   });
 
+  const daemonSource = '../../../src/composition/daemon.js';
+
+  it.each([
+    ['a named import', `import { productionDaemonProgram } from '${daemonSource}';`],
+    ['a renamed import', `import { productionDaemon as start } from '${daemonSource}';`],
+    ['a namespace import', `import * as daemon from '${daemonSource}';`],
+    [
+      'the composition index',
+      "import { productionDaemonProgram } from '../../../src/composition/index.js';",
+    ],
+  ])(
+    'rejects a fixed expiry in a test that starts the production daemon through %s',
+    (_, start) => {
+      const result = lintLiveClock({
+        'module.ts': [
+          start,
+          "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+          '',
+        ].join('\n'),
+      });
+      expect(result.hits, result.output).toBe(1);
+    },
+  );
+
+  it.each([
+    ['a type-only import', `import type { productionDaemonProgram } from '${daemonSource}';`],
+    ['an import of another export', `import { resolveDaemonLayout } from '${daemonSource}';`],
+  ])('accepts a fixed expiry in a test that takes %s from the daemon source', (_, start) => {
+    const result = lintLiveClock({
+      'module.ts': [
+        start,
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+    });
+    expect(result.hits, result.output).toBe(0);
+  });
+
   it('still checks a file on the fixed-date list once it reaches a running daemon', () => {
     const result = lintAsWorkspaceFile({
       path: 'apps/local-runtime/tests/fixtures/redesign/m2-lineage.ts',
@@ -651,21 +690,60 @@ describe('integration: expiries in tests that reach a running daemon', () => {
   });
 });
 
-const listedFiles = () =>
+const clockLists = () =>
   ruleSettings(
     'time-policy/live-clock-expiry',
     Schema.Struct({
-      liveClocks: reasonedOwners,
+      liveClocks: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+          exports: Schema.optionalKey(Schema.Array(Schema.String)),
+          reason: Schema.String,
+        }),
+      ),
       fixedDates: Schema.optionalKey(reasonedOwners),
     }),
-  ).flatMap(({ liveClocks, fixedDates = [] }) => [...liveClocks, ...fixedDates]);
+  );
+
+const exportedValueNames = (path: string): ReadonlySet<string> => {
+  const source = ts.createSourceFile(
+    path,
+    readFileSync(join(repositoryRoot, path), 'utf8'),
+    ts.ScriptTarget.Latest,
+  );
+  const names = new Set<string>();
+  for (const statement of source.statements) {
+    if (ts.isExportDeclaration(statement) && !statement.isTypeOnly && statement.exportClause)
+      if (ts.isNamedExports(statement.exportClause))
+        for (const element of statement.exportClause.elements)
+          if (!element.isTypeOnly) names.add(element.name.text);
+    if (
+      ts.isVariableStatement(statement) &&
+      statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+    )
+      for (const declaration of statement.declarationList.declarations)
+        if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text);
+  }
+  return names;
+};
 
 describe('integration: the live-clock and fixed-date lists', () => {
   it('name files that exist, each with a reason', () => {
-    const listed = listedFiles();
+    const listed = clockLists().flatMap(({ liveClocks, fixedDates = [] }) => [
+      ...liveClocks,
+      ...fixedDates,
+    ]);
     expect(listed.length).toBeGreaterThan(0);
     expect(
       listed.filter(({ path, reason }) => reason === '' || !existsSync(join(repositoryRoot, path))),
     ).toEqual([]);
+  });
+
+  it('name daemon starts that their source files still export as values', () => {
+    const starts = clockLists().flatMap(({ liveClocks }) =>
+      liveClocks.flatMap(({ path, exports = [] }) => exports.map((name) => ({ path, name }))),
+    );
+    expect(starts.length).toBeGreaterThan(0);
+    expect(starts.filter(({ path, name }) => !exportedValueNames(path).has(name))).toEqual([]);
   });
 });

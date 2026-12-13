@@ -54,9 +54,24 @@ const liveClockMessage =
 const importedExpiryMessage =
   'Found a fixed calendar date in {{key}} in {{file}}, which this test uses through this import while it reaches a running daemon. The daemon reads the real clock, so that expiry passes until the date and fails every run after it. Leave the expiry out of {{file}} so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A file that holds a fixed date on purpose and reaches no running daemon goes in the fixedDates list of this rule in .oxlintrc.json, with its reason.';
 
+const liveClockEntries = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      path: { type: 'string' },
+      exports: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1 },
+      reason: { type: 'string', minLength: 1 },
+    },
+    required: ['path', 'reason'],
+    additionalProperties: false,
+  },
+  uniqueItems: true,
+} as const;
+
 const liveClockSchema = {
   type: 'object',
-  properties: { liveClocks: reasonedOwners, fixedDates: reasonedOwners },
+  properties: { liveClocks: liveClockEntries, fixedDates: reasonedOwners },
   required: ['liveClocks'],
   additionalProperties: false,
 } as const;
