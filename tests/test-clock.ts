@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 
 export const testClockLead = 3653 * 86_400_000;
 
-export const testClockOffsetVariable = 'TEST_CLOCK_OFFSET_MS';
 const testClockPreload = fileURLToPath(new URL('test-clock-preload.ts', import.meta.url));
 export const testClockOption = `--require=${JSON.stringify(testClockPreload)}`;
 
@@ -28,51 +27,38 @@ const withTestClock = (nodeOptions: string | undefined): string =>
   [withoutTestClock(nodeOptions), testClockOption].filter((part) => part !== '').join(' ');
 
 export const anchorTestClock = (env: NodeJS.ProcessEnv): (() => void) => {
-  const original = { nodeOptions: env.NODE_OPTIONS, offset: env[testClockOffsetVariable] };
-  env.NODE_OPTIONS = withTestClock(original.nodeOptions);
-  env[testClockOffsetVariable] = String(testClockLead);
+  const original = env.NODE_OPTIONS;
+  env.NODE_OPTIONS = withTestClock(original);
   return () => {
-    for (const [name, value] of [
-      ['NODE_OPTIONS', original.nodeOptions],
-      [testClockOffsetVariable, original.offset],
-    ] as const) {
-      if (value === undefined) {
-        delete env[name];
-      } else {
-        env[name] = value;
-      }
+    if (original === undefined) {
+      delete env.NODE_OPTIONS;
+    } else {
+      env.NODE_OPTIONS = original;
     }
   };
 };
 
-const withClockPairs = (pairs: readonly unknown[], offset: string): readonly unknown[] => {
+const withClockPairs = (pairs: readonly unknown[]): readonly unknown[] => {
   const nodeOptionsPair = 'NODE_OPTIONS=';
   const current = pairs.find(
     (pair): pair is string => typeof pair === 'string' && pair.startsWith(nodeOptionsPair),
   );
   return [
-    ...pairs.filter(
-      (pair) =>
-        pair !== current &&
-        !(typeof pair === 'string' && pair.startsWith(`${testClockOffsetVariable}=`)),
-    ),
+    ...pairs.filter((pair) => pair !== current),
     `${nodeOptionsPair}${withTestClock(current?.slice(nodeOptionsPair.length))}`,
-    `${testClockOffsetVariable}=${offset}`,
   ];
 };
 
-const clockEnvironment = (env: object, offset: string): Record<string, unknown> => {
+const clockEnvironment = (env: object): Record<string, unknown> => {
   const nodeOptions: unknown = Reflect.get(env, 'NODE_OPTIONS');
   return {
     ...env,
     NODE_OPTIONS: withTestClock(typeof nodeOptions === 'string' ? nodeOptions : undefined),
-    [testClockOffsetVariable]: offset,
   };
 };
 
-const withClockInProcessEnvironment = <Result>(offset: string, run: () => Result): Result => {
+const withClockInProcessEnvironment = <Result>(run: () => Result): Result => {
   const restore = anchorTestClock(process.env);
-  process.env[testClockOffsetVariable] = offset;
   try {
     return run();
   } finally {
@@ -88,7 +74,7 @@ const givenEnvironment = (options: unknown): object | undefined => {
   return typeof env === 'object' && env !== null ? env : undefined;
 };
 
-const runWithTestClock = (module: object, name: string, offset: string): void => {
+const runWithTestClock = (module: object, name: string): void => {
   const run: unknown = Reflect.get(module, name);
   if (typeof run !== 'function') {
     throw new Error(`Node no longer exports child_process.${name}.`);
@@ -102,7 +88,7 @@ const runWithTestClock = (module: object, name: string, offset: string): void =>
         const options: unknown = at === -1 ? undefined : call[at];
         const env = givenEnvironment(options);
         if (env === undefined || !isOptions(options)) {
-          return withClockInProcessEnvironment(offset, (): unknown => {
+          return withClockInProcessEnvironment((): unknown => {
             const result: unknown = Reflect.apply(target, receiver, call);
             return result;
           });
@@ -111,7 +97,7 @@ const runWithTestClock = (module: object, name: string, offset: string): void =>
           target,
           receiver,
           call.map((argument, index) =>
-            index === at ? { ...options, env: clockEnvironment(env, offset) } : argument,
+            index === at ? { ...options, env: clockEnvironment(env) } : argument,
           ),
         );
         return result;
@@ -153,7 +139,7 @@ const shiftedDate = (offset: number): DateConstructor => {
   return shifted;
 };
 
-const patchChildProcess = (offset: string): void => {
+const patchChildProcess = (): void => {
   const childProcess: unknown = createRequire(import.meta.url)('node:child_process');
   const processClass: unknown =
     typeof childProcess === 'object' && childProcess !== null
@@ -184,19 +170,19 @@ const patchChildProcess = (offset: string): void => {
         'envPairs' in options &&
         Array.isArray(options.envPairs)
       ) {
-        Reflect.set(options, 'envPairs', withClockPairs(options.envPairs, offset));
+        Reflect.set(options, 'envPairs', withClockPairs(options.envPairs));
       }
       const started: unknown = Reflect.apply(spawn, this, [options]);
       return started;
     },
   );
   for (const name of ['spawnSync', 'execFileSync', 'execSync']) {
-    runWithTestClock(childProcess, name, offset);
+    runWithTestClock(childProcess, name);
   }
   syncBuiltinESMExports();
 };
 
-const patchWorkerThreads = (offset: string): void => {
+const patchWorkerThreads = (): void => {
   const workerThreads: unknown = createRequire(import.meta.url)('node:worker_threads');
   const worker: unknown =
     typeof workerThreads === 'object' && workerThreads !== null
@@ -232,7 +218,7 @@ const patchWorkerThreads = (offset: string): void => {
               source,
               {
                 ...given,
-                ...(explicit === undefined ? {} : { env: clockEnvironment(explicit, offset) }),
+                ...(explicit === undefined ? {} : { env: clockEnvironment(explicit) }),
                 execArgv: [...inherited, '--require', testClockPreload],
               },
             ],
@@ -240,8 +226,7 @@ const patchWorkerThreads = (offset: string): void => {
           );
           return started;
         };
-        const made =
-          explicit === undefined ? withClockInProcessEnvironment(offset, start) : start();
+        const made = explicit === undefined ? withClockInProcessEnvironment(start) : start();
         if (typeof made !== 'object' || made === null) {
           throw new Error('The test clock could not construct a worker.');
         }
@@ -252,44 +237,39 @@ const patchWorkerThreads = (offset: string): void => {
   syncBuiltinESMExports();
 };
 
-const patches: ReadonlyMap<string, (offset: string) => void> = new Map([
+const patches: ReadonlyMap<string, () => void> = new Map([
   ['child_process', patchChildProcess],
   ['node:child_process', patchChildProcess],
   ['worker_threads', patchWorkerThreads],
   ['node:worker_threads', patchWorkerThreads],
 ]);
 
-const carryToChildren = (offset: string): void => {
-  const patched = new Set<(offset: string) => void>();
+const carryToChildren = (): void => {
+  const patched = new Set<() => void>();
+  const patchFor = (specifier: string): void => {
+    const patch = patches.get(specifier);
+    if (patch !== undefined && !patched.has(patch)) {
+      patched.add(patch);
+      patch();
+    }
+  };
   registerHooks({
     resolve: (specifier, context, nextResolve) => {
       const resolved = nextResolve(specifier, context);
-      const patch = patches.get(specifier);
-      if (patch !== undefined && !patched.has(patch)) {
-        patched.add(patch);
-        patch(offset);
-      }
+      patchFor(specifier);
       return resolved;
     },
   });
+};
+
+export const installTestClock = (): void => {
+  if (testClockOffset() !== undefined) return;
+  globalThis.Date = shiftedDate(testClockLead);
+  carryToChildren();
   const nodeOptions = withoutTestClock(process.env.NODE_OPTIONS);
   if (nodeOptions === '') {
     delete process.env.NODE_OPTIONS;
   } else {
     process.env.NODE_OPTIONS = nodeOptions;
   }
-  delete process.env[testClockOffsetVariable];
-};
-
-export const installTestClock = (): void => {
-  const setting = process.env[testClockOffsetVariable];
-  if (testClockOffset() !== undefined || setting === undefined) return;
-  const offset = Number(setting);
-  if (!Number.isSafeInteger(offset)) {
-    throw new Error(
-      `${testClockOffsetVariable} must be a whole number of milliseconds, not ${setting}.`,
-    );
-  }
-  globalThis.Date = shiftedDate(offset);
-  carryToChildren(setting);
 };

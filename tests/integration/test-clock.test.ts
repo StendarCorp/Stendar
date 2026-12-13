@@ -12,7 +12,6 @@ import {
   systemNow,
   testClockLead,
   testClockOffset,
-  testClockOffsetVariable,
   testClockOption,
 } from '../test-clock.ts';
 
@@ -43,22 +42,18 @@ const helperYear = (build: 'workspace' | 'installed'): string => {
     writeFileSync(path.join(root, 'bin/corepack'), '#!/bin/sh\nexit 0\n');
     chmodSync(path.join(root, 'bin/corepack'), 0o755);
     execFileSync('git', ['init', '--quiet', root]);
-    const output = execFileSync(
-      '/usr/bin/env',
-      ['-u', 'NODE_OPTIONS', '-u', testClockOffsetVariable, 'bash', verifierHelper],
-      {
-        cwd: root,
-        encoding: 'utf8',
-        env: {
-          ...isolatedChildEnvironment(),
-          PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
-            path.delimiter,
-          ),
-          TMPDIR: root,
-          ...(build === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
-        },
+    const output = execFileSync('/usr/bin/env', ['-u', 'NODE_OPTIONS', 'bash', verifierHelper], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
+          path.delimiter,
+        ),
+        TMPDIR: root,
+        ...(build === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
       },
-    );
+    });
     return output
       .split('\n')
       .filter((line) => /^\d{4}$/u.test(line))
@@ -153,7 +148,16 @@ describe('the test clock every test process runs on', () => {
     ].map((output) => String(output).trim());
     expect(years).toEqual(Array.from({ length: 8 }, shiftedYear));
     expect(process.env.NODE_OPTIONS ?? '').not.toContain(testClockOption);
-    expect(process.env[testClockOffsetVariable]).toBeUndefined();
+  });
+
+  it('runs a Node program on the test clock when the only setting that reaches it is NODE_OPTIONS, as a privilege wrapper that keeps only that variable passes it on', () => {
+    const run = spawnSync(
+      '/usr/bin/env',
+      ['-i', `NODE_OPTIONS=${testClockOption}`, process.execPath, '-e', printYear],
+      { encoding: 'utf8' },
+    );
+    expect(run.stderr).toBe('');
+    expect(run.stdout.trim()).toBe(shiftedYear());
   });
 
   it('reaches a worker thread and the child it starts, with an inherited or an explicit environment', async () => {
@@ -169,34 +173,20 @@ describe('the test clock every test process runs on', () => {
     );
   });
 
-  it('sets the same lead with a single clock option in a nested run, and restore puts back what the parent set', () => {
+  it('keeps a single clock option in a nested run, and restore puts back what the parent set', () => {
     const env: NodeJS.ProcessEnv = {
       NODE_OPTIONS: `--max-old-space-size=4096 ${testClockOption}`,
-      [testClockOffsetVariable]: '1',
     };
     const restore = anchorTestClock(env);
     expect(env.NODE_OPTIONS).toBe(`--max-old-space-size=4096 ${testClockOption}`);
-    expect(env[testClockOffsetVariable]).toBe(String(testClockLead));
     restore();
-    expect(env).toEqual({
-      NODE_OPTIONS: `--max-old-space-size=4096 ${testClockOption}`,
-      [testClockOffsetVariable]: '1',
-    });
+    expect(env).toEqual({ NODE_OPTIONS: `--max-old-space-size=4096 ${testClockOption}` });
   });
 
   it('starts a script on the test clock from an environment without it, and exits with the status the script exits with', () => {
     const run = spawnSync(
       '/usr/bin/env',
-      [
-        '-u',
-        'NODE_OPTIONS',
-        '-u',
-        testClockOffsetVariable,
-        process.execPath,
-        runner,
-        '-e',
-        `${printYear}; process.exitCode = 3`,
-      ],
+      ['-u', 'NODE_OPTIONS', process.execPath, runner, '-e', `${printYear}; process.exitCode = 3`],
       { env: isolatedChildEnvironment(), encoding: 'utf8' },
     );
     expect(run.stderr).toBe('');
@@ -204,18 +194,14 @@ describe('the test clock every test process runs on', () => {
     expect(run.status).toBe(3);
   });
 
-  it('hides its own settings from process.env in the test process and in a child it starts', () => {
+  it('hides its own setting from process.env in the test process and in a child it starts', () => {
     expect(process.env.NODE_OPTIONS ?? '').not.toContain(testClockOption);
-    expect(process.env[testClockOffsetVariable]).toBeUndefined();
     const seen = execFileSync(
       process.execPath,
-      [
-        '-e',
-        `console.log(JSON.stringify([process.env.NODE_OPTIONS ?? '', process.env.${testClockOffsetVariable} ?? '']))`,
-      ],
+      ['-e', "console.log(JSON.stringify(process.env.NODE_OPTIONS ?? ''))"],
       { env: isolatedChildEnvironment(), encoding: 'utf8' },
     );
-    expect(JSON.parse(seen)).toEqual(['', '']);
+    expect(JSON.parse(seen)).toBe('');
   });
 
   it('runs the source verifier of the workspace build on the test clock, and the verifier of an installed release on the real clock', () => {

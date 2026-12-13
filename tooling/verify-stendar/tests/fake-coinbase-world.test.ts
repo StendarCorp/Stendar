@@ -18,6 +18,7 @@ import { readCoinbaseFixtureRecord } from '@stendar/verification-venue/coinbase'
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { requireLane } from '../../../tests/applicability.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -26,10 +27,13 @@ import { clockAgreementMilliseconds } from '../src/fake-coinbase/configuration.j
 import { namespaceDaemonLaunch } from '../src/fake-coinbase/namespace-daemon.js';
 import {
   commandOnPath,
+  elevatedLaunch,
+  elevationAvailable,
   elevationOptIn,
   elevationOptInVariable,
   hostRedirectCapability,
   killCommand,
+  type HostRedirectCapability,
   namespaceCommands,
 } from '../src/fake-coinbase/privilege.js';
 import { fakeCoinbaseLiveHosts } from '../src/fake-coinbase/routing.js';
@@ -54,6 +58,16 @@ afterEach(async () => {
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
+
+const runWithoutRootElevation = (): HostRedirectCapability =>
+  hostRedirectCapability({
+    uid: 1000,
+    commands: [],
+    locate: commandOnPath,
+    canElevate: elevationAvailable,
+    context: process.env.GITHUB_ACTIONS === undefined ? 'local' : 'ci',
+    optIn: elevationOptIn(),
+  });
 
 const worldDirectory = (): string => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-fake-coinbase-world-'));
@@ -442,7 +456,7 @@ describe('Fake Coinbase host capability', () => {
     );
   });
 
-  it('elevates a local run that asked for root with sudo, which keeps the Node options of the run', () => {
+  it('elevates a local run that asked for root with sudo, which keeps the Node options that carry the clock of the run', () => {
     expect(
       hostRedirectCapability({
         uid: 1000,
@@ -474,6 +488,29 @@ describe('Fake Coinbase host capability', () => {
     });
   });
 
+  it('starts a Node program on the clock the run reads when it takes root through the elevation a run without root takes', (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: runWithoutRootElevation().kind === 'available',
+      reason:
+        'this machine gives a run without root no way to take root with sudo and no password, or this run did not ask for it',
+    });
+    const capability = runWithoutRootElevation();
+    const launch = elevatedLaunch({
+      elevate: capability.kind === 'available' ? capability.elevate : [],
+      command: process.execPath,
+      args: ['-e', 'console.log(Date.now())'],
+    });
+    const before = Date.now();
+    const run = spawnSync(launch.command, launch.args, { encoding: 'utf8' });
+    const after = Date.now();
+
+    expect(run.stderr).toBe('');
+    const reading = Number(run.stdout.trim());
+    expect(reading).toBeGreaterThanOrEqual(before);
+    expect(reading).toBeLessThanOrEqual(after);
+  });
+
   it('reads the asked-for root from the environment of the run', () => {
     expect(elevationOptIn({ [elevationOptInVariable]: '1' })).toBe(true);
     expect(elevationOptIn({ [elevationOptInVariable]: 'yes' })).toBe(false);
@@ -499,7 +536,7 @@ describe('Fake Coinbase programs that read another clock than the verifier', () 
     });
   };
 
-  it('refuses to start the front before it binds a port, naming both readings of the time', () => {
+  it('refuses to start the front before it binds a port, naming the time the verifier planned it', () => {
     const plannedAt = plannedOnAnotherClock();
     const started = startedOn(frontProgram, {
       bindAddress: '127.0.0.1',
@@ -519,7 +556,7 @@ describe('Fake Coinbase programs that read another clock than the verifier', () 
     expect(started.stderr).toContain('must read one clock');
   });
 
-  it('refuses to start the namespace daemon launcher before it mounts anything, naming both readings of the time', () => {
+  it('refuses to start the namespace daemon launcher before it mounts anything, naming the time the verifier planned it', () => {
     const plannedAt = plannedOnAnotherClock();
     const started = startedOn(namespaceDaemonProgram, {
       hostsFile: '/nowhere/hosts',
