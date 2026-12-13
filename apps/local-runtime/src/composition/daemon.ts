@@ -1764,6 +1764,8 @@ export const productionDaemon = (
         readRelayStatus: relayLinks.status,
         systemInstall: layout.profile === 'system',
         readAgentCardApprovals: coordination.financialAuthority.listAgentCardApprovals,
+        readEmergencyStops: coordination.financialAuthority.listEmergency,
+        readRestartHold: coordination.restartHold.read,
       }),
     });
     if (!isOperationDefinition(doctor)) {

@@ -104,6 +104,7 @@ const source = (
   seen: VerifiedPrincipalContext[] = [],
 ) => ({
   rows,
+  notShown: Object.fromEntries(rows.map((row) => [row.partKind, null])),
   read: async (principal: VerifiedPrincipalContext) => {
     seen.push(principal);
     return observations;

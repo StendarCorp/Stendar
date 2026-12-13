@@ -32,6 +32,7 @@ export const makeDoctorApprovalRoutePart = (input: {
   readonly readRelayStatus: RelayOperationPrograms['status'];
 }): DoctorPartSource => ({
   rows,
+  notShown: { approval_route: null },
   read: async (principal) => {
     if (!input.systemInstall || principal.kind !== 'human-session') return [];
     const channels = await Effect.runPromise(
