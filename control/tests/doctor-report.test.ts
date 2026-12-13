@@ -320,20 +320,17 @@ describe('doctor report limits', () => {
       healthySource,
     ]);
     const { parts } = reportOf(result);
-    expect(parts.length).toBeLessThanOrEqual(reportLimits.parts);
+    expect(parts).toHaveLength(reportLimits.parts);
     expect(partsOf(parts, 'gauge')).toHaveLength(1);
-    const notShown = notShownOf(parts, 'latch');
-    expect(notShown).toEqual({
+    expect(partsOf(parts, 'latch', 'latch_set_by_human')).toHaveLength(reportLimits.parts - 2);
+    expect(notShownOf(parts, 'latch')).toEqual({
       kind: 'latch',
       state: 'not_shown',
       cause: 'not_shown',
       needsAction: false,
-      count: notShown?.count,
+      count: 2,
       step: listStep.text,
     });
-    expect(partsOf(parts, 'latch', 'latch_set_by_human').length + (notShown?.count ?? 0)).toBe(
-      reportLimits.parts,
-    );
   });
 
   it('keeps the report within its byte limit when fewer parts than the part limit carry long subjects', async () => {
@@ -366,6 +363,20 @@ describe('doctor report limits', () => {
       latchSource(latches({ count: 600, cause: 'latch_set_by_agent' })),
     ]);
     expect(notShownOf(reportOf(manyUrgent).parts, 'latch')?.needsAction).toBe(true);
+  });
+
+  it('shows the kept parts in the order the source reported them, with the parts that need action where the source put them', async () => {
+    const before = latches({ count: 100, prefix: 'before' });
+    const urgent = latches({ count: 3, cause: 'latch_set_by_agent', prefix: 'urgent' });
+    const after = latches({ count: 500, prefix: 'after' });
+    const { result } = await readDoctor([latchSource([...before, ...urgent, ...after])]);
+    const keptQuiet = reportLimits.parts - 1 - urgent.length - before.length;
+    expect(reportOf(result).parts.map((part) => part.subjectId ?? part.cause)).toEqual([
+      ...before.map((observation) => observation.subjectId),
+      ...urgent.map((observation) => observation.subjectId),
+      ...after.slice(0, keptQuiet).map((observation) => observation.subjectId),
+      'not_shown',
+    ]);
   });
 
   it('counts only the parts an agent may see in its not-shown part and gives it no part for a kind hidden from agents', async () => {
