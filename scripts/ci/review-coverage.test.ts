@@ -148,9 +148,9 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     });
     upload(id, 'review-decision');
   }
-  function queue() {
+  function queue(targetPath = 'docs/src/content/docs/reference/other.md') {
     git('switch', '--detach', base);
-    const next = commit('docs/src/content/docs/reference/other.md', 'other');
+    const next = commit(targetPath, 'other');
     const candidate = commit(guide, 'guide');
     api('commits/main', { sha: next });
     api('commits/' + candidate, {
@@ -210,14 +210,44 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     expect(result.status, result.stderr).toBe(1);
     return result.stderr;
   }
-  return { observe, refuse, original, reviewed, base, head, api, publish, queue, ciRun, plan };
+  function publishCarry() {
+    write(
+      join(root, 'review-decision.json'),
+      JSON.stringify({
+        pullRequest: 7,
+        base,
+        head,
+        prRun: 2,
+        reviewedRun: 1,
+        round: 1,
+        verdict: 'primary-ready',
+      }),
+    );
+    publish();
+  }
+  return {
+    observe,
+    refuse,
+    original,
+    reviewed,
+    base,
+    head,
+    api,
+    publish,
+    publishCarry,
+    queue,
+    ciRun,
+    plan,
+  };
 }
 
 describe('review coverage observer', { timeout: 30_000 }, () => {
   it('preserves the original and refreshed pairs through recording, admission and queue replay', () => {
     const { observe, original, reviewed, base, head, publish, queue } = fixture();
     for (const phase of ['record', 'admission', 'candidate']) {
-      const result = observe(phase, phase === 'candidate' ? queue() : {});
+      const group = phase === 'candidate' ? queue() : undefined;
+      const result = observe(phase, group);
+      if (group) expect(result.summary).toContain(`queue ${group.GROUP_BASE}..${group.GROUP_HEAD}`);
       expect(result.status, result.stderr).toBe(0);
       expect(result.summary).toContain('reported ready');
       expect(result.summary).toContain(`reviewed ${original}..${reviewed}`);
@@ -228,6 +258,26 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
 
   it('refuses to carry a review over a change to the same path', () => {
     expect(fixture(true).refuse('record')).toContain('overlaps');
+  });
+
+  it('rechecks path overlap at admission even for a stored carry', () => {
+    const { publishCarry, refuse } = fixture(true);
+    publishCarry();
+    expect(refuse('admission')).toContain('overlaps');
+  });
+
+  it('refuses an identical patch when a disjoint financial change lands before the queue', () => {
+    const { publishCarry, refuse, queue } = fixture();
+    publishCarry();
+    expect(refuse('candidate', queue('src/orders/pay.ts'))).toContain('requires fresh review');
+  });
+
+  it('distinguishes a first-attempt success from a rerun for the same PR head', () => {
+    const { observe, refuse, ciRun, head } = fixture();
+    ciRun(6, head, 2);
+    expect(refuse('record', { REVIEW_PR_RUN: '6' })).toContain('first attempt');
+    const original = observe('record', { REVIEW_PR_RUN: '2' });
+    expect(original.status, original.stderr).toBe(0);
   });
 
   it('refuses missing, misattributed or rerun evidence for the original review', () => {

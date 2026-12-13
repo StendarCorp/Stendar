@@ -113,7 +113,8 @@ async function observe() {
       ? `current ${base}..${head}`
       : `reviewed ${reviewed.base}..${reviewed.head}` +
         (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
-  return `${message}. PR ${pullRequest}, ${comparison}, round ${decision.round}, required reviewers ${count}.`;
+  const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
+  return `${message}. PR ${pullRequest}, ${comparison}${queue}, round ${decision.round}, required reviewers ${count}.`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
