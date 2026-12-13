@@ -1033,7 +1033,7 @@ describe('authority emergency restrictions', () => {
             idempotencyKey: 'idem-stop',
           }),
         );
-      expect(await lookup()).toStrictEqual(first);
+      expect(await lookup()).toStrictEqual({ kind: 'recorded', restriction: first });
       for (const repeat of [
         { scope: connectorB, operationContractDigest: digest },
         { scope: connectorA, operationContractDigest: otherDigest },
@@ -1044,7 +1044,7 @@ describe('authority emergency restrictions', () => {
           ),
         ).toContain('UNIQUE constraint failed');
       }
-      expect(await lookup()).toStrictEqual(first);
+      expect(await lookup()).toStrictEqual({ kind: 'recorded', restriction: first });
       expect(await harness.query(`SELECT id FROM ${restrictionsTable}`)).toStrictEqual([
         { id: first.id },
       ]);

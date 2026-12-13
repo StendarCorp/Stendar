@@ -1041,6 +1041,29 @@ describe('emergency stop transition', () => {
     });
   });
 
+  it('returns idempotency-mismatch and writes nothing when a key is reused for another scope after a human lifted a stop at either scope', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const lifted: EmergencyScope = { kind: 'connector', bindingId: venueA };
+      const neverLifted: EmergencyScope = { kind: 'connector', bindingId: venueB };
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, lifted, 'stop-key-0'));
+      await resume(harness, lifted, 'resume-key-0');
+      await stop(harness, stopInput(human, lifted, 'stop-key-1'));
+      await stop(harness, stopInput(human, neverLifted, 'stop-key-2'));
+      await pendingAction(harness);
+      const before = await durableState(harness);
+
+      const reusedFromLifted = await stop(harness, stopInput(human, neverLifted, 'stop-key-1'));
+      const reusedAtLifted = await stop(harness, stopInput(human, lifted, 'stop-key-2'));
+
+      expect([reusedFromLifted, reusedAtLifted]).toStrictEqual([
+        { kind: 'rejected', reason: 'idempotency-mismatch' },
+        { kind: 'rejected', reason: 'idempotency-mismatch' },
+      ]);
+      expect(await durableState(harness)).toStrictEqual(before);
+    });
+  });
+
   it('returns idempotency-mismatch and writes nothing when a key is repeated for the same scope under a changed operation contract digest', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
@@ -1105,14 +1128,16 @@ type ReplayAnswer = 'stopped' | 'resumed' | 'not_stopped' | 'rejected' | 'idempo
 interface ReplayModel {
   readonly events: Map<string, ReplayChange[]>;
   readonly lastResume: Map<string, number>;
-  readonly stopKeys: Map<string, string>;
+  readonly stopScopes: Map<string, string>;
+  readonly stopKeys: Set<string>;
   readonly resumeKeys: Map<string, string>;
 }
 
 const emptyReplayModel = (): ReplayModel => ({
   events: new Map(),
   lastResume: new Map(),
-  stopKeys: new Map(),
+  stopScopes: new Map(),
+  stopKeys: new Set(),
   resumeKeys: new Map(),
 });
 
@@ -1131,13 +1156,13 @@ const modelCall = (
 ): { readonly answer: ReplayAnswer; readonly writes: boolean } => {
   const { change, scope, key } = call;
   if (change === 'stop') {
+    const keyScope = model.stopScopes.get(key);
+    if (keyScope !== undefined && keyScope !== scope) return { answer: 'rejected', writes: false };
     const resumed = model.lastResume.get(scope);
     const bound = resumed === undefined ? key : `${key} after resume ${String(resumed)}`;
-    const boundScope = model.stopKeys.get(bound);
-    if (boundScope !== undefined) {
-      return { answer: boundScope === scope ? 'stopped' : 'rejected', writes: false };
-    }
-    model.stopKeys.set(bound, scope);
+    if (model.stopKeys.has(bound)) return { answer: 'stopped', writes: false };
+    model.stopScopes.set(key, scope);
+    model.stopKeys.add(bound);
     modelRecord(model, scope, 'stop');
     return { answer: 'stopped', writes: true };
   }
@@ -1211,6 +1236,14 @@ describe('emergency stop and resume replays', () => {
                 { change: 'resume', binding: 'a', key: 'k1' },
                 { change: 'stop', binding: 'a', key: 'k0' },
                 { change: 'resume', binding: 'a', key: 'k1' },
+              ],
+            ],
+            [
+              [
+                { change: 'stop', binding: 'a', key: 'k0' },
+                { change: 'resume', binding: 'a', key: 'k0' },
+                { change: 'stop', binding: 'a', key: 'k1' },
+                { change: 'stop', binding: 'b', key: 'k1' },
               ],
             ],
           ],

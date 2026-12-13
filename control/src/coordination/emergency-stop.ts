@@ -20,7 +20,6 @@ import {
 import type { MessagingChannelId } from '../authority/messaging/index.js';
 import {
   EmergencyScopeSchema,
-  emergencyScopeKey,
   restrictionAppliesTo,
   type EmergencyPrincipal,
   type EmergencyScope,
@@ -169,22 +168,33 @@ const cancelUnstarted = (context: TransactionContext, step: StopStep, action: Ac
 };
 
 const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopResult | null => {
-  const existing = lookupStopEvent(context, {
+  const use = lookupStopEvent(context, {
     access: step.dependencies.access,
     principal: step.actor,
     scope: step.scope,
     workspaceId: step.workspaceId,
     idempotencyKey: step.request.idempotencyKey,
   });
-  if (existing === null) return null;
-  const intentDigest = canonicalJsonSha256({ scopeKey: emergencyScopeKey(step.scope) });
-  if (
-    existing.idempotency.intentDigest !== intentDigest ||
-    existing.idempotency.operationContractDigest !== step.request.operationContractDigest
-  ) {
-    return idempotencyMismatch;
+  switch (use.kind) {
+    case 'unused':
+      return null;
+    case 'bound-to-other-scope':
+      return idempotencyMismatch;
+    case 'recorded':
+      return use.restriction.idempotency.operationContractDigest ===
+        step.request.operationContractDigest
+        ? {
+            kind: 'stopped',
+            restriction: use.restriction,
+            cancelledActionIds: null,
+            replayed: true,
+          }
+        : idempotencyMismatch;
+    default: {
+      const unreachable: never = use;
+      throw new TypeError(`unknown stop key use ${String(unreachable)}`);
+    }
   }
-  return { kind: 'stopped', restriction: existing, cancelledActionIds: null, replayed: true };
 };
 
 const stopOnContext = (
