@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +16,7 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import rootConfig from '../../tests/integration/vitest.config.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import {
   readIntegrationSelection,
   rootTestArguments,
@@ -16,6 +25,15 @@ import {
   turboArguments,
 } from '../ci/select-scope.ts';
 import type { RootTestSelection } from '../ci/select-scope.ts';
+
+const selectionEnvironment = () => ({
+  ...isolatedChildEnvironment(),
+  PATH: process.env.PATH,
+  NODE_OPTIONS: process.env.NODE_OPTIONS,
+  COREPACK_ENABLE_NETWORK: '0',
+  TURBO_TELEMETRY_DISABLED: '1',
+  TURBO_NO_UPDATE_NOTIFIER: '1',
+});
 
 const packages = [
   { name: '@stendar/core', path: 'sdk/core' },
@@ -81,13 +99,7 @@ describe('CI selection preserves checks for shared inputs', () => {
           cwd,
           encoding: 'utf8',
           env: {
-            PATH: process.env.PATH,
-            HOME: process.env.HOME,
-            COREPACK_HOME: process.env.COREPACK_HOME,
-            COREPACK_ENABLE_NETWORK: '0',
-            NODE_OPTIONS: process.env.NODE_OPTIONS,
-            TURBO_TELEMETRY_DISABLED: '1',
-            TURBO_NO_UPDATE_NOTIFIER: '1',
+            ...selectionEnvironment(),
             GITHUB_EVENT_NAME: event,
             TURBO_SCM_BASE: baseCommit,
             TURBO_SCM_HEAD: headCommit,
@@ -96,6 +108,77 @@ describe('CI selection preserves checks for shared inputs', () => {
 
       expect(scope('merge_group')).toBe('affected=true\nruntime=false\npackages=\n');
       expect(scope('push')).toBe('affected=false\nruntime=true\npackages=\n');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves merge-group docs contracts to Integration', () => {
+    const script = fileURLToPath(new URL('../ci/select-scope.ts', import.meta.url));
+    const output = execFileSync(process.execPath, [script, '--docs-contracts'], {
+      encoding: 'utf8',
+      env: {
+        ...selectionEnvironment(),
+        GITHUB_EVENT_NAME: 'merge_group',
+        TURBO_SCM_BASE: '',
+        TURBO_SCM_HEAD: '',
+      },
+    });
+    expect(output.trim()).toBe('false');
+  });
+
+  it('runs docs contracts for affected pull requests', () => {
+    const repo = fileURLToPath(new URL('../../', import.meta.url));
+    const cwd = mkdtempSync(path.join(tmpdir(), 'stendar-docs-scope-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      git('clone', '--quiet', '--shared', repo, '.');
+      for (const file of ['turbo.json', 'package.json', 'docs/package.json']) {
+        copyFileSync(path.join(repo, file), path.join(cwd, file));
+      }
+      symlinkSync(path.join(repo, 'node_modules'), path.join(cwd, 'node_modules'));
+      const commit = () =>
+        git(
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          'commit',
+          '--quiet',
+          '--allow-empty',
+          '-am',
+          'fixture',
+        );
+      commit();
+      const script = path.join(repo, 'scripts/ci/select-scope.ts');
+      const selected = () =>
+        execFileSync(process.execPath, [script, '--docs-contracts'], {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            ...selectionEnvironment(),
+            pnpm_config_verify_deps_before_run: 'false',
+            GITHUB_EVENT_NAME: 'pull_request',
+            TURBO_SCM_BASE: git('rev-parse', 'HEAD^'),
+            TURBO_SCM_HEAD: git('rev-parse', 'HEAD'),
+          },
+        }).trim();
+      for (const [file, expected] of Object.entries({
+        'docs/src/content/docs/fixture.md': true,
+        'interfaces/cli/src/contract-fixture.ts': true,
+        'ai/mcp/src/contract-fixture.ts': true,
+        'control/src/contract-fixture.ts': true,
+        'tests/integration/docs-pages.ts': true,
+        'tooling/verify-stendar/src/contract-fixture.ts': true,
+        'apps/phone-page/src/contract-fixture.ts': false,
+        'README.md': false,
+      })) {
+        writeFileSync(path.join(cwd, file), '\nfixture change\n', { flag: 'a' });
+        git('add', '--', file);
+        commit();
+        expect(selected(), file).toBe(String(expected));
+      }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -166,9 +249,9 @@ describe('CI selection preserves checks for shared inputs', () => {
 
   it.each([
     ['AGENTS.md', []],
+    ['.agents/skills/verify-stendar/helpers/verify-stendar.sh', ['@stendar/verify-stendar']],
     ['.github/PULL_REQUEST_TEMPLATE.md', []],
     ['tests/integration/exchange-lifecycle-harness.ts', []],
-    ['.agents/skills/verify-stendar/helpers/verify-stendar.sh', ['@stendar/verify-stendar']],
     ['scripts/ci/modules.json', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/registration-inventory.ts', ['@stendar/verification-venue', 'local-runtime']],
     ['scripts/ci/select-scope.ts', ['local-runtime']],
@@ -182,12 +265,28 @@ describe('CI selection preserves checks for shared inputs', () => {
     });
   });
 
+  it('keeps package selection on the affected graph for changes covered by the cross-workspace documentation contracts', () => {
+    const docs = { name: '@stendar/docs', path: 'docs' };
+    for (const [file, affected] of [
+      ['docs/src/content/docs/guides/troubleshooting.md', docs.name],
+      ['interfaces/cli/src/integration/host-doctor-rows.ts', '@stendar/cli'],
+    ] as const) {
+      expect(
+        selectCiScope({
+          event: 'pull_request',
+          changed: [file],
+          packages: [...packages, docs],
+          affectedPackages: [affected],
+        }),
+      ).toEqual({ affected: true, runtime: false, packages: [] });
+    }
+  });
+
   it('adds each reader once, in name order, beside the affected packages', () => {
     expect(
       pullRequest(
         [
           'scripts/ci/modules.json',
-          '.agents/skills/verify-stendar/helpers/verify-stendar.sh',
           'scripts/ci/registration-inventory.ts',
           'sdk/core/src/index.ts',
         ],
@@ -196,7 +295,7 @@ describe('CI selection preserves checks for shared inputs', () => {
     ).toEqual({
       affected: true,
       runtime: true,
-      packages: ['@stendar/verification-venue', '@stendar/verify-stendar', 'local-runtime'],
+      packages: ['@stendar/verification-venue', 'local-runtime'],
     });
   });
 
@@ -204,8 +303,8 @@ describe('CI selection preserves checks for shared inputs', () => {
     expect(
       selectCiScope({
         event: 'pull_request',
-        changed: ['.agents/skills/verify-stendar/helpers/verify-stendar.sh'],
-        packages: packages.filter((pkg) => pkg.name !== '@stendar/verify-stendar'),
+        changed: ['scripts/ci/modules.json'],
+        packages: packages.filter((pkg) => pkg.name !== '@stendar/verification-venue'),
         affectedPackages: [],
       }),
     ).toEqual({ affected: false, runtime: true, packages: [] });
@@ -379,7 +478,6 @@ describe('the pull request fast lane runs the root contract tests a change can b
 
   const docsReaderTests = [
     'tests/integration/docs-agent-discovery.test.ts',
-    'tests/integration/docs-mcp-tools.test.ts',
     'tests/integration/security-contact-alignment.test.ts',
     'tests/integration/turbo-task-graph.test.ts',
   ];
@@ -388,7 +486,6 @@ describe('the pull request fast lane runs the root contract tests a change can b
     ['docs/src/content/docs/guides/new-page.md', docsReaderTests],
     ['docs/src/lib/navigation.ts', docsReaderTests],
     ['docs/src/pages/stendar-logo.png.ts', docsReaderTests],
-    ['ai/mcp/src/server.ts', ['tests/integration/docs-mcp-tools.test.ts']],
   ])(
     'runs the root tests that compare the docs with the code when only %s changes',
     (file, tests) => {

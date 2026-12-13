@@ -2,7 +2,6 @@ import { z } from 'zod';
 
 import { verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtVerificationDaemonEntry } from '../types.js';
 import {
   acceptedAction,
   actionWithCoverageSchema,
@@ -547,7 +546,6 @@ export const standingAuthorizationScenario: ScenarioModule = {
     'standing-audit-final-chain',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

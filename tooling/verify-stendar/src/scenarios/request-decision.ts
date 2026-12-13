@@ -20,7 +20,6 @@ import {
 import type { CommandOutput } from '../product-command.js';
 import type { TerminalResult } from '../terminal-driver.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry } from '../types.js';
 import { parseDescribedOperation, parseInvocationOutput } from './credential-revocation.js';
 
 const requestSchema = z.object({
@@ -435,7 +434,6 @@ export const requestDecisionScenario: ScenarioModule = {
     'credential-issuance-receipt',
   ],
   prerequisites: ['credential-revocation'],
-  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

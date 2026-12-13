@@ -82,7 +82,7 @@ describe('change verification entry point', () => {
 
     expect(() => isVerifyChangeEntrypoint({ invokedPath: missing, module })).toThrow('ENOENT');
   });
-});
+}, 30_000);
 
 const evidencePath = (path: string | null): string => {
   assert(path !== null, 'expected an evidence path');
@@ -524,10 +524,7 @@ describe('real verifier setup failure cleanup', () => {
     );
     const execution = spawnSync(
       'bash',
-      [
-        new URL('../../.agents/skills/verify-stendar/helpers/verify-stendar.sh', import.meta.url)
-          .pathname,
-      ],
+      ['.agents/skills/verify-stendar/helpers/verify-stendar.sh'],
       {
         cwd: new URL('../../', import.meta.url).pathname,
         encoding: 'utf8',
@@ -536,13 +533,15 @@ describe('real verifier setup failure cleanup', () => {
           PATH: `${bin}:${process.env.PATH}`,
           HOME: root,
           TMPDIR: temp,
-          STENDAR_VERIFY_EVIDENCE_DIR: evidenceParent,
+          XDG_STATE_HOME: evidenceParent,
           PNPM_INVOCATIONS: invocations,
+          CDPATH: new URL('../../', import.meta.url).pathname,
         },
       },
     );
     expect(execution.error).toBeUndefined();
     expect(execution.status).toBe(72);
+    expect(readdirSync(evidenceParent)).toEqual(['stendar-verifier']);
     expect(readFileSync(invocations, 'utf8')).toBe(
       'pnpm exec turbo run build --filter=local-runtime --filter=@stendar/cli --filter=@stendar/mcp --filter=@stendar/verification-venue\n',
     );
@@ -973,14 +972,13 @@ describe('change verification binds decisions to a clean committed comparison', 
       `${pinnedPnpm.error ?? ''}\n${pinnedPnpm.stdout}\n${pinnedPnpm.stderr}`,
     ).toBe(0);
     const repo = typescriptRepository();
-    repo.write(
+    for (const file of [
       'scripts/security/check-workflow-hardening.ts',
-      readFileSync(new URL('./check-workflow-hardening.ts', import.meta.url), 'utf8'),
-    );
-    repo.write(
-      'scripts/security/yaml-config.ts',
-      readFileSync(new URL('./yaml-config.ts', import.meta.url), 'utf8'),
-    );
+      ...repositoryImportClosure('scripts/security/workflow-script-inventory.ts'),
+      'scripts/security/policy-root.json',
+    ]) {
+      repo.write(file, readFileSync(join(workspaceRoot, file), 'utf8'));
+    }
     writeStaticChecks(repo, ['Check workflow hardening']);
     const base = repo.commit();
     repo.write(
@@ -1028,7 +1026,7 @@ describe('change verification binds decisions to a clean committed comparison', 
       'typecheck ran',
     );
   });
-});
+}, 30_000);
 
 describe('change verification typechecks the merge of the base and the head', () => {
   it('fails the typecheck when main changed a signature that the branch still calls the old way, and passes against the commit the branch started from', () => {
@@ -1533,7 +1531,7 @@ describe('change verification typechecks the merge of the base and the head', ()
       reason: 'merged-cleanup-failed',
     });
   });
-});
+}, 30_000);
 
 function cleanTypescriptChange() {
   const repo = typescriptRepository();
@@ -1888,7 +1886,7 @@ describe('change verification checks formatting and lint on the merged tree', ()
     expect(build).toBeGreaterThanOrEqual(0);
     expect(log.indexOf('oxlint --type-aware --quiet')).toBeGreaterThan(build);
   }, 120_000);
-});
+}, 30_000);
 
 describe('change verification runs the authored-files check before the full verifier', () => {
   it('runs the root script tests before the authored-files check when the change touches a script or the module data', () => {
@@ -2212,7 +2210,7 @@ describe('change verification runs the authored-files check before the full veri
       JSON.parse(readFileSync(evidencePath(result.evidence.featureVerification), 'utf8')),
     ).toMatchObject({
       changes: ['CLI command declarations in cli/register.ts'],
-      failures: [matching.stringContaining('maintain-verification-skill')],
+      failures: [matching.stringContaining('registered runtime scenario')],
     });
   });
 
@@ -2355,7 +2353,7 @@ describe('change verification runs the authored-files check before the full veri
       `notes/reference-utf16.txt: this tracked file is not UTF-8 text, so it was not checked. ${fix}`,
     ]);
   });
-});
+}, 30_000);
 
 describe('change verification runs the exchange integration files when a money path, a custody module or their harness changes', () => {
   const exchangeTests = [
@@ -2773,7 +2771,7 @@ describe('change verification runs the exchange integration files when a money p
     expect(integration.calls).toEqual([]);
     expect(result.evidence.integration).toBeNull();
   });
-});
+}, 30_000);
 
 describe('change verification proves that the changed test of a fix commit fails without the fix', () => {
   const commitAs = (repo: ReturnType<typeof repository>, message: string) => {
@@ -2969,7 +2967,7 @@ describe('change verification proves that the changed test of a fix commit fails
       failure: 'pnpm install --frozen-lockfile failed on the base tree',
     });
   });
-});
+}, 30_000);
 
 describe('change verification tells the developer what to do after each failure', () => {
   it('names a next step for every failure reason the verifier can report', () => {

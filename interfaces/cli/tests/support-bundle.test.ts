@@ -19,7 +19,12 @@ import { Command } from 'commander';
 import { Effect } from 'effect';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
-import { daemonLogPath, previousDaemonLogPath } from '@stendar/client-protocol/installation';
+import {
+  callRecordPath,
+  daemonLogPath,
+  previousCallRecordPath,
+  previousDaemonLogPath,
+} from '@stendar/client-protocol/installation';
 import {
   agentRemoteTokenDigest,
   formatAgentRemoteTokenRecord,
@@ -225,6 +230,30 @@ describe('stendar support-bundle contents', () => {
       platform: { os: 'linux', kernelRelease: '6.8.0-45-generic', node: 'v26.14.0', wsl: false },
     });
     expect(readFileSync(installed.bundle, 'utf8')).not.toContain(hostname());
+  });
+
+  it('includes the daemon log and excludes both call-record generations from the written bundle and CLI output', async () => {
+    const installed = installation();
+    const current = 'current-call-record-fixture';
+    const previous = 'previous-call-record-fixture';
+    writeDaemonLog(installed.state, [logLine(123)]);
+    writeFileSync(callRecordPath(installed.state), JSON.stringify({ msg: current }) + '\n');
+    writeFileSync(
+      previousCallRecordPath(installed.state),
+      JSON.stringify({ msg: previous }) + '\n',
+    );
+    const output = await bundleWith({
+      env: installed.env,
+      file: installed.bundle,
+      login: answering({}),
+      daemonAnswers: true,
+    });
+    const contents = readFileSync(installed.bundle, 'utf8');
+    expect(contents).toContain('scheduler tick 123');
+    for (const channel of [contents, output.out, output.err]) {
+      expect(channel).not.toContain(current);
+      expect(channel).not.toContain(previous);
+    }
   });
 
   it('holds the doctor report with the host parts and the human view of doctor.read', async () => {

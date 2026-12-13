@@ -5,9 +5,9 @@ description: 'Test first for every behavior change in Stendar: features and bug 
 
 # TDD
 
-Stendar works test first on every behavior change, not only bug fixes. The test contract lives in root `AGENTS.md` under Tests prove contracts; this skill is the red-to-green procedure. For a feature, treat each slice as the behavior to make executable, and run the workflow below once per slice. For a bug, the slice is the broken behavior. The goal is a focused test that fails before the change and passes after it.
+Stendar works test first on every behavior change, not only bug fixes. Use the [test contract](../../../AGENTS.md#tests-prove-contracts) for each red-to-green slice. For a feature, treat each slice as the behavior to make executable, and run the workflow below once per slice. For a bug, the slice is the broken behavior. The goal is a focused test that fails before the change and passes after it.
 
-Every slice needs proof. Missing proof is unfinished work, not a reason to skip the test. Integration-heavy setup does not make a promised integration contract disposable: a multi-step flow still gets its integration test. Only a `verify-stendar` feature-map entry that meets the "Valid proof and banned tests" terms in `AGENTS.md` can stand in for a focused test. Manual commands and walkthroughs can add evidence but never replace a test. When a slice cannot be test-first, name the slice and the reason in the PR description.
+Every slice needs proof. Missing proof is unfinished work, not a reason to skip the test. Integration-heavy setup does not make a promised integration contract disposable: a multi-step flow still gets its integration test. Only a `verify-stendar` feature-map entry that meets the [criteria for verifier evidence](../../../AGENTS.md#valid-proof-and-banned-tests) can stand in for a focused test. Manual commands and walkthroughs can add evidence but never replace a test. When a slice cannot be test-first, name the slice and the reason in the PR description.
 
 ## Workflow
 
@@ -28,7 +28,7 @@ Prefer a better seam over a bad test. A bad test is one that mostly tests mocks,
 - Do not weaken existing assertions unless the expected behavior has genuinely changed and the reason is clear.
 - Keep each test focused on its slice. Avoid broad fixture churn or unrelated coverage expansion.
 - If the behavior depends on timing, make the test deterministic and name the signal it locks down.
-- If a finding exposes a class of failures, follow "Fix bug classes at the source" in `AGENTS.md` in the same PR.
+- If a finding exposes a class of failures, follow [Fix bug classes at the source](../../../AGENTS.md#fix-bug-classes-at-the-source) in the same PR.
 - A bug fix adds one regression test, not one per call site. Put that test on the code the fix changed, so that reverting the fix makes it fail. Each call site keeps at most one test that proves it uses that code.
 
 ## Final Response

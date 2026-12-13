@@ -6,7 +6,7 @@ import { Schema } from 'effect';
 
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 import { testCandidate } from '../security/check-test-discovery.ts';
-import { trailerValuesIn } from './feature-verification.ts';
+import { firstParentMessages, trailerValuesInMessage } from './change-trailers.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 import { reviewGitText } from './review-git.ts';
 import { withoutImplicitInstall } from './run-static-checks.ts';
@@ -124,7 +124,9 @@ export function fixProofScope({
       detail: 'the change touches no source outside tests, documentation and workflows',
       fixCommits,
     };
-  const exemptions = trailerValuesIn({ cwd, commits, trailer: fixProofExemptionTrailer });
+  const exemptions = firstParentMessages(cwd, base, head).flatMap((message) =>
+    trailerValuesInMessage(cwd, message, fixProofExemptionTrailer, false),
+  );
   if (exemptions.length) return { kind: 'exempt', fixCommits, exemptions };
   const tests = listed(
     reviewGitText(

@@ -6,7 +6,6 @@ import type { McpToolCallEvidence } from '../mcp-stdio-client.js';
 import type { CommandOutput } from '../product-command.js';
 import { failed, passed, isUnparsed, unparsed } from '../scenario-support.js';
 import type { ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry, builtMcpEntry } from '../types.js';
 import { exchangeProtocol, runSession, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const operationSchema = z.object({
@@ -228,7 +227,6 @@ export const unavailableCapabilitiesScenario: ScenarioModule = {
     'mcp-exchange-plan-binding-unknown',
   ],
   prerequisites: ['daemon-and-doctor'],
-  entrypoints: [builtDaemonEntry, builtCliEntry, builtMcpEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],
