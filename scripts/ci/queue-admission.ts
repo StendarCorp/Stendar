@@ -9,7 +9,7 @@ export type QueueRequest = {
   readonly actor: string;
 };
 
-export type ActorAccess = 'admin' | 'maintain' | 'write' | 'triage' | 'read' | 'none';
+export type RepositoryAccess = 'admin' | 'maintain' | 'write' | 'triage' | 'read' | 'none';
 
 export type PullRequestFacts = {
   readonly id: string;
@@ -20,7 +20,7 @@ export type PullRequestFacts = {
   readonly headRepositoryId: number | undefined;
   readonly base: string;
   readonly baseRepositoryId: number;
-  readonly authorAssociation: string;
+  readonly author: string | undefined;
   readonly labels: readonly string[];
 };
 
@@ -35,7 +35,8 @@ export type CheckRun = {
 export type CommitStatus = { readonly context: string; readonly state: string };
 
 export type QueueFacts = {
-  readonly actorAccess: ActorAccess;
+  readonly actorAccess: RepositoryAccess;
+  readonly authorAccess: RepositoryAccess;
   readonly pullRequest: PullRequestFacts;
   readonly requiredChecks: readonly RequiredCheck[];
   readonly checkRuns: readonly CheckRun[];
@@ -47,8 +48,7 @@ export type Admission =
   | { readonly kind: 'refused'; readonly reasons: readonly [string, ...string[]] };
 
 const queueBranch = 'main';
-const queuingAccess: ReadonlySet<ActorAccess> = new Set(['admin', 'maintain', 'write']);
-const maintainerAssociations: ReadonlySet<string> = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const writeAccess: ReadonlySet<RepositoryAccess> = new Set(['admin', 'maintain', 'write']);
 const heldLabelPrefix = 'outside-';
 const commitSha = /^[0-9a-f]{40}$/;
 const pullRequestNumber = /^[1-9][0-9]{0,9}$/;
@@ -70,7 +70,7 @@ function passes(check: RequiredCheck, facts: QueueFacts): boolean {
 export function admit(request: QueueRequest, facts: QueueFacts): Admission {
   const { pullRequest } = facts;
   const reasons: string[] = [];
-  if (!queuingAccess.has(facts.actorAccess)) {
+  if (!writeAccess.has(facts.actorAccess)) {
     reasons.push(
       `${request.actor} has ${facts.actorAccess} access; only an account with write access to the repository can queue a pull request`,
     );
@@ -101,9 +101,9 @@ export function admit(request: QueueRequest, facts: QueueFacts): Admission {
       `pull request ${request.pullRequest} is at ${pullRequest.head}, not the reviewed head ${request.head}; review the current head and queue it with that SHA`,
     );
   }
-  if (!maintainerAssociations.has(pullRequest.authorAssociation)) {
+  if (pullRequest.author === undefined || !writeAccess.has(facts.authorAccess)) {
     reasons.push(
-      `pull request ${request.pullRequest} has author association ${pullRequest.authorAssociation}; only a maintainer account's pull request is queued, and a maintainer re-makes an outside change in their own pull request`,
+      `pull request ${request.pullRequest} ${pullRequest.author === undefined ? 'has no author that GitHub can name' : `was opened by ${pullRequest.author}, who has ${facts.authorAccess} access`}; only a pull request opened by an account with write access to the repository is queued, and a maintainer re-makes an outside change in their own pull request`,
     );
   }
   for (const label of pullRequest.labels.filter((name) =>
@@ -200,7 +200,7 @@ function optionalId(value: unknown, where: string): number | undefined {
   return positiveId(value, where);
 }
 
-const accessLevels: readonly ActorAccess[] = [
+const accessLevels: readonly RepositoryAccess[] = [
   'admin',
   'maintain',
   'write',
@@ -209,13 +209,13 @@ const accessLevels: readonly ActorAccess[] = [
   'none',
 ];
 
-function parseAccess(response: GitHubResponse, actor: string): ActorAccess {
+function parseAccess(response: GitHubResponse, account: string): RepositoryAccess {
   if (response.status === 404) return 'none';
-  const body = fields(expectOk(response, `the access of ${actor}`), 'the access response');
+  const body = fields(expectOk(response, `the access of ${account}`), 'the access response');
   const role = body.role_name;
   const access = accessLevels.find((level) => level === role || level === body.permission);
   if (access === undefined) {
-    throw new TypeError(`the access response names no known role for ${actor}`);
+    throw new TypeError(`the access response names no known role for ${account}`);
   }
   return access;
 }
@@ -249,7 +249,10 @@ export function parsePullRequest(body: unknown): PullRequestFacts {
       fields(base.repo, 'the base repository').id,
       'the base repository id',
     ),
-    authorAssociation: text(pull.author_association, 'the pull request author association'),
+    author:
+      pull.user === null || pull.user === undefined
+        ? undefined
+        : text(fields(pull.user, 'the pull request author').login, 'the pull request author login'),
     labels: list(pull.labels, 'the pull request labels').map((label) =>
       text(fields(label, 'a pull request label').name, 'a pull request label name'),
     ),
@@ -359,6 +362,10 @@ function counted(key: string, where: string): (body: unknown) => Page {
   };
 }
 
+function accessPath(repo: string, account: string): string {
+  return `${repo}/collaborators/${encodeURIComponent(account)}/permission`;
+}
+
 export async function readQueueFacts(
   github: GitHubReader,
   repository: string,
@@ -366,7 +373,7 @@ export async function readQueueFacts(
 ): Promise<QueueFacts> {
   const repo = `/repos/${repository}`;
   const [access, pull, rules, statuses] = await Promise.all([
-    github.get(`${repo}/collaborators/${encodeURIComponent(request.actor)}/permission`),
+    github.get(accessPath(repo, request.actor)),
     github.get(`${repo}/pulls/${request.pullRequest}`),
     readEveryPage(
       github,
@@ -384,6 +391,11 @@ export async function readQueueFacts(
       counted('statuses', 'the combined status'),
     ),
   ]);
+  const pullRequest = parsePullRequest(expectOk(pull, `pull request ${request.pullRequest}`));
+  const authorAccess =
+    pullRequest.author === undefined
+      ? 'none'
+      : parseAccess(await github.get(accessPath(repo, pullRequest.author)), pullRequest.author);
   const requiredChecks = parseRequiredChecks(rules);
   const runs = await Promise.all(
     requiredChecks.map(async (check) =>
@@ -399,7 +411,8 @@ export async function readQueueFacts(
   );
   return {
     actorAccess: parseAccess(access, request.actor),
-    pullRequest: parsePullRequest(expectOk(pull, `pull request ${request.pullRequest}`)),
+    authorAccess,
+    pullRequest,
     requiredChecks,
     checkRuns: runs.flat(),
     statuses: parseStatuses(statuses),

@@ -1226,7 +1226,15 @@ const setupDaemonStopRefusal = (
       )} Then ${setupAgain}.`
     : undefined);
 
-type RunSetup = (runtime: IntegrationRuntime) => Effect.Effect<number, unknown>;
+export type SetupRun =
+  | { readonly kind: 'stopped'; readonly exitCode: number }
+  | {
+      readonly kind: 'completed';
+      readonly finish: () => number;
+      readonly beforeFailure: () => void;
+    };
+
+type RunSetup = (runtime: IntegrationRuntime) => Effect.Effect<SetupRun, unknown>;
 
 export const executeSystemSetup = (
   runtime: IntegrationRuntime,
@@ -1313,46 +1321,51 @@ const setupUnderSystemLock = (input: {
     };
     const unattendedKey = plan.source === 'unattended' ? plan.key : undefined;
     return yield* Effect.gen(function* () {
-      const code = yield* runSetup({
+      const run = yield* runSetup({
         ...runtime,
         spawnSetupDaemon: spawnAsService,
         ...(unattendedKey === undefined
           ? {}
           : { setupUnlockPassphrase: () => Buffer.from(unattendedKey) }),
       });
+      if (run.kind === 'stopped') return run.exitCode;
       const passphrase = captured;
-      if (code !== integrationExitCodes.success || passphrase === undefined) return code;
-      const stop = {
-        stateDirectory: host.paths.stateDirectory,
-        waitMilliseconds: runtime.setupDaemonExitWaitMs ?? daemonExitWaitMs,
-      };
-      const stopRefusal = setupDaemonStopRefusal(stop, yield* stopRecordedDaemon(stop));
-      if (stopRefusal !== undefined) {
-        runtime.stderr.write(`${stopRefusal}\n`);
-        runtime.setExitCode(integrationExitCodes.protocolError);
-        return integrationExitCodes.protocolError;
-      }
-      giveServiceItsFiles(host, accounts);
-      yield* localWork('Enabling the Stendar service', () =>
-        host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]),
-      );
-      const started = yield* localWork('Starting the Stendar service', () =>
-        startSystemService(host, plan.source === 'passphrase' ? passphrase : undefined),
-      );
-      if (started.kind !== 'started') {
-        runtime.stderr.write(
-          `Setup finished, but the Stendar service did not become ready. Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start.\n`,
+      if (passphrase === undefined) return run.finish();
+      return yield* Effect.gen(function* () {
+        const stop = {
+          stateDirectory: host.paths.stateDirectory,
+          waitMilliseconds: runtime.setupDaemonExitWaitMs ?? daemonExitWaitMs,
+        };
+        const stopRefusal = setupDaemonStopRefusal(stop, yield* stopRecordedDaemon(stop));
+        if (stopRefusal !== undefined) {
+          run.beforeFailure();
+          runtime.stderr.write(`${stopRefusal}\n`);
+          runtime.setExitCode(integrationExitCodes.protocolError);
+          return integrationExitCodes.protocolError;
+        }
+        giveServiceItsFiles(host, accounts);
+        yield* localWork('Enabling the Stendar service', () =>
+          host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]),
         );
-        runtime.setExitCode(integrationExitCodes.protocolError);
-        return integrationExitCodes.protocolError;
-      }
-      const sealing =
-        plan.source === 'unattended'
-          ? yield* localWork('Reading how the unlock key is sealed', () => unlockKeySealing(host))
-          : undefined;
-      runtime.stderr.write(systemSetupFinishedMessage(plan.source));
-      if (sealing === 'host-key') runtime.stderr.write(hostKeyOnlyWarning);
-      return code;
+        const started = yield* localWork('Starting the Stendar service', () =>
+          startSystemService(host, plan.source === 'passphrase' ? passphrase : undefined),
+        );
+        if (started.kind !== 'started') {
+          run.beforeFailure();
+          runtime.stderr.write(
+            `Setup finished, but the Stendar service did not become ready. Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start.\n`,
+          );
+          runtime.setExitCode(integrationExitCodes.protocolError);
+          return integrationExitCodes.protocolError;
+        }
+        const sealing =
+          plan.source === 'unattended'
+            ? yield* localWork('Reading how the unlock key is sealed', () => unlockKeySealing(host))
+            : undefined;
+        runtime.stderr.write(systemSetupFinishedMessage(plan.source));
+        if (sealing === 'host-key') runtime.stderr.write(hostKeyOnlyWarning);
+        return run.finish();
+      }).pipe(Effect.onError(() => Effect.sync(run.beforeFailure)));
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {

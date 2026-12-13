@@ -133,6 +133,16 @@ export const createdRequestBeginAnswers: Readonly<Record<string, unknown>> = {
 export const checkWith = (command: string): NextStep =>
   told(`Check whether it took effect with: ${command}.`);
 
+export const lostAnswerError = (answer: LostAnswer): Error =>
+  answer.code === 'CONNECTION_LOST'
+    ? transportLostAfterWrite()
+    : new ClientProtocolError({
+        status: answer.status,
+        code: answer.code,
+        message: 'the request may have been handled before the daemon answered',
+        origin: 'daemon',
+      });
+
 export const outcomeUnknownAt = (
   answer: LostAnswer,
   operationId: string,
@@ -140,15 +150,7 @@ export const outcomeUnknownAt = (
   recoverable: boolean,
 ): InvocationOutcomeUnknown =>
   new InvocationOutcomeUnknown({
-    answer:
-      answer.code === 'CONNECTION_LOST'
-        ? transportLostAfterWrite()
-        : new ClientProtocolError({
-            status: answer.status,
-            code: answer.code,
-            message: 'the request may have been handled before the daemon answered',
-            origin: 'daemon',
-          }),
+    answer: lostAnswerError(answer),
     operationId,
     idempotencyKey: identity?.idempotencyKey,
     recoverable,

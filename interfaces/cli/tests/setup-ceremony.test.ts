@@ -25,6 +25,8 @@ import {
 import { adviceWords } from './advised-commands.js';
 import {
   connectionLostAnswer,
+  lostAnswerError,
+  lostAnswers,
   lostAnswerStatement,
   timedOutAnswer,
   transportLostAfterWrite,
@@ -3230,6 +3232,121 @@ describe('setup and login ceremonies', () => {
     }
   }, 300_000);
 
+  it.each(lostAnswers)(
+    'refuses to report success when the answer to a completion that created recovery codes is lost after it committed with $code, names stendar recovery-codes replace, and that replace then logs in and shows a new set',
+    async (lostAnswer) => {
+      const paths = await layout();
+      const methods: string[] = [];
+      const unseen =
+        'Enrollment completed, but the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace. Those codes were never shown, and the set stays active until you replace it.';
+      try {
+        const lost = await run(
+          [
+            'setup',
+            '--route',
+            'global',
+            '--recovery-codes',
+            'create',
+            '--unlock-secret-fd',
+            unlockFd(),
+            '--automation',
+          ],
+          {
+            env: paths.env,
+            stdin: secretStdin(`${strongPassphrase}\n`),
+            sessionKey: heldKey(),
+            ceremony: async (endpoint, body) => {
+              const result = await openInstallationClient(endpoint).ceremony(body);
+              methods.push(result.method);
+              if (body.method === 'identity.enrollment.complete') throw lostAnswerError(lostAnswer);
+              return result;
+            },
+          },
+        );
+
+        expect(lost.code, lost.err).toBe(2);
+        expect(envelope(lost.out).result).toEqual({
+          kind: 'command-failed',
+          code: 'recovery_codes_not_shown',
+          message: unseen,
+        });
+        expect(methods).toContain('identity.enrollment.receipt');
+        expect(lost.err).toContain(unseen);
+        expect(lost.err).not.toContain('Enrolled.');
+        expect(recoveryCodesIn(lost.err)).toEqual([]);
+
+        const replaced = await run(['recovery-codes', 'replace', '--automation'], {
+          env: paths.env,
+          stdin: secretStdin(`${strongPassphrase}\n`),
+        });
+        expect(replaced.code, replaced.err).toBe(0);
+        expect(JSON.parse(replaced.out)).toEqual({
+          kind: 'recovery-codes-replaced',
+          count: 8,
+          version: 2,
+        });
+        expect(recoveryCodesIn(replaced.err)).toHaveLength(8);
+      } finally {
+        await release(paths);
+      }
+    },
+    300_000,
+  );
+
+  it('still says once that the recovery codes were never shown, names the enrollment record that could not be written, and keeps the enrolled daemon, when the answer to a completion that created recovery codes is lost and the record cannot be written', async () => {
+    const paths = await layout();
+    const recordPath = join(paths.config, 'enrollment-receipt.json');
+    const unseen =
+      'Enrollment completed, but the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace. Those codes were never shown, and the set stays active until you replace it.';
+    const unwritable = `The enrollment record ${recordPath} could not be written (EISDIR). Repair or remove it, then run \`stendar setup --route global --recovery-codes create --unlock-secret-fd <unlock fd> --automation\` again.`;
+    try {
+      const lost = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'create',
+          '--unlock-secret-fd',
+          unlockFd(),
+          '--automation',
+        ],
+        {
+          env: paths.env,
+          stdin: secretStdin(`${strongPassphrase}\n`),
+          sessionKey: heldKey(),
+          ceremony: async (endpoint, body) => {
+            const result = await openInstallationClient(endpoint).ceremony(body);
+            if (body.method === 'identity.enrollment.complete') {
+              await rm(recordPath, { force: true });
+              await mkdir(recordPath);
+              throw lostAnswerError(connectionLostAnswer);
+            }
+            return result;
+          },
+        },
+      );
+
+      expect(lost.code, lost.err).toBe(2);
+      expect(envelope(lost.out).result).toEqual({
+        kind: 'command-failed',
+        code: 'enrollment_record_unwritable',
+        message: `${unwritable} ${unseen}`,
+      });
+      expect(lost.err.split(unseen)).toHaveLength(2);
+      expect(lost.err).toContain(unwritable);
+      expect(lost.err).not.toContain('Enrolled.');
+      expect(recoveryCodesIn(lost.err)).toEqual([]);
+      const running = await run(['daemon', 'status'], {
+        env: paths.env,
+        stdin: new UnreadInput(),
+      });
+      expect(running.out).toContain('"runState":"running"');
+    } finally {
+      await release(paths);
+    }
+  }, 300_000);
+
   it('keeps a human session inside the login process and gives a second process nothing to reuse', async () => {
     const paths = await layout();
     try {
@@ -4350,6 +4467,62 @@ describe("the agent's own computer profile", () => {
       await release(paths);
     }
   }, 180_000);
+
+  it.each(lostAnswers)(
+    'still explains the default policy after a fresh agent-computer enrollment whose answer was lost after it committed with $code, then exits 2 and names stendar recovery-codes replace for the codes it never showed',
+    async (lostAnswer) => {
+      const paths = await layout();
+      try {
+        await writeFile(
+          join(paths.config, 'install-profile.json'),
+          `${JSON.stringify({ version: 'install-profile.v1', profile: 'agent-computer', stateDirectory: paths.state })}\n`,
+        );
+        const setup = await run(
+          [
+            'setup',
+            '--route',
+            'global',
+            '--recovery-codes',
+            'create',
+            '--unlock-secret-fd',
+            unlockFd(),
+            '--automation',
+          ],
+          {
+            env: paths.env,
+            stdin: secretStdin(`${strongPassphrase}\n`),
+            sessionKey: heldKey(),
+            ceremony: async (endpoint, body) => {
+              const result = await openInstallationClient(endpoint).ceremony(body);
+              if (body.method === 'identity.enrollment.complete') throw lostAnswerError(lostAnswer);
+              return result;
+            },
+          },
+        );
+
+        expect(setup.code, setup.err).toBe(2);
+        expect(envelope(setup.out).result).toMatchObject({
+          kind: 'command-failed',
+          code: 'recovery_codes_not_shown',
+        });
+        const notice = setup.err.indexOf(
+          'With the default policy, an eligible proposal waits for your approval unless a standing authorization covers it.',
+        );
+        expect(notice).toBeGreaterThanOrEqual(0);
+        expect(setup.err.indexOf('stendar recovery-codes replace')).toBeGreaterThan(notice);
+
+        const again = await run(setupArgs(), {
+          env: paths.env,
+          stdin: secretStdin(`${strongPassphrase}\n`),
+        });
+        expect(again.code, again.err).toBe(0);
+        expect(envelope(again.out).result).toEqual({ kind: 'initialized' });
+      } finally {
+        await release(paths);
+      }
+    },
+    300_000,
+  );
 
   it('prints no approval notice after a same-user enrollment', async () => {
     const paths = await layout();
