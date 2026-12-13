@@ -15,13 +15,15 @@ import { productionScenarios } from '../src/scenarios/registry.js';
 const firstToken = `stendar_mcp_${'A'.repeat(43)}`;
 const secondToken = `stendar_mcp_${'B'.repeat(43)}`;
 
-const record = (token: string) =>
-  JSON.stringify({
+const record = (token: string) => {
+  const createdAt = Date.now();
+  return JSON.stringify({
     version: 1,
     sha256: createHash('sha256').update(token, 'utf8').digest('hex'),
-    createdAt: '2026-11-23T00:00:00.000Z',
-    expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
+    createdAt: new Date(createdAt).toISOString(),
+    expiresAt: new Date(createdAt + 90 * 24 * 60 * 60 * 1000).toISOString(),
   });
+};
 
 const printed = (token: string, kind: string) => `${token}\n${JSON.stringify({ kind })}\n`;
 

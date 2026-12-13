@@ -1,19 +1,14 @@
 import { createRequire, registerHooks, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-export const testClockAnchor = Date.UTC(2037, 5, 15, 12);
+export const testClockLead = 3653 * 86_400_000;
 
 export const testClockOffsetVariable = 'TEST_CLOCK_OFFSET_MS';
-export const testClockOption = `--require=${JSON.stringify(
-  fileURLToPath(new URL('test-clock-preload.ts', import.meta.url)),
-)}`;
+const testClockPreload = fileURLToPath(new URL('test-clock-preload.ts', import.meta.url));
+export const testClockOption = `--require=${JSON.stringify(testClockPreload)}`;
 
 const systemNowKey = Symbol.for('stendar.test-clock.system-now');
 const offsetKey = Symbol.for('stendar.test-clock.offset');
-const childProcessSpecifiers: ReadonlySet<string> = new Set([
-  'child_process',
-  'node:child_process',
-]);
 
 export const testClockOffset = (): number | undefined => {
   const offset: unknown = Reflect.get(Date, offsetKey);
@@ -35,7 +30,7 @@ const withTestClock = (nodeOptions: string | undefined): string =>
 export const anchorTestClock = (env: NodeJS.ProcessEnv): (() => void) => {
   const original = { nodeOptions: env.NODE_OPTIONS, offset: env[testClockOffsetVariable] };
   env.NODE_OPTIONS = withTestClock(original.nodeOptions);
-  env[testClockOffsetVariable] = String(testClockOffset() ?? testClockAnchor - systemNow());
+  env[testClockOffsetVariable] = String(testClockLead);
   return () => {
     for (const [name, value] of [
       ['NODE_OPTIONS', original.nodeOptions],
@@ -66,23 +61,31 @@ const withClockPairs = (pairs: readonly unknown[], offset: string): readonly unk
   ];
 };
 
-const withClockEnvironment = (argument: unknown, offset: string): unknown => {
-  if (
-    typeof argument !== 'object' ||
-    argument === null ||
-    Array.isArray(argument) ||
-    !('env' in argument) ||
-    typeof argument.env !== 'object' ||
-    argument.env === null
-  ) {
-    return argument;
-  }
-  const env: Readonly<Record<string, unknown>> = { ...argument.env };
-  const nodeOptions = typeof env.NODE_OPTIONS === 'string' ? env.NODE_OPTIONS : undefined;
+const clockEnvironment = (env: object, offset: string): Record<string, unknown> => {
+  const nodeOptions: unknown = Reflect.get(env, 'NODE_OPTIONS');
   return {
-    ...argument,
-    env: { ...env, NODE_OPTIONS: withTestClock(nodeOptions), [testClockOffsetVariable]: offset },
+    ...env,
+    NODE_OPTIONS: withTestClock(typeof nodeOptions === 'string' ? nodeOptions : undefined),
+    [testClockOffsetVariable]: offset,
   };
+};
+
+const withClockInProcessEnvironment = <Result>(offset: string, run: () => Result): Result => {
+  const restore = anchorTestClock(process.env);
+  process.env[testClockOffsetVariable] = offset;
+  try {
+    return run();
+  } finally {
+    restore();
+  }
+};
+
+const isOptions = (argument: unknown): argument is object =>
+  typeof argument === 'object' && argument !== null && !Array.isArray(argument);
+
+const givenEnvironment = (options: unknown): object | undefined => {
+  const env: unknown = isOptions(options) ? Reflect.get(options, 'env') : undefined;
+  return typeof env === 'object' && env !== null ? env : undefined;
 };
 
 const runWithTestClock = (module: object, name: string, offset: string): void => {
@@ -95,10 +98,21 @@ const runWithTestClock = (module: object, name: string, offset: string): void =>
     name,
     new Proxy(run, {
       apply: (target, receiver, call: unknown[]): unknown => {
+        const at = call.findIndex((argument, index) => index > 0 && isOptions(argument));
+        const options: unknown = at === -1 ? undefined : call[at];
+        const env = givenEnvironment(options);
+        if (env === undefined || !isOptions(options)) {
+          return withClockInProcessEnvironment(offset, (): unknown => {
+            const result: unknown = Reflect.apply(target, receiver, call);
+            return result;
+          });
+        }
         const result: unknown = Reflect.apply(
           target,
           receiver,
-          call.map((argument) => withClockEnvironment(argument, offset)),
+          call.map((argument, index) =>
+            index === at ? { ...options, env: clockEnvironment(env, offset) } : argument,
+          ),
         );
         return result;
       },
@@ -182,14 +196,78 @@ const patchChildProcess = (offset: string): void => {
   syncBuiltinESMExports();
 };
 
+const patchWorkerThreads = (offset: string): void => {
+  const workerThreads: unknown = createRequire(import.meta.url)('node:worker_threads');
+  const worker: unknown =
+    typeof workerThreads === 'object' && workerThreads !== null
+      ? Reflect.get(workerThreads, 'Worker')
+      : undefined;
+  const sharedEnvironment: unknown =
+    typeof workerThreads === 'object' && workerThreads !== null
+      ? Reflect.get(workerThreads, 'SHARE_ENV')
+      : undefined;
+  if (typeof workerThreads !== 'object' || workerThreads === null || typeof worker !== 'function') {
+    throw new Error('Node no longer exports worker_threads.Worker.');
+  }
+  Reflect.set(
+    workerThreads,
+    'Worker',
+    new Proxy(worker, {
+      construct: (target, call: unknown[], newTarget): object => {
+        const [source, options] = call;
+        const given: object = isOptions(options) ? options : {};
+        const env: unknown = Reflect.get(given, 'env');
+        if (env !== undefined && env === sharedEnvironment) {
+          throw new Error(
+            'A worker that shares its environment cannot run on the test clock. Give it its own environment.',
+          );
+        }
+        const execArgv: unknown = Reflect.get(given, 'execArgv');
+        const inherited: readonly unknown[] = Array.isArray(execArgv) ? execArgv : process.execArgv;
+        const explicit = givenEnvironment(given);
+        const start = (): unknown => {
+          const started: unknown = Reflect.construct(
+            target,
+            [
+              source,
+              {
+                ...given,
+                ...(explicit === undefined ? {} : { env: clockEnvironment(explicit, offset) }),
+                execArgv: [...inherited, '--require', testClockPreload],
+              },
+            ],
+            newTarget,
+          );
+          return started;
+        };
+        const made =
+          explicit === undefined ? withClockInProcessEnvironment(offset, start) : start();
+        if (typeof made !== 'object' || made === null) {
+          throw new Error('The test clock could not construct a worker.');
+        }
+        return made;
+      },
+    }),
+  );
+  syncBuiltinESMExports();
+};
+
+const patches: ReadonlyMap<string, (offset: string) => void> = new Map([
+  ['child_process', patchChildProcess],
+  ['node:child_process', patchChildProcess],
+  ['worker_threads', patchWorkerThreads],
+  ['node:worker_threads', patchWorkerThreads],
+]);
+
 const carryToChildren = (offset: string): void => {
-  let patched = false;
+  const patched = new Set<(offset: string) => void>();
   registerHooks({
     resolve: (specifier, context, nextResolve) => {
       const resolved = nextResolve(specifier, context);
-      if (!patched && childProcessSpecifiers.has(specifier)) {
-        patched = true;
-        patchChildProcess(offset);
+      const patch = patches.get(specifier);
+      if (patch !== undefined && !patched.has(patch)) {
+        patched.add(patch);
+        patch(offset);
       }
       return resolved;
     },

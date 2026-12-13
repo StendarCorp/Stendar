@@ -71,4 +71,8 @@ export STENDAR_VERIFY_SCRATCH="$SCRATCH_ROOT"
 export STENDAR_VERIFY_EVIDENCE_ROOT="$EVIDENCE_ROOT"
 export STENDAR_VERIFY_SUPPRESS_MARKER=1
 export STENDAR_VERIFY_RELEASE_SCRATCH=0
-node "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
+if [[ "${STENDAR_VERIFY_BUILD:-}" == installed ]]; then
+  node "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
+else
+  node "$ROOT/tests/run-on-test-clock.ts" "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
+fi

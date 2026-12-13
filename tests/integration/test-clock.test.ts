@@ -1,11 +1,14 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { SHARE_ENV, Worker } from 'node:worker_threads';
 import { Clock, Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { buildComposedDaemonChildEnv } from '../../interfaces/cli/src/integration/child-env.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
 import {
   anchorTestClock,
   systemNow,
-  testClockAnchor,
+  testClockLead,
   testClockOffset,
   testClockOffsetVariable,
   testClockOption,
@@ -13,18 +16,39 @@ import {
 
 const dayMilliseconds = 86_400_000;
 
-const anchoredYear = new Date(testClockAnchor).getUTCFullYear();
+const runner = fileURLToPath(new URL('../run-on-test-clock.ts', import.meta.url));
 
-const grandchildYear = [
+const printYear = 'console.log(new Date().getUTCFullYear())';
+
+const printYearAndChildYear = [
   "const { spawnSync } = require('node:child_process');",
-  "const grandchild = spawnSync(process.execPath, ['-e', 'console.log(new Date().getUTCFullYear())'], { env: {}, encoding: 'utf8' });",
+  `const grandchild = spawnSync(process.execPath, ['-e', ${JSON.stringify(printYear)}], { env: {}, encoding: 'utf8' });`,
   'console.log(`${String(new Date().getUTCFullYear())} ${grandchild.stdout.trim()}`);',
 ].join('\n');
 
+const shiftedYear = (): string => String(new Date(systemNow() + testClockLead).getUTCFullYear());
+
+const workerReport = (options: ConstructorParameters<typeof Worker>[1]): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const worker = new Worker(
+      [
+        "const { parentPort } = require('node:worker_threads');",
+        "const { execFileSync } = require('node:child_process');",
+        `const child = String(execFileSync(process.execPath, ['-e', ${JSON.stringify(printYear)}])).trim();`,
+        'parentPort.postMessage(`${String(new Date().getUTCFullYear())} ${child}`);',
+      ].join('\n'),
+      { ...options, eval: true },
+    );
+    worker.once('message', (message: unknown) => {
+      void worker.terminate();
+      resolve(String(message));
+    });
+    worker.once('error', reject);
+  });
+
 describe('the test clock every test process runs on', () => {
-  it('moves Date.now, new Date() and the Effect clock to the anchor while keeping real elapsed time', () => {
-    const offset = testClockOffset();
-    expect(offset).toBeTypeOf('number');
+  it('runs Date.now, new Date() and the Effect clock ten years ahead of the system clock while real time keeps passing', () => {
+    expect(testClockOffset()).toBe(testClockLead);
     const before = systemNow();
     const shifted = [
       Date.now(),
@@ -33,9 +57,8 @@ describe('the test clock every test process runs on', () => {
     ];
     const after = systemNow();
     for (const reading of shifted) {
-      expect(reading).toBeGreaterThanOrEqual(before + (offset ?? 0));
-      expect(reading).toBeLessThanOrEqual(after + (offset ?? 0));
-      expect(reading).toBeGreaterThanOrEqual(testClockAnchor);
+      expect(reading).toBeGreaterThanOrEqual(before + testClockLead);
+      expect(reading).toBeLessThanOrEqual(after + testClockLead);
     }
   });
 
@@ -43,7 +66,7 @@ describe('the test clock every test process runs on', () => {
     expect(new Date(0).toISOString()).toBe('1970-01-01T00:00:00.000Z');
     expect(new Date('2027-01-01T00:00:00.000Z').getTime()).toBe(Date.UTC(2027, 0, 1));
     expect(Date.parse('2030-05-06T07:08:09.000Z')).toBe(Date.UTC(2030, 4, 6, 7, 8, 9));
-    expect(new Date(2031, 1, 2)).toBeInstanceOf(Date);
+    expect(new Date(Date.UTC(2031, 1, 2)).toISOString()).toBe('2031-02-02T00:00:00.000Z');
   });
 
   it('lets a test that replaces Date.now control what Date.now returns', () => {
@@ -51,29 +74,59 @@ describe('the test clock every test process runs on', () => {
     expect(Date.now()).toBe(5);
   });
 
-  it('makes every calendar date before the anchor, January 1 2027 included, already past for code under test', () => {
+  it('makes every date in the next nine years, January 1 2027 included, already past for code under test', () => {
     expect(Date.parse('2027-01-01T00:00:00.000Z')).toBeLessThan(Date.now());
-    expect(new Date(systemNow() + 365 * dayMilliseconds).getTime()).toBeLessThan(Date.now());
+    expect(systemNow() + 9 * 365 * dayMilliseconds).toBeLessThan(Date.now());
     expect(new Date(Date.now() + dayMilliseconds).getTime()).toBeGreaterThan(Date.now());
   });
 
   it('reaches a child started with the daemon environment the CLI builds and its own child started with an empty environment', () => {
-    const run = spawnSync(process.execPath, ['-e', grandchildYear], {
+    const run = spawnSync(process.execPath, ['-e', printYearAndChildYear], {
       env: buildComposedDaemonChildEnv(process.env),
       encoding: 'utf8',
     });
     expect(run.stderr).toBe('');
-    expect(run.stdout.trim()).toBe(`${String(anchoredYear)} ${String(anchoredYear)}`);
+    expect(run.stdout.trim()).toBe(`${shiftedYear()} ${shiftedYear()}`);
   });
 
-  it('anchors a nested run to the same offset with a single clock option, whatever the parent run already set', () => {
+  it('reaches a child started by each synchronous call with no options, options without an environment, or an explicit environment', () => {
+    const command = `"${process.execPath}" -e "${printYear}"`;
+    const years = [
+      execFileSync(process.execPath, ['-e', printYear]),
+      execFileSync(process.execPath, ['-e', printYear], { encoding: 'utf8' }),
+      execFileSync(process.execPath, ['-e', printYear], { env: isolatedChildEnvironment() }),
+      spawnSync(process.execPath, ['-e', printYear]).stdout,
+      spawnSync(process.execPath, ['-e', printYear], { env: undefined }).stdout,
+      execSync(command),
+      execSync(command, { encoding: 'utf8' }),
+      execSync(command, { env: isolatedChildEnvironment() }),
+    ].map((output) => String(output).trim());
+    expect(years).toEqual(Array.from({ length: 8 }, shiftedYear));
+    expect(process.env.NODE_OPTIONS ?? '').not.toContain(testClockOption);
+    expect(process.env[testClockOffsetVariable]).toBeUndefined();
+  });
+
+  it('reaches a worker thread and the child it starts, with an inherited or an explicit environment', async () => {
+    await expect(workerReport({})).resolves.toBe(`${shiftedYear()} ${shiftedYear()}`);
+    await expect(workerReport({ env: isolatedChildEnvironment() })).resolves.toBe(
+      `${shiftedYear()} ${shiftedYear()}`,
+    );
+  });
+
+  it('refuses a worker thread that shares its environment, because its settings would leave the test process', () => {
+    expect(() => new Worker('0', { eval: true, env: SHARE_ENV })).toThrow(
+      'A worker that shares its environment cannot run on the test clock.',
+    );
+  });
+
+  it('sets the same lead with a single clock option in a nested run, and restore puts back what the parent set', () => {
     const env: NodeJS.ProcessEnv = {
       NODE_OPTIONS: `--max-old-space-size=4096 ${testClockOption}`,
       [testClockOffsetVariable]: '1',
     };
     const restore = anchorTestClock(env);
     expect(env.NODE_OPTIONS).toBe(`--max-old-space-size=4096 ${testClockOption}`);
-    expect(env[testClockOffsetVariable]).toBe(String(testClockOffset()));
+    expect(env[testClockOffsetVariable]).toBe(String(testClockLead));
     restore();
     expect(env).toEqual({
       NODE_OPTIONS: `--max-old-space-size=4096 ${testClockOption}`,
@@ -81,8 +134,37 @@ describe('the test clock every test process runs on', () => {
     });
   });
 
-  it('hides its own settings from the environment of every process it runs in', () => {
+  it('starts a script on the test clock from an environment without it, and exits with the status the script exits with', () => {
+    const run = spawnSync(
+      '/usr/bin/env',
+      [
+        '-u',
+        'NODE_OPTIONS',
+        '-u',
+        testClockOffsetVariable,
+        process.execPath,
+        runner,
+        '-e',
+        `${printYear}; process.exitCode = 3`,
+      ],
+      { env: isolatedChildEnvironment(), encoding: 'utf8' },
+    );
+    expect(run.stderr).toBe('');
+    expect(run.stdout.trim()).toBe(shiftedYear());
+    expect(run.status).toBe(3);
+  });
+
+  it('hides its own settings from process.env in the test process and in a child it starts', () => {
     expect(process.env.NODE_OPTIONS ?? '').not.toContain(testClockOption);
     expect(process.env[testClockOffsetVariable]).toBeUndefined();
+    const seen = execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `console.log(JSON.stringify([process.env.NODE_OPTIONS ?? '', process.env.${testClockOffsetVariable} ?? '']))`,
+      ],
+      { env: isolatedChildEnvironment(), encoding: 'utf8' },
+    );
+    expect(JSON.parse(seen)).toEqual(['', '']);
   });
 });
