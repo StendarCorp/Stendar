@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { reasonedOwners, ruleSettings } from '../rule-owners.js';
-import { lintWorkspaceFixture } from '../workspace-fixture.js';
+import { lintAsWorkspaceFile, lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'time-policy(owned-timers)';
@@ -216,6 +216,25 @@ const fixedExpiries = [
     'a fixed date moved by a fixed duration',
     ['export const proposal = { expiresAt: Date.UTC(2027, 0, 1) + 86_400_000 };'],
   ],
+  [
+    'a constant read twice in one expression',
+    [
+      'const day = 86_400_000;',
+      'export const proposal = { expiresAt: Date.UTC(2027, 0, 1) + day + day };',
+    ],
+  ],
+  [
+    'either branch of a conditional',
+    [
+      "export const proposal = { expiresAt: process.env.LATE === undefined ? '2027-01-01T00:00:00.000Z' : '2028-01-01T00:00:00.000Z' };",
+    ],
+  ],
+  [
+    'one branch of a conditional whose other branch reads the clock',
+    [
+      "export const proposal = { expiresAt: process.env.LATE === undefined ? new Date(Date.now() + 1000).toISOString() : '2027-01-01T00:00:00.000Z' };",
+    ],
+  ],
   ['a quoted notAfter key', ["export const window = { 'notAfter': '2027-01-01' };"]],
   ['a validUntil key', ["export const window = { validUntil: '2027-01-01T00:00:00Z' };"]],
 ] as const;
@@ -236,8 +255,32 @@ const daemonEdges = [
 
 const fixtureProposal = [
   "export const proposal = { displayName: 'agent', expiresAt: '2027-01-01T00:00:00.000Z' };",
+  "export const label = 'agent';",
   '',
 ].join('\n');
+
+const fixtureDates = "export const yearEnd = '2027-01-01T00:00:00.000Z';\n";
+
+const importedDates = [
+  [
+    'a renamed named import',
+    ["import { yearEnd as end } from './dates.js';", 'export const proposal = { expiresAt: end };'],
+    {},
+  ],
+  [
+    'a namespace import',
+    [
+      "import * as dates from './dates.js';",
+      'export const proposal = { expiresAt: dates.yearEnd };',
+    ],
+    {},
+  ],
+  [
+    'a module that re-exports it',
+    ["import { yearEnd } from './shelf.js';", 'export const proposal = { expiresAt: yearEnd };'],
+    { 'shelf.ts': "export { yearEnd } from './dates.js';\n" },
+  ],
+] as const;
 
 describe('integration: expiries in tests that reach a running daemon', () => {
   it.each(fixedExpiries)(
@@ -276,6 +319,20 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     expect(result.hits, result.output).toBe(1);
   });
 
+  it.each(importedDates)(
+    'rejects a fixed date that a daemon test gives an expiry through %s of a neutrally named constant',
+    (_name, lines, extra) => {
+      const result = lintLiveClock({
+        'issuing.ts': reachingDaemon(lines),
+        'dates.ts': fixtureDates,
+        ...extra,
+      });
+      expect(result.status, result.output).toBe(1);
+      expect(result.hits, result.output).toBe(1);
+      expect(result.output).toContain('Leave the expiry out');
+    },
+  );
+
   it('rejects a daemon test that imports its issuance proposal from a fixture with a fixed expiry, at that import', () => {
     const result = lintLiveClock({
       'issuing.ts': reachingDaemon([
@@ -286,7 +343,71 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     });
     expect(result.status, result.output).toBe(1);
     expect(result.hits, result.output).toBe(1);
-    expect(result.output).toContain('proposal.ts, which this test imports');
+    expect(result.output).toContain('proposal.ts, which this test uses through this import');
+  });
+
+  it('rejects a daemon test whose imported fixture function builds a proposal from a fixed expiry the fixture keeps unexported', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import { makeProposal } from './builder.js';",
+        'export const issued = makeProposal();',
+      ]),
+      'builder.ts': [
+        "const base = { displayName: 'agent', expiresAt: '2027-01-01T00:00:00.000Z' };",
+        'export const makeProposal = () => ({ ...base });',
+        '',
+      ].join('\n'),
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('builder.ts, which this test uses through this import');
+  });
+
+  it('accepts a daemon test that imports only an unrelated value from a fixture that also holds a fixed-expiry proposal', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import { label } from './proposal.js';",
+        'export const issued = { displayName: label };',
+      ]),
+      'proposal.ts': fixtureProposal,
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a constant that refers back to itself without failing the lint', () => {
+    const result = lintLiveClock({
+      'module.ts': reachingDaemon([
+        'const first: string = second;',
+        'const second: string = first;',
+        'export const proposal = { expiresAt: first };',
+      ]),
+    });
+    expect(result.hits, result.output).toBe(0);
+    expect(result.output).not.toContain('RangeError');
+  });
+
+  it('still checks a file on the fixed-date list once it reaches a running daemon', () => {
+    const result = lintAsWorkspaceFile({
+      path: 'apps/local-runtime/tests/fixtures/redesign/m2-lineage.ts',
+      source: [
+        "import { startInProcessDaemon } from '../../redesign/composition-harness.js';",
+        'export const start = startInProcessDaemon;',
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.output.split(liveClockRule).length - 1, result.output).toBe(1);
+  });
+
+  it('accepts the fixed dates of a file on the fixed-date list when a daemon test uses that file', () => {
+    const result = lintLiveClock({
+      'migrating.ts': reachingDaemon([
+        "import { createM2Lineage } from '../../fixtures/redesign/m2-lineage.js';",
+        'export const lineage = createM2Lineage;',
+      ]),
+    });
+    expect(result.status, result.output).toBe(0);
   });
 
   it('accepts the same fixed-expiry fixture when only a test that reaches no daemon imports it', () => {
@@ -311,6 +432,7 @@ describe('integration: expiries in tests that reach a running daemon', () => {
         'export const duration = { expiresInSeconds: 3600 };',
         "export const defaulted = { displayName: 'agent' };",
         "export const issued = { issuedAt: '2027-01-01T00:00:00.000Z' };",
+        'export const either = { expiresAt: process.env.LATE === undefined ? new Date(Date.now() + 1000).toISOString() : new Date(Date.now() + 2000).toISOString() };',
       ]),
     });
     expect(result.status, result.output).toBe(0);

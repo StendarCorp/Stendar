@@ -1016,10 +1016,6 @@
               {
                 "path": "apps/local-runtime/tests/fixtures/redesign/m2-lineage.ts",
                 "reason": "Holds rows an earlier release wrote, with digests over their exact text, which the migrations under test copy unchanged."
-              },
-              {
-                "path": "apps/local-runtime/tests/redesign/messaging-channel.test.ts",
-                "reason": "Runs the daemon on an injected trusted clock set to the fixed start time."
               }
             ]
           }
@@ -1066,8 +1062,8 @@
                 "reason": "holds real overlap windows so a limiter that admits too many recovery calls shows up, and waits a set time to show verification derives nothing"
               },
               {
-                "path": "apps/local-runtime/tests/redesign/messaging-channel.test.ts",
-                "reason": "polls a running daemon for messaging state and delays fixture Telegram polls"
+                "path": "apps/local-runtime/tests/redesign/messaging-daemon.test.ts",
+                "reason": "polls a running daemon for messaging state"
               },
               {
                 "path": "apps/local-runtime/tests/redesign/provider-http-transport.test.ts",
@@ -1076,6 +1072,10 @@
               {
                 "path": "apps/local-runtime/tests/redesign/sqlite-product-database.test.ts",
                 "reason": "holds a transaction open for a set time so a concurrent one overlaps it"
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/telegram-world.ts",
+                "reason": "delays an empty fixture Telegram poll so a running daemon's poll loop waits between polls"
               },
               {
                 "path": "apps/phone-page/tests/paired-link.test.ts",

@@ -13,15 +13,6 @@ interface FixedExpiry extends Span {
   readonly key: string;
 }
 
-interface ValueImport extends Span {
-  readonly file: string;
-}
-
-interface ModuleFacts {
-  readonly valueImports: readonly ValueImport[];
-  readonly fixedExpiries: readonly FixedExpiry[];
-}
-
 interface ImportedExpiry {
   readonly at: Span;
   readonly file: string;
@@ -33,10 +24,35 @@ export interface LiveClockFindings {
   readonly imported: readonly ImportedExpiry[];
 }
 
+export interface ClockLists {
+  readonly liveClocks: JsonValue | undefined;
+  readonly fixedDates: JsonValue | undefined;
+}
+
 type Value =
   | { readonly kind: 'fixed' }
   | { readonly kind: 'static'; readonly value: string | number }
   | { readonly kind: 'unknown' };
+
+type Binding =
+  | { readonly kind: 'declaration'; readonly node: ts.Node }
+  | {
+      readonly kind: 'import';
+      readonly file: string;
+      readonly name: string;
+      readonly statement: ts.ImportDeclaration;
+    };
+
+interface Holder {
+  readonly file: string;
+  readonly node: ts.Node;
+}
+
+interface ModuleFacts {
+  readonly source: ts.SourceFile;
+  readonly valueImports: readonly string[];
+  readonly fixedExpiries: readonly FixedExpiry[];
+}
 
 const expiryKey = /expir|^notAfter$|^validUntil$/iu;
 const calendarDate = /^\d{4}-\d{2}-\d{2}(?:T|$)/u;
@@ -44,12 +60,23 @@ const testPath = /(?:^|[/\\])tests[/\\]/u;
 const unknown: Value = { kind: 'unknown' };
 const fixed: Value = { kind: 'fixed' };
 const dateFactories: ReadonlySet<string> = new Set(['Date.UTC', 'Date.parse']);
+const everyExport = '*';
 
+const sourceCache = new Map<string, ts.SourceFile | undefined>();
 const factsCache = new Map<string, ModuleFacts | undefined>();
 
 function testModule(specifier: string, importer: string): string | undefined {
   const file = importedSourceFile(specifier, importer);
   return file !== undefined && testPath.test(file) ? file : undefined;
+}
+
+function sourceOf(file: string): ts.SourceFile | undefined {
+  if (!sourceCache.has(file))
+    sourceCache.set(
+      file,
+      existsSync(file) ? parseScript(file, readFileSync(file, 'utf8')) : undefined,
+    );
+  return sourceCache.get(file);
 }
 
 function typeOnlyImport(node: ts.ImportDeclaration): boolean {
@@ -77,25 +104,23 @@ function typeOnlyExport(node: ts.ExportDeclaration): boolean {
   );
 }
 
+function stringSpecifier(node: ts.Expression | undefined): string | undefined {
+  return node !== undefined && ts.isStringLiteralLike(node) ? node.text : undefined;
+}
+
 function moduleSpecifierOf(node: ts.Node): string | undefined {
   if (ts.isImportDeclaration(node) && !typeOnlyImport(node))
-    return ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : undefined;
+    return stringSpecifier(node.moduleSpecifier);
   if (ts.isExportDeclaration(node) && !typeOnlyExport(node))
-    return node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)
-      ? node.moduleSpecifier.text
-      : undefined;
+    return stringSpecifier(node.moduleSpecifier);
   if (
     ts.isImportEqualsDeclaration(node) &&
     !node.isTypeOnly &&
     ts.isExternalModuleReference(node.moduleReference)
   )
-    return ts.isStringLiteral(node.moduleReference.expression)
-      ? node.moduleReference.expression.text
-      : undefined;
-  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-    const [first] = node.arguments;
-    return first !== undefined && ts.isStringLiteralLike(first) ? first.text : undefined;
-  }
+    return stringSpecifier(node.moduleReference.expression);
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
+    return stringSpecifier(node.arguments[0]);
   return undefined;
 }
 
@@ -112,40 +137,43 @@ function bindsName(binding: ts.BindingName, name: string): boolean {
   );
 }
 
-function importsName(clause: ts.ImportClause, name: string): boolean {
-  if (clause.name?.text === name) return true;
+function importedName(clause: ts.ImportClause, name: string): string | undefined {
+  if (clause.name?.text === name) return 'default';
   const bindings = clause.namedBindings;
-  if (bindings === undefined) return false;
-  return ts.isNamespaceImport(bindings)
-    ? bindings.name.text === name
-    : bindings.elements.some((element) => element.name.text === name);
+  if (bindings === undefined) return undefined;
+  if (ts.isNamespaceImport(bindings)) return bindings.name.text === name ? everyExport : undefined;
+  const element = bindings.elements.find((candidate) => candidate.name.text === name);
+  if (element === undefined) return undefined;
+  return element.isTypeOnly ? undefined : (element.propertyName ?? element.name).text;
 }
 
-function declaresName(node: ts.Node, name: string): 'const' | 'other' | undefined {
-  if (ts.isVariableStatement(node)) {
-    const declaration = node.declarationList.declarations.find((candidate) =>
+function statementBinding(statement: ts.Statement, name: string): Binding | 'shadowed' | undefined {
+  if (ts.isVariableStatement(statement)) {
+    const declaration = statement.declarationList.declarations.find((candidate) =>
       bindsName(candidate.name, name),
     );
-    if (declaration === undefined) return undefined;
-    return ts.isIdentifier(declaration.name) &&
-      (node.declarationList.flags & ts.NodeFlags.Const) !== 0
-      ? 'const'
-      : 'other';
+    return declaration === undefined ? undefined : { kind: 'declaration', node: declaration };
   }
   if (
-    (ts.isFunctionDeclaration(node) ||
-      ts.isClassDeclaration(node) ||
-      ts.isEnumDeclaration(node) ||
-      ts.isModuleDeclaration(node)) &&
-    node.name !== undefined &&
-    ts.isIdentifier(node.name) &&
-    node.name.text === name
+    (ts.isFunctionDeclaration(statement) ||
+      ts.isClassDeclaration(statement) ||
+      ts.isEnumDeclaration(statement)) &&
+    statement.name?.text === name
   )
-    return 'other';
-  if (ts.isImportDeclaration(node) && node.importClause !== undefined)
-    return importsName(node.importClause, name) ? 'other' : undefined;
-  if (ts.isImportEqualsDeclaration(node) && node.name.text === name) return 'other';
-  return undefined;
+    return { kind: 'declaration', node: statement };
+  if (ts.isModuleDeclaration(statement) && ts.isIdentifier(statement.name))
+    return statement.name.text === name ? 'shadowed' : undefined;
+  if (ts.isImportEqualsDeclaration(statement))
+    return statement.name.text === name ? 'shadowed' : undefined;
+  if (!ts.isImportDeclaration(statement) || statement.importClause === undefined) return undefined;
+  const imported = importedName(statement.importClause, name);
+  if (imported === undefined) return undefined;
+  const specifier = stringSpecifier(statement.moduleSpecifier);
+  const file =
+    specifier === undefined ? undefined : testModule(specifier, statement.getSourceFile().fileName);
+  return file === undefined || typeOnlyImport(statement)
+    ? 'shadowed'
+    : { kind: 'import', file, name: imported, statement };
 }
 
 function shadows(scope: ts.Node, name: string): boolean {
@@ -161,29 +189,115 @@ function shadows(scope: ts.Node, name: string): boolean {
   );
 }
 
-function constInitializer(identifier: ts.Identifier): ts.VariableDeclaration | undefined {
+function scopeStatements(scope: ts.Node): readonly ts.Statement[] {
+  if (
+    ts.isSourceFile(scope) ||
+    ts.isBlock(scope) ||
+    ts.isModuleBlock(scope) ||
+    ts.isCaseClause(scope) ||
+    ts.isDefaultClause(scope)
+  )
+    return scope.statements;
+  return [];
+}
+
+function bindingOf(identifier: ts.Identifier): Binding | undefined {
   const name = identifier.text;
   for (let scope: ts.Node | undefined = identifier.parent; scope !== undefined; ) {
     if (shadows(scope, name)) return undefined;
-    const statements =
-      ts.isSourceFile(scope) ||
-      ts.isBlock(scope) ||
-      ts.isModuleBlock(scope) ||
-      ts.isCaseClause(scope) ||
-      ts.isDefaultClause(scope)
-        ? scope.statements
-        : undefined;
-    for (const statement of statements ?? []) {
-      const declared = declaresName(statement, name);
-      if (declared === 'other') return undefined;
-      if (declared === 'const' && ts.isVariableStatement(statement))
-        return statement.declarationList.declarations.find((declaration) =>
-          bindsName(declaration.name, name),
-        );
+    for (const statement of scopeStatements(scope)) {
+      const binding = statementBinding(statement, name);
+      if (binding === 'shadowed') return undefined;
+      if (binding !== undefined) return binding;
     }
     scope = scope.parent;
   }
   return undefined;
+}
+
+function constDeclaration(node: ts.Node): ts.VariableDeclaration | undefined {
+  return ts.isVariableDeclaration(node) &&
+    ts.isIdentifier(node.name) &&
+    ts.isVariableDeclarationList(node.parent) &&
+    (node.parent.flags & ts.NodeFlags.Const) !== 0
+    ? node
+    : undefined;
+}
+
+function exported(node: ts.Statement): boolean {
+  return (
+    ts.canHaveModifiers(node) &&
+    (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+  );
+}
+
+function exportTarget(file: string, name: string, visited: Set<string>): Holder | undefined {
+  const key = `${file}\u0000${name}`;
+  const source = sourceOf(file);
+  if (source === undefined || visited.has(key)) return undefined;
+  visited.add(key);
+  const local = (localName: string): Holder | undefined => {
+    for (const statement of source.statements) {
+      const binding = statementBinding(statement, localName);
+      if (binding === 'shadowed') return undefined;
+      if (binding?.kind === 'declaration') return { file, node: binding.node };
+      if (binding?.kind === 'import') return exportTarget(binding.file, binding.name, visited);
+    }
+    return undefined;
+  };
+  const starTargets: string[] = [];
+  for (const statement of source.statements) {
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals && name === 'default')
+      return { file, node: statement.expression };
+    if (exported(statement)) {
+      const binding = statementBinding(statement, name);
+      if (binding !== undefined && binding !== 'shadowed' && binding.kind === 'declaration')
+        return { file, node: binding.node };
+    }
+    if (!ts.isExportDeclaration(statement) || typeOnlyExport(statement)) continue;
+    const specifier = stringSpecifier(statement.moduleSpecifier);
+    const from = specifier === undefined ? undefined : testModule(specifier, file);
+    const clause = statement.exportClause;
+    if (clause === undefined) {
+      if (from !== undefined && name !== 'default') starTargets.push(from);
+      continue;
+    }
+    if (!ts.isNamedExports(clause)) continue;
+    const element = clause.elements.find(
+      (candidate) => !candidate.isTypeOnly && candidate.name.text === name,
+    );
+    if (element === undefined) continue;
+    const original = (element.propertyName ?? element.name).text;
+    if (specifier === undefined) return local(original);
+    return from === undefined ? undefined : exportTarget(from, original, visited);
+  }
+  for (const from of starTargets) {
+    const target = exportTarget(from, name, visited);
+    if (target !== undefined) return target;
+  }
+  return undefined;
+}
+
+function exportedNames(file: string): readonly string[] {
+  const source = sourceOf(file);
+  if (source === undefined) return [];
+  return source.statements.flatMap((statement): string[] => {
+    if (ts.isExportAssignment(statement)) return ['default'];
+    if (ts.isExportDeclaration(statement) && statement.exportClause === undefined) return [];
+    if (ts.isExportDeclaration(statement))
+      return statement.exportClause !== undefined && ts.isNamedExports(statement.exportClause)
+        ? statement.exportClause.elements.map((element) => element.name.text)
+        : [];
+    if (!exported(statement)) return [];
+    if (ts.isVariableStatement(statement))
+      return statement.declarationList.declarations.flatMap((declaration) =>
+        ts.isIdentifier(declaration.name) ? [declaration.name.text] : [],
+      );
+    return (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
+      statement.name !== undefined
+      ? [statement.name.text]
+      : [];
+  });
 }
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -209,6 +323,13 @@ function calleePath(node: ts.Expression): string | undefined {
   return undefined;
 }
 
+function pinned(value: Value): boolean {
+  return (
+    value.kind === 'fixed' ||
+    (value.kind === 'static' && typeof value.value === 'string' && calendarDate.test(value.value))
+  );
+}
+
 function combine(values: readonly Value[], join: (parts: readonly (string | number)[]) => Value) {
   if (values.some((value) => value.kind === 'unknown')) return unknown;
   if (values.some((value) => value.kind === 'fixed')) return fixed;
@@ -228,125 +349,158 @@ function arithmetic(operator: ts.SyntaxKind, left: string | number, right: strin
   return unknown;
 }
 
-function dateConstruction(args: readonly ts.Expression[], seen: Set<ts.Node>): Value {
-  if (args.length === 0) return unknown;
-  return combine(
-    args.map((arg) => evaluate(arg, seen)),
-    () => fixed,
-  );
-}
+class Evaluator {
+  private readonly active = new Set<ts.Node>();
 
-function evaluate(node: ts.Expression, seen: Set<ts.Node>): Value {
-  const expression = unwrap(node);
-  if (ts.isStringLiteralLike(expression)) return { kind: 'static', value: expression.text };
-  if (ts.isNumericLiteral(expression)) return { kind: 'static', value: Number(expression.text) };
-  if (ts.isPrefixUnaryExpression(expression)) {
-    const operand = evaluate(expression.operand, seen);
+  private readonly lists: ClockLists;
+
+  constructor(lists: ClockLists) {
+    this.lists = lists;
+  }
+
+  value(node: ts.Expression): Value {
+    const expression = unwrap(node);
+    if (ts.isStringLiteralLike(expression)) return { kind: 'static', value: expression.text };
+    if (ts.isNumericLiteral(expression)) return { kind: 'static', value: Number(expression.text) };
+    if (ts.isPrefixUnaryExpression(expression)) return this.prefix(expression);
+    if (ts.isTemplateExpression(expression)) return this.template(expression);
+    if (ts.isBinaryExpression(expression)) {
+      const operator = expression.operatorToken.kind;
+      return combine([this.value(expression.left), this.value(expression.right)], (parts) => {
+        const [left, right] = parts;
+        return left === undefined || right === undefined
+          ? unknown
+          : arithmetic(operator, left, right);
+      });
+    }
+    if (ts.isConditionalExpression(expression)) {
+      const branches = [this.value(expression.whenTrue), this.value(expression.whenFalse)];
+      return branches.some(pinned) ? fixed : combine(branches, () => unknown);
+    }
+    if (ts.isIdentifier(expression)) return this.binding(bindingOf(expression));
+    if (ts.isPropertyAccessExpression(expression)) return this.member(expression);
+    if (ts.isNewExpression(expression))
+      return calleePath(expression.expression) === 'Date'
+        ? this.date(expression.arguments ?? [])
+        : unknown;
+    if (ts.isCallExpression(expression)) return this.call(expression);
+    return unknown;
+  }
+
+  private prefix(expression: ts.PrefixUnaryExpression): Value {
+    const operand = this.value(expression.operand);
     if (operand.kind !== 'static' || typeof operand.value !== 'number') return operand;
     if (expression.operator === ts.SyntaxKind.MinusToken)
       return { kind: 'static', value: -operand.value };
     return expression.operator === ts.SyntaxKind.PlusToken ? operand : unknown;
   }
-  if (ts.isTemplateExpression(expression))
+
+  private template(expression: ts.TemplateExpression): Value {
     return combine(
       [
         { kind: 'static', value: expression.head.text },
         ...expression.templateSpans.flatMap((span): Value[] => [
-          evaluate(span.expression, seen),
+          this.value(span.expression),
           { kind: 'static', value: span.literal.text },
         ]),
       ],
       (parts) => ({ kind: 'static', value: parts.join('') }),
     );
-  if (ts.isBinaryExpression(expression)) {
-    const operator = expression.operatorToken.kind;
-    return combine([evaluate(expression.left, seen), evaluate(expression.right, seen)], (parts) => {
-      const [left, right] = parts;
-      return left === undefined || right === undefined
-        ? unknown
-        : arithmetic(operator, left, right);
-    });
   }
-  if (ts.isConditionalExpression(expression)) {
-    const branches = [evaluate(expression.whenTrue, seen), evaluate(expression.whenFalse, seen)];
-    return combine(branches, () => unknown);
+
+  private binding(binding: Binding | undefined): Value {
+    if (binding === undefined) return unknown;
+    if (binding.kind === 'declaration') return this.declared(binding.node);
+    return binding.name === everyExport ? unknown : this.exportValue(binding.file, binding.name);
   }
-  if (ts.isIdentifier(expression)) {
-    const declaration = constInitializer(expression);
-    if (declaration?.initializer === undefined || seen.has(declaration)) return unknown;
-    seen.add(declaration);
-    return evaluate(declaration.initializer, seen);
-  }
-  if (ts.isNewExpression(expression))
-    return calleePath(expression.expression) === 'Date'
-      ? dateConstruction(expression.arguments ?? [], seen)
+
+  private member(expression: ts.PropertyAccessExpression): Value {
+    const object = unwrap(expression.expression);
+    if (!ts.isIdentifier(object)) return unknown;
+    const binding = bindingOf(object);
+    return binding?.kind === 'import' && binding.name === everyExport
+      ? this.exportValue(binding.file, expression.name.text)
       : unknown;
-  if (ts.isCallExpression(expression)) {
+  }
+
+  private exportValue(file: string, name: string): Value {
+    const target = exportTarget(file, name, new Set());
+    return target === undefined || listedOwner(this.lists.fixedDates, target.file)
+      ? unknown
+      : this.declared(target.node);
+  }
+
+  private declared(node: ts.Node): Value {
+    const expression = ts.isExpression(node) ? node : constDeclaration(node)?.initializer;
+    if (expression === undefined || this.active.has(node)) return unknown;
+    this.active.add(node);
+    const value = this.value(expression);
+    this.active.delete(node);
+    return value;
+  }
+
+  private date(args: readonly ts.Expression[]): Value {
+    if (args.length === 0) return unknown;
+    return combine(
+      args.map((arg) => this.value(arg)),
+      () => fixed,
+    );
+  }
+
+  private call(expression: ts.CallExpression): Value {
     const callee = calleePath(expression.expression);
     if (callee === 'Date') return unknown;
-    if (callee !== undefined && dateFactories.has(callee))
-      return dateConstruction(expression.arguments, seen);
+    if (callee !== undefined && dateFactories.has(callee)) return this.date(expression.arguments);
     const receiver = unwrap(expression.expression);
     if (
       (ts.isPropertyAccessExpression(receiver) || ts.isElementAccessExpression(receiver)) &&
-      evaluate(receiver.expression, seen).kind === 'fixed'
+      this.value(receiver.expression).kind === 'fixed'
     )
       return fixed;
-    const args = expression.arguments.map((arg) => evaluate(arg, seen));
+    const args = expression.arguments.map((arg) => this.value(arg));
     return args.some((arg) => arg.kind === 'fixed') ? combine(args, () => unknown) : unknown;
   }
-  return unknown;
 }
 
-function fixedDate(node: ts.Expression): boolean {
-  const value = evaluate(node, new Set());
-  return (
-    value.kind === 'fixed' ||
-    (value.kind === 'static' && typeof value.value === 'string' && calendarDate.test(value.value))
-  );
-}
-
-function expiryNamedConst(node: ts.Expression): boolean {
+function constNamedExpiry(node: ts.Expression): boolean {
   const expression = unwrap(node);
   if (!ts.isIdentifier(expression)) return false;
-  const declaration = constInitializer(expression);
-  return (
-    declaration !== undefined &&
-    ts.isIdentifier(declaration.name) &&
-    expiryKey.test(declaration.name.text)
-  );
+  const binding = bindingOf(expression);
+  const holder =
+    binding?.kind === 'import'
+      ? exportTarget(binding.file, binding.name, new Set())?.node
+      : binding?.node;
+  const declaration = holder === undefined ? undefined : constDeclaration(holder);
+  return declaration !== undefined && expiryKey.test(declaration.name.getText());
 }
 
 function expirySite(node: ts.Node): { key: string; value: ts.Expression } | undefined {
   if (ts.isPropertyAssignment(node)) {
     const key = nameText(node.name);
-    if (key === undefined || !expiryKey.test(key) || expiryNamedConst(node.initializer))
-      return undefined;
-    return { key, value: node.initializer };
+    return key === undefined || !expiryKey.test(key) || constNamedExpiry(node.initializer)
+      ? undefined
+      : { key, value: node.initializer };
   }
   if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
     const key = nameText(node.name);
-    const constant =
-      ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-    return key !== undefined && constant && expiryKey.test(key)
+    return key !== undefined && constDeclaration(node) !== undefined && expiryKey.test(key)
       ? { key, value: node.initializer }
       : undefined;
   }
   return undefined;
 }
 
-function analyse(file: string, text: string): ModuleFacts | undefined {
-  const source = parseScript(file, text);
-  if (source === undefined) return undefined;
-  const valueImports: ValueImport[] = [];
+function analyse(source: ts.SourceFile, lists: ClockLists): ModuleFacts {
+  const file = source.fileName;
+  const valueImports: string[] = [];
   const fixedExpiries: FixedExpiry[] = [];
+  const evaluator = new Evaluator(lists);
   const visit = (node: ts.Node): void => {
     const specifier = moduleSpecifierOf(node);
     const imported = specifier === undefined ? undefined : testModule(specifier, file);
-    if (imported !== undefined)
-      valueImports.push({ file: imported, start: node.getStart(source), end: node.getEnd() });
+    if (imported !== undefined) valueImports.push(imported);
     const site = expirySite(node);
-    if (site !== undefined && fixedDate(site.value))
+    if (site !== undefined && pinned(evaluator.value(site.value)))
       fixedExpiries.push({
         key: site.key,
         start: site.value.getStart(source),
@@ -355,59 +509,124 @@ function analyse(file: string, text: string): ModuleFacts | undefined {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { valueImports, fixedExpiries };
+  return { source, valueImports, fixedExpiries };
 }
 
-function factsOf(file: string): ModuleFacts | undefined {
-  if (!factsCache.has(file))
-    factsCache.set(file, existsSync(file) ? analyse(file, readFileSync(file, 'utf8')) : undefined);
+function factsOf(file: string, lists: ClockLists): ModuleFacts | undefined {
+  if (!factsCache.has(file)) {
+    const source = sourceOf(file);
+    factsCache.set(file, source === undefined ? undefined : analyse(source, lists));
+  }
   return factsCache.get(file);
 }
 
-function reachesLiveClock(
-  file: string,
-  facts: ModuleFacts,
-  liveClocks: JsonValue | undefined,
-): boolean {
-  if (listedOwner(liveClocks, file)) return true;
+function reachesLiveClock(file: string, valueImports: readonly string[], lists: ClockLists) {
+  if (listedOwner(lists.liveClocks, file)) return true;
   const visited = new Set<string>([file]);
-  const pending = facts.valueImports.map((edge) => edge.file);
+  const pending = [...valueImports];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (visited.has(next)) continue;
     visited.add(next);
-    if (listedOwner(liveClocks, next)) return true;
-    pending.push(...(factsOf(next)?.valueImports.map((edge) => edge.file) ?? []));
+    if (listedOwner(lists.liveClocks, next)) return true;
+    pending.push(...(factsOf(next, lists)?.valueImports ?? []));
   }
   return false;
 }
 
-export interface ClockLists {
-  readonly liveClocks: JsonValue | undefined;
-  readonly fixedDates: JsonValue | undefined;
+function referencedName(identifier: ts.Identifier): boolean {
+  const parent = identifier.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === identifier) return false;
+  if (ts.isPropertyAssignment(parent) && parent.name === identifier) return false;
+  if (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent))
+    return false;
+  if (ts.isExportSpecifier(parent)) return false;
+  return !(
+    (ts.isVariableDeclaration(parent) ||
+      ts.isFunctionDeclaration(parent) ||
+      ts.isClassDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isBindingElement(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isMethodDeclaration(parent)) &&
+    parent.name === identifier
+  );
 }
 
-function expiriesBehind(
-  entry: string,
-  lists: ClockLists,
-): readonly { file: string; expiry: FixedExpiry }[] {
-  const found: { file: string; expiry: FixedExpiry }[] = [];
-  const visited = new Set<string>();
-  const pending = [entry];
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (visited.has(next)) continue;
-    visited.add(next);
-    const facts = factsOf(next);
-    if (facts === undefined || reachesLiveClock(next, facts, lists.liveClocks)) continue;
-    if (!listedOwner(lists.fixedDates, next)) {
-      const keys = new Set<string>();
-      for (const expiry of facts.fixedExpiries) {
-        if (!keys.has(expiry.key)) found.push({ file: next, expiry });
-        keys.add(expiry.key);
-      }
-    }
-    pending.push(...facts.valueImports.map((edge) => edge.file));
+interface Reach {
+  readonly holders: Set<ts.Node>;
+  readonly modules: Set<string>;
+  readonly expiries: Map<string, { file: string; expiry: FixedExpiry }>;
+}
+
+function reachFrom(holder: Holder, lists: ClockLists, reach: Reach): void {
+  if (reach.holders.has(holder.node)) return;
+  reach.holders.add(holder.node);
+  const facts = factsOf(holder.file, lists);
+  if (
+    facts === undefined ||
+    listedOwner(lists.fixedDates, holder.file) ||
+    reachesLiveClock(holder.file, facts.valueImports, lists)
+  )
+    return;
+  const start = holder.node.getStart(facts.source);
+  const end = holder.node.getEnd();
+  for (const expiry of facts.fixedExpiries)
+    if (expiry.start >= start && expiry.end <= end)
+      reach.expiries.set(`${holder.file}\u0000${expiry.key}`, { file: holder.file, expiry });
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && referencedName(node)) followIdentifier(node, lists, reach);
+    const loaded = dynamicImport(node, holder.file);
+    if (loaded !== undefined) reachEveryExport(loaded, lists, reach);
+    ts.forEachChild(node, visit);
+  };
+  visit(holder.node);
+}
+
+function dynamicImport(node: ts.Node, importer: string): string | undefined {
+  if (!ts.isCallExpression(node) || node.expression.kind !== ts.SyntaxKind.ImportKeyword)
+    return undefined;
+  const specifier = stringSpecifier(node.arguments[0]);
+  return specifier === undefined ? undefined : testModule(specifier, importer);
+}
+
+function reachEveryExport(file: string, lists: ClockLists, reach: Reach): void {
+  if (reach.modules.has(file)) return;
+  reach.modules.add(file);
+  for (const name of exportedNames(file)) {
+    const target = exportTarget(file, name, new Set());
+    if (target !== undefined) reachFrom(target, lists, reach);
   }
-  return found;
+  for (const statement of sourceOf(file)?.statements ?? []) {
+    if (!ts.isExportDeclaration(statement) || statement.exportClause !== undefined) continue;
+    const specifier = stringSpecifier(statement.moduleSpecifier);
+    const from = specifier === undefined ? undefined : testModule(specifier, file);
+    if (from !== undefined && !typeOnlyExport(statement)) reachEveryExport(from, lists, reach);
+  }
+}
+
+function followIdentifier(identifier: ts.Identifier, lists: ClockLists, reach: Reach): void {
+  const binding = bindingOf(identifier);
+  if (binding === undefined) return;
+  if (binding.kind === 'declaration') {
+    reachFrom({ file: binding.node.getSourceFile().fileName, node: binding.node }, lists, reach);
+    return;
+  }
+  const parent = identifier.parent;
+  if (binding.name !== everyExport) {
+    const target = exportTarget(binding.file, binding.name, new Set());
+    if (target !== undefined) reachFrom(target, lists, reach);
+    return;
+  }
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === identifier) {
+    const target = exportTarget(binding.file, parent.name.text, new Set());
+    if (target !== undefined) reachFrom(target, lists, reach);
+    return;
+  }
+  reachEveryExport(binding.file, lists, reach);
+}
+
+function emptyReach(): Reach {
+  return { holders: new Set(), modules: new Set(), expiries: new Map() };
 }
 
 export function liveClockFindings(
@@ -415,17 +634,44 @@ export function liveClockFindings(
   text: string,
   lists: ClockLists,
 ): LiveClockFindings | undefined {
-  if (listedOwner(lists.fixedDates, file)) return undefined;
-  const facts = analyse(file, text);
-  if (facts === undefined || !reachesLiveClock(file, facts, lists.liveClocks)) return undefined;
-  return {
-    own: facts.fixedExpiries,
-    imported: facts.valueImports.flatMap((edge) =>
-      expiriesBehind(edge.file, lists).map(({ file: holder, expiry }) => ({
-        at: edge,
-        file: holder,
-        expiry,
-      })),
-    ),
+  const source = parseScript(file, text);
+  if (source === undefined) return undefined;
+  const facts = analyse(source, lists);
+  if (!reachesLiveClock(file, facts.valueImports, lists)) return undefined;
+  const imported: ImportedExpiry[] = [];
+  const reported = new Set<string>();
+  const reaches = new Map<string, Reach>();
+  const report = (at: ts.Node, reach: Reach) => {
+    const span = { start: at.getStart(source), end: at.getEnd() };
+    for (const [key, found] of reach.expiries) {
+      const id = `${String(span.start)}\u0000${key}`;
+      if (!reported.has(id)) imported.push({ at: span, ...found });
+      reported.add(id);
+    }
   };
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && referencedName(node)) {
+      const binding = bindingOf(node);
+      if (binding?.kind === 'import') {
+        const member =
+          ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node
+            ? node.parent.name.text
+            : '';
+        const key = `${binding.file}\u0000${binding.name}\u0000${member}`;
+        const reach = reaches.get(key) ?? emptyReach();
+        if (!reaches.has(key)) followIdentifier(node, lists, reach);
+        reaches.set(key, reach);
+        report(binding.statement, reach);
+      }
+    }
+    const loaded = dynamicImport(node, file);
+    if (loaded !== undefined) {
+      const reach = emptyReach();
+      reachEveryExport(loaded, lists, reach);
+      report(node, reach);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return { own: facts.fixedExpiries, imported };
 }

@@ -49,10 +49,10 @@ const messages = {
 };
 
 const liveClockMessage =
-  'Found a fixed calendar date in {{key}} in a test that reaches a running daemon. The daemon reads the real clock, so this expiry passes until that date and fails every run after it. Leave the expiry out so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A test that runs the daemon on a controlled clock and needs a fixed date goes in the fixedDates list of this rule in .oxlintrc.json, with its reason.';
+  'Found a fixed calendar date in {{key}} in a test that reaches a running daemon. The daemon reads the real clock, so this expiry passes until that date and fails every run after it. Leave the expiry out so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A test that needs a fixed date runs on a controlled clock in a file that reaches no running daemon. The fixedDates list of this rule does not cover a file that reaches one.';
 
 const importedExpiryMessage =
-  'Found a fixed calendar date in {{key}} in {{file}}, which this test imports while it reaches a running daemon. The daemon reads the real clock, so that expiry passes until the date and fails every run after it. Leave the expiry out of {{file}} so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A file that holds a fixed date on purpose goes in the fixedDates list of this rule in .oxlintrc.json, with its reason.';
+  'Found a fixed calendar date in {{key}} in {{file}}, which this test uses through this import while it reaches a running daemon. The daemon reads the real clock, so that expiry passes until the date and fails every run after it. Leave the expiry out of {{file}} so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A file that holds a fixed date on purpose and reaches no running daemon goes in the fixedDates list of this rule in .oxlintrc.json, with its reason.';
 
 const liveClockSchema = {
   type: 'object',
