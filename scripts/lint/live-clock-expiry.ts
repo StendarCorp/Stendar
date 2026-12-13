@@ -61,6 +61,11 @@ const unknown: Value = { kind: 'unknown' };
 const fixed: Value = { kind: 'fixed' };
 const dateFactories: ReadonlySet<string> = new Set(['Date.UTC', 'Date.parse']);
 const everyExport = '*';
+const fallbackOperators: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.AmpersandAmpersandToken,
+]);
 
 const sourceCache = new Map<string, ts.SourceFile | undefined>();
 const factsCache = new Map<string, ModuleFacts | undefined>();
@@ -480,6 +485,7 @@ class Evaluator {
     if (ts.isTemplateExpression(expression)) return this.template(expression);
     if (ts.isBinaryExpression(expression)) {
       const operator = expression.operatorToken.kind;
+      if (fallbackOperators.has(operator)) return this.either(expression.left, expression.right);
       return combine([this.value(expression.left), this.value(expression.right)], (parts) => {
         const [left, right] = parts;
         return left === undefined || right === undefined
@@ -487,10 +493,8 @@ class Evaluator {
           : arithmetic(operator, left, right);
       });
     }
-    if (ts.isConditionalExpression(expression)) {
-      const branches = [this.value(expression.whenTrue), this.value(expression.whenFalse)];
-      return branches.some(pinned) ? fixed : combine(branches, () => unknown);
-    }
+    if (ts.isConditionalExpression(expression))
+      return this.either(expression.whenTrue, expression.whenFalse);
     if (ts.isIdentifier(expression)) return this.binding(bindingOf(expression));
     if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression))
       return this.member(expression);
@@ -500,6 +504,11 @@ class Evaluator {
         : unknown;
     if (ts.isCallExpression(expression)) return this.call(expression);
     return unknown;
+  }
+
+  private either(first: ts.Expression, second: ts.Expression): Value {
+    const branches = [this.value(first), this.value(second)];
+    return branches.some(pinned) ? fixed : combine(branches, () => unknown);
   }
 
   private prefix(expression: ts.PrefixUnaryExpression): Value {
@@ -532,23 +541,41 @@ class Evaluator {
       : undefined;
     return selected === undefined
       ? this.declared(binding.node)
-      : this.namespaceMember(selected.source, selected.property);
+      : this.memberOf(selected.source, selected.property);
   }
 
   private member(expression: ts.PropertyAccessExpression | ts.ElementAccessExpression): Value {
     const property = ts.isPropertyAccessExpression(expression)
       ? expression.name.text
       : stringSpecifier(expression.argumentExpression);
-    return property === undefined ? unknown : this.namespaceMember(expression.expression, property);
+    return property === undefined ? unknown : this.memberOf(expression.expression, property);
   }
 
-  private namespaceMember(node: ts.Expression, property: string): Value {
+  private memberOf(node: ts.Expression, property: string): Value {
     const object = unwrap(node);
     if (!ts.isIdentifier(object)) return unknown;
     const binding = bindingOf(object);
-    return binding?.kind === 'import' && binding.name === everyExport
-      ? this.exportValue(binding.file, property)
-      : unknown;
+    if (binding === undefined) return unknown;
+    if (binding.kind === 'declaration') return this.objectProperty(binding.node, property);
+    if (binding.name === everyExport) return this.exportValue(binding.file, property);
+    const target = exportTarget(binding.file, binding.name, new Set());
+    return target === undefined || listedOwner(this.lists.fixedDates, target.file)
+      ? unknown
+      : this.objectProperty(target.node, property);
+  }
+
+  private objectProperty(holder: ts.Node, property: string): Value {
+    const initializer = constDeclaration(holder)?.initializer;
+    const object = initializer === undefined ? undefined : unwrap(initializer);
+    if (object === undefined || !ts.isObjectLiteralExpression(object)) return unknown;
+    const member = object.properties.findLast(
+      (candidate) =>
+        (ts.isPropertyAssignment(candidate) || ts.isShorthandPropertyAssignment(candidate)) &&
+        nameText(candidate.name) === property,
+    );
+    if (member === undefined) return unknown;
+    if (ts.isPropertyAssignment(member)) return this.declared(member.initializer);
+    return ts.isShorthandPropertyAssignment(member) ? this.declared(member.name) : unknown;
   }
 
   private exportValue(file: string, name: string): Value {
@@ -615,6 +642,14 @@ function expirySite(node: ts.Node): { key: string; value: ts.Expression } | unde
       ? undefined
       : { key, value: node.name };
   }
+  if (
+    (ts.isParameter(node) || ts.isBindingElement(node)) &&
+    node.initializer !== undefined &&
+    ts.isIdentifier(node.name)
+  )
+    return expiryKey.test(node.name.text)
+      ? { key: node.name.text, value: node.initializer }
+      : undefined;
   if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
     const key = nameText(node.name);
     return key !== undefined && constDeclaration(node) !== undefined && expiryKey.test(key)
@@ -667,8 +702,15 @@ function reachesLiveClock(file: string, valueImports: readonly string[], lists: 
   return false;
 }
 
+function typePosition(identifier: ts.Identifier): boolean {
+  let node: ts.Node = identifier.parent;
+  while (ts.isQualifiedName(node)) node = node.parent;
+  return ts.isTypeQueryNode(node);
+}
+
 function referencedName(identifier: ts.Identifier): boolean {
   const parent = identifier.parent;
+  if (typePosition(identifier)) return false;
   if (ts.isPropertyAccessExpression(parent) && parent.name === identifier) return false;
   if (ts.isPropertyAssignment(parent) && parent.name === identifier) return false;
   if (ts.isBindingElement(parent) && parent.propertyName === identifier) return false;

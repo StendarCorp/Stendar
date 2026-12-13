@@ -235,6 +235,29 @@ const fixedExpiries = [
       "export const proposal = { expiresAt: process.env.LATE === undefined ? new Date(Date.now() + 1000).toISOString() : '2027-01-01T00:00:00.000Z' };",
     ],
   ],
+  [
+    'a parameter default',
+    ["export const issue = (expiresAt = '2027-01-01T00:00:00.000Z') => ({ expiresAt });"],
+  ],
+  [
+    'a destructured parameter default',
+    ["export const issue = ({ expiresAt = '2027-01-01T00:00:00.000Z' }) => ({ expiresAt });"],
+  ],
+  [
+    'a fallback after ??',
+    ["export const proposal = { expiresAt: process.env.END ?? '2027-01-01T00:00:00.000Z' };"],
+  ],
+  [
+    'a fallback after ||',
+    ["export const proposal = { expiresAt: process.env.END || '2027-01-01T00:00:00.000Z' };"],
+  ],
+  [
+    'a member of a local object',
+    [
+      "const dates = { end: '2027-01-01T00:00:00.000Z' };",
+      'export const proposal = { expiresAt: dates.end };',
+    ],
+  ],
   ['a quoted notAfter key', ["export const window = { 'notAfter': '2027-01-01' };"]],
   ['a validUntil key', ["export const window = { validUntil: '2027-01-01T00:00:00Z' };"]],
 ] as const;
@@ -303,6 +326,14 @@ const importedDates = [
       'export const proposal = { expiresAt: dates.yearEnd };',
     ],
     {},
+  ],
+  [
+    'a member of an imported object',
+    [
+      "import { calendar } from './calendar.js';",
+      'export const proposal = { expiresAt: calendar.end };',
+    ],
+    { 'calendar.ts': "export const calendar = { end: '2027-01-01T00:00:00.000Z' };\n" },
   ],
   [
     'a destructured namespace import',
@@ -426,6 +457,32 @@ describe('integration: expiries in tests that reach a running daemon', () => {
       expect(result.output).toContain('builder.ts, which this test uses through this import');
     },
   );
+
+  it('rejects a daemon test that calls an imported fixture builder whose expiry parameter defaults to a fixed date, at the import', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import { build } from './builder.js';",
+        'export const issued = build();',
+      ]),
+      'builder.ts':
+        "export const build = (expiresAt = '2027-01-01T00:00:00.000Z') => ({ expiresAt });\n",
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('builder.ts, which this test uses through this import');
+  });
+
+  it('accepts a daemon test that uses a fixed-expiry fixture only for its type', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import { label, proposal } from './proposal.js';",
+        'export type Proposal = typeof proposal;',
+        'export const issued = { displayName: label };',
+      ]),
+      'proposal.ts': fixtureProposal,
+    });
+    expect(result.status, result.output).toBe(0);
+  });
 
   it('reports an expiry-named fixture constant passed by shorthand once, at the import', () => {
     const result = lintLiveClock({
@@ -562,6 +619,8 @@ describe('integration: expiries in tests that reach a running daemon', () => {
         "export const defaulted = { displayName: 'agent' };",
         "export const issued = { issuedAt: '2027-01-01T00:00:00.000Z' };",
         'export const either = { expiresAt: process.env.LATE === undefined ? new Date(Date.now() + 1000).toISOString() : new Date(Date.now() + 2000).toISOString() };',
+        'export const fallback = { expiresAt: process.env.END ?? new Date(Date.now() + 1000).toISOString() };',
+        'export const issue = (expiresAt = new Date(Date.now() + 1000).toISOString()) => ({ expiresAt });',
       ]),
     });
     expect(result.status, result.output).toBe(0);
