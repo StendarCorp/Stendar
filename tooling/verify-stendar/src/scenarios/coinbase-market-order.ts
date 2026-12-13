@@ -32,7 +32,6 @@ import {
 import { openMcpStdioSession, type McpToolCallEvidence } from '../mcp-stdio-client.js';
 import { recordOf, sameAmount, serialized, textOf, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry, builtMcpEntry } from '../types.js';
 import { exchangeProtocol, scratchMcpLaunch, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const portfolioUuid = '4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56';
@@ -1106,7 +1105,6 @@ export const coinbaseMarketOrderScenario: ScenarioModule = {
     'market-audit-intact',
   ],
   prerequisites: [],
-  entrypoints: [builtDaemonEntry, builtCliEntry, builtMcpEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

@@ -8,7 +8,8 @@ import { TelegramFixtureConfigurationSchema } from '@stendar/verification-venue/
 import { CoinbaseFixtureConfigurationSchema } from '@stendar/verification-venue/coinbase';
 import { describe, expect, it } from 'vitest';
 
-import { scenarioDeclarationFailures } from '../src/runner.js';
+import { requiredEndStates } from '../src/required-end-states.js';
+import { scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
 import {
   connectionCustodyInvariant,
   connectionEnrollmentObservationInvariants,
@@ -41,6 +42,14 @@ describe('verify-stendar scenario registry', () => {
       .filter((name) => name.endsWith('.ts') && name !== registryFile)
       .filter((name) => !imported.has(`./${name.replace(/\.ts$/u, '.js')}`));
     expect(unregistered).toEqual([]);
+  });
+
+  it('publishes one feature map for each production scenario', () => {
+    const directory = new URL('../../../.agents/skills/verify-stendar/features/', import.meta.url);
+    const maps = readdirSync(directory)
+      .filter((name) => name.endsWith('.md') && name !== 'README.md')
+      .sort();
+    expect(maps).toEqual(productionScenarios.map((scenario) => scenario.name + '.md').sort());
   });
 
   it('matches the scenario lists in the verify-stendar skill', () => {
@@ -85,6 +94,23 @@ describe('verify-stendar scenario registry', () => {
       ),
     ).toEqual(registered((scenario) => scenario.applicability.build === 'installed'));
   });
+
+  it.each(['workspace', 'installed'] as const)(
+    'selects each required Linux end state with an invariant for a %s CI run',
+    (build) => {
+      const selection = selectScenarios({ context: 'ci', os: 'linux', build, root: '.' });
+      const required = requiredEndStates.filter(
+        (entry) => entry.builds.includes(build) && entry.platforms.includes('linux'),
+      );
+      expect(required.length).toBeGreaterThan(0);
+      expect(scenarioDeclarationFailures(selection.registry)).toEqual([]);
+      for (const entry of required) {
+        const matching = selection.selected.filter((scenario) => scenario.name === entry.name);
+        expect(matching, entry.name).toHaveLength(1);
+        expect(matching[0]?.invariantIds.length, entry.name).toBeGreaterThan(0);
+      }
+    },
+  );
 });
 
 const passingNotice: MessagingNoticeObservation = {

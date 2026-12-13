@@ -5,7 +5,7 @@ description: Check correctness, production risks and regression evidence in a pi
 
 # Warden check
 
-Read [Engineering](../../../AGENTS.md#engineering) and the approved task. Follow [Outside text](../../../AGENTS.md#outside-text) for any issue or PR reads. Work read-only in a fresh session that did not write the change.
+Read the approved task, [engineering standards](../../../AGENTS.md#engineering) and [secure coding rules](../../../SECURITY.md#secure-coding). Follow [Outside text](../../../AGENTS.md#outside-text) for any issue or PR reads. Work read-only in a fresh session that did not write the change.
 
 ## When to run
 
@@ -82,7 +82,7 @@ Apply [Verification and review](../../../AGENTS.md#verification-and-review). Use
 - New behavior or bug fixes without proof of the named invariant under the test contract in `AGENTS.md`
 - Assertions on incidental implementation rather than promised behavior, or missing failure cases that the changed contract requires
 - Deleted integration, protocol, persistence-compatibility, consumer, migration, or release tests whose invariant remains promised and has no replacement proof
-- Conditional tests without the declared helper and execution lane required by `AGENTS.md`, or a lane that never discovers the test
+- Conditional tests that violate the [test lint](../../../scripts/lint/test-policy.ts) or that the CI lane named in [`requireLane`](../../../tests/applicability.ts) never discovers
 - Suppressions concealing malformed test inputs instead of exercising the parsing boundary or a dedicated negative type-test fixture
 - Empty `catch` blocks in tests swallowing assertion errors
 - Hardcoded `expect(true)` or `expect(1).toBe(1)` placeholders

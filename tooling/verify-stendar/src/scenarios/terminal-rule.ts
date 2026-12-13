@@ -6,7 +6,6 @@ import { localRuntimeBindings, terminalEvidence, verdict } from '../scenario-sup
 import type { CommandOutput } from '../product-command.js';
 import type { TerminalResult } from '../terminal-driver.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry } from '../types.js';
 
 export const terminalRuleInvariants = [
   'terminal-rule-piped-refused',
@@ -199,7 +198,6 @@ export const terminalRuleScenario: ScenarioModule = {
   name: 'terminal-rule',
   invariantIds: terminalRuleInvariants,
   prerequisites: ['daemon-and-doctor'],
-  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

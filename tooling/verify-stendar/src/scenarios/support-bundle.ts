@@ -6,7 +6,6 @@ import { z } from 'zod';
 import { delay } from '../bounded-io.js';
 import { failed, passed } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry } from '../types.js';
 
 const writtenSchema = z.object({
   kind: z.literal('support-bundle-written'),
@@ -160,7 +159,6 @@ export const supportBundleScenario: ScenarioModule = {
     'support-bundle-no-passphrase',
   ],
   prerequisites: ['credential-revocation'],
-  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

@@ -13,7 +13,7 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(proposedConfig = 'new-configuration') {
   const dir = mkdtempSync(join(tmpdir(), 'planned-model-fixture-'));
   directories.push(dir);
   const git = (...args: string[]) =>
@@ -49,7 +49,6 @@ function fixture() {
   write('fixture.jar', 'selected tool');
   const target = MODELS.find(({ model }) => model === 'formal/Pairing.tla');
   assert(target);
-  const proposedConfig = 'repro-new-configuration';
   const configurations = [...target.configurations, proposedConfig];
   const money = MODELS.find(({ model }) => model === 'formal/MoneyActions.tla');
   assert(money);
@@ -110,7 +109,12 @@ function fixture() {
     );
   };
   const register = (violations: Record<string, string>) => {
-    write('formal/models.json', JSON.stringify([{ ...target, configurations, violations }]));
+    write(
+      'formal/models.json',
+      JSON.stringify([
+        { ...target, configurations, violations: { ...target.violations, ...violations } },
+      ]),
+    );
     return commit('register expectations');
   };
   const verify = (revision = head) =>
@@ -152,7 +156,10 @@ it('rejects an internally consistent plan that omits the changed specification',
 });
 
 it('accepts a proposed counterexample only for its declared invariant', () => {
-  const { proposedConfig, write, register, verify } = fixture();
+  const { proposedConfig, write, register, verify } = fixture('repro-new-configuration');
+  const missing = verify();
+  expect(missing.status).not.toBe(0);
+  expect(missing.stderr).toContain('Missing expected violation for ' + proposedConfig);
   write(`formal/configs/${proposedConfig}.cfg`, 'violated:GuessesWithinAttempts');
   const expected = verify(register({ [proposedConfig]: 'GuessesWithinAttempts' }));
   expect(expected.status, expected.stderr).toBe(0);
