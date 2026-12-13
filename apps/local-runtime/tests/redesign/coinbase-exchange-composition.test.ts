@@ -38,13 +38,15 @@ const TABLES_AFTER_M4_IN_APPEND_ORDER = [
 
 const PAIRED_PHONE_CHALLENGE_INDEX_MIGRATION_COUNT = 1;
 const SAME_TERMS_MIGRATION_COUNT = 3;
+const EMERGENCY_RESUME_INDEX_MIGRATION_COUNT = 1;
 
 const MIGRATION_UNIT_IDS_AFTER_M4 = Array.from(
   {
     length:
       TABLES_AFTER_M4_IN_APPEND_ORDER.length +
       PAIRED_PHONE_CHALLENGE_INDEX_MIGRATION_COUNT +
-      SAME_TERMS_MIGRATION_COUNT,
+      SAME_TERMS_MIGRATION_COUNT +
+      EMERGENCY_RESUME_INDEX_MIGRATION_COUNT,
   },
   (_, index) => `production-composition-${String(POST_M4_MIGRATION_COUNT + 1 + index)}`,
 );
@@ -89,7 +91,7 @@ const runOnce = async (layout: CompositionLayout): Promise<void> => {
 };
 
 describe('coinbase exchange composition', () => {
-  it('every daemon appends the M5 tables after the M4 migrations in the fixed order: capability controls in table order, then valuation settings, then the card approval cap and card decisions, then the credential OS accounts, then the relay settings, then the paired phone challenges and their index, then the same-terms request column and lookup indexes, then the agent card approvals', async () => {
+  it('every daemon appends the M5 tables after the M4 migrations in the fixed order: capability controls in table order, then valuation settings, then the card approval cap and card decisions, then the credential OS accounts, then the relay settings, then the paired phone challenges and their index, then the same-terms request column and lookup indexes, then the agent card approvals, then the emergency stop lift index', async () => {
     const layout = temporaryLayout();
     await runOnce(layout);
 

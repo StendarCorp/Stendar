@@ -36,6 +36,7 @@ import { createDecisionOwner } from '@stendar/control/authority/decisions/assemb
 import type { EmergencyPrincipal, EmergencyScope } from '@stendar/control/authority/emergency';
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
   configureSelfStop,
   listActiveRestrictions,
   listEmergencyGrants,
@@ -228,6 +229,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_PERSISTENCE_DEFINITIONS,
+              ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
               ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
               ...ACTIONS_PERSISTENCE_DEFINITIONS,
               ...POLICY_PERSISTENCE_DEFINITIONS,
