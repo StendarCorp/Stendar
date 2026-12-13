@@ -234,6 +234,7 @@ export const openFakeCoinbaseWorld = async (input: {
         exchangeConfigurationPath,
         uid: input.uid,
         gid: input.gid,
+        plannedAt: Date.now(),
       }),
     ),
     { mode: 0o600 },

@@ -1,9 +1,12 @@
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import { Clock, Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
-import { isolatedChildEnvironment } from '../isolated-home.ts';
+import { isolatedChildEnvironment, testClockProjectProblem } from '../isolated-home.ts';
 import {
   anchorTestClock,
   systemNow,
@@ -16,6 +19,54 @@ import {
 const dayMilliseconds = 86_400_000;
 
 const runner = fileURLToPath(new URL('../run-on-test-clock.ts', import.meta.url));
+
+const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
+
+const verifierHelper = '.agents/skills/verify-stendar/helpers/verify-stendar.sh';
+
+const helperYear = (build: 'workspace' | 'installed'): string => {
+  const root = mkdtempSync(path.join(tmpdir(), 'stendar-helper-clock-'));
+  try {
+    for (const file of [
+      verifierHelper,
+      '.nvmrc',
+      'package.json',
+      'tests/test-clock.ts',
+      'tests/test-clock-preload.ts',
+      'tests/run-on-test-clock.ts',
+    ]) {
+      cpSync(path.join(repositoryRoot, file), path.join(root, file), { recursive: true });
+    }
+    mkdirSync(path.join(root, 'tooling/verify-stendar/dist'), { recursive: true });
+    writeFileSync(path.join(root, 'tooling/verify-stendar/dist/cli.js'), printYear);
+    mkdirSync(path.join(root, 'bin'));
+    writeFileSync(path.join(root, 'bin/corepack'), '#!/bin/sh\nexit 0\n');
+    chmodSync(path.join(root, 'bin/corepack'), 0o755);
+    execFileSync('git', ['init', '--quiet', root]);
+    const output = execFileSync(
+      '/usr/bin/env',
+      ['-u', 'NODE_OPTIONS', '-u', testClockOffsetVariable, 'bash', verifierHelper],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
+            path.delimiter,
+          ),
+          TMPDIR: root,
+          ...(build === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
+        },
+      },
+    );
+    return output
+      .split('\n')
+      .filter((line) => /^\d{4}$/u.test(line))
+      .join(' ');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
 
 const printYear = 'console.log(new Date().getUTCFullYear())';
 
@@ -165,5 +216,31 @@ describe('the test clock every test process runs on', () => {
       { env: isolatedChildEnvironment(), encoding: 'utf8' },
     );
     expect(JSON.parse(seen)).toEqual(['', '']);
+  });
+
+  it('runs the source verifier of the workspace build on the test clock, and the verifier of an installed release on the real clock', () => {
+    expect(helperYear('workspace')).toBe(shiftedYear());
+    expect(helperYear('installed')).toBe(String(new Date(systemNow()).getUTCFullYear()));
+  });
+});
+
+describe('the Vitest projects that run on the test clock', () => {
+  it('refuses a project whose pool starts no process of its own for its tests', () => {
+    expect(testClockProjectProblem({ pool: 'threads', env: {} })).toContain('forks pool');
+    expect(testClockProjectProblem({ pool: 'vmForks', env: {} })).toContain('forks pool');
+  });
+
+  it('refuses a project that replaces NODE_OPTIONS through its test environment', () => {
+    expect(
+      testClockProjectProblem({
+        pool: 'forks',
+        env: { NODE_OPTIONS: '--max-old-space-size=4096' },
+      }),
+    ).toContain('test.execArgv');
+  });
+
+  it('accepts a project in the forks pool whose test environment, if it has one, leaves NODE_OPTIONS alone', () => {
+    expect(testClockProjectProblem({ pool: 'forks', env: { TZ: 'UTC' } })).toBeUndefined();
+    expect(testClockProjectProblem({ pool: 'forks' })).toBeUndefined();
   });
 });

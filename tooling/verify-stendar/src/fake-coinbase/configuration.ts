@@ -4,6 +4,17 @@ import { z } from 'zod';
 const absolutePath = z.string().refine(isAbsolute, { message: 'must be an absolute path' });
 const identity = z.number().int().nonnegative();
 const descriptor = z.number().int().min(3);
+const plannedAt = z.number().int().nonnegative();
+
+export const clockAgreementMilliseconds = 60 * 60 * 1000;
+
+export const clockDisagreement = (input: {
+  readonly plannedAt: number;
+  readonly now: number;
+}): string | undefined =>
+  Math.abs(input.now - input.plannedAt) <= clockAgreementMilliseconds
+    ? undefined
+    : `this program reads the time as ${new Date(input.now).toISOString()}, but the verifier that planned it read ${new Date(input.plannedAt).toISOString()}. The verifier and every program it starts must read one clock, so whatever started this program changed its clock, for example an elevation that dropped the Node options of the run.`;
 
 export const FakeCoinbaseFrontConfigurationSchema = z
   .object({
@@ -15,6 +26,7 @@ export const FakeCoinbaseFrontConfigurationSchema = z
     exchangeConfigurationPath: absolutePath,
     uid: identity,
     gid: identity,
+    plannedAt,
   })
   .strict();
 
@@ -34,6 +46,7 @@ export const NamespaceDaemonPlanSchema = z
     command: absolutePath,
     args: z.array(z.string()),
     environment: z.record(z.string(), z.string()),
+    plannedAt,
   })
   .strict();
 

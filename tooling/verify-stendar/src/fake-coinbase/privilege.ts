@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 export const killCommand = 'kill';
 export const namespaceCommands = ['unshare', 'mount', killCommand] as const;
 const elevationCommand = 'sudo';
-const elevationArguments = ['-n'] as const;
+const elevationArguments = ['-n', '--preserve-env=NODE_OPTIONS'] as const;
 
 export const elevationOptInVariable = 'STENDAR_VERIFY_ALLOW_SUDO';
 

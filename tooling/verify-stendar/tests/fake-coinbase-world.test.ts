@@ -22,6 +22,7 @@ import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import { matching } from '../../../tests/matchers.js';
 
 import { generateCoinbaseFixtureKey } from '../src/coinbase-fixture-support.js';
+import { clockAgreementMilliseconds } from '../src/fake-coinbase/configuration.js';
 import { namespaceDaemonLaunch } from '../src/fake-coinbase/namespace-daemon.js';
 import {
   commandOnPath,
@@ -40,6 +41,9 @@ import {
 
 const frontProgram = fileURLToPath(
   new URL('../dist/fake-coinbase/front-program.js', import.meta.url),
+);
+const namespaceDaemonProgram = fileURLToPath(
+  new URL('../dist/fake-coinbase/namespace-daemon-program.js', import.meta.url),
 );
 const key = generateCoinbaseFixtureKey();
 const directories: string[] = [];
@@ -438,7 +442,7 @@ describe('Fake Coinbase host capability', () => {
     );
   });
 
-  it('elevates a local run that asked for root with sudo', () => {
+  it('elevates a local run that asked for root with sudo, which keeps the Node options of the run', () => {
     expect(
       hostRedirectCapability({
         uid: 1000,
@@ -448,7 +452,10 @@ describe('Fake Coinbase host capability', () => {
         context: 'local',
         optIn: true,
       }),
-    ).toStrictEqual({ kind: 'available', elevate: ['sudo', '-n'] });
+    ).toStrictEqual({
+      kind: 'available',
+      elevate: ['sudo', '-n', '--preserve-env=NODE_OPTIONS'],
+    });
   });
 
   it('elevates a run in continuous integration, whose machine the run owns, without the variable', () => {
@@ -461,7 +468,10 @@ describe('Fake Coinbase host capability', () => {
         context: 'ci',
         optIn: false,
       }),
-    ).toStrictEqual({ kind: 'available', elevate: ['sudo', '-n'] });
+    ).toStrictEqual({
+      kind: 'available',
+      elevate: ['sudo', '-n', '--preserve-env=NODE_OPTIONS'],
+    });
   });
 
   it('reads the asked-for root from the environment of the run', () => {
@@ -472,5 +482,65 @@ describe('Fake Coinbase host capability', () => {
 
   it('reads the commands it needs from PATH', () => {
     expect(commandOnPath('node', '/nowhere-at-all')).toBe(false);
+  });
+});
+
+describe('Fake Coinbase programs that read another clock than the verifier', () => {
+  const plannedOnAnotherClock = (): number => Date.now() + 2 * clockAgreementMilliseconds;
+
+  const startedOn = (program: string, configuration: unknown) => {
+    const directory = worldDirectory();
+    const path = join(directory, 'configuration.json');
+    writeFileSync(path, JSON.stringify(configuration), { mode: 0o600 });
+    return spawnSync(process.execPath, [program, path], {
+      encoding: 'utf8',
+      env: isolatedChildEnvironment(),
+      timeout: 30_000,
+    });
+  };
+
+  it('refuses to start the front before it binds a port, naming both readings of the time', () => {
+    const plannedAt = plannedOnAnotherClock();
+    const started = startedOn(frontProgram, {
+      bindAddress: '127.0.0.1',
+      port: 0,
+      certificatePath: '/nowhere/certificate.pem',
+      privateKeyPath: '/nowhere/key.pem',
+      stateDirectory: '/nowhere/state',
+      exchangeConfigurationPath: '/nowhere/exchange.json',
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      plannedAt,
+    });
+
+    expect(started.status).toBe(74);
+    expect(started.stdout).toBe('');
+    expect(started.stderr).toContain(new Date(plannedAt).toISOString());
+    expect(started.stderr).toContain('must read one clock');
+  });
+
+  it('refuses to start the namespace daemon launcher before it mounts anything, naming both readings of the time', () => {
+    const plannedAt = plannedOnAnotherClock();
+    const started = startedOn(namespaceDaemonProgram, {
+      hostsFile: '/nowhere/hosts',
+      loopbackHosts: ['api.coinbase.com'],
+      loopbackAddress: '127.0.0.1',
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      unlockPassphraseFile: '/nowhere/passphrase',
+      unlockDescriptor: 3,
+      admission: null,
+      pidFile: '/nowhere/daemon.pid',
+      stdoutLog: '/nowhere/stdout.log',
+      stderrLog: '/nowhere/stderr.log',
+      command: '/nowhere/daemon',
+      args: [],
+      environment: {},
+      plannedAt,
+    });
+
+    expect(started.status).toBe(74);
+    expect(started.stderr).toContain(new Date(plannedAt).toISOString());
+    expect(started.stderr).toContain('must read one clock');
   });
 });
