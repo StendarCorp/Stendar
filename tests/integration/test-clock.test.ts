@@ -23,7 +23,7 @@ const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 const verifierHelper = '.agents/skills/verify-stendar/helpers/verify-stendar.sh';
 
-const helperYear = (build: 'workspace' | 'installed'): string => {
+const helperYear = (run: 'workspace' | 'installed' | 'performance'): string => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-helper-clock-'));
   try {
     for (const file of [
@@ -42,18 +42,28 @@ const helperYear = (build: 'workspace' | 'installed'): string => {
     writeFileSync(path.join(root, 'bin/corepack'), '#!/bin/sh\nexit 0\n');
     chmodSync(path.join(root, 'bin/corepack'), 0o755);
     execFileSync('git', ['init', '--quiet', root]);
-    const output = execFileSync('/usr/bin/env', ['-u', 'NODE_OPTIONS', 'bash', verifierHelper], {
-      cwd: root,
-      encoding: 'utf8',
-      env: {
-        ...isolatedChildEnvironment(),
-        PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
-          path.delimiter,
-        ),
-        TMPDIR: root,
-        ...(build === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
+    const output = execFileSync(
+      '/usr/bin/env',
+      [
+        '-u',
+        'NODE_OPTIONS',
+        'bash',
+        verifierHelper,
+        ...(run === 'performance' ? ['--performance'] : []),
+      ],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
+            path.delimiter,
+          ),
+          TMPDIR: root,
+          ...(run === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
+        },
       },
-    });
+    );
     return output
       .split('\n')
       .filter((line) => /^\d{4}$/u.test(line))
@@ -183,6 +193,13 @@ describe('the test clock every test process runs on', () => {
     expect(env).toEqual({ NODE_OPTIONS: `--max-old-space-size=4096 ${testClockOption}` });
   });
 
+  it("adds its option after the developer's own Node options and leaves their spacing as written", () => {
+    const own = '--title="two  spaces" --max-old-space-size=512';
+    const env: NodeJS.ProcessEnv = { NODE_OPTIONS: own };
+    anchorTestClock(env);
+    expect(env.NODE_OPTIONS).toBe(`${own} ${testClockOption}`);
+  });
+
   it('starts a script on the test clock from an environment without it, and exits with the status the script exits with', () => {
     const run = spawnSync(
       '/usr/bin/env',
@@ -207,6 +224,10 @@ describe('the test clock every test process runs on', () => {
   it('runs the source verifier of the workspace build on the test clock, and the verifier of an installed release on the real clock', () => {
     expect(helperYear('workspace')).toBe(shiftedYear());
     expect(helperYear('installed')).toBe(String(new Date(systemNow()).getUTCFullYear()));
+  });
+
+  it('measures the performance of the workspace build on the real clock, so the measured processes load no test code', () => {
+    expect(helperYear('performance')).toBe(String(new Date(systemNow()).getUTCFullYear()));
   });
 });
 

@@ -21,7 +21,11 @@ export const systemNow = (): number => {
 };
 
 const withoutTestClock = (nodeOptions: string | undefined): string =>
-  (nodeOptions ?? '').split(testClockOption).join(' ').replaceAll(/\s+/gu, ' ').trim();
+  (nodeOptions ?? '')
+    .split(testClockOption)
+    .map((part) => part.trim())
+    .filter((part) => part !== '')
+    .join(' ');
 
 const withTestClock = (nodeOptions: string | undefined): string =>
   [withoutTestClock(nodeOptions), testClockOption].filter((part) => part !== '').join(' ');
