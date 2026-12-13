@@ -1073,31 +1073,52 @@ jobs:
           TURBO_CACHE_MAX_AGE: 7d
         run: corepack pnpm turbo build
 
-      - name: Probe a cold and a warm Chrome start, alone and beside the integration suite
-        env:
-          STENDAR_TEST_LANE: ubuntu-latest
+      - name: Probe what the first Chrome start on a fresh runner waits on
         run: |
           set -u
-          chrome_case() {
-            local started=$(date +%s%3N)
-            corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/chrome-page.test.ts -t 'first DevTools upgrade is rejected' --reporter=verbose 2>&1 | grep -E 'upgrade is rejected|Test phase durations|Tests ' || true
-            echo "wall=$(( $(date +%s%3N) - started ))ms load=$(cut -d' ' -f1-3 /proc/loadavg)"
+          chrome=$(command -v google-chrome)
+          echo "chrome=$(readlink -f "$chrome") $("$chrome" --version)"
+          ls -la "$HOME/.cache" /var/cache/fontconfig 2>&1 | head -20
+          start_chrome() {
+            local label=$1; shift
+            local h p started
+            h=$(mktemp -d); p=$(mktemp -d); started=$(date +%s%3N)
+            HOME=$h "$@" "$chrome" --headless=new --no-sandbox --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-default-apps --disable-extensions --disable-sync --no-proxy-server --remote-debugging-port=0 --user-data-dir="$p" about:blank 2> "$RUNNER_TEMP/$label.err" &
+            local pid=$!
+            for _ in $(seq 1 600); do grep -q 'DevTools listening' "$RUNNER_TEMP/$label.err" && break; sleep 0.1; done
+            echo "$label: DevTools listening after $(( $(date +%s%3N) - started )) ms"
+            kill "$pid" 2>/dev/null; sleep 1; pkill -f "user-data-dir=$p" 2>/dev/null || true
+            ls -la "$h" "$h/.cache" 2>/dev/null | head -20
           }
-          cold() { sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'; }
-          echo '== cold alone'
-          for i in 1 2 3; do cold; chrome_case; done
-          echo '== warm alone'
-          for i in 1 2; do chrome_case; done
-          VITEST_MAX_WORKERS=2 corepack pnpm exec vitest run --config tests/integration/vitest.config.ts --exclude tests/integration/chrome-page.test.ts > "$RUNNER_TEMP/load.log" 2>&1 &
-          load=$!
-          sleep 45
-          echo '== cold beside the integration suite'
-          for i in 1 2 3 4 5; do cold; chrome_case; done
-          echo '== warm beside the integration suite'
-          for i in 1 2 3; do chrome_case; done
-          kill "$load" || true
-          wait "$load" || true
-          tail -c 2000 "$RUNNER_TEMP/load.log" | grep -E 'passed|failed|Test Files' || true
+          start_chrome first-traced strace -f -ttt -e trace=%file,%process,%network -o "$RUNNER_TEMP/first.trace"
+          start_chrome second
+          start_chrome third
+          /usr/bin/time -f 'fc-list %e s' fc-list > /dev/null
+          python3 -I - "$RUNNER_TEMP/first.trace" <<'PY'
+          import collections, sys
+          rows = []
+          for line in open(sys.argv[1], errors='replace'):
+              parts = line.split(None, 2)
+              if len(parts) < 3: continue
+              try: rows.append((float(parts[1]), parts[0], parts[2].strip()[:200]))
+              except ValueError: pass
+          rows.sort()
+          print(f'events={len(rows)} span={rows[-1][0]-rows[0][0]:.2f}s')
+          gaps = sorted(((b[0]-a[0], k) for k, (a, b) in enumerate(zip(rows, rows[1:]))), reverse=True)[:12]
+          for gap, k in sorted(gaps, key=lambda g: g[1]):
+              print(f'--- gap {gap:.2f}s at +{rows[k][0]-rows[0][0]:.2f}s')
+              for t, pid, text in rows[max(0, k-2):k+2]:
+                  print(f'  +{t-rows[0][0]:.3f} {pid} {text}')
+          dirs = collections.Counter()
+          for t, pid, text in rows:
+              if 'openat(' in text and '"' in text:
+                  path = text.split('"')[1]
+                  dirs['/'.join(path.split('/')[:4])] += 1
+          print('most opened directories:', dirs.most_common(12))
+          execs = [r for r in rows if 'execve(' in r[2]]
+          for t, pid, text in execs[:30]:
+              print(f'  exec +{t-rows[0][0]:.3f} {pid} {text[:160]}')
+          PY
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 40
