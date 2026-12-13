@@ -11,7 +11,7 @@ import {
   textField,
   type DaemonEndpoints,
 } from './composition-harness.js';
-import { issueAgent, type Human } from './exchange-lifecycle-flow.js';
+import type { Human } from './exchange-lifecycle-flow.js';
 
 afterEach(() => cleanupCompositionHarness());
 
@@ -125,13 +125,17 @@ const selfStop = async (
   return `self:${principalKind}:${principalId}`;
 };
 
-const issueAutomation = async (daemon: DaemonEndpoints, human: Human, label: string) => {
+const issueCredential = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  principalKind: 'agent' | 'automation',
+  label: string,
+) => {
   const decided = await acceptProposal(daemon, human, label, {
     kind: 'issue_credential',
-    principalKind: 'automation',
+    principalKind,
     displayName: label,
     scopes: ['audit:read'],
-    expiresAt: '2027-01-01T00:00:00.000Z',
   });
   const credentialId = textField(recordOf(decided)?.output, 'credentialId');
   const revealed = await invokeOperation(
@@ -189,10 +193,15 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
   it('reports an agent self-stop as stop_by_agent and an automation self-stop as stop_by_automation, each needing action, to the human', async () => {
     const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
     const human = await authenticateHuman(daemon, 'global');
-    const agent = await issueAgent(daemon, human, 'doctor-stopping-agent', ['audit:read']);
-    const automationSecret = await issueAutomation(daemon, human, 'doctor-stopping-automation');
+    const agentSecret = await issueCredential(daemon, human, 'agent', 'doctor-stopping-agent');
+    const automationSecret = await issueCredential(
+      daemon,
+      human,
+      'automation',
+      'doctor-stopping-automation',
+    );
 
-    const agentScope = await selfStop(daemon, agent.credentialSecret, 'agent', 'agent-stop');
+    const agentScope = await selfStop(daemon, agentSecret, 'agent', 'agent-stop');
     const automationScope = await selfStop(
       daemon,
       automationSecret,
@@ -223,9 +232,14 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
   it('shows an agent only the stops authority.emergency.list gives it, without the resume step', async () => {
     const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
     const human = await authenticateHuman(daemon, 'global');
-    const agent = await issueAgent(daemon, human, 'doctor-viewing-agent', ['audit:read']);
-    const otherAgent = await issueAgent(daemon, human, 'doctor-other-agent', ['audit:read']);
-    const automationSecret = await issueAutomation(daemon, human, 'doctor-other-automation');
+    const agentSecret = await issueCredential(daemon, human, 'agent', 'doctor-viewing-agent');
+    const otherAgentSecret = await issueCredential(daemon, human, 'agent', 'doctor-other-agent');
+    const automationSecret = await issueCredential(
+      daemon,
+      human,
+      'automation',
+      'doctor-other-automation',
+    );
 
     await humanEmergency(daemon, human, 'stop', 'connector-stop', {
       kind: 'connector',
@@ -235,12 +249,12 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
       kind: 'workspace',
       workspaceId: 'another-workspace',
     });
-    const ownScope = await selfStop(daemon, agent.credentialSecret, 'agent', 'own-stop');
-    await selfStop(daemon, otherAgent.credentialSecret, 'agent', 'other-agent-stop');
+    const ownScope = await selfStop(daemon, agentSecret, 'agent', 'own-stop');
+    await selfStop(daemon, otherAgentSecret, 'agent', 'other-agent-stop');
     await selfStop(daemon, automationSecret, 'automation', 'other-automation-stop');
 
-    const stops = ofKind(await agentDoctor(daemon, agent.credentialSecret), 'emergency_stop');
-    const listed = await listedScopeKeys(daemon, agent.credentialSecret);
+    const stops = ofKind(await agentDoctor(daemon, agentSecret), 'emergency_stop');
+    const listed = await listedScopeKeys(daemon, agentSecret);
 
     expect(listed).toEqual(['connector:shared-binding', ownScope].toSorted());
     expect(stops.map((part) => part.subjectId).toSorted()).toEqual(listed);
@@ -263,7 +277,7 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
   it('reports the restart hold as restart_hold_on with the step that clears it to the human, never to an agent, and drops it once cleared', async () => {
     const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
     const human = await authenticateHuman(daemon, 'global');
-    const agent = await issueAgent(daemon, human, 'doctor-hold-agent', ['audit:read']);
+    const agentSecret = await issueCredential(daemon, human, 'agent', 'doctor-hold-agent');
 
     expect(ofKind(await humanDoctor(daemon, human, 'doctor-hold-off'), 'restart_hold')).toEqual([]);
     await invokeOperation(
@@ -284,7 +298,7 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
         step: restartHoldStep,
       },
     ]);
-    expect(ofKind(await agentDoctor(daemon, agent.credentialSecret), 'restart_hold')).toEqual([]);
+    expect(ofKind(await agentDoctor(daemon, agentSecret), 'restart_hold')).toEqual([]);
 
     await invokeOperation(
       daemon,
