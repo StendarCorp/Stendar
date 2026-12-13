@@ -1,0 +1,109 @@
+name: Observe review coverage
+run-name: Review coverage for PR ${{ inputs.pull-request }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Pull request number
+        required: true
+        type: number
+      base:
+        description: Full reviewed main SHA
+        required: true
+        type: string
+      head:
+        description: Full reviewed PR head SHA
+        required: true
+        type: string
+      pr-run:
+        description: Successful pull_request CI run ID for this comparison
+        required: true
+        type: number
+      round:
+        description: Review round (1 to 3, or 0 for an incident before review)
+        required: true
+        type: number
+      verdict:
+        description: Confirm all reports for the selected slots were verified and ready, or record a hold or incident
+        required: true
+        type: choice
+        options: [hold, primary-ready, both-ready, emergency]
+  workflow_call:
+    inputs:
+      phase:
+        type: string
+        required: true
+      pull-request:
+        type: number
+      head:
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  observe:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    continue-on-error: ${{ inputs.phase == 'admission' || inputs.phase == 'candidate' }}
+    if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Checkout the comparison with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load only the protected policy
+        env:
+          POLICY_SHA: ${{ github.event.merge_group.base_sha || github.sha }}
+        run: |
+          git merge-base --is-ancestor "$POLICY_SHA" refs/remotes/origin/main
+          git switch --detach "$POLICY_SHA"
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
+      - name: Install the protected comparison tools
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Observe the review decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_PHASE: ${{ inputs.phase || 'record' }}
+          REVIEW_PR: ${{ inputs.pull-request }}
+          REVIEW_BASE: ${{ inputs.base }}
+          REVIEW_HEAD: ${{ inputs.head }}
+          REVIEW_PR_RUN: ${{ inputs.pr-run }}
+          REVIEW_ROUND: ${{ inputs.round }}
+          REVIEW_VERDICT: ${{ inputs.verdict }}
+          REVIEW_EXCEPTION: ${{ vars.STENDAR_EMERGENCY_REVIEW }}
+          GROUP_REF: ${{ github.event.merge_group.head_ref }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: node scripts/ci/review-coverage.ts
+      - name: Save the operator decision
+        if: github.event_name == 'workflow_dispatch' && !inputs.phase
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: review-decision
+          path: ${{ runner.temp }}/review-decision.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 15

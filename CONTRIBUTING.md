@@ -50,6 +50,33 @@ Immediately before admission, confirm the live base and head, scope, holds and o
 
 Dispatch [Queue a verified pull request](.github/workflows/merge-queue.yml) on `main` with the PR number and full reviewed head SHA. Investigate any admission failure before retrying. Use only the squash queue. Keep the branch.
 
+### Observe review coverage
+
+The [coverage workflow](.github/workflows/review-coverage.yml) reports what it would accept. Keep every manual check above. The observer cannot authenticate a reviewer, grant an exception or block a merge during the pilot.
+
+After checking the private reports and the PR plan, run **Observe review coverage** on `main`. Enter the PR number, full base and head SHAs, successful PR CI run ID and round. Choose `primary-ready` after the primary passes, including both components of a split review. Use `both-ready` when the primary and the independent second reviewer pass. Record `hold` to withdraw a pass. Keep private evidence out of workflow inputs.
+
+The observer checks the latest decision again at queue admission and on each merge candidate, including a manual queue entry. It compares the actual CI plan artifacts with a protected replay. Look for its job summary in the queue workflow and in CI. It looks back through 100 dispatches on main and retains records for 30 days. A missing record or a failed newer dispatch leaves coverage unconfirmed. Record a fresh decision after checking the evidence again.
+
+#### Simulate an emergency exception
+
+Only a maintainer with exclusive control of the setting should run this exercise. First confirm that agents, apps and workflows cannot edit the variable or supply an inherited value. A shared account name alone proves nothing about who approved a change.
+
+Under **Settings → Secrets and variables → Actions → Variables**, set the repository variable `STENDAR_EMERGENCY_REVIEW` to one JSON object. Use the PR number, full main and PR SHAs, UTC timestamps at most one hour apart and a public reason code of `incident`, `availability` or `funds-at-risk`. Replace the example values. Variables and workflow logs can be public.
+
+```json
+{
+  "pullRequest": 42,
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "issuedAt": "2026-01-02T10:00:00Z",
+  "expiresAt": "2026-01-02T10:30:00Z",
+  "reason": "incident"
+}
+```
+
+Dispatch the observer with `emergency` and the current round. Use zero if review has yet to start. A change to either commit invalidates the exception. Delete the variable after the exercise. The proposed exception covers independent review alone and requires retrospective review. Keep the normal queue, verification, holds and CI checks. Activation requires a separate maintainer decision and a protected enforcement path.
+
 ### Verify the merge
 
 For each `merge_group` candidate, read `TURBO_SCM_BASE` and `TURBO_SCM_HEAD` from [CI](.github/workflows/ci.yml). While the candidate exists, use GitHub's commit API to verify its sole parent is that base, its committer is GitHub and `commit.verification.verified` is true. Compare the queue plan and wait for required checks. Record the reviewed head, base, candidate, parent, tree, committer, verification and check links on the PR.
