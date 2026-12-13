@@ -2,13 +2,13 @@ export const failureGuidance: Readonly<Record<string, string>> = {
   'invalid-comparison':
     'Pass the live base and the final head as commit SHAs that share one merge base and differ in at least one path: node scripts/ci/verify-change.ts <base-sha> <head-sha>. Fetch origin main first, and in a shallow clone run git fetch --unshallow origin main. A head already merged into the base has nothing to verify.',
   'evidence-unavailable':
-    'Point STENDAR_VERIFY_EVIDENCE_DIR, or the default ~/.local/state/stendar/verification, at a writable directory outside the repository and run again.',
+    'Point STENDAR_VERIFY_EVIDENCE_DIR, or the default ~/.local/state/stendar-verifier, at a writable directory outside the repository and run again.',
   'checkout-not-clean':
     'Commit or remove tracked edits and untracked authored files, check out the head commit, and run again.',
   'feature-verification-unavailable':
     'Fix the feature-verification error named in the cause, which scripts/ci/feature-verification.ts raised for the changed registrations, then run again.',
   'feature-verification-failed':
-    'Add or update the feature map that each listed failure names, or add the Verifier-Exemption trailer it describes, then run again.',
+    'Update the registered runtime scenario and matching feature map named in the failure, or give a Verifier-Exemption reason, then run again.',
   'merged-tree-unavailable':
     'Fetch both commits (git fetch origin) and check that git worktree add works in this checkout, then run again.',
   'merge-conflict':

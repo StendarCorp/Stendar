@@ -518,7 +518,6 @@ export const mcpSetupScenario: ScenarioModule = {
   name: 'mcp-setup',
   invariantIds: mcpSetupInvariants,
   prerequisites: ['daemon-and-doctor'],
-  entrypoints: ['bin/stendar', 'bin/stendar-mcp-stdio'],
   applicability: {
     local: true,
     ci: ['ubuntu'],

@@ -10,9 +10,7 @@
 
 <!-- List the commands you ran and what they printed. -->
 
-## Checklist
-
-<!-- Outside contributors tick these. Maintainers and their agents delete this section, because AGENTS.md owns their delivery. -->
+## Checklist for outside contributors
 
 - [ ] I followed [CONTRIBUTING.md](https://github.com/StendarCorp/Stendar/blob/main/CONTRIBUTING.md), and this change stays outside the paths it lists as closed
 - [ ] I added or updated tests for the behavior this changes, and updated `docs/` if behavior a user sees changed

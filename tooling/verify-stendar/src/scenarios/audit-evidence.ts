@@ -4,7 +4,6 @@ import { z } from 'zod';
 
 import { failed, passed } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtDaemonEntry } from '../types.js';
 
 const auditSchema = z.object({
   kind: z.literal('verified'),
@@ -37,7 +36,6 @@ export const auditEvidenceScenario: ScenarioModule = {
   name: 'audit-evidence',
   invariantIds: ['audit-initial-chain', 'audit-final-chain', 'audit-offline-export'],
   prerequisites: ['credential-revocation', 'unavailable-capabilities'],
-  entrypoints: [builtDaemonEntry, builtCliEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

@@ -99,6 +99,8 @@ export const notChecks = {
     'Install dependencies':
       'verify:change installs a merged tree itself, and otherwise runs in a checkout installed before the run',
     'Select affected work': setup,
+    'Check executable verification for changed interfaces':
+      'verify:change already ran the feature verification check on the proposed change',
     'Lint workspace': 'verify:change lints the whole merged tree in its own step',
     'Format workspace': 'verify:change checks the format of the whole merged tree in its own step',
     'Typecheck affected packages': 'verify:change typechecks the merged tree in its own step',

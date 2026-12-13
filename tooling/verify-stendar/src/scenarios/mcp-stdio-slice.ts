@@ -47,7 +47,6 @@ import {
   verdict,
 } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
 
 const credentialName = 'verifier-mcp';
 const connectionsCredentialName = 'verifier-mcp-connections';
@@ -1979,7 +1978,6 @@ export const mcpStdioSliceScenario: ScenarioModule = {
     'mcp-audit-final-chain',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry, builtMcpEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

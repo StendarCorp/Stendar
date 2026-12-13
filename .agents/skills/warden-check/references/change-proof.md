@@ -1,6 +1,6 @@
 # Evidence for a change plan
 
-Read the plan's `checks` to find the evidence required for the proposed change. A change can select checks from several rows. Keep evidence for the plan's base and head commits. Queue jobs produce their own results on the exact merge candidate. [Pull request delivery](../../../../AGENTS.md#pull-request-delivery) defines when to collect reviews and admit a PR.
+Collect evidence for every entry in the plan's `checks` at the pinned base and head. Queue jobs cover the exact merge candidate. Follow the [review procedure](review-evidence.md) and [admission checks](../../../../CONTRIBUTING.md#admit-the-pr).
 
 ## Verification depth
 
