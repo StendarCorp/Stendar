@@ -38,6 +38,13 @@ describe('review coverage', () => {
 });
 
 describe('public decision fields', () => {
+  it('retains the original CI run when a pass carries forward', () => {
+    expect(parseDecision({ ...primary, reviewedRun: 42 })).toMatchObject({
+      prRun: primary.prRun,
+      reviewedRun: 42,
+    });
+  });
+
   it.each([
     null,
     [],
@@ -47,6 +54,10 @@ describe('public decision fields', () => {
     { ...primary, pullRequest: '17' },
     { ...primary, prRun: -1 },
     { ...primary, prRun: Number.MAX_SAFE_INTEGER + 1 },
+    { ...primary, reviewedRun: 0 },
+    { ...primary, reviewedRun: '42' },
+    { ...primary, reviewedRun: 42, verdict: 'emergency' },
+    { ...primary, reviewedRun: 42, verdict: 'hold' },
     { ...primary, base: 'a'.repeat(39) },
     { ...primary, head: primary.head.toUpperCase() },
     { ...primary, head: [primary.head] },
