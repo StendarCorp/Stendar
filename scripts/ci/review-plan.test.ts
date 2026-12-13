@@ -479,6 +479,9 @@ describe('review plan', { timeout: 30_000 }, () => {
       'tests/isolated-home.ts',
       'tests/matchers.ts',
       'tests/rule-owners.ts',
+      'tests/run-on-test-clock.ts',
+      'tests/test-clock-preload.ts',
+      'tests/test-clock.ts',
       'tests/workspace-fixture.ts',
       'tooling/typescript-config/base.json',
     ];

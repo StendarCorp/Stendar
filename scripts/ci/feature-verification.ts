@@ -74,6 +74,7 @@ export interface FeatureSurface {
 }
 
 export interface FeatureVerification {
+  readonly verdict: 'not-applicable' | 'covered' | 'exempt' | 'missing';
   readonly changes: readonly string[];
   readonly changedScenarios: readonly string[];
   readonly exemptions: readonly string[];
@@ -766,15 +767,23 @@ export function runFeatureVerificationCheck({
         )
       : { values: [], problem: undefined };
   const verification = `Update an executable phase of a registered runtime scenario under ${policy.scenarioRoot}/ and its matching feature map under ${policy.featureMapRoot}/`;
+  const verdict =
+    changes.length === 0
+      ? 'not-applicable'
+      : documented
+        ? 'covered'
+        : exemptions.length > 0
+          ? 'exempt'
+          : 'missing';
   const failures =
-    changes.length === 0 || documented || exemptions.length > 0
+    verdict !== 'missing'
       ? []
       : [
           problem
             ? `${problem} ${verification}.`
             : `This change adds or changes a user-facing feature (${changes.join('; ')}) without telling the runtime verifier how to exercise it. ${verification}, or give the reason the verifier needs no change in a "${policy.exemptionTrailer}: <reason>" commit trailer.`,
         ];
-  return { changes, changedScenarios, exemptions, failures };
+  return { verdict, changes, changedScenarios, exemptions, failures };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -805,6 +814,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       head: candidate,
       changedPaths,
     });
+    if (queuedSquash)
+      console.log(
+        `Feature verification ${candidate} ${report.verdict}, applied exemptions ${report.exemptions.length}`,
+      );
     for (const failure of report.failures) process.stderr.write(failure + '\n');
     if (report.failures.length > 0) process.exitCode = 1;
   }
