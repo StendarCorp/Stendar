@@ -991,6 +991,29 @@
             "context": "runtime-test"
           }
         ],
+        "time-policy/live-clock-expiry": [
+          "error",
+          {
+            "liveClocks": [
+              {
+                "path": "apps/local-runtime/tests/redesign/composition-harness.ts",
+                "reason": "Starts the production daemon, which reads the real clock."
+              },
+              {
+                "path": "interfaces/cli/tests/doctor-command.test.ts",
+                "reason": "Starts the daemon and issues credentials to it."
+              },
+              {
+                "path": "interfaces/cli/tests/setup-ceremony.test.ts",
+                "reason": "Starts the daemon and issues credentials to it."
+              },
+              {
+                "path": "tests/integration/exchange-lifecycle-harness.ts",
+                "reason": "Drives a running daemon, which reads the real clock."
+              }
+            ]
+          }
+        ],
         "time-policy/owned-timers": [
           "error",
           {

@@ -166,3 +166,103 @@ describe('integration: the time-policy owners list', () => {
     },
   );
 });
+
+const liveClockRule = 'time-policy(live-clock-expiry)';
+const liveClockParent = 'apps/local-runtime/tests/redesign';
+const harnessImport = "import { startInProcessDaemon } from '../composition-harness.js';";
+
+function lintLiveClock(files: Readonly<Record<string, string>>) {
+  const result = lintWorkspaceFixture({ parent: liveClockParent, files });
+  return { ...result, hits: result.output.split(liveClockRule).length - 1 };
+}
+
+const reachingDaemon = (lines: readonly string[]) =>
+  [harnessImport, 'export const start = startInProcessDaemon;', ...lines, ''].join('\n');
+
+const fixedExpiries = [
+  ['an ISO string', ["export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };"]],
+  ['a template literal', ['export const proposal = { expiresAt: `2027-01-01T00:00:00.000Z` };']],
+  [
+    'a constant holding the date',
+    [
+      "const yearEnd = '2027-01-01T00:00:00.000Z';",
+      'export const proposal = { expiresAt: yearEnd };',
+    ],
+  ],
+  [
+    'a Date built from a calendar string',
+    ["export const proposal = { expiresAt: new Date('2027-01-01').toISOString() };"],
+  ],
+  [
+    'a Date built with Date.UTC',
+    ['export const proposal = { expiresAt: new Date(Date.UTC(2027, 0, 1)).toISOString() };'],
+  ],
+  ['a quoted notAfter key', ["export const window = { 'notAfter': '2027-01-01' };"]],
+  ['a validUntil key', ["export const window = { validUntil: '2027-01-01T00:00:00Z' };"]],
+] as const;
+
+describe('integration: expiries in tests that reach a running daemon', () => {
+  it.each(fixedExpiries)(
+    'rejects a fixed calendar expiry given as %s and names the fix',
+    (_name, lines) => {
+      const result = lintLiveClock({ 'module.ts': reachingDaemon(lines) });
+      expect(result.status, result.output).toBe(1);
+      expect(result.hits, result.output).toBe(1);
+      expect(result.output).toContain('Leave the expiry out');
+    },
+  );
+
+  it('rejects a fixed expiry in a test that reaches the daemon through two helper modules', () => {
+    const result = lintLiveClock({
+      'outer.ts': [
+        "import { start } from './inner.js';",
+        'export const begin = start;',
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+      'inner.ts': reachingDaemon([]),
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+  });
+
+  it('accepts an expiry computed from Date.now(), an omitted expiry and a fixed issue time', () => {
+    const result = lintLiveClock({
+      'module.ts': reachingDaemon([
+        'export const relative = { expiresAt: new Date(Date.now() + 1000).toISOString() };',
+        "export const defaulted = { displayName: 'agent' };",
+        "export const issued = { issuedAt: '2027-01-01T00:00:00.000Z' };",
+      ]),
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts a fixed expiry in a test that reaches no daemon or only imports its types', () => {
+    const result = lintLiveClock({
+      'pure.ts': "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };\n",
+      'typed.ts': [
+        "import type { InProcessDaemon } from '../composition-harness.js';",
+        'export type Daemon = InProcessDaemon;',
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+const liveClocks = () =>
+  ruleSettings(
+    'time-policy/live-clock-expiry',
+    Schema.Struct({ liveClocks: reasonedOwners }),
+  ).flatMap(({ liveClocks: listed }) => listed);
+
+describe('integration: the live-clock list', () => {
+  it('names files that exist, each with a reason', () => {
+    const listed = liveClocks();
+    expect(listed.length).toBeGreaterThan(0);
+    expect(
+      listed.filter(({ path, reason }) => reason === '' || !existsSync(join(repositoryRoot, path))),
+    ).toEqual([]);
+  });
+});

@@ -16,7 +16,7 @@ import type { DoctorCauseRow } from '@stendar/control/doctor';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { doctorHostRows } from '../../../../interfaces/cli/src/integration/index.ts';
 import { makeDoctorPartSources } from '../../src/composition/daemon.js';
-import { recordOf } from './composition-harness.js';
+import { recordOf } from './record-fields.js';
 
 const secretText =
   'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';

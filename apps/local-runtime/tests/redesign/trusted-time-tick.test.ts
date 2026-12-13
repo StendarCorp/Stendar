@@ -111,7 +111,6 @@ const parkAuditCredential = async (
         principalKind: 'agent',
         displayName: 'Reader',
         scopes: ['audit:read'],
-        expiresAt: '2027-01-01T00:00:00.000Z',
       },
     },
     'create-parked-audit-read',

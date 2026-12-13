@@ -63,6 +63,9 @@ import type { ExecutionBindingAssembly } from '../../src/exchange-lifecycle/asse
 import type { LineagePosture } from '@stendar/control/lifecycle';
 import type { ProviderHttpTransport } from '@stendar/control/resources';
 import { verificationLineageSnapshotEntries } from './exchange-lifecycle-binding.js';
+import { recordOf, textField } from './record-fields.js';
+
+export { recordOf, textField };
 
 type SigningKeyPair = { readonly publicKey: KeyObject; readonly privateKey: KeyObject };
 
@@ -334,20 +337,6 @@ const credentialFor = (proof: SessionProof): ClientProtocolCredential => ({
     timestamp: proof.clientTimestamp,
   },
 });
-
-export const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)
-    : undefined;
-
-export const textField = (value: unknown, field: string): string => {
-  const record = recordOf(value);
-  const fieldValue = record?.[field];
-  if (typeof fieldValue !== 'string' || fieldValue.length === 0) {
-    throw new Error(`expected ${field} in ${JSON.stringify(value)}`);
-  }
-  return fieldValue;
-};
 
 export const completionSignature = (
   key: KeyObject,
