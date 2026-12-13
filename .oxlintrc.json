@@ -1006,6 +1006,16 @@
                 "reason": "Re-exports the production daemon program, which reads the real clock unless the caller injects one."
               },
               {
+                "path": "apps/local-runtime/src/composition/executable-entry.ts",
+                "exports": ["runDaemonProcess", "runExecutableEntry"],
+                "reason": "Runs the production daemon program, which reads the real clock unless the caller injects one."
+              },
+              {
+                "path": "tooling/verification-venue/src/entrypoint.ts",
+                "exports": ["runVerificationEntry"],
+                "reason": "Runs the production daemon program beside the verification venue, and it reads the real clock."
+              },
+              {
                 "path": "interfaces/cli/tests/doctor-command.test.ts",
                 "reason": "Starts the daemon and issues credentials to it."
               },

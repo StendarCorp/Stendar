@@ -1,5 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import ts from 'typescript';
+import {
+  derivePackageExportMaps,
+  isRecord,
+  type PackageExportMap,
+} from '../ci/repository-facts.ts';
 import { parseScript } from '../ci/typescript-source.ts';
 import { importedSourceFile, listedOwner, repositoryPath } from './owner-modules.ts';
 import { isJsonObject, stringArray, type JsonValue } from './plugin-api.ts';
@@ -82,9 +88,46 @@ function wholeLiveClock(lists: ClockLists, file: string): boolean {
   );
 }
 
+const repositoryRoot = resolve(import.meta.dirname, '../..');
+let packageExports: readonly PackageExportMap[] | undefined;
+
+function builtEntry(entry: unknown): string | undefined {
+  if (typeof entry === 'string') return entry;
+  if (!isRecord(entry)) return undefined;
+  const chosen = entry.import ?? entry.default;
+  return typeof chosen === 'string' ? chosen : undefined;
+}
+
+function workspaceSourceFile(specifier: string): string | undefined {
+  packageExports ??= derivePackageExportMaps(repositoryRoot);
+  for (const { packagePath, packageName, exports } of packageExports) {
+    if (specifier !== packageName && !specifier.startsWith(`${packageName}/`)) continue;
+    const subpath = `.${specifier.slice(packageName.length)}`;
+    const entry = builtEntry(
+      isRecord(exports) && Object.keys(exports).some((key) => key.startsWith('.'))
+        ? exports[subpath]
+        : subpath === '.'
+          ? exports
+          : undefined,
+    );
+    if (entry === undefined) return undefined;
+    const source = join(
+      repositoryRoot,
+      packagePath,
+      entry.replace(/^\.\/dist\//u, './src/').replace(/\.js$/u, '.ts'),
+    );
+    return existsSync(source) ? source : undefined;
+  }
+  return undefined;
+}
+
+export function daemonStartModule(specifier: string, importer: string): string | undefined {
+  return importedSourceFile(specifier, importer) ?? workspaceSourceFile(specifier);
+}
+
 function importsDaemonStart(node: ts.Node, file: string, lists: ClockLists): boolean {
   const specifier = moduleSpecifierOf(node);
-  const target = specifier === undefined ? undefined : importedSourceFile(specifier, file);
+  const target = specifier === undefined ? undefined : daemonStartModule(specifier, file);
   const starts = target === undefined ? [] : daemonStarts(lists, target);
   if (starts.length === 0) return false;
   if (ts.isImportDeclaration(node)) {

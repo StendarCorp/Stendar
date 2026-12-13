@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { daemonStartModule } from '../../scripts/lint/live-clock-expiry.ts';
 import { reasonedOwners, ruleSettings } from '../rule-owners.js';
 import { lintAsWorkspaceFile, lintWorkspaceFixture } from '../workspace-fixture.js';
 
@@ -583,6 +585,12 @@ describe('integration: expiries in tests that reach a running daemon', () => {
       'the composition index',
       "import { productionDaemonProgram } from '../../../src/composition/index.js';",
     ],
+    ['a package import', "import { productionDaemonProgram } from 'local-runtime/composition';"],
+    [
+      'the executable entry',
+      "import { runDaemonProcess } from '../../../src/composition/executable-entry.js';",
+    ],
+    ['the package root', "import { runDaemonProcess } from 'local-runtime';"],
   ])(
     'rejects a fixed expiry in a test that starts the production daemon through %s',
     (_, start) => {
@@ -647,45 +655,78 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     expect(result.status, result.output).toBe(0);
   });
 
-  it('accepts expiries computed from the clock, an omitted expiry, a duration and a fixed issue time', () => {
-    const result = lintLiveClock({
-      'module.ts': reachingDaemon([
-        'export const relative = { expiresAt: new Date(Date.now() + 1000).toISOString() };',
+  it.each([
+    [
+      'an expiry computed from Date.now',
+      ['export const relative = { expiresAt: new Date(Date.now() + 1000).toISOString() };'],
+    ],
+    [
+      'an expiry a year after the current year begins',
+      [
         'const now = new Date();',
         'export const nextYear = { expiresAt: new Date(Date.UTC(now.getUTCFullYear() + 1, 0, 1)).toISOString() };',
+      ],
+    ],
+    [
+      'an expiry computed from a Date of now',
+      [
+        'const now = new Date();',
         'export const later = { expiresAt: new Date(now.getTime() + 1000).toISOString() };',
-        'export const duration = { expiresInSeconds: 3600 };',
-        "export const defaulted = { displayName: 'agent' };",
-        "export const issued = { issuedAt: '2027-01-01T00:00:00.000Z' };",
+      ],
+    ],
+    ['a duration', ['export const duration = { expiresInSeconds: 3600 };']],
+    ['an omitted expiry', ["export const defaulted = { displayName: 'agent' };"]],
+    ['a fixed issue time', ["export const issued = { issuedAt: '2027-01-01T00:00:00.000Z' };"]],
+    [
+      'a choice between two clock-relative expiries',
+      [
         'export const either = { expiresAt: process.env.LATE === undefined ? new Date(Date.now() + 1000).toISOString() : new Date(Date.now() + 2000).toISOString() };',
+      ],
+    ],
+    [
+      'a clock-relative fallback',
+      [
         'export const fallback = { expiresAt: process.env.END ?? new Date(Date.now() + 1000).toISOString() };',
+      ],
+    ],
+    [
+      'a clock-relative parameter default',
+      [
         'export const issue = (expiresAt = new Date(Date.now() + 1000).toISOString()) => ({ expiresAt });',
-      ]),
-    });
+      ],
+    ],
+  ])('accepts %s in a test that reaches a running daemon', (_, lines) => {
+    const result = lintLiveClock({ 'module.ts': reachingDaemon(lines) });
     expect(result.status, result.output).toBe(0);
   });
 
-  it('accepts a fixed expiry in a test that reaches no daemon, imports only its types or names it in text', () => {
-    const result = lintLiveClock({
-      'pure.ts': "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };\n",
-      'typed.ts': [
+  it.each([
+    ['reaches no daemon', ["export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };"]],
+    [
+      'imports only a type from the daemon harness',
+      [
         "import type { InProcessDaemon } from '../composition-harness.js';",
         'export type Daemon = InProcessDaemon;',
         "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
-        '',
-      ].join('\n'),
-      'inline-typed.ts': [
+      ],
+    ],
+    [
+      'imports only an inline type from the daemon harness',
+      [
         "import { type InProcessDaemon } from '../composition-harness.js';",
         'export type Daemon = InProcessDaemon;',
         "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
-        '',
-      ].join('\n'),
-      'text.ts': [
+      ],
+    ],
+    [
+      'names the daemon harness only in text',
+      [
         'export const note = "import { startInProcessDaemon } from \'../composition-harness.js\';";',
         "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
-        '',
-      ].join('\n'),
-    });
+      ],
+    ],
+  ])('accepts a fixed expiry in a test that %s', (_, lines) => {
+    const result = lintLiveClock({ 'module.ts': [...lines, ''].join('\n') });
     expect(result.hits, result.output).toBe(0);
   });
 });
@@ -727,7 +768,151 @@ const exportedValueNames = (path: string): ReadonlySet<string> => {
   return names;
 };
 
+const listedStarts = (): ReadonlyMap<string, ReadonlySet<string>> => {
+  const starts = new Map<string, Set<string>>();
+  for (const { liveClocks } of clockLists())
+    for (const { path, exports = [] } of liveClocks)
+      starts.set(path, new Set([...(starts.get(path) ?? []), ...exports]));
+  return starts;
+};
+
+const startsImportedBy = (
+  source: ts.SourceFile,
+  path: string,
+  starts: ReadonlyMap<string, ReadonlySet<string>>,
+) => {
+  const named = new Set<string>();
+  const namespaces = new Map<string, ReadonlySet<string>>();
+  const reexported = new Set<string>();
+  for (const statement of source.statements) {
+    const specifier =
+      (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
+      statement.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+        ? statement.moduleSpecifier.text
+        : undefined;
+    const target =
+      specifier === undefined
+        ? undefined
+        : daemonStartModule(specifier, join(repositoryRoot, path));
+    const names =
+      target === undefined
+        ? undefined
+        : starts.get(
+            target
+              .slice(repositoryRoot.length + 1)
+              .split('\\')
+              .join('/'),
+          );
+    if (names === undefined) continue;
+    if (
+      ts.isImportDeclaration(statement) &&
+      statement.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword
+    ) {
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings !== undefined && ts.isNamespaceImport(bindings))
+        namespaces.set(bindings.name.text, names);
+      else
+        for (const element of bindings?.elements ?? [])
+          if (!element.isTypeOnly && names.has((element.propertyName ?? element.name).text))
+            named.add(element.name.text);
+    }
+    if (ts.isExportDeclaration(statement) && !statement.isTypeOnly)
+      for (const element of statement.exportClause !== undefined &&
+      ts.isNamedExports(statement.exportClause)
+        ? statement.exportClause.elements
+        : [])
+        if (!element.isTypeOnly && names.has((element.propertyName ?? element.name).text))
+          reexported.add(element.name.text);
+  }
+  return { named, namespaces, reexported };
+};
+
+const exportedDaemonStarts = (path: string, starts: ReadonlyMap<string, ReadonlySet<string>>) => {
+  const source = ts.createSourceFile(
+    path,
+    readFileSync(join(repositoryRoot, path), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const imported = startsImportedBy(source, path, starts);
+  const declarations = new Map<string, ts.Node>();
+  const exported = new Map<string, string>();
+  const isExported = (node: ts.Node) =>
+    ts.canHaveModifiers(node) &&
+    (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+  for (const statement of source.statements) {
+    if (
+      (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
+      statement.name !== undefined
+    ) {
+      declarations.set(statement.name.text, statement);
+      if (isExported(statement)) exported.set(statement.name.text, statement.name.text);
+    }
+    if (ts.isVariableStatement(statement))
+      for (const declaration of statement.declarationList.declarations)
+        if (ts.isIdentifier(declaration.name)) {
+          declarations.set(declaration.name.text, declaration);
+          if (isExported(statement)) exported.set(declaration.name.text, declaration.name.text);
+        }
+    if (
+      ts.isExportDeclaration(statement) &&
+      statement.moduleSpecifier === undefined &&
+      statement.exportClause !== undefined &&
+      ts.isNamedExports(statement.exportClause)
+    )
+      for (const element of statement.exportClause.elements)
+        exported.set(element.name.text, (element.propertyName ?? element.name).text);
+  }
+  const starting = new Set(imported.named);
+  const usesStart = (node: ts.Node): boolean =>
+    (ts.isIdentifier(node) && starting.has(node.text)) ||
+    (ts.isPropertyAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      (imported.namespaces.get(node.expression.text)?.has(node.name.text) ?? false)) ||
+    ts.forEachChild(node, usesStart) === true;
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, declaration] of declarations)
+      if (!starting.has(name) && usesStart(declaration)) {
+        starting.add(name);
+        grew = true;
+      }
+  }
+  return [
+    ...imported.reexported,
+    ...[...exported].filter(([, local]) => starting.has(local)).map(([name]) => name),
+  ];
+};
+
 describe('integration: the live-clock and fixed-date lists', () => {
+  it('list every source export that starts the production daemon', () => {
+    const starts = listedStarts();
+    const startNames = [...starts.values()].flatMap((names) => [...names]);
+    const sources = execFileSync('git', ['ls-files', '-z', '--', '*.ts'], {
+      cwd: repositoryRoot,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    })
+      .split('\0')
+      .filter(
+        (path) =>
+          path.includes('/src/') &&
+          !path.includes('/tests/') &&
+          !path.endsWith('.d.ts') &&
+          startNames.some((name) =>
+            readFileSync(join(repositoryRoot, path), 'utf8').includes(name),
+          ),
+      );
+    const missing = sources.flatMap((path) =>
+      exportedDaemonStarts(path, starts)
+        .filter((name) => !(starts.get(path)?.has(name) ?? false))
+        .map((name) => `${path}: ${name}`),
+    );
+    expect(sources.length).toBeGreaterThan(0);
+    expect(missing).toEqual([]);
+  });
+
   it('name files that exist, each with a reason', () => {
     const listed = clockLists().flatMap(({ liveClocks, fixedDates = [] }) => [
       ...liveClocks,
