@@ -657,4 +657,9 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.agent-card-approvals',
     definitionChecksum: '704c2463882b2c906c26819d31acbfaaa9955df477a486e675682b3709258477',
   },
+  {
+    unitId: 'production-composition-107',
+    factId: 'authority.emergency-restrictions',
+    definitionChecksum: '81e1cc70fba3f79e36c133b5efe0b813e80eba791ff4e24b4e4019f689d4f642',
+  },
 ];

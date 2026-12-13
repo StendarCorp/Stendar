@@ -94,6 +94,17 @@ const scopeColumns = [
 const createTable = (tableName: string, columns: readonly string[]): string =>
   `CREATE TABLE IF NOT EXISTS ${tableName} (${columns.join(', ')})`;
 
+const resumeIndex = 'stendar_authority_emergency_restrictions_resume';
+
+export const EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] =
+  [
+    {
+      factId: EMERGENCY_FACT_IDS.restrictions,
+      tableName: resumeIndex,
+      createStatement: `CREATE INDEX IF NOT EXISTS ${resumeIndex} ON ${restrictionsTable} (scope_key, sequence) WHERE event = 'resume'`,
+    },
+  ];
+
 export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] = [
   {
     factId: EMERGENCY_FACT_IDS.restrictions,
@@ -723,22 +734,65 @@ const latestResumeForScope = (
 ): EmergencyEvent | null => {
   const row = access.queryRows(
     context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
+    `SELECT ${eventColumns} FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
     [scopeKey],
   )[0];
   return row === undefined ? null : eventFromRow(row);
 };
 
+const storedStopKey = (idempotencyKey: string, resumedBy: string | null): string =>
+  resumedBy === null ? idempotencyKey : canonicalJsonSha256({ idempotencyKey, resumedBy });
+
 const stopIdempotencyKey = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   input: { readonly scopeKey: string; readonly idempotencyKey: string },
-): string => {
-  const resumed = latestResumeForScope(context, access, input.scopeKey);
-  return resumed === null
-    ? input.idempotencyKey
-    : canonicalJsonSha256({ idempotencyKey: input.idempotencyKey, resumedBy: resumed.id });
+): string =>
+  storedStopKey(
+    input.idempotencyKey,
+    latestResumeForScope(context, access, input.scopeKey)?.id ?? null,
+  );
+
+export type StopKeyUse =
+  | { readonly kind: 'unused' }
+  | { readonly kind: 'recorded'; readonly restriction: EmergencyRestriction }
+  | { readonly kind: 'bound-to-other-scope' };
+
+const storedText = (row: Row, column: string): string => {
+  const value = row[column];
+  if (typeof value !== 'string') throw storedFactError('restriction', row, 'id');
+  return value;
 };
+
+const storedOptionalText = (row: Row, column: string): string | null =>
+  row[column] === null ? null : storedText(row, column);
+
+const stopKeyUsedAtOtherScope = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly principal: EmergencyPrincipal;
+    readonly workspaceId: string;
+    readonly scopeKey: string;
+    readonly idempotencyKey: string;
+  },
+): boolean =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT stop.id, stop.idempotency_key, (SELECT lift.id FROM ${restrictionsTable} AS lift INDEXED BY ${resumeIndex} WHERE lift.scope_key = stop.scope_key AND lift.event = 'resume' AND lift.sequence < stop.sequence ORDER BY lift.sequence DESC LIMIT 1) AS resumed_by FROM ${restrictionsTable} AS stop WHERE stop.principal_kind = ? AND stop.principal_id = ? AND stop.workspace_id = ? AND stop.event = 'stop' AND stop.scope_key <> ?`,
+      [
+        input.principal.principalKind,
+        input.principal.principalId,
+        input.workspaceId,
+        input.scopeKey,
+      ],
+    )
+    .some(
+      (row) =>
+        storedText(row, 'idempotency_key') ===
+        storedStopKey(input.idempotencyKey, storedOptionalText(row, 'resumed_by')),
+    );
 
 export const lookupStopEvent = (
   context: TransactionContext,
@@ -749,17 +803,27 @@ export const lookupStopEvent = (
     readonly workspaceId: string;
     readonly idempotencyKey: string;
   },
-): EmergencyRestriction | null => {
+): StopKeyUse => {
+  const scopeKey = emergencyScopeKey(input.scope);
   const found = lookupEmergencyEvent(context, {
     ...input,
     event: 'stop',
     idempotencyKey: stopIdempotencyKey(context, input.access, {
-      scopeKey: emergencyScopeKey(input.scope),
+      scopeKey,
       idempotencyKey: input.idempotencyKey,
     }),
   });
-  if (found === null || isRestriction(found)) return found;
-  throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
+  if (found !== null && !isRestriction(found)) {
+    throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
+  }
+  if (found !== null) {
+    return found.scopeKey === scopeKey
+      ? { kind: 'recorded', restriction: found }
+      : { kind: 'bound-to-other-scope' };
+  }
+  return stopKeyUsedAtOtherScope(context, { ...input, scopeKey })
+    ? { kind: 'bound-to-other-scope' }
+    : { kind: 'unused' };
 };
 
 const lookupResumeEvent = (

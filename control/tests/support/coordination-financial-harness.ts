@@ -5,7 +5,10 @@ import { Effect } from 'effect';
 import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
-import { EMERGENCY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
+import {
+  EMERGENCY_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/emergency/assembly';
 import { POLICY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/policy/assembly';
 import { PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { RESERVATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/reservations/assembly';
@@ -127,6 +130,7 @@ export const withFinancialDatabase = async <A>(
               ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
               ...STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_PERSISTENCE_DEFINITIONS,
+              ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
