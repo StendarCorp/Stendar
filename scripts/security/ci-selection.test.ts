@@ -26,6 +26,11 @@ import {
 } from '../ci/select-scope.ts';
 import type { RootTestSelection } from '../ci/select-scope.ts';
 
+const rootTestIncludes = (): string[] =>
+  (rootConfig.test?.projects ?? []).flatMap((project) =>
+    typeof project === 'object' && 'test' in project ? (project.test?.include ?? []) : [],
+  );
+
 const selectionEnvironment = () => ({
   ...isolatedChildEnvironment(),
   PATH: process.env.PATH,
@@ -537,7 +542,7 @@ describe('the pull request fast lane runs the root contract tests a change can b
 
   it('names only test files of the root project that the repository tracks', () => {
     const root = path.resolve(import.meta.dirname, '../..');
-    const include = rootConfig.test?.include ?? [];
+    const include = rootTestIncludes();
     const rootTestFiles = execFileSync('git', ['ls-files', '-z', '--', '*.test.ts'], {
       cwd: root,
       encoding: 'utf8',
@@ -559,7 +564,7 @@ describe('the pull request fast lane runs the root contract tests a change can b
 
   it('names each root test that reads a package path by its exact tracked file, because the test runner takes the name as a plain filter and not as a pattern', () => {
     const root = path.resolve(import.meta.dirname, '../..');
-    const include = rootConfig.test?.include ?? [];
+    const include = rootTestIncludes();
     const rootTestFiles = execFileSync('git', ['ls-files', '-z', '--', '*.test.ts'], {
       cwd: root,
       encoding: 'utf8',
