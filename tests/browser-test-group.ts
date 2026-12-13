@@ -3,9 +3,9 @@ import { configDefaults, type TestProjectInlineConfiguration } from 'vitest/conf
 
 type ProjectTest = NonNullable<TestProjectInlineConfiguration['test']>;
 
-export const browserTestGroupOrder = 1;
+const browserTestGroupOrder = 1;
 
-export const browserWarmUpSetup = fileURLToPath(new URL('browser-warm-up.ts', import.meta.url));
+const browserWarmUpSetup = fileURLToPath(new URL('browser-warm-up.ts', import.meta.url));
 
 export const projectsWithBrowserTestsApart = (
   name: string,
