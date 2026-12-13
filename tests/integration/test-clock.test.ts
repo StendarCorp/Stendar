@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import { Clock, Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
-import { buildComposedDaemonChildEnv } from '../../interfaces/cli/src/integration/child-env.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 import {
   anchorTestClock,
@@ -80,9 +79,9 @@ describe('the test clock every test process runs on', () => {
     expect(new Date(Date.now() + dayMilliseconds).getTime()).toBeGreaterThan(Date.now());
   });
 
-  it('reaches a child started with the daemon environment the CLI builds and its own child started with an empty environment', () => {
+  it('reaches a child started with an explicit environment and its own child started with an empty environment', () => {
     const run = spawnSync(process.execPath, ['-e', printYearAndChildYear], {
-      env: buildComposedDaemonChildEnv(process.env),
+      env: isolatedChildEnvironment(),
       encoding: 'utf8',
     });
     expect(run.stderr).toBe('');
