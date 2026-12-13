@@ -37,5 +37,6 @@ export const makeDoctorCapabilityParts = (input: {
   readonly activations: readonly CapabilityActivationRecord[];
 }): DoctorPartSource => ({
   rows,
+  notShown: { capability_family: null },
   read: () => Promise.resolve(observations(input.activations)),
 });

@@ -4,9 +4,11 @@ import { makeDoctorApprovalRoutePart } from './doctor-approval-route-part.js';
 import { makeDoctorCapabilityParts } from './doctor-capability-parts.js';
 import { makeDoctorClockPart } from './doctor-clock-part.js';
 import { makeDoctorConnectionParts } from './doctor-connection-parts.js';
+import { makeDoctorEmergencyStopPart } from './doctor-emergency-stop-part.js';
 import { makeDoctorEnrollmentPart } from './doctor-enrollment-part.js';
 import { makeDoctorMessagingPart } from './doctor-messaging-part.js';
 import { makeDoctorRelayPart } from './doctor-relay-part.js';
+import { makeDoctorRestartHoldPart } from './doctor-restart-hold-part.js';
 
 export const makeDoctorPartSources = (
   input: Parameters<typeof makeDoctorClockPart>[0] &
@@ -16,7 +18,9 @@ export const makeDoctorPartSources = (
     Parameters<typeof makeDoctorMessagingPart>[0] &
     Parameters<typeof makeDoctorRelayPart>[0] &
     Parameters<typeof makeDoctorApprovalRoutePart>[0] &
-    Parameters<typeof makeDoctorAgentCardApprovalsPart>[0],
+    Parameters<typeof makeDoctorAgentCardApprovalsPart>[0] &
+    Parameters<typeof makeDoctorEmergencyStopPart>[0] &
+    Parameters<typeof makeDoctorRestartHoldPart>[0],
 ): readonly DoctorPartSource[] => [
   makeDoctorClockPart(input),
   makeDoctorEnrollmentPart(input),
@@ -26,4 +30,6 @@ export const makeDoctorPartSources = (
   makeDoctorRelayPart(input),
   makeDoctorApprovalRoutePart(input),
   makeDoctorAgentCardApprovalsPart(input),
+  makeDoctorEmergencyStopPart(input),
+  makeDoctorRestartHoldPart(input),
 ];

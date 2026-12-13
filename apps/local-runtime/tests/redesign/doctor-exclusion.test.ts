@@ -74,6 +74,14 @@ const hostIdentityLocations = (input: { readonly output: unknown; readonly ident
   return locations;
 };
 
+const principalIdOf = async (daemon: DaemonEndpoints, credentialSecret: string) =>
+  textField(
+    recordOf(
+      recordOf(await invokeSecret(daemon, credentialSecret, 'identity.self.read', {}))?.output,
+    )?.principal,
+    'principalId',
+  );
+
 const acceptProposal = async (
   daemon: DaemonEndpoints,
   human: Human,
@@ -98,9 +106,8 @@ const seedInstallation = async (daemon: DaemonEndpoints, human: Human) => {
     ...M3_AGENT_SCOPES,
     'connections:read',
   ]);
-  await issueAgent(daemon, human, seeds.userName, ['audit:read']);
-  const self = await invokeSecret(daemon, agent.credentialSecret, 'identity.self.read', {});
-  const principalId = textField(recordOf(recordOf(self)?.output)?.principal, 'principalId');
+  const user = await issueAgent(daemon, human, seeds.userName, ['audit:read']);
+  const principalId = await principalIdOf(daemon, agent.credentialSecret);
   await acceptProposal(daemon, human, 'seed-policy', {
     kind: 'change_policy',
     expectedRevision: 1,
@@ -149,7 +156,44 @@ const seedInstallation = async (daemon: DaemonEndpoints, human: Human) => {
       uncertainty: { kind: 'none' },
     },
   });
-  return agent;
+  return { agent, user };
+};
+
+const seedEmergencyStops = async (
+  daemon: DaemonEndpoints,
+  human: Human,
+  userCredentialSecret: string,
+) => {
+  const scope = { kind: 'connector', bindingId: 'shared-stop-binding' };
+  await acceptProposal(daemon, human, 'seed-stop-grant', {
+    kind: 'grant_emergency_authority',
+    capability: 'stop',
+    scope,
+  });
+  const stopped = await invokeOperation(
+    daemon,
+    human.privateKey,
+    human.session,
+    'authority.emergency.stop',
+    { idempotencyKey: 'idem-seed-stop', callerRequestId: 'caller-seed-stop', scope },
+    'seed-stop',
+    { idempotencyKey: 'idem-seed-stop', requestId: 'caller-seed-stop' },
+  );
+  expect(stopped).toMatchObject({ output: { kind: 'stopped' } });
+  const userPrincipalId = await principalIdOf(daemon, userCredentialSecret);
+  const selfStopped = await invokeSecret(
+    daemon,
+    userCredentialSecret,
+    'authority.emergency.stop',
+    {
+      idempotencyKey: 'idem-seed-self-stop',
+      callerRequestId: 'caller-seed-self-stop',
+      scope: { kind: 'self', principalKind: 'agent', principalId: userPrincipalId },
+    },
+    { idempotencyKey: 'idem-seed-self-stop', requestId: 'caller-seed-self-stop' },
+  );
+  expect(selfStopped).toMatchObject({ output: { kind: 'stopped' } });
+  return userPrincipalId;
 };
 
 describe('doctor exclusion list', () => {
@@ -174,11 +218,11 @@ describe('doctor exclusion list', () => {
     },
   );
 
-  it('keeps seeded user, credential, agent, connection, and key names, labels, account and portfolio identifiers, amounts and balances, the host name, secrets, and filesystem paths out of both views', async () => {
+  it('keeps seeded user, credential, agent, connection, and key names, labels, account and portfolio identifiers, amounts and balances, the host name, secrets, filesystem paths, and who placed an emergency stop out of both views, and keeps the self-stop of another agent out of the agent view', async () => {
     const layout = temporaryLayout();
     const daemon = await startFixtureDaemon({ layout, coinbase: fixtureCoinbase(seeds.balance) });
     const human = await authenticateHuman(daemon, 'global');
-    const agent = await seedInstallation(daemon, human);
+    const { agent, user } = await seedInstallation(daemon, human);
     const connectionId = await connectFixture({
       daemon,
       human,
@@ -204,6 +248,7 @@ describe('doctor exclusion list', () => {
         Array.isArray(parts) && parts.some((part) => recordOf(part)?.cause === 'connection_healthy')
       );
     }, 'the seeded connection was never observed');
+    const userPrincipalId = await seedEmergencyStops(daemon, human, user.credentialSecret);
 
     const humanView = await invokeOperation(
       daemon,
@@ -225,7 +270,10 @@ describe('doctor exclusion list', () => {
       layout.stateDirectory,
       layout.configDirectory,
       tmpdir(),
+      human.humanId,
     ];
+    const excludedFromView = { human: excluded, agent: [...excluded, userPrincipalId] };
+    const stopCauses = { human: ['stop_by_agent', 'stop_by_human'], agent: ['stop_by_human'] };
     for (const [view, result] of [
       ['human', humanView],
       ['agent', agentView],
@@ -242,7 +290,18 @@ describe('doctor exclusion list', () => {
         }),
       );
       expect(text, view).toContain(connectionId);
-      for (const value of excluded) expect(text.includes(value), `${view}: ${value}`).toBe(false);
+      for (const value of excludedFromView[view]) {
+        expect(text.includes(value), `${view}: ${value}`).toBe(false);
+      }
+      const parts = recordOf(recordOf(result)?.output)?.parts;
+      expect(
+        (Array.isArray(parts) ? parts : [])
+          .map((part) => recordOf(part) ?? {})
+          .filter((part) => part.kind === 'emergency_stop')
+          .map((part) => part.cause)
+          .toSorted(),
+        view,
+      ).toEqual(stopCauses[view]);
       expect(
         hostIdentityLocations({ output: recordOf(result)?.output, identity: userInfo().username }),
         `${view}: host identity`,
