@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest';
+import {
+  assessDecision,
+  simulateEmergency,
+  parseDecision,
+  type ReviewDecision,
+} from './review-decision.ts';
+
+const primary: ReviewDecision = {
+  pullRequest: 17,
+  base: 'a'.repeat(40),
+  head: 'b'.repeat(40),
+  prRun: 12345678901,
+  round: 1,
+  verdict: 'primary-ready',
+};
+
+const now = Date.parse('2026-02-28T12:00:00Z');
+
+describe('review coverage', () => {
+  it('accepts a primary verdict for one slot', () => {
+    expect(assessDecision(parseDecision(primary), 1, undefined, now)).toMatch(/primary/i);
+  });
+
+  it('requires both slots when the protected plan calls for two reviewers', () => {
+    expect(() => assessDecision(parseDecision(primary), 2, undefined, now)).toThrow(/second/i);
+  });
+
+  it.each([1, 2] as const)('accepts both slots for a plan with %i required', (count) => {
+    const both = parseDecision({ ...primary, round: 3, verdict: 'both-ready' });
+    expect(assessDecision(both, count, undefined, now)).toMatch(/both/i);
+  });
+
+  it('keeps a hold in force', () => {
+    const hold = parseDecision({ ...primary, verdict: 'hold' });
+    expect(() => assessDecision(hold, 1, undefined, now)).toThrow(/hold/i);
+  });
+});
+
+describe('public decision fields', () => {
+  it('retains the original CI run when a pass carries forward', () => {
+    expect(parseDecision({ ...primary, reviewedRun: 42 })).toMatchObject({
+      prRun: primary.prRun,
+      reviewedRun: 42,
+    });
+  });
+
+  it.each([
+    null,
+    [],
+    {},
+    { ...primary, privateReport: 'private' },
+    { ...primary, pullRequest: 0 },
+    { ...primary, pullRequest: '17' },
+    { ...primary, prRun: -1 },
+    { ...primary, prRun: Number.MAX_SAFE_INTEGER + 1 },
+    { ...primary, reviewedRun: 0 },
+    { ...primary, reviewedRun: '42' },
+    { ...primary, reviewedRun: 42, verdict: 'emergency' },
+    { ...primary, reviewedRun: 42, verdict: 'hold' },
+    { ...primary, base: 'a'.repeat(39) },
+    { ...primary, head: primary.head.toUpperCase() },
+    { ...primary, head: [primary.head] },
+    { ...primary, round: 0 },
+    { ...primary, round: 1.5 },
+    { ...primary, round: 4, verdict: 'emergency' },
+    { ...primary, verdict: 'private' },
+  ])('rejects malformed decision %# without repeating the input', (input) => {
+    expect(() => parseDecision(input)).toThrow(/^Invalid review decision$/);
+  });
+});
+
+describe('emergency review', () => {
+  const emergency = parseDecision({ ...primary, verdict: 'emergency', round: 0 });
+  const exception = {
+    pullRequest: 17,
+    base: primary.base,
+    head: primary.head,
+    issuedAt: '2026-02-28T12:00:00Z',
+    expiresAt: '2026-02-28T13:00:00.000Z',
+    reason: 'incident',
+  };
+
+  it.each(['incident', 'availability', 'funds-at-risk'])(
+    'reports %s and calls for retrospective review',
+    (reason) => {
+      const setting = JSON.stringify({ ...exception, reason });
+      expect(() => assessDecision(emergency, 2, setting, now)).toThrow(
+        /human authorization unverified/i,
+      );
+      const result = simulateEmergency(emergency, setting, now);
+      expect(result).toContain(reason);
+      expect(result).toMatch(/simulation only/i);
+      expect(result).toMatch(/retrospective review required/i);
+      expect(result).not.toContain(primary.head);
+    },
+  );
+
+  it.each([
+    undefined,
+    'private',
+    'null',
+    JSON.stringify({ ...exception, privateReport: 'private' }),
+    JSON.stringify({ ...exception, reason: 'private' }),
+    JSON.stringify({ ...exception, reason: ['incident'] }),
+  ])('refuses missing or malformed setting %# without publishing its contents', (setting) => {
+    expect(() => assessDecision(emergency, 1, setting, now)).toThrow(
+      /^Invalid emergency review setting$/,
+    );
+  });
+
+  it.each([{ pullRequest: 18 }, { base: primary.head }, { head: primary.base }])(
+    'refuses an exception for a different comparison %#',
+    (change) => {
+      const setting = JSON.stringify({ ...exception, ...change });
+      expect(() => assessDecision(emergency, 1, setting, now)).toThrow(/does not match/);
+    },
+  );
+
+  it.each([
+    { issuedAt: '2026-02-28T12:00:00.001Z' },
+    { expiresAt: '2026-02-28T12:00:00Z' },
+    { expiresAt: '2026-02-28T13:00:00.001Z' },
+    { issuedAt: '2026-02-28T12:00:00' },
+    { issuedAt: '2026-02-28T12:00:00+00:00' },
+    { expiresAt: 'private' },
+    { expiresAt: [exception.expiresAt] },
+  ])('refuses inactive, overlong or malformed windows %#', (change) => {
+    const setting = JSON.stringify({ ...exception, ...change });
+    expect(() => assessDecision(emergency, 2, setting, now)).toThrow(/time window/i);
+  });
+
+  it('does not roll invalid dates forward into a current window', () => {
+    const setting = JSON.stringify({
+      ...exception,
+      issuedAt: '2026-02-29T12:00:00Z',
+      expiresAt: '2026-02-29T12:30:00Z',
+    });
+    const march = Date.parse('2026-03-01T12:15:00Z');
+    expect(() => assessDecision(emergency, 2, setting, march)).toThrow(/time window/i);
+  });
+});

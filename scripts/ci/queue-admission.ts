@@ -429,7 +429,7 @@ function commandStatus(error: unknown): number | undefined {
   return status === undefined ? undefined : Number(status);
 }
 
-function ghReader(): GitHubReader {
+export function ghReader(): GitHubReader {
   return {
     get(path) {
       try {

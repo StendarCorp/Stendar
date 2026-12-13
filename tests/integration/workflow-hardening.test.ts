@@ -30,6 +30,7 @@ const releaseBuildWorkflow = 'release-build.yml';
 const nightlyWorkflow = 'nightly.yml';
 const stableWorkflow = 'release.yml';
 const mergeQueueWorkflow = 'merge-queue.yml';
+const reviewCoverageWorkflow = 'review-coverage.yml';
 const releaseWorkflows = new Set([releaseBuildWorkflow, nightlyWorkflow, stableWorkflow]);
 const workflowDirectory = resolve(root, '.github/workflows');
 
@@ -391,6 +392,13 @@ describe('workflow security and required CI contracts', () => {
       }
       if (file === stableWorkflow) {
         expect(Object.keys(parseWorkflowTriggers(content))).toEqual(['push']);
+        continue;
+      }
+      if (file === reviewCoverageWorkflow) {
+        expect(Object.keys(parseWorkflowTriggers(content)).sort()).toEqual([
+          'workflow_call',
+          'workflow_dispatch',
+        ]);
         continue;
       }
       if (file === mergeQueueWorkflow) {
@@ -1554,6 +1562,7 @@ const parsedWorkflow = (name: string) =>
           needs: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
           if: Schema.optionalKey(Schema.Unknown),
           'continue-on-error': Schema.optionalKey(Schema.Unknown),
+          permissions: Schema.optionalKey(mapping),
           uses: Schema.optionalKey(Schema.String),
           with: Schema.optionalKey(mapping),
           environment: Schema.optionalKey(Schema.Unknown),
@@ -1711,13 +1720,40 @@ describe('nightly and stable release contracts', () => {
     expect(publish?.run).toMatch(/--latest=false/);
   });
 
+  it('observes admission and the planned merge group without queue permissions or a new delivery gate', () => {
+    const readOnly = {
+      contents: 'read',
+      actions: 'read',
+      'pull-requests': 'read',
+      checks: 'read',
+      statuses: 'read',
+    };
+    const observer = parsedWorkflow(reviewCoverageWorkflow).jobs.observe;
+    expect(observer?.permissions).toEqual(readOnly);
+    expect(observer?.environment).toBeUndefined();
+    expect(observer?.['continue-on-error']).toBe(
+      "${{ inputs.phase == 'admission' || inputs.phase == 'candidate' }}",
+    );
+    for (const [file, phase, needs, condition] of [
+      [mergeQueueWorkflow, 'admission', 'admit', "github.ref == 'refs/heads/main'"],
+      ['ci.yml', 'candidate', 'review-plan', "github.event_name == 'merge_group'"],
+    ] as const) {
+      const call = parsedWorkflow(file).jobs['observe-review'];
+      expect(call?.permissions).toEqual(readOnly);
+      expect(call?.uses).toBe(`./.github/workflows/${reviewCoverageWorkflow}`);
+      expect(call?.if).toBe(condition);
+      expect(call?.needs).toBe(needs);
+      expect(call?.with?.phase).toBe(phase);
+    }
+  });
+
   it('queues a pull request only by dispatch on main, after a read-only job in the same run attempt admits its reviewed head, through the merge-queue environment', () => {
     const { on, jobs } = parsedWorkflow(mergeQueueWorkflow);
     const admission = jobs.admit?.steps?.find((step) => step.id === 'admit');
     const mainOnly = "github.ref == 'refs/heads/main'";
 
     expect(Object.keys(on)).toEqual(['workflow_dispatch']);
-    expect(Object.keys(jobs)).toEqual(['admit', 'enqueue']);
+    expect(Object.keys(jobs)).toEqual(['admit', 'enqueue', 'observe-review']);
     expect(jobs.admit?.if).toBe(mainOnly);
     expect(jobs.admit?.environment).toBeUndefined();
     expect(admission?.run).toBe('node scripts/ci/queue-admission.ts');

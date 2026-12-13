@@ -96,9 +96,9 @@ Apply [Verification and review](../../../AGENTS.md#verification-and-review). Use
 
 ## Output format
 
-Return one report for your assignment through the trusted review channel.
+Return one private report for your assignment through the trusted review channel. For PRs, follow [report verification](references/review-evidence.md#verify-each-report).
 
-- Identify the repository, base and head SHAs, depth, round, role and reviewer family.
+- Identify the repository, base and head SHAs, depth, round, role and reviewer vendor. For PRs, include the PR number and private reviewer session reference.
 - State the scope checked and evidence inspected. A single-session primary covers standards, spec and correctness. A split Warden session covers its assigned correctness scope, and the primary is complete only after both component reports are checked under the [review procedure](references/review-evidence.md). In follow-up rounds, account for each open item and any regression caused by the corrections.
 - List Critical and Should Fix findings in priority order. Include the location, expected and observed behavior, impact, reproduction or evidence, proposed fix and regression check. Keep optional suggestions separate. List unrelated bugs under “Pre-existing bugs”.
 - Give a verdict of `ready` or `findings`. A missing required proof or unverified requirement prevents a ready verdict. If the primary reviewer identifies unplanned direct financial risk, request the second reviewer as described in [review evidence](references/review-evidence.md).

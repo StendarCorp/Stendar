@@ -86,3 +86,18 @@ jobs:
         run: |
           set -euo pipefail
           gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"
+
+  observe-review:
+    if: github.ref == 'refs/heads/main'
+    needs: admit
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    uses: ./.github/workflows/review-coverage.yml
+    with:
+      phase: admission
+      pull-request: ${{ inputs.pull-request }}
+      head: ${{ inputs.head }}
