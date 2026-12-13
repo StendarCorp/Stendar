@@ -42,6 +42,13 @@ export const makeDoctorEmergencyStopPart = (input: {
   readonly readEmergencyStops: EmergencyStopsReader;
 }): DoctorPartSource => ({
   rows,
+  notShown: {
+    emergency_stop: {
+      text: 'Run `stendar emergency list` to see every emergency stop.',
+      secret: false,
+      reverses: false,
+    },
+  },
   read: async (principal) => {
     const listed = await Effect.runPromise(input.readEmergencyStops(principal));
     return listed.restrictions.map((restriction) => ({

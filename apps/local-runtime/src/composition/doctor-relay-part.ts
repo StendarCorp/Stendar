@@ -99,6 +99,14 @@ export const makeDoctorRelayPart = (input: {
   readonly readRelayStatus: RelayOperationPrograms['status'];
 }): DoctorPartSource => ({
   rows,
+  notShown: {
+    relay: { text: 'Run `stendar relay status` to see the relay.', secret: false, reverses: false },
+    paired_phone: {
+      text: 'Run `stendar relay devices list` to see every paired phone.',
+      secret: false,
+      reverses: false,
+    },
+  },
   read: async (principal) => {
     if (principal.kind !== 'human-session') return [];
     const status = await Effect.runPromise(

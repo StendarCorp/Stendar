@@ -81,7 +81,7 @@ Doctor reads this machine and the local daemon. When the relay is on, doctor als
 
 Doctor checks the host first. These checks need no daemon: the install profile, the Node version, the platform, the installation trust record, the state and config directory layout, and the daemon's run state. Under WSL, doctor also reports the distribution, the Linux user, and the WSL keep-alive setting.
 
-When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection requests, an open messaging channel, each emergency stop, and the restart hold. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
+When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection requests, an open messaging channel, each emergency stop, and the restart hold. When there are too many parts to fit, doctor counts the rest, as [Parts not shown](#parts-not-shown) describes. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
 
 Doctor changes no product state, apart from what every login writes, such as the login throttle. It deletes no file and never applies a fix.
 
@@ -382,6 +382,21 @@ Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resu
 | `restart_hold_on` | No           | Run `stendar restart-hold set --off` when you want work to resume. | No             |
 
 While the [restart hold](/guides/financial-controls/#hold-work-across-restarts) is on, doctor shows a `restart_hold` part with the state `on`. The hold is a deliberate state, so it needs no action. Turn it off when you want unstarted work to advance after a restart again. Only a human sees this part.
+
+### Parts not shown
+
+| Kind                                                 | Next step                                                            | Needs a secret |
+| ---------------------------------------------------- | -------------------------------------------------------------------- | -------------- |
+| `emergency_stop`                                     | Run `stendar emergency list` to see every emergency stop.            | No             |
+| `connection`, `key_permissions`, `transfer_override` | Run `stendar connections list` to see every connection.              | No             |
+| `pending_requests`                                   | Run `stendar connections requests`.                                  | No             |
+| `agent_card_approvals`                               | Run `stendar credential list` to see card approvals for every agent. | No             |
+| `messaging_channel`                                  | Run `stendar messaging status` to see every messaging channel.       | No             |
+| `relay`                                              | Run `stendar relay status` to see the relay.                         | No             |
+| `paired_phone`                                       | Run `stendar relay devices list` to see every paired phone.          | No             |
+| Any other kind                                       | None                                                                 | No             |
+
+The daemon's part of the report holds at most 256 parts and 64 KiB. When its parts would not fit, doctor gives each source of parts the same budget, the largest that fits, and shows a source's parts that need action first. For each kind with parts left out, doctor adds one part with the cause `not_shown` and the state `not_shown`. `count` says how many parts of that kind it left out. The part needs action when any part it counts needs action. Its next step names the command that lists them all. An agent's view counts only the parts that the agent may see.
 
 ## What your agent sees
 

@@ -22,6 +22,7 @@ export const makeDoctorRestartHoldPart = (input: {
   readonly readRestartHold: RestartHoldReader;
 }): DoctorPartSource => ({
   rows,
+  notShown: { restart_hold: null },
   read: async (principal) => {
     if (principal.kind !== 'human-session') return [];
     const hold = await Effect.runPromise(input.readRestartHold());

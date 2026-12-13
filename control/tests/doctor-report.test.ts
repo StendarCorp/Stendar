@@ -11,9 +11,15 @@ import {
   type OperationReference,
   OperationReferenceSchema,
   TraceCorrelationSchema,
+  type VerifiedPrincipalContext,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
-import type { DoctorCauseRow, DoctorPartSource } from '@stendar/control/doctor';
+import type {
+  DoctorCauseRow,
+  DoctorPart,
+  DoctorPartObservation,
+  DoctorPartSource,
+} from '@stendar/control/doctor';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 
 const exampleActivations = [
@@ -57,6 +63,7 @@ const placeholderRow = {
 
 const healthySource: DoctorPartSource = {
   rows: [steadyRow],
+  notShown: { gauge: null },
   read: async () => [{ cause: 'gauge_steady', state: 'steady' }],
 };
 
@@ -76,7 +83,10 @@ const referenceFor = (registry: ReturnType<typeof makeOperationRegistry>): Opera
   });
 };
 
-const readDoctor = async (sources: readonly DoctorPartSource[]) => {
+const readDoctor = async (
+  sources: readonly DoctorPartSource[],
+  principal: VerifiedPrincipalContext = humanPrincipal,
+) => {
   const diagnostics: DisclosureDiagnostic[] = [];
   const recorder = disclosureDiagnosticLogger((diagnostic) => {
     diagnostics.push(diagnostic);
@@ -93,7 +103,7 @@ const readDoctor = async (sources: readonly DoctorPartSource[]) => {
       .dispatch({
         input: {},
         operation: referenceFor(registry),
-        principal: humanPrincipal,
+        principal,
         trace: TraceCorrelationSchema.parse({
           kind: 'trace-correlation',
           requestId: 'request_doctor',
@@ -112,6 +122,7 @@ describe('doctor part-source port', () => {
       healthySource,
       {
         rows: [{ ...steadyRow, partKind: 'ledger', cause: 'ledger_ok' }],
+        notShown: { ledger: null },
         read: async () => {
           throw new TypeError('ledger owner is unavailable');
         },
@@ -127,6 +138,7 @@ describe('doctor part-source port', () => {
       healthySource,
       {
         rows: [{ ...steadyRow, partKind: 'ledger', cause: 'ledger_ok' }],
+        notShown: { ledger: null },
         read: async () => [{ cause: 'gauge_steady', state: 'steady' }],
       },
     ]);
@@ -137,6 +149,7 @@ describe('doctor part-source port', () => {
     const { result } = await readDoctor([
       {
         rows: [steadyRow],
+        notShown: { gauge: null },
         read: async () => {
           const observation = { cause: 'gauge_steady', state: 'steady' };
           Object.defineProperty(observation, 'subjectLabel', {
@@ -155,6 +168,7 @@ describe('doctor part-source port', () => {
     const { result } = await readDoctor([
       {
         rows: [placeholderRow],
+        notShown: { latch: null },
         read: async () => [{ cause: 'latch_set_by_human', state: 'set' }],
       },
     ]);
@@ -166,7 +180,11 @@ describe('doctor part-source port', () => {
       makeDoctorReadOperation({
         sources: [
           healthySource,
-          { rows: [{ ...steadyRow, partKind: 'ledger' }], read: async () => [] },
+          {
+            rows: [{ ...steadyRow, partKind: 'ledger' }],
+            notShown: { ledger: null },
+            read: async () => [],
+          },
         ],
       }),
     ).toThrow(/gauge_steady/);
@@ -195,11 +213,197 @@ describe('a daemon doctor part that the report schema would refuse', () => {
     'fails the handler with %s, naming its cause, so a source test fails where the dispatched read would',
     async (_case, observation, message) => {
       const operation = makeDoctorReadOperation({
-        sources: [{ rows: [steadyRow], read: async () => [observation] }],
+        sources: [
+          { rows: [steadyRow], notShown: { gauge: null }, read: async () => [observation] },
+        ],
       });
       await expect(operation.handler({}, humanPrincipal)).rejects.toThrow(
         `doctor cause gauge_steady ${message}`,
       );
     },
   );
+});
+
+const agentPrincipal = VerifiedPrincipalContextSchema.parse({
+  kind: 'non-human-credential',
+  principalId: 'agent_01',
+  principalKind: 'agent',
+  credentialId: 'credential_01',
+  expiresAt: '2099-01-01T00:00:00.000Z',
+  revocationVersion: 1,
+  workspaceId: 'default',
+  scopes: [],
+});
+
+const reportLimits = { parts: 256, bytes: 65_536 };
+
+const listStep = {
+  text: 'Run `stendar latch list` to see every latch.',
+  secret: false,
+  reverses: false,
+} as const;
+
+const latchRows = [
+  {
+    partKind: 'latch',
+    cause: 'latch_set_by_human',
+    needsAction: false,
+    step: null,
+    agent: { kind: 'any' },
+  },
+  {
+    partKind: 'latch',
+    cause: 'latch_set_by_agent',
+    needsAction: true,
+    step: null,
+    agent: { kind: 'any' },
+  },
+  {
+    partKind: 'latch_owner',
+    cause: 'latch_owner_known',
+    needsAction: false,
+    step: null,
+    agent: { kind: 'none' },
+  },
+] as const satisfies readonly DoctorCauseRow[];
+
+const latchSource = (observations: readonly DoctorPartObservation[]): DoctorPartSource => ({
+  rows: latchRows,
+  notShown: { latch: listStep, latch_owner: null },
+  read: async () => observations,
+});
+
+const latches = (input: {
+  readonly count: number;
+  readonly cause?: string;
+  readonly subjectLength?: number;
+  readonly prefix?: string;
+}): readonly DoctorPartObservation[] =>
+  Array.from({ length: input.count }, (_unused, index) => {
+    const name = `${input.prefix ?? 'latch'}-${index}`;
+    return {
+      cause: input.cause ?? 'latch_set_by_human',
+      state: 'set',
+      subjectId: name.padEnd(input.subjectLength ?? name.length, 'x'),
+    };
+  });
+
+const reportOf = (result: unknown) => {
+  expect(result).toMatchObject({ kind: 'normalized-result' });
+  const { output } = result as { readonly output: { readonly parts: readonly DoctorPart[] } };
+  return output;
+};
+
+const partsOf = (parts: readonly DoctorPart[], kind: string, cause?: string) =>
+  parts.filter((part) => part.kind === kind && (cause === undefined || part.cause === cause));
+
+const notShownOf = (parts: readonly DoctorPart[], kind: string) => {
+  const found = partsOf(parts, kind, 'not_shown');
+  expect(found).toHaveLength(1);
+  return found[0];
+};
+
+describe('doctor report limits', () => {
+  it('shows every part, with no not-shown part, when a source fills the report to exactly its part limit', async () => {
+    const { result } = await readDoctor([
+      latchSource(latches({ count: reportLimits.parts - 1 })),
+      healthySource,
+    ]);
+    const { parts } = reportOf(result);
+    expect(parts).toHaveLength(reportLimits.parts);
+    expect(partsOf(parts, 'latch', 'not_shown')).toEqual([]);
+  });
+
+  it('keeps the report within its part limit when a source reports one part more than fits, counting the rest in one not-shown part with the source step', async () => {
+    const { result } = await readDoctor([
+      latchSource(latches({ count: reportLimits.parts })),
+      healthySource,
+    ]);
+    const { parts } = reportOf(result);
+    expect(parts.length).toBeLessThanOrEqual(reportLimits.parts);
+    expect(partsOf(parts, 'gauge')).toHaveLength(1);
+    const notShown = notShownOf(parts, 'latch');
+    expect(notShown).toEqual({
+      kind: 'latch',
+      state: 'not_shown',
+      cause: 'not_shown',
+      needsAction: false,
+      count: notShown?.count,
+      step: listStep.text,
+    });
+    expect(partsOf(parts, 'latch', 'latch_set_by_human').length + (notShown?.count ?? 0)).toBe(
+      reportLimits.parts,
+    );
+  });
+
+  it('keeps the report within its byte limit when fewer parts than the part limit carry long subjects', async () => {
+    const { result } = await readDoctor([
+      latchSource(latches({ count: 240, subjectLength: 256 })),
+      healthySource,
+    ]);
+    const report = reportOf(result);
+    expect(new TextEncoder().encode(JSON.stringify(report)).length).toBeLessThanOrEqual(
+      reportLimits.bytes,
+    );
+    expect(partsOf(report.parts, 'gauge')).toHaveLength(1);
+    const notShown = notShownOf(report.parts, 'latch');
+    expect(
+      partsOf(report.parts, 'latch', 'latch_set_by_human').length + (notShown?.count ?? 0),
+    ).toBe(240);
+  });
+
+  it('shows the parts that need action before the ones that do not, and marks the not-shown part as needing action only while a hidden part needs it', async () => {
+    const quiet = latches({ count: 600 });
+    const urgent = latches({ count: 3, cause: 'latch_set_by_agent', prefix: 'urgent' });
+    const { result: fewUrgent } = await readDoctor([latchSource([...quiet, ...urgent])]);
+    const shown = reportOf(fewUrgent).parts;
+    expect(partsOf(shown, 'latch', 'latch_set_by_agent').map((part) => part.subjectId)).toEqual(
+      urgent.map((observation) => observation.subjectId),
+    );
+    expect(notShownOf(shown, 'latch')?.needsAction).toBe(false);
+
+    const { result: manyUrgent } = await readDoctor([
+      latchSource(latches({ count: 600, cause: 'latch_set_by_agent' })),
+    ]);
+    expect(notShownOf(reportOf(manyUrgent).parts, 'latch')?.needsAction).toBe(true);
+  });
+
+  it('counts only the parts an agent may see in its not-shown part and gives it no part for a kind hidden from agents', async () => {
+    const { result } = await readDoctor(
+      [
+        latchSource([
+          ...latches({ count: 600 }),
+          ...latches({ count: 600, cause: 'latch_owner_known', prefix: 'owner' }),
+        ]),
+      ],
+      agentPrincipal,
+    );
+    const { parts } = reportOf(result);
+    expect(partsOf(parts, 'latch_owner')).toEqual([]);
+    const notShown = notShownOf(parts, 'latch');
+    expect(partsOf(parts, 'latch', 'latch_set_by_human').length + (notShown?.count ?? 0)).toBe(600);
+    expect(notShown?.step).toBe(listStep.text);
+  });
+
+  it('refuses to build doctor.read from a source that leaves out the not-shown step of one of its part kinds', () => {
+    expect(() =>
+      makeDoctorReadOperation({
+        sources: [{ rows: latchRows, notShown: { latch: listStep }, read: async () => [] }],
+      }),
+    ).toThrow(/missing latch_owner/);
+  });
+
+  it('refuses to build doctor.read from a source that declares the not-shown cause as its own', () => {
+    expect(() =>
+      makeDoctorReadOperation({
+        sources: [
+          {
+            rows: [{ ...steadyRow, cause: 'not_shown' }],
+            notShown: { gauge: null },
+            read: async () => [],
+          },
+        ],
+      }),
+    ).toThrow(/not_shown/);
+  });
 });

@@ -3,6 +3,7 @@ import type {
   DoctorCauseRow,
   DoctorPartObservation,
   DoctorPartSource,
+  DoctorStep,
 } from '@stendar/control/doctor';
 import { readTrustedTime } from '@stendar/control/lifecycle';
 import type { VerifiedPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
@@ -120,6 +121,19 @@ const rows = [
     agent: { kind: 'none' },
   } satisfies DoctorCauseRow,
 ];
+
+const connectionsListStep: DoctorStep = {
+  text: 'Run `stendar connections list` to see every connection.',
+  secret: false,
+  reverses: false,
+};
+
+const notShown = {
+  connection: connectionsListStep,
+  key_permissions: connectionsListStep,
+  transfer_override: connectionsListStep,
+  pending_requests: { text: 'Run `stendar connections requests`.', secret: false, reverses: false },
+} as const satisfies DoctorPartSource['notShown'];
 
 const waitingRequestsOf = async (
   input: { readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'] },
@@ -266,6 +280,7 @@ export const makeDoctorConnectionParts = (input: {
   readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'];
 }): DoctorPartSource => ({
   rows,
+  notShown,
   read: async (principal) => {
     const connections = await Effect.runPromise(
       input.readCurrentConnections({ workspaceId: principal.workspaceId }),

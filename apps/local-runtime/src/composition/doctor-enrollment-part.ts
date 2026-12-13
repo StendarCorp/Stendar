@@ -50,6 +50,7 @@ export const makeDoctorEnrollmentPart = (input: {
   readonly readEnrollmentState: () => Effect.Effect<{ readonly kind: EnrollmentState }, unknown>;
 }): DoctorPartSource => ({
   rows,
+  notShown: { enrollment: null },
   read: async () => {
     const { kind } = await Effect.runPromise(input.readEnrollmentState());
     return [{ cause: causeOf(kind), state: kind }];

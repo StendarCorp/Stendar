@@ -11,6 +11,9 @@ export const DOCTOR_AGENT_FINAL_LINE =
 export const DOCTOR_PART_STATE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 export const DOCTOR_PART_SUBJECT_ID_MAXIMUM_LENGTH = 256;
 export const DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH = 128;
+export const DOCTOR_REPORT_MAXIMUM_PARTS = 256;
+export const DOCTOR_REPORT_MAXIMUM_BYTES = 65_536;
+export const DOCTOR_NOT_SHOWN_CAUSE = 'not_shown';
 
 export type DoctorAgentVisibility =
   | { readonly kind: 'any' }
@@ -53,6 +56,7 @@ export interface DoctorCauseRow {
 
 export interface DoctorPartSource {
   readonly rows: readonly DoctorCauseRow[];
+  readonly notShown: Readonly<Record<string, DoctorStep | null>>;
   readonly read: (principal: VerifiedPrincipalContext) => Promise<readonly DoctorPartObservation[]>;
 }
 
@@ -69,6 +73,11 @@ export const doctorRowsByCause = (
 ): ReadonlyMap<string, DoctorCauseRow> => {
   const byCause = new Map<string, DoctorCauseRow>();
   for (const row of rows) {
+    if (row.cause === DOCTOR_NOT_SHOWN_CAUSE) {
+      throw new Error(
+        `doctor cause ${DOCTOR_NOT_SHOWN_CAUSE} belongs to doctor.read and no part source may declare it`,
+      );
+    }
     if (byCause.has(row.cause)) {
       throw new Error(`doctor cause ${row.cause} is declared by more than one row`);
     }

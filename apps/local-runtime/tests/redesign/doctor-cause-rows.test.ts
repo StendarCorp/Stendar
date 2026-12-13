@@ -78,6 +78,7 @@ const renderedPart = async (row: DoctorCauseRow, principal: VerifiedPrincipalCon
       sources: [
         {
           rows: [row],
+          notShown: { [row.partKind]: null },
           read: async () => [
             {
               cause: row.cause,

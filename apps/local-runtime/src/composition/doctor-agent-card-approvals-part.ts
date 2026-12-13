@@ -41,6 +41,13 @@ export const makeDoctorAgentCardApprovalsPart = (input: {
   readonly readAgentCardApprovals: AgentCardApprovalsReader;
 }): DoctorPartSource => ({
   rows,
+  notShown: {
+    agent_card_approvals: {
+      text: 'Run `stendar credential list` to see card approvals for every agent.',
+      secret: false,
+      reverses: false,
+    },
+  },
   read: async (principal) => {
     if (principal.kind !== 'human-session') return [];
     const listed = await Effect.runPromise(input.readAgentCardApprovals());
