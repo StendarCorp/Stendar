@@ -807,6 +807,11 @@ const listedStarts = (): ReadonlyMap<string, ReadonlySet<string>> => {
 
 type StartModule = (specifier: string, importer: string) => string | undefined;
 
+type StartRule = {
+  readonly daemonStartModule: StartModule;
+  readonly daemonStartCommand: (node: ts.Node) => boolean;
+};
+
 const startsImportedBy = (
   source: ts.SourceFile,
   path: string,
@@ -872,7 +877,7 @@ const startsImportedBy = (
 const exportedDaemonStarts = (
   path: string,
   starts: ReadonlyMap<string, ReadonlySet<string>>,
-  daemonStartModule: StartModule,
+  { daemonStartModule, daemonStartCommand }: StartRule,
 ) => {
   const source = ts.createSourceFile(
     path,
@@ -919,6 +924,7 @@ const exportedDaemonStarts = (
     ...[...exported].filter(([name]) => starts.get(path)?.has(name)).map(([, local]) => local),
   ]);
   const usesStart = (node: ts.Node): boolean =>
+    daemonStartCommand(node) ||
     (ts.isIdentifier(node) && starting.has(node.text)) ||
     (ts.isPropertyAccessExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -940,7 +946,7 @@ const exportedDaemonStarts = (
 
 describe('integration: the live-clock and fixed-date lists', () => {
   it('list every source export that starts the production daemon', async () => {
-    const { daemonStartModule } = await import('../../scripts/lint/live-clock-expiry.ts');
+    const rule = await import('../../scripts/lint/live-clock-expiry.ts');
     const starts = listedStarts();
     const startNames = [...starts.values()].flatMap((names) => [...names]);
     const sources = execFileSync('git', ['ls-files', '-z', '--', '*.ts'], {
@@ -954,12 +960,12 @@ describe('integration: the live-clock and fixed-date lists', () => {
           path.includes('/src/') &&
           !path.includes('/tests/') &&
           !path.endsWith('.d.ts') &&
-          startNames.some((name) =>
+          [...startNames, 'daemon'].some((name) =>
             readFileSync(join(repositoryRoot, path), 'utf8').includes(name),
           ),
       );
     const missing = sources.flatMap((path) =>
-      exportedDaemonStarts(path, starts, daemonStartModule)
+      exportedDaemonStarts(path, starts, rule)
         .filter((name) => !(starts.get(path)?.has(name) ?? false))
         .map((name) => `${path}: ${name}`),
     );

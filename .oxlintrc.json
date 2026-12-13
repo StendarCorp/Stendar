@@ -1016,6 +1016,31 @@
                 "reason": "Runs the production daemon program beside the verification venue, and it reads the real clock."
               },
               {
+                "path": "tooling/verify-stendar/src/runner.ts",
+                "exports": ["runVerifier", "selectScenarios"],
+                "reason": "Starts a real daemon with the stendar command, and it reads the real clock."
+              },
+              {
+                "path": "tooling/verify-stendar/src/scenarios/daemon-and-doctor.ts",
+                "exports": ["daemonAndDoctorScenario"],
+                "reason": "Runs the stendar daemon start command, and the daemon reads the real clock."
+              },
+              {
+                "path": "tooling/verify-stendar/src/scenarios/quick-start.ts",
+                "exports": ["quickStartScenario"],
+                "reason": "Runs the stendar daemon start command, and the daemon reads the real clock."
+              },
+              {
+                "path": "tooling/verify-stendar/src/scenarios/registry.ts",
+                "exports": ["productionScenarios"],
+                "reason": "Holds the verifier scenarios that run the stendar daemon start command, and the daemon reads the real clock."
+              },
+              {
+                "path": "tooling/verify-stendar/src/index.ts",
+                "exports": ["productionScenarios", "runVerifier", "selectScenarios"],
+                "reason": "Re-exports the verifier run and its scenarios, which start a real daemon that reads the real clock."
+              },
+              {
                 "path": "tests/integration/exchange-lifecycle-harness.ts",
                 "reason": "Drives a running daemon, which reads the real clock."
               }

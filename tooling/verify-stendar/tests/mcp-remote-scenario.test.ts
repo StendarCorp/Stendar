@@ -20,7 +20,7 @@ const record = (token: string) =>
     version: 1,
     sha256: createHash('sha256').update(token, 'utf8').digest('hex'),
     createdAt: '2026-11-23T00:00:00.000Z',
-    expiresAt: '2027-02-21T00:00:00.000Z',
+    expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
   });
 
 const printed = (token: string, kind: string) => `${token}\n${JSON.stringify({ kind })}\n`;

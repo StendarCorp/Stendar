@@ -126,7 +126,7 @@ export function daemonStartModule(specifier: string, importer: string): string |
   return importedSourceFile(specifier, importer) ?? workspaceSourceFile(specifier);
 }
 
-function daemonStartCommand(node: ts.Node): boolean {
+export function daemonStartCommand(node: ts.Node): boolean {
   if (!ts.isArrayLiteralExpression(node)) return false;
   const words = node.elements.map((element) =>
     ts.isStringLiteral(element) || ts.isNoSubstitutionTemplateLiteral(element)
