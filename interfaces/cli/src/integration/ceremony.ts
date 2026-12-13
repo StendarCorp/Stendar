@@ -81,6 +81,7 @@ import {
   beginChange,
   type ChangeInFlight,
   type InvocationOutcomeUnknown,
+  recoveryCodesInLostAnswer,
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId, withoutRejectedHumanId } from './enrolled-human.js';
 import {
@@ -146,7 +147,7 @@ import {
   type SettledSecretRead,
 } from './secret-input.js';
 import type { ProcessSessionKey } from './session-key.js';
-import { executeSystemSetup, installationProfileOf } from './system-install.js';
+import { executeSystemSetup, installationProfileOf, type SetupRun } from './system-install.js';
 import { readUnlockPassphrase, type UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const authorityExplanation = `Initial authority is the grant approval_routing:manage on the global scope. Enrollment does not add financial permissions. Otherwise unmatched approval requests reach this human only when the global route is accepted. Explanation ${SETUP_AUTHORITY_EXPLANATION_REVISION}.`;
@@ -335,23 +336,77 @@ const rememberClient = (configDirectory: string, record: EnrollmentClientRecord)
   writeEnrollmentClient(configDirectory, record);
 };
 
-const printReceipt = (input: {
+type ReceiptOutput = {
   readonly runtime: IntegrationRuntime;
   readonly requestId: string;
   readonly configDirectory: string;
   readonly attemptId: string;
   readonly payload: Record<string, unknown>;
-}): number | undefined => {
-  const parsed = receiptResult(input.payload);
-  if (parsed === undefined) return undefined;
-  showRecoveryCodes(input.runtime, input.payload);
+};
+
+const rememberReceipt = (
+  input: ReceiptOutput,
+  parsed: NonNullable<ReturnType<typeof receiptResult>>,
+): void => {
   rememberClient(input.configDirectory, {
     version: 'enrollment-client.v1',
     attemptId: input.attemptId,
     ...(parsed.humanId === undefined ? {} : { humanId: parsed.humanId }),
     receipt: parsed.receipt,
   });
+};
+
+const printReceipt = (input: ReceiptOutput): number | undefined => {
+  const parsed = receiptResult(input.payload);
+  if (parsed === undefined) return undefined;
+  showRecoveryCodes(input.runtime, input.payload);
+  rememberReceipt(input, parsed);
   return succeed(input.runtime, input.requestId, parsed.receipt, 'Enrolled.');
+};
+
+const unseenRecoveryCodes = `Enrollment completed, but ${recoveryCodesInLostAnswer} Those codes were never shown, and the set stays active until you replace it.`;
+
+const createdCodesNotHeld = (receipt: unknown, payload: Record<string, unknown>): boolean =>
+  isRecord(receipt) &&
+  isRecord(receipt.recoveryCodes) &&
+  receipt.recoveryCodes.kind === 'created' &&
+  !(Array.isArray(payload.recoveryCodes) && payload.recoveryCodes.length > 0);
+
+type UnseenRecoveryCodes = {
+  readonly kind: 'recovery-codes-not-shown';
+  readonly requestId: string;
+  readonly failureCode: 'recovery_codes_not_shown' | 'enrollment_record_unwritable';
+  readonly message: string;
+};
+
+type SetupEnd = number | UnseenRecoveryCodes;
+
+const unwritableRecordStep = (configDirectory: string, cause: unknown, again: SetupAgain): string =>
+  `The enrollment record ${enrollmentClientPath(configDirectory)} could not be written${errnoSuffix(cause)}. Repair or remove it, then run \`${again.setup}\` again.`;
+
+const unseenRecoveryCodesEnd = (
+  input: ReceiptOutput,
+  parsed: NonNullable<ReturnType<typeof receiptResult>>,
+  again: SetupAgain,
+): UnseenRecoveryCodes => {
+  const end = { kind: 'recovery-codes-not-shown', requestId: input.requestId } as const;
+  try {
+    rememberReceipt(input, parsed);
+  } catch (cause) {
+    return {
+      ...end,
+      failureCode: 'enrollment_record_unwritable',
+      message: `${unwritableRecordStep(input.configDirectory, cause, again)} ${unseenRecoveryCodes}`,
+    };
+  }
+  return { ...end, failureCode: 'recovery_codes_not_shown', message: unseenRecoveryCodes };
+};
+
+const printCompletion = (input: ReceiptOutput, again: SetupAgain): SetupEnd | undefined => {
+  const parsed = receiptResult(input.payload);
+  if (parsed === undefined) return undefined;
+  if (!createdCodesNotHeld(parsed.receipt, input.payload)) return printReceipt(input);
+  return unseenRecoveryCodesEnd(input, parsed, again);
 };
 
 const readReceipt = async (input: {
@@ -623,7 +678,7 @@ const answerSettledEnrollment = (input: {
       return reportCommandFailure(
         runtime,
         integrationExitCodes.rejection,
-        `The enrollment record ${enrollmentClientPath(input.configDirectory)} could not be written${errnoSuffix(restored.cause)}. Repair or remove it, then run \`${input.again.setup}\` again.`,
+        unwritableRecordStep(input.configDirectory, restored.cause, input.again),
         { requestId, failureCode: 'enrollment_record_unwritable' },
       );
     }
@@ -642,8 +697,30 @@ const answerSettledEnrollment = (input: {
   return undefined;
 };
 
-const setupSucceeded = (exit: Exit.Exit<number, unknown>): boolean =>
-  Exit.isSuccess(exit) && exit.value === integrationExitCodes.success;
+const enrollmentCompleted = (end: SetupEnd): boolean =>
+  typeof end !== 'number' || end === integrationExitCodes.success;
+
+const setupSucceeded = (exit: Exit.Exit<SetupEnd, unknown>): boolean =>
+  Exit.isSuccess(exit) && enrollmentCompleted(exit.value);
+
+const setupRunOf = (runtime: IntegrationRuntime, end: SetupEnd): SetupRun => {
+  if (typeof end !== 'number') {
+    return {
+      kind: 'completed',
+      beforeFailure: () => {
+        runtime.stderr.write(`${end.message}\n`);
+      },
+      finish: () =>
+        reportCommandFailure(runtime, integrationExitCodes.rejection, end.message, {
+          requestId: end.requestId,
+          failureCode: end.failureCode,
+        }),
+    };
+  }
+  return end === integrationExitCodes.success
+    ? { kind: 'completed', finish: () => end, beforeFailure: () => undefined }
+    : { kind: 'stopped', exitCode: end };
+};
 
 const stopUnenrolledDaemon = (
   runtime: IntegrationRuntime,
@@ -1051,7 +1128,7 @@ const executeSetup = (
   runtime: IntegrationRuntime,
   prepared: PreparedCommand,
   key: ProcessSessionKey | undefined,
-): Effect.Effect<number, unknown> => {
+): Effect.Effect<SetupRun, unknown> => {
   let unlockDigest: Buffer | undefined;
   let passphraseReadBeforeStart: SetupSecret | undefined;
   let spawnedDaemon = false;
@@ -1286,6 +1363,7 @@ const executeSetup = (
       }),
     ),
     exitingOnTermination,
+    Effect.map((end) => setupRunOf(runtime, end)),
   );
 };
 
@@ -1301,7 +1379,7 @@ const completeAdmittedAttempt = (input: {
   readonly passphraseReadBeforeStart: SetupSecret | undefined;
   readonly readLogin: () => Effect.Effect<SettledSecretRead>;
   readonly again: SetupAgain;
-}): Effect.Effect<number, unknown> =>
+}): Effect.Effect<SetupEnd, unknown> =>
   Effect.gen(function* () {
     const {
       runtime,
@@ -1413,13 +1491,16 @@ const completeAdmittedAttempt = (input: {
           payload?.kind === 'enrolled' ||
           payload?.kind === 'already-completed'
         ) {
-          const printed = printReceipt({
-            runtime,
-            requestId,
-            configDirectory,
-            attemptId,
-            payload: payload.kind === 'receipt' && isRecord(payload.receipt) ? payload : payload,
-          });
+          const printed = printCompletion(
+            {
+              runtime,
+              requestId,
+              configDirectory,
+              attemptId,
+              payload,
+            },
+            again,
+          );
           if (printed !== undefined) return printed;
         }
         const reason =
@@ -1737,17 +1818,13 @@ const executeSameAccountSetup = (
         `Install profile: ${profileLabels[step.profile]}.`,
       );
     }
-    const code = yield* executeSetup(runtime, prepared, key);
+    const run = yield* executeSetup(runtime, prepared, key);
+    if (run.kind === 'stopped') return run.exitCode;
     const receipt = prepared.command.kind === 'setup' && prepared.command.receipt;
-    if (
-      step.profile === 'agent-computer' &&
-      step.fresh &&
-      !receipt &&
-      code === integrationExitCodes.success
-    ) {
+    if (step.profile === 'agent-computer' && step.fresh && !receipt) {
       runtime.stderr.write(`${agentComputerApprovalNotice}\n`);
     }
-    return code;
+    return run.finish();
   });
 
 const executeSetupForProfile = (
