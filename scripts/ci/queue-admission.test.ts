@@ -17,6 +17,7 @@ const request: QueueRequest = { pullRequest: 42, head: reviewed, actor: 'maintai
 
 const ready: QueueFacts = {
   actorAccess: 'write',
+  authorAccess: 'write',
   pullRequest: {
     id: 'PR_kwDOexample42',
     state: 'open',
@@ -26,7 +27,7 @@ const ready: QueueFacts = {
     headRepositoryId: 7,
     base: 'main',
     baseRepositoryId: 7,
-    authorAssociation: 'MEMBER',
+    author: 'author',
     labels: [],
   },
   requiredChecks: [
@@ -196,14 +197,20 @@ describe('merge queue admission', () => {
     ]);
   });
 
-  it.each(['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'NONE'])(
-    'refuses a pull request whose author association is %s',
-    (authorAssociation) => {
-      expect(reasons(withPullRequest({ authorAssociation }))).toEqual([
-        `pull request 42 has author association ${authorAssociation}; only a maintainer account's pull request is queued, and a maintainer re-makes an outside change in their own pull request`,
+  it.each(['read', 'triage', 'none'] as const)(
+    'refuses a pull request opened by an account with %s access, even when a maintainer starts the run',
+    (authorAccess) => {
+      expect(reasons({ ...ready, authorAccess })).toEqual([
+        `pull request 42 was opened by author, who has ${authorAccess} access; only a pull request opened by an account with write access to the repository is queued, and a maintainer re-makes an outside change in their own pull request`,
       ]);
     },
   );
+
+  it('refuses a pull request whose author GitHub cannot name', () => {
+    expect(reasons({ ...withPullRequest({ author: undefined }), authorAccess: 'none' })).toEqual([
+      'pull request 42 has no author that GitHub can name; only a pull request opened by an account with write access to the repository is queued, and a maintainer re-makes an outside change in their own pull request',
+    ]);
+  });
 
   it('refuses a draft, a pull request into another branch, and one held by an outside-request label', () => {
     expect(
@@ -255,6 +262,7 @@ describe('merge queue facts from the GitHub REST API', () => {
     draft: false,
     head: { sha: reviewed, ref: 'feat/queue', repo: { id: 7, full_name: 'owner/repo' } },
     base: { ref: 'main', repo: { id: 7, full_name: 'owner/repo' } },
+    user: { login: 'author', type: 'User' },
     author_association: 'OWNER',
     labels: [{ name: 'enhancement' }],
   };
@@ -299,6 +307,10 @@ describe('merge queue facts from the GitHub REST API', () => {
       permission: 'write',
       role_name: 'maintain',
     }),
+    '/repos/owner/repo/collaborators/author/permission': ok({
+      permission: 'admin',
+      role_name: 'admin',
+    }),
     '/repos/owner/repo/pulls/42': ok(pullRequest),
     [page(rulesPath)]: ok(rules),
     [page(statusPath)]: ok({
@@ -315,7 +327,8 @@ describe('merge queue facts from the GitHub REST API', () => {
 
     expect(facts).toEqual({
       actorAccess: 'maintain',
-      pullRequest: { ...ready.pullRequest, authorAssociation: 'OWNER', labels: ['enhancement'] },
+      authorAccess: 'admin',
+      pullRequest: { ...ready.pullRequest, labels: ['enhancement'] },
       requiredChecks: ready.requiredChecks,
       checkRuns: ready.checkRuns,
       statuses: ready.statuses,
@@ -337,6 +350,71 @@ describe('merge queue facts from the GitHub REST API', () => {
     );
 
     expect(facts.actorAccess).toBe('none');
+  });
+
+  it("admits a maintainer pull request whose author association reads as CONTRIBUTOR to the workflow token, because it decides by the author's write access", async () => {
+    const facts = await readQueueFacts(
+      reader({
+        ...responses,
+        '/repos/owner/repo/pulls/42': ok({ ...pullRequest, author_association: 'CONTRIBUTOR' }),
+      }),
+      repository,
+      request,
+    );
+
+    expect(admit(request, facts)).toEqual({ kind: 'admitted', pullRequestId: 'PR_kwDOexample42' });
+  });
+
+  it('refuses a pull request by an organization member who has only read access to the repository', async () => {
+    const facts = await readQueueFacts(
+      reader({
+        ...responses,
+        '/repos/owner/repo/pulls/42': ok({ ...pullRequest, author_association: 'MEMBER' }),
+        '/repos/owner/repo/collaborators/author/permission': ok({
+          permission: 'read',
+          role_name: 'read',
+        }),
+      }),
+      repository,
+      request,
+    );
+
+    expect(facts.authorAccess).toBe('read');
+    expect(admit(request, facts).kind).toBe('refused');
+  });
+
+  it("reads the author and the dispatcher separately, so a maintainer cannot queue an outsider's pull request", async () => {
+    const facts = await readQueueFacts(
+      reader({
+        ...responses,
+        '/repos/owner/repo/pulls/42': ok({
+          ...pullRequest,
+          user: { login: 'outsider', type: 'User' },
+        }),
+        '/repos/owner/repo/collaborators/outsider/permission': {
+          status: 404,
+          body: { message: 'Not Found' },
+        },
+      }),
+      repository,
+      request,
+    );
+
+    expect(facts.actorAccess).toBe('maintain');
+    expect(facts.authorAccess).toBe('none');
+    expect(admit(request, facts).kind).toBe('refused');
+  });
+
+  it('refuses a pull request whose author account was deleted, without reading any access', async () => {
+    const facts = await readQueueFacts(
+      reader({ ...responses, '/repos/owner/repo/pulls/42': ok({ ...pullRequest, user: null }) }),
+      repository,
+      request,
+    );
+
+    expect(facts.pullRequest.author).toBeUndefined();
+    expect(facts.authorAccess).toBe('none');
+    expect(admit(request, facts).kind).toBe('refused');
   });
 
   it('fails instead of deciding when GitHub refuses a read it needs', async () => {
