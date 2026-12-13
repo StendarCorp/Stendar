@@ -5,7 +5,6 @@ import { basename, join, resolve } from 'node:path';
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { daemonStartModule } from '../../scripts/lint/live-clock-expiry.ts';
 import { reasonedOwners, ruleSettings } from '../rule-owners.js';
 import { lintAsWorkspaceFile, lintWorkspaceFixture } from '../workspace-fixture.js';
 
@@ -806,10 +805,13 @@ const listedStarts = (): ReadonlyMap<string, ReadonlySet<string>> => {
   return starts;
 };
 
+type StartModule = (specifier: string, importer: string) => string | undefined;
+
 const startsImportedBy = (
   source: ts.SourceFile,
   path: string,
   starts: ReadonlyMap<string, ReadonlySet<string>>,
+  daemonStartModule: StartModule,
 ) => {
   const named = new Set<string>();
   const namespaces = new Map<string, ReadonlySet<string>>();
@@ -867,14 +869,18 @@ const startsImportedBy = (
   return { named, namespaces, reexported };
 };
 
-const exportedDaemonStarts = (path: string, starts: ReadonlyMap<string, ReadonlySet<string>>) => {
+const exportedDaemonStarts = (
+  path: string,
+  starts: ReadonlyMap<string, ReadonlySet<string>>,
+  daemonStartModule: StartModule,
+) => {
   const source = ts.createSourceFile(
     path,
     readFileSync(join(repositoryRoot, path), 'utf8'),
     ts.ScriptTarget.Latest,
     true,
   );
-  const imported = startsImportedBy(source, path, starts);
+  const imported = startsImportedBy(source, path, starts, daemonStartModule);
   const declarations = new Map<string, ts.Node>();
   const exported = new Map<string, string>();
   const isExported = (node: ts.Node) =>
@@ -933,7 +939,8 @@ const exportedDaemonStarts = (path: string, starts: ReadonlyMap<string, Readonly
 };
 
 describe('integration: the live-clock and fixed-date lists', () => {
-  it('list every source export that starts the production daemon', () => {
+  it('list every source export that starts the production daemon', async () => {
+    const { daemonStartModule } = await import('../../scripts/lint/live-clock-expiry.ts');
     const starts = listedStarts();
     const startNames = [...starts.values()].flatMap((names) => [...names]);
     const sources = execFileSync('git', ['ls-files', '-z', '--', '*.ts'], {
@@ -952,7 +959,7 @@ describe('integration: the live-clock and fixed-date lists', () => {
           ),
       );
     const missing = sources.flatMap((path) =>
-      exportedDaemonStarts(path, starts)
+      exportedDaemonStarts(path, starts, daemonStartModule)
         .filter((name) => !(starts.get(path)?.has(name) ?? false))
         .map((name) => `${path}: ${name}`),
     );
