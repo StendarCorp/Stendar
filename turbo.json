@@ -41,6 +41,16 @@
       "passThroughEnv": ["VITEST_MAX_WORKERS"],
       "cache": false
     },
+    "@stendar/phone-page#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tests/browser-test-group.ts"],
+      "outputs": ["dist/**"]
+    },
+    "@stendar/relay-channel#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tests/browser-test-group.ts"],
+      "outputs": ["dist/**"]
+    },
     "local-runtime#build": {
       "dependsOn": ["^build"],
       "inputs": [
