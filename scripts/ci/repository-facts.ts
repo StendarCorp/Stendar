@@ -112,35 +112,43 @@ function trackedFiles(repoRoot: string): string[] {
     .sort();
 }
 
+function workspacePaths(root: string): string[] {
+  return enumerateWorkspacePackages(root, readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8'));
+}
+
 export function deriveWorkspacePackages(repoRoot: string): WorkspacePackage[] {
-  const workspaceYaml = readFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8');
-  return enumerateWorkspacePackages(repoRoot, workspaceYaml).map((packagePath) => {
-    const manifest = packageManifest(repoRoot, packagePath);
-    return { path: packagePath, name: manifest.name };
-  });
+  return workspacePaths(repoRoot).map((path) => ({
+    path,
+    name: packageManifest(repoRoot, path).name,
+  }));
+}
+
+export function workspaceManifests(root: string): Map<string, PackageManifest> {
+  return new Map(['.', ...workspacePaths(root)].map((path) => [path, packageManifest(root, path)]));
 }
 
 export function derivePackageExportMaps(repoRoot: string): PackageExportMap[] {
-  const rootManifest = packageManifest(repoRoot, '');
-  return [
-    { path: '', name: rootManifest.name, manifest: rootManifest },
-    ...deriveWorkspacePackages(repoRoot).map((workspace) => ({
-      ...workspace,
-      manifest: packageManifest(repoRoot, workspace.path),
-    })),
-  ].map(({ path: packagePath, name: packageName, manifest }) => ({
-    packagePath,
-    packageName,
+  return [...workspaceManifests(repoRoot)].map(([path, manifest]) => ({
+    packagePath: path === '.' ? '' : path,
+    packageName: manifest.name,
     exports: manifest.exports ?? null,
   }));
 }
 
-function workflowStep(step: JsonRecord): CiWorkflowStep {
+function defaultWorkingDirectory(config: JsonRecord): string | null {
+  const run = isRecord(config.defaults) ? config.defaults.run : undefined;
+  return isRecord(run)
+    ? optionalString(run['working-directory'], 'workflow working-directory')
+    : null;
+}
+
+function workflowStep(step: JsonRecord, directory: string | null): CiWorkflowStep {
   return {
     name: optionalString(step.name, 'workflow step name'),
     uses: optionalString(step.uses, 'workflow step uses'),
     run: optionalString(step.run, 'workflow step run'),
-    workingDirectory: optionalString(step['working-directory'], 'workflow step working-directory'),
+    workingDirectory:
+      optionalString(step['working-directory'], 'workflow step working-directory') ?? directory,
   };
 }
 
@@ -170,6 +178,7 @@ export function deriveCiWorkflows(repoRoot: string): CiWorkflow[] {
             job.strategy === undefined
               ? {}
               : objectValue(job.strategy, `${workflowPath}: jobs.${id}.strategy`);
+          const directory = defaultWorkingDirectory(job) ?? defaultWorkingDirectory(workflow);
           const steps = job.steps ?? [];
           if (!Array.isArray(steps)) {
             throw new Error(`${workflowPath}: jobs.${id}.steps expected an array`);
@@ -181,7 +190,10 @@ export function deriveCiWorkflows(repoRoot: string): CiWorkflow[] {
             uses: optionalString(job.uses, `${workflowPath}: jobs.${id}.uses`),
             matrix: strategy.matrix ?? null,
             steps: steps.map((step, index) =>
-              workflowStep(objectValue(step, `${workflowPath}: jobs.${id}.steps[${index}]`)),
+              workflowStep(
+                objectValue(step, `${workflowPath}: jobs.${id}.steps[${index}]`),
+                directory,
+              ),
             ),
           };
         }),

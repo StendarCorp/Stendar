@@ -18,7 +18,7 @@ Never report a security vulnerability in an issue or a pull request. Follow [SEC
 
 1. For anything larger than a small fix, open an issue first. Describe the problem, not only the change you want. A maintainer answers whether a pull request would be accepted.
 2. Fork [StendarCorp/Stendar](https://github.com/StendarCorp/Stendar), where development happens, and open your pull request against its `main` branch.
-3. Follow the product principles and repository rules in [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md), whether you write the change yourself or with a coding agent. Its "Setup and delivery" section is the maintainers' own process and does not apply to you. Commit under your own name.
+3. Follow the product principles and repository rules in [AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md), whether you write the change yourself or with a coding agent. Maintainers handle review assignments and merge queue admission. Commit under your own name.
 4. Fill in the pull request template, including the checks you ran and what they printed.
 5. Sign the contributor licence agreement when the bot asks.
 
@@ -35,3 +35,23 @@ The CLA grants Stendar a licence to your contribution. It does not assign your c
 ## Licence of your contribution
 
 Your contribution is licensed under the licence of the files it changes. That is the GNU Affero General Public License, version 3 only, for the runtime, and the Apache License 2.0 for the SDK package `sdk/core`, which holds its own `LICENSE` file.
+
+## Maintainer delivery
+
+For scoped work in this repository, maintainers authorize agents to commit on a feature branch, push it, open a pull request and queue it once the checks below pass. Never push to `main`, rewrite pushed history, force-push or change Git configuration. Signing, releases, package publication and publishing credentials require separate authorization.
+
+Use a `feat/`, `fix/` or `chore/` branch and scoped Conventional Commits for commits and PR titles. Keep working notes outside the repository. Inspect the full diff. Save the [protected plan](scripts/ci/review-plan.ts) and collect [the selected proof](.agents/skills/warden-check/references/change-proof.md). Run [verify:change](.agents/skills/verify-stendar/SKILL.md) against live `origin/main` before pushing. Open one ready PR using the [template](.github/PULL_REQUEST_TEMPLATE.md). Include verification limits and primary sources for external claims.
+
+### Admit the PR
+
+Follow the [independent review procedure](.agents/skills/warden-check/references/review-evidence.md) for assignments, corrections and plan comparisons. Replan and reverify when either commit changes. Merge current main into the branch if CI used a stale base. Never rerun jobs or trigger CI with a needless push or PR state change.
+
+Immediately before admission, confirm the live base and head, scope, holds and overlap in paths or behavior with open PRs. Require a maintainer PR from this repository into `main`, matching plans, authenticated passes for every slot, passing local verification, PR secret scan and required checks. Never waive a failed check or count a skip as a pass. Resolve blockers and holds. Escalate disputes, scope changes and gates you cannot fix. Prioritize failures of scheduled or manual runs on main separately.
+
+Dispatch [Queue a verified pull request](.github/workflows/merge-queue.yml) on `main` with the PR number and full reviewed head SHA. Investigate any admission failure before retrying. Use only the squash queue. Keep the branch.
+
+### Verify the merge
+
+For each `merge_group` candidate, read `TURBO_SCM_BASE` and `TURBO_SCM_HEAD` from [CI](.github/workflows/ci.yml). While the candidate exists, use GitHub's commit API to verify its sole parent is that base, its committer is GitHub and `commit.verification.verified` is true. Compare the queue plan and wait for required checks. Record the reviewed head, base, candidate, parent, tree, committer, verification and check links on the PR.
+
+Confirm GitHub reports the PR merged and the landed commit is on freshly fetched `origin/main`. Require the same parent, committer, signature verification and tested tree. Record the landed commit and its evidence separately.

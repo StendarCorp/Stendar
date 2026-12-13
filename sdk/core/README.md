@@ -32,7 +32,3 @@ None. Logger construction reads no environment variables, and hosts own environm
 ## Safety boundary
 
 The logger redacts by key name and value shape. It cannot recognize every secret, so callers still pass secret material to the protected secret owners, never to a log call.
-
-## Docs
-
-- Logging and error policy: [Types and errors in AGENTS.md](https://github.com/StendarCorp/Stendar/blob/main/AGENTS.md#types-and-errors)

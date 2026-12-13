@@ -5,7 +5,7 @@ description: Check standards and spec fidelity against a pinned baseline. Use fo
 
 Use one fresh read-only session that did not author the change. For a PR, the primary reviewer covers both axes and [correctness](../warden-check/SKILL.md) in that session by default. On a split primary, this session covers standards and spec, and a separate Warden session covers correctness. Follow the [review procedure](../warden-check/references/review-evidence.md) for the scope of each round. Do not delegate additional reviews.
 
-Read root `AGENTS.md` before reviewing. Its [Engineering](../../../AGENTS.md#engineering) section is the canonical engineering policy for both review axes. Read `.agents/docs/issue-tracker.md` for GitHub operations. Missing required instructions are a blocker, not a reason to install personal setup skills.
+Read the [engineering standards](../../../AGENTS.md#engineering) and [secure coding rules](../../../SECURITY.md#secure-coding) before reviewing. Read the [issue tracker guide](../../docs/issue-tracker.md) for GitHub operations.
 
 ## Process
 
@@ -33,7 +33,7 @@ If no source was supplied, inspect issue references in the selected commits thro
 
 ### 3. Identify the standards sources
 
-Use the Engineering section of root `AGENTS.md` as the engineering authority. Read applicable canonical documents it points to and the repository checks. Older prose does not override it. The Setup and delivery section supplies setup and delivery instructions, not a competing engineering standard.
+Apply the standards to the changed contracts and consult the checks they reference. For merge admission and queue evidence, follow [maintainer delivery](../../../CONTRIBUTING.md#maintainer-delivery).
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below — a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 

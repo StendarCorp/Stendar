@@ -59,14 +59,12 @@ describe('the formal models and the code each one describes', () => {
       .filter((file) => file.endsWith('.cfg'))
       .map((file) => file.slice(0, -'.cfg'.length));
 
-    const owners = (name: string) =>
-      MODELS.filter(({ configurations: listed }) => listed.some((entry) => entry === name)).map(
-        ({ model }) => model.slice('formal/'.length),
-      );
-
-    expect(configurations.map((name) => [name, owners(name)])).toEqual(
-      configurations.map((name) => [name, [specificationFor(name)]]),
+    expect(MODELS.flatMap(({ configurations: listed }) => [...listed]).toSorted()).toEqual(
+      configurations.toSorted(),
     );
+
+    for (const { model, configurations: listed } of MODELS)
+      for (const name of listed) expect(specificationFor(name)).toBe(model.slice('formal/'.length));
   });
 
   it('refuses a configuration that no model lists', () => {

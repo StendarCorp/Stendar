@@ -11,7 +11,7 @@ if [[ -f "$HOME/.nvm/nvm.sh" ]]; then
 fi
 
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-EVIDENCE_PARENT="${STENDAR_VERIFY_EVIDENCE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/stendar/verification}"
+EVIDENCE_PARENT="${STENDAR_VERIFY_EVIDENCE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/stendar-verifier}"
 EVIDENCE_ROOT="$EVIDENCE_PARENT/$RUN_ID"
 
 cleanup_verify_stendar() {

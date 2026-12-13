@@ -25,7 +25,7 @@ This map lists the user-observable end states that `verify-stendar` proves witho
 - [Coinbase exchange lifecycle](coinbase-exchange-lifecycle.md)
 - [Approval card](approval-card.md)
 
-The full helper drives the features that apply to the selected build and platform in one isolated run. `daemon-and-doctor`, `credential-revocation`, `request-decision`, `unavailable-capabilities`, `paired-phone`, `audit-evidence`, `terminal-rule`, and `support-bundle` use the production entry, `apps/local-runtime/dist/composition/executable-entry.js`. `paired-phone` also starts a real `stendar-relay` on a loopback port and acts as the phone, because the relay is a separate program and not part of either entry. `release-install`, `mcp-setup`, `mcp-remote`, and `quick-start` also use the production entry and run only on an installed build. `exchange-lifecycle`, `messaging-decision`, `standing-authorization`, `emergency-stop`, `proposal-decision`, `mcp-stdio-slice`, `connection-enrollment-observation`, `coinbase-market-order`, `coinbase-exchange-lifecycle`, and `approval-card` each start the verification entry, `tooling/verification-venue/dist/entrypoint.js`, on fresh state. A source-only check does not count as feature coverage.
+The full helper runs the scenarios for the selected build and platform in isolation. The [scenario guide](../SKILL.md#drive) lists which daemon each scenario runs and how to prepare the [fake Coinbase exchange](../SKILL.md#scenarios-against-a-fake-coinbase-exchange). The paired phone scenario also starts a separate relay on a loopback port. A source-only check does not count as feature coverage.
 
 ## Persistence and release coverage
 

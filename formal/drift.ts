@@ -43,6 +43,9 @@ export function decodeModelRegistry(source: string) {
         throw new Error('Invalid expected violation for ' + name);
       violations[name] = property;
     }
+    for (const name of entry.configurations)
+      if (name.startsWith('repro-') && !Object.hasOwn(violations, name))
+        throw new Error('Missing expected violation for ' + name);
     return {
       model: entry.model,
       paths: entry.paths,

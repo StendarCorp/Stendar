@@ -97,7 +97,7 @@ export interface FrozenMigrationUnit {
 }
 
 const APPEND_ROUTE =
-  'Put the released definition back as it was and append a new migration unit at the end of PRODUCTION_PERSISTENCE_DEFINITIONS, as the persistence rule in AGENTS.md says.';
+  'Put the released definition back as it was and append a new migration unit at the end of PRODUCTION_PERSISTENCE_DEFINITIONS.';
 
 export const frozenMigrationDrift = (input: {
   readonly frozen: readonly FrozenMigrationUnit[];

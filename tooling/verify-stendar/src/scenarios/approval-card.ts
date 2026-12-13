@@ -35,7 +35,6 @@ import type {
 } from '../mcp-stdio-client.js';
 import { verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { builtCliEntry, builtMcpEntry, builtVerificationDaemonEntry } from '../types.js';
 import { runSession, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const credentialName = 'verifier-card';
@@ -778,7 +777,6 @@ export const approvalCardScenario: ScenarioModule = {
     'card-audit-final-chain',
   ],
   prerequisites: [],
-  entrypoints: [builtVerificationDaemonEntry, builtCliEntry, builtMcpEntry],
   applicability: {
     local: true,
     ci: ['ubuntu'],

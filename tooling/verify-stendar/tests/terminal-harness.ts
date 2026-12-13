@@ -60,7 +60,6 @@ const detached: ScenarioModule = {
   name: 'detached',
   invariantIds: ['detached-probed'],
   prerequisites: [],
-  entrypoints: ['fake-daemon'],
   applicability: {
     local: true,
     ci: ['ubuntu'],

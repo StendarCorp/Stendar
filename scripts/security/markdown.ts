@@ -1,8 +1,10 @@
 import { posix } from 'node:path';
 
+import GithubSlugger from 'github-slugger';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { isMap, isScalar, LineCounter, parseDocument } from 'yaml';
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
@@ -153,22 +155,51 @@ function frontMatterTitle(source: string): MarkdownProse[] {
   ];
 }
 
-function segmentsOf(node: MarkdownNode): MarkdownSegment[] {
+function segmentsOf(node: MarkdownNode, skipLinks: boolean): MarkdownSegment[] {
+  if (skipLinks && (node.type === 'link' || node.type === 'linkReference'))
+    return [{ kind: 'text', value: ' ' }];
   if (node.type === 'inlineCode') return [{ kind: 'code', value: node.value }];
   if (node.type === 'text') return [{ kind: 'text', value: node.value }];
   if (node.type === 'break') return [{ kind: 'text', value: ' ' }];
-  if ('children' in node) return node.children.flatMap(segmentsOf);
+  if ('children' in node) return node.children.flatMap((child) => segmentsOf(child, skipLinks));
   return [];
 }
 
-export function markdownProse(source: string): MarkdownProse[] {
+export function markdownSectionIds(source: string): ReadonlySet<string> {
+  const sections = new Set<string>();
+  const add = (id: string): void => {
+    sections.add(id);
+    sections.add(encodeURIComponent(id));
+  };
+  const inspectElement = (node: DefaultTreeAdapterTypes.ChildNode): void => {
+    if (!('tagName' in node)) return;
+    for (const { name, value } of node.attrs)
+      if (name === 'id' || (node.tagName === 'a' && name === 'name')) add(value);
+    node.childNodes.forEach(inspectElement);
+  };
+  const slugger = new GithubSlugger();
+  visit(parse(withoutFrontMatter(source)), (node) => {
+    if (node.type === 'heading')
+      add(
+        slugger.slug(
+          segmentsOf(node, false)
+            .map(({ value }) => value)
+            .join(''),
+        ),
+      );
+    else if (node.type === 'html') parseFragment(node.value).childNodes.forEach(inspectElement);
+  });
+  return sections;
+}
+
+export function markdownProse(source: string, { skipLinks = false } = {}): MarkdownProse[] {
   const prose = frontMatterTitle(source);
   visit(parse(withoutFrontMatter(source)), (node) => {
     if (node.type === 'heading' || node.type === 'paragraph')
       prose.push({
         kind: node.type,
         line: positionOf(node).start.line,
-        segments: segmentsOf(node),
+        segments: segmentsOf(node, skipLinks),
       });
   });
   return prose.sort((left, right) => left.line - right.line);

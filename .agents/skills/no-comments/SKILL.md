@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # No comments
 
-Read [Comments and authored technical files](../../../AGENTS.md#comments-and-authored-technical-files) in root `AGENTS.md` before changing or reviewing code. Its authored-file scope and comment policy control this procedure. Use the mechanical checked-file inventory rather than guessing which files are authored. This skill does not maintain exception categories or a legacy baseline.
+Use the [authored-file inventory](../../../scripts/security/authored-files.json) for scope and [`pnpm check:authored-files`](../../../scripts/security/check-authored-files.ts) for enforcement. Before deleting a comment, [preserve its reasoning](../../../AGENTS.md#comments-and-authored-technical-files).
 
 ## Set the scope
 

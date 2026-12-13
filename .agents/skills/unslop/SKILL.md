@@ -35,6 +35,6 @@ Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 25. One idea per sentence. Split a sentence the reader has to reread.
 26. Active voice. Name the actor unless it is unknown or doesn't matter.
 27. Cut adverbs or use a stronger verb. Give the number.
-28. Use the plain word: "use", not "utilize" or "leverage". In Stendar, keep leverage, module, interface, implementation, depth, deep, shallow, seam, adapter, and locality in the meanings that the Work and module design section of AGENTS.md defines.
+28. Use the plain word: "use", not "utilize" or "leverage". For module design, depth describes how much behavior an interface offers for what a caller must learn. A seam is where the interface lives and an adapter implements it. Shared behavior gives callers leverage, and keeping a change in one module gives maintainers locality.
 29. No metaphor, aphorism, personified code, or figurative verb where a literal phrase exists.
 30. Write whole sentences with their articles and verbs. Spell out arrows and abbreviations.
