@@ -323,7 +323,7 @@ index 5e57625..ec1104a 100644
 
  **Reply:** variant under test, rubric, per-candidate notes, judge's verdict, your synthesis, and a recommendation for whether to promote the variant.
 diff --git a/.agents/skills/poteto-mode/playbooks/opening-a-pr.md b/.agents/skills/poteto-mode/playbooks/opening-a-pr.md
-index eff9164..874fa4b 100644
+index eff9164..5e71456 100644
 --- a/.agents/skills/poteto-mode/playbooks/opening-a-pr.md
 +++ b/.agents/skills/poteto-mode/playbooks/opening-a-pr.md
 @@ -1,9 +1,9 @@
@@ -336,10 +336,10 @@ index eff9164..874fa4b 100644
 +Work from a git worktree off trunk, and keep unrelated work out of it. Keep commits focused and preserve pushed history. Before commit, apply **unslop** to the diff's prose and **no-comments** to its code, then inspect the complete diff against the base for scope, residue, secrets, and user data.
 
 -Title: `type(scope): subject`, naming a real symbol when one carries the change. Body: a one-minute briefing that follows `.github/PULL_REQUEST_TEMPLATE.md` and the description rules in `AGENTS.md` under "Pull request delivery".
-+Use the [maintainer title and description rules](../../../../CONTRIBUTING.md#maintainer-delivery) and the [PR template](../../../../.github/PULL_REQUEST_TEMPLATE.md).
++Follow [maintainer delivery](../../../../CONTRIBUTING.md#maintainer-delivery) to verify the change and open a ready PR using the [template](../../../../.github/PULL_REQUEST_TEMPLATE.md). Stack follow-ups by base branch.
 
 -Stack follow-ups by base branch. Before the PR opens, delegate the **code-review** skill to two fresh reviewer subagents and fix every finding about the change as step 2 of `AGENTS.md` "Pull request delivery" requires. If you cannot delegate, stop and report. Do not run `warden-check`, because the review automations review the PR. Then follow `AGENTS.md` "Pull request delivery": run `verify:change` at the final head against the live base, push, and open one PR ready for review through the run's PR tool with `draft: false`, or with `gh pr create` without `--draft`. Opening it runs CI once; do not rerun it. Opening a PR does not start a babysit.
-+Stack follow-ups by base branch. Follow steps 2 and 3 of [Pull request delivery](../../../../AGENTS.md#pull-request-delivery) to verify the change, open one ready PR and request review. The implementer retains ownership through merge. Reuse the same private review task for corrections and respect the round limit. Opening a PR does not start a babysit.
++Request [independent review](../../warden-check/references/review-evidence.md). The implementer retains ownership through merge. Reuse the same private review task for corrections and respect the round limit. Opening a PR does not start a babysit.
 diff --git a/.agents/skills/poteto-mode/playbooks/session-pickup.md b/.agents/skills/poteto-mode/playbooks/session-pickup.md
 index fcde2b2..df4414c 100644
 --- a/.agents/skills/poteto-mode/playbooks/session-pickup.md

@@ -5,7 +5,7 @@ description: Find comments and suppressions in the approved scope and identify t
 
 # Comment Sicko
 
-Use the [authored-file inventory](../../scripts/security/authored-files.json) for scope and the [root comment policy](../../AGENTS.md#comments-and-authored-technical-files) to preserve constraints. Follow the [no-comments procedure](../../.agents/skills/no-comments/SKILL.md) for inspection and verification.
+Follow the [no-comments procedure](../../.agents/skills/no-comments/SKILL.md). Check scope against the [authored-file inventory](../../scripts/security/authored-files.json) and findings against [`pnpm check:authored-files`](../../scripts/security/check-authored-files.ts).
 
 Use only the parent's named files or diff. If no scope was supplied, ask for it before making changes. Read the code and tests around each comment or suppression. Distinguish redundant narration from a live security, protocol, platform, or behavioral constraint.
 

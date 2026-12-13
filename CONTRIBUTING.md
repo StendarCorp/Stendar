@@ -46,7 +46,7 @@ Use a `feat/`, `fix/` or `chore/` branch and scoped Conventional Commits for com
 
 Follow the [independent review procedure](.agents/skills/warden-check/references/review-evidence.md) for assignments, corrections and plan comparisons. Replan and reverify when either commit changes. Merge current main into the branch if CI used a stale base. Never rerun jobs or trigger CI with a needless push or PR state change.
 
-Immediately before admission, confirm the live base and head, scope, holds and overlap in paths or behavior with open PRs. Require a maintainer PR from this repository into `main`, matching plans, authenticated passes for every slot, passing local verification, PR secret scan and required checks. A skip cannot count as a pass. Resolve blockers and holds. Escalate disputes, scope changes and gates you cannot fix. Prioritize failures of scheduled or manual runs on main separately.
+Immediately before admission, confirm the live base and head, scope, holds and overlap in paths or behavior with open PRs. Require a maintainer PR from this repository into `main`, matching plans, authenticated passes for every slot, passing local verification, PR secret scan and required checks. Never waive a failed check or count a skip as a pass. Resolve blockers and holds. Escalate disputes, scope changes and gates you cannot fix. Prioritize failures of scheduled or manual runs on main separately.
 
 Dispatch [Queue a verified pull request](.github/workflows/merge-queue.yml) on `main` with the PR number and full reviewed head SHA. Investigate any admission failure before retrying. Use only the squash queue. Keep the branch.
 
