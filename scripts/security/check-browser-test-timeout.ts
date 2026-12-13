@@ -20,6 +20,8 @@ export const sharedChromeLauncher = 'tests/chrome.ts';
 
 const browserWarmUpSetup = 'tests/browser-warm-up.ts';
 
+const plannerEnvironmentNames = ['PATH', 'HOME', 'TMPDIR', 'CI'] as const;
+
 interface TestHome {
   readonly path: string;
   readonly root: string;
@@ -29,7 +31,9 @@ interface TestHome {
 
 const configExtensions = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
 
-const testSource = /(?:^|\/)tests?\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const testFile = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+const testSource = new RegExp(`(?:^|/)tests?/|${testFile.source}`);
 
 const browserDrivers = new Set(['playwright', 'playwright-core', 'puppeteer', 'puppeteer-core']);
 
@@ -242,8 +246,12 @@ const plannedRun = async (
   root: string,
   config: string,
 ): Promise<readonly PlannedSpec[]> => {
-  const environment = { ...process.env };
-  delete environment.VITEST_MAX_WORKERS;
+  const environment = Object.fromEntries(
+    plannerEnvironmentNames.flatMap((name) => {
+      const value = process.env[name];
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
   const stdout = await new Promise<string>((planned, failed) => {
     execFile(
       process.execPath,
@@ -333,6 +341,18 @@ export async function browserTestTimeoutIssues({
     }
     const run = await plannedRun(repoRoot, home.root, config);
     const launching = new Set(launchers);
+    for (const launcher of launchers.filter((file) => testFile.test(file))) {
+      const projects = run.filter(({ file }) => file === launcher).map(({ project }) => project);
+      if (projects.length === 0) {
+        issues.push(
+          `${config} does not run ${launcher}, which launches a browser, so its timeouts, warm-up and test group go unchecked; include it in exactly one project of ${config}.`,
+        );
+      } else if (projects.length > 1) {
+        issues.push(
+          `${config} runs ${launcher}, which launches a browser, ${projects.length} times, in projects ${projects.map((project) => project || '(root)').join(', ')}; include it in exactly one project, the one that warms the browser up.`,
+        );
+      }
+    }
     const reported = new Set<string>();
     for (const spec of run.filter(({ file }) => launching.has(file))) {
       const where = spec.project === '' ? config : `${config} project ${spec.project}`;

@@ -24,7 +24,7 @@ export default defineConfig({
           RUN_INTEGRATION: 'true',
         },
       },
-      ['tests/integration/chrome-page.test.ts'],
+      ['tests/integration/browser-warm-up.test.ts', 'tests/integration/chrome-page.test.ts'],
     ),
   },
 });

@@ -76,28 +76,95 @@ const devtoolsEndpoint = (browser: ChildProcess, output: () => string): Promise<
     browser.once('exit', () => {
       fail(new Error(`the browser exited before it listened for DevTools:\n${output()}`));
     });
+    browser.once('error', (cause) => {
+      fail(new Error(`the browser could not start: ${cause.message}`, { cause }));
+    });
   });
 
-export const warmUpBrowser = async (): Promise<string | undefined> => {
-  if (browserPath === undefined) return undefined;
-  const profile = mkdtempSync(join(tmpdir(), 'stendar-browser-warm-up-'));
-  const browser = spawn(browserPath, chromeArguments(profile, []), {
+const browserEnvironmentNames = [
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'LANG',
+  'LC_ALL',
+  'TZ',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_RUNTIME_DIR',
+] as const;
+
+const browserEnvironment = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(
+    browserEnvironmentNames.flatMap((name) => {
+      const value = process.env[name];
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
+
+const spawnBrowser = (executable: string, profile: string, resolvedHosts: readonly string[]) =>
+  spawn(executable, chromeArguments(profile, resolvedHosts), {
     stdio: ['ignore', 'ignore', 'pipe'],
     detached: true,
+    env: browserEnvironment(),
   });
-  let stderr = '';
-  browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
+
+const listeningWithin = (
+  browser: ChildProcess,
+  output: () => string,
+  deadlineMs: number,
+): Promise<string> => {
+  const deadline = AbortSignal.timeout(deadlineMs);
+  let stopWaiting: Disposable | undefined;
+  const late = new Promise<never>((_, fail) => {
+    stopWaiting = addAbortListener(deadline, () => {
+      fail(
+        new Error(`the browser did not listen for DevTools within ${deadlineMs} ms:\n${output()}`),
+      );
+    });
   });
+  return Promise.race([devtoolsEndpoint(browser, output), late]).finally(() => {
+    stopWaiting?.[Symbol.dispose]();
+  });
+};
+
+const messageOf = (cause: unknown): string =>
+  cause instanceof Error ? cause.message : String(cause);
+
+const browserWarmUpDeadlineMs = 60_000;
+
+export const warmUpBrowser = async ({
+  executable = browserPath,
+  deadlineMs = browserWarmUpDeadlineMs,
+}: {
+  readonly executable?: string | undefined;
+  readonly deadlineMs?: number;
+} = {}): Promise<string | undefined> => {
+  if (executable === undefined) return undefined;
+  const failures: string[] = [];
+  const profile = mkdtempSync(join(tmpdir(), 'stendar-browser-warm-up-'));
+  let browser: ChildProcess | undefined;
   try {
-    await devtoolsEndpoint(browser, () => stderr);
-    return undefined;
+    const started = spawnBrowser(executable, profile, []);
+    browser = started;
+    let stderr = '';
+    started.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    await listeningWithin(started, () => stderr, deadlineMs);
   } catch (cause) {
-    return cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    await stopChild(browser, { group: true, signal: 'SIGKILL' });
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
+    failures.push(messageOf(cause));
   }
+  if (browser !== undefined) {
+    await stopChild(browser, { group: true, signal: 'SIGKILL' }).catch((cause: unknown) => {
+      failures.push(`the warm-up browser could not be stopped: ${messageOf(cause)}`);
+    });
+  }
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
+  } catch (cause) {
+    failures.push(`the warm-up profile could not be removed: ${messageOf(cause)}`);
+  }
+  return failures.length === 0 ? undefined : failures.join('\n');
 };
 
 const pageDebuggerUrl = async (endpoint: string, signal: AbortSignal): Promise<string> => {
@@ -390,10 +457,7 @@ export const openChromePage = async (options: {
   readonly onStartupPhase?: (phase: ChromeStartupPhase) => void;
 }): Promise<ChromePage> => {
   const profile = mkdtempSync(join(tmpdir(), options.profilePrefix));
-  const browser = spawn(browserPath ?? '', chromeArguments(profile, options.resolvedHosts ?? []), {
-    stdio: ['ignore', 'ignore', 'pipe'],
-    detached: true,
-  });
+  const browser = spawnBrowser(browserPath ?? '', profile, options.resolvedHosts ?? []);
   let stderr = '';
   browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;

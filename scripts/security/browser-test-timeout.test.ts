@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   browserTestTimeoutIssues,
@@ -49,6 +49,7 @@ function fixture(files: Record<string, string>) {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -355,5 +356,55 @@ describe('a test run warms each browser up and starts it in a test group no othe
     expect(issues).toEqual([
       `tests/integration/vitest.config.ts project browser runs tests/browser.test.ts, which launches a browser, without ${browserWarmUpSetup} in its test.globalSetup; add it, so the browser's one-off cold start on a fresh runner happens before any test's timeout starts.`,
     ]);
+  });
+
+  it('refuses a browser test the run never schedules, so no setting of it goes unchecked', async () => {
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        'tests/browser.test.ts': headlessLauncher,
+        'tests/busy.test.ts': 'export const busy = true;\n',
+        'tests/integration/vitest.config.ts': isolatedBrowserProjects('tests').replace(
+          "include: ['tests/browser.test.ts']",
+          "include: ['tests/elsewhere/*.test.ts']",
+        ),
+      }),
+    );
+
+    expect(issues).toEqual([
+      'tests/integration/vitest.config.ts does not run tests/browser.test.ts, which launches a browser, so its timeouts, warm-up and test group go unchecked; include it in exactly one project of tests/integration/vitest.config.ts.',
+    ]);
+  });
+
+  it('refuses a browser test that two projects both schedule', async () => {
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        'tests/browser.test.ts': headlessLauncher,
+        'tests/busy.test.ts': 'export const busy = true;\n',
+        'tests/integration/vitest.config.ts': isolatedBrowserProjects('tests').replace(
+          ", exclude: ['tests/browser.test.ts']",
+          '',
+        ),
+      }),
+    );
+
+    expect(issues).toContain(
+      'tests/integration/vitest.config.ts runs tests/browser.test.ts, which launches a browser, 2 times, in projects main, browser; include it in exactly one project, the one that warms the browser up.',
+    );
+  });
+
+  it('plans the run with only the variables the planner needs, not every variable of the process that checks', async () => {
+    vi.stubEnv('STENDAR_PLANNER_SENTINEL', 'inert');
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        'tests/browser.test.ts': headlessLauncher,
+        'tests/busy.test.ts': 'export const busy = true;\n',
+        'tests/integration/vitest.config.ts': isolatedBrowserProjects('tests').replace(
+          `name: 'browser', ${warmedUp}, ${bothTimeouts}`,
+          `name: 'browser', ${warmedUp}, testTimeout: process.env.STENDAR_PLANNER_SENTINEL === undefined ? ${minimumBrowserTestTimeout} : 1, hookTimeout: ${minimumBrowserTestTimeout}`,
+        ),
+      }),
+    );
+
+    expect(issues).toEqual([]);
   });
 });
