@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
+import { anchorTestClock } from './test-clock.ts';
 
 export const isolatedHomeSetup = fileURLToPath(import.meta.url);
 
@@ -154,6 +155,10 @@ export default async function setup(project: Pick<TestProject, 'provide'>): Prom
       }
     },
   });
+  const restoreClock = anchorTestClock(process.env);
   project.provide('isolatedHome', home);
-  return restore;
+  return () => {
+    restoreClock();
+    restore();
+  };
 }

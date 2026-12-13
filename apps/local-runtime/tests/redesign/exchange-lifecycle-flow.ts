@@ -20,7 +20,14 @@ import {
   type DaemonEndpoints,
 } from './composition-harness.js';
 
-export { M3_AGENT_SCOPES } from './agent-scopes.js';
+export const M3_AGENT_SCOPES = [
+  'exchange:plan',
+  'actions:propose',
+  'actions:read',
+  'actions:cancel',
+  'standing-authorizations:read',
+  'books:read',
+];
 
 export const venueBindingId = 'verification-venue';
 

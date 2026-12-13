@@ -1,8 +1,6 @@
-import { liveClockFindings, type Span } from './live-clock-expiry.ts';
-import { listedOwner, reasonedOwners, repositoryPath } from './owner-modules.ts';
+import { listedOwner, reasonedOwners } from './owner-modules.ts';
 import {
   firstOption,
-  isJsonObject,
   type JsonObject,
   type Node,
   type NodeOf,
@@ -47,34 +45,6 @@ const messages = {
   source:
     'Found a timer outside the modules that own time: {{what}}. Take the wait from a module listed in the time-policy owners in .oxlintrc.json, or wait on the event the timer stands for. If this module must own a timer, add it to those owners with its reason in a reviewed change. A suppression comment is not the fix.',
 };
-
-const liveClockMessage =
-  'Found a fixed calendar date in {{key}} in a test that reaches a running daemon. The daemon reads the real clock, so this expiry passes until that date and fails every run after it. Leave the expiry out so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A test that needs a fixed date runs on a controlled clock in a file that reaches no running daemon. The fixedDates list of this rule does not cover a file that reaches one.';
-
-const importedExpiryMessage =
-  'Found a fixed calendar date in {{key}} in {{file}}, which this test uses through this import while it reaches a running daemon. The daemon reads the real clock, so that expiry passes until the date and fails every run after it. Leave the expiry out of {{file}} so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A file that holds a fixed date on purpose and reaches no running daemon goes in the fixedDates list of this rule in .oxlintrc.json, with its reason.';
-
-const liveClockEntries = {
-  type: 'array',
-  items: {
-    type: 'object',
-    properties: {
-      path: { type: 'string' },
-      exports: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1 },
-      reason: { type: 'string', minLength: 1 },
-    },
-    required: ['path', 'reason'],
-    additionalProperties: false,
-  },
-  uniqueItems: true,
-} as const;
-
-const liveClockSchema = {
-  type: 'object',
-  properties: { liveClocks: liveClockEntries, fixedDates: reasonedOwners },
-  required: ['liveClocks'],
-  additionalProperties: false,
-} as const;
 
 const ownerSchema = {
   type: 'object',
@@ -144,35 +114,6 @@ function importsTestClock(program: NodeOf<'Program'>): boolean {
 const plugin: Plugin = {
   meta: { name: 'time-policy' },
   rules: {
-    'live-clock-expiry': {
-      meta: {
-        type: 'problem',
-        schema: [liveClockSchema],
-        messages: { fixed: liveClockMessage, imported: importedExpiryMessage },
-      },
-      create(context) {
-        const options = firstOption(context);
-        const sourceCode = context.sourceCode;
-        const findings = liveClockFindings(context.filename, sourceCode.text, {
-          liveClocks: isJsonObject(options) ? options.liveClocks : undefined,
-          fixedDates: isJsonObject(options) ? options.fixedDates : undefined,
-        });
-        if (findings === undefined) return {};
-        const loc = (span: Span) => ({
-          start: sourceCode.getLocFromIndex(span.start),
-          end: sourceCode.getLocFromIndex(span.end),
-        });
-        for (const { key, ...span } of findings.own)
-          context.report({ loc: loc(span), messageId: 'fixed', data: { key } });
-        for (const { at, file, expiry } of findings.imported)
-          context.report({
-            loc: loc(at),
-            messageId: 'imported',
-            data: { key: expiry.key, file: repositoryPath(file) },
-          });
-        return {};
-      },
-    },
     'owned-timers': {
       meta: { type: 'problem', schema: [ownerSchema], messages },
       create(context) {

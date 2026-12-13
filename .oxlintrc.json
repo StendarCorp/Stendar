@@ -991,68 +991,6 @@
             "context": "runtime-test"
           }
         ],
-        "time-policy/live-clock-expiry": [
-          "error",
-          {
-            "liveClocks": [
-              {
-                "path": "apps/local-runtime/src/composition/daemon.ts",
-                "exports": ["productionDaemon", "productionDaemonProgram"],
-                "reason": "Starts the production daemon, which reads the real clock unless the caller injects one."
-              },
-              {
-                "path": "apps/local-runtime/src/composition/index.ts",
-                "exports": ["productionDaemonProgram"],
-                "reason": "Re-exports the production daemon program, which reads the real clock unless the caller injects one."
-              },
-              {
-                "path": "apps/local-runtime/src/composition/executable-entry.ts",
-                "exports": ["runDaemonProcess", "runExecutableEntry"],
-                "reason": "Runs the production daemon program, which reads the real clock unless the caller injects one."
-              },
-              {
-                "path": "tooling/verification-venue/src/entrypoint.ts",
-                "exports": ["runVerificationEntry"],
-                "reason": "Runs the production daemon program beside the verification venue, and it reads the real clock."
-              },
-              {
-                "path": "tooling/verify-stendar/src/runner.ts",
-                "exports": ["runVerifier", "selectScenarios"],
-                "reason": "Starts a real daemon with the stendar command, and it reads the real clock."
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/daemon-and-doctor.ts",
-                "exports": ["daemonAndDoctorScenario"],
-                "reason": "Runs the stendar daemon start command, and the daemon reads the real clock."
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/quick-start.ts",
-                "exports": ["quickStartScenario"],
-                "reason": "Runs the stendar daemon start command, and the daemon reads the real clock."
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/registry.ts",
-                "exports": ["productionScenarios"],
-                "reason": "Holds the verifier scenarios that run the stendar daemon start command, and the daemon reads the real clock."
-              },
-              {
-                "path": "tooling/verify-stendar/src/index.ts",
-                "exports": ["productionScenarios", "runVerifier", "selectScenarios"],
-                "reason": "Re-exports the verifier run and its scenarios, which start a real daemon that reads the real clock."
-              },
-              {
-                "path": "tests/integration/exchange-lifecycle-harness.ts",
-                "reason": "Drives a running daemon, which reads the real clock."
-              }
-            ],
-            "fixedDates": [
-              {
-                "path": "apps/local-runtime/tests/fixtures/redesign/m2-lineage.ts",
-                "reason": "Holds rows an earlier release wrote, with digests over their exact text, which the migrations under test copy unchanged."
-              }
-            ]
-          }
-        ],
         "time-policy/owned-timers": [
           "error",
           {
@@ -1095,8 +1033,8 @@
                 "reason": "holds real overlap windows so a limiter that admits too many recovery calls shows up, and waits a set time to show verification derives nothing"
               },
               {
-                "path": "apps/local-runtime/tests/redesign/messaging-daemon.test.ts",
-                "reason": "polls a running daemon for messaging state"
+                "path": "apps/local-runtime/tests/redesign/messaging-channel.test.ts",
+                "reason": "polls a running daemon for messaging state and delays fixture Telegram polls"
               },
               {
                 "path": "apps/local-runtime/tests/redesign/provider-http-transport.test.ts",
@@ -1105,10 +1043,6 @@
               {
                 "path": "apps/local-runtime/tests/redesign/sqlite-product-database.test.ts",
                 "reason": "holds a transaction open for a set time so a concurrent one overlaps it"
-              },
-              {
-                "path": "apps/local-runtime/tests/redesign/telegram-world.ts",
-                "reason": "delays an empty fixture Telegram poll so a running daemon's poll loop waits between polls"
               },
               {
                 "path": "apps/phone-page/tests/paired-link.test.ts",

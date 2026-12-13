@@ -55,7 +55,7 @@ import {
   BUILT_IN_CONNECTOR_DEFINITIONS,
   connectionLineageRails,
 } from '../../src/connections/assembly.js';
-import { recordOf } from './record-fields.js';
+import { recordOf } from './composition-harness.js';
 import {
   removeFinancialDatabases,
   withFinancialDatabase,
