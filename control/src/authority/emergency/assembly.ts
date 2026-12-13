@@ -94,12 +94,14 @@ const scopeColumns = [
 const createTable = (tableName: string, columns: readonly string[]): string =>
   `CREATE TABLE IF NOT EXISTS ${tableName} (${columns.join(', ')})`;
 
+const resumeIndex = 'stendar_authority_emergency_restrictions_resume';
+
 export const EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] =
   [
     {
       factId: EMERGENCY_FACT_IDS.restrictions,
-      tableName: 'stendar_authority_emergency_restrictions_resume',
-      createStatement: `CREATE INDEX IF NOT EXISTS stendar_authority_emergency_restrictions_resume ON ${restrictionsTable} (scope_key, sequence) WHERE event = 'resume'`,
+      tableName: resumeIndex,
+      createStatement: `CREATE INDEX IF NOT EXISTS ${resumeIndex} ON ${restrictionsTable} (scope_key, sequence) WHERE event = 'resume'`,
     },
   ];
 
@@ -732,7 +734,7 @@ const latestResumeForScope = (
 ): EmergencyEvent | null => {
   const row = access.queryRows(
     context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
+    `SELECT ${eventColumns} FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
     [scopeKey],
   )[0];
   return row === undefined ? null : eventFromRow(row);
@@ -758,7 +760,7 @@ export type StopKeyUse =
 
 const storedText = (row: Row, column: string): string => {
   const value = row[column];
-  if (typeof value !== 'string') throw storedFactError('restriction', row, 'id');
+  if (typeof value !== 'string') throw storedFactError('restriction', row, column);
   return value;
 };
 
@@ -778,7 +780,7 @@ const stopKeyUsedAtOtherScope = (
   input.access
     .queryRows(
       context,
-      `SELECT stop.id, stop.idempotency_key, (SELECT lift.id FROM ${restrictionsTable} AS lift WHERE lift.scope_key = stop.scope_key AND lift.event = 'resume' AND lift.sequence < stop.sequence ORDER BY lift.sequence DESC LIMIT 1) AS resumed_by FROM ${restrictionsTable} AS stop WHERE stop.principal_kind = ? AND stop.principal_id = ? AND stop.workspace_id = ? AND stop.event = 'stop' AND stop.scope_key <> ?`,
+      `SELECT stop.id, stop.idempotency_key, (SELECT lift.id FROM ${restrictionsTable} AS lift INDEXED BY ${resumeIndex} WHERE lift.scope_key = stop.scope_key AND lift.event = 'resume' AND lift.sequence < stop.sequence ORDER BY lift.sequence DESC LIMIT 1) AS resumed_by FROM ${restrictionsTable} AS stop WHERE stop.principal_kind = ? AND stop.principal_id = ? AND stop.workspace_id = ? AND stop.event = 'stop' AND stop.scope_key <> ?`,
       [
         input.principal.principalKind,
         input.principal.principalId,
