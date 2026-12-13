@@ -35,12 +35,12 @@ type Value =
   | { readonly kind: 'unknown' };
 
 type Binding =
-  | { readonly kind: 'declaration'; readonly node: ts.Node }
+  | { readonly kind: 'declaration'; readonly node: ts.Node; readonly name: string }
   | {
       readonly kind: 'import';
       readonly file: string;
       readonly name: string;
-      readonly statement: ts.ImportDeclaration;
+      readonly statement: ts.ImportDeclaration | ts.ImportEqualsDeclaration;
     };
 
 interface Holder {
@@ -152,7 +152,7 @@ function statementBinding(statement: ts.Statement, name: string): Binding | 'sha
     const declaration = statement.declarationList.declarations.find((candidate) =>
       bindsName(candidate.name, name),
     );
-    return declaration === undefined ? undefined : { kind: 'declaration', node: declaration };
+    return declaration === undefined ? undefined : { kind: 'declaration', node: declaration, name };
   }
   if (
     (ts.isFunctionDeclaration(statement) ||
@@ -160,20 +160,79 @@ function statementBinding(statement: ts.Statement, name: string): Binding | 'sha
       ts.isEnumDeclaration(statement)) &&
     statement.name?.text === name
   )
-    return { kind: 'declaration', node: statement };
+    return { kind: 'declaration', node: statement, name };
   if (ts.isModuleDeclaration(statement) && ts.isIdentifier(statement.name))
     return statement.name.text === name ? 'shadowed' : undefined;
-  if (ts.isImportEqualsDeclaration(statement))
-    return statement.name.text === name ? 'shadowed' : undefined;
+  if (ts.isImportEqualsDeclaration(statement)) {
+    if (statement.name.text !== name) return undefined;
+    const specifier = moduleSpecifierOf(statement);
+    const file =
+      specifier === undefined
+        ? undefined
+        : testModule(specifier, statement.getSourceFile().fileName);
+    return file === undefined ? 'shadowed' : { kind: 'import', file, name: everyExport, statement };
+  }
   if (!ts.isImportDeclaration(statement) || statement.importClause === undefined) return undefined;
   const imported = importedName(statement.importClause, name);
   if (imported === undefined) return undefined;
   const specifier = stringSpecifier(statement.moduleSpecifier);
   const file =
     specifier === undefined ? undefined : testModule(specifier, statement.getSourceFile().fileName);
-  return file === undefined || typeOnlyImport(statement)
-    ? 'shadowed'
-    : { kind: 'import', file, name: imported, statement };
+  if (file === undefined || typeOnlyImport(statement)) return 'shadowed';
+  const namespace = imported === everyExport ? undefined : reexportedNamespace(file, imported);
+  return namespace === undefined
+    ? { kind: 'import', file, name: imported, statement }
+    : { kind: 'import', file: namespace, name: everyExport, statement };
+}
+
+const namespaceCache = new Map<string, string | undefined>();
+
+function reexportedNamespace(file: string, name: string): string | undefined {
+  const key = `${file}\u0000${name}`;
+  if (!namespaceCache.has(key)) namespaceCache.set(key, namespaceReexport(file, name, new Set()));
+  return namespaceCache.get(key);
+}
+
+function namespaceReexport(file: string, name: string, visited: Set<string>): string | undefined {
+  const key = `${file}\u0000${name}`;
+  const source = sourceOf(file);
+  if (source === undefined || visited.has(key)) return undefined;
+  visited.add(key);
+  const starTargets: string[] = [];
+  for (const statement of source.statements) {
+    if (!ts.isExportDeclaration(statement) || typeOnlyExport(statement)) continue;
+    const specifier = stringSpecifier(statement.moduleSpecifier);
+    const from = specifier === undefined ? undefined : testModule(specifier, file);
+    const clause = statement.exportClause;
+    if (clause === undefined) {
+      if (from !== undefined && name !== 'default') starTargets.push(from);
+      continue;
+    }
+    if (ts.isNamespaceExport(clause)) {
+      if (clause.name.text === name) return from;
+      continue;
+    }
+    const element = clause.elements.find(
+      (candidate) => !candidate.isTypeOnly && candidate.name.text === name,
+    );
+    if (element === undefined) continue;
+    const original = (element.propertyName ?? element.name).text;
+    if (specifier !== undefined)
+      return from === undefined ? undefined : namespaceReexport(from, original, visited);
+    for (const local of source.statements) {
+      const binding = statementBinding(local, original);
+      if (binding !== undefined)
+        return binding !== 'shadowed' && binding.kind === 'import' && binding.name === everyExport
+          ? binding.file
+          : undefined;
+    }
+    return undefined;
+  }
+  for (const from of starTargets) {
+    const target = namespaceReexport(from, name, visited);
+    if (target !== undefined) return target;
+  }
+  return undefined;
 }
 
 function shadows(scope: ts.Node, name: string): boolean {
@@ -224,10 +283,22 @@ function constDeclaration(node: ts.Node): ts.VariableDeclaration | undefined {
     : undefined;
 }
 
-function exported(node: ts.Statement): boolean {
+function hasModifier(node: ts.Statement, kind: ts.SyntaxKind): boolean {
   return (
     ts.canHaveModifiers(node) &&
-    (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+    (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === kind)
+  );
+}
+
+function exported(node: ts.Statement): boolean {
+  return hasModifier(node, ts.SyntaxKind.ExportKeyword);
+}
+
+function defaultDeclaration(node: ts.Statement): boolean {
+  return (
+    (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) &&
+    exported(node) &&
+    hasModifier(node, ts.SyntaxKind.DefaultKeyword)
   );
 }
 
@@ -249,7 +320,9 @@ function exportTarget(file: string, name: string, visited: Set<string>): Holder 
   for (const statement of source.statements) {
     if (ts.isExportAssignment(statement) && !statement.isExportEquals && name === 'default')
       return { file, node: statement.expression };
-    if (exported(statement)) {
+    if (defaultDeclaration(statement)) {
+      if (name === 'default') return { file, node: statement };
+    } else if (exported(statement)) {
       const binding = statementBinding(statement, name);
       if (binding !== undefined && binding !== 'shadowed' && binding.kind === 'declaration')
         return { file, node: binding.node };
@@ -288,6 +361,7 @@ function exportedNames(file: string): readonly string[] {
       return statement.exportClause !== undefined && ts.isNamedExports(statement.exportClause)
         ? statement.exportClause.elements.map((element) => element.name.text)
         : [];
+    if (defaultDeclaration(statement)) return ['default'];
     if (!exported(statement)) return [];
     if (ts.isVariableStatement(statement))
       return statement.declarationList.declarations.flatMap((declaration) =>
@@ -321,6 +395,46 @@ function calleePath(node: ts.Expression): string | undefined {
     return object === undefined ? undefined : `${object}.${callee.name.text}`;
   }
   return undefined;
+}
+
+function staticProperty(name: ts.PropertyName | undefined): string | undefined {
+  if (name === undefined) return undefined;
+  return ts.isComputedPropertyName(name) ? stringSpecifier(name.expression) : nameText(name);
+}
+
+function selectedProperty(element: ts.BindingElement): string | undefined {
+  if (element.dotDotDotToken !== undefined) return undefined;
+  return element.propertyName === undefined
+    ? nameText(element.name)
+    : staticProperty(element.propertyName);
+}
+
+function destructuredFrom(declaration: ts.VariableDeclaration, name: string) {
+  if (!ts.isObjectBindingPattern(declaration.name) || declaration.initializer === undefined)
+    return undefined;
+  const element = declaration.name.elements.find(
+    (candidate) => ts.isIdentifier(candidate.name) && candidate.name.text === name,
+  );
+  const property = element === undefined ? undefined : selectedProperty(element);
+  return property === undefined ? undefined : { source: declaration.initializer, property };
+}
+
+function namespaceSelection(identifier: ts.Identifier): readonly string[] | undefined {
+  const parent = identifier.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === identifier)
+    return [parent.name.text];
+  if (ts.isElementAccessExpression(parent) && parent.expression === identifier) {
+    const property = stringSpecifier(parent.argumentExpression);
+    return property === undefined ? undefined : [property];
+  }
+  if (
+    !ts.isVariableDeclaration(parent) ||
+    parent.initializer !== identifier ||
+    !ts.isObjectBindingPattern(parent.name)
+  )
+    return undefined;
+  const properties = parent.name.elements.map(selectedProperty);
+  return properties.every((property) => property !== undefined) ? properties : undefined;
 }
 
 function pinned(value: Value): boolean {
@@ -378,7 +492,8 @@ class Evaluator {
       return branches.some(pinned) ? fixed : combine(branches, () => unknown);
     }
     if (ts.isIdentifier(expression)) return this.binding(bindingOf(expression));
-    if (ts.isPropertyAccessExpression(expression)) return this.member(expression);
+    if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression))
+      return this.member(expression);
     if (ts.isNewExpression(expression))
       return calleePath(expression.expression) === 'Date'
         ? this.date(expression.arguments ?? [])
@@ -410,16 +525,29 @@ class Evaluator {
 
   private binding(binding: Binding | undefined): Value {
     if (binding === undefined) return unknown;
-    if (binding.kind === 'declaration') return this.declared(binding.node);
-    return binding.name === everyExport ? unknown : this.exportValue(binding.file, binding.name);
+    if (binding.kind === 'import')
+      return binding.name === everyExport ? unknown : this.exportValue(binding.file, binding.name);
+    const selected = ts.isVariableDeclaration(binding.node)
+      ? destructuredFrom(binding.node, binding.name)
+      : undefined;
+    return selected === undefined
+      ? this.declared(binding.node)
+      : this.namespaceMember(selected.source, selected.property);
   }
 
-  private member(expression: ts.PropertyAccessExpression): Value {
-    const object = unwrap(expression.expression);
+  private member(expression: ts.PropertyAccessExpression | ts.ElementAccessExpression): Value {
+    const property = ts.isPropertyAccessExpression(expression)
+      ? expression.name.text
+      : stringSpecifier(expression.argumentExpression);
+    return property === undefined ? unknown : this.namespaceMember(expression.expression, property);
+  }
+
+  private namespaceMember(node: ts.Expression, property: string): Value {
+    const object = unwrap(node);
     if (!ts.isIdentifier(object)) return unknown;
     const binding = bindingOf(object);
     return binding?.kind === 'import' && binding.name === everyExport
-      ? this.exportValue(binding.file, expression.name.text)
+      ? this.exportValue(binding.file, property)
       : unknown;
   }
 
@@ -481,6 +609,12 @@ function expirySite(node: ts.Node): { key: string; value: ts.Expression } | unde
       ? undefined
       : { key, value: node.initializer };
   }
+  if (ts.isShorthandPropertyAssignment(node)) {
+    const key = node.name.text;
+    return !expiryKey.test(key) || constNamedExpiry(node.name)
+      ? undefined
+      : { key, value: node.name };
+  }
   if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
     const key = nameText(node.name);
     return key !== undefined && constDeclaration(node) !== undefined && expiryKey.test(key)
@@ -537,6 +671,7 @@ function referencedName(identifier: ts.Identifier): boolean {
   const parent = identifier.parent;
   if (ts.isPropertyAccessExpression(parent) && parent.name === identifier) return false;
   if (ts.isPropertyAssignment(parent) && parent.name === identifier) return false;
+  if (ts.isBindingElement(parent) && parent.propertyName === identifier) return false;
   if (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent))
     return false;
   if (ts.isExportSpecifier(parent)) return false;
@@ -597,7 +732,11 @@ function reachEveryExport(file: string, lists: ClockLists, reach: Reach): void {
     if (target !== undefined) reachFrom(target, lists, reach);
   }
   for (const statement of sourceOf(file)?.statements ?? []) {
-    if (!ts.isExportDeclaration(statement) || statement.exportClause !== undefined) continue;
+    if (
+      !ts.isExportDeclaration(statement) ||
+      (statement.exportClause !== undefined && !ts.isNamespaceExport(statement.exportClause))
+    )
+      continue;
     const specifier = stringSpecifier(statement.moduleSpecifier);
     const from = specifier === undefined ? undefined : testModule(specifier, file);
     if (from !== undefined && !typeOnlyExport(statement)) reachEveryExport(from, lists, reach);
@@ -611,18 +750,20 @@ function followIdentifier(identifier: ts.Identifier, lists: ClockLists, reach: R
     reachFrom({ file: binding.node.getSourceFile().fileName, node: binding.node }, lists, reach);
     return;
   }
-  const parent = identifier.parent;
   if (binding.name !== everyExport) {
     const target = exportTarget(binding.file, binding.name, new Set());
     if (target !== undefined) reachFrom(target, lists, reach);
     return;
   }
-  if (ts.isPropertyAccessExpression(parent) && parent.expression === identifier) {
-    const target = exportTarget(binding.file, parent.name.text, new Set());
-    if (target !== undefined) reachFrom(target, lists, reach);
+  const selection = namespaceSelection(identifier);
+  if (selection === undefined) {
+    reachEveryExport(binding.file, lists, reach);
     return;
   }
-  reachEveryExport(binding.file, lists, reach);
+  for (const property of selection) {
+    const target = exportTarget(binding.file, property, new Set());
+    if (target !== undefined) reachFrom(target, lists, reach);
+  }
 }
 
 function emptyReach(): Reach {
@@ -653,11 +794,9 @@ export function liveClockFindings(
     if (ts.isIdentifier(node) && referencedName(node)) {
       const binding = bindingOf(node);
       if (binding?.kind === 'import') {
-        const member =
-          ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node
-            ? node.parent.name.text
-            : '';
-        const key = `${binding.file}\u0000${binding.name}\u0000${member}`;
+        const selection =
+          binding.name === everyExport ? (namespaceSelection(node) ?? [everyExport]) : [];
+        const key = [binding.file, binding.name, ...selection].join('\u0000');
         const reach = reaches.get(key) ?? emptyReach();
         if (!reaches.has(key)) followIdentifier(node, lists, reach);
         reaches.set(key, reach);

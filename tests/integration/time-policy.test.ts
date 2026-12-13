@@ -280,6 +280,56 @@ const importedDates = [
     ["import { yearEnd } from './shelf.js';", 'export const proposal = { expiresAt: yearEnd };'],
     { 'shelf.ts': "export { yearEnd } from './dates.js';\n" },
   ],
+  [
+    'a renamed import passed by shorthand',
+    [
+      "import { yearEnd as expiresAt } from './dates.js';",
+      'export const proposal = { expiresAt };',
+    ],
+    {},
+  ],
+  [
+    'a namespace that a module re-exports',
+    [
+      "import { dates } from './shelf.js';",
+      'export const proposal = { expiresAt: dates.yearEnd };',
+    ],
+    { 'shelf.ts': "export * as dates from './dates.js';\n" },
+  ],
+  [
+    'an import-equals declaration',
+    [
+      "import dates = require('./dates.js');",
+      'export const proposal = { expiresAt: dates.yearEnd };',
+    ],
+    {},
+  ],
+  [
+    'a destructured namespace import',
+    [
+      "import * as dates from './dates.js';",
+      'const { yearEnd } = dates;',
+      'export const proposal = { expiresAt: yearEnd };',
+    ],
+    {},
+  ],
+] as const;
+
+const defaultBuilder = [
+  "const base = { displayName: 'agent', expiresAt: '2027-01-01T00:00:00.000Z' };",
+  'export default function makeProposal() {',
+  '  return { ...base };',
+  '}',
+  '',
+].join('\n');
+
+const defaultBuilderImports = [
+  ['a default import', ["import makeProposal from './builder.js';"], {}],
+  [
+    'a named re-export of the default',
+    ["import { makeProposal } from './shelf.js';"],
+    { 'shelf.ts': "export { default as makeProposal } from './builder.js';\n" },
+  ],
 ] as const;
 
 describe('integration: expiries in tests that reach a running daemon', () => {
@@ -361,6 +411,85 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     expect(result.status, result.output).toBe(1);
     expect(result.hits, result.output).toBe(1);
     expect(result.output).toContain('builder.ts, which this test uses through this import');
+  });
+
+  it.each(defaultBuilderImports)(
+    'rejects a daemon test that uses a default-exported fixture builder with a fixed expiry through %s',
+    (_name, lines, extra) => {
+      const result = lintLiveClock({
+        'issuing.ts': reachingDaemon([...lines, 'export const issued = makeProposal();']),
+        'builder.ts': defaultBuilder,
+        ...extra,
+      });
+      expect(result.status, result.output).toBe(1);
+      expect(result.hits, result.output).toBe(1);
+      expect(result.output).toContain('builder.ts, which this test uses through this import');
+    },
+  );
+
+  it('reports an expiry-named fixture constant passed by shorthand once, at the import', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import { expiresAt } from './dates.js';",
+        'export const proposal = { expiresAt };',
+      ]),
+      'dates.ts': "export const expiresAt = '2027-01-01T00:00:00.000Z';\n",
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('dates.ts, which this test uses through this import');
+  });
+
+  it('accepts a clock-relative fixture date passed by shorthand through a renamed import', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import { nextWeek as expiresAt } from './dates.js';",
+        'export const proposal = { expiresAt };',
+      ]),
+      'dates.ts': 'export const nextWeek = new Date(Date.now() + 604_800_000).toISOString();\n',
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('rejects a daemon test that destructures the fixed-expiry proposal from a fixture namespace, at the import', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import * as fixture from './proposal.js';",
+        'const { proposal: chosen } = fixture;',
+        'export const issued = chosen;',
+      ]),
+      'proposal.ts': fixtureProposal,
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('proposal.ts, which this test uses through this import');
+  });
+
+  it('rejects a daemon test that uses a fixture through a whole namespace that another module re-exports, at the import', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import * as shelf from './shelf.js';",
+        'export const fixtures = shelf;',
+      ]),
+      'shelf.ts': "export * as fixture from './proposal.js';\n",
+      'proposal.ts': fixtureProposal,
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('proposal.ts, which this test uses through this import');
+  });
+
+  it('accepts a daemon test that destructures only an unrelated value from a fixture namespace', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import * as fixture from './proposal.js';",
+        'const { label } = fixture;',
+        'const { label: shown } = fixture;',
+        'export const issued = { displayName: label, shown };',
+      ]),
+      'proposal.ts': fixtureProposal,
+    });
+    expect(result.status, result.output).toBe(0);
   });
 
   it('accepts a daemon test that imports only an unrelated value from a fixture that also holds a fixed-expiry proposal', () => {
