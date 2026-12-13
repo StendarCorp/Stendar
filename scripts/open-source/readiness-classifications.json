@@ -75,6 +75,11 @@
     "reason": "Stable release, published after approval in the protected stable-release environment."
   },
   {
+    "path": ".github/workflows/review-coverage.yml",
+    "classification": "public",
+    "reason": "Observes whether a recorded review covers the pull request and its merge candidate."
+  },
+  {
     "path": ".github/workflows/supply-chain-ioc.yml",
     "classification": "public",
     "reason": "Supply-chain scan."
