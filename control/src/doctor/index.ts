@@ -9,7 +9,8 @@ export const DOCTOR_AGENT_FINAL_LINE =
   'Some parts are visible only to a human. A human runs `stendar doctor` to see them.';
 
 export const DOCTOR_PART_STATE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
-export const DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH = 128;
+export const DOCTOR_PART_SUBJECT_ID_MAXIMUM_LENGTH = 256;
+export const DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH = 128;
 
 export type DoctorAgentVisibility =
   | { readonly kind: 'any' }

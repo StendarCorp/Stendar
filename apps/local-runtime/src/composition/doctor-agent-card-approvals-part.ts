@@ -4,7 +4,7 @@ import {
   type AgentCardApprovalsState,
 } from '@stendar/control/authority/approval-settings';
 import {
-  DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH,
+  DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH,
   type DoctorCauseRow,
   type DoctorPartObservation,
   type DoctorPartSource,
@@ -32,8 +32,8 @@ const rows: readonly DoctorCauseRow[] = Object.values(causes).map((cause) => ({
 }));
 
 const labelOf = (displayName: string, setting: string): string => {
-  const room = DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH - setting.length - 2;
-  if (room <= 0) return setting.slice(0, DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH);
+  const room = DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH - setting.length - 2;
+  if (room <= 0) return setting.slice(0, DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH);
   return `${displayName.slice(0, room)}: ${setting}`;
 };
 

@@ -179,12 +179,17 @@ describe('a daemon doctor part that the report schema would refuse', () => {
     [
       'a label longer than the report allows',
       { cause: 'gauge_steady', state: 'steady', subjectLabel: 'x'.repeat(129) },
-      'reports a subject longer than 128 characters',
+      'reports a subject label longer than 128 characters or empty',
+    ],
+    [
+      'a subject id longer than the report allows',
+      { cause: 'gauge_steady', state: 'steady', subjectId: 'x'.repeat(257) },
+      'reports a subject ID longer than 256 characters or empty',
     ],
     [
       'an empty subject id',
       { cause: 'gauge_steady', state: 'steady', subjectId: '' },
-      'reports a subject longer than 128 characters or empty',
+      'reports a subject ID longer than 256 characters or empty',
     ],
   ])(
     'fails the handler with %s, naming its cause, so a source test fails where the dispatched read would',

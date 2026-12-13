@@ -81,7 +81,7 @@ Doctor reads this machine and the local daemon. When the relay is on, doctor als
 
 Doctor checks the host first. These checks need no daemon: the install profile, the Node version, the platform, the installation trust record, the state and config directory layout, and the daemon's run state. Under WSL, doctor also reports the distribution, the Linux user, and the WSL keep-alive setting.
 
-When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection requests, and an open messaging channel. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
+When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection requests, an open messaging channel, each emergency stop, and the restart hold. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
 
 Doctor changes no product state, apart from what every login writes, such as the login throttle. It deletes no file and never applies a fix.
 
@@ -365,9 +365,27 @@ On a system install, doctor checks for a [place to decide away from the server's
 
 Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `agent_card_approvals` part. `subjectId` is the credential ID, and `subjectLabel` names the agent and its setting: on or off, its own cap per card, and its end time. An ended setting decides nothing, the same as off. While the daemon's clock is untrusted, a setting that is on shows as `agent_card_approvals_unknown`, with the label saying it is paused until the clock is trusted, because doctor cannot tell whether its end time has passed and no card can approve until then. Change the setting with `stendar credential card-approvals <credentialId>`, as [approve on a card](/guides/mcp/#approve-on-a-card) describes. Only a human sees this part.
 
+### Emergency stop
+
+| Cause                | Needs action | Next step                                                                      | Needs a secret |
+| -------------------- | ------------ | ------------------------------------------------------------------------------ | -------------- |
+| `stop_by_human`      | No           | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
+| `stop_by_agent`      | Yes          | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
+| `stop_by_automation` | Yes          | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
+
+Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resume) gets an `emergency_stop` part with the state `stopped`. `subjectId` holds the stop's scope, such as `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:agent:<principalId>`, and doctor fills `<scope>` in the step with it. The cause says who placed the stop: a human, an agent, or an automation. Doctor never names who placed it. A stop is a deliberate state, so a stop you placed needs no action. A stop that an agent or an automation placed needs action, because only a human can resume it. The resume needs emergency resume authority for that scope.
+
+### Restart hold
+
+| Cause             | Needs action | Next step                                                          | Needs a secret |
+| ----------------- | ------------ | ------------------------------------------------------------------ | -------------- |
+| `restart_hold_on` | No           | Run `stendar restart-hold set --off` when you want work to resume. | No             |
+
+While the [restart hold](/guides/financial-controls/#hold-work-across-restarts) is on, doctor shows a `restart_hold` part with the state `on`. The hold is a deliberate state, so it needs no action. Turn it off when you want unstarted work to advance after a restart again. Only a human sees this part.
+
 ## What your agent sees
 
-An agent reads its own doctor view with `stendar_query` of `doctor.read`. It needs no extra grant. The view has only the daemon parts that the agent's scopes allow. An agent without `connections:read` sees no connection parts. The agent view never includes host checks, messaging channels, waiting requests, or the transfer override part. It always ends with the same line: "Some parts are visible only to a human. A human runs `stendar doctor` to see them."
+An agent reads its own doctor view with `stendar_query` of `doctor.read`. It needs no extra grant. The view has only the daemon parts that the agent's scopes allow. An agent without `connections:read` sees no connection parts. The agent view never includes host checks, messaging channels, waiting requests, the transfer override part, or the restart hold. An agent sees only the emergency stops that `authority.emergency.list` shows it, without the step that resumes them. It always ends with the same line: "Some parts are visible only to a human. A human runs `stendar doctor` to see them."
 
 When your agent's MCP server cannot reach the daemon, it returns the `runtime_unreachable` blocker with one next step for you. The blocker carries the daemon's run state, except when the daemon never published a trust record. The blocker never says why a start failed. Run `stendar doctor` yourself to see that reason. [Fix an adapter blocker](/guides/mcp/#fix-an-adapter-blocker) lists every blocker and its next step.
 

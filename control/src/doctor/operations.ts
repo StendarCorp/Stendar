@@ -11,7 +11,8 @@ import {
 import {
   DOCTOR_AGENT_FINAL_LINE,
   DOCTOR_PART_STATE_PATTERN,
-  DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH,
+  DOCTOR_PART_SUBJECT_ID_MAXIMUM_LENGTH,
+  DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH,
   DOCTOR_READ_OPERATION,
   doctorRowsByCause,
   renderDoctorPart,
@@ -24,9 +25,8 @@ import {
 
 const MAXIMUM_PARTS = 256;
 
-const fitsSubject = (value: unknown): boolean =>
-  typeof value !== 'string' ||
-  (value.length > 0 && value.length <= DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH);
+const fits = (value: unknown, maximumLength: number): boolean =>
+  typeof value !== 'string' || (value.length > 0 && value.length <= maximumLength);
 
 const checkDaemonObservation = (observation: DoctorPartObservation): void => {
   if (typeof observation.state === 'string' && !DOCTOR_PART_STATE_PATTERN.test(observation.state)) {
@@ -34,9 +34,14 @@ const checkDaemonObservation = (observation: DoctorPartObservation): void => {
       `doctor cause ${observation.cause} reports a state that is not lowercase letters, digits, _ or -`,
     );
   }
-  if (!fitsSubject(observation.subjectId) || !fitsSubject(observation.subjectLabel)) {
+  if (!fits(observation.subjectId, DOCTOR_PART_SUBJECT_ID_MAXIMUM_LENGTH)) {
     throw new TypeError(
-      `doctor cause ${observation.cause} reports a subject longer than ${DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH} characters or empty`,
+      `doctor cause ${observation.cause} reports a subject ID longer than ${DOCTOR_PART_SUBJECT_ID_MAXIMUM_LENGTH} characters or empty`,
+    );
+  }
+  if (!fits(observation.subjectLabel, DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH)) {
+    throw new TypeError(
+      `doctor cause ${observation.cause} reports a subject label longer than ${DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH} characters or empty`,
     );
   }
 };
@@ -59,11 +64,15 @@ const partSchema = (rows: readonly DoctorCauseRow[]) => {
           z
             .object({
               kind: z.literal(kind),
-              subjectId: z.string().min(1).max(DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH).exactOptional(),
+              subjectId: z
+                .string()
+                .min(1)
+                .max(DOCTOR_PART_SUBJECT_ID_MAXIMUM_LENGTH)
+                .exactOptional(),
               subjectLabel: z
                 .string()
                 .min(1)
-                .max(DOCTOR_PART_SUBJECT_MAXIMUM_LENGTH)
+                .max(DOCTOR_PART_SUBJECT_LABEL_MAXIMUM_LENGTH)
                 .exactOptional(),
               state: z.string().regex(DOCTOR_PART_STATE_PATTERN),
               cause: z.enum(declared),
