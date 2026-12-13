@@ -132,6 +132,13 @@ export const makeDoctorMessagingPart = (input: {
   readonly readMessagingChannels: MessagingOperationPrograms['read'];
 }): DoctorPartSource => ({
   rows,
+  notShown: {
+    messaging_channel: {
+      text: 'Run `stendar messaging status` to see every messaging channel.',
+      secret: false,
+      reverses: false,
+    },
+  },
   read: async (principal) => {
     if (principal.kind !== 'human-session') return [];
     const channels = await Effect.runPromise(

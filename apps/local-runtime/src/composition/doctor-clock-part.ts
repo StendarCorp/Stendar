@@ -40,6 +40,7 @@ export const makeDoctorClockPart = (input: {
   readonly clock: TrustedClockResource;
 }): DoctorPartSource => ({
   rows,
+  notShown: { clock: null },
   read: async () => {
     const observation = await Effect.runPromise(readTrustedTime(input.clock));
     return [{ cause: causeOf(observation.uncertainty), state: observation.status }];

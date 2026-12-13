@@ -402,6 +402,10 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
               readMessagingChannels: () =>
                 Effect.die(new Error('the connection parts read no messaging channel')),
               readRelayStatus: () => Effect.die(new Error('the connection parts read no relay')),
+              readEmergencyStops: () =>
+                Effect.die(new Error('the connection parts read no emergency stop')),
+              readRestartHold: () =>
+                Effect.die(new Error('the connection parts read no restart hold')),
             }).filter((source) =>
               source.rows.some(
                 (row) => row.partKind === 'connection' || row.partKind === 'pending_requests',
