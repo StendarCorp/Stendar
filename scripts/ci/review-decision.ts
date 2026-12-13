@@ -3,6 +3,7 @@ export type ReviewDecision = {
   base: string;
   head: string;
   prRun: number;
+  reviewedRun?: number;
   round: number;
   verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
 };
@@ -21,12 +22,13 @@ function positiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function fullSha(value: unknown): value is string {
+export function fullSha(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 }
 
 export function parseDecision(value: unknown): ReviewDecision {
-  if (!hasFields(value, ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict']))
+  const fields = ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict'];
+  if (!hasFields(value, fields) && !hasFields(value, [...fields, 'reviewedRun']))
     throw new Error('Invalid review decision');
   const { pullRequest, base, head, prRun, round, verdict } = value;
   if (
@@ -44,7 +46,13 @@ export function parseDecision(value: unknown): ReviewDecision {
     round > 3
   )
     throw new Error('Invalid review decision');
-  return { pullRequest, base, head, prRun, round, verdict };
+  const decision: ReviewDecision = { pullRequest, base, head, prRun, round, verdict };
+  if (Object.hasOwn(value, 'reviewedRun')) {
+    if (!positiveId(value.reviewedRun) || verdict === 'emergency' || verdict === 'hold')
+      throw new Error('Invalid review decision');
+    decision.reviewedRun = value.reviewedRun;
+  }
+  return decision;
 }
 
 function utcMillis(value: unknown): number {

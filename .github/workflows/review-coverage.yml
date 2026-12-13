@@ -9,17 +9,21 @@ on:
         required: true
         type: number
       base:
-        description: Full reviewed main SHA
+        description: Full current main SHA
         required: true
         type: string
       head:
-        description: Full reviewed PR head SHA
+        description: Full current PR head SHA
         required: true
         type: string
       pr-run:
-        description: Successful pull_request CI run ID for this comparison
+        description: Successful pull_request CI run ID for the current comparison
         required: true
         type: number
+      reviewed-run:
+        description: Original PR CI run ID if carrying a pass from an earlier comparison
+        required: false
+        type: string
       round:
         description: Review round (1 to 3, or 0 for an incident before review)
         required: true
@@ -91,6 +95,7 @@ jobs:
           REVIEW_BASE: ${{ inputs.base }}
           REVIEW_HEAD: ${{ inputs.head }}
           REVIEW_PR_RUN: ${{ inputs.pr-run }}
+          REVIEW_REVIEWED_RUN: ${{ inputs.reviewed-run }}
           REVIEW_ROUND: ${{ inputs.round }}
           REVIEW_VERDICT: ${{ inputs.verdict }}
           REVIEW_EXCEPTION: ${{ vars.STENDAR_EMERGENCY_REVIEW }}

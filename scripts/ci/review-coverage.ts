@@ -1,25 +1,13 @@
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { compareReviewPlans } from './compare-review-plans.ts';
+import { checkPlans } from './review-coverage-plans.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { githubJson, readArtifact } from './review-artifacts.ts';
-import {
-  assessDecision,
-  simulateEmergency,
-  parseDecision,
-  type ReviewDecision,
-} from './review-decision.ts';
+import { assessDecision, simulateEmergency, parseDecision } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
-import {
-  checkCandidate,
-  latestRecord,
-  queueCandidate,
-  requireRun,
-  type Candidate,
-} from './review-run.ts';
+import { checkCandidate, latestRecord, queueCandidate } from './review-run.ts';
 
 function currentRecord(repo: string, pullRequest: number) {
   const path =
@@ -38,49 +26,6 @@ function loadRecord(repo: string, pullRequest: number) {
   return { decision, actor: record.actor, recordId: record.id };
 }
 
-function planArtifact(repo: string, id: number) {
-  return readArtifact(repo, id, 'stendar-review-plan', 'stendar-review-plan.json');
-}
-
-function checkPlans(repo: string, decision: ReviewDecision, candidate?: Candidate) {
-  const { prRun, head, base } = decision;
-  const run = githubJson(`repos/${repo}/actions/runs/${prRun}`);
-  if (
-    requireRun(run, repo, 'pull_request', 'ci.yml').id !== prRun ||
-    fieldOf(run, 'head_sha') !== head
-  )
-    throw new Error('The CI run does not cover the reviewed head');
-  const jobs = githubJson(`repos/${repo}/actions/runs/${prRun}/jobs?per_page=100`);
-  const entries = fieldOf(jobs, 'jobs');
-  if (
-    !Array.isArray(entries) ||
-    !entries.some(
-      (job: unknown) =>
-        fieldOf(job, 'name') === 'Plan change verification and review' &&
-        fieldOf(job, 'conclusion') === 'success',
-    )
-  )
-    throw new Error('Missing successful PR planning job');
-  const plan = planArtifact(repo, prRun);
-  const count = fieldOf(JSON.parse(plan.toString('utf8')), 'reviewerCount');
-  if (count !== 1 && count !== 2) throw new Error('Unknown reviewer count');
-  const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
-  try {
-    const prPath = join(directory, 'pr.json');
-    writeFileSync(prPath, plan);
-    const args = [candidate ? 'queue' : 'pr', process.cwd(), base, head, prPath, prPath];
-    if (candidate) {
-      const queuePath = join(directory, 'queue.json');
-      writeFileSync(queuePath, planArtifact(repo, candidate.run));
-      args.push(candidate.head, queuePath, '--queue-base', candidate.base);
-    }
-    compareReviewPlans(args);
-    return count;
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 function required(key: string) {
   const value = process.env[key];
   if (!value) throw new Error('Missing ' + key);
@@ -88,6 +33,9 @@ function required(key: string) {
 }
 
 function dispatch() {
+  const reviewedRun = process.env.REVIEW_REVIEWED_RUN;
+  if (reviewedRun && !/^[1-9]\d*$/.test(reviewedRun))
+    throw new Error('Expected the original PR CI run ID');
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
@@ -96,6 +44,7 @@ function dispatch() {
       base: required('REVIEW_BASE'),
       head: required('REVIEW_HEAD'),
       prRun: Number(required('REVIEW_PR_RUN')),
+      ...(reviewedRun ? { reviewedRun: Number(reviewedRun) } : {}),
       round: Number(required('REVIEW_ROUND')),
       verdict: required('REVIEW_VERDICT'),
     }),
@@ -143,7 +92,7 @@ async function observe() {
     throw new Error('The decision must match the requested PR head and protected main');
   if (verdict === 'emergency' && candidate && candidate.base !== base)
     throw new Error('Emergency approval cannot carry to a different base');
-  const count = checkPlans(repo, decision, candidate);
+  const { count, reviewed } = checkPlans(repo, decision, candidate);
   const request = { pullRequest, head, actor };
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
   if (result.kind !== 'admitted') throw new Error('PR admission requirements are not met');
@@ -159,7 +108,12 @@ async function observe() {
         : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   if (phase === 'record')
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
-  return `${message}. PR ${pullRequest}, reviewed ${base}..${head}, round ${decision.round}, required reviewers ${count}.`;
+  const comparison =
+    verdict === 'hold' || verdict === 'emergency'
+      ? `current ${base}..${head}`
+      : `reviewed ${reviewed.base}..${reviewed.head}` +
+        (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
+  return `${message}. PR ${pullRequest}, ${comparison}, round ${decision.round}, required reviewers ${count}.`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

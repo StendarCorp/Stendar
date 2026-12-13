@@ -54,13 +54,15 @@ Dispatch [Queue a verified pull request](.github/workflows/merge-queue.yml) on `
 
 The [coverage workflow](.github/workflows/review-coverage.yml) reports what it would accept. Keep every manual check above. The observer cannot authenticate a reviewer, grant an exception or block a merge during the pilot.
 
-After checking the private reports and the PR plan, run **Observe review coverage** on `main`. Enter the PR number, full base and head SHAs, successful PR CI run ID and round. Choose `primary-ready` after the primary passes, including both components of a split review. Use `both-ready` when the primary and the independent second reviewer pass. Record `hold` to withdraw a pass. Keep private evidence out of workflow inputs.
+After checking the private reports and the PR plan, run **Observe review coverage** on `main`. Enter the PR number, current main and PR head SHAs, successful PR CI run ID and round. Use only first-attempt runs. Choose `primary-ready` after the primary passes, including both components of a split review. Use `both-ready` when the primary and the independent second reviewer pass. Record `hold` to withdraw a pass. Keep private evidence out of workflow inputs.
 
-The observer checks the latest decision again at queue admission and on each merge candidate, including a manual queue entry. It compares the actual CI plan artifacts with a protected replay. Look for its job summary in the queue workflow and in CI. It looks back through 100 dispatches on main and retains records for 30 days. A missing record or a failed newer dispatch leaves coverage unconfirmed. Record a fresh decision after checking the evidence again.
+If main advances before admission, refresh the PR and obtain CI evidence for the current comparison. To carry a pass, first [verify and record the carry](.agents/skills/warden-check/references/review-evidence.md#compare-the-plans-for-admission-and-the-queue). Enter the original PR CI run ID in `reviewed-run`. The observer reads the reviewed commits from that run, replays both plans and shows both comparisons. Leave this field empty for a fresh review, hold or emergency simulation.
+
+The observer checks the latest decision again at queue admission and on each merge candidate, including a manual queue entry. Look for its job summary in the queue workflow and in CI. The candidate can change its own workflow definition during the pilot. The observer looks back through 100 dispatches on main and retains records for 30 days. A missing record or a failed newer dispatch leaves coverage unconfirmed. Record a fresh decision after checking the evidence again.
 
 #### Simulate an emergency exception
 
-A repository variable cannot prove personal approval. A token with permission to edit variables can set the same value as the account owner. The observer records a valid simulation but always reports missing authorization at admission and in the queue.
+A repository variable cannot prove personal approval. A token with permission to edit variables can set the same value as the account owner. The observer records a valid simulation. At admission and in the queue the summary leaves coverage unconfirmed. The job log explains why.
 
 Under **Settings → Secrets and variables → Actions → Variables**, set the repository variable `STENDAR_EMERGENCY_REVIEW` to one JSON object. Use the PR number, full main and PR SHAs, UTC timestamps at most one hour apart and a public reason code of `incident`, `availability` or `funds-at-risk`. Replace the example values. Variables and workflow logs can be public.
 
