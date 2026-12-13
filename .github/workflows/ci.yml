@@ -1073,40 +1073,8 @@ jobs:
           TURBO_CACHE_MAX_AGE: 7d
         run: corepack pnpm turbo build
 
-      - name: Probe what the first Chrome start inside the test waits on
-        run: |
-          set -u
-          case_once() {
-            corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/chrome-page.test.ts -t 'first DevTools upgrade is rejected' --reporter=verbose 2>&1 | grep -E 'upgrade is rejected|Tests ' || true
-          }
-          strace -f -ttt -T -e trace=%process,%file,%network,poll,ppoll,epoll_wait,select,pselect6,futex,nanosleep,clock_nanosleep -o "$RUNNER_TEMP/case.trace" bash -c "$(declare -f case_once); case_once"
-          case_once
-          python3 -I - "$RUNNER_TEMP/case.trace" <<'PY'
-          import collections, sys
-          rows = []
-          for line in open(sys.argv[1], errors='replace'):
-              parts = line.split(None, 2)
-              if len(parts) < 3: continue
-              try: rows.append((float(parts[1]), parts[0], parts[2].strip()[:220]))
-              except ValueError: pass
-          rows.sort()
-          start = next((r[0] for r in rows if 'execve("/opt/google/chrome/chrome"' in r[2]), None)
-          print(f'events={len(rows)} chrome_exec_at={None if start is None else round(start-rows[0][0],2)}')
-          chrome = [r for r in rows if start is not None and start <= r[0] <= start + 40]
-          pids = {}
-          for t, pid, text in chrome:
-              if 'execve(' in text: pids[pid] = text[:140]
-          print('chrome processes:')
-          for pid, text in pids.items(): print(f'  {pid} {text}')
-          gaps = sorted(((b[0]-a[0], k) for k, (a, b) in enumerate(zip(chrome, chrome[1:]))), reverse=True)[:10]
-          for gap, k in sorted(gaps, key=lambda g: g[1]):
-              print(f'--- gap {gap:.2f}s at +{chrome[k][0]-start:.2f}s')
-              for t, pid, text in chrome[max(0, k-4):k+2]:
-                  print(f'  +{t-start:.3f} {pid} {text}')
-          slow = sorted(((float(text.rsplit('<', 1)[1].rstrip('>')) if text.endswith('>') and '<' in text else 0, t, pid, text) for t, pid, text in chrome), reverse=True)[:15]
-          print('longest single calls:')
-          for d, t, pid, text in slow: print(f'  {d:.3f}s +{t-start:.3f} {pid} {text}')
-          PY
+      - name: Run integration contracts and mock money paths
+        run: corepack pnpm turbo run test:integration
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 40
