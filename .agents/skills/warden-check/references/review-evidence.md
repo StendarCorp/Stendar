@@ -23,9 +23,17 @@ Count rounds per PR across pushes, retries, task handoffs and restarts. Both rev
 3. If another round is available, fix the confirmed defects together. Replan and reverify the corrected change. On the same task, send the assigned reviewers the combined findings, dispositions, prior comparison, corrective diff and updated proof. Rounds two and three cover those findings and any changed behavior or regressions since the preceding review. Do not repeat discovery on unchanged code. Each required reviewer checks the shared list, regardless of who reported an item.
 4. After round three, if findings remain or another review would be required, stop automated work and escalate the blocked PR for a human decision. Never start a fourth round, reset the count or admit the PR on a timeout. Carry forward unresolved findings and any remaining verification limits.
 
-## Record the result on the PR
+## Verify each report
 
-Each reviewer returns a private [report](../SKILL.md#output-format). Before admission the implementer checks each authenticated verdict against the assigned session, vendor, role, round and comparison. Verify signed results when the review service is active. During the maintainer-authorized manual process, verify the original session and report against those same fields and retain the private reference. A comment alone cannot authenticate a verdict. A missing or invalid receipt blocks admission. Never use manual evidence to bypass a required check.
+When the review service is active, verify its signed receipt for each [report](../SKILL.md#output-format). A missing or invalid receipt blocks admission. Never substitute manual evidence for a required receipt or check.
+
+During the maintainer-authorized manual process, the agent that ran or dispatched each review checks the original reviewer session against its assignment. After all reviewers finish, that agent posts the full report on the private review task and confirms that the verdict and evidence match the original output. Do this for each component of a split review. Identify the session that did the review, even when a coordinator posts the report.
+
+Before admission, the implementer matches each report to the assigned repository, PR, base and head SHAs, depth, round, vendor, role and session reference. Check coverage against the protected plan and any escalation. Evaluate the findings against the code and evidence. In the manual process, the reporting agent's explicit confirmation authenticates the matching report. The implementer need not open another agent's transcript or ask a maintainer to confirm a routine pass.
+
+Keep admission blocked if evidence is missing, inconsistent or disputed. Ask the reporting agent to resolve it on the same task. Escalate unresolved cases to a maintainer. A status, label or bare verdict cannot establish a pass.
+
+## Record the result on the PR
 
 For the review summary, publish only the base, head, depth, round, required reviewer count, verdict for each slot and a link to the public CI plan when available. Keep private task links, accounts, sessions, assignments and sensitive findings out of the public summary.
 
