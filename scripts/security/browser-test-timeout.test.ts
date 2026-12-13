@@ -6,12 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   browserTestTimeoutIssues,
-  browserWarmUpSetup,
   minimumBrowserTestTimeout,
   sharedChromeLauncher,
 } from './check-browser-test-timeout.ts';
 
 const roots: string[] = [];
+
+const browserWarmUpSetup = 'tests/browser-warm-up.ts';
 
 const warmUp = 'WARM_UP_SETUP';
 

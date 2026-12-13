@@ -18,7 +18,7 @@ export const minimumBrowserTestTimeout = 30_000;
 
 export const sharedChromeLauncher = 'tests/chrome.ts';
 
-export const browserWarmUpSetup = 'tests/browser-warm-up.ts';
+const browserWarmUpSetup = 'tests/browser-warm-up.ts';
 
 interface TestHome {
   readonly path: string;
