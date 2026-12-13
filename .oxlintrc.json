@@ -1011,6 +1011,16 @@
                 "path": "tests/integration/exchange-lifecycle-harness.ts",
                 "reason": "Drives a running daemon, which reads the real clock."
               }
+            ],
+            "fixedDates": [
+              {
+                "path": "apps/local-runtime/tests/fixtures/redesign/m2-lineage.ts",
+                "reason": "Holds rows an earlier release wrote, with digests over their exact text, which the migrations under test copy unchanged."
+              },
+              {
+                "path": "apps/local-runtime/tests/redesign/messaging-channel.test.ts",
+                "reason": "Runs the daemon on an injected trusted clock set to the fixed start time."
+              }
             ]
           }
         ],

@@ -1,21 +1,15 @@
-import { existsSync, readFileSync } from 'node:fs';
-import {
-  importedSourceFile,
-  listedOwner,
-  reasonedOwners,
-  repositoryPath,
-} from './owner-modules.ts';
+import { liveClockFindings, type Span } from './live-clock-expiry.ts';
+import { listedOwner, reasonedOwners, repositoryPath } from './owner-modules.ts';
 import {
   firstOption,
   isJsonObject,
   type JsonObject,
-  type JsonValue,
   type Node,
   type NodeOf,
   type Plugin,
   type SourceCode,
 } from './plugin-api.ts';
-import { binding, calleePath, hasDescendant, staticString } from './scope-binding.ts';
+import { binding } from './scope-binding.ts';
 
 const timerFunctions: ReadonlySet<unknown> = new Set(['setTimeout', 'setInterval']);
 const timerModules: ReadonlySet<unknown> = new Set([
@@ -55,61 +49,17 @@ const messages = {
 };
 
 const liveClockMessage =
-  'Found a fixed calendar date in {{key}} in a test that reaches a running daemon. The daemon reads the real clock, so this expiry passes until that date and fails every run after it. Leave the expiry out so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A test that needs a fixed date runs on a controlled clock and does not reach the daemon through a module in the live-clock list in .oxlintrc.json.';
+  'Found a fixed calendar date in {{key}} in a test that reaches a running daemon. The daemon reads the real clock, so this expiry passes until that date and fails every run after it. Leave the expiry out so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A test that runs the daemon on a controlled clock and needs a fixed date goes in the fixedDates list of this rule in .oxlintrc.json, with its reason.';
+
+const importedExpiryMessage =
+  'Found a fixed calendar date in {{key}} in {{file}}, which this test imports while it reaches a running daemon. The daemon reads the real clock, so that expiry passes until the date and fails every run after it. Leave the expiry out of {{file}} so the daemon applies its default lifetime, or compute it from Date.now() plus a duration. A file that holds a fixed date on purpose goes in the fixedDates list of this rule in .oxlintrc.json, with its reason.';
 
 const liveClockSchema = {
   type: 'object',
-  properties: { liveClocks: reasonedOwners },
+  properties: { liveClocks: reasonedOwners, fixedDates: reasonedOwners },
   required: ['liveClocks'],
   additionalProperties: false,
 } as const;
-
-const expiryKey = /expir|^notAfter$|^validUntil$/iu;
-const calendarDate = /^\d{4}-\d{2}-\d{2}(?:T|$)/u;
-const moduleReferences =
-  /\b(?:import|export)\s+(type\s+)?(?:[^'";]*?\bfrom\s*)?['"](\.{1,2}\/[^'"]+)['"]|\bimport\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]/gu;
-const testPath = /(?:^|[/\\])tests[/\\]/u;
-
-function valueImports(text: string, file: string): readonly string[] {
-  return [...text.matchAll(moduleReferences)].flatMap(([, typeOnly, specifier, dynamic]) => {
-    if (typeOnly !== undefined) return [];
-    const imported = importedSourceFile(specifier ?? dynamic, file);
-    return imported === undefined || !testPath.test(imported) ? [] : [imported];
-  });
-}
-
-function reachesLiveClock(
-  file: string,
-  text: string,
-  liveClocks: JsonValue | undefined,
-): string | undefined {
-  const pending = [...valueImports(text, file)];
-  const visited = new Set<string>([file]);
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (visited.has(next)) continue;
-    visited.add(next);
-    if (listedOwner(liveClocks, next)) return repositoryPath(next);
-    if (existsSync(next)) pending.push(...valueImports(readFileSync(next, 'utf8'), next));
-  }
-  return listedOwner(liveClocks, file) ? repositoryPath(file) : undefined;
-}
-
-function propertyKey(node: NodeOf<'Property'>): string | undefined {
-  if (node.computed) return undefined;
-  if (node.key.type === 'Identifier') return node.key.name;
-  return node.key.type === 'Literal' && typeof node.key.value === 'string'
-    ? node.key.value
-    : undefined;
-}
-
-function fixedCalendarDate(node: Node, sourceCode: SourceCode): boolean {
-  return hasDescendant(node, (child) => {
-    if (child.type === 'CallExpression') return calleePath(child.callee) === 'Date.UTC';
-    if (child.type !== 'Literal' && child.type !== 'TemplateLiteral' && child.type !== 'Identifier')
-      return false;
-    return calendarDate.test(staticString(child, sourceCode) ?? '');
-  });
-}
 
 const ownerSchema = {
   type: 'object',
@@ -183,22 +133,29 @@ const plugin: Plugin = {
       meta: {
         type: 'problem',
         schema: [liveClockSchema],
-        messages: { fixed: liveClockMessage },
+        messages: { fixed: liveClockMessage, imported: importedExpiryMessage },
       },
       create(context) {
         const options = firstOption(context);
-        const liveClocks = isJsonObject(options) ? options.liveClocks : undefined;
         const sourceCode = context.sourceCode;
-        if (reachesLiveClock(context.filename, sourceCode.text, liveClocks) === undefined)
-          return {};
-        return {
-          Property(node) {
-            const key = propertyKey(node);
-            if (key === undefined || !expiryKey.test(key)) return;
-            if (fixedCalendarDate(node.value, sourceCode))
-              context.report({ node: node.value, messageId: 'fixed', data: { key } });
-          },
-        };
+        const findings = liveClockFindings(context.filename, sourceCode.text, {
+          liveClocks: isJsonObject(options) ? options.liveClocks : undefined,
+          fixedDates: isJsonObject(options) ? options.fixedDates : undefined,
+        });
+        if (findings === undefined) return {};
+        const loc = (span: Span) => ({
+          start: sourceCode.getLocFromIndex(span.start),
+          end: sourceCode.getLocFromIndex(span.end),
+        });
+        for (const { key, ...span } of findings.own)
+          context.report({ loc: loc(span), messageId: 'fixed', data: { key } });
+        for (const { at, file, expiry } of findings.imported)
+          context.report({
+            loc: loc(at),
+            messageId: 'imported',
+            data: { key: expiry.key, file: repositoryPath(file) },
+          });
+        return {};
       },
     },
     'owned-timers': {

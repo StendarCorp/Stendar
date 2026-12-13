@@ -197,9 +197,47 @@ const fixedExpiries = [
     'a Date built with Date.UTC',
     ['export const proposal = { expiresAt: new Date(Date.UTC(2027, 0, 1)).toISOString() };'],
   ],
+  [
+    'a Date built from numeric parts',
+    ['export const proposal = { expiresAt: new Date(2027, 0, 1).toISOString() };'],
+  ],
+  [
+    'a constant holding a built Date',
+    [
+      "const end = new Date('2027-01-01');",
+      'export const proposal = { expiresAt: end.toISOString() };',
+    ],
+  ],
+  [
+    'a constant named as an expiry and passed by shorthand',
+    ["const expiresAt = '2027-01-01T00:00:00.000Z';", 'export const proposal = { expiresAt };'],
+  ],
+  [
+    'a fixed date moved by a fixed duration',
+    ['export const proposal = { expiresAt: Date.UTC(2027, 0, 1) + 86_400_000 };'],
+  ],
   ['a quoted notAfter key', ["export const window = { 'notAfter': '2027-01-01' };"]],
   ['a validUntil key', ["export const window = { validUntil: '2027-01-01T00:00:00Z' };"]],
 ] as const;
+
+const daemonEdges = [
+  ['a value import', [harnessImport, 'export const start = startInProcessDaemon;']],
+  [
+    'an import that mixes a type with a value',
+    [
+      "import { type InProcessDaemon, startInProcessDaemon } from '../composition-harness.js';",
+      'export type Daemon = InProcessDaemon;',
+      'export const start = startInProcessDaemon;',
+    ],
+  ],
+  ['a re-export', ["export { startInProcessDaemon } from '../composition-harness.js';"]],
+  ['a dynamic import', ["export const harness = import('../composition-harness.js');"]],
+] as const;
+
+const fixtureProposal = [
+  "export const proposal = { displayName: 'agent', expiresAt: '2027-01-01T00:00:00.000Z' };",
+  '',
+].join('\n');
 
 describe('integration: expiries in tests that reach a running daemon', () => {
   it.each(fixedExpiries)(
@@ -211,6 +249,18 @@ describe('integration: expiries in tests that reach a running daemon', () => {
       expect(result.output).toContain('Leave the expiry out');
     },
   );
+
+  it.each(daemonEdges)('treats %s of the daemon harness as reaching the daemon', (_name, lines) => {
+    const result = lintLiveClock({
+      'module.ts': [
+        ...lines,
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+  });
 
   it('rejects a fixed expiry in a test that reaches the daemon through two helper modules', () => {
     const result = lintLiveClock({
@@ -226,10 +276,39 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     expect(result.hits, result.output).toBe(1);
   });
 
-  it('accepts an expiry computed from Date.now(), an omitted expiry and a fixed issue time', () => {
+  it('rejects a daemon test that imports its issuance proposal from a fixture with a fixed expiry, at that import', () => {
+    const result = lintLiveClock({
+      'issuing.ts': reachingDaemon([
+        "import { proposal } from './proposal.js';",
+        'export const issued = proposal;',
+      ]),
+      'proposal.ts': fixtureProposal,
+    });
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('proposal.ts, which this test imports');
+  });
+
+  it('accepts the same fixed-expiry fixture when only a test that reaches no daemon imports it', () => {
+    const result = lintLiveClock({
+      'controlled.ts': [
+        "import { proposal } from './proposal.js';",
+        'export const issued = proposal;',
+        '',
+      ].join('\n'),
+      'proposal.ts': fixtureProposal,
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts expiries computed from the clock, an omitted expiry, a duration and a fixed issue time', () => {
     const result = lintLiveClock({
       'module.ts': reachingDaemon([
         'export const relative = { expiresAt: new Date(Date.now() + 1000).toISOString() };',
+        'const now = new Date();',
+        'export const nextYear = { expiresAt: new Date(Date.UTC(now.getUTCFullYear() + 1, 0, 1)).toISOString() };',
+        'export const later = { expiresAt: new Date(now.getTime() + 1000).toISOString() };',
+        'export const duration = { expiresInSeconds: 3600 };',
         "export const defaulted = { displayName: 'agent' };",
         "export const issued = { issuedAt: '2027-01-01T00:00:00.000Z' };",
       ]),
@@ -237,7 +316,7 @@ describe('integration: expiries in tests that reach a running daemon', () => {
     expect(result.status, result.output).toBe(0);
   });
 
-  it('accepts a fixed expiry in a test that reaches no daemon or only imports its types', () => {
+  it('accepts a fixed expiry in a test that reaches no daemon, imports only its types or names it in text', () => {
     const result = lintLiveClock({
       'pure.ts': "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };\n",
       'typed.ts': [
@@ -246,20 +325,34 @@ describe('integration: expiries in tests that reach a running daemon', () => {
         "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
         '',
       ].join('\n'),
+      'inline-typed.ts': [
+        "import { type InProcessDaemon } from '../composition-harness.js';",
+        'export type Daemon = InProcessDaemon;',
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
+      'text.ts': [
+        'export const note = "import { startInProcessDaemon } from \'../composition-harness.js\';";',
+        "export const proposal = { expiresAt: '2027-01-01T00:00:00.000Z' };",
+        '',
+      ].join('\n'),
     });
-    expect(result.status, result.output).toBe(0);
+    expect(result.hits, result.output).toBe(0);
   });
 });
 
-const liveClocks = () =>
+const listedFiles = () =>
   ruleSettings(
     'time-policy/live-clock-expiry',
-    Schema.Struct({ liveClocks: reasonedOwners }),
-  ).flatMap(({ liveClocks: listed }) => listed);
+    Schema.Struct({
+      liveClocks: reasonedOwners,
+      fixedDates: Schema.optionalKey(reasonedOwners),
+    }),
+  ).flatMap(({ liveClocks, fixedDates = [] }) => [...liveClocks, ...fixedDates]);
 
-describe('integration: the live-clock list', () => {
-  it('names files that exist, each with a reason', () => {
-    const listed = liveClocks();
+describe('integration: the live-clock and fixed-date lists', () => {
+  it('name files that exist, each with a reason', () => {
+    const listed = listedFiles();
     expect(listed.length).toBeGreaterThan(0);
     expect(
       listed.filter(({ path, reason }) => reason === '' || !existsSync(join(repositoryRoot, path))),
