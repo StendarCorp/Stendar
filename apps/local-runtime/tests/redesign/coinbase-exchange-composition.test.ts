@@ -104,7 +104,7 @@ describe('coinbase exchange composition', () => {
     );
   }, 180_000);
 
-  it('an installation created by the post-M4 daemon keeps its migration history and applies the M5, card approval, credential OS account, relay settings, paired phone challenge, same-terms and agent card approval migrations after the M4 ones on its next start, once across two starts', async () => {
+  it('an installation created by the post-M4 daemon keeps its migration history and applies the M5, card approval, credential OS account, relay settings, paired phone challenge, same-terms, agent card approval and emergency stop lift index migrations after the M4 ones on its next start, once across two starts', async () => {
     const layout = temporaryLayout();
     const resolved = resolveDaemonLayout({ platform: process.platform, env: layout.env });
     if (resolved.kind !== 'located')

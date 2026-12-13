@@ -760,7 +760,7 @@ export type StopKeyUse =
 
 const storedText = (row: Row, column: string): string => {
   const value = row[column];
-  if (typeof value !== 'string') throw storedFactError('restriction', row, column);
+  if (typeof value !== 'string') throw storedFactError('restriction', row, 'id');
   return value;
 };
 
