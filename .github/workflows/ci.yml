@@ -1073,7 +1073,9 @@ jobs:
           TURBO_CACHE_MAX_AGE: 7d
         run: corepack pnpm turbo build
 
-      - name: Probe the shared Chrome start alone and beside the policy suites
+      - name: Probe a cold and a warm Chrome start, alone and beside the integration suite
+        env:
+          STENDAR_TEST_LANE: ubuntu-latest
         run: |
           set -u
           chrome_case() {
@@ -1081,18 +1083,21 @@ jobs:
             corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/chrome-page.test.ts -t 'first DevTools upgrade is rejected' --reporter=verbose 2>&1 | grep -E 'upgrade is rejected|Test phase durations|Tests ' || true
             echo "wall=$(( $(date +%s%3N) - started ))ms load=$(cut -d' ' -f1-3 /proc/loadavg)"
           }
-          echo '== alone'
-          for i in 1 2 3 4; do chrome_case; done
-          corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/signal-policy.test.ts tests/integration/exit-policy.test.ts tests/integration/docs-telemetry.test.ts tests/integration/squashed-tree.test.ts > "$RUNNER_TEMP/load.log" 2>&1 &
+          cold() { sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'; }
+          echo '== cold alone'
+          for i in 1 2 3; do cold; chrome_case; done
+          echo '== warm alone'
+          for i in 1 2; do chrome_case; done
+          VITEST_MAX_WORKERS=2 corepack pnpm exec vitest run --config tests/integration/vitest.config.ts --exclude tests/integration/chrome-page.test.ts > "$RUNNER_TEMP/load.log" 2>&1 &
           load=$!
-          sleep 20
-          echo '== beside the policy suites'
-          for i in 1 2 3 4 5 6 7 8; do
-            if kill -0 "$load" 2>/dev/null; then echo 'load running'; else echo 'load finished'; fi
-            chrome_case
-          done
+          sleep 45
+          echo '== cold beside the integration suite'
+          for i in 1 2 3 4 5; do cold; chrome_case; done
+          echo '== warm beside the integration suite'
+          for i in 1 2 3; do chrome_case; done
+          kill "$load" || true
           wait "$load" || true
-          grep -E 'Test Files|Tests |Duration' "$RUNNER_TEMP/load.log" || true
+          tail -c 2000 "$RUNNER_TEMP/load.log" | grep -E 'passed|failed|Test Files' || true
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 40
