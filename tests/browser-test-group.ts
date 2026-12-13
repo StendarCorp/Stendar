@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { configDefaults, type TestProjectInlineConfiguration } from 'vitest/config';
 
-type ProjectTest = NonNullable<TestProjectInlineConfiguration['test']>;
+type ProjectTest = Omit<NonNullable<TestProjectInlineConfiguration['test']>, 'exclude'>;
 
 const browserTestGroupOrder = 1;
 
@@ -16,7 +16,10 @@ export const projectsWithBrowserTestsApart = (
     test: {
       ...test,
       name,
-      exclude: [...(test.exclude ?? configDefaults.exclude), ...browserTests],
+      include: [
+        ...(test.include ?? configDefaults.include),
+        ...browserTests.map((file) => `!${file}`),
+      ],
     },
   },
   {
