@@ -15,7 +15,7 @@ export const verificationVenueSnapshotEntry: CompositionRegistrationSnapshotEntr
   ownerModuleId: 'package-verification-venue',
   sourcePath: 'tooling/verification-venue/src/binding.ts',
   targetInterface: 'tooling/verification-venue/src/index.ts',
-  handlerPath: 'tooling/verification-venue/src/binding.ts',
+  handler: { kind: 'module', repositoryPath: 'tooling/verification-venue/src/binding.ts' },
   registeredByModuleId: 'package-verification-venue',
   capturedModuleIds: ['package-verification-venue'],
 };

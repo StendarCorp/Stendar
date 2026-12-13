@@ -1,6 +1,6 @@
 import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
-import { firstOption, type Node, type NodeOf, type Plugin } from './plugin-api.ts';
-import { calleePath, unwrapped } from './scope-binding.ts';
+import { firstOption, type Node, type NodeOf, type Plugin, type SourceCode } from './plugin-api.ts';
+import { calleeName, unwrapped } from './scope-binding.ts';
 
 const helperModule = '@stendar/control/contracts/shell-words';
 const helperCalls: ReadonlySet<string> = new Set([
@@ -108,10 +108,10 @@ const blankSeparator = (node: Node | null | undefined): boolean => {
   return pattern !== undefined && blankPattern.test(pattern);
 };
 
-const helperCall = (node: Node | null | undefined): boolean => {
+const helperCall = (node: Node | null | undefined, sourceCode: SourceCode): boolean => {
   const current = unwrapped(node);
   if (current?.type !== 'CallExpression') return false;
-  const name = calleePath(current.callee)?.split('.').at(-1);
+  const name = calleeName(current.callee, sourceCode);
   return name !== undefined && helperCalls.has(name);
 };
 
@@ -266,7 +266,7 @@ const plugin: Plugin = {
             const texts = node.quasis.map((quasi) => quasi.value.cooked ?? '');
             node.expressions.forEach((expression, index) => {
               const inCommand = named || advisedAt(texts.slice(0, index + 1).join('x'));
-              if (inCommand && !helperCall(expression)) report(expression);
+              if (inCommand && !helperCall(expression, context.sourceCode)) report(expression);
             });
           },
           BinaryExpression(node) {
@@ -279,7 +279,11 @@ const plugin: Plugin = {
             let prefix = '';
             for (const part of parts) {
               const text = literalString(part);
-              if (text === undefined && (named || advisedAt(prefix)) && !helperCall(part)) {
+              if (
+                text === undefined &&
+                (named || advisedAt(prefix)) &&
+                !helperCall(part, context.sourceCode)
+              ) {
                 report(part);
               }
               prefix += text ?? 'x';
@@ -292,7 +296,11 @@ const plugin: Plugin = {
             if (words?.type !== 'ArrayExpression') return;
             if (!programWords(words.elements) && !namedCommand(node)) return;
             for (const element of words.elements) {
-              if (element !== null && literalString(element) === undefined && !helperCall(element))
+              if (
+                element !== null &&
+                literalString(element) === undefined &&
+                !helperCall(element, context.sourceCode)
+              )
                 report(element);
             }
           },

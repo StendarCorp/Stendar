@@ -22,7 +22,9 @@ export const specificationFor = (configuration: string): string => {
     configurations.some((listed) => listed === configuration),
   );
   if (owner === undefined) {
-    throw new Error(`formal/configs/${configuration}.cfg belongs to no model in formal/drift.ts`);
+    throw new Error(
+      `formal/configs/${configuration}.cfg belongs to no model in formal/models.json`,
+    );
   }
   return basename(owner.model);
 };
@@ -65,17 +67,9 @@ interface TlcRun {
   readonly output: string;
 }
 
-export const reproducedViolations: Readonly<Record<string, string>> = {
-  'repro-allowance-count': 'OrdersWithinGrantCount',
-  'repro-early-close': 'LedgerCoversVenue',
-  'repro-pairing-phone-count': 'GuessesWithinAttempts',
-  'repro-pairing-relay': 'AttackerPairedOnlyByGuess',
-  'repro-pairing-tag-code-only': 'CodeOnlyGuessed',
-  'repro-pairing-tag-role': 'PhoneStoresOnlyTheDaemon',
-  'repro-phone-approval': 'ApprovalNeedsConfirmingRoute',
-  'repro-plan-twice': 'PlanOrderedOnce',
-  'repro-weak-close': 'LedgerCoversVenue',
-};
+export const reproducedViolations: Readonly<Record<string, string>> = Object.fromEntries(
+  MODELS.flatMap(({ violations }) => Object.entries(violations)),
+);
 
 const expectation = (name: string): Expectation => {
   const property = Object.hasOwn(reproducedViolations, name)

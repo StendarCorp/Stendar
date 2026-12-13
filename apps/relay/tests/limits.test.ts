@@ -10,6 +10,7 @@ import {
   rawExchange,
   refusedUpgradeStatus,
   startTestRelay,
+  testEdgeHeader,
   upgradeRequest,
   type TestRelay,
 } from './relay-harness.js';
@@ -339,7 +340,7 @@ describe('relay refusals', () => {
         STENDAR_RELAY_MAX_CONNECTIONS: '1',
       },
     });
-    const pageRequest = 'GET / HTTP/1.1\r\nHost: relay.test\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n';
+    const pageRequest = `GET / HTTP/1.1\r\nHost: relay.test\r\n${testEdgeHeader}\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n`;
     expect(
       await rawExchange(
         relay.relay.port,

@@ -1,6 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -8,7 +8,9 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -27,6 +29,8 @@ const launcherNames = ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio'] as co
 const installPath = '/usr/bin:/bin';
 const rejectionExitCode = 2;
 const releaseVersionPattern = /^0\.1\.0-beta\.([1-9][0-9]{0,8})$/u;
+const releaseStampLine = /^(0\.1\.0-beta\.[1-9][0-9]{0,8}) \(commit ([0-9a-f]{40})\)$/u;
+const stampBoundMilliseconds = 60_000;
 
 const artifacts = {
   install: 'release-install-01-install.json',
@@ -63,15 +67,19 @@ const freshHome = (context: ScenarioContext, name: string): HomeLayout => {
 };
 
 export const releaseStamp = (
-  root: string,
+  release: InstalledRelease,
+  home: string,
 ): { readonly version: string; readonly commit: string } => {
-  const stamp: unknown = JSON.parse(readFileSync(join(root, 'lib', 'cli', 'release.json'), 'utf8'));
-  const version: unknown =
-    typeof stamp === 'object' && stamp !== null ? Reflect.get(stamp, 'version') : undefined;
-  const commit: unknown =
-    typeof stamp === 'object' && stamp !== null ? Reflect.get(stamp, 'commit') : undefined;
-  if (typeof version !== 'string' || typeof commit !== 'string') {
-    throw new Error(`${root} has no release stamp`);
+  const printed = execFileSync(release.program, ['--version'], {
+    encoding: 'utf8',
+    env: { HOME: home, PATH: installPath, LANG: 'C.UTF-8' },
+    timeout: stampBoundMilliseconds,
+  });
+  const stamped = releaseStampLine.exec(printed.split('\n')[0] ?? '');
+  const version = stamped?.[1];
+  const commit = stamped?.[2];
+  if (version === undefined || commit === undefined) {
+    throw new Error(`${release.program} --version printed no release stamp`);
   }
   return { version, commit };
 };
@@ -205,22 +213,18 @@ const olderVersionRefusal = async (
   outputs: ProductCommandResult[],
 ): Promise<InvariantResult> => {
   const id = 'release-install-refuses-older';
-  const stamp = releaseStamp(release.root);
-  const newerVersion = nextVersion(stamp.version);
-  const newerRoot = join(context.scratchRoot, 'release-newer', `stendar-${newerVersion}`);
   const layout = freshHome(context, 'release-older-home');
+  const stamp = releaseStamp(release, layout.home);
+  const newerVersion = nextVersion(stamp.version);
   try {
-    rmSync(join(context.scratchRoot, 'release-newer'), { recursive: true, force: true });
-    cpSync(release.root, newerRoot, { recursive: true, verbatimSymlinks: true });
-    writeFileSync(
-      join(newerRoot, 'lib', 'cli', 'release.json'),
-      `${JSON.stringify({ version: newerVersion, commit: stamp.commit }, null, 2)}\n`,
-    );
     const newer = await runRecorded(context, outputs, {
-      command: join(newerRoot, 'bin', 'stendar'),
+      command: join(release.root, 'bin', 'stendar'),
       args: ['install'],
       home: layout.home,
     });
+    renameSync(join(layout.releases, stamp.version), join(layout.releases, newerVersion));
+    rmSync(layout.current, { force: true });
+    symlinkSync(join('releases', newerVersion), layout.current);
     const older = await runRecorded(context, outputs, {
       command: join(release.root, 'bin', 'stendar'),
       args: ['install'],
@@ -231,7 +235,7 @@ const olderVersionRefusal = async (
       JSON.stringify({ newer: commandRecord(newer), older: commandRecord(older) }),
     );
     return verdict(id, [
-      ...(newer.status === 0 ? [] : [`installing ${newerVersion} exited ${String(newer.status)}`]),
+      ...(newer.status === 0 ? [] : [`installing ${stamp.version} exited ${String(newer.status)}`]),
       ...(older.status === rejectionExitCode &&
       resultField(older.stdout, 'kind') === 'install-refused' &&
       resultField(older.stdout, 'reason') === 'older-version'
@@ -246,7 +250,6 @@ const olderVersionRefusal = async (
         : []),
     ]);
   } finally {
-    rmSync(join(context.scratchRoot, 'release-newer'), { recursive: true, force: true });
     rmSync(layout.home, { recursive: true, force: true });
   }
 };
@@ -271,7 +274,7 @@ const releaseLifecycle = async (
   release: InstalledRelease,
   layout: HomeLayout,
 ): Promise<readonly InvariantResult[]> => {
-  const { version } = releaseStamp(release.root);
+  const { version } = releaseStamp(release, layout.home);
   const login = `verify login ${randomBytes(18).toString('base64url')}`;
   const unlock = `verify unlock ${randomBytes(18).toString('base64url')}`;
   context.rememberSecret(login);

@@ -1,7 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { Command } from 'commander';
 
@@ -14,13 +12,16 @@ import { verifyEvidenceManifestOffline } from './evidence-verify.js';
 import {
   registerIntegrationCommands,
   type IntegrationCommandDependencies,
+  legalFilesRoot,
   readExpectedPhonePage,
   readReleaseStamp,
   releaseVersionText,
+  runningReleaseSource,
   type ExpectedPhonePage,
   type ReleaseStamp,
 } from './integration/index.js';
 import { cliOutput, type CLIOutput } from './output.js';
+import { supportedNodeRange } from './supported-node.js';
 
 interface ProcessLike {
   cwd(): string;
@@ -34,17 +35,6 @@ export interface CliDependencies {
   readonly releaseStamp?: ReleaseStamp;
   readonly expectedPhonePage?: ExpectedPhonePage;
 }
-
-const declaredNodeEngineRange = (): string | undefined => {
-  const manifest: unknown = createRequire(import.meta.url)('../package.json');
-  const engines =
-    typeof manifest === 'object' && manifest !== null && 'engines' in manifest
-      ? manifest.engines
-      : undefined;
-  const range =
-    typeof engines === 'object' && engines !== null && 'node' in engines ? engines.node : undefined;
-  return typeof range === 'string' ? range : undefined;
-};
 
 const bigintJsonReplacer = (_key: string, value: unknown): unknown =>
   typeof value === 'bigint' ? value.toString() : value;
@@ -89,10 +79,9 @@ export const createCli = (dependencies: CliDependencies = {}): Command => {
   const readTextFile = dependencies.readFile ?? readFile;
   const output = dependencies.output ?? cliOutput;
   const processLike: ProcessLike = dependencies.process ?? { cwd: () => process.cwd() };
-  const packageRoot = new URL('../', import.meta.url);
-  const releaseStamp = dependencies.releaseStamp ?? readReleaseStamp(packageRoot);
-  const expectedPhonePage = dependencies.expectedPhonePage ?? readExpectedPhonePage(packageRoot);
-  const releaseRoot = resolve(fileURLToPath(new URL('../../', packageRoot)));
+  const releaseStamp = dependencies.releaseStamp ?? readReleaseStamp();
+  const expectedPhonePage = dependencies.expectedPhonePage ?? readExpectedPhonePage();
+  const releaseRoot = legalFilesRoot(runningReleaseSource());
   const resolvePath = (candidate: string): string => resolve(processLike.cwd(), candidate);
 
   const program = new Command();
@@ -147,12 +136,11 @@ export const createCli = (dependencies: CliDependencies = {}): Command => {
       }
     });
 
-  const nodeEngineRange = declaredNodeEngineRange();
   registerIntegrationCommands(program, {
     ...dependencies.integrationCommand,
     runtime: {
       ...dependencies.integrationCommand?.runtime,
-      ...(nodeEngineRange === undefined ? {} : { nodeEngineRange }),
+      nodeEngineRange: supportedNodeRange,
       expectedPhonePage,
     },
   });

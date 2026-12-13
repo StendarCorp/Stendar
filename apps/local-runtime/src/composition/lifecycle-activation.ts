@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect } from 'effect';
 import type { Scope } from 'effect/Scope';
 import {
@@ -49,6 +48,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
+import { openSqliteConnection, type SqliteConnection } from '../adapters/sqlite-connection.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
 
@@ -113,7 +113,7 @@ const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   openProductDatabase: openSqliteProductDatabase,
 };
 
-const schemaTableNames = (database: Database.Database): readonly string[] => {
+const schemaTableNames = (database: SqliteConnection): readonly string[] => {
   const rows: readonly unknown[] = database
     .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
     .all();
@@ -132,7 +132,7 @@ const schemaTableNames = (database: Database.Database): readonly string[] => {
 
 const withReadOnlyDatabase = <A>(
   databasePath: string,
-  read: (database: Database.Database) => A,
+  read: (database: SqliteConnection) => A,
 ): A => {
   const snapshotDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-lineage-inspect-'));
   try {
@@ -146,7 +146,7 @@ const withReadOnlyDatabase = <A>(
       fs.copyFileSync(companion, destination);
       fs.chmodSync(destination, 0o600);
     }
-    const database = new Database(snapshotPath, { readonly: true, fileMustExist: true });
+    const database = openSqliteConnection(snapshotPath, { readonly: true, fileMustExist: true });
     try {
       return read(database);
     } finally {
@@ -165,7 +165,7 @@ const legacyLayoutDetected = (
   fs.existsSync(path.join(input.stateDirectory, legacyAuditFileName)) ||
   fs.existsSync(path.join(input.stateDirectory, legacyRuntimeStateFileName));
 
-const databaseHasLegacyTables = (database: Database.Database): boolean => {
+const databaseHasLegacyTables = (database: SqliteConnection): boolean => {
   const tableNames = schemaTableNames(database);
   return tableNames.length > 0 && !tableNames.includes(migrationHistoryTableName);
 };

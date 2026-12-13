@@ -31,6 +31,7 @@ import { StateFileShortWrite } from '@stendar/control/resources/state-file';
 import { createDaemonLogger } from '../../src/composition/daemon.js';
 import { logDaemonFailure } from '../../src/composition/executable-entry.js';
 import { executableEntry, packageRoot } from './composition-harness.js';
+import { isolatedChildEnvironment } from '../../../../tests/isolated-home.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const mebibyte = 1_048_576;
@@ -749,7 +750,7 @@ setTimeout(() => {}, 10_000);
       ['--import', 'tsx', '--input-type=module', '-e', script],
       {
         cwd: packageRoot,
-        env: { ...process.env, ...installed.env },
+        env: { ...isolatedChildEnvironment(), ...installed.env },
         stdio: ['ignore', 'ignore', launcherDescriptor(installed.currentLog)],
       },
     );

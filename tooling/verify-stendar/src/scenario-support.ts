@@ -318,7 +318,7 @@ export function localRuntimeBindings(input: {
   };
 }
 
-const definedEnvironment = (environment: NodeJS.ProcessEnv): Record<string, string> =>
+export const definedEnvironment = (environment: NodeJS.ProcessEnv): Record<string, string> =>
   Object.fromEntries(
     Object.entries(environment).flatMap(([name, value]) =>
       value === undefined ? [] : [[name, value]],

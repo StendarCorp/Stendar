@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { ConsoleLogger } from '@stendar/core';
 import {
   encodePairingProof,
@@ -10,7 +11,6 @@ import {
   type PhoneRequest,
   type RuntimeMessage,
 } from '@stendar/paired-phone-protocol';
-import { parseRelayConfig, startRelay } from '@stendar/relay';
 import {
   StaticKey,
   initiateHandshake,
@@ -33,6 +33,7 @@ import {
 } from '@stendar/relay-protocol';
 
 import { delay } from './bounded-io.js';
+import { startRelayEdgeFixture } from './relay-edge-fixture.js';
 
 const relayRegistrationMilliseconds = 10_000;
 const relayHandshakeMilliseconds = 15_000;
@@ -50,8 +51,7 @@ export interface VerifierRelay {
 }
 
 export const startVerifierRelay = async (): Promise<VerifierRelay> => {
-  const relay = await startRelay({
-    config: parseRelayConfig({ STENDAR_RELAY_HOST: '127.0.0.1', STENDAR_RELAY_PORT: '0' }),
+  const relay = await startRelayEdgeFixture({
     logger: new ConsoleLogger({}, { write: () => {} }),
   });
   return {
@@ -95,8 +95,7 @@ export const timed = async <Value>(
   signal: AbortSignal,
 ): Promise<Timed<Value>> => {
   const settled = new AbortController();
-  const stop = () => settled.abort();
-  signal.addEventListener('abort', stop, { once: true });
+  const stopping = addAbortListener(signal, () => settled.abort());
   try {
     return await Promise.race([
       work.then((value) => ({ kind: 'value' as const, value })),
@@ -104,7 +103,7 @@ export const timed = async <Value>(
     ]);
   } finally {
     settled.abort();
-    signal.removeEventListener('abort', stop);
+    stopping[Symbol.dispose]();
   }
 };
 

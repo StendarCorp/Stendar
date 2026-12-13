@@ -1,6 +1,5 @@
 import { Effect } from 'effect';
 import { appendAuditRecord } from '../audit/assembly.js';
-import { recordAcknowledgment } from '../governance/assembly.js';
 import { recoverAuthenticator } from '../identity/assembly.js';
 import {
   consumeRecoveryCode,
@@ -20,12 +19,7 @@ import {
 
 export const authenticatorRecoveryTransition = defineCoordinatedTransition({
   id: 'identity.authenticator-recovery',
-  operations: [
-    recoverAuthenticator,
-    consumeRecoveryCode,
-    recordAcknowledgment,
-    appendAuditRecord,
-  ] as const,
+  operations: [recoverAuthenticator, consumeRecoveryCode, appendAuditRecord] as const,
 });
 
 export const recoveryCodeSetReplacementTransition = defineCoordinatedTransition({

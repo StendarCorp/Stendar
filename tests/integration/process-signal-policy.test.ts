@@ -8,12 +8,14 @@ import { lintWorkspaceFixture } from '../workspace-fixture.js';
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'process-signal-policy(signal-owner)';
 
+const hits = (output: string): number => output.split(rule).length - 1;
+
 function lintSource(source: string, options: { name?: string; under?: string } = {}) {
   const result = lintWorkspaceFixture({
     parent: options.under ?? 'control/src',
     files: { [options.name ?? 'module.ts']: source },
   });
-  return { ...result, hits: result.output.split(rule).length - 1 };
+  return { ...result, hits: hits(result.output) };
 }
 
 const livenessBySignalZero = [
@@ -82,31 +84,7 @@ const signals = [
     "const load = process.getBuiltinModule;\nexport const host = load('node:fs');",
   ],
   ['a process loaded through module.require', "export const host = module.require('process');"],
-  [
-    'a module loaded by an aliased require from a name the rule cannot read',
-    "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nexport const stop = (name: string, pid: number) => load(name).kill(pid, 'SIGKILL');",
-  ],
-  [
-    'a module.require of a name the rule cannot read',
-    'export const load = (name: string) => module.require(name);',
-  ],
   ['a process loaded through require.call', "export const host = require.call(null, 'process');"],
-  [
-    'a module loaded through require.apply',
-    "export const host = require.apply(null, ['process']);",
-  ],
-  [
-    'a module loaded by an unnamed createRequire from a name the rule cannot read',
-    "import { createRequire } from 'node:module';\nexport const load = (name: string) => createRequire(import.meta.url)(name);",
-  ],
-  [
-    'a module loaded by a namespace createRequire from a name the rule cannot read',
-    "import * as loading from 'node:module';\nexport const load = (name: string) => loading.createRequire(import.meta.url)(name);",
-  ],
-  [
-    'a module loaded by an assigned createRequire from a name the rule cannot read',
-    "import { createRequire } from 'node:module';\nlet load: (name: string) => unknown = () => undefined;\nload = createRequire(import.meta.url);\nexport const loaded = (name: string) => load(name);",
-  ],
   [
     'require kept under another name',
     "const load = require;\nexport const stop = (name: string, pid: number) => load(name).kill(pid, 'SIGKILL');",
@@ -122,15 +100,6 @@ const signals = [
     'an imported getBuiltinModule',
     "import { getBuiltinModule } from 'node:process';\nexport { getBuiltinModule };",
   ],
-  ['a computed import of process', "export const host = await import(`node:${'process'}`);"],
-  [
-    'an import whose module this rule cannot read',
-    'export const load = (name: string) => import(name);',
-  ],
-  [
-    'an import of a URL from a pathToFileURL that is not the node:url one',
-    'const pathToFileURL = (path: string) => new URL(path);\nexport const load = (path: string) => import(pathToFileURL(path).href);',
-  ],
   ['a re-exported process default', "export { default } from 'node:process';"],
   [
     'globalThis kept as a value',
@@ -141,6 +110,45 @@ const signals = [
   [
     'a kill taken out of process by assignment',
     'let kill: unknown;\n({ kill } = process);\nexport { kill };',
+  ],
+] as const;
+
+const unreadableLoads = [
+  [
+    'a computed import whose module name this rule cannot read',
+    "export const host = await import(`node:${'process'}`);",
+  ],
+  [
+    'an import whose module this rule cannot read',
+    'export const load = (name: string) => import(name);',
+  ],
+  [
+    'an import of a URL from a pathToFileURL that is not the node:url one',
+    'const pathToFileURL = (path: string) => new URL(path);\nexport const load = (path: string) => import(pathToFileURL(path).href);',
+  ],
+  [
+    'a module loaded by an aliased require from a name the rule cannot read',
+    "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nexport const stop = (name: string, pid: number) => load(name).kill(pid, 'SIGKILL');",
+  ],
+  [
+    'a module.require of a name the rule cannot read',
+    'export const load = (name: string) => module.require(name);',
+  ],
+  [
+    'a module loaded through require.apply',
+    "export const host = require.apply(null, ['process']);",
+  ],
+  [
+    'a module loaded by an unnamed createRequire from a name the rule cannot read',
+    "import { createRequire } from 'node:module';\nexport const load = (name: string) => createRequire(import.meta.url)(name);",
+  ],
+  [
+    'a module loaded by a namespace createRequire from a name the rule cannot read',
+    "import * as loading from 'node:module';\nexport const load = (name: string) => loading.createRequire(import.meta.url)(name);",
+  ],
+  [
+    'a module loaded by an assigned createRequire from a name the rule cannot read',
+    "import { createRequire } from 'node:module';\nlet load: (name: string) => unknown = () => undefined;\nload = createRequire(import.meta.url);\nexport const loaded = (name: string) => load(name);",
   ],
 ] as const;
 
@@ -223,6 +231,15 @@ describe('integration: the process-signal-policy owners list', () => {
       ).toBeGreaterThan(0);
     },
   );
+});
+
+describe('integration: a module load whose name the rule cannot read is refused', () => {
+  it.each(unreadableLoads)('rejects %s and asks for a name it can read', (_name, source) => {
+    const result = lintSource(`${source}\n`);
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('Load a name this rule can read');
+  });
 });
 
 const exitedPidRule = 'process-signal-policy(exited-pid)';

@@ -35,12 +35,16 @@ export const RegistrationInventorySchema = z
 
 export type RegistrationInventory = z.infer<typeof RegistrationInventorySchema>;
 
+export type RegistrationHandler =
+  | { readonly kind: 'module'; readonly repositoryPath: string }
+  | { readonly kind: 'packaged' };
+
 export interface CompositionRegistrationSnapshotEntry {
   readonly namespace: string;
   readonly ownerModuleId: string;
   readonly sourcePath: string;
   readonly targetInterface: string;
-  readonly handlerPath: string;
+  readonly handler: RegistrationHandler;
   readonly registeredByModuleId: string;
   readonly capturedModuleIds: readonly string[];
 }
@@ -204,14 +208,18 @@ export const compareRegistrationSnapshot = ({
         });
       }
     });
-    const handlerOwners = inventory.modules.filter((module) =>
-      pathBelongsToRoots(entry.handlerPath, module.roots),
-    );
-    if (handlerOwners.length !== 1) {
+    const moduleHandler = entry.handler.kind === 'module' ? entry.handler : undefined;
+    const handlerOwners =
+      moduleHandler === undefined
+        ? []
+        : inventory.modules.filter((module) =>
+            pathBelongsToRoots(moduleHandler.repositoryPath, module.roots),
+          );
+    if (moduleHandler !== undefined && handlerOwners.length !== 1) {
       failures.push({
         code: 'registration-handler-owner-mismatch',
-        path: `${entryPath}.handlerPath`,
-        message: `${entry.handlerPath}: resolve the handler through exactly one declared module root`,
+        path: `${entryPath}.handler`,
+        message: `${moduleHandler.repositoryPath}: resolve the handler through exactly one declared module root`,
       });
     }
     const handlerOwner = handlerOwners.length === 1 ? handlerOwners[0] : undefined;

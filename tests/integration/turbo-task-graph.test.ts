@@ -16,6 +16,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
 
 const REPO_ROOT = resolve(process.cwd());
 const MISSING_SCRIPT = '<NONEXISTENT>';
@@ -73,9 +74,15 @@ function forwardedVariables(task: unknown, taskId: string): readonly string[] {
   });
 }
 
+const turboEnvironment = (): NodeJS.ProcessEnv => ({
+  ...isolatedChildEnvironment(),
+  PATH: process.env.PATH,
+  TURBO_TELEMETRY_DISABLED: '1',
+});
+
 function plannedTasks(
   tasks: readonly string[] = ['build', 'typecheck', 'test'],
-  environment: NodeJS.ProcessEnv = process.env,
+  environment: NodeJS.ProcessEnv = turboEnvironment(),
 ): readonly PlannedTask[] {
   const plan: unknown = JSON.parse(
     execFileSync('corepack', ['pnpm', 'exec', 'turbo', 'run', ...tasks, '--dry=json'], {
@@ -337,7 +344,7 @@ describe('turbo workspace task graph', () => {
       const recentEntry = writeEntry('0000000000000006', 6);
 
       plannedTasks(['build'], {
-        ...process.env,
+        ...turboEnvironment(),
         ...buildWorkspaceStepEnvironment('build-test'),
         TURBO_CACHE_DIR: cacheDirectory,
       });
@@ -411,7 +418,7 @@ describe('turbo workspace task graph', () => {
     const stripped = TEST_TASK_OF_JOB.flatMap(([jobName, taskName]) => {
       const variables = jobVariables(jobName);
       const environment = {
-        ...process.env,
+        ...turboEnvironment(),
         ...Object.fromEntries(variables.map((name) => [name, 'set'])),
       };
       return plannedTasks([taskName], environment)

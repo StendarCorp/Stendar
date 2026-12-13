@@ -16,11 +16,7 @@ import {
   type TrustedClockResource,
   derivationProfileNamed,
 } from '../../resources/index.js';
-import {
-  recoverAuthenticator,
-  passphraseStrengthFindings,
-  type IdentityPersistenceAccess,
-} from '../assembly.js';
+import { recoverAuthenticator, type IdentityPersistenceAccess } from '../assembly.js';
 import {
   AUTHENTICATOR_RECOVERY_OPERATION,
   DEFAULT_WORKSPACE_ID,
@@ -181,7 +177,6 @@ export interface AuthenticatorRecoveryProposal {
   readonly revokedAuthenticatorIds?: readonly string[] | undefined;
   readonly attemptId: string;
   readonly clientPublicKey: Uint8Array;
-  readonly overrideStrengthWarning?: boolean;
 }
 
 export type RecoveryCodeSetChange =
@@ -198,7 +193,6 @@ export type RecoveryCodeSetChange =
 export type AuthenticatorRecoveryResult =
   | ({ readonly kind: 'recovered' } & AuthenticatorRecoveryReceipt)
   | { readonly kind: 'admission-limited' }
-  | { readonly kind: 'strength-warning'; readonly reasons: readonly ('short' | 'common')[] }
   | Extract<PassphraseEncodingResult, { readonly kind: 'invalid-secret' }>
   | { readonly kind: 'dependency-failure' }
   | { readonly kind: 'rejected'; readonly reason: RecoveryRejectionReason };
@@ -1007,30 +1001,6 @@ export interface RecoveryAuditRecord {
   readonly actorId: string;
 }
 
-export interface PassphraseStrengthOverrideAcknowledgment {
-  readonly id: string;
-  readonly humanId: HumanId;
-  readonly recordedAt: string;
-  readonly subject: {
-    readonly kind: 'passphrase_strength_override';
-    readonly warningKinds: ReturnType<typeof passphraseStrengthFindings>;
-  };
-}
-
-export const passphraseStrengthOverrideAcknowledgment = (input: {
-  readonly humanId: HumanId;
-  readonly recordedAt: string;
-  readonly reasons: ReturnType<typeof passphraseStrengthFindings>;
-}): PassphraseStrengthOverrideAcknowledgment => ({
-  id: `ack_${randomBytes(16).toString('hex')}`,
-  humanId: input.humanId,
-  recordedAt: input.recordedAt,
-  subject: {
-    kind: 'passphrase_strength_override',
-    warningKinds: [...input.reasons].sort(),
-  },
-});
-
 const auditRecord = (input: {
   readonly humanId: HumanId;
   readonly eventType: string;
@@ -1052,10 +1022,6 @@ export const createRecoveryCodeOwner = (input: {
   readonly admission: AuthenticationAdmissionController;
   readonly clock: TrustedClockResource;
   readonly appendAudit: (context: TransactionContext, record: RecoveryAuditRecord) => void;
-  readonly recordAcknowledgment: (
-    context: TransactionContext,
-    acknowledgment: PassphraseStrengthOverrideAcknowledgment,
-  ) => void;
 }) => {
   const readTrustedNow = Effect.gen(function* () {
     const now = yield* input.clock.wallClockNow();
@@ -1292,7 +1258,6 @@ export const createRecoveryCodeOwner = (input: {
           readonly credentialVersion: number;
           readonly revocationVersion: number;
         }
-      | { readonly kind: 'strength-warning'; readonly reasons: readonly ('short' | 'common')[] }
       | Extract<PassphraseEncodingResult, { readonly kind: 'invalid-secret' }>
       | { readonly kind: 'rejected'; readonly reason: RecoveryRejectionReason },
       StorageTransactionError | import('../../resources/index.js').ResourceUnavailable
@@ -1314,10 +1279,6 @@ export const createRecoveryCodeOwner = (input: {
         const encoding = encodePassphrase(request.replacementPassphrase);
         if (encoding.kind !== 'encoded') return encoding;
         secretBytes = encoding.bytes;
-        const reasons = passphraseStrengthFindings(encoding.normalizedSecret);
-        if (reasons.length > 0 && request.overrideStrengthWarning !== true) {
-          return { kind: 'strength-warning' as const, reasons };
-        }
         const begun = yield* input.sessions.beginBoundChallenge({
           humanId: request.humanId,
           clientPublicKey,
@@ -1396,7 +1357,6 @@ export const createRecoveryCodeOwner = (input: {
       readonly clientPublicKey: Uint8Array;
       readonly signature: Uint8Array;
       readonly codeSignature: Uint8Array;
-      readonly overrideStrengthWarning?: boolean;
     }): Effect.Effect<AuthenticatorRecoveryResult, StorageTransactionError> => {
       let secretBytes: Uint8Array | undefined;
       return Effect.gen(function* () {
@@ -1478,10 +1438,6 @@ export const createRecoveryCodeOwner = (input: {
           )
         ) {
           return { kind: 'rejected' as const, reason: 'invalid-signature' as const };
-        }
-        const reasons = passphraseStrengthFindings(encoding.normalizedSecret);
-        if (reasons.length > 0 && request.overrideStrengthWarning !== true) {
-          return { kind: 'strength-warning' as const, reasons };
         }
         const boundConsumption = {
           challengeId: request.challengeId,
@@ -1794,16 +1750,6 @@ export const createRecoveryCodeOwner = (input: {
                   },
                 }),
               );
-              if (reasons.length > 0) {
-                input.recordAcknowledgment(
-                  context,
-                  passphraseStrengthOverrideAcknowledgment({
-                    humanId: request.humanId,
-                    recordedAt: clock.recordedAt,
-                    reasons,
-                  }),
-                );
-              }
               return { kind: 'recovered' as const, committed: true, ...publicReceipt(receipt) };
             }),
         );

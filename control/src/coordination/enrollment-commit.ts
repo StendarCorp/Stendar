@@ -31,7 +31,6 @@ import type { AuthenticationAdmissionController } from '../identity/throttle/ass
 import {
   commitEnrollmentRecoverySet,
   generateRecoveryCodeMaterial,
-  passphraseStrengthOverrideAcknowledgment,
   recoveryCodeSetId,
   type RecoveryCodeRecord,
 } from '../identity/recovery/assembly.js';
@@ -51,7 +50,6 @@ export type FirstEnrollmentResult =
       readonly recoveryCodes: readonly string[];
     }
   | { readonly kind: 'already-completed'; readonly receipt: EnrollmentReceipt }
-  | { readonly kind: 'strength-warning'; readonly reasons: readonly ('short' | 'common')[] }
   | Extract<PassphraseEncodingResult, { readonly kind: 'invalid-secret' }>
   | {
       readonly kind: 'rejected';
@@ -110,7 +108,6 @@ const receiptFor = (input: {
   readonly grant: string;
   readonly routeChoice: EnrollmentRouteChoice;
   readonly recoveryCodeChoice: EnrollmentRecoveryChoice;
-  readonly strengthOverride: boolean;
 }): EnrollmentReceipt => ({
   kind: 'enrolled',
   attemptId: input.attemptId,
@@ -123,7 +120,6 @@ const receiptFor = (input: {
       : { kind: 'declined' },
   recoveryCodes:
     input.recoveryCodeChoice === 'create' ? { kind: 'created', count: 8 } : { kind: 'declined' },
-  strengthOverride: input.strengthOverride,
   profileId: PASSPHRASE_SCRYPT_PROFILE_ID,
   chainPositionGroup: input.attemptId,
 });
@@ -140,7 +136,6 @@ export const completeFirstEnrollment = (input: {
     readonly attemptId: string;
     readonly signature: Uint8Array;
     readonly secret: unknown;
-    readonly strengthOverride?: boolean;
     readonly routeChoice: EnrollmentRouteChoice;
     readonly recoveryCodeChoice: EnrollmentRecoveryChoice;
   };
@@ -156,7 +151,6 @@ export const completeFirstEnrollment = (input: {
       attemptId,
       signature: input.request.signature,
       secret: input.request.secret,
-      strengthOverride: input.request.strengthOverride === true,
       routeChoice: input.request.routeChoice,
       recoveryCodeChoice: input.request.recoveryCodeChoice,
     });
@@ -184,7 +178,6 @@ export const completeFirstEnrollment = (input: {
       grant: enrolledGrant,
       routeChoice: input.request.routeChoice,
       recoveryCodeChoice: input.request.recoveryCodeChoice,
-      strengthOverride: prepared.strengthOverride,
     });
     const records: RecoveryCodeRecord[] = recovery === null ? [] : [...recovery.records];
     const write = yield* Effect.exit(
@@ -294,15 +287,6 @@ export const completeFirstEnrollment = (input: {
                   },
                 },
               ];
-              if (prepared.strengthOverride) {
-                acknowledgments.push(
-                  passphraseStrengthOverrideAcknowledgment({
-                    humanId: enrolledHuman,
-                    recordedAt,
-                    reasons: prepared.reasons,
-                  }),
-                );
-              }
               if (input.request.recoveryCodeChoice === 'decline') {
                 acknowledgments.push({
                   id: `ack_${randomBytes(16).toString('hex')}`,

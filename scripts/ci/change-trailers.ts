@@ -1,12 +1,8 @@
-import { execFileSync } from 'node:child_process';
-
-function git(cwd: string, args: readonly string[], input?: string): string {
-  return execFileSync('git', args, { cwd, input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-}
+import { reviewGitText as git, reviewGitTrailers } from './review-git.ts';
 
 export function changeRanges(cwd: string, base: string, head: string, queuedSquash: boolean) {
   if (!queuedSquash) return [{ base, head }];
-  const commits = git(cwd, ['rev-list', '--first-parent', '--reverse', `${base}..${head}`])
+  const commits = git(cwd, 'rev-list', '--first-parent', '--reverse', `${base}..${head}`)
     .trim()
     .split('\n')
     .filter(Boolean);
@@ -38,16 +34,14 @@ export function trailerValuesInMessage(
   const messagesWithoutSquashTitle = sections.length > 1 ? sections.slice(1) : sections;
   return messagesWithoutSquashTitle
     .filter((part) => part.toLowerCase().includes(key))
-    .flatMap((part) =>
-      git(cwd, ['interpret-trailers', '--parse'], part.trimEnd() + '\n').split('\n'),
-    )
+    .flatMap((part) => reviewGitTrailers(cwd, part.trimEnd() + '\n'))
     .filter((line) => line.toLowerCase().startsWith(prefix))
     .map((line) => line.slice(prefix.length).trim())
     .filter(Boolean);
 }
 
 export function firstParentMessages(cwd: string, base: string, head: string): string[] {
-  return git(cwd, ['log', '--first-parent', '-z', '--format=%B', `${base}..${head}`])
+  return git(cwd, 'log', '--first-parent', '-z', '--format=%B', `${base}..${head}`)
     .split('\0')
     .filter(Boolean);
 }
@@ -63,10 +57,10 @@ export function changeMessages(
   head: string,
   queuedSquash: boolean,
 ): ChangeMessages {
-  if (queuedSquash) return { commitMessages: [git(cwd, ['show', '-s', '--format=%B', head])] };
+  if (queuedSquash) return { commitMessages: [git(cwd, 'show', '-s', '--format=%B', head)] };
   return {
     commitMessages: firstParentMessages(cwd, base, head),
-    squashConstituents: git(cwd, ['log', '-z', '--format=%B', `${base}..${head}`])
+    squashConstituents: git(cwd, 'log', '-z', '--format=%B', `${base}..${head}`)
       .split('\0')
       .filter(Boolean),
   };

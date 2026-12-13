@@ -1,22 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
-  statSync,
   symlinkSync,
+  writeFileSync,
   type Stats,
 } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   installationHoldsState,
   daemonRunRecordPath,
@@ -55,34 +52,33 @@ import {
   type LockEntryPresence,
   type ProcessLockAttempt,
 } from './process-lock.js';
-import { readReleaseStamp, releaseBetaNumber, type ReleaseSource } from './release-stamp.js';
+import {
+  readShippedSource,
+  releaseAdditionalPermissionFile,
+  releaseBinDirectory,
+  releaseLauncherNames,
+  releaseLicenseFile,
+  shippedDirectoryMode,
+  shippedEntryFault,
+  shippedReleaseEntries,
+  type ShippedEntry,
+} from '@stendar/control/resources/packaged';
+import {
+  releaseBetaNumber,
+  runningReleaseSource,
+  unpackedRelease,
+  type ReleaseSource,
+} from './release-stamp.js';
 import { setupReleaseRecordNames } from './state-tie.js';
 
-export const launcherNames = ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio'] as const;
-const releaseParts = [
-  'bin/stendar',
-  'bin/stendar-mcp-http',
-  'bin/stendar-mcp-stdio',
-  'node/bin/node',
-] as const;
-const groupOrOtherWrite = 0o022;
-
-const installedReleaseSource = (): ReleaseSource => {
-  const packageRoot = new URL('../../', import.meta.url);
-  return {
-    root: fileURLToPath(new URL('../../', packageRoot)),
-    stamp: readReleaseStamp(packageRoot),
-  };
-};
-
 export const releaseSourceOf = (runtime: IntegrationRuntime): ReleaseSource =>
-  runtime.release ?? installedReleaseSource();
+  runtime.release ?? runningReleaseSource();
 
 export const shippedLicenseLine = (runtime: IntegrationRuntime): string | undefined => {
-  const source = releaseSourceOf(runtime);
-  if (source.stamp.kind !== 'release') return undefined;
-  const license = path.join(source.root, 'LICENSE');
-  const permission = path.join(source.root, 'LICENSE-ADDITIONAL-PERMISSION');
+  const files = unpackedRelease(releaseSourceOf(runtime));
+  if (files.kind !== 'release') return undefined;
+  const license = path.join(files.root, releaseLicenseFile);
+  const permission = path.join(files.root, releaseAdditionalPermissionFile);
   return `This release is licensed under the GNU Affero General Public License, version 3 only, in ${license}, with the additional permission in ${permission}.`;
 };
 
@@ -118,7 +114,7 @@ const releaseLayout = (env: NodeJS.ProcessEnv): ReleaseLayout | undefined => {
 };
 
 export const launcherTarget = (layout: ReleaseLayout, name: string): string =>
-  path.join(layout.current, 'bin', name);
+  path.join(layout.current, releaseBinDirectory, name);
 
 export const entryKind = (target: string): 'absent' | 'link' | 'other' => {
   try {
@@ -193,28 +189,6 @@ export const installedVersion = (layout: ReleaseLayout): InstalledVersion => {
     return { kind: 'unexpected', path: layout.current };
   }
   return { kind: 'installed', version, beta };
-};
-
-export const isCompleteRelease = (root: string): boolean =>
-  releaseParts.every((part) => {
-    try {
-      return statSync(path.join(root, part)).isFile();
-    } catch (cause) {
-      if (isMissingFile(cause) || errnoCodeOf(cause) === 'ENOTDIR') return false;
-      throw cause;
-    }
-  });
-
-const removeGroupAndOtherWrite = (entry: string): void => {
-  const info = lstatSync(entry);
-  if (info.isSymbolicLink()) return;
-  const mode = info.mode & 0o7777 & ~groupOrOtherWrite;
-  if (!info.isDirectory()) {
-    chmodSync(entry, mode);
-    return;
-  }
-  chmodSync(entry, mode | 0o700);
-  for (const child of readdirSync(entry)) removeGroupAndOtherWrite(path.join(entry, child));
 };
 
 const uniqueSibling = (target: string, purpose: string): string =>
@@ -426,13 +400,68 @@ export const replaceWithLink = (change: ReleaseChange, linkPath: string, target:
   }
 };
 
+const unplaceableSource = (fault: string): Error =>
+  new Error(`Stendar did not install the release beside this program, because ${fault}`);
+
+const placedShippedFile = (input: {
+  readonly source: string;
+  readonly placed: string;
+  readonly mode: number;
+  readonly ownerUid: number;
+}): void => {
+  const read = readShippedSource({ file: input.source, ownerUid: input.ownerUid });
+  if (read.kind === 'refused') throw unplaceableSource(read.detail);
+  writeFileSync(input.placed, read.contents, { mode: input.mode, flag: 'wx' });
+  chmodSync(input.placed, input.mode);
+};
+
+const placedShippedEntry = (input: {
+  readonly source: string;
+  readonly staged: string;
+  readonly entry: ShippedEntry;
+  readonly ownerUid: number;
+}): void => {
+  const { entry } = input;
+  const placed = path.join(input.staged, entry.path);
+  switch (entry.kind) {
+    case 'directory':
+      mkdirSync(placed, { mode: entry.mode });
+      chmodSync(placed, entry.mode);
+      return;
+    case 'link':
+      return symlinkSync(entry.target, placed);
+    case 'file':
+      return placedShippedFile({
+        source: path.join(input.source, entry.path),
+        placed,
+        mode: entry.mode,
+        ownerUid: input.ownerUid,
+      });
+    default:
+      return entry satisfies never;
+  }
+};
+
+const stagedRelease = (source: string, staged: string): void => {
+  mkdirSync(staged, { recursive: true, mode: shippedDirectoryMode });
+  chmodSync(staged, shippedDirectoryMode);
+  const ownerUid = lstatSync(source).uid;
+  for (const entry of shippedReleaseEntries) {
+    const fault = shippedEntryFault(source, entry);
+    if (fault !== undefined) throw unplaceableSource(fault);
+    placedShippedEntry({ source, staged, entry, ownerUid });
+    const placedFault = shippedEntryFault(staged, entry);
+    if (placedFault !== undefined) {
+      throw new Error(`Stendar did not install the release, because the copy at ${placedFault}`);
+    }
+  }
+};
+
 export const placeRelease = (change: ReleaseChange, source: string, target: string): void => {
   change.requireOpen();
   const staged = uniqueSibling(target, 'install');
   try {
-    cpSync(source, staged, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
-    removeGroupAndOtherWrite(staged);
-    chmodSync(staged, 0o755);
+    stagedRelease(source, staged);
     if (existsSync(target)) {
       const replaced = uniqueSibling(target, 'replaced');
       renameSync(target, replaced);
@@ -727,18 +756,16 @@ const install = async (
   runtime: IntegrationRuntime,
   options: { readonly setAsideOldData: boolean },
 ): Promise<void> => {
-  const source = releaseSourceOf(runtime);
-  const { stamp } = source;
-  const beta = stamp.kind === 'release' ? releaseBetaNumber(stamp.version) : undefined;
-  if (stamp.kind !== 'release' || beta === undefined || !isCompleteRelease(source.root)) {
+  const release = unpackedRelease(releaseSourceOf(runtime));
+  if (release.kind !== 'release') {
     refuse(
       runtime,
       { kind: 'install-refused', reason: 'not-a-release' },
-      'Run stendar install from the bin directory of an unpacked Stendar release tarball.',
+      `Stendar installs the release the running program belongs to, and ${release.detail}. Run stendar install from the bin directory of an unpacked Stendar release tarball.`,
     );
     return;
   }
-  const { version } = stamp;
+  const { root: releaseRoot, version, beta } = release;
   const layout = releaseLayout(runtime.env);
   if (layout === undefined) {
     refuse(
@@ -771,7 +798,7 @@ const install = async (
   }
   await underInstallLock(runtime, 'install', layout, (lock) =>
     installUnderLock(runtime, lock, {
-      source,
+      releaseRoot,
       version,
       beta,
       layout,
@@ -918,12 +945,12 @@ type SetAsideOutcome =
 const setAsideHazard = (input: {
   readonly runtime: IntegrationRuntime;
   readonly layout: ReleaseLayout;
-  readonly source: ReleaseSource;
+  readonly releaseRoot: string;
   readonly present: readonly { readonly from: string }[];
 }): SetAsideRefusal | undefined => {
-  const { runtime, layout, source, present } = input;
+  const { runtime, layout, releaseRoot, present } = input;
   const home = absolutePath(runtime.env.HOME);
-  const kept = [home, layout.data, layout.bin, layout.lock, source.root]
+  const kept = [home, layout.data, layout.bin, layout.lock, releaseRoot]
     .filter((entry) => entry !== undefined)
     .map(resolvedOnDisk);
   const moving = present.map(({ from }) => ({ from, real: resolvedOnDisk(from) }));
@@ -1014,7 +1041,7 @@ const plannedSetAside = (input: {
   readonly runtime: IntegrationRuntime;
   readonly change: ReleaseChange;
   readonly layout: ReleaseLayout;
-  readonly source: ReleaseSource;
+  readonly releaseRoot: string;
   readonly installation: LocatedInstallation;
 }): PlannedSetAside => {
   const { change, installation } = input;
@@ -1119,7 +1146,7 @@ const installUnderLock = async (
   runtime: IntegrationRuntime,
   lock: HeldProcessLock,
   input: {
-    readonly source: ReleaseSource;
+    readonly releaseRoot: string;
     readonly version: string;
     readonly beta: number;
     readonly layout: ReleaseLayout;
@@ -1127,12 +1154,12 @@ const installUnderLock = async (
     readonly setAsideOldData: boolean;
   },
 ): Promise<void> => {
-  const { source, version, beta, layout, installation } = input;
+  const { releaseRoot, version, beta, layout, installation } = input;
   const installed = installedVersion(layout);
   const unexpected =
     installed.kind === 'unexpected'
       ? installed.path
-      : launcherNames
+      : releaseLauncherNames
           .filter((name) => launcherLinkState(layout, name) === 'foreign')
           .map((name) => launcherLink(layout, name))
           .at(0);
@@ -1201,16 +1228,16 @@ const installUnderLock = async (
     },
     async (change): Promise<SetAsideOutcome> => {
       const moving = freshStart
-        ? plannedSetAside({ runtime, change, layout, source, installation })
+        ? plannedSetAside({ runtime, change, layout, releaseRoot, installation })
         : { kind: 'present' as const, present: [] };
       if (moving.kind === 'refused') return moving;
       const moved = await moveAside(runtime, change, moving.present);
       if (moved.kind === 'refused') return moved;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
-      placeRelease(change, source.root, target);
+      placeRelease(change, releaseRoot, target);
       replaceWithLink(change, layout.current, path.join('releases', version));
       mkdirSync(layout.bin, { recursive: true, mode: 0o755 });
-      for (const name of launcherNames) {
+      for (const name of releaseLauncherNames) {
         replaceWithLink(change, launcherLink(layout, name), launcherTarget(layout, name));
       }
       return moved;
@@ -1253,7 +1280,7 @@ const installUnderLock = async (
         : 'repaired',
     version,
     release: target,
-    links: launcherNames.map((name) => launcherLink(layout, name)),
+    links: releaseLauncherNames.map((name) => launcherLink(layout, name)),
     ...(kept === undefined ? {} : { retained: kept }),
     ...(moves.length === 0 ? {} : { setAside: moves }),
   });
@@ -1346,7 +1373,7 @@ const uninstallUnderLock = async (
     },
     (change) => {
       const removed: string[] = [];
-      for (const name of launcherNames) {
+      for (const name of releaseLauncherNames) {
         if (launcherLinkState(layout, name) === 'managed') {
           const link = launcherLink(layout, name);
           removeInstalled(change, link);

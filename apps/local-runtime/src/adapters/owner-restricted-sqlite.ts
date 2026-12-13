@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3-multiple-ciphers';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
+import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
 
 const sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'] as const;
 export const ownerDirectoryMode = 0o700;
@@ -88,7 +88,7 @@ export const openExclusiveSqliteOccupancy = (input: {
   readonly directoryOwnership: DirectoryOwnership;
   readonly tableName: 'stendar_occupancy' | 'stendar_encrypted_secret_occupancy';
   readonly busyTimeoutMs: number;
-}): Database.Database => {
+}): SqliteConnection => {
   const directoryPath = path.dirname(input.databasePath);
   const preexistingArtifacts = new Set(
     sqliteArtifactPaths(input.databasePath).filter((artifactPath) => fs.existsSync(artifactPath)),
@@ -104,11 +104,11 @@ export const openExclusiveSqliteOccupancy = (input: {
     }
   };
   restrict();
-  let database: Database.Database | undefined;
+  let database: SqliteConnection | undefined;
   try {
     createOwnerFileIfAbsent(input.databasePath);
     restrict();
-    database = new Database(input.databasePath);
+    database = openSqliteConnection(input.databasePath);
     database.pragma(`busy_timeout = ${input.busyTimeoutMs}`);
     const lockingMode = database.pragma('locking_mode = EXCLUSIVE', { simple: true });
     if (lockingMode !== 'exclusive') {

@@ -1,10 +1,11 @@
 import { ConsoleLogger } from '@stendar/core';
 import { parsePairingLink } from '@stendar/paired-phone-protocol';
-import { parseRelayConfig, startRelay } from '@stendar/relay';
 import { StaticKey } from '@stendar/relay-channel';
 import { RELAY_PATH } from '@stendar/relay-protocol';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { matching } from '../../../tests/matchers.js';
+import { startRelayEdgeFixture } from '../../../tooling/verify-stendar/src/relay-edge-fixture.js';
 import { openPairedLink, type LinkStatus, type LinkTiming } from '../src/paired-link.js';
 import { pairWithCode } from '../src/pairing.js';
 import { closeTestStendars, startTestStendar, type TestStendar } from './test-stendar.js';
@@ -16,6 +17,31 @@ const timing: LinkTiming = {
   reconnectCapMilliseconds: 100,
 };
 const quietPeriodMilliseconds = 600;
+
+it('stops the upstream relay when the fixture edge cannot bind', async () => {
+  const occupied = await startRelayEdgeFixture({
+    logger: new ConsoleLogger({}, { write: () => {} }),
+  });
+  onTestFinished(() => occupied.stop());
+
+  const messages: string[] = [];
+  const logger = new ConsoleLogger(
+    {},
+    {
+      write: (_level, payload) => {
+        messages.push(payload);
+      },
+    },
+  );
+
+  await expect(startRelayEdgeFixture({ port: occupied.port, logger })).rejects.toMatchObject({
+    code: 'EADDRINUSE',
+  });
+  expect(messages).toEqual([
+    matching.stringContaining('"msg":"relay started"'),
+    matching.stringContaining('"msg":"relay stopped"'),
+  ]);
+});
 
 const elapsed = (milliseconds: number): Promise<void> =>
   new Promise((settle) => {
@@ -33,11 +59,10 @@ interface Harness {
 }
 
 const setUp = async (): Promise<Harness> => {
-  const relay = await startRelay({
-    config: parseRelayConfig({
-      STENDAR_RELAY_PORT: '0',
+  const relay = await startRelayEdgeFixture({
+    env: {
       STENDAR_RELAY_MAX_NEW_CONNECTIONS_PER_ADDRESS_PER_MINUTE: '600',
-    }),
+    },
     logger: new ConsoleLogger({}, { write: () => {} }),
   });
   onTestFinished(() => relay.stop());

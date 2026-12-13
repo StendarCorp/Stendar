@@ -821,6 +821,30 @@ describe('feature changes the runtime verifier must cover', () => {
     ).toMatchObject({ exemptions: ['existing coverage'], failures: [] });
   });
 
+  it.each(['pull_request', 'merge_group'])(
+    'reads the selected repository and its waiver independently of caller Git settings for %s',
+    (event) => {
+      const repo = repository();
+      repo.write(stdioLauncher, stdioFixture.replace('--credential', '--demo-mode'));
+      const head = repo.commit('feat(mcp): rename flag\n\nVerifier-Exemption: covered by fixture');
+      const cli = fileURLToPath(new URL('../ci/feature-verification.ts', import.meta.url));
+      const result = spawnSync(process.execPath, [cli, repo.base, head], {
+        cwd: repo.cwd,
+        encoding: 'utf8',
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: event,
+          GIT_DIR: join(repo.cwd, 'other-repository'),
+          GIT_CONFIG_COUNT: '1',
+          GIT_CONFIG_KEY_0: 'trailer.separators',
+          GIT_CONFIG_VALUE_0: '=',
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
+
   it('checks each queued squash independently, including an earlier uncovered change', () => {
     const repo = repository();
     const cli = fileURLToPath(new URL('../ci/feature-verification.ts', import.meta.url));

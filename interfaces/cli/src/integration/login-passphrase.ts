@@ -6,7 +6,6 @@ import { askProtectedLine, consentRefusalText } from './consent-prompt.js';
 import {
   cancelledAnswerMessage,
   discardUnreadTerminalBytes,
-  integrationOptions,
   nothingReadAtTheTerminal,
   nothingReadBeforeThePrompt,
   nothingReadOffTheTerminal,
@@ -29,7 +28,6 @@ import {
 import { isTerminalOutput } from './terminal-terms.js';
 
 export const automationFlag = '--automation';
-export const acceptLoginPassphraseFlag = integrationOptions.acceptLoginPassphrase;
 export const loginPassphrasePrompt = 'Login passphrase: ';
 export const confirmLoginPassphrasePrompt = 'Confirm login passphrase: ';
 export const loginPassphraseReadLimit = 8192;

@@ -58,12 +58,6 @@
       "scanner": "jsonl"
     },
     {
-      "name": "password-list",
-      "extensions": [".password-list"],
-      "names": [],
-      "scanner": "password-list"
-    },
-    {
       "name": "shell",
       "extensions": [".sh", ".bash", ".zsh"],
       "names": [".githooks/pre-commit", ".githooks/pre-merge-commit"],
@@ -81,10 +75,11 @@
     },
     {
       "name": "markup",
-      "extensions": [".astro", ".html", ".svg", ".xml", ".vue", ".svelte", ".mdx"],
+      "extensions": [".astro", ".html", ".svg", ".vue", ".svelte", ".mdx"],
       "names": [],
       "scanner": "unsupported"
     },
+    { "name": "xml", "extensions": [".xml"], "names": [], "scanner": "xml" },
     { "name": "c", "extensions": [".c", ".h"], "names": [], "scanner": "c" },
     { "name": "python", "extensions": [".py"], "names": [], "scanner": "unsupported" },
     { "name": "sql", "extensions": [".sql"], "names": [], "scanner": "unsupported" },

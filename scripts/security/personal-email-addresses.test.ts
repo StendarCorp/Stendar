@@ -1,15 +1,23 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { assetRecordPath, compiledNoticesPath, recordPath } from '../open-source/check-licenses.ts';
 import {
+  checkRepositoryPersonalEmailAddresses,
   findPersonalEmailAddresses,
-  readTrackedTextFile,
   thirdPartyAttributionRecords,
 } from './personal-email-addresses.ts';
+import { readTrackedText } from './tracked-text.ts';
 
 const address = (local: string, domain: string) => [local, domain].join('@');
+const scratchEnv = {
+  ...isolatedChildEnvironment(),
+  PATH: process.env.PATH,
+  GIT_CONFIG_NOSYSTEM: '1',
+};
 
 function scan(files: Record<string, string | undefined>) {
   return findPersonalEmailAddresses({
@@ -75,25 +83,17 @@ describe('personal mailbox addresses in tracked files', () => {
     );
   });
 
-  it('skips binary files', () => {
-    expect(scan({ 'image.png': `\0${address('a', 'gmail.com')}` })).toEqual([]);
-  });
-
-  it('reads a regular file', () => {
+  it('refuses a tracked file that holds a NUL character instead of skipping the address in it', () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-personal-email-'));
     directories.push(root);
-    writeFileSync(join(root, 'page.md'), 'text\n');
+    writeFileSync(join(root, 'page.md'), `intro\nWrite to ${address('a', 'gmail.com')}\0\n`);
+    const git = spawnSync('git', ['init', '--quiet'], { cwd: root, env: scratchEnv });
+    expect(git.status).toBe(0);
+    expect(spawnSync('git', ['add', '.'], { cwd: root, env: scratchEnv }).status).toBe(0);
 
-    expect(readTrackedTextFile(root, 'page.md')).toBe('text\n');
-  });
-
-  it('skips a tracked symlink', () => {
-    const root = mkdtempSync(join(tmpdir(), 'stendar-personal-email-'));
-    directories.push(root);
-    mkdirSync(join(root, 'docs'));
-    symlinkSync('docs', join(root, 'linked'));
-
-    expect(readTrackedTextFile(root, 'linked')).toBeUndefined();
+    expect(checkRepositoryPersonalEmailAddresses(root)).toEqual([
+      'page.md:2: this tracked file holds a NUL character, so it was not checked. Fix: save the file as UTF-8 text with no NUL characters, or commit an image as a PNG that holds only picture chunks.',
+    ]);
   });
 
   it('fails and names a tracked file missing from the working tree', () => {
@@ -103,7 +103,7 @@ describe('personal mailbox addresses in tracked files', () => {
     expect(
       findPersonalEmailAddresses({
         files: ['deleted.md'],
-        readSource: (file: string) => readTrackedTextFile(root, file),
+        readSource: (file: string) => readTrackedText({ repoRoot: root, file }),
       }),
     ).toEqual([
       'deleted.md: this tracked file could not be read (ENOENT), so it was not checked. Restore it, or remove it from the index with git rm.',

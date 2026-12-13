@@ -17,6 +17,7 @@
     "test:release-contents": "vitest run --config tests/integration/vitest.config.ts tests/integration/publish-hardening.test.ts",
     "test:security": "vitest run --config tests/integration/vitest.config.ts scripts/security/*.test.ts scripts/open-source/*.test.ts tests/integration/workflow-hardening.test.ts",
     "security:ioc": "node scripts/security/scan-supply-chain-ioc.ts",
+    "review:plan": "node scripts/ci/review-plan.ts",
     "verify:change": "node scripts/ci/verify-change.ts",
     "money-path": "node scripts/ci/money-path.ts",
     "check:test-discovery": "node scripts/security/check-test-discovery.ts",
@@ -64,7 +65,9 @@
     "@types/js-yaml": "4.0.9",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "catalog:",
+    "better-sqlite3-multiple-ciphers": "catalog:",
     "effect": "4.0.0-rc.112",
+    "esbuild": "^0.28.1",
     "github-slugger": "2.0.0",
     "istanbul-lib-coverage": "^3.2.2",
     "js-yaml": "4.3.2",
@@ -93,13 +96,16 @@
     "ignoreBinaries": [
       "gcc",
       "java",
+      "mount",
       "pwsh",
       "script"
     ],
     "workspaces": {
       ".": {
         "entry": [
-          "scripts/ci/mutation/vitest.config.ts"
+          "formal/conformance/generate.ts",
+          "scripts/ci/mutation/vitest.config.ts",
+          "scripts/ci/sea-addon-probe-program.ts"
         ],
         "ignore": [
           ".agents/skills/poteto-mode/scripts/**",
@@ -154,7 +160,6 @@
           "tests/fixtures/*-compile-fail/*.ts"
         ],
         "ignoreDependencies": [
-          "local-runtime",
           "tsx"
         ],
         "ignoreIssues": {
@@ -170,6 +175,8 @@
       },
       "tooling/verify-stendar": {
         "entry": [
+          "src/fake-coinbase/front-program.ts",
+          "src/fake-coinbase/namespace-daemon-program.ts",
           "tests/fake-*.ts",
           "tests/*-harness.ts"
         ]

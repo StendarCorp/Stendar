@@ -17,7 +17,6 @@ export const assetRecordPath = 'scripts/open-source/asset-licenses.json';
 export const runtimeLicense = 'AGPL-3.0-only';
 export const sdkLicense = 'Apache-2.0';
 export const additionalPermissionFile = 'LICENSE-ADDITIONAL-PERMISSION';
-export const shippedTexts = ['LICENSE', additionalPermissionFile];
 
 export type LicenseCategory = 'permissive' | 'weak-copyleft' | 'strong-copyleft';
 

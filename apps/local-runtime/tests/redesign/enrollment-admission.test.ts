@@ -100,7 +100,6 @@ const completionSignature = (
   passphrase: string,
   routeChoice: EnrollmentRouteChoice,
   recoveryCodeChoice: EnrollmentRecoveryChoice,
-  strengthOverride: boolean,
 ): Uint8Array => {
   const encoded = encodePassphrase(passphrase);
   if (encoded.kind !== 'encoded') throw new Error('test passphrase did not encode');
@@ -111,7 +110,6 @@ const completionSignature = (
       payloadDigest: enrollmentCompletionPayloadDigest({
         attemptId,
         normalizedPassphrase: encoded.bytes,
-        strengthOverride,
         routeChoice,
         recoveryCodeChoice,
       }),
@@ -347,7 +345,6 @@ const complete = (
   routeChoice: EnrollmentRouteChoice,
   recoveryCodeChoice: EnrollmentRecoveryChoice,
   passphrase = secret,
-  strengthOverride = false,
 ) =>
   Effect.runPromise(
     completeFirstEnrollment({
@@ -358,16 +355,8 @@ const complete = (
       admission: input.admission,
       request: {
         attemptId,
-        signature: completionSignature(
-          key,
-          attemptId,
-          passphrase,
-          routeChoice,
-          recoveryCodeChoice,
-          strengthOverride,
-        ),
+        signature: completionSignature(key, attemptId, passphrase, routeChoice, recoveryCodeChoice),
         secret: passphrase,
-        strengthOverride,
         routeChoice,
         recoveryCodeChoice,
       },
@@ -610,14 +599,7 @@ describe('first enrollment admission and coordinated completion', () => {
           admission: harness.admission,
           request: {
             attemptId: admitted.attemptId,
-            signature: completionSignature(
-              key,
-              admitted.attemptId,
-              secret,
-              'decline',
-              'decline',
-              false,
-            ),
+            signature: completionSignature(key, admitted.attemptId, secret, 'decline', 'decline'),
             secret,
             routeChoice: 'decline',
             recoveryCodeChoice: 'decline',
@@ -662,14 +644,7 @@ describe('first enrollment admission and coordinated completion', () => {
           admission: harness.admission,
           request: {
             attemptId: admitted.attemptId,
-            signature: completionSignature(
-              key,
-              admitted.attemptId,
-              secret,
-              'decline',
-              'decline',
-              false,
-            ),
+            signature: completionSignature(key, admitted.attemptId, secret, 'decline', 'decline'),
             secret,
             routeChoice: 'decline',
             recoveryCodeChoice: 'decline',
@@ -782,6 +757,38 @@ describe('first enrollment admission and coordinated completion', () => {
     });
   });
 
+  it('reads a stored receipt that an earlier build wrote with a strength override field', async () => {
+    await withEnrollment(async (harness) => {
+      const key = clientKey();
+      const admitted = await Effect.runPromise(
+        harness.service.admit({ clientPublicKey: key.publicKey }),
+      );
+      if (admitted.kind !== 'admitted') throw new Error('admission failed');
+      const enrolled = await complete(harness, key, admitted.attemptId, 'decline', 'decline');
+      if (enrolled.kind !== 'enrolled') throw new Error('enrollment failed');
+      await Effect.runPromise(
+        harness.resource.write((context) =>
+          Effect.sync(() => {
+            harness.access.execute(
+              context,
+              'UPDATE stendar_identity_enrollment_attempts SET receipt_json = ? WHERE id = ?',
+              [JSON.stringify({ ...enrolled.receipt, strengthOverride: true }), admitted.attemptId],
+            );
+          }),
+        ),
+      );
+
+      expect(
+        await Effect.runPromise(
+          harness.service.readReceipt({
+            attemptId: admitted.attemptId,
+            signature: signatureFor(key, enrollmentReceiptSigningBytes(admitted.attemptId)),
+          }),
+        ),
+      ).toEqual({ kind: 'receipt', receipt: enrolled.receipt });
+    });
+  });
+
   it('returns the same non-secret receipt without minting a session', async () => {
     await withEnrollment(async (harness) => {
       const key = clientKey();
@@ -813,14 +820,7 @@ describe('first enrollment admission and coordinated completion', () => {
         await Effect.runPromise(
           harness.service.readReceipt({
             attemptId: admitted.attemptId,
-            signature: completionSignature(
-              key,
-              admitted.attemptId,
-              secret,
-              'global',
-              'create',
-              false,
-            ),
+            signature: completionSignature(key, admitted.attemptId, secret, 'global', 'create'),
           }),
         ),
       ).toEqual({ kind: 'none' });
@@ -939,15 +939,7 @@ describe('first enrollment admission and coordinated completion', () => {
         harness.service.admit({ clientPublicKey: key.publicKey }),
       );
       if (admitted.kind !== 'admitted') throw new Error('admission failed');
-      const enrolled = await complete(
-        harness,
-        key,
-        admitted.attemptId,
-        'global',
-        'decline',
-        shortSecret,
-        true,
-      );
+      const enrolled = await complete(harness, key, admitted.attemptId, 'global', 'decline');
       if (enrolled.kind !== 'enrolled') throw new Error(JSON.stringify(enrolled));
       const audit = makeAuditPersistence({ resource: harness.resource, access: harness.access });
       const page = await Effect.runPromise(audit.read({ scope: 'default', limit: 20 }));
@@ -981,7 +973,6 @@ describe('first enrollment admission and coordinated completion', () => {
         acknowledgmentRecords(harness).listAcknowledgments(humanId(enrolled.receipt.humanId)),
       );
       expect(acknowledgments.map((record) => record.kind).sort()).toEqual([
-        'passphrase_strength_override',
         'recovery_codes_declined',
         'setup_authority_disclosure',
       ]);
@@ -995,15 +986,7 @@ describe('first enrollment admission and coordinated completion', () => {
         harness.service.admit({ clientPublicKey: key.publicKey }),
       );
       if (admitted.kind !== 'admitted') throw new Error('admission failed');
-      const enrolled = await complete(
-        harness,
-        key,
-        admitted.attemptId,
-        'global',
-        'decline',
-        shortSecret,
-        true,
-      );
+      const enrolled = await complete(harness, key, admitted.attemptId, 'global', 'decline');
       if (enrolled.kind !== 'enrolled') throw new Error(JSON.stringify(enrolled));
       const audit = makeAuditPersistence({ resource: harness.resource, access: harness.access });
       const chain = await Effect.runPromise(audit.readChain({ afterOrdinal: 0, limit: 20 }));
@@ -1011,8 +994,8 @@ describe('first enrollment admission and coordinated completion', () => {
         acknowledgmentRecords(harness).listAcknowledgments(humanId(enrolled.receipt.humanId)),
       );
 
-      expect(acknowledgments).toHaveLength(3);
-      expect(new Set(acknowledgments.map((record) => record.auditOrdinal)).size).toBe(3);
+      expect(acknowledgments).toHaveLength(2);
+      expect(new Set(acknowledgments.map((record) => record.auditOrdinal)).size).toBe(2);
       for (const acknowledgment of acknowledgments) {
         const carrier = chain.find((record) => record.ordinal === acknowledgment.auditOrdinal);
         expect(carrier).toMatchObject({
@@ -1286,7 +1269,7 @@ describe('first enrollment admission and coordinated completion', () => {
     });
   });
 
-  it('returns a strength warning and does not derive when the passphrase is short', async () => {
+  it('enrolls a nonempty passphrase however short it is', async () => {
     await withEnrollment(async (harness) => {
       const key = clientKey();
       const admitted = await Effect.runPromise(
@@ -1294,33 +1277,10 @@ describe('first enrollment admission and coordinated completion', () => {
       );
       if (admitted.kind !== 'admitted') throw new Error('admission failed');
       expect(
-        await complete(harness, key, admitted.attemptId, 'decline', 'decline', shortSecret, false),
-      ).toEqual({ kind: 'strength-warning', reasons: ['short'] });
-      expect(harness.derivationCalls()).toBe(0);
-      expect(await Effect.runPromise(harness.service.readState())).toMatchObject({
-        kind: 'enrollment_pending',
-        attemptId: admitted.attemptId,
-      });
-    });
-  });
-
-  it('warns about a whole common-password match until the completion explicitly overrides it', async () => {
-    await withEnrollment(async (harness) => {
-      const key = clientKey();
-      const commonSecret = 'passwordpassword';
-      const admitted = await Effect.runPromise(
-        harness.service.admit({ clientPublicKey: key.publicKey }),
-      );
-      if (admitted.kind !== 'admitted') throw new Error('admission failed');
-      expect(
-        await complete(harness, key, admitted.attemptId, 'decline', 'decline', commonSecret, false),
-      ).toEqual({ kind: 'strength-warning', reasons: ['common'] });
-      expect(harness.derivationCalls()).toBe(0);
-      expect(
-        await complete(harness, key, admitted.attemptId, 'decline', 'decline', commonSecret, true),
+        await complete(harness, key, admitted.attemptId, 'decline', 'decline', shortSecret),
       ).toMatchObject({
         kind: 'enrolled',
-        receipt: { strengthOverride: true, profileId: PASSPHRASE_SCRYPT_PROFILE_ID },
+        receipt: { profileId: PASSPHRASE_SCRYPT_PROFILE_ID },
       });
       expect(harness.derivationCalls()).toBe(1);
     });
@@ -1399,14 +1359,7 @@ describe('first enrollment admission and coordinated completion', () => {
             admission: harness.admission,
             request: {
               attemptId: admitted.attemptId,
-              signature: completionSignature(
-                key,
-                admitted.attemptId,
-                secret,
-                'global',
-                'decline',
-                false,
-              ),
+              signature: completionSignature(key, admitted.attemptId, secret, 'global', 'decline'),
               secret,
               routeChoice: 'global',
               recoveryCodeChoice: 'decline',
@@ -1460,14 +1413,7 @@ describe('first enrollment admission and coordinated completion', () => {
             },
             request: {
               attemptId: admitted.attemptId,
-              signature: completionSignature(
-                key,
-                admitted.attemptId,
-                secret,
-                'global',
-                'decline',
-                false,
-              ),
+              signature: completionSignature(key, admitted.attemptId, secret, 'global', 'decline'),
               secret,
               routeChoice: 'global',
               recoveryCodeChoice: 'decline',
@@ -1956,7 +1902,6 @@ describe('first enrollment refuses the unlock passphrase', () => {
             input.passphrase,
             'decline',
             'decline',
-            false,
           ),
           secret: input.passphrase,
           routeChoice: 'decline',

@@ -1,4 +1,4 @@
-import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
+import { listedOwner, reasonedOwners } from './owner-modules.ts';
 import {
   firstOption,
   type Node,
@@ -60,7 +60,15 @@ const exitedPidMessages = {
     'Found the pid of a process that spawnSync, execFileSync or execSync already waited for, read from its result or printed by the process. Once that process exits, the kernel can give its pid to another process, so a lock, pid file or signal that names the bare pid can match a stranger. Record the process with recordProcess from @stendar/control/resources/process-signal while it runs and keep its start time with the pid; a test that needs a process that has exited uses exitedProcess from tests/processes.ts. A suppression comment is not the fix.',
 };
 
+const signalOwnerSchema = {
+  type: 'object',
+  properties: { owners: reasonedOwners },
+  additionalProperties: false,
+} as const;
+
 const messages = {
+  unreadableLoad:
+    'Found a module load whose name this rule cannot read, so it may be the process module and may hand this file process.kill. Load a name this rule can read. A suppression comment is not the fix.',
   signal:
     'Found {{what}} outside the process-signal owner. Use processRunning, signalProcess, signalProcessGroup, stopProcess or stopChild from @stendar/control/resources/process-signal: they read the process state instead of signal 0, which a zombie still answers, signal only a process whose recorded start time still matches, signal a group only while it is still ours, and never signal a child by PID after its exit was seen. A suppression comment is not the fix.',
 };
@@ -168,13 +176,17 @@ const plugin: Plugin = {
       },
     },
     'signal-owner': {
-      meta: { type: 'problem', schema: [reasonedOwnerSchema], messages },
+      meta: { type: 'problem', schema: [signalOwnerSchema], messages },
       create(context) {
-        if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
+        const options = firstOption(context);
+        if (listedOwner(options?.owners, context.filename)) return {};
         const sourceCode = context.sourceCode;
         const processBindings = new Set<Variable>();
         const report = (node: Node, what: string) =>
           context.report({ node, messageId: 'signal', data: { what } });
+        const reportUnreadableLoad = (node: Node) => {
+          context.report({ node, messageId: 'unreadableLoad' });
+        };
         const processReference = (node: Node | null | undefined): boolean => {
           if (globalIdentifier(node, ['process'], sourceCode)) return true;
           if (node?.type !== 'Identifier') return false;
@@ -243,7 +255,7 @@ const plugin: Plugin = {
           report(outer, `${owner} used as a value`);
         };
         const requireMaker = (node: Node | null | undefined): boolean =>
-          namedCall(node, 'createRequire') !== undefined;
+          namedCall(node, 'createRequire', sourceCode) !== undefined;
         const loaderMember = (node: Node | null | undefined): node is NodeOf<'MemberExpression'> =>
           node?.type === 'MemberExpression' &&
           loaderMembers.has(memberName(node, sourceCode)) &&
@@ -318,7 +330,7 @@ const plugin: Plugin = {
           ImportExpression(node) {
             if (fileUrl(node.source, sourceCode)) return;
             const name = moduleName(node.source, sourceCode);
-            if (name === undefined) report(node, 'an import this rule cannot follow');
+            if (name === undefined) reportUnreadableLoad(node);
             else if (processModules.has(name)) report(node, 'a dynamic import of process');
           },
           TSImportEqualsDeclaration(node) {
@@ -351,7 +363,7 @@ const plugin: Plugin = {
               forwarding === 'apply' ? undefined : node.arguments[forwarding === 'call' ? 1 : 0];
             const name = loaded === undefined ? undefined : moduleName(loaded, sourceCode);
             if (loader && name === undefined && !fileUrl(loaded, sourceCode)) {
-              report(node, 'a module load this rule cannot follow');
+              reportUnreadableLoad(node);
               return;
             }
             if (loader && processModules.has(name)) report(node, 'a load of process');

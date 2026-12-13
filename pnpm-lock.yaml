@@ -15,6 +15,9 @@ catalogs:
     '@vitest/coverage-v8':
       specifier: 4.1.12
       version: 4.1.12
+    better-sqlite3-multiple-ciphers:
+      specifier: 13.0.3
+      version: 13.0.3
     knip:
       specifier: 6.50.0
       version: 6.50.0
@@ -119,9 +122,15 @@ importers:
       '@vitest/coverage-v8':
         specifier: 'catalog:'
         version: 4.1.12(vitest@4.1.12)
+      better-sqlite3-multiple-ciphers:
+        specifier: 'catalog:'
+        version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       effect:
         specifier: 4.0.0-rc.112
         version: 4.0.0-rc.112
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
       github-slugger:
         specifier: 2.0.0
         version: 2.0.0
@@ -253,7 +262,7 @@ importers:
         specifier: workspace:*
         version: link:../../harness/relay-protocol
       better-sqlite3-multiple-ciphers:
-        specifier: 13.0.3
+        specifier: 'catalog:'
         version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       effect:
         specifier: 4.0.0-rc.112
@@ -396,7 +405,7 @@ importers:
         specifier: 26.6.11
         version: 26.6.11
       better-sqlite3-multiple-ciphers:
-        specifier: 13.0.3
+        specifier: 'catalog:'
         version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       fast-check:
         specifier: 4.10.0
@@ -611,6 +620,9 @@ importers:
       '@stendar/feature-exchange':
         specifier: workspace:*
         version: link:../../features/exchange
+      '@stendar/mcp':
+        specifier: workspace:*
+        version: link:../../ai/mcp
       commander:
         specifier: ^14.0.3
         version: 14.0.3
@@ -700,7 +712,7 @@ importers:
         specifier: workspace:*
         version: link:../../features/exchange
       better-sqlite3-multiple-ciphers:
-        specifier: 13.0.3
+        specifier: 'catalog:'
         version: 13.0.3(patch_hash=0b54ee9e9d01a9dd1474ebef9e50ac0ee9c21c3d29c692a555f2dc73d67053b3)
       effect:
         specifier: 4.0.0-rc.112
@@ -730,6 +742,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: ^2.3.0
         version: 2.3.0
+      '@stendar/cli':
+        specifier: workspace:*
+        version: link:../../interfaces/cli
       '@stendar/client-protocol':
         specifier: workspace:*
         version: link:../../harness/client-protocol
@@ -742,6 +757,9 @@ importers:
       '@stendar/paired-phone-protocol':
         specifier: workspace:*
         version: link:../../harness/paired-phone-protocol
+      '@stendar/provider-coinbase':
+        specifier: workspace:*
+        version: link:../../sdk/provider-coinbase
       '@stendar/relay':
         specifier: workspace:*
         version: link:../../apps/relay

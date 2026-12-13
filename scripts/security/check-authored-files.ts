@@ -5,26 +5,47 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { ParseError, parseTOML } from 'toml-eslint-parser';
 import ts from 'typescript';
-import { type CST, Composer, LineCounter, Parser, type YAMLError } from 'yaml';
+import {
+  CST,
+  Composer,
+  type Document,
+  isAlias,
+  isMap,
+  isScalar,
+  isSeq,
+  LineCounter,
+  Parser,
+  type Scalar,
+} from 'yaml';
 import { ModulesError, modulesPath, ownershipFailures, readModules } from '../ci/modules.ts';
-import { checkInternalReferences, readTrackedText } from './internal-references.ts';
+import { checkInternalReferences } from './internal-references.ts';
 import {
   type AuthoredFileClassification,
   classifyAuthoredFilePath,
   matchesRepositoryRoot,
 } from './authored-file-classification.ts';
 import {
+  type LexedComment,
+  type LexedScan,
+  lineStarts,
+  locate,
   scanAnyHashComments,
   scanDotenvComments,
   scanIniComments,
   scanLineStartHashComments,
   scanShellComments,
 } from './hash-comment-scanners.ts';
-import type { LexedScan } from './hash-comment-scanners.ts';
 import { scanCComments } from './c-comment-scanner.ts';
 import { scanCssComments } from './css-comment-scanner.ts';
 import { scanTlaComments } from './tla-comment-scanner.ts';
-import { checkRepositoryPersonalEmailAddresses } from './personal-email-addresses.ts';
+import { findPersonalEmailAddresses } from './personal-email-addresses.ts';
+import {
+  decodeUtf8,
+  encodingCompliantPath,
+  readTrackedFile,
+  type TrackedText,
+  unreadableTrackedFile,
+} from './tracked-text.ts';
 
 type JsonRecord = { readonly [key: string]: unknown };
 
@@ -33,6 +54,7 @@ export type AuthoredFileFinding = {
   readonly line?: number;
   readonly message: string;
   readonly compliantPath: string;
+  readonly notText?: true;
   readonly suppressionDirective?: string;
   readonly suppressionOnly?: boolean;
 };
@@ -284,6 +306,111 @@ function yamlCommentTokens(tokens: readonly CST.Token[]): { offset: number; sour
   return comments;
 }
 
+function yamlScalarSourceOffsets({
+  value,
+  token,
+  end,
+}: {
+  readonly value: string;
+  readonly token: CST.BlockScalar | CST.FlowScalar;
+  readonly end: number;
+}): number[] {
+  const single = token.type === 'single-quoted-scalar';
+  const double = token.type === 'double-quoted-scalar';
+  const source = single || double ? token.source.slice(1, -1) : token.source;
+  const start =
+    token.type === 'block-scalar' ? end - source.length : token.offset + Number(single || double);
+  const units = single
+    ? /''|\S/gu
+    : double
+      ? /\\(?:x..|u....|U........|\r?\n|[\s\S])|\S/gu
+      : /\S+/gu;
+  const offsets: number[] = [];
+  let previousEnd = start;
+  for (const match of source.matchAll(units)) {
+    const unit = match[0];
+    const decoded =
+      double && unit.startsWith('\\')
+        ? CST.resolveAsScalar({ ...token, source: '"' + unit + '"' }).value
+        : single && unit === "''"
+          ? "'"
+          : unit;
+    for (let index = 0; index < decoded.length; index += 1) {
+      if (/\s/u.test(decoded.charAt(index))) continue;
+      while (/\s/u.test(value.charAt(offsets.length))) offsets.push(previousEnd);
+      offsets.push(start + match.index + index);
+    }
+    previousEnd = start + match.index + unit.length;
+  }
+  while (offsets.length < value.length) offsets.push(previousEnd);
+  return offsets;
+}
+
+function workflowShellFindings({
+  document,
+  file,
+  lineCounter,
+}: {
+  readonly document: Document.Parsed;
+  readonly file: string;
+  readonly lineCounter: LineCounter;
+}): CommentSpan[] {
+  const resolveNode = (node: unknown): unknown => (isAlias(node) ? node.resolve(document) : node);
+  const at = (node: unknown, ...keys: string[]): unknown => {
+    let value = resolveNode(node);
+    for (const key of keys) {
+      if (!isMap(value)) return undefined;
+      value = resolveNode(value.get(key, true));
+    }
+    return value;
+  };
+  const jobs = at(document.contents, 'jobs');
+  if (!isMap(jobs)) return [];
+  const workflowShell = at(document.contents, 'defaults', 'run', 'shell');
+  const scanned = new Set<Scalar>();
+  const findings: CommentSpan[] = [];
+  for (const { value: job } of jobs.items) {
+    const steps = at(job, 'steps');
+    if (!isSeq(steps)) continue;
+    const jobShell = at(job, 'defaults', 'run', 'shell') ?? workflowShell;
+    for (const step of steps.items) {
+      const shell = at(step, 'shell') ?? jobShell;
+      const interpreter = isScalar(shell) ? shell.value : (shell ?? 'bash');
+      if (typeof interpreter !== 'string' || !/^(?:\S*\/)?(?:ba)?sh(?:\s|$)/u.test(interpreter))
+        continue;
+      const run = at(step, 'run');
+      if (!isScalar(run) || typeof run.value !== 'string' || !run.range || scanned.has(run))
+        continue;
+      const token = run.srcToken;
+      if (!CST.isScalar(token)) continue;
+      scanned.add(run);
+      const scan = scanShellComments(run.value);
+      if (scan.comments?.length === 0) continue;
+      const offsets = yamlScalarSourceOffsets({ value: run.value, token, end: run.range[1] });
+      if (scan.syntaxError) {
+        const { line, column, reason } = scan.syntaxError;
+        const offset = offsets[(lineStarts(run.value)[line - 1] ?? 0) + column - 1] ?? run.range[1];
+        findings.push({
+          start: offset,
+          end: offset,
+          finding: syntaxFinding({ file, line: lineCounter.linePos(offset).line, reason }),
+        });
+      } else {
+        for (const comment of scan.comments) {
+          const start = offsets[comment.start] ?? token.offset;
+          const { line, col } = lineCounter.linePos(start);
+          findings.push({
+            start,
+            end: (offsets[comment.end - 1] ?? start) + 1,
+            finding: commentFinding({ file, line, column: col, commentText: comment.text }),
+          });
+        }
+      }
+    }
+  }
+  return findings;
+}
+
 function scanYamlFindings({
   file,
   source,
@@ -293,16 +420,17 @@ function scanYamlFindings({
 }): FormatScan {
   const lineCounter = new LineCounter();
   let tokens: CST.Token[];
-  let errors: YAMLError[];
+  let documents: Document.Parsed[];
+  const workflow = /^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file);
   try {
     tokens = [
       ...new Parser((offset) => {
         lineCounter.addNewLine(offset);
       }).parse(source),
     ];
-    errors = [...new Composer().compose(tokens, true, source.length)].flatMap(
-      (document) => document.errors,
-    );
+    documents = [
+      ...new Composer({ keepSourceTokens: workflow }).compose(tokens, true, source.length),
+    ];
   } catch (error) {
     if (error instanceof RangeError)
       return {
@@ -310,6 +438,7 @@ function scanYamlFindings({
       };
     throw error;
   }
+  const errors = documents.flatMap((document) => document.errors);
   if (errors.length) {
     return {
       findings: errors.map((error) =>
@@ -331,7 +460,10 @@ function scanYamlFindings({
         finding: commentFinding({ file, line, column: col, commentText: comment.source }),
       };
     });
-  return { parsedSpans: comments };
+  const shellComments = workflow
+    ? documents.flatMap((document) => workflowShellFindings({ document, file, lineCounter }))
+    : [];
+  return { parsedSpans: [...comments, ...shellComments] };
 }
 
 function scanTomlFindings({
@@ -368,6 +500,132 @@ function scanTomlFindings({
   return { parsedSpans: comments };
 }
 
+function xmlForbiddenCharacterAt(source: string): number {
+  for (let index = 0; index < source.length; index += 1) {
+    const code = source.charCodeAt(index);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code >= 0xfffe)
+      return index;
+  }
+  return -1;
+}
+
+const strictXmlDeclaration =
+  /^<\?xml version=(["'])1\.[0-9]+\1(?: encoding=(["'])utf-8\2)?(?: standalone=(["'])(?:yes|no)\3)? ?\?>$/iu;
+
+function scanXmlComments(source: string): LexedScan {
+  const starts = lineStarts(source);
+  const comments: LexedComment[] = [];
+  const syntaxError = (offset: number, reason: string): LexedScan => ({
+    syntaxError: { ...locate(starts, offset), reason },
+  });
+  const forbidden = xmlForbiddenCharacterAt(source);
+  if (forbidden !== -1)
+    return syntaxError(forbidden, 'the file holds a control character that XML 1.0 forbids');
+  const documentStart = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const firstMarkup = source.slice(documentStart).search(/\S/u) + documentStart;
+  if (source.charAt(firstMarkup) !== '<')
+    return syntaxError(
+      firstMarkup,
+      'the file does not start with <, so it may be XML in an encoding that this scanner cannot read',
+    );
+  const skipPast = (open: number, opener: string, closer: string, name: string) => {
+    const close = source.indexOf(closer, open + opener.length);
+    return close === -1
+      ? syntaxError(open, `${name} is not closed with ${closer}`)
+      : close + closer.length;
+  };
+  let index = source.indexOf('<');
+  while (index !== -1) {
+    let next: number | LexedScan;
+    if (source.startsWith('<!--', index)) {
+      next = skipPast(index, '<!--', '-->', 'an XML comment');
+      if (typeof next === 'number')
+        comments.push({
+          start: index,
+          end: next,
+          ...locate(starts, index),
+          text: source.slice(index, next),
+        });
+    } else if (source.startsWith('<![CDATA[', index)) {
+      next = skipPast(index, '<![CDATA[', ']]>', 'a CDATA section');
+    } else if (
+      source.startsWith('<?', index) &&
+      (index + 2 >= source.length || xmlNameStops.has(source.charAt(index + 2)))
+    ) {
+      next = syntaxError(index, 'a processing instruction has no target name');
+    } else if (source.startsWith('<?', index)) {
+      next = skipPast(index, '<?', '?>', 'a processing instruction');
+      if (
+        typeof next === 'number' &&
+        /^<\?xml(?:[ \t\r\n?]|$)/iu.test(source.slice(index, index + 6)) &&
+        (index !== documentStart || !strictXmlDeclaration.test(source.slice(index, next)))
+      )
+        next = syntaxError(
+          index,
+          'an XML declaration must open the file and name only version 1.x, UTF-8 and standalone, so no other encoding can hide a comment',
+        );
+    } else if (source.startsWith('<!', index)) {
+      next = syntaxError(
+        index,
+        'a DOCTYPE or other markup declaration can hold comments that this scanner does not read',
+      );
+    } else {
+      next = skipXmlTag(source, index, syntaxError);
+    }
+    if (typeof next !== 'number') return next;
+    index = source.indexOf('<', next);
+  }
+  return { comments };
+}
+
+const xmlNameStops = new Set([' ', '\t', '\n', '\r', '/', '>', '<', '=', '"', "'", '!', '?']);
+const xmlSpaces = new Set([' ', '\t', '\n', '\r']);
+
+function skipXmlTag(
+  source: string,
+  open: number,
+  syntaxError: (offset: number, reason: string) => LexedScan,
+): number | LexedScan {
+  const readWhile = (from: number, keep: (character: string) => boolean): number => {
+    let cursor = from;
+    while (cursor < source.length && keep(source.charAt(cursor))) cursor += 1;
+    return cursor;
+  };
+  const readName = (from: number) => readWhile(from, (character) => !xmlNameStops.has(character));
+  const skipSpace = (from: number) => readWhile(from, (character) => xmlSpaces.has(character));
+  const nameStart = source.charAt(open + 1) === '/' ? open + 2 : open + 1;
+  let cursor = readName(nameStart);
+  if (cursor === nameStart) return syntaxError(open, 'a tag has no name');
+  for (;;) {
+    const next = skipSpace(cursor);
+    if (next >= source.length) return syntaxError(open, 'a tag is not closed with >');
+    if (source.charAt(next) === '>') return next + 1;
+    if (source.startsWith('/>', next)) return next + 2;
+    if (next === cursor)
+      return syntaxError(next, 'a tag name or attribute is not followed by space, > or />');
+    const nameEnd = readName(next);
+    if (nameEnd === next)
+      return syntaxError(next, 'a tag holds a character where an attribute name belongs');
+    const equals = skipSpace(nameEnd);
+    if (source.charAt(equals) !== '=')
+      return syntaxError(equals, 'an attribute name is not followed by =');
+    const valueStart = skipSpace(equals + 1);
+    const quote = source.charAt(valueStart);
+    if (quote !== '"' && quote !== "'")
+      return syntaxError(valueStart, 'an attribute value is not in quotes');
+    const valueEnd = readWhile(
+      valueStart + 1,
+      (character) => character !== quote && character !== '<',
+    );
+    if (source.charAt(valueEnd) !== quote)
+      return syntaxError(
+        valueStart,
+        'an attribute value is not closed, or holds <, which XML forbids',
+      );
+    cursor = valueEnd + 1;
+  }
+}
+
 const lexedCommentScanners: Readonly<Record<string, (source: string) => LexedScan>> = {
   shell: scanShellComments,
   'hash-line': scanLineStartHashComments,
@@ -377,6 +635,7 @@ const lexedCommentScanners: Readonly<Record<string, (source: string) => LexedSca
   tla: scanTlaComments,
   c: scanCComments,
   css: scanCssComments,
+  xml: scanXmlComments,
 };
 
 function scanLexedCommentFindings({
@@ -439,6 +698,21 @@ function parseDiagnostics(sourceFile: ts.SourceFile): readonly ParseDiagnostic[]
   return entries;
 }
 
+function unsupportedFormatFinding({
+  file,
+  classification,
+}: {
+  readonly file: string;
+  readonly classification: AuthoredFileClassification;
+}): AuthoredFileFinding {
+  const format = classification.format ?? classification.category;
+  return {
+    file,
+    message: `${file}: no safe comment/suppression parser for ${format}; add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`,
+    compliantPath: `add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope`,
+  };
+}
+
 function scanFormatFindings({
   file,
   source,
@@ -448,14 +722,19 @@ function scanFormatFindings({
   readonly source: string;
   readonly classification: AuthoredFileClassification;
 }): FormatScan {
-  if (!classification.scanner || classification.scanner === 'unsupported') {
-    const format = classification.format ?? classification.category;
+  if (!classification.scanner || classification.scanner === 'unsupported')
+    return { findings: [unsupportedFormatFinding({ file, classification })] };
+  const nul = /\0/u.exec(source);
+  if (nul) {
+    const { line, column } = locate(lineStarts(source), nul.index);
     return {
       findings: [
         {
           file,
-          message: `${file}: no safe comment/suppression parser for ${format}; add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`,
-          compliantPath: `add a ${format} format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope`,
+          line,
+          message: `${file}:${line}:${column}: cannot prove zero comments in a file that holds a NUL character, as UTF-16 text read as UTF-8 does. Fix: ${encodingCompliantPath}.`,
+          compliantPath: encodingCompliantPath,
+          notText: true,
         },
       ],
     };
@@ -540,30 +819,6 @@ function scanFormatFindings({
         compliantPath: syntaxCompliantPath,
       });
     }
-    return { findings };
-  }
-  if (classification.scanner === 'password-list') {
-    const findings: AuthoredFileFinding[] = [];
-    const lines = source.split(/\r?\n/u);
-    if (lines.at(-1) === '') lines.pop();
-    lines.forEach((line, index) => {
-      if (line.length === 0) {
-        findings.push({
-          file,
-          line: index + 1,
-          message: `${file}:${index + 1}: remove the empty password-list entry.`,
-          compliantPath: 'remove the empty password-list entry',
-        });
-      }
-      if (line.includes('\u0000')) {
-        findings.push({
-          file,
-          line: index + 1,
-          message: `${file}:${index + 1}: remove the NUL byte from password-list data.`,
-          compliantPath: 'remove the NUL byte from password-list data',
-        });
-      }
-    });
     return { findings };
   }
   const lexedScanner = Object.hasOwn(lexedCommentScanners, classification.scanner)
@@ -672,12 +927,34 @@ type AuthoredFileScan = {
   unsupportedFormats: { [format: string]: { count: number; example: string } };
 };
 
+function decodeAuthoredText({
+  file,
+  bytes,
+}: {
+  readonly file: string;
+  readonly bytes: Uint8Array;
+}):
+  | { readonly kind: 'text'; readonly source: string }
+  | { readonly kind: 'refused'; readonly finding: AuthoredFileFinding } {
+  const decoded = decodeUtf8(bytes);
+  if (decoded.kind === 'text') return decoded;
+  return {
+    kind: 'refused',
+    finding: {
+      file,
+      message: `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${encodingCompliantPath}.`,
+      compliantPath: encodingCompliantPath,
+      notText: true,
+    },
+  };
+}
+
 function scanAuthoredFiles({
   files,
-  readSource,
+  readBytes,
 }: {
   readonly files: readonly string[];
-  readonly readSource: (file: string) => string;
+  readonly readBytes: (file: string) => Uint8Array;
 }): AuthoredFileScan {
   const findings: AuthoredFileFinding[] = [];
   const categories: AuthoredFileScan['categories'] = {};
@@ -701,9 +978,14 @@ function scanAuthoredFiles({
       continue;
     }
     if (classification.scanner) {
-      findings.push(
-        ...scanAuthoredFileFindings({ file, source: readSource(file), classification }),
-      );
+      const decoded = decodeAuthoredText({ file, bytes: readBytes(file) });
+      if (decoded.kind === 'text')
+        findings.push(
+          ...scanAuthoredFileFindings({ file, source: decoded.source, classification }),
+        );
+      else if (classification.scanner === 'unsupported')
+        findings.push(unsupportedFormatFinding({ file, classification }));
+      else findings.push(decoded.finding);
       scanned += 1;
     }
   }
@@ -717,23 +999,26 @@ export type AuthoredFilesResult = {
   unsupportedFormats: AuthoredFileScan['unsupportedFormats'];
 };
 
+const scanResult = ({
+  findings,
+  categories,
+  scanned,
+  unsupportedFormats,
+}: AuthoredFileScan): AuthoredFilesResult => ({
+  failures: findings.map((finding) => finding.message),
+  categories,
+  scanned,
+  unsupportedFormats,
+});
+
 export function checkAuthoredFiles({
   files,
-  readSource,
+  readBytes,
 }: {
   readonly files: readonly string[];
-  readonly readSource: (file: string) => string;
+  readonly readBytes: (file: string) => Uint8Array;
 }): AuthoredFilesResult {
-  const { findings, categories, scanned, unsupportedFormats } = scanAuthoredFiles({
-    files,
-    readSource,
-  });
-  return {
-    failures: findings.map((finding) => finding.message),
-    categories,
-    scanned,
-    unsupportedFormats,
-  };
+  return scanResult(scanAuthoredFiles({ files, readBytes }));
 }
 
 function markdownPlacementGuidance(policy: MarkdownPlacementPolicy): string {
@@ -777,13 +1062,13 @@ function trackedRepositoryFiles(repoRoot: string): string[] {
   return [...new Set(files)];
 }
 
-function readRepositorySource(repoRoot: string, file: string): string {
+function readRepositoryBytes(repoRoot: string, file: string): Uint8Array {
   const fullPath = join(repoRoot, file);
   if (!lstatSync(fullPath).isFile())
     throw new Error(
       `${file}: checked authored files must be regular files, not symlinks; put authored content in its owning module.`,
     );
-  return readFileSync(fullPath, 'utf8');
+  return readFileSync(fullPath);
 }
 
 function repositoryModuleFailures(repoRoot: string, files: readonly string[]): string[] {
@@ -799,21 +1084,39 @@ function repositoryModuleFailures(repoRoot: string, files: readonly string[]): s
 export function checkRepositoryAuthoredFiles(): AuthoredFilesResult {
   const repoRoot = resolve(dirname(scriptPath), '../..');
   const files = trackedRepositoryFiles(repoRoot);
-  const result = checkAuthoredFiles({
+  const scan = scanAuthoredFiles({
     files,
-    readSource: (file) => readRepositorySource(repoRoot, file),
+    readBytes: (file) => readRepositoryBytes(repoRoot, file),
   });
-  const moduleFailures = repositoryModuleFailures(repoRoot, files);
-  const addressFailures = checkRepositoryPersonalEmailAddresses(repoRoot);
-  const referenceFailures = checkInternalReferences({
-    files,
-    readSource: (file) => readTrackedText(repoRoot, file),
-  });
+  const refusedText = new Set(
+    scan.findings.filter((finding) => finding.notText).map((finding) => finding.file),
+  );
+  const readTextOnce = (file: string): TrackedText => {
+    try {
+      return readTrackedFile({ repoRoot, file });
+    } catch (cause) {
+      return { kind: 'refused', failure: unreadableTrackedFile({ file, cause }) };
+    }
+  };
+  const texts = new Map<string, TrackedText>();
+  const readSource = (file: string): string | undefined => {
+    if (refusedText.has(file)) return undefined;
+    const text = texts.get(file) ?? readTextOnce(file);
+    texts.set(file, text);
+    return text.kind === 'text' ? text.source : undefined;
+  };
+  const addressFailures = findPersonalEmailAddresses({ files, readSource });
+  const referenceFailures = checkInternalReferences({ files, readSource });
+  const textFailures = [...texts.values()].flatMap((text) =>
+    text.kind === 'refused' ? [text.failure] : [],
+  );
+  const result = scanResult(scan);
   return {
     ...result,
     failures: [
       ...result.failures,
-      ...moduleFailures,
+      ...repositoryModuleFailures(repoRoot, files),
+      ...textFailures,
       ...addressFailures,
       ...referenceFailures,
       ...checkMarkdownPlacement({ files }),

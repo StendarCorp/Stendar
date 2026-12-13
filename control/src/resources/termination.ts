@@ -203,6 +203,25 @@ export const holdTermination = (
   };
 };
 
+export const unsettledRunStatus = 13;
+
+export const unsettledRunText =
+  'the work this process entry started never settled and nothing kept the event loop running, so it stops unfinished';
+
+const reportingAnUnsettledRun = (): (() => void) => {
+  let reported = false;
+  const report = (): void => {
+    if (reported) return;
+    reported = true;
+    process.stderr.write(`${unsettledRunText}\n`);
+    process.exitCode = unsettledRunStatus;
+  };
+  process.on('beforeExit', report);
+  return () => {
+    process.off('beforeExit', report);
+  };
+};
+
 export const runUntilTermination = async (
   run: (signal: AbortSignal) => Promise<number>,
   options: CleanupLimit = {},
@@ -211,10 +230,12 @@ export const runUntilTermination = async (
   const hold = holdTermination(() => {
     controller.abort();
   }, options);
+  const settled = reportingAnUnsettledRun();
   let exitCode = 1;
   try {
     exitCode = await run(controller.signal);
   } finally {
+    settled();
     hold.release(exitCode);
   }
   exitAfterOutput(exitCode);

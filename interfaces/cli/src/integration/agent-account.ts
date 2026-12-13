@@ -2,7 +2,6 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { Writable, type Readable } from 'node:stream';
-import { fileURLToPath } from 'node:url';
 import { SYSTEM_INSTALLATION, systemAgentConfigDirectory } from '@stendar/control/lifecycle';
 import {
   unreadableReasons,
@@ -16,6 +15,7 @@ import {
   type TokenReplacement,
 } from './credential-store.js';
 import { remoteTokenArgument } from './credential-writer.js';
+import { internalProgramLaunch } from '../release/internal-program.js';
 import { errnoCodeOf } from './errno.js';
 import type { NotPromise } from './execute.js';
 import type { LockRelease } from './process-lock.js';
@@ -320,21 +320,20 @@ export type SpawnCredentialWriter = (target: CredentialWriterTarget) => ChildPro
 
 export type SpawnRemoteWriter = (target: RemoteWriterTarget) => ChildProcess;
 
-const writerEntry = (): string =>
-  fileURLToPath(new URL('../bin/stendar-credential-writer.js', import.meta.url));
-
 const spawnWriterAs = (
   target: CredentialWriterTarget,
   args: readonly string[],
   stdin: 'ignore' | 'pipe',
-): ChildProcess =>
-  spawn(process.execPath, [writerEntry(), target.name, target.path, ...args], {
+): ChildProcess => {
+  const launch = internalProgramLaunch('credential-writer', [target.name, target.path, ...args]);
+  return spawn(launch.command, [...launch.args], {
     uid: target.uid,
     gid: target.gid,
     cwd: '/',
     env: { HOME: target.home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
     stdio: [stdin, 'pipe', 'ignore', 'pipe'],
   });
+};
 
 const spawnCredentialWriter: SpawnCredentialWriter = (target) =>
   spawnWriterAs(target, [], 'ignore');

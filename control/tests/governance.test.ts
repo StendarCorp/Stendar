@@ -62,15 +62,6 @@ describe('governance acknowledgment writes', () => {
     );
     record(
       {
-        id: 'ack-override',
-        humanId: 'human-1',
-        recordedAt: '2026-09-24T00:00:01.000Z',
-        subject: { kind: 'passphrase_strength_override', warningKinds: ['short', 'common'] },
-      },
-      parameters,
-    );
-    record(
-      {
         id: 'ack-declined',
         humanId: 'human-1',
         recordedAt: '2026-09-24T00:00:02.000Z',
@@ -81,29 +72,8 @@ describe('governance acknowledgment writes', () => {
 
     expect(parameters.parameters.map((row) => row[3])).toEqual([
       '52c41b144057e8cc1d17c4169f5706d494626752197fa1a9f2ffbad8a63739ca',
-      'a0636da03ccda3a16b3ae309f5fb875ed7beaf68413f677cd4089be39c11a1ba',
       'd87f084ccf6a2a1f00f8aa552dfce7fcfdaf737b89fd6acdfa917c1c88b65642',
     ]);
-  });
-
-  it('writes one digest for a warning set regardless of input order', () => {
-    const forward = record({
-      id: 'ack-forward',
-      humanId: 'human-1',
-      recordedAt: '2026-09-24T00:00:00.000Z',
-      subject: { kind: 'passphrase_strength_override', warningKinds: ['short', 'common'] },
-    });
-    const reverse = record({
-      id: 'ack-reverse',
-      humanId: 'human-1',
-      recordedAt: '2026-09-24T00:00:00.000Z',
-      subject: { kind: 'passphrase_strength_override', warningKinds: ['common', 'short'] },
-    });
-
-    expect(forward[0]?.[3]).toBe(
-      'a0636da03ccda3a16b3ae309f5fb875ed7beaf68413f677cd4089be39c11a1ba',
-    );
-    expect(reverse[0]?.[3]).toBe(forward[0]?.[3]);
   });
 
   it('digests an explanation revision that contains a quotation mark as canonical JSON text', () => {
@@ -119,13 +89,12 @@ describe('governance acknowledgment writes', () => {
     );
   });
 
-  it('rejects a subject that is not an M2 acknowledgment before writing or auditing', () => {
+  it('rejects a subject that is not a recordable acknowledgment, including a passphrase strength override, before writing or auditing', () => {
     const writes = captureWrites();
     const subjects: unknown[] = [
       { kind: 'setup_authority_disclosure' },
       { kind: 'setup_authority_disclosure', explanationTextRevision: 'rev', extra: true },
-      { kind: 'passphrase_strength_override', warningKinds: ['short', 'short'] },
-      { kind: 'passphrase_strength_override', warningKinds: ['unknown'] },
+      { kind: 'passphrase_strength_override', warningKinds: ['short'] },
       { kind: 'recovery_codes_declined', enrollmentAttemptId: '' },
       'authority-explanation.v1',
     ];

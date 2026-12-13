@@ -60,6 +60,26 @@ const addressKey = (address: string): string => {
     .join(':')}::/64`;
 };
 
+const isHttpWhitespace = (character: string | undefined): boolean =>
+  character === ' ' || character === '\t';
+
+function* forwardedHops(fields: readonly string[]): Generator<string, void> {
+  for (let index = fields.length - 1; index >= 0; index -= 1) {
+    const field = fields[index] ?? '';
+    let end = field.length;
+    while (end >= 0) {
+      let hopStart = end;
+      while (hopStart > 0 && field[hopStart - 1] !== ',') hopStart -= 1;
+      let valueStart = hopStart;
+      let valueEnd = end;
+      while (valueStart < valueEnd && isHttpWhitespace(field[valueStart])) valueStart += 1;
+      while (valueStart < valueEnd && isHttpWhitespace(field[valueEnd - 1])) valueEnd -= 1;
+      yield field.slice(valueStart, valueEnd);
+      end = hopStart - 1;
+    }
+  }
+}
+
 export const connectionLimits = (options: {
   readonly limits: RelayLimits;
   readonly trustedProxies: readonly TrustedProxyRange[];
@@ -110,14 +130,11 @@ export const connectionLimits = (options: {
   };
 
   const clientAddress = (request: IncomingMessage): string => {
-    const forwarded = request.headers['x-forwarded-for'];
-    const hops = (Array.isArray(forwarded) ? forwarded.join(',') : (forwarded ?? ''))
-      .split(',')
-      .map((hop) => hop.trim());
+    const hops = forwardedHops(request.headersDistinct['x-forwarded-for'] ?? []);
     let address = request.socket.remoteAddress ?? '';
     while (isTrustedProxy(address)) {
-      const hop = hops.pop();
-      if (hop === undefined || isIP(hop) === 0) break;
+      const { done, value: hop } = hops.next();
+      if (done === true || isIP(hop) === 0 || hop.includes('%')) break;
       address = hop;
     }
     return address;

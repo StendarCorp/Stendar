@@ -47,7 +47,6 @@ export interface EnrollmentCompletionRequest {
   readonly attemptId: string;
   readonly signature: Uint8Array;
   readonly secret: unknown;
-  readonly strengthOverride: boolean;
   readonly routeChoice: 'global' | 'decline';
   readonly recoveryCodeChoice: 'create' | 'decline';
 }
@@ -66,7 +65,6 @@ export interface AuthenticatorRecoveryRequest {
   readonly clientPublicKey: Uint8Array;
   readonly signature: Uint8Array;
   readonly codeSignature: Uint8Array;
-  readonly overrideStrengthWarning: boolean;
 }
 
 export type AuthenticatorRecoveryBeginRequest = Omit<
@@ -185,8 +183,6 @@ const safeRecovery = (result: unknown): unknown => {
     };
   }
   if (record.kind === 'rejected') return { kind: 'rejected', reason: record.reason };
-  if (record.kind === 'strength-warning')
-    return { kind: 'strength-warning', reasons: record.reasons };
   if (record.kind === 'invalid-secret') return { kind: 'invalid-secret', reason: record.reason };
   if (record.kind === 'admission-limited' || record.kind === 'dependency-failure') {
     return { kind: record.kind };
@@ -208,7 +204,6 @@ const completionRequest = (payload: unknown): EnrollmentCompletionRequest | unde
     attemptId,
     signature,
     secret: record.secret,
-    strengthOverride: record.strengthOverride === true,
     routeChoice: record.routeChoice,
     recoveryCodeChoice: record.recoveryCodeChoice,
   };
@@ -267,7 +262,6 @@ const recoveryRequest = (payload: unknown): AuthenticatorRecoveryRequest | undef
     clientPublicKey,
     signature,
     codeSignature,
-    overrideStrengthWarning: record.overrideStrengthWarning === true,
   };
 };
 
@@ -309,7 +303,6 @@ const recoveryBeginRequest = (payload: unknown): AuthenticatorRecoveryBeginReque
     revokedAuthenticatorIds: revoked,
     attemptId,
     clientPublicKey,
-    overrideStrengthWarning: record.overrideStrengthWarning === true,
   };
 };
 

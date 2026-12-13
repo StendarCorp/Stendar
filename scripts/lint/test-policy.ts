@@ -4,6 +4,7 @@ import { importedSourceFile } from './owner-modules.ts';
 import type { Context, Definition, Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
 import {
   binding,
+  calleeName,
   calleePath,
   hasDescendant,
   namedCall,
@@ -772,7 +773,7 @@ function assertsAbsence(assertion: NodeOf<'CallExpression'>, sourceCode: SourceC
   const matcher = matcherOf(assertion);
   const subject = unwrapped(assertion.arguments[0]);
   if (!matcher || !subject) return false;
-  if (namedCall(subject, 'existsSync')) return assertsFalse(matcher);
+  if (namedCall(subject, 'existsSync', sourceCode)) return assertsFalse(matcher);
   const has = inspectionCall(subject, 'Reflect.has');
   if (has) return moduleNamespace(has.arguments[0], sourceCode) && assertsFalse(matcher);
   if (subject.type === 'BinaryExpression' && subject.operator === 'in')
@@ -1113,6 +1114,8 @@ const plugin: Plugin = {
         messages: {
           homeless:
             "Found a child process environment that sets neither HOME nor a spread environment. The child then finds the developer's real home from the account database, outside the temporary home that tests/isolated-home.ts gives the run, and can reach the real Stendar install. Spread isolatedChildEnvironment() from tests/isolated-home.ts into it. A suppression comment is not the fix.",
+          inherited:
+            "Found an object that spreads process.env. A test that hands it to a child process, itself or through a helper, gives the child every variable of the developer's environment, the ones the test never names included. Spread isolatedChildEnvironment() from tests/isolated-home.ts instead, and name beside it the variables the child needs, such as PATH. A suppression comment is not the fix.",
         },
       },
       create(context) {
@@ -1147,8 +1150,17 @@ const plugin: Plugin = {
               (property.computed || nameOrValue(property.key) !== 'HOME'),
           );
         return {
+          ObjectExpression(node) {
+            for (const property of node.properties) {
+              if (
+                property.type === 'SpreadElement' &&
+                calleePath(property.argument) === 'process.env'
+              )
+                context.report({ node: property, messageId: 'inherited' });
+            }
+          },
           CallExpression(node) {
-            if (!childProcessCalls.has(calleePath(node.callee)?.split('.').at(-1))) return;
+            if (!childProcessCalls.has(calleeName(node.callee, context.sourceCode))) return;
             for (const argument of node.arguments) {
               const options = unwrapped(argument);
               if (options?.type !== 'ObjectExpression') continue;

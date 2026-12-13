@@ -353,7 +353,6 @@ export const completionSignature = (
   key: KeyObject,
   attemptId: string,
   passphrase: string,
-  strengthOverride: boolean,
   routeChoice: 'decline' | 'global' = 'decline',
 ): string => {
   const encoded = encodePassphrase(passphrase);
@@ -364,7 +363,6 @@ export const completionSignature = (
       payloadDigest: enrollmentCompletionPayloadDigest({
         attemptId,
         normalizedPassphrase: encoded.bytes,
-        strengthOverride,
         routeChoice,
         recoveryCodeChoice: 'decline',
       }),
@@ -609,7 +607,7 @@ export const authenticateHuman = async (
     method: 'identity.enrollment.complete',
     payload: {
       attemptId,
-      signature: completionSignature(enrolledKey.privateKey, attemptId, secret, false, routeChoice),
+      signature: completionSignature(enrolledKey.privateKey, attemptId, secret, routeChoice),
       secret,
       routeChoice,
       recoveryCodeChoice: 'decline',

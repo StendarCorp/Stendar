@@ -16,6 +16,7 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import rootConfig from '../../tests/integration/vitest.config.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import {
   readIntegrationSelection,
   rootTestArguments,
@@ -24,6 +25,15 @@ import {
   turboArguments,
 } from '../ci/select-scope.ts';
 import type { RootTestSelection } from '../ci/select-scope.ts';
+
+const selectionEnvironment = () => ({
+  ...isolatedChildEnvironment(),
+  PATH: process.env.PATH,
+  NODE_OPTIONS: process.env.NODE_OPTIONS,
+  COREPACK_ENABLE_NETWORK: '0',
+  TURBO_TELEMETRY_DISABLED: '1',
+  TURBO_NO_UPDATE_NOTIFIER: '1',
+});
 
 const packages = [
   { name: '@stendar/core', path: 'sdk/core' },
@@ -89,13 +99,7 @@ describe('CI selection preserves checks for shared inputs', () => {
           cwd,
           encoding: 'utf8',
           env: {
-            PATH: process.env.PATH,
-            HOME: process.env.HOME,
-            COREPACK_HOME: process.env.COREPACK_HOME,
-            COREPACK_ENABLE_NETWORK: '0',
-            NODE_OPTIONS: process.env.NODE_OPTIONS,
-            TURBO_TELEMETRY_DISABLED: '1',
-            TURBO_NO_UPDATE_NOTIFIER: '1',
+            ...selectionEnvironment(),
             GITHUB_EVENT_NAME: event,
             TURBO_SCM_BASE: baseCommit,
             TURBO_SCM_HEAD: headCommit,
@@ -114,7 +118,7 @@ describe('CI selection preserves checks for shared inputs', () => {
     const output = execFileSync(process.execPath, [script, '--docs-contracts'], {
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...selectionEnvironment(),
         GITHUB_EVENT_NAME: 'merge_group',
         TURBO_SCM_BASE: '',
         TURBO_SCM_HEAD: '',
@@ -153,8 +157,7 @@ describe('CI selection preserves checks for shared inputs', () => {
           cwd,
           encoding: 'utf8',
           env: {
-            ...process.env,
-            COREPACK_ENABLE_NETWORK: '0',
+            ...selectionEnvironment(),
             pnpm_config_verify_deps_before_run: 'false',
             GITHUB_EVENT_NAME: 'pull_request',
             TURBO_SCM_BASE: git('rev-parse', 'HEAD^'),
@@ -408,7 +411,7 @@ describe('CI selection preserves checks for shared inputs', () => {
 const selection = {
   testPrefixes: ['tests/integration/coinbase-exchange-'],
   fastLane: {
-    needsBuild: ['tests/integration/packed-install-launch.test.ts'],
+    needsBuild: ['tests/integration/release-tarball.test.ts'],
     slowLaneOnly: ['tests/integration/squashed-tree.test.ts'],
     readers: [
       {
@@ -447,7 +450,7 @@ const alwaysExcluded = [
   '--exclude',
   'tests/integration/coinbase-exchange-*',
   '--exclude',
-  'tests/integration/packed-install-launch.test.ts',
+  'tests/integration/release-tarball.test.ts',
   '--exclude',
   'tests/integration/squashed-tree.test.ts',
 ];

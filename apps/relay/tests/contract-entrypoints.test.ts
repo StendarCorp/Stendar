@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
-import { openPeer, pairing } from './relay-harness.js';
+import { openPeer, pairing, testEdgeSecret } from './relay-harness.js';
 
 const bin = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'main.js');
 
@@ -33,7 +33,7 @@ afterEach(() => {
 
 const launch = (environment: Record<string, string>): RelayProcess => {
   const child = spawn(process.execPath, [bin], {
-    env: { ...isolatedChildEnvironment(), ...environment },
+    env: { ...isolatedChildEnvironment(), RELAY_EDGE_SECRET: testEdgeSecret, ...environment },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   children.push(child);
@@ -97,6 +97,22 @@ describe('stendar-relay executable', () => {
     expect(relay.lines().map((line) => line.msg)).toEqual(['relay could not start']);
     expect(JSON.stringify(relay.lines())).not.toContain(secret);
   }, 30_000);
+
+  it.each([
+    { reason: 'a line break', secret: `${testEdgeSecret}\nfixture` },
+    { reason: 'an oversized value', secret: testEdgeSecret.padEnd(1_025, 'x') },
+  ])(
+    'refuses to start when the edge setting has $reason without logging the value',
+    async ({ secret }) => {
+      const relay = launch({ RELAY_EDGE_SECRET: secret });
+      expect(await relay.exited).toBe(1);
+      const lines = relay.lines();
+      expect(lines.map((line) => line.msg)).toEqual(['relay could not start']);
+      expect(lines[0]?.context.reason).toContain('RELAY_EDGE_SECRET');
+      expect(JSON.stringify(lines)).not.toContain(testEdgeSecret);
+    },
+    30_000,
+  );
 
   it('reports a port it cannot listen on by its error code, without the address', async () => {
     const holder = launch({ STENDAR_RELAY_PORT: '0' });

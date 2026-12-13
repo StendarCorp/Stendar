@@ -9,6 +9,7 @@ import {
   createTypeScriptImportResolver,
   resolveTypeScriptImports,
 } from './typescript-import-resolver.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { matching } from '../../tests/matchers.js';
 
 const repositories: string[] = [];
@@ -70,7 +71,7 @@ if (!names.has('writeRecord')) {
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
       encoding: 'utf8',
       timeout: 20_000,
-      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=96' },
+      env: { ...isolatedChildEnvironment(), NODE_OPTIONS: '--max-old-space-size=96' },
     });
 
     expect(result.status, result.stderr).toBe(0);
@@ -119,7 +120,7 @@ for (const name of packages) {
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
       encoding: 'utf8',
       timeout: 20_000,
-      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=192' },
+      env: { ...isolatedChildEnvironment(), NODE_OPTIONS: '--max-old-space-size=192' },
     });
 
     expect(result.status, result.stderr).toBe(0);
@@ -162,7 +163,7 @@ for (const file of files) {
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
       encoding: 'utf8',
       timeout: 20_000,
-      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=192' },
+      env: { ...isolatedChildEnvironment(), NODE_OPTIONS: '--max-old-space-size=192' },
     });
 
     expect(result.status, result.stderr).toBe(0);
@@ -212,7 +213,7 @@ if (JSON.stringify(found) !== JSON.stringify(expected)) {
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
       encoding: 'utf8',
       timeout: 20_000,
-      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=192' },
+      env: { ...isolatedChildEnvironment(), NODE_OPTIONS: '--max-old-space-size=192' },
     });
 
     expect(result.status, result.stderr).toBe(0);

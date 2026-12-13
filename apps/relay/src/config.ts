@@ -1,3 +1,4 @@
+import { validateHeaderValue } from 'node:http';
 import { isIP } from 'node:net';
 
 export type RelayAdmission =
@@ -26,6 +27,7 @@ export interface TrustedProxyRange {
 export interface RelayConfig {
   readonly host: string;
   readonly port: number;
+  readonly edgeSecret: string;
   readonly admission: RelayAdmission;
   readonly pageDirectory: string | undefined;
   readonly trustedProxies: readonly TrustedProxyRange[];
@@ -35,6 +37,29 @@ export interface RelayConfig {
 export class RelayConfigError extends Error {
   public override readonly name = 'RelayConfigError';
 }
+
+export const RELAY_EDGE_HEADER = 'x-relay-edge-secret';
+const EDGE_SECRET_MAXIMUM_BYTES = 1_024;
+
+export const requireRelayEdgeSecret = (secret: unknown): string => {
+  if (typeof secret !== 'string' || secret.trim() === '') {
+    throw new RelayConfigError('RELAY_EDGE_SECRET must be configured.');
+  }
+  if (/^[ \t]|[ \t]$/u.test(secret)) {
+    throw new RelayConfigError('RELAY_EDGE_SECRET must not start or end with HTTP whitespace.');
+  }
+  try {
+    validateHeaderValue(RELAY_EDGE_HEADER, secret);
+  } catch {
+    throw new RelayConfigError('RELAY_EDGE_SECRET must be a valid HTTP header value.');
+  }
+  if (Buffer.byteLength(secret, 'latin1') > EDGE_SECRET_MAXIMUM_BYTES) {
+    throw new RelayConfigError(
+      `RELAY_EDGE_SECRET must hold at most ${String(EDGE_SECRET_MAXIMUM_BYTES)} bytes.`,
+    );
+  }
+  return secret;
+};
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -172,5 +197,6 @@ export const parseRelayConfig = (environment: Environment): RelayConfig => {
         maximum: MEMORY_LIMIT_MAXIMUM_BYTES,
       }),
     },
+    edgeSecret: requireRelayEdgeSecret(setting(environment, 'RELAY_EDGE_SECRET')),
   };
 };

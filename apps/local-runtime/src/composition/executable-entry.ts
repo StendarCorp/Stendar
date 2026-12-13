@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as dns from 'node:dns';
+import { addAbortListener } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,7 @@ import {
   type LogErrorTag,
 } from '@stendar/control/resources';
 import { runUntilTermination } from '@stendar/control/resources/termination';
+import { programLayout } from '@stendar/control/resources/packaged';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
 import {
@@ -138,11 +140,13 @@ export const logDaemonFailure = (logger: RuntimeLogger, cause: unknown): void =>
   });
 };
 
+const exitAfterReporting = (logger: RuntimeLogger, cause: unknown): never => {
+  logDaemonFailure(logger, cause);
+  process.exit(1);
+};
+
 export const reportUncaughtFailures = (logger: RuntimeLogger): void => {
-  process.on('uncaughtException', (cause) => {
-    logDaemonFailure(logger, cause);
-    process.exit(1);
-  });
+  process.on('uncaughtException', (cause) => exitAfterReporting(logger, cause));
 };
 
 export const daemonExitStatus = (cause: unknown): number =>
@@ -174,7 +178,8 @@ export const runExecutableEntry = async (
       resume(Effect.void);
       return;
     }
-    signal.addEventListener('abort', () => resume(Effect.void), { once: true });
+    const stopping = addAbortListener(signal, () => resume(Effect.void));
+    return Effect.sync(() => stopping[Symbol.dispose]());
   });
   try {
     await Effect.runPromise(
@@ -198,18 +203,20 @@ export const runExecutableEntry = async (
 export const runDaemonProcess = (
   input: { readonly clock?: ClockReadings; readonly daemon?: DaemonAssembly } = {},
 ): Promise<never> => {
-  reportUncaughtFailures(
-    createDaemonLogger({
-      env: process.env,
-      platform: process.platform,
-      descriptor: process.stderr.fd,
-    }),
-  );
+  const logger = createDaemonLogger({
+    env: process.env,
+    platform: process.platform,
+    descriptor: process.stderr.fd,
+  });
+  reportUncaughtFailures(logger);
   return runUntilTermination((signal) =>
     runExecutableEntry({ signal, clock: input.clock, daemon: input.daemon }),
-  );
+  ).catch((cause: unknown) => exitAfterReporting(logger, cause));
 };
 
-if (isDirectExecutableEntry({ moduleUrl: import.meta.url, invokedPath: process.argv[1] })) {
-  await runDaemonProcess();
+if (
+  programLayout.kind === 'source' &&
+  isDirectExecutableEntry({ moduleUrl: import.meta.url, invokedPath: process.argv[1] })
+) {
+  void runDaemonProcess();
 }

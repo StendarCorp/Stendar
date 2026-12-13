@@ -599,6 +599,23 @@ describe('a bounded read of piped input', () => {
     });
   });
 
+  it('abandons the read and leaves the input unread when its signal had aborted before the read began', async () => {
+    const stream = new PassThrough();
+
+    const reading = readBounded(stream, 64, AbortSignal.abort());
+    stream.end(Buffer.from('typed-ahead'));
+    const read = await reading.then(
+      (bytes) => ({ kind: 'read', text: bytes.toString('utf8') }),
+      (cause: unknown) => ({ kind: 'abandoned', message: String(cause) }),
+    );
+
+    expect({ read, unread: stream.readableLength, listeners: listening(stream) }).toEqual({
+      read: { kind: 'abandoned', message: 'Error: the read was abandoned' },
+      unread: 'typed-ahead'.length,
+      listeners: noListeners,
+    });
+  });
+
   it('stops listening to the stream and its signal once the stream ends', async () => {
     const stream = new PassThrough();
     const controller = new AbortController();

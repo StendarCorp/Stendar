@@ -138,9 +138,6 @@ await Effect.runPromise(
             record,
           });
         },
-        recordAcknowledgment: () => {
-          throw new Error('the crash recovery raises no strength warning');
-        },
       });
       const { privateKey, publicKey } = generateKeyPairSync('ed25519');
       const clientPublicKey = rawPublicKey(publicKey);

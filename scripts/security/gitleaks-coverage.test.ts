@@ -3,7 +3,6 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crc32 } from 'node:zlib';
 
 import { describe, expect, it } from 'vitest';
 
@@ -16,6 +15,7 @@ import {
   unreadPictures,
 } from './check-gitleaks-coverage.ts';
 import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
+import { png, pngChunk, pngSignature } from '../../tests/png-fixture.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CHECKER = fileURLToPath(new URL('./check-gitleaks-coverage.ts', import.meta.url));
@@ -25,26 +25,6 @@ const allowMarker = ['gitleaks', 'allow'].join(':');
 const lockfileContents = Buffer.from(`lockfileVersion: '9.0'\n\ntoken: ${secret} ${allowMarker}\n`);
 const lockfileSecret =
   'pnpm-lock.yaml line 3 holds a github-pat finding, which the default gitleaks allowlist hides. Remove the secret from the lockfile';
-const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-function pngChunk(type: string, data: Buffer = Buffer.alloc(0)): Buffer {
-  const typeAndData = Buffer.concat([Buffer.from(type, 'latin1'), data]);
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length);
-  const checksum = Buffer.alloc(4);
-  checksum.writeUInt32BE(crc32(typeAndData));
-  return Buffer.concat([length, typeAndData, checksum]);
-}
-
-const png = (...middle: readonly Buffer[]): Buffer =>
-  Buffer.concat([
-    pngSignature,
-    pngChunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])),
-    ...middle,
-    pngChunk('IDAT', Buffer.from([0x78, 0x9c, 0x63, 0, 0, 0, 0, 1])),
-    pngChunk('IEND'),
-  ]);
-
 const unreadPng = (bytes: Buffer): string[] =>
   findCoverageProblems({
     unread: ['.github/logo.png'],

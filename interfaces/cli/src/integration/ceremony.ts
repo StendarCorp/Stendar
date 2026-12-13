@@ -14,7 +14,6 @@ import {
   enrollmentCancelSigningBytes,
   enrollmentCompletionSigningBytes,
   enrollmentReceiptSigningBytes,
-  enrollmentPassphraseStrengthFindings,
 } from '@stendar/control/identity/enrollment/assembly';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
@@ -82,6 +81,7 @@ import {
   beginChange,
   type ChangeInFlight,
   type InvocationOutcomeUnknown,
+  recoveryCodesInLostAnswer,
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId, withoutRejectedHumanId } from './enrolled-human.js';
 import {
@@ -99,7 +99,6 @@ import {
   wslKeepAliveGuidance,
 } from './host-platform.js';
 import {
-  acceptLoginPassphraseFlag,
   aiClientMarkerSet,
   loginPassphraseRefusals,
   markerGate,
@@ -138,7 +137,6 @@ import {
 import { joined, joinedWith, literal } from './terminal-terms.js';
 import {
   cancelledAnswerMessage,
-  nothingReadAtTheTerminal,
   nothingReadBeforeThePrompt,
   refusalAfterAnyProtectedRead,
   refusalAfterProtectedRead,
@@ -149,7 +147,7 @@ import {
   type SettledSecretRead,
 } from './secret-input.js';
 import type { ProcessSessionKey } from './session-key.js';
-import { executeSystemSetup, installationProfileOf } from './system-install.js';
+import { executeSystemSetup, installationProfileOf, type SetupRun } from './system-install.js';
 import { readUnlockPassphrase, type UnlockPassphraseRead } from './unlock-passphrase.js';
 
 const authorityExplanation = `Initial authority is the grant approval_routing:manage on the global scope. Enrollment does not add financial permissions. Otherwise unmatched approval requests reach this human only when the global route is accepted. Explanation ${SETUP_AUTHORITY_EXPLANATION_REVISION}.`;
@@ -226,7 +224,6 @@ const choice = <T extends string>(
 
 const routeChoices = ['global', 'decline'] as const;
 const recoveryChoices = ['create', 'decline'] as const;
-const overrideChoices = ['accept', 'decline'] as const;
 
 interface SetupChoices {
   readonly route: (typeof routeChoices)[number];
@@ -295,7 +292,6 @@ const completionSignature = (input: {
   readonly key: ProcessSessionKey;
   readonly attemptId: string;
   readonly secret: string;
-  readonly strengthOverride: boolean;
   readonly routeChoice: 'global' | 'decline';
   readonly recoveryCodeChoice: 'create' | 'decline';
 }): { readonly signature: string } | { readonly message: string } => {
@@ -308,7 +304,6 @@ const completionSignature = (input: {
       payloadDigest: enrollmentCompletionPayloadDigest({
         attemptId: input.attemptId,
         normalizedPassphrase: encoded.bytes,
-        strengthOverride: input.strengthOverride,
         routeChoice: input.routeChoice,
         recoveryCodeChoice: input.recoveryCodeChoice,
       }),
@@ -341,23 +336,77 @@ const rememberClient = (configDirectory: string, record: EnrollmentClientRecord)
   writeEnrollmentClient(configDirectory, record);
 };
 
-const printReceipt = (input: {
+type ReceiptOutput = {
   readonly runtime: IntegrationRuntime;
   readonly requestId: string;
   readonly configDirectory: string;
   readonly attemptId: string;
   readonly payload: Record<string, unknown>;
-}): number | undefined => {
-  const parsed = receiptResult(input.payload);
-  if (parsed === undefined) return undefined;
-  showRecoveryCodes(input.runtime, input.payload);
+};
+
+const rememberReceipt = (
+  input: ReceiptOutput,
+  parsed: NonNullable<ReturnType<typeof receiptResult>>,
+): void => {
   rememberClient(input.configDirectory, {
     version: 'enrollment-client.v1',
     attemptId: input.attemptId,
     ...(parsed.humanId === undefined ? {} : { humanId: parsed.humanId }),
     receipt: parsed.receipt,
   });
+};
+
+const printReceipt = (input: ReceiptOutput): number | undefined => {
+  const parsed = receiptResult(input.payload);
+  if (parsed === undefined) return undefined;
+  showRecoveryCodes(input.runtime, input.payload);
+  rememberReceipt(input, parsed);
   return succeed(input.runtime, input.requestId, parsed.receipt, 'Enrolled.');
+};
+
+const unseenRecoveryCodes = `Enrollment completed, but ${recoveryCodesInLostAnswer} Those codes were never shown, and the set stays active until you replace it.`;
+
+const createdCodesNotHeld = (receipt: unknown, payload: Record<string, unknown>): boolean =>
+  isRecord(receipt) &&
+  isRecord(receipt.recoveryCodes) &&
+  receipt.recoveryCodes.kind === 'created' &&
+  !(Array.isArray(payload.recoveryCodes) && payload.recoveryCodes.length > 0);
+
+type UnseenRecoveryCodes = {
+  readonly kind: 'recovery-codes-not-shown';
+  readonly requestId: string;
+  readonly failureCode: 'recovery_codes_not_shown' | 'enrollment_record_unwritable';
+  readonly message: string;
+};
+
+type SetupEnd = number | UnseenRecoveryCodes;
+
+const unwritableRecordStep = (configDirectory: string, cause: unknown, again: SetupAgain): string =>
+  `The enrollment record ${enrollmentClientPath(configDirectory)} could not be written${errnoSuffix(cause)}. Repair or remove it, then run \`${again.setup}\` again.`;
+
+const unseenRecoveryCodesEnd = (
+  input: ReceiptOutput,
+  parsed: NonNullable<ReturnType<typeof receiptResult>>,
+  again: SetupAgain,
+): UnseenRecoveryCodes => {
+  const end = { kind: 'recovery-codes-not-shown', requestId: input.requestId } as const;
+  try {
+    rememberReceipt(input, parsed);
+  } catch (cause) {
+    return {
+      ...end,
+      failureCode: 'enrollment_record_unwritable',
+      message: `${unwritableRecordStep(input.configDirectory, cause, again)} ${unseenRecoveryCodes}`,
+    };
+  }
+  return { ...end, failureCode: 'recovery_codes_not_shown', message: unseenRecoveryCodes };
+};
+
+const printCompletion = (input: ReceiptOutput, again: SetupAgain): SetupEnd | undefined => {
+  const parsed = receiptResult(input.payload);
+  if (parsed === undefined) return undefined;
+  if (!createdCodesNotHeld(parsed.receipt, input.payload)) return printReceipt(input);
+  return unseenRecoveryCodesEnd(input, parsed, again);
 };
 
 const readReceipt = async (input: {
@@ -499,12 +548,7 @@ export interface SetupAgain {
 
 export type SetupAgainInput = Pick<
   SetupCommand,
-  | 'route'
-  | 'recoveryCodes'
-  | 'unlockSource'
-  | 'unlockSecretFd'
-  | 'acceptLoginPassphrase'
-  | 'acceptUnlockPassphrase'
+  'route' | 'recoveryCodes' | 'unlockSource' | 'unlockSecretFd'
 > &
   Pick<PreparedCommand, 'secretFd' | 'automation'>;
 
@@ -524,8 +568,6 @@ export const setupAgainFor = (profile: 'user' | 'system', given: SetupAgainInput
       ...(given.recoveryCodes === undefined ? [] : ['--recovery-codes', given.recoveryCodes]),
       ...(profile === 'system' ? ['--system'] : []),
       ...(given.unlockSource === undefined ? [] : ['--unlock-source', given.unlockSource]),
-      ...(given.acceptLoginPassphrase ? ['--accept-login-passphrase'] : []),
-      ...(given.acceptUnlockPassphrase ? ['--accept-unlock-passphrase'] : []),
       ...descriptorOption('--secret-fd', given.secretFd, 'passphrase fd'),
       ...descriptorOption('--unlock-secret-fd', given.unlockSecretFd, 'unlock fd'),
       ...(given.automation ? ['--automation'] : []),
@@ -544,8 +586,6 @@ const setupAgainOf = (runtime: IntegrationRuntime, prepared: PreparedCommand): S
           recoveryCodes: undefined,
           unlockSource: undefined,
           unlockSecretFd: undefined,
-          acceptLoginPassphrase: false,
-          acceptUnlockPassphrase: false,
           secretFd: prepared.secretFd,
           automation: prepared.automation,
         },
@@ -638,7 +678,7 @@ const answerSettledEnrollment = (input: {
       return reportCommandFailure(
         runtime,
         integrationExitCodes.rejection,
-        `The enrollment record ${enrollmentClientPath(input.configDirectory)} could not be written${errnoSuffix(restored.cause)}. Repair or remove it, then run \`${input.again.setup}\` again.`,
+        unwritableRecordStep(input.configDirectory, restored.cause, input.again),
         { requestId, failureCode: 'enrollment_record_unwritable' },
       );
     }
@@ -657,8 +697,30 @@ const answerSettledEnrollment = (input: {
   return undefined;
 };
 
-const setupSucceeded = (exit: Exit.Exit<number, unknown>): boolean =>
-  Exit.isSuccess(exit) && exit.value === integrationExitCodes.success;
+const enrollmentCompleted = (end: SetupEnd): boolean =>
+  typeof end !== 'number' || end === integrationExitCodes.success;
+
+const setupSucceeded = (exit: Exit.Exit<SetupEnd, unknown>): boolean =>
+  Exit.isSuccess(exit) && enrollmentCompleted(exit.value);
+
+const setupRunOf = (runtime: IntegrationRuntime, end: SetupEnd): SetupRun => {
+  if (typeof end !== 'number') {
+    return {
+      kind: 'completed',
+      beforeFailure: () => {
+        runtime.stderr.write(`${end.message}\n`);
+      },
+      finish: () =>
+        reportCommandFailure(runtime, integrationExitCodes.rejection, end.message, {
+          requestId: end.requestId,
+          failureCode: end.failureCode,
+        }),
+    };
+  }
+  return end === integrationExitCodes.success
+    ? { kind: 'completed', finish: () => end, beforeFailure: () => undefined }
+    : { kind: 'stopped', exitCode: end };
+};
 
 const stopUnenrolledDaemon = (
   runtime: IntegrationRuntime,
@@ -982,67 +1044,6 @@ const encodableSetupPassphrase =
     });
   };
 
-const passphraseStrengthSubject = {
-  heading: 'Login passphrase',
-  noun: 'login passphrase',
-  flag: acceptLoginPassphraseFlag,
-} as const;
-
-const unlockPassphraseStrengthSubject = {
-  heading: 'Unlock passphrase',
-  noun: 'unlock passphrase',
-  flag: '--accept-unlock-passphrase',
-} as const;
-
-const strengthWarningRefusal = (input: {
-  readonly runtime: IntegrationRuntime;
-  readonly subject: typeof passphraseStrengthSubject | typeof unlockPassphraseStrengthSubject;
-  readonly listed: string;
-  readonly accepted: boolean;
-}): Effect.Effect<SettledRefusal | undefined> =>
-  Effect.gen(function* () {
-    const { runtime, subject, listed } = input;
-    const warning = `${subject.heading} strength warning: ${listed}.\n`;
-    const readable = nothingReadAtTheTerminal({ stdinIsTTY: runtime.stdinIsTTY });
-    if (input.accepted || readable !== 'can-read') runtime.stderr.write(warning);
-    if (input.accepted) return undefined;
-    if (readable !== 'can-read') {
-      return refusedWithNothingUnread({
-        nothingUnread: readable,
-        message: `The ${subject.noun} was refused (${listed}). Pass ${subject.flag} to keep it.`,
-      });
-    }
-    const override = yield* readChoice(
-      runtime,
-      `${warning}Use this ${subject.noun} anyway? [accept/decline] `,
-      overrideChoices,
-    );
-    if (typeof override !== 'string') return override;
-    if (override === 'accept') return undefined;
-    return yield* refusalAfterProtectedRead({
-      stream: runtime.stdin,
-      text: {
-        refused: `The ${subject.noun} was refused (${listed}).`,
-        cancelled: cancelledAnswerMessage,
-      },
-    });
-  });
-
-const unlockStrengthRefusal = (input: {
-  readonly runtime: IntegrationRuntime;
-  readonly unlock: string;
-  readonly acceptUnlockPassphrase: boolean;
-}): Effect.Effect<SettledRefusal | undefined> => {
-  const reasons = enrollmentPassphraseStrengthFindings(input.unlock.normalize('NFKC'));
-  if (reasons.length === 0) return Effect.succeed(undefined);
-  return strengthWarningRefusal({
-    runtime: input.runtime,
-    subject: unlockPassphraseStrengthSubject,
-    listed: reasons.join(', '),
-    accepted: input.acceptUnlockPassphrase,
-  });
-};
-
 interface SetupPassphraseReads {
   readonly unlock: (unlockSecretFd: number | undefined) => Effect.Effect<UnlockPassphraseRead>;
   readonly login: () => Effect.Effect<SettledSecretRead>;
@@ -1080,7 +1081,6 @@ const setupPassphraseReads = (
 interface SecretsBeforeDaemonStart {
   readonly runtime: IntegrationRuntime;
   readonly unlockSecretFd: number | undefined;
-  readonly acceptUnlockPassphrase: boolean;
   readonly firstStart: () => boolean;
   readonly reads: SetupPassphraseReads;
   readonly keepUnlockDigest: (digest: Buffer) => void;
@@ -1109,14 +1109,7 @@ const checkUnlockThenReadLogin = (
 ): Effect.Effect<UnlockPassphraseRead> =>
   Effect.gen(function* () {
     const { runtime } = input;
-    const unlockText = unlock.bytes.toString('utf8');
-    const strengthRefusal = yield* unlockStrengthRefusal({
-      runtime,
-      unlock: unlockText,
-      acceptUnlockPassphrase: input.acceptUnlockPassphrase,
-    });
-    if (strengthRefusal !== undefined) return strengthRefusal;
-    const unlockDigest = normalizedDigest(unlockText);
+    const unlockDigest = normalizedDigest(unlock.bytes.toString('utf8'));
     input.keepUnlockDigest(unlockDigest);
     if (!input.firstStart()) return unlock;
     const secret = yield* input.reads.login();
@@ -1135,7 +1128,7 @@ const executeSetup = (
   runtime: IntegrationRuntime,
   prepared: PreparedCommand,
   key: ProcessSessionKey | undefined,
-): Effect.Effect<number, unknown> => {
+): Effect.Effect<SetupRun, unknown> => {
   let unlockDigest: Buffer | undefined;
   let passphraseReadBeforeStart: SetupSecret | undefined;
   let spawnedDaemon = false;
@@ -1152,7 +1145,6 @@ const executeSetup = (
         'Setup requires a process key.',
       );
     }
-    const acceptLoginPassphrase = prepared.command.acceptLoginPassphrase;
     const again = setupAgainOf(runtime, prepared);
     const endpoint = endpointOf(runtime);
     const layout = layoutOf(runtime);
@@ -1187,10 +1179,7 @@ const executeSetup = (
         configDirectory: layout.configDirectory,
       });
     }
-    if (
-      (prepared.command.acceptUnlockPassphrase || prepared.command.unlockSecretFd !== undefined) &&
-      !prepared.automation
-    ) {
+    if (prepared.command.unlockSecretFd !== undefined && !prepared.automation) {
       return fail(
         runtime,
         integrationExitCodes.rejection,
@@ -1238,7 +1227,6 @@ const executeSetup = (
       readUnlockPassphrase: readSecretsBeforeDaemonStart({
         runtime,
         unlockSecretFd: prepared.command.unlockSecretFd,
-        acceptUnlockPassphrase: prepared.command.acceptUnlockPassphrase,
         firstStart: () => !existsSync(layout.trustRecordPath),
         reads,
         keepUnlockDigest: (digest) => {
@@ -1345,7 +1333,6 @@ const executeSetup = (
       configDirectory: layout.configDirectory,
       attemptId,
       choices,
-      acceptLoginPassphrase,
       unlockDigest,
       passphraseReadBeforeStart,
       readLogin: reads.login,
@@ -1376,6 +1363,7 @@ const executeSetup = (
       }),
     ),
     exitingOnTermination,
+    Effect.map((end) => setupRunOf(runtime, end)),
   );
 };
 
@@ -1387,12 +1375,11 @@ const completeAdmittedAttempt = (input: {
   readonly configDirectory: string;
   readonly attemptId: string;
   readonly choices: SetupChoices;
-  readonly acceptLoginPassphrase: boolean;
   readonly unlockDigest: Buffer | undefined;
   readonly passphraseReadBeforeStart: SetupSecret | undefined;
   readonly readLogin: () => Effect.Effect<SettledSecretRead>;
   readonly again: SetupAgain;
-}): Effect.Effect<number, unknown> =>
+}): Effect.Effect<SetupEnd, unknown> =>
   Effect.gen(function* () {
     const {
       runtime,
@@ -1402,7 +1389,6 @@ const completeAdmittedAttempt = (input: {
       configDirectory,
       attemptId,
       choices,
-      acceptLoginPassphrase,
       unlockDigest,
       again,
     } = input;
@@ -1422,14 +1408,13 @@ const completeAdmittedAttempt = (input: {
     return yield* Effect.ensuring(
       Effect.gen(function* () {
         let sentEnrollment: ChangeInFlight | undefined;
-        const completeOnce = (strengthOverride: boolean) => {
+        const completeOnce = () => {
           sentEnrollment = undefined;
           return secret.reveal((text) => {
             const signed = completionSignature({
               key,
               attemptId,
               secret: text,
-              strengthOverride,
               routeChoice: choices.route,
               recoveryCodeChoice: choices.recoveryCodes,
             });
@@ -1446,14 +1431,13 @@ const completeAdmittedAttempt = (input: {
                 attemptId,
                 signature: signed.signature,
                 secret: text,
-                strengthOverride,
                 routeChoice: choices.route,
                 recoveryCodeChoice: choices.recoveryCodes,
               },
             });
           });
         };
-        const completeOrReceipt = (strengthOverride: boolean) =>
+        const completeOrReceipt = () =>
           Effect.tryPromise({
             catch: (cause) => cause,
             try: async (): Promise<
@@ -1464,7 +1448,7 @@ const completeAdmittedAttempt = (input: {
               | { readonly kind: 'unknown'; readonly unknown: InvocationOutcomeUnknown }
             > => {
               try {
-                return { kind: 'answered', answer: await completeOnce(strengthOverride) };
+                return { kind: 'answered', answer: await completeOnce() };
               } catch (cause) {
                 if (cause instanceof TerminationReceived) throw cause;
                 const unknown = sentEnrollment?.lostAfter(cause);
@@ -1498,54 +1482,25 @@ const completeAdmittedAttempt = (input: {
         const matchesUnlock = (candidate: Record<string, unknown> | undefined): boolean =>
           candidate?.kind === 'rejected' &&
           candidate.reason === ENROLLMENT_MATCHES_UNLOCK_PASSPHRASE;
-        const completed = yield* completeOrReceipt(false);
+        const completed = yield* completeOrReceipt();
         if (completed.kind === 'unknown') return lostCompletion(completed.unknown);
         const payload = isRecord(completed.answer.payload) ? completed.answer.payload : undefined;
         if (matchesUnlock(payload)) return refuseAsUnlockPassphrase();
-        if (payload?.kind === 'strength-warning') {
-          const reasons = Array.isArray(payload.reasons) ? payload.reasons.join(', ') : 'weak';
-          const refusal = yield* strengthWarningRefusal({
-            runtime,
-            subject: passphraseStrengthSubject,
-            listed: reasons,
-            accepted: acceptLoginPassphrase,
-          });
-          if (refusal !== undefined) {
-            return fail(runtime, integrationExitCodes.rejection, requestId, refusal.message);
-          }
-          const overridden = yield* completeOrReceipt(true);
-          if (overridden.kind === 'unknown') return lostCompletion(overridden.unknown);
-          const overriddenPayload = isRecord(overridden.answer.payload)
-            ? overridden.answer.payload
-            : undefined;
-          if (matchesUnlock(overriddenPayload)) return refuseAsUnlockPassphrase();
-          const printed =
-            overriddenPayload === undefined
-              ? undefined
-              : printReceipt({
-                  runtime,
-                  requestId,
-                  configDirectory,
-                  attemptId,
-                  payload: overriddenPayload,
-                });
-          return (
-            printed ??
-            fail(runtime, integrationExitCodes.rejection, requestId, 'Enrollment did not complete.')
-          );
-        }
         if (
           payload?.kind === 'receipt' ||
           payload?.kind === 'enrolled' ||
           payload?.kind === 'already-completed'
         ) {
-          const printed = printReceipt({
-            runtime,
-            requestId,
-            configDirectory,
-            attemptId,
-            payload: payload.kind === 'receipt' && isRecord(payload.receipt) ? payload : payload,
-          });
+          const printed = printCompletion(
+            {
+              runtime,
+              requestId,
+              configDirectory,
+              attemptId,
+              payload,
+            },
+            again,
+          );
           if (printed !== undefined) return printed;
         }
         const reason =
@@ -1863,17 +1818,13 @@ const executeSameAccountSetup = (
         `Install profile: ${profileLabels[step.profile]}.`,
       );
     }
-    const code = yield* executeSetup(runtime, prepared, key);
+    const run = yield* executeSetup(runtime, prepared, key);
+    if (run.kind === 'stopped') return run.exitCode;
     const receipt = prepared.command.kind === 'setup' && prepared.command.receipt;
-    if (
-      step.profile === 'agent-computer' &&
-      step.fresh &&
-      !receipt &&
-      code === integrationExitCodes.success
-    ) {
+    if (step.profile === 'agent-computer' && step.fresh && !receipt) {
       runtime.stderr.write(`${agentComputerApprovalNotice}\n`);
     }
-    return code;
+    return run.finish();
   });
 
 const executeSetupForProfile = (

@@ -22,10 +22,12 @@
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.3.0",
+    "@stendar/cli": "workspace:*",
     "@stendar/client-protocol": "workspace:*",
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
     "@stendar/paired-phone-protocol": "workspace:*",
+    "@stendar/provider-coinbase": "workspace:*",
     "@stendar/relay": "workspace:*",
     "@stendar/relay-channel": "workspace:*",
     "@stendar/relay-protocol": "workspace:*",

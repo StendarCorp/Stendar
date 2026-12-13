@@ -132,8 +132,6 @@ const commandOptions = (
   readonly for?: string | undefined;
   readonly route?: string | undefined;
   readonly recoveryCodes?: string | undefined;
-  readonly acceptLoginPassphrase?: boolean | undefined;
-  readonly acceptUnlockPassphrase?: boolean | undefined;
   readonly unlockSecretFd?: string | undefined;
   readonly receipt?: boolean | undefined;
   readonly attempt?: string | undefined;
@@ -159,8 +157,6 @@ const commandOptions = (
     for: optionalString(Reflect.get(value, 'for')),
     route: optionalString(Reflect.get(value, 'route')),
     recoveryCodes: optionalString(Reflect.get(value, 'recoveryCodes')),
-    acceptLoginPassphrase: optionalBoolean(Reflect.get(value, 'acceptLoginPassphrase')),
-    acceptUnlockPassphrase: optionalBoolean(Reflect.get(value, 'acceptUnlockPassphrase')),
     unlockSecretFd: optionalString(Reflect.get(value, 'unlockSecretFd')),
     receipt: optionalBoolean(Reflect.get(value, 'receipt')),
     attempt: optionalString(Reflect.get(value, 'attempt')),
@@ -509,8 +505,6 @@ export const registerIntegrationCommands = (
           kind: 'setup',
           route,
           recoveryCodes,
-          acceptLoginPassphrase: options.acceptLoginPassphrase === true,
-          acceptUnlockPassphrase: options.acceptUnlockPassphrase === true,
           receipt: options.receipt === true,
           attemptId: options.attempt,
           unlockSecretFd,

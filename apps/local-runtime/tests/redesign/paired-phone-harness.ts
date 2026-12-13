@@ -12,7 +12,7 @@ import {
   type PhoneRequest,
   type RuntimeMessage,
 } from '@stendar/paired-phone-protocol';
-import { parseRelayConfig, startRelay, type RunningRelay } from '@stendar/relay';
+import type { RunningRelay } from '@stendar/relay';
 import {
   StaticKey,
   initiateHandshake,
@@ -33,6 +33,11 @@ import {
   type RelayTokenHash,
 } from '@stendar/relay-protocol';
 import { vi } from 'vitest';
+
+import {
+  isRelayEdgeFixtureUpstream,
+  startRelayEdgeFixture,
+} from '../../../../tooling/verify-stendar/src/relay-edge-fixture.js';
 
 const queue = <Item>() => {
   const items: Item[] = [];
@@ -71,8 +76,8 @@ export interface TestRelay {
 }
 
 export const startTestRelay = async (env: Record<string, string> = {}): Promise<TestRelay> => {
-  const relay = await startRelay({
-    config: parseRelayConfig({ STENDAR_RELAY_PORT: '0', ...env }),
+  const relay = await startRelayEdgeFixture({
+    env,
     logger: new ConsoleLogger({}, { write: () => {} }),
   });
   runningRelays.add(relay);
@@ -105,7 +110,12 @@ export const recordTcpConnections = (): {
         ? message.socket
         : undefined;
     socket?.once('connect', () => {
-      if (socket.remotePort === undefined || socket.remoteAddress === undefined) return;
+      if (
+        isRelayEdgeFixtureUpstream(socket) ||
+        socket.remotePort === undefined ||
+        socket.remoteAddress === undefined
+      )
+        return;
       connections.push({ address: socket.remoteAddress, port: socket.remotePort });
     });
   };

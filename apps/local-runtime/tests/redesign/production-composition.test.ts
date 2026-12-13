@@ -24,6 +24,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL } from '@stendar/client-protocol';
 import { defineOperation } from '@stendar/control/contracts';
+import type { ProgramLayout } from '@stendar/control/resources/packaged';
 import {
   OperationIdSchema,
   OperationReferenceSchema,
@@ -250,6 +251,17 @@ const publicKeyFingerprint = (publicKeyPem: string): string =>
   createHash('sha256')
     .update(createPublicKey(publicKeyPem).export({ type: 'spki', format: 'der' }))
     .digest('hex');
+
+const sourceProgramLayout = {
+  kind: 'source',
+  root: path.resolve(repositoryRoot),
+} as const satisfies ProgramLayout;
+
+const releaseProgramLayout = {
+  kind: 'release',
+  program: '/opt/stendar-0.1.0-beta.3/bin/stendar',
+  shipped: { kind: 'release', root: '/opt/stendar-0.1.0-beta.3' },
+} as const satisfies ProgramLayout;
 
 const failureError = (exit: Exit.Exit<unknown, unknown>): unknown => {
   if (Exit.isSuccess(exit)) return undefined;
@@ -636,7 +648,6 @@ describe('production composition root', () => {
         attemptId,
         signature: Buffer.alloc(64, 7).toString('base64url'),
         secret: loneSurrogate,
-        strengthOverride: true,
         routeChoice: 'decline',
         recoveryCodeChoice: 'decline',
       },
@@ -646,7 +657,7 @@ describe('production composition root', () => {
       method: 'identity.enrollment.complete',
       payload: {
         attemptId,
-        signature: completionSignature(enrolledKey.privateKey, attemptId, secret, false),
+        signature: completionSignature(enrolledKey.privateKey, attemptId, secret),
         secret,
         routeChoice: 'decline',
         recoveryCodeChoice: 'decline',
@@ -1095,12 +1106,36 @@ describe('production composition root', () => {
         definitions: [fixtureHandlerUnder(declared.contract)],
         additionalSnapshotEntries: [],
         lineagePosture: 'ordinary',
+        layout: sourceProgramLayout,
       }).pipe(Effect.exit),
     );
     expect(failureError(exit)).toBeInstanceOf(FixtureCompositionRejected);
     expect(failureError(exit)).toMatchObject({
       entry: 'apps/local-runtime/tests/fixtures/redesign/client-protocol-fixture.ts',
     });
+  });
+
+  it('accepts in a release a handler the running checkout would reject as a fixture, because a release holds no module paths and its bundle check admits the modules instead', async () => {
+    const declared = lifecyclePlaceholderOperations[0];
+    if (declared === undefined) throw new Error('expected a declared production operation');
+    const inventory = emittedRegistrationInventory();
+    const declaredOnce = {
+      ...inventory,
+      registrations: inventory.registrations.filter(
+        (entry) => entry.namespace === declared.contract.operationId,
+      ),
+    };
+    expect(declaredOnce.registrations).toHaveLength(1);
+    const exit = await Effect.runPromise(
+      checkCompositionRegistrations({
+        inventory: declaredOnce,
+        definitions: [fixtureHandlerUnder(declared.contract)],
+        additionalSnapshotEntries: [],
+        lineagePosture: 'ordinary',
+        layout: releaseProgramLayout,
+      }).pipe(Effect.exit),
+    );
+    expect(Exit.isSuccess(exit), String(failureError(exit))).toBe(true);
   });
 
   it('rejects at startup a registration whose defining module has the test-only role', async () => {
@@ -1123,6 +1158,7 @@ describe('production composition root', () => {
         ],
         additionalSnapshotEntries: [],
         lineagePosture: 'ordinary',
+        layout: sourceProgramLayout,
       }).pipe(Effect.exit),
     );
     expect(failureError(exit)).toBeInstanceOf(FixtureCompositionRejected);
@@ -1140,6 +1176,7 @@ describe('production composition root', () => {
         definitions: [{ ...declared, handler: async () => ({}) }],
         additionalSnapshotEntries: [],
         lineagePosture: 'ordinary',
+        layout: sourceProgramLayout,
       }).pipe(Effect.exit),
     );
     expect(failureError(exit)).toBeInstanceOf(FixtureCompositionRejected);
@@ -1159,7 +1196,7 @@ describe('production composition root', () => {
             ownerModuleId: 'local-runtime-redesign-fixtures',
             sourcePath: entry,
             targetInterface: entry,
-            handlerPath: entry,
+            handler: { kind: 'module', repositoryPath: entry },
             registeredByModuleId: 'local-runtime-composition',
             capturedModuleIds: ['local-runtime-redesign-fixtures'],
           },
@@ -1183,7 +1220,7 @@ describe('production composition root', () => {
             ownerModuleId: 'package-verification-venue',
             sourcePath: entry,
             targetInterface: 'tooling/verification-venue/src/index.ts',
-            handlerPath: entry,
+            handler: { kind: 'module', repositoryPath: entry },
             registeredByModuleId: 'package-verification-venue',
             capturedModuleIds: ['package-verification-venue'],
           },

@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -37,7 +36,7 @@ import {
   startCollectingStartupFailure,
   type SpawnDaemon,
 } from '../src/integration/daemon-launch.js';
-import { integrationExitCodes } from '../src/integration/execute.js';
+import { integrationExitCodes, type IntegrationRuntime } from '../src/integration/execute.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
   resolveIntegrationRuntime,
@@ -51,6 +50,7 @@ import {
   prepareSetupUnlock,
   systemSetupFinishedMessage,
   unlockKeyOf,
+  type SetupRun,
   type SystemHost,
   type SystemPaths,
   type UnlockSourceChoice,
@@ -58,6 +58,7 @@ import {
 import type { SealingHost } from '../src/integration/unlock-key.js';
 import { adviceWords } from './advised-commands.js';
 import { damagedLockRows } from './damaged-lock.js';
+import { releaseSourceAt, unpackedReleaseTree } from './unpacked-release.js';
 import { treeSnapshot } from './file-tree.js';
 import { heldLock, heldStartLock } from './start-lock.js';
 import { promptedTerminal } from './passphrase-terminal-harness.js';
@@ -85,23 +86,10 @@ const clientGid = 992;
 
 const unpackedRelease = (root: string, beta: number) => {
   const version = `0.1.0-beta.${String(beta)}`;
-  const releaseRoot = path.join(root, `unpacked-${String(beta)}`, `stendar-${version}`);
-  for (const directory of ['bin', 'node/bin', 'lib/cli']) {
-    mkdirSync(path.join(releaseRoot, directory), { recursive: true });
-  }
-  for (const launcher of [
-    'bin/stendar',
-    'bin/stendar-mcp-http',
-    'bin/stendar-mcp-stdio',
-    'node/bin/node',
-  ]) {
-    writeFileSync(path.join(releaseRoot, launcher), '#!/bin/sh\n');
-    chmodSync(path.join(releaseRoot, launcher), 0o777);
-  }
-  writeFileSync(
-    path.join(releaseRoot, 'lib', 'cli', 'release.json'),
-    `${JSON.stringify({ version, commit })}\n`,
-  );
+  const releaseRoot = unpackedReleaseTree({
+    root: path.join(root, `unpacked-${String(beta)}`),
+    version,
+  });
   const stamp: ReleaseStamp = { kind: 'release', version, commit };
   return { version, root: releaseRoot, stamp };
 };
@@ -307,7 +295,7 @@ const run = async (
     host: facts(input.kernelRelease, input.processStartTime),
     nodeEngineRange: cliPackage.engines.node,
     systemHost: input.system.host,
-    ...(input.release === undefined ? {} : { release: input.release }),
+    ...(input.release === undefined ? {} : { release: releaseSourceAt(input.release) }),
   });
   return {
     code,
@@ -399,10 +387,54 @@ describe('stendar install --system', () => {
         `StandardError=append:${path.join(system.paths.stateDirectory, 'daemon-stderr.log')}`,
       ]),
     );
+    expect(unit).toContain(`ExecStart=${path.join(installed, 'bin', 'stendar')} __daemon`);
     expect(unit.some((line) => line.startsWith('MemoryDenyWriteExecute'))).toBe(false);
     expect(modeOf(system.paths.unitPath)).toBe(0o644);
     expect(system.calls).toContain('systemctl daemon-reload');
     expect(system.calls.some((call) => /systemctl (enable|start)/u.test(call))).toBe(false);
+  });
+
+  it('writes the unit before it moves current, so a run that cannot write the unit leaves no current link and no command link', async () => {
+    const system = fakeSystem();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    mkdirSync(system.paths.unitPath, { recursive: true });
+
+    const outcome = await run(['install', '--system'], { system, release });
+
+    expect(outcome.code).not.toBe(0);
+    expect(readdirSync(path.join(system.paths.programDirectory, 'releases'))).toEqual([
+      release.version,
+    ]);
+    expect(readdirSync(system.paths.unitPath)).toEqual([]);
+    expect(existsSync(path.join(system.paths.programDirectory, 'current'))).toBe(false);
+    expect(existsSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(false);
+    expect(system.calls).not.toContain('systemctl daemon-reload');
+  });
+
+  it('installs a complete service on a second run after one that placed the release and then failed', async () => {
+    const system = fakeSystem();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    mkdirSync(system.paths.unitPath, { recursive: true });
+    expect((await run(['install', '--system'], { system, release })).code).not.toBe(0);
+    rmSync(system.paths.unitPath, { recursive: true });
+
+    const outcome = await run(['install', '--system'], { system, release });
+
+    expect(outcome.result).toMatchObject({ kind: 'system-installed', version: release.version });
+    const installed = path.join(system.paths.programDirectory, 'releases', release.version);
+    expect(readdirSync(path.join(system.paths.programDirectory, 'releases'))).toEqual([
+      release.version,
+    ]);
+    expect(readFileSync(system.paths.unitPath, 'utf8')).toContain(
+      `ExecStart=${path.join(installed, 'bin', 'stendar')} __daemon`,
+    );
+    expect(readlinkSync(path.join(system.paths.programDirectory, 'current'))).toBe(
+      path.join('releases', release.version),
+    );
+    expect(readlinkSync(path.join(system.paths.launcherDirectory, 'stendar'))).toBe(
+      path.join(system.paths.programDirectory, 'current', 'bin', 'stendar'),
+    );
+    expect(system.calls).toContain('systemctl daemon-reload');
   });
 
   it('does not follow a link planted at the service log in the state directory', async () => {
@@ -434,6 +466,9 @@ describe('stendar install --system', () => {
     expect(
       (await run(['install', '--system'], { system, release: unpackedRelease(base, 2) })).code,
     ).toBe(0);
+    expect(readFileSync(system.paths.unitPath, 'utf8')).toContain(
+      `ExecStart=${path.join(system.paths.programDirectory, 'releases', '0.1.0-beta.2', 'bin', 'stendar')} __daemon`,
+    );
     expect(
       (await run(['install', '--system'], { system, release: unpackedRelease(base, 3) })).result,
     ).toEqual({
@@ -1406,12 +1441,37 @@ const systemSetupRuntime = (
   return { runtime, stderr: () => stderr, result: () => reportedResult(stdout) };
 };
 
+const stopped = (exitCode: number): SetupRun => ({ kind: 'stopped', exitCode });
+
+const completed = (): SetupRun => ({
+  kind: 'completed',
+  finish: () => integrationExitCodes.success,
+  beforeFailure: () => undefined,
+});
+
+const codesNotShown = 'Enrollment completed, but its recovery codes were never shown.';
+
+const completedWithoutCodes = (setupRuntime: IntegrationRuntime): SetupRun => ({
+  kind: 'completed',
+  finish: () => {
+    setupRuntime.stderr.write(`${codesNotShown}\n`);
+    setupRuntime.setExitCode(integrationExitCodes.rejection);
+    return integrationExitCodes.rejection;
+  },
+  beforeFailure: () => {
+    setupRuntime.stderr.write(`${codesNotShown}\n`);
+  },
+});
+
+const timesIn = (text: string, part: string): number => text.split(part).length - 1;
+
 const setUpSystem = (
   system: FakeSystem,
   daemon: { readonly child: ChildProcess; readonly pid: number; readonly startTimeTicks: string },
   options: {
     readonly recordRun?: (stateDirectory: string) => void;
     readonly exitWaitMs?: number;
+    readonly codesNotShown?: boolean;
   } = {},
 ) => {
   const recordRun =
@@ -1437,14 +1497,14 @@ const setUpSystem = (
       (setupRuntime) =>
         Effect.gen(function* () {
           const spawnDaemon = setupRuntime.spawnSetupDaemon;
-          if (spawnDaemon === undefined) return integrationExitCodes.protocolError;
+          if (spawnDaemon === undefined) return stopped(integrationExitCodes.protocolError);
           yield* spawnDaemon({
             env: {},
             stateDirectory: system.paths.stateDirectory,
             unlockPassphrase: Buffer.from(fixturePassphrase),
           });
           recordRun(system.paths.stateDirectory);
-          return integrationExitCodes.success;
+          return options.codesNotShown === true ? completedWithoutCodes(setupRuntime) : completed();
         }),
       { requested: 'passphrase', choose: Effect.succeed('passphrase') },
     ),
@@ -1474,6 +1534,63 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
       'systemctl start stendar.service',
     ]);
     expect(setup.stderr()).toContain(systemSetupFinishedMessage('passphrase'));
+  });
+
+  it('stops the daemon that setup started, enables and starts the service, and only then reports the exit and message of an enrollment that finished without showing its recovery codes', async () => {
+    const system = installedSystem();
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+
+    const setup = setUpSystem(system, daemon, { codesNotShown: true });
+
+    expect(await setup.finished).toBe(integrationExitCodes.rejection);
+    expect(readDaemonRunRecord(system.paths.stateDirectory)).toMatchObject({
+      kind: 'present',
+      record: { pid: daemon.pid, end: { kind: 'stopped' } },
+    });
+    expect(serviceTurnedOn(system)).toEqual([
+      'systemctl enable stendar.service',
+      'systemctl start stendar.service',
+    ]);
+    const finished = setup.stderr().indexOf(systemSetupFinishedMessage('passphrase'));
+    expect(finished).toBeGreaterThanOrEqual(0);
+    expect(setup.stderr().indexOf(codesNotShown)).toBeGreaterThan(finished);
+  });
+
+  it('fails with the error naming the step, and says once that the recovery codes were never shown, when enabling the service fails after an enrollment that never showed them', async () => {
+    const installed = installedSystem();
+    const system: FakeSystem = {
+      ...installed,
+      host: {
+        ...installed.host,
+        run: async (command, args, input) => {
+          if (command === 'systemctl' && args[0] === 'enable') {
+            throw new Error('systemctl is not responding');
+          }
+          return installed.host.run(command, args, input);
+        },
+      },
+    };
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+
+    const setup = setUpSystem(system, daemon, { codesNotShown: true });
+
+    await expect(setup.finished).rejects.toThrow(
+      'Enabling the Stendar service failed: systemctl is not responding',
+    );
+    expect(timesIn(setup.stderr(), codesNotShown)).toBe(1);
+    expect(serviceTurnedOn(installed)).toEqual([]);
+  });
+
+  it('exits as a protocol error and says once each that the service did not become ready and that the recovery codes were never shown, when the service fails to start after an enrollment that never showed them', async () => {
+    const system = installedSystem();
+    system.starts = () => 'failed';
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+
+    const setup = setUpSystem(system, daemon, { codesNotShown: true });
+
+    expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+    expect(timesIn(setup.stderr(), codesNotShown)).toBe(1);
+    expect(timesIn(setup.stderr(), 'the Stendar service did not become ready')).toBe(1);
   });
 
   it('neither enables nor starts the service, names the process and says how to stop it, when the daemon that setup started still runs after the stop wait', async () => {
@@ -1545,7 +1662,7 @@ describe('sudo stendar setup --system before it prepares an unlock source', () =
   const ranSetup = (ran: { current: boolean }) =>
     Effect.sync(() => {
       ran.current = true;
-      return integrationExitCodes.success;
+      return completed();
     });
 
   it('refuses as not installed, and runs no setup, when the program directory is gone', async () => {
@@ -1612,7 +1729,7 @@ describe('the unlock key that a system setup seals', () => {
           () =>
             Effect.sync(() => {
               ran = true;
-              return integrationExitCodes.success;
+              return completed();
             }),
           unattended,
         ),
@@ -1640,7 +1757,7 @@ describe('the unlock key that a system setup seals', () => {
           Effect.sync(() => {
             rmSync(lock);
             mkdirSync(lock);
-            return integrationExitCodes.rejection;
+            return stopped(integrationExitCodes.rejection);
           }),
         unattended,
       ),
@@ -1687,7 +1804,7 @@ describe('the unlock key that a system setup seals', () => {
           Effect.sync(() => {
             rmSync(sealedKey(system));
             writeFileSync(sealedKey(system), 'sealed by another setup');
-            return integrationExitCodes.rejection;
+            return stopped(integrationExitCodes.rejection);
           }),
         unattended,
       ),
@@ -1702,7 +1819,11 @@ describe('the unlock key that a system setup seals', () => {
     const { runtime } = systemSetupRuntime(system);
 
     const code = await Effect.runPromise(
-      executeSystemSetup(runtime, () => Effect.succeed(integrationExitCodes.rejection), unattended),
+      executeSystemSetup(
+        runtime,
+        () => Effect.succeed(stopped(integrationExitCodes.rejection)),
+        unattended,
+      ),
     );
 
     expect(code).toBe(integrationExitCodes.rejection);
@@ -1720,7 +1841,7 @@ describe('the unlock key that a system setup seals', () => {
         () =>
           Effect.sync(() => {
             recordEncryptedFileCustody(system.paths.configDirectory);
-            return integrationExitCodes.rejection;
+            return stopped(integrationExitCodes.rejection);
           }),
         unattended,
       ),

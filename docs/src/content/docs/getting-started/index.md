@@ -28,16 +28,16 @@ Stendar runs inside WSL 2. Native Windows is not supported.
 
 ## Install with one command
 
-The release page gives a command like this one, for nightly `0.1.0-beta.394`:
+The release page gives a command like this one, for nightly `0.1.0-beta.566`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh | sh
 ```
 
 Without `curl`, use `wget`:
 
 ```sh
-wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh | sh
+wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh | sh
 ```
 
 `install.sh` downloads the tarball from the same release and checks it against the SHA-256 written into the script. It runs nothing from a tarball that does not match. It then runs `stendar install` from the tarball and deletes the download. It asks no questions, so your agent can run it.
@@ -45,7 +45,7 @@ wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0
 GitHub attests `install.sh` the same way as the tarball. The script pins the tarball's SHA-256, so checking the script also checks the tarball it installs. To check the script before it runs, download it and verify it with the GitHub CLI. Run `gh auth login` first if you have not used the GitHub CLI here.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.394/install.sh
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh
 gh attestation verify install.sh --repo StendarCorp/Stendar \
   --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
 sh install.sh
@@ -55,10 +55,10 @@ For a stable release, use `StendarCorp/Stendar/.github/workflows/release.yml` as
 
 ## 1) Check the tarball
 
-Open a terminal in the directory that contains the tarball. Set `version` to the version in your filename. The command below uses nightly `0.1.0-beta.394` as an example.
+Open a terminal in the directory that contains the tarball. Set `version` to the version in your filename. The command below uses nightly `0.1.0-beta.566` as an example.
 
 ```sh
-version=0.1.0-beta.394
+version=0.1.0-beta.566
 ```
 
 Then check the tarball in one of two ways. The two checks prove different things:
@@ -132,7 +132,7 @@ Then setup asks for two different secrets, each twice, without echo:
 - The **unlock passphrase** decrypts Stendar's stored secrets each time the daemon starts. It proves nothing about you and never approves anything.
 - The **login passphrase** proves that you are the human who decides. Commands that read your account or decide something ask for it.
 
-Setup refuses a login passphrase equal to the unlock passphrase. It warns about either passphrase when it is shorter than fifteen characters or on the common-password list, and asks whether to use it anyway. Never give either passphrase, a recovery code, or an exchange key to an agent.
+Setup refuses a login passphrase equal to the unlock passphrase. Never give either passphrase, a recovery code, or an exchange key to an agent.
 
 Setup then records encrypted-file custody, which means the daemon keeps your secrets in an encrypted file that the unlock passphrase decrypts. It starts the daemon and enrolls you, which registers you as the human who decides.
 
@@ -152,6 +152,10 @@ A daemon that starts again on the same boot keeps its confirmed clock and answer
 
 ## 6) Set up an AI client
 
+On this user install, `stendar mcp setup` turns on card approvals by default when it issues the first credential for a client name. While card approvals are on, anyone who holds that credential can answer a card without showing it to you. Stendar counts the answer as your decision.
+
+The setting starts with no cap for this agent and no end time of its own. Any shared card cap and your other trading controls still apply. Add `--unattended` to the setup command to leave out permission to answer cards.
+
 ```sh
 stendar mcp setup claude-code
 ```
@@ -165,6 +169,13 @@ claude mcp list
 For Codex, run `codex mcp list`. For Cursor, restart Cursor or reload its MCP servers. For Claude Desktop, the command prints the entry, because Anthropic documents no Claude Desktop configuration file on Linux. Add `--print-only` to print the entry for any client and change no client file.
 
 If the command cannot read the client's configuration, or finds no `claude` or `codex` program on PATH, it issues nothing, exits `2`, and says what to fix.
+
+To change the setting, run `stendar credential list` and replace `<credential-id>` in the commands below with the client's credential ID.
+
+- Set a cap with `stendar credential card-approvals <credential-id> --on --cap 100`. A card can approve a trade only if its worst-case notional is at most 100 USD. Add `--for 8h` to end card approvals after eight hours.
+- Turn off card approvals with `stendar credential card-approvals <credential-id> --off`. You can still decide in the terminal.
+
+See [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) for how setup carries the setting over when it replaces a credential.
 
 **Under WSL.** For Claude Code and Codex, the command adds the Linux entry and prints the Windows form, which starts the server through `wsl.exe`, for the client on the Windows side. For Claude Desktop and Cursor, which run on Windows, it prints only the Windows form.
 
@@ -180,6 +191,7 @@ Doctor reports the Node version, the platform, the daemon's run state, and under
 
 ## Next steps
 
+- Get emergency authority before you trade. Nobody holds it after setup, you included, so `stendar emergency stop` refuses with `forbidden` and names the command to run. Run `stendar emergency authority --capability stop --scope global` and `stendar emergency authority --capability resume --scope global`, then check your grants with `stendar emergency list`. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) explains the scopes.
 - To read balances, [connect Coinbase](/guides/coinbase/) with a view-only key for a dedicated portfolio.
 - To place market orders, give the key view and trade permission. Leave transfer permission off. Review [how approvals work](/guides/financial-controls/#how-approvals-work) before [turning on live trading](/guides/live-controls/#turn-on-live-trading). The beta has [no paper trading mode](/guides/live-controls/#no-paper-mode-on-coinbase).
 - Use the [installation reference](/getting-started/installation/) to find what Stendar writes, when the daemon stops, and how to uninstall.

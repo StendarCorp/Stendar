@@ -20,12 +20,13 @@ The relay holds mailbox IDs and connection counts in memory only. It keeps no to
 
 ## Configuration
 
-The relay reads these environment variables once at start. When one is invalid, it logs `relay could not start` with the variable's name, never its value, and exits with code 1. An empty value means the default.
+The relay reads these environment variables once at start. When one is invalid, it logs `relay could not start` with the variable's name and exits with code 1. An empty value uses the default when one is available.
 
 | Variable                                                   | Default     | Meaning                                                                                                                                                                                                                   |
 | ---------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `STENDAR_RELAY_HOST`                                       | `127.0.0.1` | The address to listen on.                                                                                                                                                                                                 |
 | `STENDAR_RELAY_PORT`                                       | `8080`      | The port to listen on, from 0 to 65535. Port 0 picks a free port.                                                                                                                                                         |
+| `RELAY_EDGE_SECRET`                                        | required    | The secret shared with the reverse proxy. Use a valid HTTP header value of at most 1,024 bytes without surrounding whitespace.                                                                                            |
 | `STENDAR_RELAY_ADMISSION`                                  | `open`      | `open`, `shared-secret`, or `token`.                                                                                                                                                                                      |
 | `STENDAR_RELAY_SHARED_SECRET`                              | unset       | 32 to 1,024 bytes. The relay requires it in `shared-secret` mode and refuses to start when it is set in another mode.                                                                                                     |
 | `STENDAR_RELAY_PAGE_DIRECTORY`                             | unset       | The directory of phone page files. The directory may be empty or absent.                                                                                                                                                  |
@@ -47,6 +48,10 @@ The relay refuses an upgrade on any path other than `/relay` with HTTP 404, and 
 
 ## Deployment
 
+Set `RELAY_EDGE_SECRET` to a randomly generated value. Configure the reverse proxy to replace any incoming `x-relay-edge-secret` header with that value on each forwarded HTTP request and WebSocket upgrade. The relay requires exactly one matching header and returns HTTP 403 if the check fails. This check runs before the relay reads a forwarded client address.
+
+A plain GET or HEAD request whose target is exactly `/health` skips the edge check, so a hosting platform's health check can reach the relay directly. A plain request has no `Content-Length`, `Transfer-Encoding`, `Expect` or `Upgrade` header. The relay answers it with HTTP 200 and the body `ok` followed by a newline, sends no version, configuration or state, and closes the connection. It answers before it reads a forwarded client address, so a health check through a listed proxy is not counted against its forwarded client address. A health check that connects directly still counts toward the per-address limits by its peer address. Any other `/health` request, including one with a query or a WebSocket upgrade, still needs the edge header, as does every other target.
+
 The relay speaks plain HTTP and WebSocket. Run it behind a reverse proxy that terminates TLS, so clients connect with `wss://`. Every page answer and every refusal the relay writes itself carries `Strict-Transport-Security: max-age=63072000`, so a browser that has reached the relay over HTTPS once uses HTTPS for its host for two years, even when a person types the address without `https://`. Handshake errors that the WebSocket library or Node's HTTP parser write do not carry it, and a browser ignores the header on a plain HTTP answer. The proxy must answer plain HTTP with a redirect to HTTPS, because the relay never sees that request when the proxy owns the HTTP port. The relay listens on loopback unless `STENDAR_RELAY_HOST` names another address. The container image sets `STENDAR_RELAY_HOST=0.0.0.0` because the proxy reaches it over the container network, so the container must sit behind that proxy. See [Container image](#container-image).
 
 The per-address limits count each TCP connection by the address of its peer. They count an IPv6 address by its /64 prefix, because one host can hold a whole /64, and an IPv4-mapped IPv6 address as its IPv4 address. Behind a reverse proxy, the peer of every connection is the proxy, so all clients share one address and the per-address limits apply to all of them together. List each proxy in `STENDAR_RELAY_TRUSTED_PROXIES` to count clients apart. Where a hosting platform's proxies change address, list the range they connect from, such as its private network, instead of single addresses. The relay then counts each page request and each WebSocket upgrade that a listed proxy forwards as a new connection of a client address from `X-Forwarded-For`, open until its response ends or its WebSocket closes. It reads the header from the right and counts the first address that is not a listed proxy. A client cannot choose that address, because each listed proxy appends the address its own connection came from. The relay answers a forwarded request over a per-address limit with HTTP 429 and closes that proxy connection. Each file of a page load counts, so raise `STENDAR_RELAY_MAX_NEW_CONNECTIONS_PER_ADDRESS_PER_MINUTE` for a page of many files. A connection whose peer is not listed is counted by its peer address, and the relay ignores its `X-Forwarded-For` header. A listed proxy's own connections count toward the total limit only.
@@ -55,7 +60,7 @@ The relay keeps an idle HTTP connection open for 5 seconds after a response.
 
 ## Page files
 
-A GET or HEAD request on any other path serves a file from `STENDAR_RELAY_PAGE_DIRECTORY`, and `/` serves `index.html`. The relay streams each file from disk and holds no whole file in memory. It sends a file at the length it had when the request arrived, even when the file grows while the relay sends it. Other methods get HTTP 405, and a target that is not a valid URL or not valid percent-encoding gets HTTP 400. The relay answers HTTP 404 in these cases:
+Apart from the health check in [Deployment](#deployment), a GET or HEAD request on any other path serves a file from `STENDAR_RELAY_PAGE_DIRECTORY`, and `/` serves `index.html`. The relay streams each file from disk and holds no whole file in memory. It sends a file at the length it had when the request arrived, even when the file grows while the relay sends it. Other methods get HTTP 405, and a target that is not a valid URL or not valid percent-encoding gets HTTP 400. The relay answers HTTP 404 in these cases:
 
 - The variable is unset, or the directory does not exist.
 - The file is missing or is a directory.
@@ -96,15 +101,21 @@ The build stage copies only the root manifests, the lockfile, `patches`, and the
 Inside the container, the relay listens on every interface and serves plain HTTP. Publish its port only to the TLS-terminating proxy, never to the internet. With the proxy on the same host, publish it on loopback:
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 -e STENDAR_RELAY_TRUSTED_PROXIES=<proxy address> stendar-relay
+docker run --rm -p 127.0.0.1:8080:8080 -e RELAY_EDGE_SECRET -e STENDAR_RELAY_TRUSTED_PROXIES=proxy-address stendar-relay
 ```
 
-Set `<proxy address>` to the address the relay sees for the proxy's connections, such as the Docker bridge gateway.
+Replace `proxy-address` with the address the relay sees for the proxy's connections, such as the Docker bridge gateway.
 
 ## Commands
 
 ```bash
 pnpm --filter @stendar/relay build
 pnpm --filter @stendar/relay test
+```
+
+For local development, generate a test-only secret and use the same value in the local proxy or test client.
+
+```bash
+export RELAY_EDGE_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('base64url')")"
 pnpm --filter @stendar/relay start
 ```

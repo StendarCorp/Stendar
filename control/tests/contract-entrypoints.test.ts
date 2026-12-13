@@ -115,6 +115,7 @@ const assemblyEntrypoints = [
   '@stendar/control/doctor/assembly',
   '@stendar/control/lifecycle/assembly',
   '@stendar/control/resources/assembly',
+  '@stendar/control/resources/packaged',
   '@stendar/control/resources/process-signal',
   '@stendar/control/resources/protected-secret-custody',
   '@stendar/control/resources/state-file',

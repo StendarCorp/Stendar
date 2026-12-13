@@ -12,5 +12,10 @@ export {
   readCoinbaseFixtureRecord,
 } from './store.js';
 export type { CoinbaseFixtureOrdersRecord, CoinbaseFixtureRecord } from './store.js';
-export { openCoinbaseFixture } from './transport.js';
-export type { CoinbaseFixture } from './transport.js';
+export { openCoinbaseExchange, openCoinbaseFixture } from './transport.js';
+export type {
+  CoinbaseExchange,
+  CoinbaseExchangeReply,
+  CoinbaseExchangeRequest,
+  CoinbaseFixture,
+} from './transport.js';

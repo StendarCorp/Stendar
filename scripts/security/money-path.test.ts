@@ -114,9 +114,110 @@ describe('money-path helper', { timeout: 30_000 }, () => {
   });
 
   it('resolves real repository imports, including the barrel they pass through', () => {
-    const imports = repositoryImports(repoRoot)('control/src/books/index.ts');
+    const { files: imports } = repositoryImports(repoRoot)('control/src/books/index.ts');
     expect(imports).toContain('control/src/contracts/decimal.ts');
     expect(imports).toContain('control/src/contracts/index.ts');
+  });
+
+  describe('locked external dependency classification', () => {
+    function inspect({
+      statement,
+      lockImporter = 'packages/example',
+      declared = '1.2.3',
+      lockedSpecifier = declared,
+      locked = '1.2.3',
+      paths,
+    }: {
+      statement: string;
+      lockImporter?: string;
+      declared?: string;
+      lockedSpecifier?: string;
+      locked?: string;
+      paths?: Record<string, string[]>;
+    }) {
+      const root = mkdtempSync(join(tmpdir(), 'money-path-dependency-'));
+      try {
+        const workspace = 'packages/example';
+        const source = `${workspace}/read.ts`;
+        mkdirSync(join(root, workspace), { recursive: true });
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture-root' }));
+        writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+        writeFileSync(
+          join(root, workspace, 'package.json'),
+          JSON.stringify({
+            name: 'fixture-workspace',
+            dependencies: { 'fixture-library': declared },
+          }),
+        );
+        writeFileSync(
+          join(root, 'pnpm-lock.yaml'),
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            importers: {
+              [lockImporter]: {
+                dependencies: {
+                  'fixture-library': { specifier: lockedSpecifier, version: locked },
+                },
+              },
+            },
+            packages: {
+              'fixture-library@1.2.3': {
+                resolution: { integrity: `sha512-${Buffer.alloc(64).toString('base64')}` },
+              },
+            },
+            snapshots: { 'fixture-library@1.2.3': {} },
+          }),
+        );
+        if (paths)
+          writeFileSync(
+            join(root, workspace, 'tsconfig.json'),
+            JSON.stringify({ compilerOptions: { paths } }),
+          );
+        writeFileSync(join(root, source), statement);
+        return repositoryImports(root)(source);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+
+    it('recognizes a declared and locked registry namespace in a checkout without installed packages', () => {
+      expect(inspect({ statement: 'export { sample } from "fixture-library";' })).toEqual({
+        files: [],
+        uncertain: false,
+      });
+    });
+
+    it.each([
+      {
+        name: 'a lock entry in another workspace',
+        statement: 'import "fixture-library";',
+        lockImporter: '.',
+      },
+      {
+        name: 'a stale locked specifier',
+        statement: 'import "fixture-library";',
+        lockedSpecifier: '1.2.4',
+      },
+      {
+        name: 'a workspace link',
+        statement: 'import "fixture-library";',
+        declared: 'workspace:*',
+        locked: 'link:../fixture-library',
+      },
+      { name: 'an undeclared bare import', statement: 'import "another-library";' },
+      {
+        name: 'a possible local alias',
+        statement: 'import "fixture-library";',
+        paths: { 'fixture-*': ['./src/*'] },
+      },
+      { name: 'a missing relative import', statement: 'import "./unavailable.js";' },
+      {
+        name: 'an unknown dynamic import',
+        statement: 'export const read = (name: string) => import(name);',
+      },
+    ])('keeps $name unresolved', ({ name: _, ...input }) => {
+      expect(inspect(input).uncertain).toBe(true);
+    });
   });
 
   it('answers yes for a change to the module data the daemon reads its boot inventory from', () => {
@@ -236,7 +337,7 @@ describe('boot inventory inputs', { timeout: 30_000 }, () => {
       const file = pending.pop() as string;
       if (loaded.has(file)) continue;
       loaded.add(file);
-      pending.push(...importsOf(file));
+      pending.push(...importsOf(file).files);
     }
     expect(registrationInventoryInputs).toEqual(matching.arrayContaining([...loaded]));
   });

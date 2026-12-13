@@ -3,10 +3,15 @@ export { mcpClientDefaultScopes } from './mcp-setup.js';
 export { locateInstallationEndpoint } from './endpoints.js';
 export { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 export {
+  expectedPhonePageOf,
+  legalFilesRoot,
   readExpectedPhonePage,
   readReleaseStamp,
+  releaseStampOf,
   releaseVersionText,
+  runningReleaseSource,
   type ExpectedPhonePage,
+  type ReleaseSource,
   type ReleaseStamp,
 } from './release-stamp.js';
 export { aiClientMarkers, withoutAiClientMarkers } from './ai-client-markers.js';

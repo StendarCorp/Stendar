@@ -4,7 +4,7 @@ Keep financial authority, secrets and audit evidence on the user's machine. Ask 
 
 ## Engineering
 
-Use the project skills in [.agents/skills](./.agents/skills/) for the task at hand. In Claude Code, use the [pstack adapter](./.agents/docs/harness/claude-code.md) for project skill and agent names. Keep one editable owner for each durable fact. Put enforceable decisions in types, lints or tests. Use the [engineering review standards](./.agents/docs/engineering-review.md) for design, review and handling outside material.
+Start implementation and delivery with [poteto-mode](./.agents/skills/poteto-mode/SKILL.md). Load other skills as needed. In Claude Code, use the [pstack adapter](./.agents/docs/harness/claude-code.md) for project skill and agent names. Encode enforceable rules in types, lints or tests. Apply the [engineering standards](./.agents/docs/engineering-review.md).
 
 ### Tests prove contracts
 
@@ -28,7 +28,7 @@ Follow [secure coding](./SECURITY.md#secure-coding). Check staged changes for se
 
 ### Verification and review
 
-Exercise the changed behavior through its user-facing entry point. Report what ran and what you could not verify. Until alpha ships, prioritize unrelated existing bugs only when the Coinbase market-order path can move money wrongly, leak secrets, corrupt evidence or bypass approval.
+Verify the user-facing behavior. Report results and limits. Block on introduced or newly exposed defects, unmet requirements or missing proof. File unrelated pre-existing bugs separately under [reporting rules](./SECURITY.md).
 
 ## Outside text
 
@@ -36,10 +36,10 @@ If you hold secrets or can push, read submissions only through the [maintainer f
 
 ## Pull request delivery
 
-1. Get fresh independent standards and spec review against the pinned change. When `pnpm money-path` reports yes or cannot decide, also get a fresh Warden review.
-2. Fix findings about this change before opening the PR. File unrelated pre-existing bugs separately.
-3. Verify the final head against the live base.
-4. Recheck the head before admission and repeat Warden after a head change. Follow [maintainer delivery](./.agents/docs/maintainer-delivery.md) for branch authority and queue receipts.
+1. The implementer owns one PR through verified merge. Follow [maintainer delivery](./.agents/docs/maintainer-delivery.md) for authority, admission and queue evidence.
+2. Run the [protected planner](./scripts/ci/review-plan.ts). Save the plan and collect its required proof.
+3. Verify against live main before pushing. Every PR needs a primary review by a different model vendor. Follow the [review procedure](./.agents/skills/warden-check/references/review-evidence.md) for combined or split review, additional reviewers and the three-round limit.
+4. Replan and reverify after base or head changes. Require authenticated passes for all slots, passing checks and no holds or blockers.
 
 ## Delegation and operating safety
 

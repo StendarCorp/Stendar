@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { createServer as createNetServer, Socket, type Server as NetServer } from 'node:net';
 import {
   createSecureContext,
@@ -4419,7 +4420,7 @@ describe('client protocol listener disconnect and close', () => {
           signals.push(signal);
           waitStarted.signal();
           return new Promise((resolve) => {
-            signal.addEventListener('abort', () => {
+            addAbortListener(signal, () => {
               resolve({
                 kind: 'record-unchanged',
                 record: request.record,

@@ -11,8 +11,6 @@ const typeEnable = 'Type enable to continue: ';
 const noPerActionLimit = 'Type no per-action limit to allow it: ';
 const routeChoice = 'Route otherwise unmatched approvals to this human? [global/decline] ';
 const recoveryChoice = 'Create recovery codes? [create/decline] ';
-const unlockStrengthChoice = 'Use this unlock passphrase anyway? [accept/decline] ';
-const weakUnlockPassphrase = 'unlock-'.padEnd(14, 'x');
 const attendanceChoice = '[watched/unattended] (Enter for unattended) ';
 const settlementChoice = 'Settlement asset for USD markets (USD, USDC, or detect) [detect]: ';
 
@@ -20,12 +18,10 @@ export type Size = TerminalSize;
 
 export const tooSmall = 'The terminal is too small to show';
 
-type SiteAnswer = TypedAnswer & { readonly hidden?: true };
-
 export interface ConsentSiteCase {
   readonly site: string;
   readonly row: string;
-  readonly answers: readonly SiteAnswer[];
+  readonly answers: readonly TypedAnswer[];
   readonly consented: readonly string[];
   readonly shortTerminal: Size;
   readonly echoTerminal: Size;
@@ -159,19 +155,6 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     consented: ['setup.choice.taken'],
     shortTerminal: { rows: 1, columns: 20 },
     echoTerminal: { rows: 1, columns: 47 },
-  },
-  {
-    site: 'setup-unlock-strength',
-    saysTheAnswerWasCancelled: true,
-    row: 'A14',
-    answers: [
-      { after: 'Unlock passphrase: ', type: `${weakUnlockPassphrase}\r`, hidden: true },
-      { after: 'Confirm unlock passphrase: ', type: `${weakUnlockPassphrase}\r`, hidden: true },
-      { after: unlockStrengthChoice, type: 'accept\r' },
-    ],
-    consented: ['setup.unlock-strength.accepted'],
-    shortTerminal: { rows: 1, columns: 80 },
-    echoTerminal: { rows: 2, columns: 55 },
   },
   {
     site: 'mcp-setup-attendance',

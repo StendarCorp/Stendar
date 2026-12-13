@@ -22,7 +22,6 @@ import {
   type TrustedClockResource,
 } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
-import { passphraseStrengthFindings } from '../assembly.js';
 import {
   encodePassphrase,
   humanId,
@@ -30,10 +29,6 @@ import {
   type PassphraseEncodingResult,
 } from '../index.js';
 import type { AuthenticationAdmissionController } from '../throttle/assembly.js';
-
-export const enrollmentPassphraseStrengthFindings = (
-  normalizedSecret: string,
-): ReturnType<typeof passphraseStrengthFindings> => passphraseStrengthFindings(normalizedSecret);
 
 declare const EnrollmentAttemptIdTypeId: unique symbol;
 
@@ -126,7 +121,6 @@ export interface EnrollmentReceipt {
   readonly recoveryCodes:
     | { readonly kind: 'created'; readonly count: 8 }
     | { readonly kind: 'declined' };
-  readonly strengthOverride: boolean;
   readonly profileId: string;
   readonly chainPositionGroup: EnrollmentAttemptId;
 }
@@ -187,7 +181,6 @@ const prefixed = (prefix: string, value: unknown): Uint8Array =>
 export const enrollmentCompletionPayloadDigest = (input: {
   readonly attemptId: string;
   readonly normalizedPassphrase: Uint8Array;
-  readonly strengthOverride: boolean;
   readonly routeChoice: EnrollmentRouteChoice;
   readonly recoveryCodeChoice: EnrollmentRecoveryChoice;
 }): string =>
@@ -195,7 +188,6 @@ export const enrollmentCompletionPayloadDigest = (input: {
     version: 'enrollment-completion-payload.v1',
     attemptId: input.attemptId,
     passphraseSha256: createHash('sha256').update(input.normalizedPassphrase).digest('hex'),
-    strengthOverride: input.strengthOverride,
     routeChoice: input.routeChoice,
     recoveryCodeChoice: input.recoveryCodeChoice,
   });
@@ -354,7 +346,6 @@ export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
     typeof receipt.humanId !== 'string' ||
     receipt.workspaceId !== 'default' ||
     typeof receipt.grantId !== 'string' ||
-    typeof receipt.strengthOverride !== 'boolean' ||
     typeof receipt.profileId !== 'string' ||
     receipt.chainPositionGroup !== receipt.attemptId ||
     route === undefined ||
@@ -377,7 +368,6 @@ export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
       route.kind === 'created' ? { kind: 'created', selectorKey: 'global' } : { kind: 'declined' },
     recoveryCodes:
       recoveryCodes.kind === 'created' ? { kind: 'created', count: 8 } : { kind: 'declined' },
-    strengthOverride: receipt.strengthOverride,
     profileId: receipt.profileId,
     chainPositionGroup: attemptId,
   };
@@ -681,7 +671,6 @@ export const createEnrollmentService = (input: {
       readonly attemptId: EnrollmentAttemptId;
       readonly signature: Uint8Array;
       readonly secret: unknown;
-      readonly strengthOverride: boolean;
       readonly routeChoice: EnrollmentRouteChoice;
       readonly recoveryCodeChoice: EnrollmentRecoveryChoice;
     }): Effect.Effect<
@@ -690,14 +679,11 @@ export const createEnrollmentService = (input: {
           readonly attempt: AttemptRow;
           readonly encoding: Extract<PassphraseEncodingResult, { readonly kind: 'encoded' }>;
           readonly payloadDigest: string;
-          readonly strengthOverride: boolean;
-          readonly reasons: readonly ('short' | 'common')[];
           readonly trustedNowMilliseconds: number;
           readonly salt: Uint8Array;
           readonly verifier: Uint8Array;
         }
       | { readonly kind: 'already-completed'; readonly receipt: EnrollmentReceipt }
-      | { readonly kind: 'strength-warning'; readonly reasons: readonly ('short' | 'common')[] }
       | Extract<PassphraseEncodingResult, { readonly kind: 'invalid-secret' }>
       | {
           readonly kind: 'rejected';
@@ -721,10 +707,6 @@ export const createEnrollmentService = (input: {
       Effect.gen(function* () {
         const encoding = encodePassphrase(request.secret);
         if (encoding.kind !== 'encoded') return encoding;
-        const reasons = passphraseStrengthFindings(encoding.normalizedSecret);
-        if (reasons.length > 0 && request.strengthOverride !== true) {
-          return { kind: 'strength-warning', reasons } as const;
-        }
         const observation = yield* readTrustedTime(input.clock);
         const now = enrollmentNow(observation);
         if (now === null) {
@@ -737,7 +719,6 @@ export const createEnrollmentService = (input: {
         const payloadDigest = enrollmentCompletionPayloadDigest({
           attemptId: request.attemptId,
           normalizedPassphrase: encoding.bytes,
-          strengthOverride: reasons.length > 0,
           routeChoice: request.routeChoice,
           recoveryCodeChoice: request.recoveryCodeChoice,
         });
@@ -785,8 +766,6 @@ export const createEnrollmentService = (input: {
           attempt,
           encoding,
           payloadDigest,
-          strengthOverride: reasons.length > 0,
-          reasons,
           trustedNowMilliseconds: now,
           salt,
           verifier: derived.verifier,

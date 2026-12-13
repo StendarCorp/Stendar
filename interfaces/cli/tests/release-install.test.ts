@@ -25,6 +25,13 @@ import {
   setupReleaseRecordPath,
   setupReleaseRecordText,
 } from '@stendar/control/lifecycle';
+import {
+  releaseLegalTexts,
+  releaseNoticesFile,
+  releaseReadmeFile,
+  shippedAddonPaths,
+  shippedReleaseEntries,
+} from '@stendar/control/resources/packaged';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -48,9 +55,16 @@ import {
   type ReleaseStamp,
   type SecretInputStream,
 } from '../src/integration/index.js';
+import { requireLane } from '../../../tests/applicability.js';
 import { matching } from '../../../tests/matchers.js';
 import { damagedLockRows } from './damaged-lock.js';
 import { treeEntries, treeSnapshot } from './file-tree.js';
+import {
+  fixtureAddonFile,
+  releaseSourceAt,
+  shippedFixtureFiles,
+  unpackedReleaseTree,
+} from './unpacked-release.js';
 import { heldLock, heldStartLock } from './start-lock.js';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
 import { compileDiagnostics } from './type-probe.js';
@@ -101,40 +115,17 @@ const workspace = () => {
   return { root, home };
 };
 
-const unpackedRelease = (root: string, beta: number) => {
+const unpackedRelease = (
+  root: string,
+  beta: number,
+  shape: { readonly omit?: readonly string[]; readonly extras?: readonly string[] } = {},
+) => {
   const version = `0.1.0-beta.${String(beta)}`;
-  const releaseRoot = path.join(root, `unpacked-${String(beta)}`, `stendar-${version}`);
-  for (const directory of ['bin', 'node/bin', 'lib/cli/dist', 'lib/cli/node_modules/tool']) {
-    mkdirSync(path.join(releaseRoot, directory), { recursive: true });
-  }
-  writeFileSync(path.join(releaseRoot, 'bin', 'stendar'), '#!/bin/sh\necho stendar\n');
-  writeFileSync(path.join(releaseRoot, 'bin', 'stendar-mcp-http'), '#!/bin/sh\necho mcp-http\n');
-  writeFileSync(path.join(releaseRoot, 'bin', 'stendar-mcp-stdio'), '#!/bin/sh\necho mcp\n');
-  writeFileSync(path.join(releaseRoot, 'node', 'bin', 'node'), '#!/bin/sh\necho node\n');
-  writeFileSync(
-    path.join(releaseRoot, 'lib', 'cli', 'dist', 'entry.js'),
-    `export const beta = ${String(beta)};\n`,
-  );
-  writeFileSync(path.join(releaseRoot, 'lib', 'cli', 'node_modules', 'tool', 'run.js'), 'run\n');
-  mkdirSync(path.join(releaseRoot, 'lib', 'cli', 'node_modules', '.bin'));
-  symlinkSync(
-    '../tool/run.js',
-    path.join(releaseRoot, 'lib', 'cli', 'node_modules', '.bin', 'tool'),
-  );
-  writeFileSync(
-    path.join(releaseRoot, 'lib', 'cli', 'release.json'),
-    `${JSON.stringify({ version, commit })}\n`,
-  );
-  for (const launcher of [
-    'bin/stendar',
-    'bin/stendar-mcp-http',
-    'bin/stendar-mcp-stdio',
-    'node/bin/node',
-  ]) {
-    chmodSync(path.join(releaseRoot, launcher), 0o777);
-  }
-  chmodSync(path.join(releaseRoot, 'lib', 'cli', 'dist', 'entry.js'), 0o666);
-  chmodSync(path.join(releaseRoot, 'lib', 'cli', 'dist'), 0o777);
+  const releaseRoot = unpackedReleaseTree({
+    root: path.join(root, `unpacked-${String(beta)}`),
+    version,
+    ...shape,
+  });
   const stamp: ReleaseStamp = { kind: 'release', version, commit };
   return { version, releaseRoot, root: releaseRoot, stamp };
 };
@@ -184,7 +175,7 @@ const run = async (
     stdinIsTTY: false,
     host: input.host ?? host(),
     nodeEngineRange: cliPackage.engines.node,
-    ...(input.release === undefined ? {} : { release: input.release }),
+    ...(input.release === undefined ? {} : { release: releaseSourceAt(input.release) }),
     ...(input.systemHost === undefined ? {} : { systemHost: input.systemHost }),
   });
   const line = stdout.trim().split('\n').at(-1) ?? '';
@@ -240,14 +231,22 @@ describe('stendar install', () => {
     expect(installed.result).toMatchObject({ kind: 'installed', version: release.version });
     const target = path.join(paths.releases, release.version);
     expect(treeEntries(target)).toEqual(treeEntries(release.releaseRoot));
-    expect(readFileSync(path.join(target, 'lib', 'cli', 'dist', 'entry.js'), 'utf8')).toBe(
-      'export const beta = 3;\n',
+    expect(readFileSync(path.join(target, fixtureAddonFile), 'utf8')).toBe(
+      `${fixtureAddonFile} of ${release.version}\n`,
     );
-    expect(readlinkSync(path.join(target, 'lib', 'cli', 'node_modules', '.bin', 'tool'))).toBe(
-      '../tool/run.js',
-    );
+    expect(readlinkSync(path.join(target, 'bin', 'stendar-mcp-http'))).toBe('stendar');
     expect(groupOrOtherWritable(target)).toEqual([]);
-    expect(lstatSync(path.join(target, 'bin', 'stendar')).mode & 0o100).toBe(0o100);
+    expect(
+      shippedReleaseEntries.flatMap((entry) =>
+        entry.kind === 'file'
+          ? [[entry.path, lstatSync(path.join(target, entry.path)).mode & 0o7777] as const]
+          : [],
+      ),
+    ).toEqual(
+      shippedReleaseEntries.flatMap((entry) =>
+        entry.kind === 'file' ? [[entry.path, entry.mode] as const] : [],
+      ),
+    );
     expect(realpathSync(paths.current)).toBe(realpathSync(target));
     for (const name of ['stendar', 'stendar-mcp-http', 'stendar-mcp-stdio']) {
       const link = path.join(paths.bin, name);
@@ -325,7 +324,7 @@ describe('stendar install', () => {
     const paths = layout(home);
     expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
     const target = path.join(paths.releases, release.version);
-    writeFileSync(path.join(target, 'lib', 'cli', 'dist', 'entry.js'), 'tampered\n');
+    writeFileSync(path.join(target, fixtureAddonFile), 'tampered\n');
     rmSync(path.join(target, 'bin', 'stendar-mcp-stdio'));
     writeFileSync(path.join(target, 'stray.txt'), 'left behind\n');
 
@@ -334,8 +333,8 @@ describe('stendar install', () => {
     expect(reinstalled.code).toBe(0);
     expect(reinstalled.result).toMatchObject({ kind: 'reinstalled', version: release.version });
     expect(treeEntries(target)).toEqual(treeEntries(release.releaseRoot));
-    expect(readFileSync(path.join(target, 'lib', 'cli', 'dist', 'entry.js'), 'utf8')).toBe(
-      'export const beta = 3;\n',
+    expect(readFileSync(path.join(target, fixtureAddonFile), 'utf8')).toBe(
+      `${fixtureAddonFile} of ${release.version}\n`,
     );
     expect(readdirSync(paths.releases)).toEqual([release.version]);
     expect(realpathSync(path.join(paths.bin, 'stendar-mcp-stdio'))).toBe(
@@ -489,16 +488,10 @@ describe('stendar install', () => {
     expect(readdirSync(home)).toEqual([]);
   });
 
-  it('refuses a release directory that lacks a launcher or the bundled Node and creates nothing', async () => {
-    for (const missing of [
-      'bin/stendar',
-      'bin/stendar-mcp-http',
-      'bin/stendar-mcp-stdio',
-      'node/bin/node',
-    ]) {
+  it('refuses a release directory that lacks any shipped path and creates nothing', async () => {
+    for (const missing of shippedFixtureFiles) {
       const { root, home } = workspace();
-      const release = unpackedRelease(root, 3);
-      rmSync(path.join(release.releaseRoot, missing));
+      const release = unpackedRelease(root, 3, { omit: [missing] });
 
       const refused = await run(['install'], { env: baseEnv(home), release });
 
@@ -507,8 +500,45 @@ describe('stendar install', () => {
         kind: 'install-refused',
         reason: 'not-a-release',
       });
+      expect(refused.stderr, missing).toContain(
+        `${path.join(release.releaseRoot, missing)} is missing`,
+      );
       expect(readdirSync(home), missing).toEqual([]);
     }
+  });
+
+  it('refuses a folder that holds the program and its links beside unrelated files but no shipped library, so a copied bin directory never installs its parent', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3, {
+      omit: [...shippedAddonPaths, ...releaseLegalTexts, releaseNoticesFile, releaseReadmeFile],
+      extras: ['notes.txt', 'documents/tax-2026.pdf'],
+    });
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({
+      kind: 'install-refused',
+      reason: 'not-a-release',
+    });
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it('copies only the paths a release ships, leaving a stray file beside them behind', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3, {
+      extras: ['notes.txt', 'documents/tax-2026.pdf'],
+    });
+    const paths = layout(home);
+
+    const installed = await run(['install'], { env: baseEnv(home), release });
+
+    expect(installed.code).toBe(0);
+    const target = path.join(paths.releases, release.version);
+    const files = treeEntries(target).filter(
+      (entry) => !lstatSync(path.join(target, entry)).isDirectory(),
+    );
+    expect(files.toSorted()).toEqual([...shippedFixtureFiles].toSorted());
   });
 
   it('refuses to replace a ~/.local/bin entry that is not a link and changes nothing', async () => {
@@ -742,10 +772,98 @@ describe('stendar install', () => {
     expect(existsSync(paths.bin)).toBe(false);
   });
 
-  it('leaves no partial release, current, or link when copying the release fails', async () => {
+  it('refuses a release whose shipped file is a link out of it, so the file it points at is never copied in', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3, { omit: [fixtureAddonFile] });
+    const planted = path.join(root, 'planted.node');
+    writeFileSync(planted, 'planted\n');
+    symlinkSync(planted, path.join(release.releaseRoot, fixtureAddonFile));
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ kind: 'install-refused', reason: 'not-a-release' });
+    expect(refused.stderr).toContain(path.join(release.releaseRoot, fixtureAddonFile));
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it('refuses a release whose shipped path holds a directory and copies nothing', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3, { omit: [fixtureAddonFile] });
+    mkdirSync(path.join(release.releaseRoot, fixtureAddonFile), { recursive: true });
+    writeFileSync(path.join(release.releaseRoot, fixtureAddonFile, 'inside.txt'), 'extra\n');
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ kind: 'install-refused', reason: 'not-a-release' });
+    expect(refused.stderr).toContain(path.join(release.releaseRoot, fixtureAddonFile));
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it('refuses a release whose shipped directory is a link, so a library directory planted outside it is never read', async () => {
     const { root, home } = workspace();
     const release = unpackedRelease(root, 3);
-    const dataHome = path.join(release.releaseRoot, 'data');
+    const planted = path.join(root, 'planted-lib');
+    mkdirSync(planted, { recursive: true });
+    writeFileSync(path.join(planted, path.basename(fixtureAddonFile)), 'planted\n');
+    rmSync(path.join(release.releaseRoot, path.dirname(fixtureAddonFile)), {
+      recursive: true,
+      force: true,
+    });
+    symlinkSync(planted, path.join(release.releaseRoot, path.dirname(fixtureAddonFile)));
+
+    const refused = await run(['install'], { env: baseEnv(home), release });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ kind: 'install-refused', reason: 'not-a-release' });
+    expect(refused.stderr).toContain(
+      `${path.join(release.releaseRoot, path.dirname(fixtureAddonFile))} is not a directory`,
+    );
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it('installs a setuid shipped file as the plain mode the release ships it with', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    chmodSync(path.join(release.releaseRoot, 'bin', 'stendar'), 0o4755);
+    chmodSync(path.join(release.releaseRoot, fixtureAddonFile), 0o2644);
+
+    const installed = await run(['install'], { env: baseEnv(home), release });
+
+    expect(installed.code).toBe(0);
+    const target = path.join(paths.releases, release.version);
+    expect([
+      lstatSync(path.join(target, 'bin', 'stendar')).mode & 0o7777,
+      lstatSync(path.join(target, fixtureAddonFile)).mode & 0o7777,
+    ]).toEqual([0o755, 0o644]);
+  });
+
+  it('leaves no staged release, current, or link when a shipped file cannot be read partway through the copy', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.getuid?.() !== 0,
+      reason: 'root reads a file whose permissions allow nobody to read it',
+    });
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const paths = layout(home);
+    const unreadable = [...shippedFixtureFiles].at(-1) ?? '';
+    chmodSync(path.join(release.releaseRoot, unreadable), 0o000);
+
+    const failed = await run(['install'], { env: baseEnv(home), release });
+
+    expect(failed.result).toEqual({ kind: 'command-failed', code: 'INSTALL_FAILED' });
+    expect(readdirSync(paths.releases)).toEqual([]);
+    expect(existsSync(paths.current)).toBe(false);
+    expect(existsSync(paths.bin)).toBe(false);
+  });
+
+  it('leaves no partial release, current, or link when it cannot create the release directories', async () => {
+    const { root, home } = workspace();
+    const release = unpackedRelease(root, 3);
+    const dataHome = path.join(release.releaseRoot, fixtureAddonFile, 'data');
     const paths = layout(home, dataHome);
 
     const failed = await run(['install'], {
@@ -754,9 +872,10 @@ describe('stendar install', () => {
     });
 
     expect(failed.code).not.toBe(0);
-    expect(readdirSync(paths.releases)).toEqual([]);
+    expect(existsSync(paths.releases)).toBe(false);
     expect(existsSync(paths.current)).toBe(false);
     expect(existsSync(paths.bin)).toBe(false);
+    expect(readdirSync(home)).toEqual([]);
   });
 });
 
@@ -2600,7 +2719,7 @@ const keptLayoutHome = async (kept: KeptLayout) => {
   symlinkSync(paths.current, path.join(root, 'links', 'to-current'));
   symlinkSync(inRelease, path.join(root, 'links', 'to-release'));
   symlinkSync(path.join(root, 'outside'), path.join(root, 'links', 'to-outside'));
-  symlinkSync(path.join(inRelease, 'lib', 'cli'), path.join(root, 'links', 'into-lib'));
+  symlinkSync(path.join(inRelease, 'lib'), path.join(root, 'links', 'into-lib'));
   const dataCopy = path.join(root, 'data-copy');
   mkdirSync(path.join(dataCopy, 'releases', release.version), { recursive: true });
   linkSync(paths.current, path.join(dataCopy, 'current-hard-link'));

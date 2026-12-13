@@ -1,17 +1,23 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SECRET_FORMS, type SecretFormName } from '@stendar/core/secret-forms';
+import { SECRET_FORMS } from '@stendar/core/secret-forms';
 
 const replacement = '[redacted]';
-const unregisteredEvidenceForms = [
-  'privateKey',
-  'stendarSecret',
-] as const satisfies readonly SecretFormName[];
 
-export function forbiddenEvidenceMaterial(
-  text: string,
-): (typeof unregisteredEvidenceForms)[number] | undefined {
-  return unregisteredEvidenceForms.find((form) => SECRET_FORMS[form].test(text));
+const forbiddenEvidenceForms = [
+  ['privateKey', SECRET_FORMS.privateKey],
+  ['stendarSecret', SECRET_FORMS.stendarSecret],
+  ['custodyHandle', /(?:pcr|mcr|rcr)_[0-9a-f]{32}/u],
+  [
+    'signedToken',
+    /eyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*/u,
+  ],
+] as const satisfies readonly (readonly [string, RegExp])[];
+
+export type ForbiddenEvidenceForm = (typeof forbiddenEvidenceForms)[number][0];
+
+export function forbiddenEvidenceMaterial(text: string): ForbiddenEvidenceForm | undefined {
+  return forbiddenEvidenceForms.find(([, form]) => form.test(text))?.[0];
 }
 
 const secretFragmentBytes = 16;

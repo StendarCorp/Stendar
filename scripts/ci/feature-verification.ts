@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,6 +7,7 @@ import ts from 'typescript';
 
 import { changeMessages, changeRanges, changeWaivers } from './change-trailers.ts';
 import { contains, modulesPath, parseModules } from './modules.ts';
+import { reviewGitText as git } from './review-git.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
@@ -80,7 +80,6 @@ export interface FeatureVerification {
   readonly failures: readonly string[];
 }
 
-const maxBuffer = 64 * 1024 * 1024;
 const launcherFlagPrefix = 'launcher flag ';
 
 function isProductSource(path: string): boolean {
@@ -90,18 +89,14 @@ function isProductSource(path: string): boolean {
   );
 }
 
-function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer });
+export function readAt({ cwd, commit }: Revision, path: string): string | undefined {
+  if (git(cwd, 'ls-tree', '-z', commit, '--', path) === '') return undefined;
+  return git(cwd, 'show', `${commit}:${path}`);
 }
 
-function readAt({ cwd, commit }: Revision, path: string): string | undefined {
-  if (git(cwd, ['ls-tree', '-z', commit, '--', path]) === '') return undefined;
-  return git(cwd, ['show', `${commit}:${path}`]);
-}
-
-function modulesAt(revision: Revision): readonly ModuleRecord[] {
+export function modulesAt(revision: Revision): readonly ModuleRecord[] | undefined {
   const source = readAt(revision, modulesPath);
-  return source === undefined ? [] : parseModules(source);
+  return source === undefined ? undefined : parseModules(source);
 }
 
 const closingTokens = new Set([
@@ -378,8 +373,8 @@ function featureSurfaces({
   readonly after: Revision;
   readonly changedPaths: readonly string[];
 }): { readonly before: FeatureSurface; readonly after: FeatureSurface } {
-  const beforeModules = modulesAt(before);
-  const afterModules = modulesAt(after);
+  const beforeModules = modulesAt(before) ?? [];
+  const afterModules = modulesAt(after) ?? [];
   const surfaces = policy.interfaceSurfaces.map(({ kind, moduleIds, declarations }) => ({
     kind,
     declarations,
@@ -789,8 +784,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const cwd = process.cwd();
   const queuedSquash = process.env.GITHUB_EVENT_NAME === 'merge_group';
   for (const { base: prior, head: candidate } of changeRanges(cwd, base, head, queuedSquash)) {
-    const mergeBase = git(cwd, ['merge-base', prior, candidate]).trim();
-    const changedPaths = git(cwd, [
+    const mergeBase = git(cwd, 'merge-base', prior, candidate).trim();
+    const changedPaths = git(
+      cwd,
       'diff',
       '--no-renames',
       '--name-only',
@@ -798,7 +794,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       mergeBase,
       candidate,
       '--',
-    ])
+    )
       .split('\0')
       .filter(Boolean);
     const report = runFeatureVerificationCheck({

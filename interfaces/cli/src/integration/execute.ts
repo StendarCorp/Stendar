@@ -139,8 +139,6 @@ export type IntegrationCommand =
       readonly kind: 'setup';
       readonly route: 'global' | 'decline' | undefined;
       readonly recoveryCodes: 'create' | 'decline' | undefined;
-      readonly acceptLoginPassphrase: boolean;
-      readonly acceptUnlockPassphrase: boolean;
       readonly receipt: boolean;
       readonly attemptId: string | undefined;
       readonly unlockSecretFd: number | undefined;

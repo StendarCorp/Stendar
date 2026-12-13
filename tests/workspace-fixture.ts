@@ -142,18 +142,42 @@ function commandScript(root: string, command: string): string {
   return join(dirname(manifest), script);
 }
 
+function runLint(root: string, script: LintScript, files: readonly string[]): LintResult {
+  const [command, ...args] = scriptCommand(script);
+  const result = spawnSync(process.execPath, [commandScript(root, command), ...args, ...files], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  if (result.error) throw result.error;
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+
 export function lintWorkspaceFixture(
   fixture: WorkspaceFixture & { readonly script?: LintScript },
 ): LintResult {
-  const [command, ...args] = scriptCommand(fixture.script ?? 'lint');
   return withWorkspaceFixture(fixture, (directory) => {
     const root = workspaceRoot();
-    const files = Object.keys(fixture.files).map((name) => relative(root, join(directory, name)));
-    const result = spawnSync(process.execPath, [commandScript(root, command), ...args, ...files], {
-      cwd: root,
-      encoding: 'utf8',
-    });
-    if (result.error) throw result.error;
-    return { status: result.status, output: result.stdout + result.stderr };
+    return runLint(
+      root,
+      fixture.script ?? 'lint',
+      Object.keys(fixture.files).map((name) => relative(root, join(directory, name))),
+    );
   });
+}
+
+export function lintAsWorkspaceFile(replacement: {
+  readonly path: string;
+  readonly source: string;
+  readonly script?: LintScript;
+}): LintResult {
+  const root = workspaceRoot();
+  const file = resolve(root, replacement.path);
+  refuseOutsideCopy(root, file, `file ${replacement.path}`);
+  const replaced = readFileSync(file);
+  try {
+    writeFileSync(file, replacement.source);
+    return runLint(root, replacement.script ?? 'lint', [relative(root, file)]);
+  } finally {
+    writeFileSync(file, replaced);
+  }
 }

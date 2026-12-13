@@ -18,6 +18,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./release": {
+      "types": "./dist/release/release-layout.d.ts",
+      "import": "./dist/release/release-layout.js"
     }
   },
   "scripts": {
@@ -32,6 +36,7 @@
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
     "@stendar/feature-exchange": "workspace:*",
+    "@stendar/mcp": "workspace:*",
     "commander": "^14.0.3",
     "effect": "4.0.0-rc.112",
     "local-runtime": "workspace:*",

@@ -3,7 +3,6 @@ import { createHash, X509Certificate } from 'node:crypto';
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -15,8 +14,7 @@ import {
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Socket } from 'node:net';
-import { dirname, join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import {
   parseSetupReleaseRecord,
   setupReleaseRecordMaximumBytes,
@@ -37,6 +35,7 @@ import {
   SYSTEM_INSTALLATION,
   TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS,
 } from '@stendar/control/lifecycle';
+import { programLayout } from '@stendar/control/resources/packaged';
 import {
   InvalidTrustRecord,
   ResourceUnavailable,
@@ -712,41 +711,7 @@ export const installationHoldsState = (stateDirectory: string): boolean => {
   }
 };
 
-export interface BuildRoot {
-  readonly build: InstallationBuild;
-  readonly root: string;
-}
-
-const releaseStampPath = join('lib', 'cli', 'release.json');
-
-const ancestorsOf = (directory: string): readonly string[] => {
-  const parent = dirname(directory);
-  return parent === directory ? [directory] : [directory, ...ancestorsOf(parent)];
-};
-
-export const buildRootOf = (moduleDirectory: string): BuildRoot | undefined => {
-  const ancestors = ancestorsOf(moduleDirectory);
-  const release = ancestors.find((directory) => existsSync(join(directory, releaseStampPath)));
-  const source = ancestors.find((directory) => existsSync(join(directory, 'pnpm-workspace.yaml')));
-  const releasePackages = release === undefined ? undefined : join(release, 'lib');
-  if (
-    release !== undefined &&
-    releasePackages !== undefined &&
-    (source === undefined ||
-      source.length <= release.length ||
-      source === releasePackages ||
-      source.startsWith(`${releasePackages}${sep}`))
-  ) {
-    return { build: 'release', root: release };
-  }
-  return source === undefined ? undefined : { build: 'source', root: source };
-};
-
-export const runningBuildRoot: BuildRoot | undefined = buildRootOf(
-  dirname(fileURLToPath(import.meta.url)),
-);
-
-export const runningBuild: InstallationBuild = runningBuildRoot?.build ?? 'source';
+export const runningBuild: InstallationBuild = programLayout.kind;
 
 export const resolveRunningInstallationLayout = (input: {
   readonly platform: NodeJS.Platform;
@@ -879,7 +844,7 @@ export const requestAdmission = (
   connected: Socket,
   publicKey: Uint8Array,
 ): Effect.Effect<AdmissionDecision | AdmissionFailure> =>
-  Effect.callback((resume, signal) => {
+  Effect.callback((resume) => {
     let settled = false;
     let received = '';
     const stop = (): void => {
@@ -927,18 +892,14 @@ export const requestAdmission = (
     connected.on('data', onData);
     connected.on('error', onError);
     connected.on('end', onEnd);
-    signal.addEventListener(
-      'abort',
-      () => {
-        if (settled) return;
-        settled = true;
-        stop();
-        connected.on('error', () => undefined);
-        if (!connected.destroyed) connected.destroy();
-      },
-      { once: true },
-    );
     send();
+    return Effect.sync(() => {
+      if (settled) return;
+      settled = true;
+      stop();
+      connected.on('error', () => undefined);
+      if (!connected.destroyed) connected.destroy();
+    });
   });
 
 export const enrollmentClientFileName = 'enrollment-receipt.json';

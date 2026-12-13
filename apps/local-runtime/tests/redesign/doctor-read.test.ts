@@ -472,7 +472,6 @@ describe('doctor enrollment part from the enrollment owner', () => {
               grantId: 'grant_01',
               route: { kind: 'declined' },
               recoveryCodes: { kind: 'declined' },
-              strengthOverride: false,
               profileId: 'profile_01',
               chainPositionGroup: attemptId,
             },

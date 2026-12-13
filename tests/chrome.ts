@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -142,6 +143,7 @@ const openPageSocket = async (url: string, signal: AbortSignal): Promise<WebSock
   const socket = new WebSocket(url);
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
+  let stopping: Disposable | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener('open', () => resolve(), options);
@@ -156,15 +158,13 @@ const openPageSocket = async (url: string, signal: AbortSignal): Promise<WebSock
         },
         options,
       );
-      signal.addEventListener(
-        'abort',
-        () =>
-          reject(new Error('the page DevTools connection was cancelled', { cause: signal.reason })),
-        options,
+      stopping = addAbortListener(signal, () =>
+        reject(new Error('the page DevTools connection was cancelled', { cause: signal.reason })),
       );
     });
     return socket;
   } finally {
+    stopping?.[Symbol.dispose]();
     listeners.abort();
     if (socket.readyState !== WebSocket.OPEN) socket.close();
   }

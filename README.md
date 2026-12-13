@@ -135,7 +135,7 @@ stendar daemon stop
 stendar uninstall
 ```
 
-`stendar uninstall` removes the installed program and its three launchers. It keeps your state in `~/.local/state/stendar` and your configuration in `~/.config/stendar` by default, and prints both paths. Remove the `stendar` entry from each AI client that you set up.
+`stendar uninstall` removes the installed release and the three commands it linked into `~/.local/bin`. It keeps your state in `~/.local/state/stendar` and your configuration in `~/.config/stendar` by default, and prints both paths. Remove the `stendar` entry from each AI client that you set up.
 
 ## Get help
 

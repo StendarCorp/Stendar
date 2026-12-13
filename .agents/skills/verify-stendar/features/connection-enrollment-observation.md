@@ -1,6 +1,6 @@
 # Connector enrollment and observation
 
-An agent asks for a Coinbase connection on the `verification_fixture` rail. The enrolled human fulfills the request with a key the verifier generates at run time. The fixture reports that the key can transfer funds, so the first fulfillment is refused and the request stays pending. The human fulfills it again with `--accept-withdrawal-risk`. The connection becomes active on the fixture portfolio, and its balances publish with `verification_fixture` posture. Two human refreshes then prove that an unchanged snapshot writes nothing and a changed snapshot publishes once. The agent sees only its limited view. The human disconnects, and after the daemon stops, custody holds no provider credential handle. This is release QA end state 4.
+An agent asks for a Coinbase connection on the `live_rail` rail, which reaches a fake Coinbase exchange the verifier runs on loopback. The enrolled human fulfills the request with a key the verifier generates at run time. The fixture reports that the key can transfer funds, so the first fulfillment is refused and the request stays pending. The human fulfills it again with `--accept-withdrawal-risk`. The connection becomes active on the fixture portfolio, and its balances publish with `live_rail` posture. Two human refreshes then prove that an unchanged snapshot writes nothing and a changed snapshot publishes once. The agent sees only its limited view. The human disconnects, and after the daemon stops, custody holds no provider credential handle. This is release QA end state 4.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ An agent asks for a Coinbase connection on the `verification_fixture` rail. The 
 - Refusal of a key that can transfer funds when the human omits `--accept-withdrawal-risk`
 - Human fulfillment through `stendar connections fulfill --accept-withdrawal-risk` with the private key on a descriptor
 - Enrollment verification and observation against the Coinbase protocol fixture
-- Balance publication with `verification_fixture` posture
+- Balance publication with `live_rail` posture
 - A refresh with unchanged fixture balances that adds no balance row and no audit record
 - A refresh with one changed asset that publishes that balance once
 - The agent view of `connections.read`
@@ -41,9 +41,9 @@ stendar audit verify
 
 ## Driving it with the verification helper
 
-The scenario launches the built verification entrypoint on a fresh verification lineage with the base venue and a Coinbase fixture configuration. The runner writes that configuration to `coinbase.json` in the scenario scratch directory and names it in `STENDAR_VERIFICATION_COINBASE_CONFIG`. The fixture serves portfolio `3c9f1a52-7d4e-4b8a-9e61-2f0d8c4b7a13` of type `DEFAULT` with view, trade, and transfer permissions. Its five balance snapshots are A, A, A, A, and B. A holds 120.25 USD and 0.5 BTC with nothing on hold. B changes BTC to 0.75. The verifier generates one P-256 key when it loads the scenario, puts only the public key in the configuration, and registers the private key, the key name, and the key fingerprint as run secrets.
+The scenario launches the production daemon entry on fresh ordinary state, inside a private mount namespace where `api.coinbase.com` and `api.exchange.coinbase.com` resolve to a fake Coinbase exchange on port 443 of a loopback address the run picks inside `127.0.0.0/8`. The runner mints that exchange's certificate for both hosts and hands the daemon the run's CA in `NODE_EXTRA_CA_CERTS`, so the daemon's own HTTPS transport, its JWT signing, and the live rail carry every request. [Scenarios against a fake Coinbase exchange](../SKILL.md#scenarios-against-a-fake-coinbase-exchange) owns that launch. Outside continuous integration the run takes the root that launch needs only when it sets `STENDAR_VERIFY_ALLOW_SUDO=1`, and this scenario fails naming that variable otherwise. The exchange answers from the Coinbase protocol fixture, which the runner configures in `exchange.json` beside its state. The fixture serves portfolio `3c9f1a52-7d4e-4b8a-9e61-2f0d8c4b7a13` of type `DEFAULT` with view, trade, and transfer permissions. Its five balance snapshots are A, A, A, A, and B. A holds 120.25 USD and 0.5 BTC with nothing on hold. B changes BTC to 0.75. The verifier generates one P-256 key when it loads the scenario, puts only the public key in the configuration, and registers the private key, the key name, and the key fingerprint as run secrets.
 
-The helper enrolls, verifies the audit chain, and issues the agent credential. The agent creates a `new_connection` request for `coinbase-advanced-trade` on `verification_fixture`, and the human lists connections. The agent then polls `lifecycle.status` until it reports `clock: "trusted"`, for at most the trusted-time stability window, `TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS` in control, plus 15 seconds. Fulfillment fails with `clock_uncertain` before that.
+The helper enrolls, verifies the audit chain, and issues the agent credential. The agent creates a `new_connection` request for `coinbase-advanced-trade` on `live_rail`, and the human lists connections. The agent then polls `lifecycle.status` until it reports `clock: "trusted"`, for at most the trusted-time stability window, `TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS` in control, plus 15 seconds. Fulfillment fails with `clock_uncertain` before that.
 
 The human runs `stendar connections fulfill` with the passphrase on stdin and the private key on descriptor 3, without `--accept-withdrawal-risk`. Its enrollment verification reads the first A, and the daemon refuses the key. The agent reads the request, and the human lists connections. The human runs the same command with `--accept-withdrawal-risk`. Its enrollment verification reads the second A. The agent reads the request. The helper polls `stendar connections show` every 500 milliseconds, for at most 30 seconds, until the observation records a new success and no pending refresh. The post-enrollment run reads the third A, and the human reads `stendar books balances`.
 
@@ -55,7 +55,7 @@ The feature passes when:
 - `connection-transfer-key-refused`: the fulfill command without `--accept-withdrawal-risk` exits 2 with `failed` and reason `credential_can_transfer`, the request still reads `pending`, and the human's connection list is empty.
 - `connection-fulfillment-atomic`: the fulfill command with `--accept-withdrawal-risk` exits 0 with `accepted`, the connection is `active` and bound to the fixture portfolio with account kind `DEFAULT`, and the request reads `fulfilled` with the new connection.
 - `connection-transfer-override-recorded`: the connection from that command records `transferOverride: true` and carries the `key_can_transfer` warning.
-- `connection-observation-coherent-snapshot`: the balances after enrollment are exactly the A balances, each with posture `verification_fixture`.
+- `connection-observation-coherent-snapshot`: the balances after enrollment are exactly the A balances, each with posture `live_rail`.
 - `connection-observation-idempotent`: the first refresh is `accepted`, and the balance rows, including their observation IDs, and the audit event types are unchanged.
 - `connection-observation-change-publishes-once`: the second refresh is `accepted`, the balances equal B, BTC has a new observation, USD keeps its observation, and the audit log gains exactly one `books.connection-observation.published`.
 - `connection-agent-view-limited`: the agent's `connections.read` returns `visible` with view `agent` and exactly the fields `accountId`, `accountKind`, `blockedReason`, `canTrade`, `connectionId`, `connectorId`, `connectorRevision`, `providerAccountRef`, `rail`, `settlementAsset`, `state`, and `version`.
@@ -83,10 +83,10 @@ The evidence records projections, not raw provider-facing output. The fixture re
 
 ## Gotchas
 
-The Coinbase fixture answers in the formats Coinbase publishes. It proves Stendar's handling of those formats, not compatibility with Coinbase's live API, real keys issued by Coinbase, live rate limits, or production TLS.
+The Coinbase fixture answers in the formats Coinbase publishes. It proves Stendar's handling of those formats, not compatibility with Coinbase's live API, real keys issued by Coinbase, or live rate limits. The TLS is real, but its trust anchor is the run's own CA, not a public one.
 
-The scenario applies to any build and is a required end state on the workspace and installed builds. On an installed build, the runner starts the verification entry beside the release, as [Drive](../SKILL.md#drive) explains. It runs on its own daemon after the production group and declares no prerequisites.
+The scenario applies to any build and is a required end state on the workspace and installed builds. On an installed build the daemon is the release's own program. It runs on its own daemon after the production group and declares no prerequisites. When the host redirect cannot be set up, the scenario fails with the missing capability named; the runner never skips it for that.
 
-Without a Coinbase fixture configuration on its daemon, the scenario fails every invariant with a message that names the missing fixture. It fails before its first CLI command.
+Its daemon kind carries the Coinbase fixture configuration, so the scenario cannot be declared without one.
 
 The custody check runs only after the daemon has exited, because the encrypted custody file admits one holder of its occupancy lock. If the daemon is still running when the check is due, the runner fails `connection-custody-empty` instead of reading custody.

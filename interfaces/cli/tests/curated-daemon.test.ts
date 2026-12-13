@@ -20,10 +20,10 @@ import {
   readProcessStartTime,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
+import { internalProgramLaunchIn, ReleaseFilesMissing } from '../src/release/internal-program.js';
 import {
   startCollectingStartupFailure,
   prepareDaemonAdmission,
-  ReleaseFilesMissing,
   spawnEnrollmentDaemonAs,
   startRecordedDaemon,
   stopRecordedDaemon,
@@ -1329,7 +1329,7 @@ describe('curated daemon lifecycle', () => {
     expect(recorded.kind === 'present' && 'pid' in recorded.record).toBe(false);
   });
 
-  it('records release_files_missing without a process identity when the daemon release files cannot be found', async () => {
+  it('records release_files_missing, naming the missing shipped path and no process identity, when the running release is incomplete', async () => {
     const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-release-'));
     roots.push(root);
     const unlock = Buffer.from(unlockPassphraseText);
@@ -1341,12 +1341,16 @@ describe('curated daemon lifecycle', () => {
         env: enrolledEnv(root),
         host: linuxHost(),
         dependencies: {
-          spawnDaemon: () =>
-            Effect.fail(
-              new ReleaseFilesMissing({
-                cause: new Error('Cannot find module'),
-              }),
+          spawnDaemon: spawnEnrollmentDaemonAs(undefined, () =>
+            internalProgramLaunchIn(
+              {
+                kind: 'release',
+                program: '/opt/stendar/bin/stendar',
+                shipped: { kind: 'not-a-release', detail: '/opt/stendar/README.md is missing' },
+              },
+              'daemon',
             ),
+          ),
           probeSocket: () => Effect.succeed(false),
         },
       }),
@@ -1355,6 +1359,7 @@ describe('curated daemon lifecycle', () => {
     expect(result).toEqual({
       kind: 'start-failed',
       reason: 'release_files_missing',
+      detail: matching.stringContaining('/opt/stendar/README.md is missing'),
     });
     expect(readDaemonRunRecord(join(root, 'state'))).toEqual({
       kind: 'present',
@@ -1800,7 +1805,11 @@ describe("setup's daemon start", () => {
         host: linuxHost(),
         dependencies: {
           spawnDaemon: () =>
-            Effect.fail(new ReleaseFilesMissing({ cause: new Error('Cannot find module') })),
+            Effect.fail(
+              new ReleaseFilesMissing('bin/stendar cannot start the daemon program', {
+                cause: new Error('Cannot find module'),
+              }),
+            ),
           waitForReady: () => Effect.succeed(true),
         },
       }),
@@ -1810,7 +1819,7 @@ describe("setup's daemon start", () => {
       spawned: false,
       admission: {
         kind: 'unavailable',
-        detail: 'the local-runtime package is not installed beside the CLI',
+        detail: 'bin/stendar cannot start the daemon program',
       },
       child: undefined,
     });

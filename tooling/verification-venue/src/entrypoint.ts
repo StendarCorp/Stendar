@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { addAbortListener } from 'node:events';
 import { closeSync, existsSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,7 +52,7 @@ export const venueEntry: CompositionSnapshotEntry = {
   ownerModuleId: 'package-verification-venue',
   sourcePath: 'tooling/verification-venue/src/binding.ts',
   targetInterface: 'tooling/verification-venue/src/index.ts',
-  handlerPath: 'tooling/verification-venue/src/binding.ts',
+  handler: { kind: 'module', repositoryPath: 'tooling/verification-venue/src/binding.ts' },
   registeredByModuleId: 'package-verification-venue',
   capturedModuleIds: ['package-verification-venue'],
 };
@@ -280,7 +281,8 @@ export const runVerificationEntry = async (
       resume(Effect.void);
       return;
     }
-    signal.addEventListener('abort', () => resume(Effect.void), { once: true });
+    const stopping = addAbortListener(signal, () => resume(Effect.void));
+    return Effect.sync(() => stopping[Symbol.dispose]());
   });
   try {
     await Effect.runPromise(

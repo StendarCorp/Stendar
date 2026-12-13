@@ -25,6 +25,7 @@ import {
   refusedUpgradeStatus,
   requestPage,
   startTestRelay,
+  testEdgeHeader,
   upgradeRequest,
 } from './relay-harness.js';
 
@@ -111,7 +112,9 @@ const servedBytes = (
       resolve({ announced, sent });
     });
     socket.on('error', reject);
-    socket.write(`GET ${path} HTTP/1.1\r\nHost: relay.test\r\nConnection: ${connection}\r\n\r\n`);
+    socket.write(
+      `GET ${path} HTTP/1.1\r\nHost: relay.test\r\n${testEdgeHeader}\r\nConnection: ${connection}\r\n\r\n`,
+    );
   });
 
 describe('relay page files', () => {
@@ -365,8 +368,8 @@ describe('relay page requests through a listed proxy', () => {
     proxy.socket.pause();
     proxy.socket.write(
       [
-        'GET /large.bin HTTP/1.1\r\nHost: relay.test\r\nX-Forwarded-For: 192.0.2.9\r\n\r\n',
-        'GET /missing.bin HTTP/1.1\r\nHost: relay.test\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n',
+        `GET /large.bin HTTP/1.1\r\nHost: relay.test\r\n${testEdgeHeader}\r\nX-Forwarded-For: 192.0.2.9\r\n\r\n`,
+        `GET /missing.bin HTTP/1.1\r\nHost: relay.test\r\n${testEdgeHeader}\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n`,
       ].join(''),
     );
     await vi.waitFor(async () => {
@@ -397,7 +400,7 @@ describe('relay page requests through a listed proxy', () => {
       ['/held.bin', '/queued.bin']
         .map(
           (path) =>
-            `GET ${path} HTTP/1.1\r\nHost: relay.test\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n`,
+            `GET ${path} HTTP/1.1\r\nHost: relay.test\r\n${testEdgeHeader}\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n`,
         )
         .join(''),
     );

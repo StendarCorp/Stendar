@@ -10,16 +10,17 @@ import {
   scanAuthoredFile,
   scanAuthoredFileFindings,
 } from './check-authored-files.ts';
+import { authoredFormats } from './authored-file-classification.ts';
 import { requireLane } from '../../tests/applicability.js';
 import { matching } from '../../tests/matchers.js';
 
-function check(sources: Record<string, string>) {
+function check(sources: Record<string, string | Uint8Array>) {
   return checkAuthoredFiles({
     files: Object.keys(sources),
-    readSource: (file: string) => {
+    readBytes: (file: string) => {
       const source = sources[file];
       if (source === undefined) throw new Error(`the fixture has no source for ${file}`);
-      return source;
+      return typeof source === 'string' ? Buffer.from(source, 'utf8') : source;
     },
   });
 }
@@ -46,10 +47,11 @@ describe('Authored technical inventory', () => {
       ['docs/src/styles/theme.scss', 'authored', 'css-preprocessor'],
       ['docs/src/styles/theme.sass', 'authored', 'css-preprocessor'],
       ['docs/src/styles/theme.less', 'authored', 'css-preprocessor'],
+      ['docs/public/BingSiteAuth.xml', 'authored', 'xml'],
+      ['docs/public/icon.svg', 'authored', 'markup'],
       ['internal/apps/relay/Makefile', 'authored', 'makefile'],
       ['features/generated/settings.json', 'authored', 'json'],
       ['features/payments/tests/fixtures/records.jsonl', 'authored-fixture', 'jsonl'],
-      ['control/src/identity/data/common-passwords.password-list', 'authored', 'password-list'],
       ['apps/local-runtime/.generated/runtime/manifest.json', 'generated', undefined],
       ['vendor/library.js', 'vendored', undefined],
       ['patches/library.patch', 'patch', undefined],
@@ -109,47 +111,6 @@ describe('Authored technical inventory', () => {
         },
       }),
     ).toEqual([matching.stringContaining('invalid JSONL syntax')]);
-  });
-
-  it('classifies common-password lists as scanned data without treating hash-prefixed entries as comments', () => {
-    const file = 'control/src/identity/data/common-passwords.password-list';
-    const classification = classifyAuthoredFile(file);
-
-    expect(classification).toEqual({
-      category: 'authored',
-      format: 'password-list',
-      scanner: 'password-list',
-    });
-    expect(
-      scanAuthoredFile({
-        file,
-        source: 'password\n#still-a-password\n',
-        classification,
-      }),
-    ).toEqual([]);
-  });
-
-  it('rejects malformed common-password list data', () => {
-    const classification = {
-      category: 'authored',
-      format: 'password-list',
-      scanner: 'password-list',
-    };
-
-    expect(
-      scanAuthoredFile({
-        file: 'control/src/identity/data/common-passwords.password-list',
-        source: 'password\n\nsecond\n',
-        classification,
-      }),
-    ).toEqual([matching.stringContaining('empty password-list entry')]);
-    expect(
-      scanAuthoredFile({
-        file: 'control/src/identity/data/common-passwords.password-list',
-        source: 'password\u0000hidden\n',
-        classification,
-      }),
-    ).toEqual([matching.stringContaining('NUL byte')]);
   });
 
   it.each([
@@ -417,6 +378,90 @@ describe('Parser-grounded comment and suppression checks', () => {
           ].join('\n'),
         ),
       ).toEqual([]);
+    });
+
+    it('rejects comments in workflow shell steps while preserving quoted hashes and heredoc bodies', () => {
+      const workflow = '.github/workflows/check.yml';
+      const source = [
+        'jobs:',
+        '  check:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: |',
+        '          # Bootstrap the checkout',
+        '          echo "# quoted"',
+        "          cat <<'EOF'",
+        '          # data',
+        '          EOF',
+        '      - shell: sh',
+        '        run: |',
+        '          echo done # trailing comment',
+        '      - shell: python',
+        '        run: |',
+        '          print("""',
+        '          # data',
+        '          """)',
+        '      - run: >-',
+        '          echo "# data"',
+        '          # folded trailing comment',
+        "      - run: 'echo done # inline comment'",
+        '      - run: "echo \\"# data\\" # inline comment"',
+        "      - run: 'echo",
+        '          "# quoted data" # multiline comment\'',
+        '      - run: "echo done',
+        '          # explanatory comment"',
+        '      - run: echo done',
+        '          ;#plain shell comment',
+        '',
+      ].join('\n');
+      expect(locatedFindings(workflow, source)).toEqual(
+        [6, 13, 21, 22, 23, 25, 27, 29].map((line) => ({
+          file: workflow,
+          line,
+          compliantPath: removeComment,
+        })),
+      );
+    });
+
+    it('reports an anchored script once at its definition across aliased workflow steps and jobs', () => {
+      const workflow = '.github/workflows/check.yml';
+      const source = [
+        'env:',
+        '  SHELL: &shell bash',
+        '  SCRIPT: &script |',
+        '    echo done # anchored shell comment',
+        'jobs:',
+        '  check: &job',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - &step',
+        '        shell: *shell',
+        '        run: *script',
+        '      - *step',
+        '  again: *job',
+        '',
+      ].join('\n');
+      expect(locatedFindings(workflow, source)).toEqual([
+        { file: workflow, line: 4, compliantPath: removeComment },
+      ]);
+    });
+
+    it('reports an unterminated heredoc at its workflow line under an inherited shell', () => {
+      const workflow = '.github/workflows/check.yaml';
+      const source = [
+        'defaults: {run: {shell: python}}',
+        'jobs:',
+        '  check:',
+        '    defaults: {run: {shell: bash}}',
+        '    steps:',
+        '      - run: |',
+        '          cat <<EOF',
+        '          data',
+        '',
+      ].join('\n');
+      expect(locatedFindings(workflow, source)).toEqual([
+        { file: workflow, line: 7, compliantPath: fixSyntax },
+      ]);
     });
 
     it('fails closed on invalid YAML and names the line of the error', () => {
@@ -841,14 +886,14 @@ describe('Parser-grounded comment and suppression checks', () => {
         endWithLineFeed,
       ],
       [
-        'a null character in a line splice',
-        `int a;\n/\\\0\n/\n${hidden}int b;\n`,
+        'a control character in a line splice',
+        `int a;\n/\\\x01\n/\n${hidden}int b;\n`,
         2,
         removeOrEscape,
       ],
       [
-        'a null character before a directive',
-        `\0#include <a'b.h> /* '\n${hidden}*/\nint b;\n`,
+        'a control character before a directive',
+        `\x01#include <a'b.h> /* '\n${hidden}*/\nint b;\n`,
         1,
         removeOrEscape,
       ],
@@ -1169,6 +1214,109 @@ describe('Parser-grounded comment and suppression checks', () => {
       ]);
     });
 
+    it('rejects XML comments, but not comment markers in attribute values, CDATA sections or processing instructions', () => {
+      expect(
+        findingLines(
+          'docs/public/BingSiteAuth.xml',
+          [
+            '<?xml version="1.0"?>',
+            '<?note <!-- in a processing instruction --> ?>',
+            '<users note="--> in a double-quoted value" other = \'> --> in a single-quoted value\'>',
+            '\t<user><![CDATA[<!-- in CDATA --> ]] > text]]></user>',
+            '\t<!-- reason -->',
+            '\t<user>A</user> <!-- trailing',
+            '\t  spans lines -->',
+            '</users>',
+            '',
+          ].join('\n'),
+        ),
+      ).toEqual([
+        [5, removeComment],
+        [6, removeComment],
+      ]);
+    });
+
+    it('fails closed on an unclosed XML comment, CDATA section, processing instruction or tag, and on a DOCTYPE', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(findingLines(file, '<users>\n<!-- open\n</users>\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<users>\n<![CDATA[ open\n</users>\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<?xml version="1.0"\n<users/>\n')).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<users>\n<user\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<users a="<!-- x" <!-- y -->\n')).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<users a="open>\n</users>\n')).toEqual([[1, fixSyntax]]);
+      expect(
+        findingLines(file, '<?xml version="1.0"?>\n<!DOCTYPE users [<!-- hidden -->]>\n<users/>\n'),
+      ).toEqual([[2, fixSyntax]]);
+    });
+
+    it('fails closed on a quote outside an attribute value, so a stray quote cannot hide a comment', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(findingLines(file, "<users'>\n<!-- hidden -->\n<x '>\n</users>\n")).toEqual([
+        [1, fixSyntax],
+      ]);
+      expect(findingLines(file, "<a='>\n<!-- hidden -->\n'>\n")).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, "<a b='x'c='<!-- hidden -->'>\n</a>\n")).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<a b>\n<!-- hidden -->\n</a>\n')).toEqual([[1, fixSyntax]]);
+    });
+
+    it('fails closed on XML that holds a control character XML forbids', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(findingLines(file, '<a>\n\u0001<!-- hidden --></a>\n')).toEqual([[2, fixSyntax]]);
+      expect(findingLines(file, '<a>\uFFFF</a>\n')).toEqual([[1, fixSyntax]]);
+    });
+
+    it('fails closed on XML that is not UTF-8, so another encoding cannot hide a comment', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      expect(
+        findingLines(
+          file,
+          '<?xml version="1.0" encoding="UTF-7"?>\n<a>+ADwAIQ-+AC0ALQ- hidden +AC0ALQA+-</a>\n',
+        ),
+      ).toEqual([[1, fixSyntax]]);
+      const ebcdic = Buffer.from([
+        0x4c, 0x81, 0x6e, 0x4c, 0x5a, 0x60, 0x60, 0x40, 0x60, 0x60, 0x6e,
+      ]);
+      expect(findingLines(file, ebcdic.toString('utf8'))).toEqual([[1, fixSyntax]]);
+      expect(findingLines(file, '<?xml version="1.0" encoding="utf-8"?>\n<a/>\n')).toEqual([]);
+      expect(findingLines(file, '\uFEFF\n<a/>\n')).toEqual([]);
+    });
+
+    it('fails closed on an XML declaration that is not a strict UTF-8 declaration at the start of the file, and on a processing instruction with no target', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      const comment = '<a>+ADwAIQ-+AC0ALQ- hidden +AC0ALQA+-</a>\n';
+      for (const declaration of [
+        '\n<?xml version="1.0" encoding="UTF-7"?>\n',
+        '<?xml version="1.0"encoding="UTF-7"?>\n',
+        '<?xml version="1.0" encoding="UTF-7\'?>\n',
+        '<?XML version="1.0" encoding="UTF-7"?>\n',
+        '<a/><?xml version="1.0" encoding="UTF-7"?>\n',
+      ]) {
+        expect(findingLines(file, `${declaration}${comment}`), declaration).toEqual([
+          [declaration.startsWith('\n') ? 2 : 1, fixSyntax],
+        ]);
+      }
+      expect(
+        findingLines(file, "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>\n<a/>\n"),
+      ).toEqual([]);
+      expect(findingLines(file, '<?xml-stylesheet href="a.xsl"?>\n<a/>\n')).toEqual([]);
+      for (const source of [
+        '<? <!-- x --> ?><a/>\n',
+        '<?<!-- x -->?><a/>\n',
+        '<a><? <!-- x --> ?></a>\n',
+      ])
+        expect(findingLines(file, source), source).toEqual([[1, fixSyntax]]);
+    });
+
+    it('passes the Bing site verification file through the authored-file check and fails it with a comment', () => {
+      const file = 'docs/public/BingSiteAuth.xml';
+      const verification =
+        '<?xml version="1.0"?>\n<users>\n\t<user>682A41BE097BE157C646F4E80D2A9D7C</user>\n</users>\n';
+      expect(check({ [file]: verification }).failures).toEqual([]);
+      expect(check({ [file]: `${verification}<!-- reason -->\n` }).failures).toEqual([
+        matching.stringContaining('remove the comment or suppression'),
+      ]);
+    });
+
     it('keeps Sass, SCSS and Less fail-closed until a parser for their line comments exists', () => {
       for (const file of [
         'docs/src/styles/theme.scss',
@@ -1365,7 +1513,7 @@ describe('Parser-grounded comment and suppression checks', () => {
         }
       });
 
-      it('names a marker inside a JSON, JSONL, JS or TS string, template, regex or label, or a password-list entry as a suppression on its line', () => {
+      it('names a marker inside a JSON, JSONL, JS or TS string, template, regex or label as a suppression on its line', () => {
         const inputs: [string, string, number][] = [
           ['control/settings.json', `{\n  "token": "x ${gitleaksAllow}"\n}\n`, 2],
           ['control/records.jsonl', `{"a":1}\n{"token":"x ${gitleaksAllow}"}\n`, 2],
@@ -1373,7 +1521,6 @@ describe('Parser-grounded comment and suppression checks', () => {
           ['control/a.ts', `export const token = \`x ${gitleaksAllow}\`;\n`, 1],
           ['control/a.js', `export const pattern = /${gitleaksAllow}/u;\n`, 1],
           ['control/a.js', `export {};\n${gitleaksAllow};\n`, 2],
-          ['control/common.password-list', `one\nx${gitleaksAllow}\n`, 2],
         ];
         for (const [file, source, line] of inputs) {
           expect(directivesIn(file, source), `${file}: ${source}`).toEqual([
@@ -1572,12 +1719,6 @@ describe('Parser-grounded comment and suppression checks', () => {
           '{"a":1}\n'.repeat(100_001),
           'split the JSONL data so each file and record stays within the scan limits',
         ],
-        ['control/common.password-list', 'one\n\ntwo\n', 'remove the empty password-list entry'],
-        [
-          'control/common.password-list',
-          'one\u0000\n',
-          'remove the NUL byte from password-list data',
-        ],
         [
           'control/run.json',
           '#!/usr/bin/env node\n{}',
@@ -1605,6 +1746,89 @@ describe('Parser-grounded comment and suppression checks', () => {
     expect(scanAuthoredFile({ file: 'control/broken.json', source: '{"a":1} trailing' })).toEqual(
       matching.arrayContaining([matching.stringContaining('invalid syntax')]),
     );
+  });
+});
+
+describe('Text encoding of scanned files', () => {
+  const saveAsUtf8 = 'save the file as UTF-8 text with no NUL characters';
+  const notUtf8 = (file: string) =>
+    `${file}: cannot prove zero comments in bytes that are not UTF-8 text, such as a UTF-16 file. Fix: ${saveAsUtf8}.`;
+  const holdsNul = (file: string, line: number, column: number) =>
+    `${file}:${line}:${column}: cannot prove zero comments in a file that holds a NUL character, as UTF-16 text read as UTF-8 does. Fix: ${saveAsUtf8}.`;
+  const utf16le = (text: string) => Buffer.from(text, 'utf16le');
+  const utf16WithByteOrderMarks = (text: string) => [
+    Buffer.concat([Buffer.from([0xff, 0xfe]), utf16le(text)]),
+    Buffer.concat([Buffer.from([0xfe, 0xff]), utf16le(text).swap16()]),
+  ];
+  const stylesheet = 'docs/src/styles/docs.css';
+  const script = 'scripts/security/scan.sh';
+
+  it('refuses a CSS or shell file saved as UTF-16 instead of scanning it for comments', () => {
+    const sources = [
+      [stylesheet, 'a{color:red}\n/* hidden */\n'],
+      [script, 'echo hi\n# hidden\n'],
+    ] as const;
+    for (const [file, text] of sources) {
+      for (const bytes of utf16WithByteOrderMarks(text)) {
+        expect(check({ [file]: bytes }).failures, bytes.subarray(0, 2).toString('hex')).toEqual([
+          notUtf8(file),
+        ]);
+      }
+      expect(check({ [file]: utf16le(text) }).failures, 'no byte order mark').toEqual([
+        holdsNul(file, 1, 2),
+      ]);
+    }
+  });
+
+  it('refuses CSS or shell text that holds a NUL character and names where the first one is', () => {
+    const cases = [
+      [stylesheet, 'a{color:red}\nb{}\0/* hidden */\n', 2, 4],
+      [script, 'echo hi\necho\0# hidden\n', 2, 5],
+      [script, 'e\0c\0h\0o\0\n\0#\0 \0h\0i\0\n\0', 1, 2],
+    ] as const;
+    for (const [file, source, line, column] of cases) {
+      expect(scanAuthoredFileFindings({ file, source }), JSON.stringify(source)).toEqual([
+        {
+          file,
+          line,
+          message: holdsNul(file, line, column),
+          compliantPath: saveAsUtf8,
+          notText: true,
+        },
+      ]);
+    }
+  });
+
+  it('refuses UTF-16 bytes in every format the inventory gives a comment scanner, so no scanner reads them as UTF-8', () => {
+    const scanned = authoredFormats.filter((format) => format.scanner !== 'unsupported');
+    expect(scanned.length).toBeGreaterThan(0);
+    for (const format of scanned) {
+      const file = format.names[0] ?? `control/sample${format.extensions[0] ?? ''}`;
+      expect(classifyAuthoredFile(file).format, file).toBe(format.name);
+      for (const bytes of utf16WithByteOrderMarks('x\n')) {
+        expect(check({ [file]: bytes }).failures, file).toEqual([notUtf8(file)]);
+      }
+    }
+  });
+
+  it('names the missing parser, not the encoding, for a UTF-16 or NUL-bearing file in a format with no comment scanner', () => {
+    const file = 'control/main.rs';
+    const addParser = `${file}: no safe comment/suppression parser for rust; add a rust format-aware parser in check-authored-files.ts and its contract tests before this file can enter the checked scope.`;
+    for (const bytes of [...utf16WithByteOrderMarks('fn main() {}\n'), utf16le('fn main() {}\n')]) {
+      expect(check({ [file]: bytes }).failures, bytes.subarray(0, 2).toString('hex')).toEqual([
+        addParser,
+      ]);
+    }
+  });
+
+  it('scans UTF-8 bytes that start with a byte order mark and counts the mark as column 1', () => {
+    const file = 'control/settings.toml';
+    expect(
+      check({ [file]: Buffer.from([0xef, 0xbb, 0xbf, ...Buffer.from('# c\na = "\u00e9"\n')]) })
+        .failures,
+    ).toEqual([
+      `${file}:1:2: remove the comment or suppression; preserve required reasoning in names, types, tests, or policy documents.`,
+    ]);
   });
 });
 

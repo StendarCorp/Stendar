@@ -14,7 +14,6 @@ export const ACKNOWLEDGMENT_KINDS = [
 
 export type AcknowledgmentKind = (typeof ACKNOWLEDGMENT_KINDS)[number];
 export const ACKNOWLEDGMENT_AUDIT_EVENT_TYPE = 'governance.acknowledgment.recorded' as const;
-export type PassphraseWarningKind = 'short' | 'common';
 
 export type AcknowledgmentId = string & {
   readonly [AcknowledgmentIdTypeId]: typeof AcknowledgmentIdTypeId;
@@ -38,10 +37,6 @@ export type AcknowledgmentSubject =
   | {
       readonly kind: 'setup_authority_disclosure';
       readonly explanationTextRevision: string;
-    }
-  | {
-      readonly kind: 'passphrase_strength_override';
-      readonly warningKinds: readonly PassphraseWarningKind[];
     }
   | {
       readonly kind: 'recovery_codes_declined';

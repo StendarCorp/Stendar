@@ -37,7 +37,6 @@ import { noWindowsMounts } from '../src/integration/host-platform.ts';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
 import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/lifecycle';
 import {
-  loginPassphrasePrompt,
   markerGate,
   passphraseChannel,
   type PassphraseSource,
@@ -74,7 +73,6 @@ const consentSites = [
   'login-marker',
   'setup-route',
   'setup-recovery-codes',
-  'setup-unlock-strength',
   'proposal-approve',
   'mcp-setup-attendance',
   'proposal-review',
@@ -751,12 +749,6 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
         argv: ['setup', '--route', 'global'],
         reached: unlockPassphrasePrompt,
         operation: 'setup.choice.taken',
-      });
-    case 'setup-unlock-strength':
-      return setupChoiceTaken({
-        argv: ['setup', '--route', 'global', '--recovery-codes', 'decline'],
-        reached: loginPassphrasePrompt,
-        operation: 'setup.unlock-strength.accepted',
       });
     case 'login-marker':
       return markerConfirmed();

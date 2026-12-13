@@ -1171,7 +1171,7 @@ export const coinbaseExchangeLifecycleScenario: ScenarioModule = {
   applicability: {
     local: true,
     ci: ['ubuntu'],
-    build: 'any',
+    build: 'workspace',
     platforms: ['linux'],
     terminal: 'pseudo-terminal',
   },

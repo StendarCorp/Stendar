@@ -51,7 +51,7 @@ export interface CoinbaseFixtureReader {
 export const coinbaseFixtureReader = (scenarioName: string): CoinbaseFixtureReader => {
   const missing = () =>
     new Error(
-      `${scenarioName} needs the Coinbase fixture: its verification-entry daemon declares no coinbaseConfiguration`,
+      `${scenarioName} needs the Coinbase fixture: its daemon declares no coinbaseConfiguration`,
     );
   const record = async (context: ScenarioContext): Promise<CoinbaseFixtureRecord> => {
     if (context.readCoinbaseRecord === undefined) throw missing();

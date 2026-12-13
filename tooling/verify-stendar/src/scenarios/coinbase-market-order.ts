@@ -15,7 +15,6 @@ import {
 import {
   approveAtTerminal,
   auditVerified,
-  baseVenueConfiguration,
   booksItems,
   commandEvidence,
   createAgentSession,
@@ -36,8 +35,8 @@ import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.
 import { exchangeProtocol, scratchMcpLaunch, writeCredentialFile } from './mcp-stdio-slice.js';
 
 const portfolioUuid = '4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56';
-const accountId = `coinbase:fixture:${portfolioUuid}`;
-const rail = 'verification_fixture';
+const accountId = `coinbase:live:${portfolioUuid}`;
+const rail = 'live_rail';
 const connectionLabel = 'Verifier market orders';
 const agentCredentialName = 'verifier-market-agent';
 const agentMcpStderrArtifact = 'market-05-agent-mcp-stderr.log';
@@ -1135,8 +1134,7 @@ export const coinbaseMarketOrderScenario: ScenarioModule = {
   ],
   ownedProcess: 'runner-daemon',
   daemon: {
-    kind: 'verification-entry',
-    venueConfiguration: baseVenueConfiguration(),
+    kind: 'production-entry-fake-coinbase',
     coinbaseConfiguration: coinbaseMarketConfiguration,
   },
   phases: { mutation: runCoinbaseMarketOrder },
