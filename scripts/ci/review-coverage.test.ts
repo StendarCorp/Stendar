@@ -1,0 +1,287 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+import { reviewGitText } from './review-git.ts';
+import { planChange } from './review-plan.ts';
+
+function fixture(overlap = false) {
+  const root = mkdtempSync(join(tmpdir(), 'coverage-flow-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  function write(path: string, data: string | Buffer) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, data);
+  }
+  const git = (...args: string[]) =>
+    reviewGitText(repo, '-c', 'user.name=test', '-c', 'user.email=test@localhost', ...args).trim();
+  function commit(path: string, text: string) {
+    write(join(repo, path), text);
+    git('add', '.');
+    git('commit', '-qm', text);
+    return git('rev-parse', 'HEAD');
+  }
+
+  write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
+  write(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
+  write(
+    join(repo, 'scripts/security/policy-root.json'),
+    '{"version":1,"protectedPaths":["scripts/security/**"]}',
+  );
+  write(
+    join(repo, 'scripts/ci/modules.json'),
+    JSON.stringify({
+      modules: [
+        { id: 'docs', roots: ['docs'] },
+        { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+        { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts'] },
+      ],
+    }),
+  );
+  git('init', '-q');
+  const original = commit('scripts/ci/review-plan.ts', 'planner');
+  const guide = 'docs/src/content/docs/reference/demo.md';
+  const reviewed = commit(guide, 'guide');
+  git('switch', '--detach', original);
+  const base = commit(overlap ? guide : 'docs/src/content/docs/reference/formatting.md', 'target');
+  git('switch', '--detach', reviewed);
+  if (!overlap) git('merge', '--no-ff', '-m', 'refresh', base);
+  const head = git('rev-parse', 'HEAD');
+
+  const api = (path: string, data: unknown) =>
+    write(join(root, path + '.response'), JSON.stringify(data));
+  writeFileSync(
+    join(root, 'gh'),
+    `#!/bin/sh
+[ "$1 $2 $3" = 'api --method GET' ] || exit 1
+cd .. || exit 1
+path="\${4#repos/org/app/}"
+cat "$path.response" || exit 1
+if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response"; fi
+`,
+    { mode: 0o700 },
+  );
+  function upload(id: number, name: string) {
+    const archive = execFileSync('zip', ['-q', '-', name + '.json'], { cwd: root });
+    const digest = 'sha256:' + createHash('sha256').update(archive).digest('hex');
+    write(join(root, `actions/artifacts/${id}/zip.response`), archive);
+    api(`actions/runs/${id}/artifacts?name=${name}`, {
+      total_count: 1,
+      artifacts: [{ id, name, expired: false, workflow_run: { id }, digest }],
+    });
+  }
+  const repository = { full_name: 'org/app' };
+  const actor = { login: 'operator' };
+  const run = {
+    repository,
+    head_repository: repository,
+    actor,
+    run_attempt: 1,
+    conclusion: 'success',
+  };
+  function ciRun(id: number, head: string, run_attempt = 1) {
+    api(`actions/runs/${id}`, {
+      ...run,
+      id,
+      head_sha: head,
+      run_attempt,
+      event: 'pull_request',
+      path: '.github/workflows/ci.yml',
+    });
+  }
+  function plan(id: number, base: string, head: string) {
+    write(join(root, 'stendar-review-plan.json'), JSON.stringify(planChange({ repo, base, head })));
+    upload(id, 'stendar-review-plan');
+  }
+  function ci(id: number, base: string, head: string) {
+    ciRun(id, head);
+    api(`actions/runs/${id}/jobs?per_page=100`, {
+      jobs: [{ name: 'Plan change verification and review', conclusion: 'success' }],
+    });
+    plan(id, base, head);
+  }
+  ci(1, original, reviewed);
+  ci(2, base, head);
+  api('commits/main', { sha: base });
+  api('collaborators/operator/permission', { permission: 'write' });
+  api('pulls/7', {
+    node_id: 'PR_7',
+    state: 'open',
+    merged: false,
+    draft: false,
+    labels: [],
+    user: actor,
+    head: { sha: head, repo: { id: 1 } },
+    base: { ref: 'main', repo: { id: 1 } },
+  });
+  api('rules/branches/main?per_page=100&page=1', [
+    { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci' }] } },
+  ]);
+  api(`commits/${head}/status?per_page=100&page=1`, {
+    total_count: 1,
+    statuses: [{ context: 'ci', state: 'success' }],
+  });
+  api(`commits/${head}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
+    total_count: 0,
+    check_runs: [],
+  });
+  const history =
+    'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+  function publish(when: 'now' | 'afterRead' = 'now') {
+    const id = when === 'now' ? 3 : 4;
+    api(when === 'now' ? history : history + '.next', {
+      workflow_runs: [
+        {
+          ...run,
+          id,
+          run_number: id,
+          display_title: 'Review coverage for PR 7',
+          event: 'workflow_dispatch',
+          path: '.github/workflows/review-coverage.yml',
+          head_branch: 'main',
+          head_sha: base,
+        },
+      ],
+    });
+    upload(id, 'review-decision');
+  }
+  function queue() {
+    git('switch', '--detach', base);
+    const next = commit('docs/src/content/docs/reference/other.md', 'other');
+    const candidate = commit(guide, 'guide');
+    api('commits/main', { sha: next });
+    api('commits/' + candidate, {
+      sha: candidate,
+      parents: [{ sha: next }],
+      committer: { login: 'web-flow' },
+      commit: { verification: { verified: true }, tree: { sha: git('rev-parse', 'HEAD^{tree}') } },
+    });
+    plan(5, next, candidate);
+    return {
+      GROUP_REF: 'gh-readonly-queue/main/pr-7-' + next,
+      GROUP_BASE: next,
+      GROUP_HEAD: candidate,
+      GITHUB_RUN_ID: '5',
+      GITHUB_SHA: candidate,
+      GITHUB_EVENT_NAME: 'merge_group',
+    };
+  }
+  const summary = join(root, 'summary');
+  function observe(phase: string, overrides: Record<string, string> = {}) {
+    write(summary, '');
+    const result = spawnSync(process.execPath, [resolve('scripts/ci/review-coverage.ts')], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: `${root}:${process.env.PATH}`,
+        NODE_COMPILE_CACHE: join(root, 'cache'),
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_REPOSITORY: 'org/app',
+        GITHUB_ACTOR: 'operator',
+        GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_REF: 'refs/heads/main',
+        GITHUB_SHA: base,
+        RUNNER_TEMP: root,
+        REVIEW_PHASE: phase,
+        REVIEW_PR: '7',
+        REVIEW_HEAD: head,
+        ...(phase === 'record'
+          ? {
+              REVIEW_BASE: base,
+              REVIEW_PR_RUN: '2',
+              REVIEW_REVIEWED_RUN: '1',
+              REVIEW_ROUND: '1',
+              REVIEW_VERDICT: 'primary-ready',
+            }
+          : {}),
+        ...overrides,
+      },
+    });
+    return { status: result.status, stderr: result.stderr, summary: readFileSync(summary, 'utf8') };
+  }
+  function refuse(phase: string, overrides: Record<string, string> = {}) {
+    const result = observe(phase, overrides);
+    expect(result.summary).toContain('could not be confirmed');
+    expect(result.summary).not.toContain('ready');
+    expect(result.status, result.stderr).toBe(1);
+    return result.stderr;
+  }
+  return { observe, refuse, original, reviewed, base, head, api, publish, queue, ciRun, plan };
+}
+
+describe('review coverage observer', { timeout: 30_000 }, () => {
+  it('preserves the original and refreshed pairs through recording, admission and queue replay', () => {
+    const { observe, original, reviewed, base, head, publish, queue } = fixture();
+    for (const phase of ['record', 'admission', 'candidate']) {
+      const result = observe(phase, phase === 'candidate' ? queue() : {});
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.summary).toContain('reported ready');
+      expect(result.summary).toContain(`reviewed ${original}..${reviewed}`);
+      expect(result.summary).toContain(`current ${base}..${head}`);
+      if (phase === 'record') publish();
+    }
+  });
+
+  it('refuses to carry a review over a change to the same path', () => {
+    expect(fixture(true).refuse('record')).toContain('overlaps');
+  });
+
+  it('refuses missing, misattributed or rerun evidence for the original review', () => {
+    const { refuse, ciRun, api, head, reviewed } = fixture();
+    ciRun(1, head);
+    expect(refuse('record')).toContain('reviewed head');
+    ciRun(1, reviewed, 2);
+    expect(refuse('record')).toContain('first attempt');
+    ciRun(1, reviewed);
+    api('actions/runs/1/artifacts?name=stendar-review-plan', { total_count: 0, artifacts: [] });
+    expect(refuse('record')).toContain('artifact');
+  });
+
+  it('requires current PR evidence for the exact protected base and head', () => {
+    const { refuse, original, reviewed, head, plan } = fixture();
+    expect(refuse('record', { REVIEW_BASE: original })).toContain('protected main');
+    expect(refuse('record', { REVIEW_HEAD: reviewed })).toContain('current PR plan');
+    plan(2, original, head);
+    expect(refuse('record')).toContain('current PR plan');
+  });
+
+  it('rechecks the latest decision and protected main during admission', () => {
+    const { observe, refuse, publish, api, original, reviewed } = fixture();
+    const recorded = observe('record', { REVIEW_REVIEWED_RUN: '' });
+    expect(recorded.status, recorded.stderr).toBe(0);
+    publish();
+    refuse('invalid');
+    expect(refuse('admission', { GITHUB_RUN_ATTEMPT: '2' })).toContain('rerun');
+    refuse('admission', { REVIEW_HEAD: reviewed });
+    refuse('admission', { GITHUB_SHA: original });
+    publish('afterRead');
+    expect(refuse('admission')).toContain('decision changed');
+    api('commits/main', { sha: original });
+    expect(refuse('admission')).toContain('Main moved');
+  });
+
+  it('refuses to carry an emergency exception to a different queue base', () => {
+    const { observe, refuse, publish, base, head, queue } = fixture();
+    const now = Date.now();
+    const REVIEW_EXCEPTION = JSON.stringify({
+      pullRequest: 7,
+      base,
+      head,
+      reason: 'incident',
+      issuedAt: new Date(now - 60_000).toISOString(),
+      expiresAt: new Date(now + 60_000).toISOString(),
+    });
+    const recorded = observe('record', {
+      REVIEW_REVIEWED_RUN: '',
+      REVIEW_VERDICT: 'emergency',
+      REVIEW_EXCEPTION,
+    });
+    expect(recorded.status, recorded.stderr).toBe(0);
+    publish();
+    expect(refuse('candidate', { ...queue(), REVIEW_EXCEPTION })).toContain('different base');
+  });
+});
