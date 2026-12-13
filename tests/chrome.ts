@@ -78,6 +78,28 @@ const devtoolsEndpoint = (browser: ChildProcess, output: () => string): Promise<
     });
   });
 
+export const warmUpBrowser = async (): Promise<string | undefined> => {
+  if (browserPath === undefined) return undefined;
+  const profile = mkdtempSync(join(tmpdir(), 'stendar-browser-warm-up-'));
+  const browser = spawn(browserPath, chromeArguments(profile, []), {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    detached: true,
+  });
+  let stderr = '';
+  browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  try {
+    await devtoolsEndpoint(browser, () => stderr);
+    return undefined;
+  } catch (cause) {
+    return cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    await stopChild(browser, { group: true, signal: 'SIGKILL' });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
+  }
+};
+
 const pageDebuggerUrl = async (endpoint: string, signal: AbortSignal): Promise<string> => {
   const targets: unknown = await (await fetch(`http://${endpoint}/json/list`, { signal })).json();
   const candidates: readonly unknown[] = Array.isArray(targets) ? targets : [];
