@@ -396,7 +396,7 @@ While the [restart hold](/guides/financial-controls/#hold-work-across-restarts) 
 | `paired_phone`                                       | Run `stendar relay devices list` to see every paired phone.          | No             |
 | Any other kind                                       | None                                                                 | No             |
 
-The daemon's part of the report holds at most 256 parts and 64 KiB. When its parts would not fit, doctor gives each source of parts the same budget, the largest that fits, and shows a source's parts that need action first. For each kind with parts left out, doctor adds one part with the cause `not_shown` and the state `not_shown`. `count` says how many parts of that kind it left out. The part needs action when any part it counts needs action. Its next step names the command that lists them all. An agent's view counts only the parts that the agent may see.
+The daemon's part of the report holds at most 256 parts and 64 KiB. When its parts would not fit, doctor gives each source of parts the same budget, the largest that fits. Within that budget a source keeps its parts that need action before the others, and the kept parts stay in the source's own order. For each kind with parts left out, doctor adds one part with the cause `not_shown` and the state `not_shown`. `count` says how many parts of that kind it left out. The part needs action when any part it counts needs action. When the kind has a step in the table above, the part's next step names the command that lists them all. An agent's view counts only the parts that the agent may see.
 
 ## What your agent sees
 

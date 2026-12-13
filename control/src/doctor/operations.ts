@@ -88,20 +88,23 @@ const partSchema = (rows: readonly DoctorCauseRow[]) => {
   return variants.length === 0 ? z.never() : z.union(variants);
 };
 
-const reportSchema = (rows: readonly DoctorCauseRow[]) =>
+const viewPartSchemas = (rows: readonly DoctorCauseRow[]) => ({
+  human: partSchema(rows),
+  agent: partSchema(rows.filter((row) => row.agent.kind !== 'none')),
+});
+
+const reportSchema = (parts: ReturnType<typeof viewPartSchemas>) =>
   z.discriminatedUnion('view', [
     z
       .object({
         view: z.literal('human'),
-        parts: z.array(partSchema(rows)).max(DOCTOR_REPORT_MAXIMUM_PARTS),
+        parts: z.array(parts.human).max(DOCTOR_REPORT_MAXIMUM_PARTS),
       })
       .strict(),
     z
       .object({
         view: z.literal('agent'),
-        parts: z
-          .array(partSchema(rows.filter((row) => row.agent.kind !== 'none')))
-          .max(DOCTOR_REPORT_MAXIMUM_PARTS),
+        parts: z.array(parts.agent).max(DOCTOR_REPORT_MAXIMUM_PARTS),
         finalLine: z.literal(DOCTOR_AGENT_FINAL_LINE),
       })
       .strict(),
@@ -153,7 +156,23 @@ const agentSees = (row: DoctorCauseRow, principal: VerifiedPrincipalContext): bo
 interface SourceParts {
   readonly notShown: DoctorPartSource['notShown'];
   readonly parts: readonly DoctorPart[];
+  readonly keepOrder: readonly number[];
 }
+
+const sourceParts = (
+  notShown: DoctorPartSource['notShown'],
+  parts: readonly DoctorPart[],
+): SourceParts => ({
+  notShown,
+  parts,
+  keepOrder: parts
+    .map((part, index) => ({ needsAction: part.needsAction, index }))
+    .toSorted(
+      (left, right) =>
+        Number(right.needsAction) - Number(left.needsAction) || left.index - right.index,
+    )
+    .map(({ index }) => index),
+});
 
 const checkNotShownDeclarations = (sources: readonly DoctorPartSource[]): void => {
   for (const source of sources) {
@@ -188,36 +207,48 @@ const notShownPart = (input: {
     input.view,
   );
 
+interface Omitted {
+  readonly count: number;
+  readonly needingAction: number;
+}
+
+const omittedPart = (
+  source: SourceParts,
+  kind: string,
+  omitted: Omitted,
+  view: DoctorReport['view'],
+): DoctorPart =>
+  notShownPart({
+    kind,
+    count: omitted.count,
+    needsAction: omitted.needingAction > 0,
+    step: source.notShown[kind],
+    view,
+  });
+
+const omittedByKind = (parts: readonly DoctorPart[]): Map<string, Omitted> => {
+  const omitted = new Map<string, Omitted>();
+  for (const part of parts) {
+    const prior = omitted.get(part.kind) ?? { count: 0, needingAction: 0 };
+    omitted.set(part.kind, {
+      count: prior.count + 1,
+      needingAction: prior.needingAction + Number(part.needsAction),
+    });
+  }
+  return omitted;
+};
+
 const withinBudget = (
   source: SourceParts,
   budget: number,
   view: DoctorReport['view'],
 ): readonly DoctorPart[] => {
   if (source.parts.length <= budget) return source.parts;
-  const kept = new Set(
-    source.parts
-      .map((part, index) => ({ needsAction: part.needsAction, index }))
-      .toSorted(
-        (left, right) =>
-          Number(right.needsAction) - Number(left.needsAction) || left.index - right.index,
-      )
-      .slice(0, budget)
-      .map(({ index }) => index),
-  );
-  const omitted = new Map<string, { readonly count: number; readonly needsAction: boolean }>();
-  for (const [index, part] of source.parts.entries()) {
-    if (kept.has(index)) continue;
-    const prior = omitted.get(part.kind) ?? { count: 0, needsAction: false };
-    omitted.set(part.kind, {
-      count: prior.count + 1,
-      needsAction: prior.needsAction || part.needsAction,
-    });
-  }
+  const kept = new Set(source.keepOrder.slice(0, budget));
+  const omitted = omittedByKind(source.parts.filter((_part, index) => !kept.has(index)));
   return [
     ...source.parts.filter((_part, index) => kept.has(index)),
-    ...[...omitted].map(([kind, { count, needsAction }]) =>
-      notShownPart({ kind, count, needsAction, step: source.notShown[kind], view }),
-    ),
+    ...[...omitted].map(([kind, entry]) => omittedPart(source, kind, entry, view)),
   ];
 };
 
@@ -226,9 +257,77 @@ const reportOf = (view: DoctorReport['view'], parts: readonly DoctorPart[]): Doc
 
 const reportBytes = new TextEncoder();
 
+const encodedLength = (value: unknown): number => reportBytes.encode(JSON.stringify(value)).length;
+
+interface Footprint {
+  readonly parts: number;
+  readonly bytes: number;
+}
+
+const footprintsByBudget = (
+  source: SourceParts,
+  view: DoctorReport['view'],
+): readonly Footprint[] => {
+  const omitted = omittedByKind(source.parts);
+  const summaryBytes = new Map(
+    [...omitted].map(([kind, entry]) => [
+      kind,
+      encodedLength(omittedPart(source, kind, entry, view)),
+    ]),
+  );
+  const total = (keptParts: number, keptBytes: number): Footprint => ({
+    parts: keptParts + summaryBytes.size,
+    bytes: keptBytes + [...summaryBytes.values()].reduce((sum, bytes) => sum + bytes, 0),
+  });
+  const footprints = [total(0, 0)];
+  let keptBytes = 0;
+  for (const [position, index] of source.keepOrder.entries()) {
+    const part = source.parts[index];
+    if (part === undefined) continue;
+    keptBytes += encodedLength(part);
+    const prior = omitted.get(part.kind) ?? { count: 0, needingAction: 0 };
+    const remaining = {
+      count: prior.count - 1,
+      needingAction: prior.needingAction - Number(part.needsAction),
+    };
+    if (remaining.count === 0) {
+      omitted.delete(part.kind);
+      summaryBytes.delete(part.kind);
+    } else {
+      omitted.set(part.kind, remaining);
+      summaryBytes.set(part.kind, encodedLength(omittedPart(source, part.kind, remaining, view)));
+    }
+    footprints[position + 1] = total(position + 1, keptBytes);
+  }
+  return footprints;
+};
+
+const largestFittingBudget = (
+  view: DoctorReport['view'],
+  sources: readonly SourceParts[],
+  below: number,
+): number | undefined => {
+  const emptyReportBytes = encodedLength(reportOf(view, []));
+  const footprints = sources.map((source) => footprintsByBudget(source, view));
+  for (let budget = below - 1; budget >= 1; budget -= 1) {
+    const atBudget = footprints.map(
+      (byBudget) => byBudget[Math.min(budget, byBudget.length - 1)] ?? { parts: 0, bytes: 0 },
+    );
+    const parts = atBudget.reduce((sum, footprint) => sum + footprint.parts, 0);
+    const bytes =
+      emptyReportBytes +
+      atBudget.reduce((sum, footprint) => sum + footprint.bytes, 0) +
+      Math.max(0, parts - 1);
+    if (parts <= DOCTOR_REPORT_MAXIMUM_PARTS && bytes <= DOCTOR_REPORT_MAXIMUM_BYTES) {
+      return budget;
+    }
+  }
+  return undefined;
+};
+
 const fitsReport = (report: DoctorReport): boolean =>
   report.parts.length <= DOCTOR_REPORT_MAXIMUM_PARTS &&
-  reportBytes.encode(JSON.stringify(report)).length <= DOCTOR_REPORT_MAXIMUM_BYTES;
+  encodedLength(report) <= DOCTOR_REPORT_MAXIMUM_BYTES;
 
 const budgetedReport = (
   view: DoctorReport['view'],
@@ -242,17 +341,11 @@ const budgetedReport = (
   const largest = Math.max(0, ...sources.map((source) => source.parts.length));
   const whole = atBudget(largest);
   if (fitsReport(whole)) return whole;
-  if (!fitsReport(atBudget(1))) {
+  const budget = largestFittingBudget(view, sources, largest);
+  if (budget === undefined) {
     throw new RangeError('doctor parts do not fit the report even at one part per source');
   }
-  let fitting = 1;
-  let tooLarge = largest;
-  while (tooLarge - fitting > 1) {
-    const middle = Math.floor((fitting + tooLarge) / 2);
-    if (fitsReport(atBudget(middle))) fitting = middle;
-    else tooLarge = middle;
-  }
-  return atBudget(fitting);
+  return atBudget(budget);
 };
 
 export const makeDoctorReadOperation = (input: {
@@ -260,8 +353,9 @@ export const makeDoctorReadOperation = (input: {
 }) => {
   const rows = [...doctorRowsByCause(input.sources.flatMap((source) => source.rows)).values()];
   checkNotShownDeclarations(input.sources);
+  const visiblePart = viewPartSchemas(rows);
   return defineOperation({
-    contract: doctorReadContract(reportSchema(rows)),
+    contract: doctorReadContract(reportSchema(visiblePart)),
     handler: async (_input, context): Promise<DoctorReport> => {
       const principal = VerifiedPrincipalContextSchema.parse(context);
       const view = principal.kind === 'human-session' ? 'human' : 'agent';
@@ -278,7 +372,11 @@ export const makeDoctorReadOperation = (input: {
           if (view === 'agent' && !agentSees(row, principal)) continue;
           parts.push(renderDoctorPart(row, observation, view));
         }
-        sources.push({ notShown: source.notShown, parts });
+        sources.push(sourceParts(source.notShown, parts));
+      }
+      const visible = sources.flatMap((source) => source.parts);
+      if (visible.some((part) => !visiblePart[view].safeParse(part).success)) {
+        return reportOf(view, visible);
       }
       return budgetedReport(view, sources);
     },

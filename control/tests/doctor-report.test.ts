@@ -385,6 +385,85 @@ describe('doctor report limits', () => {
     expect(notShown?.step).toBe(listStep.text);
   });
 
+  it('shows the largest budget that fits even when the budget one lower does not, because keeping a source whole drops its long not-shown part', async () => {
+    const wholeAtBudget = 100;
+    const keptWhole: DoctorPartSource = {
+      rows: [
+        {
+          partKind: 'latch',
+          cause: 'latch_set',
+          needsAction: false,
+          step: null,
+          agent: { kind: 'any' },
+        },
+        {
+          partKind: 'tiny',
+          cause: 'tiny_set',
+          needsAction: false,
+          step: null,
+          agent: { kind: 'any' },
+        },
+      ],
+      notShown: {
+        latch: { text: 'Run `stendar latch list`.', secret: false, reverses: false },
+        tiny: {
+          text: `Run \`stendar tiny list\` ${'x'.repeat(900)}.`,
+          secret: false,
+          reverses: false,
+        },
+      },
+      read: async () => [
+        ...Array.from({ length: wholeAtBudget - 1 }, (_unused, index) => ({
+          cause: 'latch_set',
+          state: 'set',
+          subjectId: `a-${index}`.padEnd(229, 'a'),
+        })),
+        { cause: 'tiny_set', state: 'set' },
+      ],
+    };
+    const trimmed: DoctorPartSource = {
+      rows: [
+        {
+          partKind: 'bulk',
+          cause: 'bulk_set',
+          needsAction: false,
+          step: null,
+          agent: { kind: 'any' },
+        },
+      ],
+      notShown: { bulk: { text: 'Run `stendar bulk list`.', secret: false, reverses: false } },
+      read: async () =>
+        Array.from({ length: 2 * wholeAtBudget - 2 }, (_unused, index) => ({
+          cause: 'bulk_set',
+          state: 'set',
+          subjectId: `b-${index}`.padEnd(256, 'b'),
+        })),
+    };
+    const { result } = await readDoctor([keptWhole, trimmed]);
+    const report = reportOf(result);
+    expect(partsOf(report.parts, 'latch', 'latch_set')).toHaveLength(wholeAtBudget - 1);
+    expect(partsOf(report.parts, 'tiny', 'tiny_set')).toHaveLength(1);
+    expect(partsOf(report.parts, 'latch', 'not_shown')).toEqual([]);
+    expect(partsOf(report.parts, 'tiny', 'not_shown')).toEqual([]);
+    const shownBulk = partsOf(report.parts, 'bulk', 'bulk_set');
+    expect(shownBulk).toHaveLength(wholeAtBudget);
+    expect(notShownOf(report.parts, 'bulk')?.count).toBe(wholeAtBudget - 2);
+    const encoded = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    expect(encoded(report)).toBeLessThanOrEqual(reportLimits.bytes);
+    expect(encoded(report) + encoded(shownBulk[0]) + 1).toBeGreaterThan(reportLimits.bytes);
+  });
+
+  it('rejects the read as invalid output, without echoing the value, when the malformed part is one the budget would leave out', async () => {
+    const malformed = { cause: 'latch_set_by_human', state: 'set', subjectId: 'malformed' };
+    Object.defineProperty(malformed, 'subjectLabel', {
+      enumerable: true,
+      value: { venue: 'nested' },
+    });
+    const { result } = await readDoctor([latchSource([...latches({ count: 300 }), malformed])]);
+    expect(result).toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_INVALID' });
+    expect(JSON.stringify(result)).not.toContain('nested');
+  });
+
   it('refuses to build doctor.read from a source that leaves out the not-shown step of one of its part kinds', () => {
     expect(() =>
       makeDoctorReadOperation({
