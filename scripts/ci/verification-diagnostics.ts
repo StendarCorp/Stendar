@@ -11,7 +11,7 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type ts from 'typescript';
@@ -47,14 +47,21 @@ export interface FailureReport {
 }
 
 interface FailureMessage {
-  readonly text: string;
-  readonly fixed: readonly string[];
+  readonly label: string;
+  readonly segments: readonly (readonly string[])[];
   readonly weight: number;
 }
 
-export interface FailureMessages {
+interface SourceMessages {
   readonly exact: ReadonlyMap<string, FailureMessage>;
   readonly patterns: readonly FailureMessage[];
+}
+
+export interface FailureMessages {
+  readonly files: ReadonlyMap<string, SourceMessages>;
+  readonly imports: ReadonlyMap<string, readonly string[]>;
+  readonly literalFiles: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly invariantWide: readonly string[];
 }
 
 interface DiagnosticsOutput {
@@ -251,59 +258,128 @@ const directory = (path: string): void => {
   if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) invalid();
 };
 
-const minimumMessageWeight = 8;
-const maximumMessageParts = 8;
+const minimumTemplateWeight = 3;
 const maximumDetailParts = 64;
 const maximumDetailLength = 16 * 1024;
 const maximumChecks = 32;
 const failureSeparator = '; ';
+const holeMarker = '…';
+const invariantWideSources = ['runner.ts'];
 
-const sourceFiles = (root: URL): URL[] =>
-  readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.isDirectory()) return sourceFiles(new URL(`${entry.name}/`, root));
-    return entry.isFile() && entry.name.endsWith('.ts') ? [new URL(entry.name, root)] : [];
+const sourceFiles = (root: URL, prefix = ''): string[] =>
+  readdirSync(new URL(prefix, root), { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return sourceFiles(root, `${prefix}${entry.name}/`);
+    return entry.isFile() && entry.name.endsWith('.ts') ? [`${prefix}${entry.name}`] : [];
   });
+
+const segmentsOf = (fixed: readonly string[]): string[][] => {
+  const segments: string[][] = [];
+  let current = [''];
+  fixed.forEach((part, index) => {
+    const [first = '', ...rest] = part.split(failureSeparator);
+    current[current.length - 1] += first;
+    for (const piece of rest) {
+      segments.push(current);
+      current = [piece];
+    }
+    if (index < fixed.length - 1) current.push('');
+  });
+  segments.push(current);
+  return segments;
+};
+
+const failureMessage = (fixed: readonly string[]): FailureMessage => ({
+  label: fixed.join(holeMarker),
+  segments: segmentsOf(fixed),
+  weight: fixed.join('').replace(/[^A-Za-z]/g, '').length,
+});
 
 export async function loadFailureMessages(
   sourceRoot: URL = new URL('../../tooling/verify-stendar/src/', import.meta.url),
 ): Promise<FailureMessages> {
   const { default: ts } = await import('typescript');
-  const exact = new Map<string, FailureMessage>();
-  const patterns = new Map<string, FailureMessage>();
-  const weigh = (fixed: readonly string[]): number =>
-    fixed.join('').replace(/[^A-Za-z]/g, '').length;
-  const visit = (node: ts.Node): void => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      const fixed = [node.text];
-      const weight = weigh(fixed);
-      if (weight >= minimumMessageWeight) exact.set(node.text, { text: node.text, fixed, weight });
-      return;
-    }
-    if (ts.isTemplateExpression(node)) {
-      const fixed = [node.head.text, ...node.templateSpans.map((span) => span.literal.text)];
-      const text = node.templateSpans.reduce(
-        (sum, span) => `${sum}\${${span.expression.getText()}}${span.literal.text}`,
-        node.head.text,
-      );
-      const weight = weigh(fixed);
-      if (weight >= minimumMessageWeight) patterns.set(text, { text, fixed, weight });
-    }
-    ts.forEachChild(node, visit);
-  };
-  for (const url of sourceFiles(sourceRoot).sort((a, b) => a.href.localeCompare(b.href)))
+  const files = new Map<string, SourceMessages>();
+  const imports = new Map<string, string[]>();
+  const literalFiles = new Map<string, Set<string>>();
+  const names = sourceFiles(sourceRoot).sort((a, b) => a.localeCompare(b));
+  for (const name of names) {
+    const exact = new Map<string, FailureMessage>();
+    const patterns = new Map<string, FailureMessage>();
+    const linked = new Set<string>();
+    const add = (message: FailureMessage, minimum: number): void => {
+      if (message.weight < minimum) return;
+      if (message.segments.length === 1 && message.segments[0]?.length === 1)
+        exact.set(message.label, message);
+      else patterns.set(message.label, message);
+    };
+    const visit = (node: ts.Node): void => {
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier !== undefined &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        node.moduleSpecifier.text.startsWith('.')
+      ) {
+        const target = posix.join(posix.dirname(name), node.moduleSpecifier.text);
+        linked.add(target.replace(/\.js$/u, '.ts'));
+        return;
+      }
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        const seen = literalFiles.get(node.text) ?? new Set<string>();
+        seen.add(name);
+        literalFiles.set(node.text, seen);
+        add(failureMessage([node.text]), 1);
+        return;
+      }
+      if (ts.isTemplateExpression(node))
+        add(
+          failureMessage([node.head.text, ...node.templateSpans.map((span) => span.literal.text)]),
+          minimumTemplateWeight,
+        );
+      ts.forEachChild(node, visit);
+    };
     visit(
       ts.createSourceFile(
-        url.pathname,
-        readFileSync(url, 'utf8'),
+        name,
+        readFileSync(new URL(name, sourceRoot), 'utf8'),
         ts.ScriptTarget.Latest,
         true,
         ts.ScriptKind.TS,
       ),
     );
+    files.set(name, { exact, patterns: [...patterns.values()] });
+    imports.set(name, [...linked]);
+  }
+  return {
+    files,
+    imports,
+    literalFiles,
+    invariantWide: invariantWideSources.filter((name) => files.has(name)),
+  };
+}
+
+export function failureMessagesFor(id: string, messages: FailureMessages): SourceMessages {
+  const reached = new Set<string>();
+  const pending = [...(messages.literalFiles.get(id) ?? [])];
+  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    if (reached.has(name) || !messages.files.has(name)) continue;
+    reached.add(name);
+    pending.push(...(messages.imports.get(name) ?? []));
+  }
+  if (reached.size === 0) return { exact: new Map(), patterns: [] };
+  for (const name of messages.invariantWide) reached.add(name);
+  const exact = new Map<string, FailureMessage>();
+  const patterns = new Map<string, FailureMessage>();
+  for (const name of [...reached].sort((a, b) => a.localeCompare(b))) {
+    const file = messages.files.get(name);
+    if (!file) continue;
+    for (const [text, message] of file.exact) exact.set(text, message);
+    for (const message of file.patterns) patterns.set(message.label, message);
+  }
   return { exact, patterns: [...patterns.values()] };
 }
 
-const fills = ({ fixed }: FailureMessage, text: string): boolean => {
+const fillsSegment = (fixed: readonly string[], text: string): boolean => {
+  if (fixed.length === 1) return text === fixed[0];
   const first = fixed[0] ?? '';
   const last = fixed.at(-1) ?? '';
   if (text.length < first.length + last.length || !text.startsWith(first) || !text.endsWith(last))
@@ -318,16 +394,41 @@ const fills = ({ fixed }: FailureMessage, text: string): boolean => {
   return true;
 };
 
-const matchMessage = (text: string, messages: FailureMessages): FailureMessage | undefined => {
-  let best = messages.exact.get(text);
-  for (const message of messages.patterns)
-    if ((!best || message.weight > best.weight) && fills(message, text)) best = message;
-  return best;
+const fills = (message: FailureMessage, parts: readonly string[], start: number): boolean =>
+  message.segments.every((fixed, offset) => {
+    const part = parts[start + offset];
+    return part !== undefined && fillsSegment(fixed, part);
+  });
+
+const matchAt = (
+  parts: readonly string[],
+  start: number,
+  messages: SourceMessages,
+): Map<number, FailureMessage> => {
+  const found = new Map<number, FailureMessage[]>();
+  const exact = messages.exact.get(parts[start] ?? '');
+  if (exact) found.set(1, [exact]);
+  for (const message of messages.patterns) {
+    const span = message.segments.length;
+    if (exact && span === 1) continue;
+    if (!fills(message, parts, start)) continue;
+    const current = found.get(span) ?? [];
+    const top = current[0]?.weight ?? -1;
+    if (message.weight > top) found.set(span, [message]);
+    else if (message.weight === top) found.set(span, [...current, message]);
+  }
+  const chosen = new Map<number, FailureMessage>();
+  for (const [span, candidates] of found) {
+    const labels = new Set(candidates.map((message) => message.label));
+    const [only] = candidates;
+    if (labels.size === 1 && only) chosen.set(span, only);
+  }
+  return chosen;
 };
 
 const describeDetail = (
   detail: unknown,
-  messages: FailureMessages,
+  messages: SourceMessages,
 ): { readonly checks: string[]; readonly unmatched: number } => {
   if (typeof detail !== 'string' || detail.length === 0 || detail.length > maximumDetailLength)
     return { checks: [], unmatched: 1 };
@@ -349,19 +450,13 @@ const describeDetail = (
     if (!before) continue;
     const skipped = { ...before, unmatched: before.unmatched + 1 };
     if (better(skipped, best[start + 1])) best[start + 1] = skipped;
-    for (
-      let end = start + 1;
-      end <= Math.min(parts.length, start + maximumMessageParts);
-      end += 1
-    ) {
-      const message = matchMessage(parts.slice(start, end).join(failureSeparator), messages);
-      if (!message) continue;
+    for (const [span, message] of matchAt(parts, start, messages)) {
       const read = {
         weight: before.weight + message.weight,
         unmatched: before.unmatched,
-        checks: [...before.checks, message.text],
+        checks: [...before.checks, message.label],
       };
-      if (better(read, best[end])) best[end] = read;
+      if (better(read, best[start + span])) best[start + span] = read;
     }
   }
   const reading = best[parts.length] ?? { weight: 0, unmatched: parts.length, checks: [] };
@@ -389,7 +484,10 @@ export function describeFailures(
   }
   return [...failed]
     .sort((a, b) => a.localeCompare(b))
-    .map((id) => ({ id, ...describeDetail(details.get(id), messages) }));
+    .map((id) => ({
+      id,
+      ...describeDetail(details.get(id), failureMessagesFor(id, messages)),
+    }));
 }
 
 const readJson = (path: string, maximum: number): unknown => {
