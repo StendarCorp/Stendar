@@ -2866,6 +2866,19 @@ describe('change verification proves that the changed test of a fix commit fails
       head: repo.head,
       fixCommits: [repo.head],
     });
+    expect(result.reviewFixProof).toEqual({
+      base: repo.base,
+      head: repo.head,
+      fixCommits: [repo.head],
+      verdict: 'proven',
+      exemptions: [],
+      assertion: {
+        file: 'tests/runtime.test.ts',
+        test: 'counts from two',
+        base: ['assertion-failed', 'assertion-failed'],
+        head: 'passed',
+      },
+    });
     expect(JSON.parse(readFileSync(evidencePath(result.evidence.fixProof), 'utf8'))).toMatchObject({
       verdict: 'proven',
     });
@@ -2890,6 +2903,7 @@ describe('change verification proves that the changed test of a fix commit fails
         status: 'failed',
         reason: 'fix-proof-failed',
         fixProof: { verdict },
+        reviewFixProof: null,
       });
       expect(verifierRuns, verdict).toBe(0);
     }
@@ -2934,6 +2948,14 @@ describe('change verification proves that the changed test of a fix commit fails
     );
     const proof = proofRunner('not-reproduced');
     const result = verifyChange({ ...repo, fixProofRunner: proof, runner: passingRunner(repo) });
+    expect(result.reviewFixProof).toEqual({
+      base: repo.base,
+      head: repo.head,
+      fixCommits: [repo.head],
+      verdict: 'exempt',
+      exemptions: ['the base has no counter to call'],
+      assertion: null,
+    });
     expect(result).toMatchObject({
       status: 'passed',
       fixProof: { verdict: 'exempt', exemptions: ['the base has no counter to call'] },

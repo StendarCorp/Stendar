@@ -865,9 +865,24 @@ describe('feature changes the runtime verifier must cover', () => {
         },
       });
     expect(run(first, second).status).toBe(0);
-    const group = run(repo.base, second);
+    repo.write('README.md', 'Document the existing flags.\n');
+    const third = repo.commit('docs: clarify flags (#3)\n\nVerifier-Exemption: obsolete reason');
+    repo.write(
+      'interfaces/cli/src/integration/register.ts',
+      commandsV1.replace("--json');", "--json');\n  program.command('demo');"),
+    );
+    repo.write(scenario, originalScenario.replace("['status']", "['demo']"));
+    repo.write(featureMap, '# Demo\nRun the demo command.\n');
+    const fourth = repo.commit('feat: add demo (#4)\n\nVerifier-Exemption: obsolete reason');
+    const group = run(repo.base, fourth);
     expect(group.status).toBe(1);
     expect(group.stderr).toContain(httpLauncher);
+    expect(group.stdout.trim().split('\n')).toEqual([
+      `Feature verification ${first} missing, applied exemptions 0`,
+      `Feature verification ${second} exempt, applied exemptions 1`,
+      `Feature verification ${third} not-applicable, applied exemptions 0`,
+      `Feature verification ${fourth} covered, applied exemptions 0`,
+    ]);
   });
 
   it('passes a new command whose commit gives a reason the verifier needs no change', () => {
