@@ -2871,6 +2871,7 @@ describe('change verification proves that the changed test of a fix commit fails
       head: repo.head,
       fixCommits: [repo.head],
       verdict: 'proven',
+      exemptions: [],
       assertion: {
         file: 'tests/runtime.test.ts',
         test: 'counts from two',
@@ -2952,6 +2953,7 @@ describe('change verification proves that the changed test of a fix commit fails
       head: repo.head,
       fixCommits: [repo.head],
       verdict: 'exempt',
+      exemptions: ['the base has no counter to call'],
       assertion: null,
     });
     expect(result).toMatchObject({
