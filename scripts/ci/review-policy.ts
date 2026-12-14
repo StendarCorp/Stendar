@@ -1,6 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { describeAuthorization } from './emergency-review.ts';
 import {
   fileBlob,
@@ -79,6 +80,7 @@ function reason(error: unknown) {
 }
 
 type Context = {
+  readonly cwd: string;
   readonly repo: string;
   readonly policy: string;
   readonly pullRequest: number;
@@ -197,6 +199,56 @@ function reviewed(context: Context) {
   return { kind: 'reviewed', recordId, record } as const;
 }
 
+type Evaluation = {
+  readonly recordId: number | undefined;
+  readonly decision: ReviewDecision;
+  readonly actor: string;
+  readonly coverage: string;
+  readonly authorization: EmergencyAuthorization | undefined;
+};
+
+function evaluate(context: Context, live: LiveComparison, now: number): Evaluation {
+  const { cwd, repo, policy, pullRequest, base, candidate } = context;
+  const review = reviewed(context);
+  if (review.kind === 'reviewed') {
+    const { decision, actor } = review.record;
+    return {
+      recordId: review.recordId,
+      decision,
+      actor,
+      coverage:
+        decision.verdict === 'both-ready'
+          ? 'Both reviewers reported ready'
+          : 'Primary review reported ready',
+      authorization: undefined,
+    };
+  }
+  let authorization: EmergencyAuthorization;
+  try {
+    authorization = verifyEmergency({ repo, pullRequest, policy, cwd, now });
+    requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
+  } catch (error) {
+    throw new Error(
+      `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`,
+      { cause: error },
+    );
+  }
+  return {
+    recordId: review.recordId,
+    decision: {
+      pullRequest,
+      base: authorization.base,
+      head: authorization.head,
+      prRun: authorization.prRun,
+      round: 0,
+      verdict: 'emergency',
+    },
+    actor: authorization.githubActor,
+    coverage: describeAuthorization(authorization),
+    authorization,
+  };
+}
+
 async function judge(): Promise<string> {
   const event = required('GITHUB_EVENT_NAME');
   const repo = required('GITHUB_REPOSITORY');
@@ -244,39 +296,9 @@ async function judge(): Promise<string> {
     const tree = reviewGitText(cwd, 'merge-tree', '--write-tree', candidate.base, head).trim();
     checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
   }
-  const context = { repo, policy, pullRequest, head, base, candidate, openedAt };
-  const review = reviewed(context);
-  let decision: ReviewDecision;
-  let actor: string;
-  let coverage: string;
-  let authorization: EmergencyAuthorization | undefined;
-  if (review.kind === 'reviewed') {
-    ({ decision, actor } = review.record);
-    coverage =
-      decision.verdict === 'both-ready'
-        ? 'Both reviewers reported ready'
-        : 'Primary review reported ready';
-  } else {
-    try {
-      authorization = verifyEmergency({ repo, pullRequest, policy, cwd, now: Date.now() });
-      requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
-    } catch (error) {
-      throw new Error(
-        `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`,
-        { cause: error },
-      );
-    }
-    actor = authorization.githubActor;
-    decision = {
-      pullRequest,
-      base: authorization.base,
-      head: authorization.head,
-      prRun: authorization.prRun,
-      round: 0,
-      verdict: 'emergency',
-    };
-    coverage = describeAuthorization(authorization);
-  }
+  const context = { cwd, repo, policy, pullRequest, head, base, candidate, openedAt };
+  const judged = evaluate(context, live, Date.now());
+  const { decision, actor, coverage, authorization } = judged;
   const { count, needsFixProof } = checkPlans(repo, decision, candidate);
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new Error('The second reviewer is still required');
@@ -290,7 +312,7 @@ async function judge(): Promise<string> {
       head,
       merged: live.merged,
       main: candidate ? undefined : base,
-      record: review.recordId,
+      record: judged.recordId,
       emergency: authorization?.run,
     },
     {
@@ -303,6 +325,10 @@ async function judge(): Promise<string> {
     authorization,
     Date.now(),
   );
+  if (!isDeepStrictEqual(evaluate(context, now, Date.now()), judged))
+    throw new Error(
+      'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
+    );
   const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
   const proof = needsFixProof
     ? '\n\nPR fix proof is checked privately before queueing and cannot be supplied or waived here.'

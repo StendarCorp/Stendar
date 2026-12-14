@@ -40,7 +40,7 @@ export function newestEmergencyRun(repo: string, pullRequest: number): unknown {
   return run;
 }
 
-function gitSucceeds(cwd: string, ...args: string[]) {
+export function gitSucceeds(cwd: string, ...args: string[]) {
   try {
     reviewGitText(cwd, ...args);
     return true;
@@ -57,7 +57,7 @@ export function fileBlob(cwd: string, commit: string, path: string) {
   }
 }
 
-function isMerged(cwd: string, head: string, policy: string) {
+export function isMerged(cwd: string, head: string, policy: string) {
   return gitSucceeds(cwd, 'merge-base', '--is-ancestor', head, policy);
 }
 

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import {
+  gitSucceeds,
+  isMerged,
   newestEmergencyRun,
   readLiveComparison,
   requireExactComparison,
@@ -62,10 +65,14 @@ type FollowUpRequest = {
   readonly body: string;
 };
 
+type Landing = 'covered' | 'superseded';
+
 export type AuditRecord = IncidentLink & {
   readonly version: 1;
   readonly noticeSentAt?: string;
   readonly mergedAt?: string;
+  readonly landedCommit?: string;
+  readonly landing?: Landing;
   readonly followUp?: string;
   readonly reviewedAt?: string;
   readonly reviewRecordedAt?: string;
@@ -74,6 +81,8 @@ export type AuditRecord = IncidentLink & {
 
 export type IncidentFacts = {
   readonly mergedAt?: string | undefined;
+  readonly landedCommit?: string | undefined;
+  readonly landing?: Landing | undefined;
   readonly followUp?: string | undefined;
   readonly reviewedAt?: string | undefined;
 };
@@ -169,7 +178,15 @@ export function linkIncident(incident: PrivateIncident, authorization: Emergency
   return { incident: checked, authorization } satisfies IncidentLink;
 }
 
-function ownerNotice({ incident, authorization }: IncidentLink) {
+function landingLine({ mergedAt, landedCommit, landing }: AuditRecord) {
+  if (mergedAt === undefined || landedCommit === undefined) return [];
+  return [
+    `Landed: ${landedCommit} at ${mergedAt}, ${landing === 'covered' ? 'the change this exception covered' : 'not the change this exception covered'}`,
+  ];
+}
+
+function ownerNotice(record: AuditRecord) {
+  const { incident, authorization } = record;
   const outage = authorization.reviewOutage ? ' with a review outage' : '';
   return [
     'Emergency review exception used.',
@@ -178,11 +195,20 @@ function ownerNotice({ incident, authorization }: IncidentLink) {
     `PR: ${authorization.repository} PR ${authorization.pullRequest}, ${authorization.base}..${authorization.head}`,
     `Incident: ${incident.ticket}`,
     `Authorization run ${authorization.run}, issued ${authorization.issuedAt}, expires ${authorization.expiresAt}`,
+    ...landingLine(record),
   ].join('\n');
 }
 
 export function parseAuditRecord(value: unknown): AuditRecord {
-  const allowed = new Set(['version', 'incident', 'authorization', 'followUp', ...lifecycle]);
+  const allowed = new Set([
+    'version',
+    'incident',
+    'authorization',
+    'followUp',
+    'landedCommit',
+    'landing',
+    ...lifecycle,
+  ]);
   if (
     typeof value !== 'object' ||
     value === null ||
@@ -205,6 +231,24 @@ export function parseAuditRecord(value: unknown): AuditRecord {
   const followUp = fieldOf(value, 'followUp');
   if (followUp !== undefined && !text(followUp))
     throw new Error('The private audit record has an invalid follow-up');
+  const landedCommit = fieldOf(value, 'landedCommit');
+  const landing = fieldOf(value, 'landing');
+  if (
+    (landedCommit !== undefined && !fullSha(landedCommit)) ||
+    (landing !== undefined && landing !== 'covered' && landing !== 'superseded') ||
+    (times.mergedAt === undefined) !== (landedCommit === undefined) ||
+    (times.mergedAt === undefined) !== (landing === undefined)
+  )
+    throw new Error(
+      'The private audit record must keep the merge time, landed commit and landing together',
+    );
+  if (
+    landing === 'superseded' &&
+    (followUp !== undefined || times.reviewedAt !== undefined || times.escalatedAt !== undefined)
+  )
+    throw new Error(
+      'The private audit record has a retrospective for a change this exception did not cover',
+    );
   const at = (key: (typeof lifecycle)[number]) =>
     times[key] === undefined ? undefined : utcInstant(times[key]);
   const merged = at('mergedAt');
@@ -220,7 +264,13 @@ export function parseAuditRecord(value: unknown): AuditRecord {
     throw new Error('The private audit record must keep when the review was recorded');
   if (reviewed !== undefined && reviewRecorded !== undefined && reviewRecorded < reviewed)
     throw new Error('The private audit record has a review recorded before it finished');
-  return { version: 1, ...link, ...times, ...(followUp === undefined ? {} : { followUp }) };
+  return {
+    version: 1,
+    ...link,
+    ...times,
+    ...(landedCommit === undefined || landing === undefined ? {} : { landedCommit, landing }),
+    ...(followUp === undefined ? {} : { followUp }),
+  };
 }
 
 const serialize = (record: AuditRecord) => JSON.stringify(record);
@@ -259,6 +309,8 @@ function withFacts(record: AuditRecord, facts: IncidentFacts, now: number) {
   if (facts.reviewedAt !== undefined && utcInstant(facts.reviewedAt) > now)
     throw new Error('Record reviewedAt once it has happened, not ahead of time');
   let next = once(record, 'mergedAt', facts.mergedAt);
+  next = once(next, 'landedCommit', facts.landedCommit);
+  next = once(next, 'landing', facts.landing);
   next = once(next, 'followUp', facts.followUp);
   const reviewed = once(next, 'reviewedAt', facts.reviewedAt);
   if (reviewed !== next) next = { ...reviewed, reviewRecordedAt: new Date(now).toISOString() };
@@ -287,7 +339,8 @@ export function advanceRecord(
       record: { ...record, noticeSentAt: time },
       action: { kind: 'notice', to: ownerChat, text: ownerNotice(record) },
     };
-  if (record.mergedAt === undefined) return { record, action: undefined };
+  if (record.mergedAt === undefined || record.landing !== 'covered')
+    return { record, action: undefined };
   const { incident, authorization } = record;
   const subject = `${authorization.repository} PR ${authorization.pullRequest}`;
   const due = utcInstant(record.mergedAt) + retrospectiveWindow;
@@ -316,7 +369,10 @@ export function advanceRecord(
   };
 }
 
-function instructions(action: IncidentAction | undefined) {
+function instructions(record: AuditRecord, action: IncidentAction | undefined) {
+  const { authorization, landedCommit } = record;
+  if (action === undefined && record.landing === 'superseded')
+    return `Nothing is due now. PR ${authorization.pullRequest} landed as ${String(landedCommit)}, not as ${authorization.base}..${authorization.head}, the change authorization run ${authorization.run} covered. That landing owes no retrospective review under this exception.`;
   if (action === undefined) return 'Nothing is due now.';
   if (action.kind === 'follow-up')
     return `Open a private follow-up linked to ${action.request.linkedTo}, titled "${action.request.title}":\n${action.request.body}\nRun the next step with its ID in STENDAR_EMERGENCY_FOLLOW_UP.`;
@@ -372,25 +428,85 @@ function checkCurrent(
   return live;
 }
 
-function mergeTime({ authorization, mergedAt }: AuditRecord) {
-  const { repository, pullRequest } = authorization;
+function confirmEligible(cwd: string, policy: string, authorization: EmergencyAuthorization) {
+  const { repository: repo, pullRequest } = authorization;
+  if (fieldOf(newestEmergencyRun(repo, pullRequest), 'id') !== authorization.run)
+    throw new Error('Emergency exception changed during the private incident check');
+  const now = Date.now();
+  const current = verifyEmergency({ repo, pullRequest, policy, cwd, now });
+  if (!isDeepStrictEqual(current, authorization))
+    throw new Error(
+      `The emergency exception from run ${authorization.run} no longer matches the one this record holds`,
+    );
+  return checkCurrent(cwd, policy, authorization, now);
+}
+
+function treeOf(cwd: string, revision: string) {
+  return reviewGitText(cwd, 'rev-parse', `${revision}^{tree}`).trim();
+}
+
+function covers(cwd: string, authorization: EmergencyAuthorization, commit: string, head: string) {
+  if (head !== authorization.head) return false;
+  if (!gitSucceeds(cwd, 'cat-file', '-e', `${head}^{commit}`))
+    throw new Error(
+      `Fetch the head ${head} of PR ${authorization.pullRequest} into this checkout so the step can compare it with what landed`,
+    );
+  const parents = reviewGitText(cwd, 'rev-list', '--parents', '-n', '1', commit)
+    .trim()
+    .split(' ')
+    .slice(1);
+  const parented =
+    isDeepStrictEqual(parents, [authorization.base]) ||
+    isDeepStrictEqual(parents, [authorization.base, head]);
+  if (!parented) return false;
+  try {
+    const merged = reviewGitText(
+      cwd,
+      'merge-tree',
+      '--write-tree',
+      authorization.base,
+      head,
+    ).trim();
+    return merged === treeOf(cwd, commit);
+  } catch {
+    return false;
+  }
+}
+
+function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts | undefined {
+  const { repository, pullRequest } = record.authorization;
   const live = githubJson(`repos/${repository}/pulls/${pullRequest}`);
   const merged = fieldOf(live, 'merged_at');
   if (fieldOf(live, 'number') !== pullRequest || merged === undefined)
     throw new Error(`Could not read when PR ${pullRequest} merged`);
   if (merged === null) {
-    if (mergedAt !== undefined)
+    if (record.mergedAt !== undefined)
       throw new Error(
-        `The private audit record holds a merge at ${mergedAt}, but GitHub reports PR ${pullRequest} unmerged`,
+        `The private audit record holds a merge at ${record.mergedAt}, but GitHub reports PR ${pullRequest} unmerged`,
       );
     return undefined;
   }
-  if (typeof merged !== 'string' || !Number.isFinite(utcInstant(merged)))
+  const commit = fieldOf(live, 'merge_commit_sha');
+  const head = fieldOf(fieldOf(live, 'head'), 'sha');
+  if (
+    typeof merged !== 'string' ||
+    !Number.isFinite(utcInstant(merged)) ||
+    !fullSha(commit) ||
+    !fullSha(head)
+  )
     throw new Error(`Could not read when PR ${pullRequest} merged`);
-  return merged;
+  if (!gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) || !isMerged(cwd, commit, policy))
+    throw new Error(
+      `PR ${pullRequest} landed as ${commit}, which is not in the history of this checkout at ${policy}. Run the step from a fresh checkout of main`,
+    );
+  return {
+    mergedAt: merged,
+    landedCommit: commit,
+    landing: covers(cwd, record.authorization, commit, head) ? 'covered' : 'superseded',
+  };
 }
 
-function step(env: NodeJS.ProcessEnv, now: number) {
+function step(env: NodeJS.ProcessEnv) {
   const stored = confirmStored(
     JSON.parse(env.STENDAR_EMERGENCY_RECORD ?? 'null'),
     env.STENDAR_EMERGENCY_RECORD_DIGEST,
@@ -399,16 +515,21 @@ function step(env: NodeJS.ProcessEnv, now: number) {
     const value = env[name];
     return value === undefined || value === '' ? undefined : value;
   };
+  const cwd = process.cwd();
+  const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
+  const landing = landed(cwd, policy, stored);
+  if (stored.noticeSentAt === undefined && landing === undefined)
+    confirmEligible(cwd, policy, stored.authorization);
   const { record, action } = advanceRecord(
     stored,
     {
-      mergedAt: mergeTime(stored),
+      ...landing,
       followUp: fact('STENDAR_EMERGENCY_FOLLOW_UP'),
       reviewedAt: fact('STENDAR_EMERGENCY_REVIEWED_AT'),
     },
-    now,
+    Date.now(),
   );
-  return `${instructions(action)}\n\n${printRecord(record)}\n`;
+  return `${instructions(record, action)}\n\n${printRecord(record)}\n`;
 }
 
 function check() {
@@ -425,14 +546,9 @@ function check() {
   const record = auditRecord(linkIncident(incident, authorization));
   const before = checkCurrent(cwd, policy, authorization, Date.now());
   const proof = emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
-  const after = checkCurrent(cwd, policy, authorization, Date.now());
+  const after = confirmEligible(cwd, policy, authorization);
   if (after.head !== before.head || after.main !== before.main)
     throw new Error('The PR or main moved during the private incident check');
-  if (
-    fieldOf(newestEmergencyRun(incident.repository, incident.pullRequest), 'id') !==
-    authorization.run
-  )
-    throw new Error('Emergency exception changed during the private incident check');
   process.stdout.write(
     `${describeAuthorization(authorization)}. Fix proof: ${proof}.\n\nRun the step command with this record to get the notice.\n\n${printRecord(record)}\n`,
   );
@@ -440,7 +556,7 @@ function check() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (process.argv[2] === 'step') process.stdout.write(step(process.env, Date.now()));
+    if (process.argv[2] === 'step') process.stdout.write(step(process.env));
     else check();
   } catch (error) {
     process.stderr.write(

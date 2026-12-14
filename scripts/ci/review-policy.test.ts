@@ -144,6 +144,36 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     });
     changed(renewed, 'Emergency exception changed during comparison');
 
+    for (const [ineligible, reason] of [
+      [{ run_attempt: 2 }, 'Emergency run 40 was rerun'],
+      [{ conclusion: 'failure' }, 'Emergency run 40 did not complete successfully'],
+      [{ head_branch: 'copy-of-main' }, 'Emergency run 40 ran from copy-of-main'],
+    ] as const) {
+      const lapsed = reviewPolicyFixture();
+      lapsed.emergency();
+      const listed = response(lapsed, lapsed.emergencyHistory) as {
+        workflow_runs: Record<string, unknown>[];
+      };
+      lapsed.later(lapsed.emergencyHistory, {
+        workflow_runs: listed.workflow_runs.map((run) => ({ ...run, ...ineligible })),
+      });
+      const outcome = refused(lapsed.admission());
+      expect(outcome).toContain(reason);
+      expect(outcome).not.toContain('Emergency exception for PR 7');
+    }
+
+    const expired = reviewPolicyFixture();
+    expired.decide('primary-ready');
+    const artifacts = 'actions/runs/3/artifacts?name=review-decision';
+    const listing = response(expired, artifacts) as { artifacts: Record<string, unknown>[] };
+    expired.later(artifacts, {
+      ...listing,
+      artifacts: listing.artifacts.map((artifact) => ({ ...artifact, expired: true })),
+    });
+    const lapsedRecord = refused(expired.admission());
+    expect(lapsedRecord).toContain('Invalid or expired review-decision artifact for run 3');
+    expect(lapsedRecord).not.toContain('Primary review reported ready');
+
     for (const path of ['emergency', 'reviewed'] as const) {
       const moved = reviewPolicyFixture();
       if (path === 'emergency') moved.emergency();

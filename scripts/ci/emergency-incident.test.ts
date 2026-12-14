@@ -61,6 +61,8 @@ const incident = (changes: Partial<Record<keyof PrivateIncident, unknown>> = {})
 
 const fresh = () => auditRecord(linkIncident(incident(), authorization()));
 const at = (time: number) => new Date(time).toISOString();
+const landed = (time: number, landing: 'covered' | 'superseded' = 'covered') =>
+  ({ mergedAt: at(time), landedCommit: sha('d'), landing }) as const;
 const messages = (actions: readonly (IncidentAction | undefined)[]) =>
   actions.flatMap((action) => (action && action.kind !== 'follow-up' ? [action] : []));
 
@@ -80,6 +82,61 @@ function printed(stdout: string) {
   const json = lines.at(-2) ?? 'null';
   const digest = (lines.at(-1) ?? '').replace(/^Digest: /, '');
   return { json, digest, record: parseAuditRecord(JSON.parse(json)) };
+}
+
+type Fixture = ReturnType<typeof reviewPolicyFixture>;
+
+function fixtureRecord(fixture: Fixture, openedAt = Date.now() - 10 * 60 * 1000) {
+  return auditRecord(
+    linkIncident(
+      incident({
+        pullRequest: 7,
+        base: fixture.base,
+        head: fixture.head,
+        declaredActor: 'implementer',
+        reason: 'main-ci-blocked',
+        reviewOutage: false,
+        openedAt: new Date(openedAt).toISOString(),
+      }),
+      parseAuthorization(fixture.authorization()),
+    ),
+  );
+}
+
+function runStep(
+  fixture: Fixture,
+  readBack: string,
+  digest: string,
+  facts: Record<string, string> = {},
+) {
+  const outcome = fixture.spawn(
+    'scripts/ci/emergency-incident.ts',
+    { STENDAR_EMERGENCY_RECORD: readBack, STENDAR_EMERGENCY_RECORD_DIGEST: digest, ...facts },
+    ['step'],
+  );
+  return { ...outcome, ...(outcome.status === 0 ? printed(outcome.stdout) : {}) };
+}
+
+function land(fixture: Fixture, { head = fixture.head, tree = '' } = {}) {
+  const landedTree = tree || fixture.git('merge-tree', '--write-tree', fixture.base, head);
+  const commit = fixture.git('commit-tree', landedTree, '-p', fixture.base, '-m', 'land');
+  fixture.git('switch', '--detach', commit);
+  fixture.api('commits/main', { sha: commit });
+  const mergedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  fixture.pullRequestAt(head, {
+    state: 'closed',
+    merged: true,
+    merged_at: mergedAt,
+    merge_commit_sha: commit,
+  });
+  return { commit, mergedAt };
+}
+
+function emergencyRuns(fixture: Fixture) {
+  const listed = JSON.parse(
+    readFileSync(join(fixture.root, fixture.emergencyHistory + '.response'), 'utf8'),
+  ) as { workflow_runs: Record<string, unknown>[] };
+  return listed.workflow_runs;
 }
 
 describe('private emergency incident', { timeout: 60_000 }, () => {
@@ -246,6 +303,13 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
         },
         'Emergency exception changed during the private incident check',
       ],
+      [
+        () =>
+          fixture.later(fixture.emergencyHistory, {
+            workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
+          }),
+        'Emergency run 40 was rerun',
+      ],
     ];
     for (const [change, reason] of refusals) {
       for (const path of ['pulls/7', 'commits/main', fixture.emergencyHistory])
@@ -271,7 +335,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const merged = issued + hour;
     const { actions } = drive(fresh(), [
       [issued, {}],
-      [merged, { mergedAt: at(merged) }],
+      [merged, landed(merged)],
       [merged + hour, { followUp: 'PRIVATE-FOLLOW-1' }],
       [merged + 25 * hour, {}],
     ]);
@@ -293,16 +357,9 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     ]);
 
     const fixture = reviewPolicyFixture();
-    fixture.api('pulls/6', { number: 6, merged_at: null });
-    const record = fresh();
-    const step = fixture.spawn(
-      'scripts/ci/emergency-incident.ts',
-      {
-        STENDAR_EMERGENCY_RECORD: JSON.stringify(record),
-        STENDAR_EMERGENCY_RECORD_DIGEST: recordDigest(record),
-      },
-      ['step'],
-    );
+    fixture.emergency();
+    const record = fixtureRecord(fixture);
+    const step = runStep(fixture, JSON.stringify(record), recordDigest(record));
     expect(step.status, step.stderr).toBe(0);
     expect(step.stdout).toContain(
       "Send this notice only in the team lead's direct Grok Bot chat with the maintainer, never Slack or a shared channel:\nEmergency review exception used.",
@@ -316,8 +373,8 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       record: noticed,
       action: undefined,
     });
-    const asked = advanceRecord(noticed, { mergedAt: at(merged) }, merged + 60_000);
-    expect(advanceRecord(noticed, { mergedAt: at(merged) }, merged - 60_000).record.mergedAt).toBe(
+    const asked = advanceRecord(noticed, landed(merged), merged + 60_000);
+    expect(advanceRecord(noticed, landed(merged), merged - 60_000).record.mergedAt).toBe(
       at(merged),
     );
     expect(asked.action).toEqual({
@@ -358,7 +415,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const due = merged + 24 * hour;
     const opened = drive(fresh(), [
       [issued, {}],
-      [merged + 60_000, { mergedAt: at(merged), followUp: 'PRIVATE-FOLLOW-1' }],
+      [merged + 60_000, { ...landed(merged), followUp: 'PRIVATE-FOLLOW-1' }],
     ]).record;
     const run = (steps: readonly (readonly [number, IncidentFacts])[]) => {
       const driven = drive(opened, steps);
@@ -404,33 +461,82 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       [recorded, { reviewedAt: at(due - 2 * hour) }, due - 1, 'already holds reviewedAt'],
       [opened, { reviewedAt: at(due) }, due - 1, 'not ahead of time'],
       [opened, { reviewedAt: at(merged - 1) }, due, 'finished before the merge'],
-      [opened, { mergedAt: at(merged + 1) }, due, 'already holds mergedAt'],
+      [opened, landed(merged + 1), due, 'already holds mergedAt'],
+      [opened, { ...landed(merged), landedCommit: sha('e') }, due, 'already holds landedCommit'],
+      [opened, landed(merged, 'superseded'), due, 'already holds landing'],
       [opened, { followUp: 'PRIVATE-FOLLOW-2' }, due, 'already holds followUp'],
     ] as const)
       expect(() => advanceRecord(record, facts, now)).toThrow(reason);
   });
 
+  it('checks the exception again just before the first private notice', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const opened = fixtureRecord(fixture);
+    const json = JSON.stringify(opened);
+    const digest = recordDigest(opened);
+    const pull = JSON.parse(readFileSync(join(fixture.root, 'pulls/7.response'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    const stale: [() => void, string][] = [
+      [() => fixture.pullRequestAt(fixture.reviewed), 'A changed head ends the exception'],
+      [() => fixture.api('pulls/7', { ...pull, merged: true }), 'already merged'],
+      [() => fixture.api('commits/main', { sha: fixture.original }), 'but main is at'],
+      [
+        () =>
+          fixture.api(fixture.emergencyHistory, {
+            workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
+          }),
+        'Emergency run 40 was rerun',
+      ],
+      [
+        () => {
+          const [run] = emergencyRuns(fixture);
+          fixture.api(fixture.emergencyHistory, {
+            workflow_runs: [run, { ...run, id: 41, run_number: 41 }],
+          });
+        },
+        'Emergency exception changed during the private incident check',
+      ],
+    ];
+    for (const [change, reason] of stale) {
+      fixture.pullRequestAt(fixture.head);
+      fixture.api('commits/main', { sha: fixture.base });
+      fixture.publishEmergency();
+      change();
+      const outcome = runStep(fixture, json, digest);
+      expect(outcome.status, outcome.stdout).toBe(1);
+      expect(outcome.stderr).toContain(reason);
+      expect(outcome.stdout).toBe('');
+    }
+    fixture.pullRequestAt(fixture.head);
+    fixture.api('commits/main', { sha: fixture.base });
+    fixture.publishEmergency();
+    const sent = runStep(fixture, json, digest);
+    expect(sent.status, sent.stderr).toBe(0);
+    expect(sent.stdout).toContain('Send this notice only');
+
+    const lapsed = reviewPolicyFixture();
+    const issuedAt = Date.now() - 5 * hour;
+    lapsed.emergency({}, new Date(issuedAt).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+    const expired = fixtureRecord(lapsed, issuedAt - 10 * 60 * 1000);
+    const outcome = runStep(lapsed, JSON.stringify(expired), recordDigest(expired));
+    expect(outcome.status, outcome.stdout).toBe(1);
+    expect(outcome.stderr).toContain('four hours after it was issued');
+    expect(outcome.stdout).toBe('');
+  });
+
   it('keeps the private audit link through write, readback and restart', () => {
     const fixture = reviewPolicyFixture();
-    fixture.api('pulls/6', { number: 6, merged_at: null });
-    const link = linkIncident(incident(), authorization());
+    fixture.emergency();
+    const opened = fixtureRecord(fixture);
     const tracker = new Map<string, string>();
-    const step = (readBack: string, digest: string, facts: Record<string, string> = {}) => {
-      const outcome = fixture.spawn(
-        'scripts/ci/emergency-incident.ts',
-        {
-          STENDAR_EMERGENCY_RECORD: readBack,
-          STENDAR_EMERGENCY_RECORD_DIGEST: digest,
-          ...facts,
-        },
-        ['step'],
-      );
-      return { ...outcome, ...(outcome.status === 0 ? printed(outcome.stdout) : {}) };
-    };
-    const opened = auditRecord(link);
+    const step = (readBack: string, digest: string, facts: Record<string, string> = {}) =>
+      runStep(fixture, readBack, digest, facts);
     const openedDigest = recordDigest(opened);
     const { authorization: kept, ...lossy } = opened;
-    expect(kept.run).toBe(96);
+    expect(kept.run).toBe(40);
     for (const [readBack, digest] of [
       [JSON.stringify({ ...lossy, authorization: { ...kept, head: sha('c') } }), openedDigest],
       [JSON.stringify({ ...opened, noticeSentAt: at(issued) }), openedDigest],
@@ -449,26 +555,25 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const noticed = step(tracker.get('PRIVATE-4821') ?? '', openedDigest);
     expect(noticed.stdout).toContain('Send this notice only');
     tracker.set('PRIVATE-4821', noticed.json ?? '');
+    fixture.api(fixture.emergencyHistory, {
+      workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
+    });
+    fixture.api('commits/main', { sha: fixture.original });
     const restarted = step(tracker.get('PRIVATE-4821') ?? '', noticed.digest ?? '');
-    expect(restarted.stdout.startsWith('Nothing is due now.')).toBe(true);
+    expect(restarted.stdout.startsWith('Nothing is due now.'), restarted.stderr).toBe(true);
     expect(restarted.record).toEqual(noticed.record);
 
-    const merged = at(issued + 2 * hour);
-    fixture.api('pulls/6', { number: 6, merged_at: merged });
-    const escalated = step(tracker.get('PRIVATE-4821') ?? '', restarted.digest ?? '');
-    expect(escalated.stdout).toContain(
-      "Send this escalation only in the team lead's direct Grok Bot chat with the maintainer",
-    );
-    expect(escalated.stdout).toContain('follow-up not opened');
-    expect(step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '').status).toBe(1);
-    tracker.set('PRIVATE-4821', escalated.json ?? '');
-    const asked = step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '');
-    expect(asked.stdout).toContain('Open a private follow-up linked to PRIVATE-4821');
-    expect(asked.record).toEqual(escalated.record);
+    const { commit, mergedAt } = land(fixture);
+    const asked = step(tracker.get('PRIVATE-4821') ?? '', restarted.digest ?? '');
+    expect(asked.stdout, asked.stderr).toContain('Open a private follow-up linked to PRIVATE-4821');
+    expect([asked.record?.landedCommit, asked.record?.landing]).toEqual([commit, 'covered']);
+    expect(step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '').status).toBe(1);
+    tracker.set('PRIVATE-4821', asked.json ?? '');
     const askedAgain = step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '');
     expect(askedAgain.stdout).toContain(
       'Run the next step with its ID in STENDAR_EMERGENCY_FOLLOW_UP',
     );
+    expect(askedAgain.record).toEqual(asked.record);
     const followed = step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '', {
       STENDAR_EMERGENCY_FOLLOW_UP: 'PRIVATE-FOLLOW-1',
     });
@@ -478,26 +583,73 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(resumed.stdout.startsWith('Nothing is due now.')).toBe(true);
     expect(resumed.record).toEqual({
       version: 1,
-      ...link,
+      incident: opened.incident,
+      authorization: kept,
       noticeSentAt: noticed.record?.noticeSentAt,
-      mergedAt: merged,
+      mergedAt,
+      landedCommit: commit,
+      landing: 'covered',
       followUp: 'PRIVATE-FOLLOW-1',
-      escalatedAt: escalated.record?.escalatedAt,
     });
-    fixture.api('pulls/6', { number: 6, merged_at: at(issued + 3 * hour) });
-    expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
-      `already holds mergedAt ${merged}`,
-    );
-    fixture.api('pulls/6', { number: 6, merged_at: null });
-    expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
-      'GitHub reports PR 6 unmerged',
-    );
-    for (const pull of [{ number: 6 }, { number: 7, merged_at: null }]) {
-      fixture.api('pulls/6', pull);
+    const closed = { state: 'closed', merged: true, merge_commit_sha: commit };
+    for (const [pull, reason] of [
+      [{ ...closed, merged_at: at(Date.now() + hour) }, `already holds mergedAt ${mergedAt}`],
+      [
+        { ...closed, merged_at: mergedAt, merge_commit_sha: fixture.base },
+        `already holds landedCommit ${commit}`,
+      ],
+      [{ merged: false }, 'GitHub reports PR 7 unmerged'],
+      [{ ...closed, merged_at: mergedAt, number: 8 }, 'Could not read when PR 7 merged'],
+      [{ ...closed, merged_at: mergedAt, merge_commit_sha: undefined }, 'Could not read when'],
+    ] as const) {
+      fixture.pullRequestAt(fixture.head, pull);
       expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
-        'Could not read when PR 6 merged',
+        reason,
       );
     }
+    fixture.pullRequestAt(fixture.head, { ...closed, merged_at: mergedAt });
+    fixture.git('switch', '--detach', fixture.base);
+    expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
+      `PR 7 landed as ${commit}, which is not in the history of this checkout`,
+    );
+
+    for (const variant of ['tree', 'head'] as const) {
+      const other = reviewPolicyFixture();
+      other.emergency();
+      const record = fixtureRecord(other);
+      const first = runStep(other, JSON.stringify(record), recordDigest(record));
+      expect(first.stdout, first.stderr).toContain('Send this notice only');
+      const landing =
+        variant === 'tree'
+          ? land(other, { tree: other.git('rev-parse', `${other.base}^{tree}`) })
+          : land(other, { head: other.reviewed });
+      const settled = runStep(other, first.json ?? '', first.digest ?? '');
+      expect(settled.stdout, settled.stderr).toContain(
+        `Nothing is due now. PR 7 landed as ${landing.commit}, not as ${other.base}..${other.head}`,
+      );
+      expect([settled.record?.landedCommit, settled.record?.landing]).toEqual([
+        landing.commit,
+        'superseded',
+      ]);
+      const again = runStep(other, settled.json ?? '', settled.digest ?? '');
+      expect(again.record).toEqual(settled.record);
+      expect(again.stdout).not.toContain('follow-up');
+      expect(
+        runStep(other, settled.json ?? '', settled.digest ?? '', {
+          STENDAR_EMERGENCY_FOLLOW_UP: 'PRIVATE-FOLLOW-1',
+        }).stderr,
+      ).toContain('a retrospective for a change this exception did not cover');
+    }
+
+    const early = reviewPolicyFixture();
+    early.emergency();
+    const unnoticed = fixtureRecord(early);
+    const earlyLanding = land(early);
+    const notice = runStep(early, JSON.stringify(unnoticed), recordDigest(unnoticed));
+    expect(notice.stdout, notice.stderr).toContain(
+      `Landed: ${earlyLanding.commit} at ${earlyLanding.mergedAt}, the change this exception covered`,
+    );
+    expect(notice.record?.landing).toBe('covered');
 
     const record = resumed.record ?? opened;
     for (const forged of [
@@ -506,6 +658,11 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       { ...record, mergedAt: 'yesterday' },
       { ...record, mergedAt: at(issued - 1) },
       { ...record, followUp: ' ' },
+      { ...record, landing: undefined },
+      { ...record, landedCommit: 'abc' },
+      { ...record, landing: 'partial' },
+      { ...record, landing: 'superseded' },
+      { ...record, mergedAt: undefined, followUp: undefined },
       { ...record, authorization: { ...record.authorization, head: sha('c') } },
       { ...record, reviewedAt: at(issued + 3 * hour) },
       { ...record, reviewedAt: at(issued + hour), reviewRecordedAt: at(issued + 3 * hour) },
@@ -514,8 +671,8 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
         version: 1,
         incident: record.incident,
         authorization: record.authorization,
-        reviewedAt: merged,
-        reviewRecordedAt: merged,
+        reviewedAt: record.mergedAt,
+        reviewRecordedAt: record.mergedAt,
       },
     ])
       expect(() => parseAuditRecord(forged)).toThrow();
@@ -525,7 +682,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const merged = issued + hour;
     const outstanding = drive(fresh(), [
       [issued, {}],
-      [merged + 30 * hour, { mergedAt: at(merged), followUp: 'PRIVATE-FOLLOW-1' }],
+      [merged + 30 * hour, { ...landed(merged), followUp: 'PRIVATE-FOLLOW-1' }],
     ]);
     expect([outstanding.record.reviewedAt, outstanding.record.escalatedAt]).toEqual([
       undefined,
