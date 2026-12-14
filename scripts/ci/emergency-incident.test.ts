@@ -641,6 +641,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
             ),
           ],
         }),
+      detached: (other: Fixture) => land(other, { parents: [other.original] }),
       tree: (other: Fixture) =>
         land(other, { tree: other.git('rev-parse', `${other.base}^{tree}`) }),
       head: (other: Fixture) => land(other, { head: other.reviewed }),
@@ -648,6 +649,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const outcomes = {
       merge: 'covered',
       rebase: 'covered',
+      detached: 'unverified',
       tree: 'unverified',
       head: 'superseded',
     } as const;
@@ -670,7 +672,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
         );
       else if (outcome === 'unverified')
         expect(settled.stdout).toContain(
-          `Complete the normal independent review of what landed as ${landing.commit} within 24 hours`,
+          `Complete the normal independent review of what landed, ${other.base}..${landing.commit}, within 24 hours`,
         );
       else {
         expect(settled.stdout).toContain(
@@ -693,17 +695,30 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const unused = fixtureRecord(lapsed, issuedAt - 10 * 60 * 1000);
     const late = land(lapsed);
     const recorded = runStep(lapsed, JSON.stringify(unused), recordDigest(unused));
-    expect(recorded.stdout, recorded.stderr).toContain(
-      `Emergency review exception recorded, but not used for what landed.`,
-    );
+    expect(recorded.stdout, recorded.stderr).toContain('Emergency review exception used.');
     expect(recorded.stdout).toContain(
-      `Landed: ${late.commit} at ${late.mergedAt}, after this exception expired`,
+      `Landed: ${late.commit} at ${late.mergedAt}, the change this exception covered`,
     );
     const after = runStep(lapsed, recorded.json ?? '', recorded.digest ?? '');
     expect(after.stdout).toContain(
-      `Nothing is due now. PR 7 landed as ${late.commit}, after this exception expired. Authorization run 40 owes no retrospective review for that landing.`,
+      `Complete the normal independent review of ${lapsed.base}..${lapsed.head} within 24 hours`,
     );
-    expect(after.record?.landing).toBe('expired');
+    expect(after.record?.landing).toBe('covered');
+
+    const unfetched = reviewPolicyFixture();
+    unfetched.emergency();
+    const pending = fixtureRecord(unfetched);
+    land(unfetched);
+    const loose = unfetched.git(
+      'rev-parse',
+      '--git-path',
+      `objects/${unfetched.head.slice(0, 2)}/${unfetched.head.slice(2)}`,
+    );
+    rmSync(join(unfetched.repo, loose));
+    const missing = runStep(unfetched, JSON.stringify(pending), recordDigest(pending));
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain(`Fetch the head ${unfetched.head} of PR 7 into this checkout`);
+    expect(missing.stdout).toBe('');
 
     const early = reviewPolicyFixture();
     early.emergency();
