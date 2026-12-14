@@ -977,6 +977,261 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
     });
   });
 
+  describe('reusable workflow calls', () => {
+    const called = './.github/workflows/called.yml';
+    const refused = 'GitHub refuses the call and never starts the job';
+    const calledWorkflow = (inputs: Record<string, unknown>) =>
+      dump({
+        name: 'Called',
+        on: { workflow_call: { inputs } },
+        permissions: { contents: 'read' },
+        jobs: {
+          work: {
+            'runs-on': 'ubuntu-24.04',
+            permissions: { contents: 'read' },
+            steps: [{ run: 'true' }],
+          },
+        },
+      });
+    const callerWorkflow = (on: unknown, passed: unknown, uses = called) =>
+      dump({
+        name: 'Caller',
+        on,
+        permissions: { contents: 'read' },
+        jobs: { observe: { permissions: { contents: 'read' }, uses, with: passed } },
+      });
+    const dispatch = {
+      workflow_dispatch: {
+        inputs: {
+          'pull-request': { type: 'number', required: true },
+          flag: { type: 'boolean' },
+          head: { type: 'string', required: true },
+          phase: { type: 'choice', options: ['a', 'b'] },
+        },
+      },
+    };
+    const calledInputs = {
+      'pull-request': { type: 'number' },
+      flag: { type: 'boolean' },
+      head: { type: 'string' },
+    };
+    const callViolations = (
+      on: unknown,
+      passed: unknown,
+      inputs: Record<string, unknown> = calledInputs,
+      uses = called,
+    ) =>
+      findWorkflowHardeningViolations([
+        { file: '.github/workflows/caller.yml', content: callerWorkflow(on, passed, uses) },
+        { file: '.github/workflows/called.yml', content: calledWorkflow(inputs) },
+      ]);
+    const mismatch = (input: string, value: string, actual: string, expected: string) =>
+      `.github/workflows/caller.yml jobs.observe.with.${input} gives ${value}, ${actual}, to the ${expected} input of ${called}; ${refused}, so pass a ${expected} literal or convert the value with fromJSON(...)`;
+    const unconfirmed = (input: string, value: string, outcomes: string, expected: string) =>
+      `.github/workflows/caller.yml jobs.observe.with.${input} gives ${value} to the ${expected} input of ${called}, and this check can't confirm it is a ${expected} because it can be ${outcomes}; GitHub refuses the call when the value is not a ${expected}, so pass a ${expected} literal or a value whose type this check can confirm`;
+
+    it('refuses a dispatch number input passed straight to a number input, because the inputs context gives it as a string', () => {
+      expect(
+        callViolations(dispatch, {
+          'pull-request': '${{ inputs.pull-request }}',
+          head: '${{ inputs.head }}',
+        }),
+      ).toEqual([
+        mismatch('pull-request', '${{ inputs.pull-request }}', 'which can be a string', 'number'),
+      ]);
+    });
+
+    it('accepts the dispatch number converted with fromJSON, a dispatch boolean and a number literal', () => {
+      expect(
+        callViolations(dispatch, {
+          'pull-request': '${{ fromJSON(inputs.pull-request) }}',
+          flag: '${{ inputs.flag }}',
+          head: '${{ inputs.head }}',
+        }),
+      ).toEqual([]);
+      expect(callViolations(dispatch, { 'pull-request': 245, flag: false })).toEqual([]);
+    });
+
+    it('accepts a called workflow passing its own typed workflow_call inputs on', () => {
+      const passOn = { workflow_call: { inputs: calledInputs } };
+      expect(
+        callViolations(passOn, {
+          'pull-request': '${{ inputs.pull-request }}',
+          flag: '${{ inputs.flag }}',
+        }),
+      ).toEqual([]);
+    });
+
+    it('refuses an input that a dispatch trigger can give as a string even when a workflow_call trigger types it, naming only the runs GitHub refuses', () => {
+      const both = { ...dispatch, workflow_call: { inputs: calledInputs } };
+      expect(callViolations(both, { 'pull-request': '${{ inputs.pull-request }}' })).toEqual([
+        `.github/workflows/caller.yml jobs.observe.with.pull-request gives \${{ inputs.pull-request }}, which can be a number or a string depending on how the workflow starts, to the number input of ${called}; GitHub refuses the call and never starts the job on any run where the value is not a number, so pass a number literal or convert the value with fromJSON(...)`,
+      ]);
+      const stringOnBoth = {
+        ...dispatch,
+        workflow_call: { inputs: { ...calledInputs, 'pull-request': { type: 'string' } } },
+      };
+      expect(
+        callViolations(stringOnBoth, { 'pull-request': '${{ inputs.pull-request }}' }),
+      ).toEqual([
+        mismatch('pull-request', '${{ inputs.pull-request }}', 'which can be a string', 'number'),
+      ]);
+    });
+
+    it('refuses a string or choice value, a quoted number and an expression of unknown type for a typed input', () => {
+      expect(
+        callViolations(dispatch, {
+          'pull-request': '245',
+          flag: '${{ inputs.phase }}',
+        }),
+      ).toEqual([
+        mismatch('pull-request', '"245"', 'which can be a string', 'number'),
+        mismatch('flag', '${{ inputs.phase }}', 'which can be a string', 'boolean'),
+      ]);
+      expect(
+        callViolations(dispatch, { 'pull-request': '${{ github.event.inputs.pull-request }}' }),
+      ).toEqual([
+        unconfirmed(
+          'pull-request',
+          '${{ github.event.inputs.pull-request }}',
+          "a value this check can't type",
+          'number',
+        ),
+      ]);
+    });
+
+    it('types what fromJSON returns from its argument rather than accepting every conversion', () => {
+      expect(
+        callViolations(dispatch, {
+          'pull-request': '${{ fromJSON(inputs.flag) }}',
+          flag: "${{ fromJSON('245') }}",
+          head: '${{ inputs.head }}',
+        }),
+      ).toEqual([
+        mismatch(
+          'pull-request',
+          '${{ fromJSON(inputs.flag) }}',
+          'which can be a boolean',
+          'number',
+        ),
+        mismatch('flag', "${{ fromJSON('245') }}", 'which can be a number', 'boolean'),
+      ]);
+      expect(
+        callViolations(dispatch, {
+          'pull-request': '${{ fromJSON(inputs.head) }}',
+          flag: '${{ fromJSON(github.event.inputs.flag) }}',
+          head: 'x',
+        }),
+      ).toEqual([
+        unconfirmed(
+          'pull-request',
+          '${{ fromJSON(inputs.head) }}',
+          'whatever JSON the string input of workflow_dispatch holds',
+          'number',
+        ),
+        unconfirmed(
+          'flag',
+          '${{ fromJSON(github.event.inputs.flag) }}',
+          "a value this check can't type",
+          'boolean',
+        ),
+      ]);
+      expect(
+        callViolations(dispatch, {
+          'pull-request': "${{ fromJSON('245') }}",
+          flag: "${{ fromJSON('true') }}",
+          head: 'x',
+        }),
+      ).toEqual([]);
+    });
+
+    it('refuses an input that another trigger of the calling workflow does not give', () => {
+      const pushToo = { ...dispatch, push: { branches: ['main'] } };
+      expect(
+        callViolations(pushToo, {
+          'pull-request': '${{ fromJSON(inputs.pull-request) }}',
+          head: '${{ inputs.head }}',
+        }),
+      ).toEqual([
+        unconfirmed(
+          'pull-request',
+          '${{ fromJSON(inputs.pull-request) }}',
+          'a number or nothing when the workflow starts from push',
+          'number',
+        ),
+      ]);
+      const callWithoutIt = {
+        ...dispatch,
+        workflow_call: { inputs: { flag: { type: 'boolean' } } },
+      };
+      expect(
+        callViolations(callWithoutIt, {
+          'pull-request': '${{ fromJSON(inputs.pull-request) }}',
+          flag: '${{ inputs.flag }}',
+        }),
+      ).toEqual([
+        unconfirmed(
+          'pull-request',
+          '${{ fromJSON(inputs.pull-request) }}',
+          'a number or nothing when the workflow starts from workflow_call',
+          'number',
+        ),
+      ]);
+    });
+
+    it('counts only inputs the caller passes itself as supplied, not inherited object properties', () => {
+      expect(
+        callViolations(
+          dispatch,
+          { head: '${{ inputs.head }}' },
+          {
+            ...calledInputs,
+            head: { type: 'string', required: true },
+            constructor: { type: 'string', required: true },
+            toString: { type: 'string', required: true },
+          },
+        ),
+      ).toEqual([
+        `.github/workflows/caller.yml jobs.observe leaves out constructor, which ${called} requires; ${refused}, so pass it`,
+        `.github/workflows/caller.yml jobs.observe leaves out toString, which ${called} requires; ${refused}, so pass it`,
+      ]);
+    });
+
+    it('refuses an input the called workflow does not declare and a required input left out', () => {
+      expect(
+        callViolations(
+          dispatch,
+          { head: '${{ inputs.head }}', round: 1 },
+          { ...calledInputs, phase: { type: 'string', required: true } },
+        ),
+      ).toEqual([
+        `.github/workflows/caller.yml jobs.observe.with.round names an input that ${called} does not declare; ${refused}, so remove it or declare it under on.workflow_call.inputs`,
+        `.github/workflows/caller.yml jobs.observe leaves out phase, which ${called} requires; ${refused}, so pass it`,
+      ]);
+    });
+
+    it('refuses a call to a local workflow that is missing or cannot be called, and inputs given as one expression', () => {
+      const missing = './.github/workflows/missing.yml';
+      expect(callViolations(dispatch, { head: 'x' }, calledInputs, missing)).toEqual([
+        `.github/workflows/caller.yml jobs.observe calls ${missing}, which is not a workflow in this directory with an on.workflow_call trigger; ${refused}, so call a workflow that declares on.workflow_call`,
+      ]);
+      expect(callViolations(dispatch, '${{ inputs }}')).toEqual([
+        `.github/workflows/caller.yml jobs.observe passes its inputs as "\${{ inputs }}"; give with as a mapping of named inputs so each one can be checked`,
+      ]);
+    });
+
+    it('leaves a call to another repository to that repository', () => {
+      expect(
+        callViolations(
+          dispatch,
+          { anything: 1 },
+          calledInputs,
+          `octo/tools/.github/workflows/x.yml@${'b'.repeat(40)}`,
+        ),
+      ).toEqual([]);
+    });
+  });
+
   it('fails from the command line on a workflow that breaks a rule and names the rule', () => {
     const directory = mkdtempSync(join(tmpdir(), 'workflow-hardening-'));
     try {
