@@ -59,6 +59,11 @@ export function latestRecord(listing: unknown, repo: string, pullRequest: number
     throw new Error(
       `No recent review decision from main for PR ${pullRequest}. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand.`,
     );
+  const conclusion = fieldOf(run, 'conclusion');
+  if (conclusion !== 'success')
+    throw new Error(
+      `The latest review decision run ${String(fieldOf(run, 'id'))} for PR ${pullRequest} ${fieldOf(run, 'status') === 'completed' ? `ended ${String(conclusion)}. Record a fresh decision with Observe review coverage at its current head` : 'has not finished. Wait for it to succeed, or record a fresh decision'}. An earlier decision never covers the PR in its place.`,
+    );
   return {
     ...requireRun(run, repo, 'workflow_dispatch', 'review-coverage.yml'),
     base: fieldOf(run, 'head_sha'),

@@ -46,7 +46,7 @@ Use a `feat/`, `fix/` or `chore/` branch and scoped Conventional Commits for com
 
 Follow the [independent review procedure](.agents/skills/warden-check/references/review-evidence.md) for assignments, corrections and plan comparisons. Replan and reverify when either commit changes. Merge current main into the branch if CI used a stale base. Never rerun jobs or trigger CI with a needless push or PR state change.
 
-Immediately before admission, confirm the live base and head, scope, holds and overlap in paths or behavior with open PRs. Require a maintainer PR from this repository into `main`, matching plans, authenticated passes for every slot, passing local verification, PR secret scan and required checks. Never waive a failed check or count a skip as a pass. Resolve blockers and holds. Escalate disputes, scope changes and gates you cannot fix. Prioritize failures of scheduled or manual runs on main separately.
+Immediately before admission, confirm the live base and head, scope, holds and overlap in paths or behavior with open PRs. Require a maintainer PR from this repository into `main`, matching plans, a [handoff check](#check-coverage-before-handoff) that is ready at the reviewed head, authenticated passes for every slot, passing local verification, PR secret scan and required checks. Never waive a failed check or count a skip as a pass. Resolve blockers and holds. Escalate disputes, scope changes and gates you cannot fix. Prioritize failures of scheduled or manual runs on main separately.
 
 Dispatch [Queue a verified pull request](.github/workflows/merge-queue.yml) on `main` with the PR number and full reviewed head SHA. Investigate any admission failure before retrying. Use only the squash queue. Keep the branch.
 
@@ -59,6 +59,10 @@ After checking the private reports and the PR plan, run **Observe review coverag
 If main advances before admission, refresh the PR and obtain CI evidence for the current comparison. To carry a pass, first [verify and record the carry](.agents/skills/warden-check/references/review-evidence.md#compare-the-plans-for-admission-and-the-queue). Enter the original PR CI run ID in `reviewed-run`. The observer reads the reviewed commits from that run, replays both plans and shows both comparisons. Leave this field empty for a fresh review, hold or emergency simulation.
 
 The observer checks the latest decision again at queue admission and on each merge candidate, including a manual queue entry. Check the queue base and candidate in its CI summary against the live merge group. The candidate can change its own workflow definition during the pilot. The observer looks back through 100 dispatches on main and retains records for 30 days. A missing record, a failed newer dispatch or a queued head the latest decision does not cover leaves coverage unconfirmed. Record a fresh decision after checking the evidence again. The observer runs from the group base, so the change that adds or moves it or a script it runs is observed only after it lands.
+
+#### Check coverage before handoff
+
+Before handing the PR to whoever queues it, run **Check review coverage before handoff** on `main` with the PR number and full head SHA. It records nothing. It reads the latest decision and confirms that it passes, covers current `main` and that head, and matches its PR CI run, and that the PR meets the queue admission rules. A missing record, a failed or unfinished newer dispatch, a moved head or `main`, or a decision that does not pass makes it fail. The job's `Ready to hand off` or `Not ready to hand off` annotation names the PR, the expected and recorded comparisons, the decision and CI runs, the round and the next step. Hand off only a ready result. Whoever queues runs it again just before admission. It cannot verify private reports, reviewer identity or fix proof.
 
 #### Simulate an emergency exception
 

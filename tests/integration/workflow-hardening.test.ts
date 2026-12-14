@@ -31,6 +31,7 @@ const nightlyWorkflow = 'nightly.yml';
 const stableWorkflow = 'release.yml';
 const mergeQueueWorkflow = 'merge-queue.yml';
 const reviewCoverageWorkflow = 'review-coverage.yml';
+const reviewHandoffWorkflow = 'review-handoff.yml';
 const releaseWorkflows = new Set([releaseBuildWorkflow, nightlyWorkflow, stableWorkflow]);
 const workflowDirectory = resolve(root, '.github/workflows');
 
@@ -401,7 +402,7 @@ describe('workflow security and required CI contracts', () => {
         ]);
         continue;
       }
-      if (file === mergeQueueWorkflow) {
+      if (file === mergeQueueWorkflow || file === reviewHandoffWorkflow) {
         expect(Object.keys(parseWorkflowTriggers(content))).toEqual(['workflow_dispatch']);
         continue;
       }
@@ -1745,6 +1746,34 @@ describe('nightly and stable release contracts', () => {
       expect(call?.needs).toBe(needs);
       expect(call?.with?.phase).toBe(phase);
     }
+  });
+
+  it('checks the latest decision before handoff only by dispatch on main, read-only, without saving a decision or tolerating a failure', () => {
+    const { on, jobs } = parsedWorkflow(reviewHandoffWorkflow);
+    expect(Object.keys(on)).toEqual(['workflow_dispatch']);
+    expect(jobs).toEqual({
+      check: {
+        if: "github.ref == 'refs/heads/main'",
+        permissions: {
+          contents: 'read',
+          actions: 'read',
+          'pull-requests': 'read',
+          checks: 'read',
+          statuses: 'read',
+        },
+        uses: `./.github/workflows/${reviewCoverageWorkflow}`,
+        with: {
+          phase: 'handoff',
+          'pull-request': '${{ fromJSON(inputs.pull-request) }}',
+          head: '${{ inputs.head }}',
+        },
+      },
+    });
+    const observer = parsedWorkflow(reviewCoverageWorkflow).jobs.observe;
+    expect(observer?.['continue-on-error']).not.toContain('handoff');
+    expect(
+      observer?.steps?.find((step) => step.uses?.startsWith('actions/upload-artifact@'))?.if,
+    ).toBe("github.event_name == 'workflow_dispatch' && !inputs.phase");
   });
 
   it('stops the observer with a clear reason when the protected base lacks a script it runs', () => {
