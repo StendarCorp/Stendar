@@ -660,31 +660,78 @@ export function findWorkflowViolations(file: string, content: string): string[] 
 }
 
 type InputType = 'boolean' | 'number' | 'string';
-type ValueTypes = ReadonlySet<InputType> | 'converted' | 'unknown';
+
+interface ValueTypes {
+  readonly types: ReadonlySet<InputType>;
+  readonly unconfirmed: ReadonlySet<string>;
+}
 
 const workflowDirectory = './.github/workflows/';
 const callTrigger = 'workflow_call';
 const dispatchTrigger = 'workflow_dispatch';
 const refusedCall = 'GitHub refuses the call and never starts the job';
-const convertedValue = /^fromjson\([\s\S]*\)$/i;
+const conversion = /^fromjson\(([\s\S]*)\)$/i;
 const inputReference = /^inputs\.([A-Za-z_][\w-]*)$/;
+const quotedLiteral = /^'((?:[^']|'')*)'$/;
+const untypedValue = "a value this check can't type";
 
-function isInputType(value: unknown): value is InputType {
-  return value === 'boolean' || value === 'number' || value === 'string';
+function knownType(type: InputType): ValueTypes {
+  return { types: new Set([type]), unconfirmed: new Set() };
+}
+
+const unknownValue: ValueTypes = { types: new Set(), unconfirmed: new Set([untypedValue]) };
+
+function ownEntry(mapping: YamlMapping, key: string): unknown {
+  return Object.hasOwn(mapping, key) ? mapping[key] : undefined;
 }
 
 function triggerInputs(workflow: YamlMapping, trigger: string): YamlMapping {
-  const config = isMapping(workflow.on) ? workflow.on[trigger] : undefined;
+  const config = isMapping(workflow.on) ? ownEntry(workflow.on, trigger) : undefined;
   return isMapping(config) && isMapping(config.inputs) ? config.inputs : {};
 }
 
-function contextTypes(workflow: YamlMapping, name: string): Set<InputType> {
+function inputDeclaration(workflow: YamlMapping, trigger: string, name: string) {
+  if (trigger !== dispatchTrigger && trigger !== callTrigger) return undefined;
+  const declaration = ownEntry(triggerInputs(workflow, trigger), name);
+  return isMapping(declaration) ? declaration : undefined;
+}
+
+function inputTypes(workflow: YamlMapping, name: string, converted: boolean): ValueTypes {
   const types = new Set<InputType>();
-  const dispatched = triggerInputs(workflow, dispatchTrigger)[name];
-  if (isMapping(dispatched)) types.add(dispatched.type === 'boolean' ? 'boolean' : 'string');
-  const called = triggerInputs(workflow, callTrigger)[name];
-  if (isMapping(called) && isInputType(called.type)) types.add(called.type);
-  return types;
+  const unconfirmed = new Set<string>();
+  for (const trigger of triggerNames(workflow.on)) {
+    const declaration = inputDeclaration(workflow, trigger, name);
+    if (declaration === undefined) {
+      unconfirmed.add(`nothing when the workflow starts from ${trigger}`);
+      continue;
+    }
+    const type = declaration.type;
+    if (trigger === dispatchTrigger && !converted) {
+      types.add(type === 'boolean' ? 'boolean' : 'string');
+    } else if (type === 'number' || type === 'boolean' || (type === 'string' && !converted)) {
+      types.add(type);
+    } else {
+      unconfirmed.add(
+        converted ? `whatever JSON the ${String(type)} input of ${trigger} holds` : untypedValue,
+      );
+    }
+  }
+  if (types.size === 0 && unconfirmed.size === 0) unconfirmed.add(untypedValue);
+  return { types, unconfirmed };
+}
+
+function literalJsonTypes(argument: string): ValueTypes {
+  const text = quotedLiteral.exec(argument)?.[1]?.replaceAll("''", "'");
+  if (text === undefined) return unknownValue;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === 'number') return knownType('number');
+    if (typeof parsed === 'boolean') return knownType('boolean');
+    if (typeof parsed === 'string') return knownType('string');
+  } catch {
+    return unknownValue;
+  }
+  return unknownValue;
 }
 
 function wholeExpression(value: string): string | undefined {
@@ -698,28 +745,44 @@ function wholeExpression(value: string): string | undefined {
 }
 
 function valueTypes(value: unknown, caller: YamlMapping): ValueTypes {
-  if (typeof value === 'number') return new Set<InputType>(['number']);
-  if (typeof value === 'boolean') return new Set<InputType>(['boolean']);
-  if (typeof value !== 'string') return 'unknown';
+  if (typeof value === 'number') return knownType('number');
+  if (typeof value === 'boolean') return knownType('boolean');
+  if (typeof value !== 'string') return unknownValue;
   const body = wholeExpression(value);
-  if (body === undefined) return new Set<InputType>(['string']);
-  if (convertedValue.test(body)) return 'converted';
-  const name = inputReference.exec(body)?.[1];
-  const types = name === undefined ? new Set<InputType>() : contextTypes(caller, name);
-  return types.size === 0 ? 'unknown' : types;
+  if (body === undefined) return knownType('string');
+  const argument = conversion.exec(body)?.[1]?.trim();
+  const name = inputReference.exec(argument ?? body)?.[1];
+  if (name !== undefined) return inputTypes(caller, name, argument !== undefined);
+  return argument === undefined ? unknownValue : literalJsonTypes(argument);
 }
 
-function describeTypes(types: ReadonlySet<InputType>): string {
-  return [...types]
-    .sort()
-    .map((type) => `a ${type}`)
-    .join(' or ');
+function describeTypes(types: ReadonlySet<InputType>): string[] {
+  return [...types].sort().map((type) => `a ${type}`);
 }
 
 function shownValue(value: unknown): string {
   return typeof value === 'string' && value.includes(expressionOpen)
     ? value
     : JSON.stringify(value);
+}
+
+function typeViolation(
+  where: string,
+  target: string,
+  input: string,
+  value: unknown,
+  expected: string,
+  { types, unconfirmed }: ValueTypes,
+): string | undefined {
+  if (unconfirmed.size === 0 && types.size === 1 && types.has(expected as InputType)) {
+    return undefined;
+  }
+  const given = `${where}.with.${input} gives ${shownValue(value)}`;
+  if (unconfirmed.size === 0) {
+    return `${given}, which can be ${describeTypes(types).join(' or ')}, to the ${expected} input of ${target}; ${refusedCall}, so pass a ${expected} literal or convert the value with fromJSON(...)`;
+  }
+  const outcomes = [...describeTypes(types), ...unconfirmed].join(' or ');
+  return `${given} to the ${expected} input of ${target}, and this check can't confirm it is a ${expected} because it can be ${outcomes}; GitHub refuses the call when the value is not a ${expected}, so pass a ${expected} literal or a value whose type this check can confirm`;
 }
 
 function inputViolations(
@@ -731,7 +794,7 @@ function inputViolations(
 ): string[] {
   const violations: string[] = [];
   for (const [input, value] of Object.entries(passed)) {
-    const declaration = declared[input];
+    const declaration = ownEntry(declared, input);
     if (!isMapping(declaration)) {
       violations.push(
         `${where}.with.${input} names an input that ${target} does not declare; ${refusedCall}, so remove it or declare it under on.workflow_call.inputs`,
@@ -740,19 +803,18 @@ function inputViolations(
     }
     const expected = declaration.type;
     if (expected !== 'number' && expected !== 'boolean') continue;
-    const types = valueTypes(value, caller);
-    if (types === 'converted' || (types !== 'unknown' && types.size === 1 && types.has(expected)))
-      continue;
-    const actual =
-      types === 'unknown'
-        ? "whose type this check can't confirm"
-        : `which can be ${describeTypes(types)}`;
-    violations.push(
-      `${where}.with.${input} gives ${shownValue(value)}, ${actual}, to the ${expected} input of ${target}; ${refusedCall}, so pass a ${expected} literal or convert the value with fromJSON(...)`,
+    const violation = typeViolation(
+      where,
+      target,
+      input,
+      value,
+      expected,
+      valueTypes(value, caller),
     );
+    if (violation !== undefined) violations.push(violation);
   }
   for (const [input, declaration] of Object.entries(declared)) {
-    if (isMapping(declaration) && declaration.required === true && !(input in passed)) {
+    if (isMapping(declaration) && declaration.required === true && !Object.hasOwn(passed, input)) {
       violations.push(
         `${where} leaves out ${input}, which ${target} requires; ${refusedCall}, so pass it`,
       );

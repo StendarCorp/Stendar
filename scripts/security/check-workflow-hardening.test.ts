@@ -1027,6 +1027,8 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       ]);
     const mismatch = (input: string, value: string, actual: string, expected: string) =>
       `.github/workflows/caller.yml jobs.observe.with.${input} gives ${value}, ${actual}, to the ${expected} input of ${called}; ${refused}, so pass a ${expected} literal or convert the value with fromJSON(...)`;
+    const unconfirmed = (input: string, value: string, outcomes: string, expected: string) =>
+      `.github/workflows/caller.yml jobs.observe.with.${input} gives ${value} to the ${expected} input of ${called}, and this check can't confirm it is a ${expected} because it can be ${outcomes}; GitHub refuses the call when the value is not a ${expected}, so pass a ${expected} literal or a value whose type this check can confirm`;
 
     it('refuses a dispatch number input passed straight to a number input, because the inputs context gives it as a string', () => {
       expect(
@@ -1085,12 +1087,109 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       expect(
         callViolations(dispatch, { 'pull-request': '${{ github.event.inputs.pull-request }}' }),
       ).toEqual([
-        mismatch(
+        unconfirmed(
           'pull-request',
           '${{ github.event.inputs.pull-request }}',
-          "whose type this check can't confirm",
+          "a value this check can't type",
           'number',
         ),
+      ]);
+    });
+
+    it('types what fromJSON returns from its argument rather than accepting every conversion', () => {
+      expect(
+        callViolations(dispatch, {
+          'pull-request': '${{ fromJSON(inputs.flag) }}',
+          flag: "${{ fromJSON('245') }}",
+          head: '${{ inputs.head }}',
+        }),
+      ).toEqual([
+        mismatch(
+          'pull-request',
+          '${{ fromJSON(inputs.flag) }}',
+          'which can be a boolean',
+          'number',
+        ),
+        mismatch('flag', "${{ fromJSON('245') }}", 'which can be a number', 'boolean'),
+      ]);
+      expect(
+        callViolations(dispatch, {
+          'pull-request': '${{ fromJSON(inputs.head) }}',
+          flag: '${{ fromJSON(github.event.inputs.flag) }}',
+          head: 'x',
+        }),
+      ).toEqual([
+        unconfirmed(
+          'pull-request',
+          '${{ fromJSON(inputs.head) }}',
+          'whatever JSON the string input of workflow_dispatch holds',
+          'number',
+        ),
+        unconfirmed(
+          'flag',
+          '${{ fromJSON(github.event.inputs.flag) }}',
+          "a value this check can't type",
+          'boolean',
+        ),
+      ]);
+      expect(
+        callViolations(dispatch, {
+          'pull-request': "${{ fromJSON('245') }}",
+          flag: "${{ fromJSON('true') }}",
+          head: 'x',
+        }),
+      ).toEqual([]);
+    });
+
+    it('refuses an input that another trigger of the calling workflow does not give', () => {
+      const pushToo = { ...dispatch, push: { branches: ['main'] } };
+      expect(
+        callViolations(pushToo, {
+          'pull-request': '${{ fromJSON(inputs.pull-request) }}',
+          head: '${{ inputs.head }}',
+        }),
+      ).toEqual([
+        unconfirmed(
+          'pull-request',
+          '${{ fromJSON(inputs.pull-request) }}',
+          'a number or nothing when the workflow starts from push',
+          'number',
+        ),
+      ]);
+      const callWithoutIt = {
+        ...dispatch,
+        workflow_call: { inputs: { flag: { type: 'boolean' } } },
+      };
+      expect(
+        callViolations(callWithoutIt, {
+          'pull-request': '${{ fromJSON(inputs.pull-request) }}',
+          flag: '${{ inputs.flag }}',
+        }),
+      ).toEqual([
+        unconfirmed(
+          'pull-request',
+          '${{ fromJSON(inputs.pull-request) }}',
+          'a number or nothing when the workflow starts from workflow_call',
+          'number',
+        ),
+      ]);
+    });
+
+    it('counts only inputs the caller passes itself as supplied, not inherited object properties', () => {
+      expect(
+        callViolations(
+          dispatch,
+          { head: '${{ inputs.head }}' },
+          {
+            ...calledInputs,
+            head: { type: 'string', required: true },
+            constructor: { type: 'string', required: true },
+            toString: { type: 'string', required: true },
+          },
+        ),
+      ).toEqual([
+        `.github/workflows/caller.yml jobs.observe leaves out constructor, which ${called} requires; ${refused}, so pass it`,
+        `.github/workflows/caller.yml jobs.observe leaves out toString, which ${called} requires; ${refused}, so pass it`,
       ]);
     });
 
