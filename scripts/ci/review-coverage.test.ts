@@ -107,16 +107,19 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   ci(2, base, head);
   api('commits/main', { sha: base });
   api('collaborators/operator/permission', { permission: 'write' });
-  api('pulls/7', {
-    node_id: 'PR_7',
-    state: 'open',
-    merged: false,
-    draft: false,
-    labels: [],
-    user: actor,
-    head: { sha: head, repo: { id: 1 } },
-    base: { ref: 'main', repo: { id: 1 } },
-  });
+  function pullRequestAt(sha: string) {
+    api('pulls/7', {
+      node_id: 'PR_7',
+      state: 'open',
+      merged: false,
+      draft: false,
+      labels: [],
+      user: actor,
+      head: { sha, repo: { id: 1 } },
+      base: { ref: 'main', repo: { id: 1 } },
+    });
+  }
+  pullRequestAt(head);
   api('rules/branches/main?per_page=100&page=1', [
     { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci' }] } },
   ]);
@@ -238,6 +241,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     queue,
     ciRun,
     plan,
+    pullRequestAt,
   };
 }
 
@@ -319,6 +323,25 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     expect(refuse('admission')).toContain('decision changed');
     api('commits/main', { sha: original });
     expect(refuse('admission')).toContain('Main moved');
+  });
+
+  it('names the stale decision when the queued PR moved past the recorded head', () => {
+    const { observe, refuse, publish, api, queue, head, pullRequestAt } = fixture();
+    const recorded = observe('record', { REVIEW_REVIEWED_RUN: '' });
+    expect(recorded.status, recorded.stderr).toBe(0);
+    publish();
+    const group = queue();
+    const moved = 'e'.repeat(40);
+    pullRequestAt(moved);
+    api('commits/' + group.GROUP_HEAD, {
+      sha: group.GROUP_HEAD,
+      parents: [{ sha: group.GROUP_BASE }],
+      committer: { login: 'web-flow' },
+      commit: { verification: { verified: true }, tree: { sha: 'f'.repeat(40) } },
+    });
+    expect(refuse('candidate', group)).toContain(
+      `The latest review decision for PR 7 covers head ${head}, but the queued PR is at ${moved}`,
+    );
   });
 
   it('refuses to carry an emergency exception to a different queue base', () => {

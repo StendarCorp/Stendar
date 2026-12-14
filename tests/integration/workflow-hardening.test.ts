@@ -1747,6 +1747,72 @@ describe('nightly and stable release contracts', () => {
     }
   });
 
+  it('stops the observer with a clear reason when the protected base lacks a script it runs', () => {
+    const steps = parsedWorkflow(reviewCoverageWorkflow).jobs.observe?.steps;
+    assert(steps);
+    const loadIndex = steps.findIndex((step) => step.name === 'Load only the protected policy');
+    const load = steps[loadIndex];
+    assert(load?.run && load.env?.POLICY_SHA);
+    const scripts = steps
+      .slice(loadIndex + 1)
+      .flatMap((step) => [...(step.run ?? '').matchAll(/\bnode (\S+\.ts)\b/g)])
+      .map((match) => match[1]);
+    expect(scripts).toContain('scripts/ci/review-coverage.ts');
+    const directory = mkdtempSync(join(tmpdir(), 'review-coverage-bootstrap-'));
+    try {
+      const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH };
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=fixture',
+            '-c',
+            'user.email=fixture@localhost',
+            '-c',
+            'commit.gpgSign=false',
+            ...args,
+          ],
+          { cwd: directory, encoding: 'utf8', env },
+        ).trim();
+      git('init', '-q');
+      for (const script of scripts) {
+        mkdirSync(join(directory, dirname(script)), { recursive: true });
+        writeFileSync(join(directory, script), '');
+      }
+      git('add', '.');
+      git('commit', '-qm', 'protected observer');
+      const complete = git('rev-parse', 'HEAD');
+      const summary = join(directory, 'summary');
+      const observe = (policy: string) => {
+        writeFileSync(summary, '');
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+        const result = spawnSync('bash', ['-e', '-c', load.run ?? ''], {
+          cwd: directory,
+          encoding: 'utf8',
+          env: { ...env, POLICY_SHA: policy, GITHUB_STEP_SUMMARY: summary },
+        });
+        return { ...result, summary: readFileSync(summary, 'utf8') };
+      };
+      const ready = observe(complete);
+      expect(ready.status, ready.stderr).toBe(0);
+      for (const script of scripts) {
+        git('switch', '-q', '--detach', complete);
+        git('rm', '-q', script);
+        git('commit', '-qm', 'base before ' + script);
+        const lacking = git('rev-parse', 'HEAD');
+        git('checkout', '-q', complete, '--', script);
+        git('commit', '-qm', 'add ' + script);
+        const result = observe(lacking);
+        expect(result.status, script).not.toBe(0);
+        expect(result.stdout + result.stderr).toContain(`${lacking} has no ${script}`);
+        expect(result.summary).toContain('Review coverage could not be confirmed');
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('queues a pull request only by dispatch on main, after a read-only job in the same run attempt admits its reviewed head, through the merge-queue environment', () => {
     const { on, jobs } = parsedWorkflow(mergeQueueWorkflow);
     const admission = jobs.admit?.steps?.find((step) => step.id === 'admit');
