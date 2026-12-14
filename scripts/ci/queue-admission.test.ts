@@ -171,6 +171,99 @@ describe('merge queue admission', () => {
     ).toEqual({ kind: 'admitted', pullRequestId: 'PR_kwDOexample42' });
   });
 
+  it.each([
+    [
+      'a pull request run passed and a dispatched run of the same check was skipped',
+      {
+        checkRuns: [
+          { name: 'Pull request checks', appId: actionsApp, conclusion: 'success' },
+          { name: 'Pull request checks', appId: actionsApp, conclusion: 'skipped' },
+        ],
+      },
+    ],
+    [
+      'a check without an app passed as a commit status and a check run with its name was skipped',
+      {
+        checkRuns: [
+          ...ready.checkRuns,
+          { name: 'license/cla', appId: actionsApp, conclusion: 'skipped' },
+        ],
+      },
+    ],
+  ] as const)(
+    'admits a head where %s, because a skipped run never ran and so neither passes nor fails the check',
+    (_case, change) => {
+      expect(admit(request, { ...ready, ...change })).toEqual({
+        kind: 'admitted',
+        pullRequestId: 'PR_kwDOexample42',
+      });
+    },
+  );
+
+  it.each([
+    ['failed', 'failure'],
+    ['was cancelled', 'cancelled'],
+    ['timed out', 'timed_out'],
+    ['ended neutral', 'neutral'],
+    ['is still running', null],
+  ] as const)(
+    'refuses a head whose pull request run %s, though another run of the same check was skipped',
+    (_case, conclusion) => {
+      expect(
+        reasons({
+          ...ready,
+          checkRuns: [
+            { name: 'Pull request checks', appId: actionsApp, conclusion },
+            { name: 'Pull request checks', appId: actionsApp, conclusion: 'skipped' },
+          ],
+        }),
+      ).toEqual([
+        `required check Pull request checks has not passed at ${reviewed}; wait for it to succeed, or fix the change and review the new head`,
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      'every run was skipped',
+      {
+        checkRuns: [
+          { name: 'Pull request checks', appId: actionsApp, conclusion: 'skipped' },
+          { name: 'Pull request checks', appId: actionsApp, conclusion: 'skipped' },
+        ],
+      },
+      'Pull request checks',
+    ],
+    [
+      'its run from the pinned app was skipped and only another app passed',
+      {
+        checkRuns: [
+          { name: 'Pull request checks', appId: actionsApp, conclusion: 'skipped' },
+          { name: 'Pull request checks', appId: 1, conclusion: 'success' },
+        ],
+      },
+      'Pull request checks',
+    ],
+    [
+      'a check without an app has only a skipped run and no status',
+      {
+        checkRuns: [
+          ...ready.checkRuns,
+          { name: 'license/cla', appId: actionsApp, conclusion: 'skipped' },
+        ],
+        statuses: [],
+      },
+      'license/cla',
+    ],
+  ] as const)(
+    'refuses a head where %s, because a skip never counts as a pass',
+    (_case, change, check) => {
+      expect(reasons({ ...ready, ...change })).toEqual([
+        `required check ${check} has not passed at ${reviewed}; wait for it to succeed, or fix the change and review the new head`,
+      ]);
+    },
+  );
+
   it('refuses a pull request from a branch in another repository, whoever wrote it', () => {
     expect(reasons(withPullRequest({ headRepositoryId: 8 }))).toEqual([
       'pull request 42 comes from another repository; only a branch in this repository is queued, and a maintainer re-makes an outside change in their own pull request',
@@ -333,6 +426,22 @@ describe('merge queue facts from the GitHub REST API', () => {
       checkRuns: ready.checkRuns,
       statuses: ready.statuses,
     });
+    expect(admit(request, facts)).toEqual({ kind: 'admitted', pullRequestId: 'PR_kwDOexample42' });
+  });
+
+  it('admits a head whose latest runs of a required check are a passed pull request run and a skipped dispatched run, as GitHub lists them', async () => {
+    const facts = await readQueueFacts(
+      reader({
+        ...responses,
+        [page(runsPath)]: ok({
+          total_count: 2,
+          check_runs: [{ ...passingRun, conclusion: 'skipped' }, passingRun],
+        }),
+      }),
+      repository,
+      request,
+    );
+
     expect(admit(request, facts)).toEqual({ kind: 'admitted', pullRequestId: 'PR_kwDOexample42' });
   });
 
