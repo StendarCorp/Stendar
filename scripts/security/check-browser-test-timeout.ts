@@ -1,7 +1,10 @@
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, posix, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Schema } from 'effect';
 import ts from 'typescript';
+import { createVitest } from 'vitest/node';
 import { parseScript } from '../ci/typescript-source.ts';
 import { fieldOf, textOf } from '../ci/unknown-fields.ts';
 import {
@@ -15,22 +18,22 @@ export const minimumBrowserTestTimeout = 30_000;
 
 export const sharedChromeLauncher = 'tests/chrome.ts';
 
-const vitestDefaults = { testTimeout: 5_000, hookTimeout: 10_000 };
+const browserWarmUpSetup = 'tests/browser-warm-up.ts';
+
+const plannerEnvironmentNames = ['PATH', 'HOME', 'TMPDIR', 'CI'] as const;
 
 interface TestHome {
   readonly path: string;
+  readonly root: string;
   readonly holds: (file: string) => boolean;
   readonly configs: readonly string[];
 }
 
-interface ConfiguredTimeouts {
-  readonly testTimeout: unknown;
-  readonly hookTimeout: unknown;
-}
-
 const configExtensions = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
 
-const testSource = /(?:^|\/)tests?\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const testFile = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+const testSource = new RegExp(`(?:^|/)tests?/|${testFile.source}`);
 
 const browserDrivers = new Set(['playwright', 'playwright-core', 'puppeteer', 'puppeteer-core']);
 
@@ -93,7 +96,10 @@ const launchFactsOf = (file: string, source: string): LaunchFacts => {
   };
   read(parsed);
   const drivesBrowser = specifiers.some((specifier) => browserDrivers.has(specifier));
-  return { specifiers, launchesDirectly: headless || namedLaunch || (drivesBrowser && anyLaunch) };
+  return {
+    specifiers,
+    launchesDirectly: headless || namedLaunch || (drivesBrowser && anyLaunch),
+  };
 };
 
 const resolvedLocal = (
@@ -197,19 +203,76 @@ const declaredTimeouts = (file: string, source: string): number[] => {
   return declared;
 };
 
-const configuredTimeouts = async (configPath: string): Promise<ConfiguredTimeouts> => {
-  const loaded: unknown = await import(pathToFileURL(configPath).href);
-  const exported = fieldOf(loaded, 'default');
-  const produced: unknown =
-    typeof exported === 'function'
-      ? Reflect.apply(exported, undefined, [{ command: 'serve', mode: 'test' }])
-      : undefined;
-  const config: unknown = typeof exported === 'function' ? await produced : exported;
-  const test = fieldOf(config, 'test');
-  return {
-    testTimeout: fieldOf(test, 'testTimeout'),
-    hookTimeout: fieldOf(test, 'hookTimeout'),
-  };
+const plannedSpecSchema = Schema.Struct({
+  file: Schema.String,
+  project: Schema.String,
+  testTimeout: Schema.Number,
+  hookTimeout: Schema.Number,
+  groupOrder: Schema.Number,
+  globalSetup: Schema.Array(Schema.String),
+});
+const plannedRunSchema = Schema.Array(plannedSpecSchema);
+
+type PlannedSpec = typeof plannedSpecSchema.Type;
+
+const planRun = async (repoRoot: string, root: string, config: string): Promise<PlannedSpec[]> => {
+  const vitest = await createVitest('test', {
+    config: join(repoRoot, config),
+    root: join(repoRoot, root),
+    watch: false,
+  });
+  try {
+    const canonicalRoot = realpathSync(repoRoot);
+    const repositoryPath = (file: string): string =>
+      relative(canonicalRoot, existsSync(file) ? realpathSync(file) : file)
+        .split(sep)
+        .join('/');
+    const specifications = await vitest.globTestSpecifications();
+    return specifications.map(({ moduleId, project }) => ({
+      file: repositoryPath(moduleId),
+      project: project.name,
+      testTimeout: project.config.testTimeout,
+      hookTimeout: project.config.hookTimeout,
+      groupOrder: project.config.sequence.groupOrder,
+      globalSetup: [project.config.globalSetup].flat().map(repositoryPath),
+    }));
+  } finally {
+    await vitest.close();
+  }
+};
+
+const plannedRun = async (
+  repoRoot: string,
+  root: string,
+  config: string,
+): Promise<readonly PlannedSpec[]> => {
+  const environment = Object.fromEntries(
+    plannerEnvironmentNames.flatMap((name) => {
+      const value = process.env[name];
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
+  const stdout = await new Promise<string>((planned, failed) => {
+    execFile(
+      process.execPath,
+      [scriptPath, '--plan', repoRoot, root, config],
+      {
+        cwd: join(repoRoot, root),
+        env: environment,
+        encoding: 'utf8',
+        timeout: 60_000,
+        maxBuffer: 8 * 1024 * 1024,
+      },
+      (error, output, errors) => {
+        if (error === null) planned(output);
+        else
+          failed(
+            new Error(`Vitest could not plan the run of ${config}: ${errors}`, { cause: error }),
+          );
+      },
+    );
+  });
+  return Schema.decodeUnknownSync(plannedRunSchema)(JSON.parse(stdout));
 };
 
 const integrationConfigOf = (repoRoot: string): string | undefined => {
@@ -225,6 +288,7 @@ function testHomes(repoRoot: string): TestHome[] {
   );
   const homes = packages.map((packagePath) => ({
     path: packagePath,
+    root: packagePath,
     holds: (file: string) => file.startsWith(`${packagePath}/`),
     configs: configExtensions.map((extension) => `${packagePath}/vitest.config.${extension}`),
   }));
@@ -233,6 +297,7 @@ function testHomes(repoRoot: string): TestHome[] {
     ...homes,
     {
       path: '.',
+      root: '.',
       holds: (file: string) => !homes.some((home) => home.holds(file)),
       configs: integrationConfig === undefined ? [] : [integrationConfig],
     },
@@ -274,16 +339,48 @@ export async function browserTestTimeoutIssues({
       );
       continue;
     }
-    const declared = await configuredTimeouts(join(repoRoot, config));
-    for (const setting of ['testTimeout', 'hookTimeout'] as const) {
-      const given = declared[setting];
-      if (given === undefined) {
+    const run = await plannedRun(repoRoot, home.root, config);
+    const launching = new Set(launchers);
+    for (const launcher of launchers.filter((file) => testFile.test(file))) {
+      const projects = run.filter(({ file }) => file === launcher).map(({ project }) => project);
+      if (projects.length === 0) {
         issues.push(
-          `${launchers[0]} launches a browser, so ${config} must set test.${setting} instead of relying on Vitest's ${vitestDefaults[setting]} ms default; set it to ${minimumBrowserTestTimeout}.`,
+          `${config} does not run ${launcher}, which launches a browser, so its timeouts, warm-up and test group go unchecked; include it in exactly one project of ${config}.`,
         );
-      } else if (Number(given) < minimumBrowserTestTimeout) {
+      } else if (projects.length > 1) {
         issues.push(
-          `${config} sets test.${setting} to ${textOf(given)} ms, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
+          `${config} runs ${launcher}, which launches a browser, ${projects.length} times, in projects ${projects.map((project) => project || '(root)').join(', ')}; include it in exactly one project, the one that warms the browser up.`,
+        );
+      }
+    }
+    const reported = new Set<string>();
+    for (const spec of run.filter(({ file }) => launching.has(file))) {
+      const where = spec.project === '' ? config : `${config} project ${spec.project}`;
+      for (const setting of ['testTimeout', 'hookTimeout'] as const) {
+        const given = spec[setting];
+        const key = `${spec.project}\u0000${setting}`;
+        if (given >= minimumBrowserTestTimeout || reported.has(key)) continue;
+        reported.add(key);
+        issues.push(
+          `${where} runs ${spec.file} with test.${setting} at ${given} ms, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; set it to ${minimumBrowserTestTimeout}.`,
+        );
+      }
+      if (
+        !spec.globalSetup.includes(browserWarmUpSetup) &&
+        !reported.has(`${spec.project}\u0000warm-up`)
+      ) {
+        reported.add(`${spec.project}\u0000warm-up`);
+        issues.push(
+          `${where} runs ${spec.file}, which launches a browser, without ${browserWarmUpSetup} in its test.globalSetup; add it, so the browser's one-off cold start on a fresh runner happens before any test's timeout starts.`,
+        );
+      }
+      const neighbours = run.filter(
+        (other) => other.groupOrder === spec.groupOrder && !launching.has(other.file),
+      );
+      const [first] = neighbours;
+      if (first !== undefined) {
+        issues.push(
+          `${where} runs ${spec.file}, which launches a browser, in the same test group as ${neighbours.length === 1 ? 'a test file that does not' : `${neighbours.length} test files that do not`}, such as ${first.file}; move the browser tests into their own Vitest project with a sequence.groupOrder no other project shares, so the browser starts on a runner no other test is loading.`,
         );
       }
     }
@@ -291,18 +388,34 @@ export async function browserTestTimeoutIssues({
   return { issues, checked };
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+const requiredArgument = (index: number): string => {
+  const value = process.argv[index];
+  if (value === undefined)
+    throw new Error(
+      'check-browser-test-timeout: --plan takes a repository root, a test root and a Vitest config.',
+    );
+  return value;
+};
+
+if (process.argv[2] === '--plan') {
+  process.stdout.write(
+    JSON.stringify(await planRun(requiredArgument(3), requiredArgument(4), requiredArgument(5))),
+  );
+} else if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const repoRoot = realpathSync(resolve(dirname(scriptPath), '../..'));
   const trackedFiles = gitTrackedFiles(repoRoot);
   if (trackedFiles === null)
     throw new Error(`git ls-files could not list the tracked files of ${repoRoot}`);
-  const { issues, checked } = await browserTestTimeoutIssues({ repoRoot, trackedFiles });
+  const { issues, checked } = await browserTestTimeoutIssues({
+    repoRoot,
+    trackedFiles,
+  });
   if (issues.length) {
     process.stderr.write(`${issues.join('\n')}\n`);
     process.exitCode = 1;
   } else {
     process.stdout.write(
-      `Browser test timeout passed: ${checked} test homes that launch a browser hold every test, hook and suite timeout at or above ${minimumBrowserTestTimeout} ms.\n`,
+      `Browser test timeout passed: ${checked} test homes that launch a browser hold every test, hook and suite timeout at or above ${minimumBrowserTestTimeout} ms warm the browser up before their tests and start it in a test group of their own.\n`,
     );
   }
 }
