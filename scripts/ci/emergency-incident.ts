@@ -65,7 +65,10 @@ type FollowUpRequest = {
   readonly body: string;
 };
 
-type Landing = 'covered' | 'superseded';
+type Landing = 'covered' | 'unverified' | 'superseded' | 'expired';
+
+const owesRetrospective = (landing: Landing | undefined) =>
+  landing === 'covered' || landing === 'unverified';
 
 export type AuditRecord = IncidentLink & {
   readonly version: 1;
@@ -178,18 +181,25 @@ export function linkIncident(incident: PrivateIncident, authorization: Emergency
   return { incident: checked, authorization } satisfies IncidentLink;
 }
 
+const landingText: Record<Landing, string> = {
+  covered: 'the change this exception covered',
+  unverified: 'the covered head, but the landed tree was not shown to be the covered change',
+  superseded: 'a different head from the one this exception covered',
+  expired: 'after this exception expired',
+};
+
 function landingLine({ mergedAt, landedCommit, landing }: AuditRecord) {
-  if (mergedAt === undefined || landedCommit === undefined) return [];
-  return [
-    `Landed: ${landedCommit} at ${mergedAt}, ${landing === 'covered' ? 'the change this exception covered' : 'not the change this exception covered'}`,
-  ];
+  if (mergedAt === undefined || landedCommit === undefined || landing === undefined) return [];
+  return [`Landed: ${landedCommit} at ${mergedAt}, ${landingText[landing]}`];
 }
 
 function ownerNotice(record: AuditRecord) {
   const { incident, authorization } = record;
   const outage = authorization.reviewOutage ? ' with a review outage' : '';
   return [
-    'Emergency review exception used.',
+    record.landing === undefined || owesRetrospective(record.landing)
+      ? 'Emergency review exception used.'
+      : 'Emergency review exception recorded, but not used for what landed.',
     `Declared invoker: ${incident.invoker} (${authorization.declaredActor}, GitHub ${authorization.githubActor})`,
     `Reason: ${authorization.reason}${outage}`,
     `PR: ${authorization.repository} PR ${authorization.pullRequest}, ${authorization.base}..${authorization.head}`,
@@ -235,7 +245,11 @@ export function parseAuditRecord(value: unknown): AuditRecord {
   const landing = fieldOf(value, 'landing');
   if (
     (landedCommit !== undefined && !fullSha(landedCommit)) ||
-    (landing !== undefined && landing !== 'covered' && landing !== 'superseded') ||
+    (landing !== undefined &&
+      landing !== 'covered' &&
+      landing !== 'unverified' &&
+      landing !== 'superseded' &&
+      landing !== 'expired') ||
     (times.mergedAt === undefined) !== (landedCommit === undefined) ||
     (times.mergedAt === undefined) !== (landing === undefined)
   )
@@ -243,7 +257,8 @@ export function parseAuditRecord(value: unknown): AuditRecord {
       'The private audit record must keep the merge time, landed commit and landing together',
     );
   if (
-    landing === 'superseded' &&
+    landing !== undefined &&
+    !owesRetrospective(landing) &&
     (followUp !== undefined || times.reviewedAt !== undefined || times.escalatedAt !== undefined)
   )
     throw new Error(
@@ -339,7 +354,7 @@ export function advanceRecord(
       record: { ...record, noticeSentAt: time },
       action: { kind: 'notice', to: ownerChat, text: ownerNotice(record) },
     };
-  if (record.mergedAt === undefined || record.landing !== 'covered')
+  if (record.mergedAt === undefined || !owesRetrospective(record.landing))
     return { record, action: undefined };
   const { incident, authorization } = record;
   const subject = `${authorization.repository} PR ${authorization.pullRequest}`;
@@ -363,7 +378,7 @@ export function advanceRecord(
         linkedTo: incident.ticket,
         private: true,
         title: `Retrospective review for ${subject}`,
-        body: `Complete the normal independent review of ${authorization.base}..${authorization.head} within 24 hours of the merge at ${record.mergedAt}. Authorization run ${authorization.run} deferred it for ${authorization.reason}. Include any exemption rationale.`,
+        body: `Complete the normal independent review of ${record.landing === 'covered' ? `${authorization.base}..${authorization.head}` : `what landed as ${String(record.landedCommit)}`} within 24 hours of the merge at ${record.mergedAt}. Authorization run ${authorization.run} deferred it for ${authorization.reason}. Include any exemption rationale.`,
       },
     },
   };
@@ -371,8 +386,8 @@ export function advanceRecord(
 
 function instructions(record: AuditRecord, action: IncidentAction | undefined) {
   const { authorization, landedCommit } = record;
-  if (action === undefined && record.landing === 'superseded')
-    return `Nothing is due now. PR ${authorization.pullRequest} landed as ${String(landedCommit)}, not as ${authorization.base}..${authorization.head}, the change authorization run ${authorization.run} covered. That landing owes no retrospective review under this exception.`;
+  if (action === undefined && record.landing !== undefined && !owesRetrospective(record.landing))
+    return `Nothing is due now. PR ${authorization.pullRequest} landed as ${String(landedCommit)}, ${landingText[record.landing]}. Authorization run ${authorization.run} owes no retrospective review for that landing.`;
   if (action === undefined) return 'Nothing is due now.';
   if (action.kind === 'follow-up')
     return `Open a private follow-up linked to ${action.request.linkedTo}, titled "${action.request.title}":\n${action.request.body}\nRun the next step with its ID in STENDAR_EMERGENCY_FOLLOW_UP.`;
@@ -428,11 +443,15 @@ function checkCurrent(
   return live;
 }
 
-function confirmEligible(cwd: string, policy: string, authorization: EmergencyAuthorization) {
+function confirmEligible(
+  cwd: string,
+  policy: string,
+  authorization: EmergencyAuthorization,
+  now: number,
+) {
   const { repository: repo, pullRequest } = authorization;
   if (fieldOf(newestEmergencyRun(repo, pullRequest), 'id') !== authorization.run)
     throw new Error('Emergency exception changed during the private incident check');
-  const now = Date.now();
   const current = verifyEmergency({ repo, pullRequest, policy, cwd, now });
   if (!isDeepStrictEqual(current, authorization))
     throw new Error(
@@ -445,32 +464,38 @@ function treeOf(cwd: string, revision: string) {
   return reviewGitText(cwd, 'rev-parse', `${revision}^{tree}`).trim();
 }
 
-function covers(cwd: string, authorization: EmergencyAuthorization, commit: string, head: string) {
-  if (head !== authorization.head) return false;
+function mergedTree(cwd: string, base: string, head: string) {
+  try {
+    return reviewGitText(cwd, 'merge-tree', '--write-tree', base, head).trim();
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 1)
+      return undefined;
+    throw error;
+  }
+}
+
+function classify(
+  cwd: string,
+  authorization: EmergencyAuthorization,
+  landing: { readonly commit: string; readonly head: string; readonly mergedAt: string },
+): Landing {
+  const { commit, head, mergedAt } = landing;
+  if (head !== authorization.head) return 'superseded';
+  const merged = utcInstant(mergedAt);
+  if (
+    !(utcInstant(authorization.issuedAt) <= merged && merged < utcInstant(authorization.expiresAt))
+  )
+    return 'expired';
   if (!gitSucceeds(cwd, 'cat-file', '-e', `${head}^{commit}`))
     throw new Error(
       `Fetch the head ${head} of PR ${authorization.pullRequest} into this checkout so the step can compare it with what landed`,
     );
-  const parents = reviewGitText(cwd, 'rev-list', '--parents', '-n', '1', commit)
-    .trim()
-    .split(' ')
-    .slice(1);
-  const parented =
-    isDeepStrictEqual(parents, [authorization.base]) ||
-    isDeepStrictEqual(parents, [authorization.base, head]);
-  if (!parented) return false;
-  try {
-    const merged = reviewGitText(
-      cwd,
-      'merge-tree',
-      '--write-tree',
-      authorization.base,
-      head,
-    ).trim();
-    return merged === treeOf(cwd, commit);
-  } catch {
-    return false;
-  }
+  const expected = mergedTree(cwd, authorization.base, head);
+  return expected !== undefined &&
+    isMerged(cwd, authorization.base, commit) &&
+    expected === treeOf(cwd, commit)
+    ? 'covered'
+    : 'unverified';
 }
 
 function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts | undefined {
@@ -502,7 +527,7 @@ function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts
   return {
     mergedAt: merged,
     landedCommit: commit,
-    landing: covers(cwd, record.authorization, commit, head) ? 'covered' : 'superseded',
+    landing: classify(cwd, record.authorization, { commit, head, mergedAt: merged }),
   };
 }
 
@@ -518,8 +543,9 @@ function step(env: NodeJS.ProcessEnv) {
   const cwd = process.cwd();
   const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
   const landing = landed(cwd, policy, stored);
+  const now = Date.now();
   if (stored.noticeSentAt === undefined && landing === undefined)
-    confirmEligible(cwd, policy, stored.authorization);
+    confirmEligible(cwd, policy, stored.authorization, now);
   const { record, action } = advanceRecord(
     stored,
     {
@@ -527,7 +553,7 @@ function step(env: NodeJS.ProcessEnv) {
       followUp: fact('STENDAR_EMERGENCY_FOLLOW_UP'),
       reviewedAt: fact('STENDAR_EMERGENCY_REVIEWED_AT'),
     },
-    Date.now(),
+    now,
   );
   return `${instructions(record, action)}\n\n${printRecord(record)}\n`;
 }
@@ -546,7 +572,7 @@ function check() {
   const record = auditRecord(linkIncident(incident, authorization));
   const before = checkCurrent(cwd, policy, authorization, Date.now());
   const proof = emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
-  const after = confirmEligible(cwd, policy, authorization);
+  const after = confirmEligible(cwd, policy, authorization, Date.now());
   if (after.head !== before.head || after.main !== before.main)
     throw new Error('The PR or main moved during the private incident check');
   process.stdout.write(

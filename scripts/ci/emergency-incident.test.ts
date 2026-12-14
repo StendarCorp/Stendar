@@ -117,12 +117,25 @@ function runStep(
   return { ...outcome, ...(outcome.status === 0 ? printed(outcome.stdout) : {}) };
 }
 
-function land(fixture: Fixture, { head = fixture.head, tree = '' } = {}) {
+function land(
+  fixture: Fixture,
+  {
+    head = fixture.head,
+    tree = '',
+    parents = [fixture.base] as readonly string[],
+    mergedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  } = {},
+) {
   const landedTree = tree || fixture.git('merge-tree', '--write-tree', fixture.base, head);
-  const commit = fixture.git('commit-tree', landedTree, '-p', fixture.base, '-m', 'land');
+  const commit = fixture.git(
+    'commit-tree',
+    landedTree,
+    ...parents.flatMap((parent) => ['-p', parent]),
+    '-m',
+    'land',
+  );
   fixture.git('switch', '--detach', commit);
   fixture.api('commits/main', { sha: commit });
-  const mergedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   fixture.pullRequestAt(head, {
     state: 'closed',
     merged: true,
@@ -613,33 +626,84 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       `PR 7 landed as ${commit}, which is not in the history of this checkout`,
     );
 
-    for (const variant of ['tree', 'head'] as const) {
+    const shapes = {
+      merge: (other: Fixture) => land(other, { parents: [other.base, other.head] }),
+      rebase: (other: Fixture) =>
+        land(other, {
+          parents: [
+            other.git(
+              'commit-tree',
+              other.git('rev-parse', `${other.base}^{tree}`),
+              '-p',
+              other.base,
+              '-m',
+              'first',
+            ),
+          ],
+        }),
+      tree: (other: Fixture) =>
+        land(other, { tree: other.git('rev-parse', `${other.base}^{tree}`) }),
+      head: (other: Fixture) => land(other, { head: other.reviewed }),
+    };
+    const outcomes = {
+      merge: 'covered',
+      rebase: 'covered',
+      tree: 'unverified',
+      head: 'superseded',
+    } as const;
+    for (const [shape, make] of Object.entries(shapes)) {
       const other = reviewPolicyFixture();
       other.emergency();
       const record = fixtureRecord(other);
       const first = runStep(other, JSON.stringify(record), recordDigest(record));
       expect(first.stdout, first.stderr).toContain('Send this notice only');
-      const landing =
-        variant === 'tree'
-          ? land(other, { tree: other.git('rev-parse', `${other.base}^{tree}`) })
-          : land(other, { head: other.reviewed });
+      const landing = make(other);
       const settled = runStep(other, first.json ?? '', first.digest ?? '');
-      expect(settled.stdout, settled.stderr).toContain(
-        `Nothing is due now. PR 7 landed as ${landing.commit}, not as ${other.base}..${other.head}`,
-      );
-      expect([settled.record?.landedCommit, settled.record?.landing]).toEqual([
-        landing.commit,
-        'superseded',
-      ]);
-      const again = runStep(other, settled.json ?? '', settled.digest ?? '');
-      expect(again.record).toEqual(settled.record);
-      expect(again.stdout).not.toContain('follow-up');
+      const outcome = outcomes[shape as keyof typeof outcomes];
       expect(
-        runStep(other, settled.json ?? '', settled.digest ?? '', {
-          STENDAR_EMERGENCY_FOLLOW_UP: 'PRIVATE-FOLLOW-1',
-        }).stderr,
-      ).toContain('a retrospective for a change this exception did not cover');
+        [shape, settled.record?.landedCommit, settled.record?.landing],
+        settled.stderr,
+      ).toEqual([shape, landing.commit, outcome]);
+      if (outcome === 'covered')
+        expect(settled.stdout).toContain(
+          `Complete the normal independent review of ${other.base}..${other.head} within 24 hours`,
+        );
+      else if (outcome === 'unverified')
+        expect(settled.stdout).toContain(
+          `Complete the normal independent review of what landed as ${landing.commit} within 24 hours`,
+        );
+      else {
+        expect(settled.stdout).toContain(
+          `Nothing is due now. PR 7 landed as ${landing.commit}, a different head from the one this exception covered.`,
+        );
+        const again = runStep(other, settled.json ?? '', settled.digest ?? '');
+        expect(again.record).toEqual(settled.record);
+        expect(again.stdout).not.toContain('follow-up');
+        expect(
+          runStep(other, settled.json ?? '', settled.digest ?? '', {
+            STENDAR_EMERGENCY_FOLLOW_UP: 'PRIVATE-FOLLOW-1',
+          }).stderr,
+        ).toContain('a retrospective for a change this exception did not cover');
+      }
     }
+
+    const lapsed = reviewPolicyFixture();
+    const issuedAt = Date.now() - 5 * hour;
+    lapsed.emergency({}, new Date(issuedAt).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+    const unused = fixtureRecord(lapsed, issuedAt - 10 * 60 * 1000);
+    const late = land(lapsed);
+    const recorded = runStep(lapsed, JSON.stringify(unused), recordDigest(unused));
+    expect(recorded.stdout, recorded.stderr).toContain(
+      `Emergency review exception recorded, but not used for what landed.`,
+    );
+    expect(recorded.stdout).toContain(
+      `Landed: ${late.commit} at ${late.mergedAt}, after this exception expired`,
+    );
+    const after = runStep(lapsed, recorded.json ?? '', recorded.digest ?? '');
+    expect(after.stdout).toContain(
+      `Nothing is due now. PR 7 landed as ${late.commit}, after this exception expired. Authorization run 40 owes no retrospective review for that landing.`,
+    );
+    expect(after.record?.landing).toBe('expired');
 
     const early = reviewPolicyFixture();
     early.emergency();
