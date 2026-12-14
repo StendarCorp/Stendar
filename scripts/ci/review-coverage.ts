@@ -36,6 +36,7 @@ function dispatch() {
   const reviewedRun = process.env.REVIEW_REVIEWED_RUN;
   if (reviewedRun && !/^[1-9]\d*$/.test(reviewedRun))
     throw new Error('Expected the original PR CI run ID');
+  const goAhead = process.env.REVIEW_GO_AHEAD;
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
@@ -46,6 +47,7 @@ function dispatch() {
       prRun: Number(required('REVIEW_PR_RUN')),
       ...(reviewedRun ? { reviewedRun: Number(reviewedRun) } : {}),
       round: Number(required('REVIEW_ROUND')),
+      ...(goAhead ? { goAhead } : {}),
       verdict: required('REVIEW_VERDICT'),
     }),
   };
@@ -124,7 +126,7 @@ async function observe() {
         (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
   const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
   const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
-  return `${message}. PR ${pullRequest}, ${comparison}${queue}, round ${decision.round}, required reviewers ${count}.${proof}`;
+  return `${message}. PR ${pullRequest}, ${comparison}${queue}, round ${decision.round}${decision.goAhead ? ` (${decision.goAhead})` : ''}, required reviewers ${count}.${proof}`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

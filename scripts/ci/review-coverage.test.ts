@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+import { parseDecision } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
 
@@ -231,6 +232,8 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   return {
     observe,
     refuse,
+    recorded: () =>
+      parseDecision(JSON.parse(readFileSync(join(root, 'review-decision.json'), 'utf8'))),
     original,
     reviewed,
     base,
@@ -266,6 +269,20 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       }
     },
   );
+
+  it('records an extra round only with its go-ahead note and keeps the true round through admission', () => {
+    const { observe, refuse, publish, recorded } = fixture();
+    const goAhead = 'A maintainer gave the go-ahead for this extra round';
+    expect(refuse('record', { REVIEW_ROUND: '7' })).toContain('Invalid review decision');
+    const result = observe('record', { REVIEW_ROUND: '7', REVIEW_GO_AHEAD: goAhead });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.summary).toContain(`round 7 (${goAhead})`);
+    expect(recorded()).toMatchObject({ round: 7, goAhead });
+    publish();
+    const admission = observe('admission');
+    expect(admission.status, admission.stderr).toBe(0);
+    expect(admission.summary).toContain(`round 7 (${goAhead})`);
+  });
 
   it('refuses to carry a review over a change to the same path', () => {
     expect(fixture({ overlap: true }).refuse('record')).toContain('overlaps');

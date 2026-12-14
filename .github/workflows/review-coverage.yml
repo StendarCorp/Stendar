@@ -25,9 +25,13 @@ on:
         required: false
         type: string
       round:
-        description: Review round (1 to 3, or 0 for an incident before review)
+        description: Review round (1 to 3, 0 for an incident before review, or above 3 for an extra round a maintainer approved)
         required: true
         type: number
+      go-ahead:
+        description: For a round above 3 only, a short public note that a maintainer gave the go-ahead for this extra round, with no ticket IDs, links or names
+        required: false
+        type: string
       verdict:
         description: Confirm all reports for the selected slots were verified and ready, or record a hold or incident
         required: true
@@ -104,6 +108,7 @@ jobs:
           REVIEW_PR_RUN: ${{ inputs.pr-run }}
           REVIEW_REVIEWED_RUN: ${{ inputs.reviewed-run }}
           REVIEW_ROUND: ${{ inputs.round }}
+          REVIEW_GO_AHEAD: ${{ inputs.go-ahead }}
           REVIEW_VERDICT: ${{ inputs.verdict }}
           REVIEW_EXCEPTION: ${{ vars.STENDAR_EMERGENCY_REVIEW }}
           GROUP_REF: ${{ github.event.merge_group.head_ref }}
