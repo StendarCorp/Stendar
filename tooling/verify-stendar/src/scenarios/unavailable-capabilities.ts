@@ -4,7 +4,7 @@ import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { buyPlanInput, issueAgent } from '../financial-support.js';
 import type { McpToolCallEvidence } from '../mcp-stdio-client.js';
 import type { CommandOutput } from '../product-command.js';
-import { failed, passed, isUnparsed, unparsed, verdict } from '../scenario-support.js';
+import { failed, passed, isUnparsed, unparsed } from '../scenario-support.js';
 import type { ScenarioModule } from '../types.js';
 import { exchangeProtocol, runSession, writeCredentialFile } from './mcp-stdio-slice.js';
 
@@ -326,17 +326,27 @@ export const unavailableCapabilitiesScenario: ScenarioModule = {
       );
       const mcpExchangeFailures = assessMcpExchangePlanBindingUnknown(planned.calls[0]);
       return [
-        verdict('unavailable-capability-families', familyFailures),
-        verdict('agent-interfaces-active', activeFailures),
-        verdict('exchange-active-without-binding', exchangeFailures),
-        verdict('retired-cli-unavailable-until', retiredFailures),
+        familyFailures.length === 0
+          ? passed('unavailable-capability-families')
+          : failed('unavailable-capability-families', familyFailures.join('; ')),
+        activeFailures.length === 0
+          ? passed('agent-interfaces-active')
+          : failed('agent-interfaces-active', activeFailures.join('; ')),
+        exchangeFailures.length === 0
+          ? passed('exchange-active-without-binding')
+          : failed('exchange-active-without-binding', exchangeFailures.join('; ')),
+        retiredFailures.length === 0
+          ? passed('retired-cli-unavailable-until')
+          : failed('retired-cli-unavailable-until', retiredFailures.join('; ')),
         mcp.stdout.length === 0 && mcp.stderr.includes('Stendar MCP stdio server starting')
           ? passed('mcp-stdio-child-starts-without-daemon')
           : failed(
               'mcp-stdio-child-starts-without-daemon',
               'the built MCP stdio child did not start cleanly',
             ),
-        verdict('mcp-exchange-plan-binding-unknown', mcpExchangeFailures),
+        mcpExchangeFailures.length === 0
+          ? passed('mcp-exchange-plan-binding-unknown')
+          : failed('mcp-exchange-plan-binding-unknown', mcpExchangeFailures.join('; ')),
       ];
     },
   },

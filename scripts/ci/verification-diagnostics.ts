@@ -11,7 +11,7 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join, posix, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type ts from 'typescript';
@@ -40,44 +40,10 @@ interface DiagnosticsCounts {
   readonly invalidInputs: number;
 }
 
-export interface FailureReport {
-  readonly id: string;
-  readonly checks: readonly string[];
-  readonly unmatched: number;
-}
-
-interface FailureMessage {
-  readonly label: string;
-  readonly segments: readonly (readonly string[])[];
-  readonly weight: number;
-}
-
-interface SourceMessages {
-  readonly exact: ReadonlyMap<string, FailureMessage>;
-  readonly patterns: readonly FailureMessage[];
-}
-
-interface ScenarioDeclaration {
-  readonly name: string;
-  readonly file: string;
-  readonly invariantIds: readonly string[];
-  readonly prerequisites: readonly string[];
-}
-
-export interface FailureMessages {
-  readonly files: ReadonlyMap<string, SourceMessages>;
-  readonly imports: ReadonlyMap<string, readonly string[]>;
-  readonly literalFiles: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly scenarios: readonly ScenarioDeclaration[];
-  readonly invariantWide: readonly string[];
-  readonly separator: string;
-}
-
 interface DiagnosticsOutput {
   readonly status: string;
   readonly features: readonly Entry<string>[];
   readonly invariants: readonly Entry<string>[];
-  readonly failures: readonly FailureReport[];
   readonly counts: DiagnosticsCounts;
   readonly durationMs?: number;
   readonly exits: { readonly verifier?: number; readonly diagnostics: number };
@@ -267,380 +233,6 @@ const directory = (path: string): void => {
   if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) invalid();
 };
 
-const minimumTemplateWeight = 3;
-const maximumDetailParts = 64;
-const maximumDetailLength = 16 * 1024;
-const maximumChecks = 32;
-const holeMarker = '…';
-const runnerSource = 'runner.ts';
-const separatorDeclaration = 'reasonSeparator';
-
-const sourceFiles = (root: URL, prefix = ''): string[] =>
-  readdirSync(new URL(prefix, root), { withFileTypes: true }).flatMap((entry) => {
-    if (entry.isDirectory()) return sourceFiles(root, `${prefix}${entry.name}/`);
-    return entry.isFile() && entry.name.endsWith('.ts') ? [`${prefix}${entry.name}`] : [];
-  });
-
-const segmentsOf = (fixed: readonly string[], separator: string): string[][] => {
-  const segments: string[][] = [];
-  let current = [''];
-  fixed.forEach((part, index) => {
-    const [first = '', ...rest] = part.split(separator);
-    current[current.length - 1] += first;
-    for (const piece of rest) {
-      segments.push(current);
-      current = [piece];
-    }
-    if (index < fixed.length - 1) current.push('');
-  });
-  segments.push(current);
-  return segments;
-};
-
-const failureMessage = (fixed: readonly string[], separator: string): FailureMessage => ({
-  label: fixed.join(holeMarker),
-  segments: segmentsOf(fixed, separator),
-  weight: fixed.join('').replace(/[^A-Za-z]/g, '').length,
-});
-
-const closure = (
-  seeds: Iterable<string>,
-  imports: ReadonlyMap<string, readonly string[]>,
-  enters: (name: string) => boolean,
-): Set<string> => {
-  const reached = new Set<string>();
-  const pending = [...seeds];
-  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
-    if (reached.has(name) || !imports.has(name) || !enters(name)) continue;
-    reached.add(name);
-    pending.push(...(imports.get(name) ?? []));
-  }
-  return reached;
-};
-
-function readScenarioDeclarations(
-  typescript: typeof ts,
-  file: ts.SourceFile,
-  name: string,
-): ScenarioDeclaration[] {
-  const constArrays = new Map<string, ts.Expression>();
-  for (const statement of file.statements.filter(typescript.isVariableStatement)) {
-    if (!(statement.declarationList.flags & typescript.NodeFlags.Const)) continue;
-    for (const entry of statement.declarationList.declarations) {
-      const value = entry.initializer;
-      if (
-        typescript.isIdentifier(entry.name) &&
-        !entry.type &&
-        value &&
-        typescript.isAsExpression(value) &&
-        typescript.isConstTypeReference(value.type)
-      )
-        constArrays.set(entry.name.text, value.expression);
-    }
-  }
-  const literalArray = (node: ts.Expression | undefined): ts.ArrayLiteralExpression | undefined => {
-    const value = node && typescript.isIdentifier(node) ? constArrays.get(node.text) : node;
-    return value && typescript.isArrayLiteralExpression(value) ? value : undefined;
-  };
-  const strings = (value: ts.ArrayLiteralExpression): string[] =>
-    value.elements.map((element) => {
-      if (!typescript.isStringLiteral(element)) invalid();
-      return element.text;
-    });
-  const declarations: ScenarioDeclaration[] = [];
-  const visit = (node: ts.Node): void => {
-    if (typescript.isObjectLiteralExpression(node)) {
-      const assigned = new Map<string, ts.Expression>();
-      for (const property of node.properties)
-        if (typescript.isPropertyAssignment(property) && typescript.isIdentifier(property.name))
-          assigned.set(property.name.text, property.initializer);
-      const declaredName = assigned.get('name');
-      if (assigned.has('invariantIds') && assigned.has('prerequisites')) {
-        const ids = literalArray(assigned.get('invariantIds'));
-        const prerequisites = literalArray(assigned.get('prerequisites'));
-        if (!declaredName || !typescript.isStringLiteral(declaredName) || !prerequisites) invalid();
-        declarations.push({
-          name: declaredName.text,
-          file: name,
-          invariantIds: ids ? strings(ids) : [],
-          prerequisites: strings(prerequisites),
-        });
-      }
-    }
-    typescript.forEachChild(node, visit);
-  };
-  visit(file);
-  return declarations;
-}
-
-function readSeparators(typescript: typeof ts, file: ts.SourceFile): string[] {
-  return file.statements
-    .filter(typescript.isVariableStatement)
-    .flatMap((statement) => statement.declarationList.declarations)
-    .filter(
-      (entry) => typescript.isIdentifier(entry.name) && entry.name.text === separatorDeclaration,
-    )
-    .map((entry) => {
-      if (!entry.initializer || !typescript.isStringLiteral(entry.initializer)) invalid();
-      return entry.initializer.text;
-    });
-}
-
-export async function loadFailureMessages(
-  sourceRoot: URL = new URL('../../tooling/verify-stendar/src/', import.meta.url),
-): Promise<FailureMessages> {
-  const { default: typescript } = await import('typescript');
-  const names = sourceFiles(sourceRoot).sort((a, b) => a.localeCompare(b));
-  const parsed = new Map(
-    names.map((name) => [
-      name,
-      typescript.createSourceFile(
-        name,
-        readFileSync(new URL(name, sourceRoot), 'utf8'),
-        typescript.ScriptTarget.Latest,
-        true,
-        typescript.ScriptKind.TS,
-      ),
-    ]),
-  );
-  const separators = [...parsed.values()].flatMap((file) => readSeparators(typescript, file));
-  const [separator] = separators;
-  if (separators.length !== 1 || !separator) invalid();
-  const files = new Map<string, SourceMessages>();
-  const imports = new Map<string, string[]>();
-  const literalFiles = new Map<string, Set<string>>();
-  const scenarios: ScenarioDeclaration[] = [];
-  for (const [name, file] of parsed) {
-    const exact = new Map<string, FailureMessage>();
-    const patterns = new Map<string, FailureMessage>();
-    const linked = new Set<string>();
-    const add = (message: FailureMessage, minimum: number): void => {
-      if (message.weight < minimum) return;
-      if (message.segments.length === 1 && message.segments[0]?.length === 1)
-        exact.set(message.label, message);
-      else patterns.set(message.label, message);
-    };
-    const visit = (node: ts.Node): void => {
-      if (
-        (typescript.isImportDeclaration(node) || typescript.isExportDeclaration(node)) &&
-        node.moduleSpecifier !== undefined &&
-        typescript.isStringLiteral(node.moduleSpecifier) &&
-        node.moduleSpecifier.text.startsWith('.')
-      ) {
-        const target = posix.join(posix.dirname(name), node.moduleSpecifier.text);
-        linked.add(target.replace(/\.js$/u, '.ts'));
-        return;
-      }
-      if (typescript.isStringLiteral(node) || typescript.isNoSubstitutionTemplateLiteral(node)) {
-        const seen = literalFiles.get(node.text) ?? new Set<string>();
-        seen.add(name);
-        literalFiles.set(node.text, seen);
-        add(failureMessage([node.text], separator), 1);
-        return;
-      }
-      if (typescript.isTemplateExpression(node))
-        add(
-          failureMessage(
-            [node.head.text, ...node.templateSpans.map((span) => span.literal.text)],
-            separator,
-          ),
-          minimumTemplateWeight,
-        );
-      typescript.forEachChild(node, visit);
-    };
-    visit(file);
-    files.set(name, { exact, patterns: [...patterns.values()] });
-    imports.set(name, [...linked]);
-    scenarios.push(...readScenarioDeclarations(typescript, file, name));
-  }
-  const scenarioFiles = new Set(scenarios.map((scenario) => scenario.file));
-  return {
-    files,
-    imports,
-    literalFiles,
-    scenarios,
-    invariantWide: [...closure([runnerSource], imports, (name) => !scenarioFiles.has(name))].sort(
-      (a, b) => a.localeCompare(b),
-    ),
-    separator,
-  };
-}
-
-export function failureMessagesFor(id: string, messages: FailureMessages): SourceMessages {
-  const byName = new Map(messages.scenarios.map((scenario) => [scenario.name, scenario]));
-  const owners = messages.scenarios.filter((scenario) => scenario.invariantIds.includes(id));
-  const forwarding = new Set<ScenarioDeclaration>();
-  const pendingScenarios = [...owners];
-  for (let scenario = pendingScenarios.pop(); scenario; scenario = pendingScenarios.pop()) {
-    if (forwarding.has(scenario)) continue;
-    forwarding.add(scenario);
-    for (const prerequisite of scenario.prerequisites) {
-      const declared = byName.get(prerequisite);
-      if (declared) pendingScenarios.push(declared);
-    }
-  }
-  const reached = closure(
-    [...(messages.literalFiles.get(id) ?? []), ...[...forwarding].map((scenario) => scenario.file)],
-    messages.imports,
-    () => true,
-  );
-  if (reached.size === 0) return { exact: new Map(), patterns: [] };
-  for (const name of messages.invariantWide) reached.add(name);
-  const exact = new Map<string, FailureMessage>();
-  const patterns = new Map<string, FailureMessage>();
-  for (const name of [...reached].sort((a, b) => a.localeCompare(b))) {
-    const file = messages.files.get(name);
-    if (!file) continue;
-    for (const [text, message] of file.exact) exact.set(text, message);
-    for (const message of file.patterns) patterns.set(message.label, message);
-  }
-  return { exact, patterns: [...patterns.values()] };
-}
-
-const lastHole = (fixed: readonly string[], text: string): string | undefined => {
-  if (fixed.length === 1) return undefined;
-  const first = fixed[0] ?? '';
-  const last = fixed.at(-1) ?? '';
-  if (text.length < first.length + last.length || !text.startsWith(first) || !text.endsWith(last))
-    return undefined;
-  const middle = text.slice(first.length, text.length - last.length);
-  let from = 0;
-  for (const part of fixed.slice(1, -1)) {
-    const found = middle.indexOf(part, from);
-    if (found === -1) return undefined;
-    from = found + part.length;
-  }
-  return middle.slice(from);
-};
-
-const fillsSegment = (fixed: readonly string[], text: string): boolean =>
-  fixed.length === 1 ? text === fixed[0] : lastHole(fixed, text) !== undefined;
-
-const fills = (message: FailureMessage, parts: readonly string[], start: number): boolean =>
-  message.segments.every((fixed, offset) => {
-    const part = parts[start + offset];
-    return part !== undefined && fillsSegment(fixed, part);
-  });
-
-interface Reading {
-  readonly label: string;
-  readonly weight: number;
-}
-
-const maximumWrapping = 4;
-
-const matchAt = (
-  parts: readonly string[],
-  start: number,
-  messages: SourceMessages,
-  depth = 0,
-): Map<number, Reading> => {
-  const found = new Map<number, Reading[]>();
-  const offer = (span: number, reading: Reading): void => {
-    const current = found.get(span) ?? [];
-    const top = current[0]?.weight ?? -1;
-    if (reading.weight > top) found.set(span, [reading]);
-    else if (reading.weight === top) found.set(span, [...current, reading]);
-  };
-  const exact = messages.exact.get(parts[start] ?? '');
-  if (exact) found.set(1, [exact]);
-  for (const message of messages.patterns) {
-    const span = message.segments.length;
-    if (exact && span === 1) continue;
-    if (!fills(message, parts, start)) continue;
-    offer(span, wrapped(message, parts[start + span - 1] ?? '', messages, depth));
-  }
-  const chosen = new Map<number, Reading>();
-  for (const [span, candidates] of found) {
-    const labels = new Set(candidates.map((reading) => reading.label));
-    const [only] = candidates;
-    if (labels.size === 1 && only) chosen.set(span, only);
-  }
-  return chosen;
-};
-
-const wrapped = (
-  message: FailureMessage,
-  text: string,
-  messages: SourceMessages,
-  depth: number,
-): Reading => {
-  const fixed = message.segments.at(-1) ?? [];
-  if (depth >= maximumWrapping || fixed.length < 2 || fixed.at(-1) !== '') return message;
-  const cause = lastHole(fixed, text);
-  const inner = cause ? matchAt([cause], 0, messages, depth + 1).get(1) : undefined;
-  if (!inner) return message;
-  return {
-    label: `${message.label.slice(0, -holeMarker.length)}${inner.label}`,
-    weight: message.weight + inner.weight,
-  };
-};
-
-const describeDetail = (
-  detail: unknown,
-  messages: SourceMessages,
-  separator: string,
-): { readonly checks: string[]; readonly unmatched: number } => {
-  if (typeof detail !== 'string' || detail.length === 0 || detail.length > maximumDetailLength)
-    return { checks: [], unmatched: 1 };
-  const all = detail.split(separator);
-  const parts = all.slice(0, maximumDetailParts);
-  const overflow = all.length > parts.length ? 1 : 0;
-  interface Interpretation {
-    readonly weight: number;
-    readonly unmatched: number;
-    readonly checks: readonly string[];
-  }
-  const best: (Interpretation | undefined)[] = [{ weight: 0, unmatched: 0, checks: [] }];
-  const better = (next: Interpretation, current: Interpretation | undefined): boolean =>
-    !current ||
-    next.unmatched < current.unmatched ||
-    (next.unmatched === current.unmatched && next.weight > current.weight);
-  for (let start = 0; start < parts.length; start += 1) {
-    const before = best[start];
-    if (!before) continue;
-    const skipped = { ...before, unmatched: before.unmatched + 1 };
-    if (better(skipped, best[start + 1])) best[start + 1] = skipped;
-    for (const [span, reading] of matchAt(parts, start, messages)) {
-      const read = {
-        weight: before.weight + reading.weight,
-        unmatched: before.unmatched,
-        checks: [...before.checks, reading.label],
-      };
-      if (better(read, best[start + span])) best[start + span] = read;
-    }
-  }
-  const reading = best[parts.length] ?? { weight: 0, unmatched: parts.length, checks: [] };
-  const checks = [...new Set(reading.checks)];
-  return {
-    checks: checks.slice(0, maximumChecks),
-    unmatched: reading.unmatched + overflow + Math.max(0, checks.length - maximumChecks),
-  };
-};
-
-export function describeFailures(
-  value: unknown,
-  summary: VerifierSummary,
-  messages: FailureMessages,
-): FailureReport[] {
-  const failed = new Set(summary.invariants.filter((i) => i.status === 'failed').map((i) => i.id));
-  const details = new Map<string, unknown>();
-  const scenarios = isRecord(value) && Array.isArray(value.scenarios) ? value.scenarios : [];
-  for (const scenario of scenarios) {
-    const invariants =
-      isRecord(scenario) && Array.isArray(scenario.invariants) ? scenario.invariants : [];
-    for (const invariant of invariants)
-      if (isRecord(invariant) && typeof invariant.id === 'string' && failed.has(invariant.id))
-        details.set(invariant.id, invariant.detail);
-  }
-  return [...failed]
-    .sort((a, b) => a.localeCompare(b))
-    .map((id) => ({
-      id,
-      ...describeDetail(details.get(id), failureMessagesFor(id, messages), messages.separator),
-    }));
-}
-
 const readJson = (path: string, maximum: number): unknown => {
   let descriptor: number;
   try {
@@ -707,7 +299,6 @@ const failure = (exit: number): DiagnosticsOutput => ({
   status: 'failed',
   features: [],
   invariants: [],
-  failures: [],
   counts: { passed: 0, failed: 0, skipped: 0, missingReports: 0, invalidInputs: 1 },
   exits: { diagnostics: exit },
   versions: { node: process.version },
@@ -781,7 +372,6 @@ async function diagnostics(runnerTemp: string): Promise<DiagnosticsOutput> {
       status: 'skipped',
       features: [],
       invariants: [],
-      failures: [],
       counts,
       exits: { diagnostics: 0 },
       versions: version,
@@ -796,23 +386,13 @@ async function diagnostics(runnerTemp: string): Promise<DiagnosticsOutput> {
     invalid();
   const raw = readSummary(runnerTemp);
   if (raw === undefined && execution.exitCode === 0) invalid();
-  const sanitized =
-    raw === undefined ? undefined : sanitizeVerifierSummary(raw, await loadVerifierCatalog());
-  const summary: Omit<DiagnosticsOutput, 'exits' | 'versions' | 'failures'> | VerifierSummary =
-    sanitized ?? {
-      status: 'failed',
-      features: [],
-      invariants: [],
-      counts,
-    };
+  const summary: Omit<DiagnosticsOutput, 'exits' | 'versions'> | VerifierSummary =
+    raw === undefined
+      ? { status: 'failed', features: [], invariants: [], counts }
+      : sanitizeVerifierSummary(raw, await loadVerifierCatalog());
   if (summary.status === 'failed' && execution.exitCode === 0) invalid();
-  const failures =
-    sanitized === undefined || sanitized.counts.failed === 0
-      ? []
-      : describeFailures(raw, sanitized, await loadFailureMessages());
   return {
     ...summary,
-    failures,
     status: execution.exitCode === 0 ? summary.status : 'failed',
     counts: { ...summary.counts, missingReports: raw === undefined ? 1 : 0, invalidInputs: 0 },
     durationMs: execution.durationMs,
