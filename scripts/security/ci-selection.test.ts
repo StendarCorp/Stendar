@@ -26,6 +26,11 @@ import {
 } from '../ci/select-scope.ts';
 import type { RootTestSelection } from '../ci/select-scope.ts';
 
+const rootTestIncludes = (): string[] =>
+  (rootConfig.test?.projects ?? []).flatMap((project) =>
+    typeof project === 'object' && 'test' in project ? (project.test?.include ?? []) : [],
+  );
+
 const selectionEnvironment = () => ({
   ...isolatedChildEnvironment(),
   PATH: process.env.PATH,
@@ -537,7 +542,7 @@ describe('the pull request fast lane runs the root contract tests a change can b
 
   it('names only test files of the root project that the repository tracks', () => {
     const root = path.resolve(import.meta.dirname, '../..');
-    const include = rootConfig.test?.include ?? [];
+    const include = rootTestIncludes();
     const rootTestFiles = execFileSync('git', ['ls-files', '-z', '--', '*.test.ts'], {
       cwd: root,
       encoding: 'utf8',
@@ -557,9 +562,49 @@ describe('the pull request fast lane runs the root contract tests a change can b
     expect(unmatched).toEqual([]);
   });
 
+  it('keeps every test the fast lane excludes out of every root test project, because the test runner applies a command-line exclude only to a project that sets no exclude of its own', () => {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const args = rootTestArguments({
+      changed: ['scripts/ci/x.ts'],
+      packages,
+      selection: readIntegrationSelection(),
+      shard: '1/1',
+    });
+    if (args === null) throw new Error('a root script change must run the root project');
+    const [, , , , ...options] = args;
+    const excluded = options.filter((_, index) => options[index - 1] === '--exclude');
+    const listed: unknown = JSON.parse(
+      execFileSync(
+        'corepack',
+        [
+          'pnpm',
+          'exec',
+          'vitest',
+          'list',
+          '--filesOnly',
+          '--json',
+          ...options.filter((option) => !option.startsWith('--shard=')),
+        ],
+        { cwd: root, encoding: 'utf8', env: selectionEnvironment(), maxBuffer: 8 * 1024 * 1024 },
+      ),
+    );
+    const files = Schema.decodeUnknownSync(
+      Schema.Array(Schema.Struct({ file: Schema.String, projectName: Schema.String })),
+    )(listed).map(({ file, projectName }) => ({
+      file: path.relative(root, file).split(path.sep).join('/'),
+      projectName,
+    }));
+
+    expect(excluded.length).toBeGreaterThan(0);
+    expect(new Set(files.map(({ projectName }) => projectName)).size).toBeGreaterThan(1);
+    expect(
+      files.filter(({ file }) => excluded.some((pattern) => path.posix.matchesGlob(file, pattern))),
+    ).toEqual([]);
+  });
+
   it('names each root test that reads a package path by its exact tracked file, because the test runner takes the name as a plain filter and not as a pattern', () => {
     const root = path.resolve(import.meta.dirname, '../..');
-    const include = rootConfig.test?.include ?? [];
+    const include = rootTestIncludes();
     const rootTestFiles = execFileSync('git', ['ls-files', '-z', '--', '*.test.ts'], {
       cwd: root,
       encoding: 'utf8',
