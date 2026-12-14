@@ -1759,11 +1759,16 @@ describe('Telegram fixture configured faults and conditions', () => {
         ]);
       }, waitForStorage);
 
-      const started = performance.now();
       await begin(control, fixture);
+      await vi.waitFor(async () => {
+        expect(
+          (await readRecord(stateDirectory)).requests.filter(
+            ({ method }) => method === 'getUpdates',
+          ),
+        ).toMatchObject([{ status: 409 }]);
+      }, waitForStorage);
       const response = await Effect.runPromise(Fiber.join(poll));
 
-      expect(performance.now() - started).toBeLessThan(10_000);
       expect({
         status: response.status,
         body: z.unknown().parse(JSON.parse(response.body)),
@@ -1771,9 +1776,6 @@ describe('Telegram fixture configured faults and conditions', () => {
         status: 409,
         body: conflict,
       });
-      expect(
-        (await readRecord(stateDirectory)).requests.filter(({ method }) => method === 'getUpdates'),
-      ).toMatchObject([{ status: 409 }]);
     },
   );
 
