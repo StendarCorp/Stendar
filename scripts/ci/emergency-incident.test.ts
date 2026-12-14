@@ -1,8 +1,9 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { EvidenceTime } from './emergency-evidence.ts';
 import {
-  advanceRecord,
+  advanceRecord as advanceAt,
   auditRecord,
   linkIncident,
   ownerChat,
@@ -151,6 +152,9 @@ function emergencyRuns(fixture: Fixture) {
   ) as { workflow_runs: Record<string, unknown>[] };
   return listed.workflow_runs;
 }
+
+const advanceRecord = (stored: AuditRecord, facts: IncidentFacts, now: number) =>
+  advanceAt(stored, facts, now as EvidenceTime);
 
 const landingWords = {
   covered: 'the change this exception covered',
@@ -549,7 +553,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const lastRead = 'commits/main';
     function lapsing() {
       const fixture = reviewPolicyFixture();
-      const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 15;
+      const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 30;
       fixture.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
       const opened = fixtureRecord(fixture, issuedSeconds * 1000 - 10 * 60 * 1000);
       return { fixture, opened, expired: issuedSeconds + 4 * 60 * 60 + 1 };
@@ -818,7 +822,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const corrupt = reviewPolicyFixture();
     corrupt.emergency();
     const unread = fixtureRecord(corrupt);
-    land(corrupt);
+    land(corrupt, { parents: [corrupt.original] });
     rmSync(
       join(
         corrupt.repo,
@@ -829,14 +833,34 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
         ),
       ),
     );
-    writeFileSync(
-      join(corrupt.repo, corrupt.git('rev-parse', '--git-path', 'shallow')),
-      `${corrupt.git('rev-parse', 'HEAD')}\n`,
-    );
     const broken = runStep(corrupt, JSON.stringify(unread), recordDigest(unread));
     expect(broken.status).toBe(1);
     expect(broken.stdout).toBe('');
     expect(broken.stderr).toContain(`Fetch the base ${corrupt.base} of PR 7 into this checkout`);
+
+    const shallow = reviewPolicyFixture();
+    shallow.emergency();
+    const beforeMerge = fixtureRecord(shallow);
+    const merge = land(shallow);
+    const full = runStep(shallow, JSON.stringify(beforeMerge), recordDigest(beforeMerge));
+    expect(full.stdout, full.stderr).toContain(
+      `Landed: ${merge.commit} at ${merge.mergedAt}, the change this exception covered`,
+    );
+    writeFileSync(
+      join(shallow.repo, shallow.git('rev-parse', '--git-path', 'shallow')),
+      `${merge.commit}\n`,
+    );
+    for (const [readBack, digest] of [
+      [JSON.stringify(beforeMerge), recordDigest(beforeMerge)],
+      [full.json ?? '', full.digest ?? ''],
+    ] as const) {
+      const cut = runStep(shallow, readBack, digest);
+      expect(cut.status).toBe(1);
+      expect(cut.stdout).toBe('');
+      expect(cut.stderr).toContain('this checkout is shallow');
+      expect(cut.stderr).toContain('git fetch --unshallow origin main');
+      expect(cut.stderr).not.toContain('The private audit record says');
+    }
 
     const unfetched = reviewPolicyFixture();
     unfetched.emergency();

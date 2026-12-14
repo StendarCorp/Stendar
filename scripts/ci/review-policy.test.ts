@@ -292,7 +292,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
 
   it('refuses an exception that expires while the last evidence is read', () => {
     const lapsing = reviewPolicyFixture();
-    const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 8;
+    const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 30;
     lapsing.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
     const lastRead = lapsing.waitBefore(
       'actions/artifacts/40/zip',

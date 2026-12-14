@@ -9,6 +9,7 @@ import {
   readEvidence,
   requireUnexpired,
   verifyEmergency,
+  type EvidenceTime,
 } from './emergency-evidence.ts';
 import {
   describeAuthorization,
@@ -336,7 +337,7 @@ function once<Key extends keyof IncidentFacts>(
   return { ...record, [key]: value };
 }
 
-function withFacts(record: AuditRecord, facts: IncidentFacts, now: number) {
+function withFacts(record: AuditRecord, facts: IncidentFacts, now: EvidenceTime) {
   if (facts.reviewedAt !== undefined && utcInstant(facts.reviewedAt) > now)
     throw new Error('Record reviewedAt once it has happened, not ahead of time');
   let next = once(record, 'mergedAt', facts.mergedAt);
@@ -361,7 +362,7 @@ function overdue(record: AuditRecord, due: number, now: number) {
 export function advanceRecord(
   stored: AuditRecord,
   facts: IncidentFacts,
-  now: number,
+  now: EvidenceTime,
 ): { readonly record: AuditRecord; readonly action: IncidentAction | undefined } {
   const record = withFacts(parseAuditRecord(stored), facts, now);
   const time = new Date(now).toISOString();
@@ -472,6 +473,9 @@ function readEligible(cwd: string, policy: string, authorization: EmergencyAutho
   return readCurrent(cwd, policy, authorization);
 }
 
+const treeDepthLimited = (cwd: string) =>
+  reviewGitText(cwd, 'rev-parse', '--is-shallow-repository').trim() !== 'false';
+
 function treeOf(cwd: string, revision: string) {
   return reviewGitText(cwd, 'rev-parse', `${revision}^{tree}`).trim();
 }
@@ -534,6 +538,10 @@ function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts
       );
     return undefined;
   }
+  if (treeDepthLimited(cwd))
+    throw new Error(
+      `PR ${pullRequest} merged, and this checkout is shallow, so the step cannot compare the landing. Run git fetch --unshallow origin main, or use a full clone of main`,
+    );
   const commit = fieldOf(live, 'merge_commit_sha');
   const head = fieldOf(fieldOf(live, 'head'), 'sha');
   if (
@@ -569,7 +577,7 @@ function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts
   const landing = classify(cwd, record.authorization, { commit, head });
   if (record.landing !== undefined && record.landing !== landing)
     throw new Error(
-      `The private audit record says PR ${pullRequest} landed as ${landingText[record.landing]}, but GitHub and this checkout now show ${landingText[landing]}`,
+      `The private audit record says PR ${pullRequest} landed as ${landingText[record.landing]}, but GitHub and this checkout now show ${landingText[landing]}. Run the step again from a full fresh checkout of main with the base and PR head fetched. If it still disagrees, the maintainer decides the landing on the incident and the retrospective review of ${record.authorization.base}..${commit} stays owed`,
     );
   return { mergedAt: merged, landedCommit: commit, landing };
 }
