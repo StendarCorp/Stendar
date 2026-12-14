@@ -9,9 +9,12 @@ import { afterEach, assert, describe, expect, it } from 'vitest';
 import {
   fixProofExemptionTrailer,
   fixProofScope,
+  fixProofWithoutRuns,
   judgeFixProof,
   proveFix,
   readTestReport,
+  requireReviewFixProof,
+  reviewFixProof,
   type TestEntry,
 } from './prove-fix.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
@@ -146,6 +149,12 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
         },
       ],
     });
+    expect(
+      requireReviewFixProof(
+        { cwd: repo.cwd, base: repo.base, head, comparison: `${repo.base}..${head}` },
+        JSON.stringify(reviewFixProof(proof)),
+      ),
+    ).toBe('reported-assertion');
     expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('evidence/base');
   });
 
@@ -344,9 +353,12 @@ describe('a fix proof applies only to a fix commit that changes source', () => {
       `test(total): cover addition\n\n${fixProofExemptionTrailer}: the base has no total to call\n`,
     );
 
-    expect(
-      fixProofScope({ cwd: repo.cwd, base: repo.base, head, comparison: `${repo.base}..${head}` }),
-    ).toMatchObject({ kind: 'exempt', exemptions: ['the base has no total to call'] });
+    const input = { cwd: repo.cwd, base: repo.base, head, comparison: `${repo.base}..${head}` };
+    const scope = fixProofScope(input);
+    assert(scope.kind === 'exempt');
+    const proof = reviewFixProof(fixProofWithoutRuns({ scope, base: repo.base, head }));
+    expect(proof?.exemptions).toEqual(['the base has no total to call']);
+    expect(requireReviewFixProof(input, JSON.stringify(proof))).toBe('matched-exemption');
   });
 
   it('does not apply to a fix that changes only a configuration file', () => {

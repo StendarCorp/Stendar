@@ -168,7 +168,7 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
     }
     const assertion = {
       file,
-      test: 'labels orders',
+      test: 'a reported test name absent from the changed file',
       base: ['assertion-failed', 'assertion-failed'],
       head: 'passed',
     };
@@ -177,13 +177,23 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
       head,
       fixCommits: [head],
       verdict: exempt ? 'exempt' : 'proven',
+      exemptions: exempt ? ['new entry point'] : [],
       assertion: exempt ? null : assertion,
     };
-    expect(compare(JSON.stringify(proof)).status).toBe(0);
+    const accepted = compare(JSON.stringify(proof));
+    expect(accepted.status, accepted.stdout).toBe(0);
+    expect(JSON.parse(accepted.stdout)).toEqual({
+      status: 'plans-match',
+      requiredPrProof: required,
+      fixProof: exempt ? 'matched-exemption' : 'reported-assertion',
+    });
     for (const invalid of [
       { ...proof, base: head },
       { ...proof, head: candidate },
       { ...proof, fixCommits: [candidate] },
+      { ...proof, exemptions: ['unrelated exemption'] },
+      { ...proof, exemptions: exempt ? [] : ['new entry point'] },
+      { ...proof, assertion: { ...assertion, test: ' ' } },
       { ...proof, verdict: exempt ? 'proven' : 'exempt', assertion: exempt ? assertion : null },
       { ...proof, assertion: { ...assertion, file: 'unrelated.test.ts' } },
       { ...proof, assertion: { ...assertion, base: ['assertion-failed'] } },

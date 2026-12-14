@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   symlinkSync,
@@ -11,8 +10,8 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,23 +24,55 @@ const previewOrigin = 'http://127.0.0.1:4321';
 describe('built documentation for agents', () => {
   let scratch: string;
   let outDir: string;
-  let otherChunk: string;
   const readOutput = (path: string) => readFileSync(join(outDir, path), 'utf8');
 
   beforeAll(() => {
     scratch = mkdtempSync(join(tmpdir(), 'stendar-docs-'));
     const project = join(scratch, 'docs');
     outDir = join(project, 'site');
-    otherChunk = join(project, '.astro', '.prerender', 'chunks', 'other.mjs');
-    mkdirSync(dirname(otherChunk), { recursive: true });
-    writeFileSync(otherChunk, 'export default 42;');
+    mkdirSync(project);
     symlinkSync(new URL('../node_modules', docs), join(scratch, 'node_modules'), 'junction');
     symlinkSync(new URL('node_modules', docs), join(project, 'node_modules'), 'junction');
     symlinkSync(new URL('scripts', docs), join(project, 'scripts'), 'junction');
     copyFileSync(new URL('package.json', docs), join(project, 'package.json'));
+    const config = join(project, 'astro.config.mjs');
+    const middleware = join(project, 'prerender-path.ts');
+    writeFileSync(
+      middleware,
+      `
+      import { writeFileSync } from 'node:fs';
+      export const onRequest = (context, next) => {
+        if (context.url.pathname === '/') writeFileSync(${JSON.stringify(join(scratch, 'module-url'))}, import.meta.url);
+        return next();
+      };
+    `,
+    );
+    writeFileSync(
+      config,
+      `
+      import site from ${JSON.stringify(new URL('astro.config.ts', docs).href)};
+      export default { ...site, integrations: [...site.integrations, {
+        name: 'prerender-location',
+        hooks: { 'astro:config:setup': ({ addMiddleware }) => addMiddleware({
+          order: 'pre', entrypoint: ${JSON.stringify(middleware)}
+        }) }
+      }] };
+    `,
+    );
     execFileSync(
       process.execPath,
-      ['--run', 'astro', '--', 'build', '--root', fileURLToPath(docs), '--outDir', outDir],
+      [
+        '--run',
+        'astro',
+        '--',
+        'build',
+        '--root',
+        fileURLToPath(docs),
+        '--config',
+        relative(fileURLToPath(docs), config),
+        '--outDir',
+        outDir,
+      ],
       {
         cwd: project,
         timeout: 80000,
@@ -53,8 +84,10 @@ describe('built documentation for agents', () => {
     if (scratch) rmSync(scratch, { recursive: true, force: true });
   });
 
-  it('preserves prerender chunks from other documentation builds', () => {
-    expect(existsSync(otherChunk)).toBe(true);
+  it('prerenders the documentation inside this build’s output directory', () => {
+    expect(readFileSync(join(scratch, 'module-url'), 'utf8')).toContain(
+      pathToFileURL(outDir).href + '/',
+    );
   });
 
   it('indexes every published documentation page by the absolute address of its Markdown file on the docs site', () => {

@@ -211,9 +211,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         throw new Error(
           'Provide the current PR fix proof from verify:change in STENDAR_REVIEW_FIX_PROOF',
         );
-      requireReviewFixProof({ cwd, base, head, comparison: `${mergeBase}..${head}` }, json);
-    }
-    console.log(JSON.stringify(result));
+      const fixProof = requireReviewFixProof(
+        { cwd, base, head, comparison: `${mergeBase}..${head}` },
+        json,
+      );
+      console.log(JSON.stringify({ ...result, fixProof }));
+    } else console.log(JSON.stringify(result));
   } catch (error) {
     console.log(
       JSON.stringify({

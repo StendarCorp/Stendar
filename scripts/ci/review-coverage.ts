@@ -92,7 +92,7 @@ async function observe() {
     throw new Error('The decision must match the requested PR head and protected main');
   if (verdict === 'emergency' && candidate && candidate.base !== base)
     throw new Error('Emergency approval cannot carry to a different base');
-  const { count, reviewed } = checkPlans(repo, decision, candidate);
+  const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
   const request = { pullRequest, head, actor };
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
   if (result.kind !== 'admitted') throw new Error('PR admission requirements are not met');
@@ -114,7 +114,8 @@ async function observe() {
       : `reviewed ${reviewed.base}..${reviewed.head}` +
         (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
   const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
-  return `${message}. PR ${pullRequest}, ${comparison}${queue}, round ${decision.round}, required reviewers ${count}.`;
+  const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
+  return `${message}. PR ${pullRequest}, ${comparison}${queue}, round ${decision.round}, required reviewers ${count}.${proof}`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

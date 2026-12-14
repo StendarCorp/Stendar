@@ -52,7 +52,7 @@ Dispatch [Queue a verified pull request](.github/workflows/merge-queue.yml) on `
 
 ### Observe review coverage
 
-The [coverage workflow](.github/workflows/review-coverage.yml) reports what it would accept. Keep every manual check above. The observer cannot authenticate a reviewer, grant an exception or block a merge during the pilot.
+The [coverage workflow](.github/workflows/review-coverage.yml) reports whether the recorded review covers the change. When the PR requires fix proof, the summary flags the separate private check. The observer cannot verify that proof, authenticate a reviewer, grant an exception or block a merge during the pilot. Keep every manual check above.
 
 After checking the private reports and the PR plan, run **Observe review coverage** on `main`. Enter the PR number, current main and PR head SHAs, successful PR CI run ID and round. A successful retry cannot qualify that run ID. A separate run for the same base and head can qualify if its first attempt passed. Check the selected run and its plan. Choose `primary-ready` after the primary passes, including both components of a split review. Use `both-ready` when the primary and the independent second reviewer pass. Record `hold` to withdraw a pass. Keep private evidence out of workflow inputs.
 

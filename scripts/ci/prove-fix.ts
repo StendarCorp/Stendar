@@ -71,8 +71,8 @@ const provesFix = (entry: Pick<TestRecord, 'test' | 'base' | 'head'>) =>
 
 export function reviewFixProof(proof: FixProof | null) {
   if (!proof) return null;
-  const { base, head, fixCommits, verdict } = proof;
-  if (verdict === 'exempt') return { base, head, fixCommits, verdict, assertion: null };
+  const { base, head, fixCommits, verdict, exemptions } = proof;
+  if (verdict === 'exempt') return { base, head, fixCommits, verdict, exemptions, assertion: null };
   const entry = proof.tests.find(provesFix);
   if (verdict !== 'proven' || !entry) return null;
   return {
@@ -80,6 +80,7 @@ export function reviewFixProof(proof: FixProof | null) {
     head,
     fixCommits,
     verdict,
+    exemptions,
     assertion: { file: entry.file, test: entry.test, base: entry.base, head: entry.head },
   };
 }
@@ -177,6 +178,7 @@ const reviewProofSchema = Schema.Struct({
   base: Schema.String,
   head: Schema.String,
   fixCommits: Schema.Array(Schema.String),
+  exemptions: Schema.Array(Schema.String),
   verdict: Schema.Literals(['proven', 'exempt']),
   assertion: Schema.NullOr(
     Schema.Struct({
@@ -205,16 +207,23 @@ export function requireReviewFixProof(input: Parameters<typeof fixProofScope>[0]
   )
     throw new Error('The fix proof covers different commits');
   const { assertion } = proof;
-  if (scope.kind === 'exempt' && proof.verdict === 'exempt' && assertion === null) return;
+  if (
+    scope.kind === 'exempt' &&
+    proof.verdict === 'exempt' &&
+    assertion === null &&
+    isDeepStrictEqual(proof.exemptions, scope.exemptions)
+  )
+    return 'matched-exemption';
   if (
     scope.kind === 'applicable' &&
     proof.verdict === 'proven' &&
+    proof.exemptions.length === 0 &&
     assertion !== null &&
     scope.tests.includes(assertion.file) &&
     assertion.test.trim() &&
     provesFix(assertion)
   )
-    return;
+    return 'reported-assertion';
   throw new Error('The fix proof does not satisfy the current PR obligation');
 }
 

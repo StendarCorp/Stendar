@@ -8,7 +8,7 @@ import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
 
-function fixture(overlap = false) {
+function fixture({ overlap = false, fix = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'coverage-flow-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
@@ -18,10 +18,10 @@ function fixture(overlap = false) {
   }
   const git = (...args: string[]) =>
     reviewGitText(repo, '-c', 'user.name=test', '-c', 'user.email=test@localhost', ...args).trim();
-  function commit(path: string, text: string) {
+  function commit(path: string, text: string, subject = text) {
     write(join(repo, path), text);
     git('add', '.');
-    git('commit', '-qm', text);
+    git('commit', '-qm', subject);
     return git('rev-parse', 'HEAD');
   }
 
@@ -43,8 +43,8 @@ function fixture(overlap = false) {
   );
   git('init', '-q');
   const original = commit('scripts/ci/review-plan.ts', 'planner');
-  const guide = 'docs/src/content/docs/reference/demo.md';
-  const reviewed = commit(guide, 'guide');
+  const guide = fix ? 'docs/src/demo.ts' : 'docs/src/content/docs/reference/demo.md';
+  const reviewed = commit(guide, 'guide', fix ? 'fix(docs): correct the example' : 'guide');
   git('switch', '--detach', original);
   const base = commit(overlap ? guide : 'docs/src/content/docs/reference/formatting.md', 'target');
   git('switch', '--detach', reviewed);
@@ -242,26 +242,33 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
 }
 
 describe('review coverage observer', { timeout: 30_000 }, () => {
-  it('preserves the original and refreshed pairs through recording, admission and queue replay', () => {
-    const { observe, original, reviewed, base, head, publish, queue } = fixture();
-    for (const phase of ['record', 'admission', 'candidate']) {
-      const group = phase === 'candidate' ? queue() : undefined;
-      const result = observe(phase, group);
-      if (group) expect(result.summary).toContain(`queue ${group.GROUP_BASE}..${group.GROUP_HEAD}`);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.summary).toContain('reported ready');
-      expect(result.summary).toContain(`reviewed ${original}..${reviewed}`);
-      expect(result.summary).toContain(`current ${base}..${head}`);
-      if (phase === 'record') publish();
-    }
-  });
+  it.each([false, true])(
+    'reports both comparisons and private proof requirements through queue replay (fix %s)',
+    (fix) => {
+      const { observe, original, reviewed, base, head, publish, queue } = fixture({ fix });
+      for (const phase of ['record', 'admission', 'candidate']) {
+        const group = phase === 'candidate' ? queue() : undefined;
+        const result = observe(phase, group);
+        if (group)
+          expect(result.summary).toContain(`queue ${group.GROUP_BASE}..${group.GROUP_HEAD}`);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.summary).toContain('reported ready');
+        expect(result.summary.includes('PR fix proof requires a separate private check.')).toBe(
+          fix,
+        );
+        expect(result.summary).toContain(`reviewed ${original}..${reviewed}`);
+        expect(result.summary).toContain(`current ${base}..${head}`);
+        if (phase === 'record') publish();
+      }
+    },
+  );
 
   it('refuses to carry a review over a change to the same path', () => {
-    expect(fixture(true).refuse('record')).toContain('overlaps');
+    expect(fixture({ overlap: true }).refuse('record')).toContain('overlaps');
   });
 
   it('rechecks path overlap at admission even for a stored carry', () => {
-    const { publishCarry, refuse } = fixture(true);
+    const { publishCarry, refuse } = fixture({ overlap: true });
     publishCarry();
     expect(refuse('admission')).toContain('overlaps');
   });

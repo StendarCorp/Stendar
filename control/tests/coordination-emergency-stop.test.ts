@@ -538,9 +538,7 @@ const attemptRows = (harness: FinancialHarness, actionId: string) =>
   );
 
 const restrictionRows = (harness: FinancialHarness) =>
-  harness.query(
-    'SELECT id, event, scope_key, actor_kind, actor_id, authority_source, emergency_grant_id, idempotency_key, recorded_at FROM stendar_authority_emergency_restrictions ORDER BY sequence, rowid',
-  );
+  harness.query('SELECT * FROM stendar_authority_emergency_restrictions ORDER BY sequence, rowid');
 
 const stopAudits = (harness: FinancialHarness) =>
   harness.query(
@@ -1313,7 +1311,7 @@ describe('emergency stop and resume replays', () => {
               expect(answer).toBe(expected.answer);
               const after = await restrictionRows(harness);
               expect(after.length - before.length).toBe(expected.writes ? 1 : 0);
-              if (expected.answer === 'rejected') expect(after).toStrictEqual(before);
+              if (!expected.writes) expect(after).toStrictEqual(before);
               expect(bindingIds.filter((id) => stopped.includes(id))).toStrictEqual(
                 bindingIds.filter((id) => modelStopped(model, id)),
               );

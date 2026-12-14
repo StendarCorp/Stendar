@@ -57,7 +57,9 @@ Check that the original authenticated passes cover the current assignments, incl
 
 Record a successful carry as its own event in the trusted review channel. Record the original and current commit pairs, exact change comparison, net path overlap, intervening plan, current obligations, and the original authenticated runs used for each role. Keep the signatures bound to their original assignments. Summarize the decision and commit pairs on the PR.
 
-When the current PR plan selects `fix-proof`, the implementer copies the successful verifier summary’s `reviewFixProof` JSON to the private task. Include the exemption reason separately if one applied. For both commands below, the delivery agent sets `STENDAR_REVIEW_FIX_PROOF` to that JSON as data. Use the current PR result even if the squash drops the check. The command checks the revisions, fix commits and assertion outcomes or exemption against Git. Reviewers judge what the assertion proves and whether any exemption is justified.
+When the current PR plan selects `fix-proof`, the implementer copies the successful verifier summary’s `reviewFixProof` JSON to the private task. For both commands below, the delivery agent sets `STENDAR_REVIEW_FIX_PROOF` to that JSON as data. Use the current PR result even if the squash drops the check.
+
+The command checks the base, head and fix commits against Git. For `matched-exemption`, it also matches every reason to the commit trailers. For `reported-assertion`, it checks that the file is a changed test, the name is nonblank and the reported outcomes show two assertion failures on the base and a pass on the merged tree. Git cannot establish which tests ran or how they ended. On the private task, the agent that ran the verifier confirms that the test name and outcomes match the verifier report. Reviewers judge what the assertion proves or whether the exemption is justified.
 
 ```sh
 node scripts/ci/compare-review-plans.ts pr "$repo" "$base" "$head" reviewed.json pr.json --reviewed "$reviewed_base" "$reviewed_head"
