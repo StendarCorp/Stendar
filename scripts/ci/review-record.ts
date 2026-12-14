@@ -9,21 +9,26 @@ const history = (repo: string) =>
   '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
 
 const historyPage = 100;
-const historyPages = 20;
+const historyPages = 10;
 const forPullRequest = (pullRequest: number) => (run: unknown) =>
   fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest;
 
 function recordRuns(repo: string, pullRequest: number, openedAt: string | undefined) {
   const opened = openedAt === undefined ? Number.NaN : Date.parse(openedAt);
   const pages = openedAt === undefined ? 1 : historyPages;
+  let read = 0;
   for (let page = 1; page <= pages; page += 1) {
-    const runs = fieldOf(
-      githubJson(history(repo) + (page === 1 ? '' : '&page=' + page)),
-      'workflow_runs',
-    );
+    const listing = githubJson(history(repo) + (page === 1 ? '' : '&page=' + page));
+    const runs = fieldOf(listing, 'workflow_runs');
     if (!Array.isArray(runs)) throw new Error('Could not read review history');
     const matching: unknown[] = runs.filter(forPullRequest(pullRequest));
-    if (matching.length > 0 || runs.length < historyPage || pages === 1) return matching;
+    if (matching.length > 0 || pages === 1) return matching;
+    read += runs.length;
+    const total = fieldOf(listing, 'total_count');
+    if (runs.length < historyPage) {
+      if (typeof total !== 'number' || read < total) break;
+      return matching;
+    }
     const oldest = fieldOf(runs.at(-1), 'created_at');
     if (typeof oldest === 'string' && Date.parse(oldest) < opened) return matching;
   }

@@ -120,7 +120,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     held.emergency();
     held.decide('hold');
     const hold = response(held, held.pilotHistory);
-    held.api(held.pilotHistory, { workflow_runs: [] });
+    held.api(held.pilotHistory, { total_count: 0, workflow_runs: [] });
     held.later(held.pilotHistory, hold);
     changed(held, 'Review decision changed during comparison. A new decision, including a hold');
 
@@ -173,6 +173,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
   it('reads review history back to when the PR opened before it trusts an exception', () => {
     const opened = '2026-03-01T00:00:00Z';
     const others = (createdAt?: string) => ({
+      total_count: 1500,
       workflow_runs: Array.from({ length: 100 }, (_, index) => ({
         id: 500 + index,
         run_number: 500 + index,
@@ -205,9 +206,18 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     const endless = reviewPolicyFixture();
     endless.emergency();
     listing(endless);
-    for (let page = 1; page <= 20; page += 1)
+    for (let page = 1; page <= 10; page += 1)
       endless.api(endless.pilotHistory + (page === 1 ? '' : '&page=' + page), others());
     expect(refused(endless.admission())).toContain(
+      'Review history could not be read back to when PR 7 opened',
+    );
+
+    const capped = reviewPolicyFixture();
+    capped.emergency();
+    listing(capped);
+    capped.api(capped.pilotHistory, others());
+    capped.api(capped.pilotHistory + '&page=2', { total_count: 1500, workflow_runs: [] });
+    expect(refused(capped.admission())).toContain(
       'Review history could not be read back to when PR 7 opened',
     );
   });

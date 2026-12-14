@@ -293,6 +293,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     ]);
 
     const fixture = reviewPolicyFixture();
+    fixture.api('pulls/6', { merged_at: null });
     const record = fresh();
     const step = fixture.spawn(
       'scripts/ci/emergency-incident.ts',
@@ -326,6 +327,13 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       },
     });
     expect(advanceRecord(asked.record, {}, merged + hour).action?.kind).toBe('follow-up');
+    const unopened = advanceRecord(asked.record, {}, merged + 24 * hour);
+    expect(unopened.action).toEqual({
+      kind: 'escalation',
+      to: ownerChat,
+      text: `Retrospective review overdue for org/app PR 6: due ${at(merged + 24 * hour)}, follow-up not opened, incident PRIVATE-4821.`,
+    });
+    expect(advanceRecord(unopened.record, {}, merged + 25 * hour).action?.kind).toBe('follow-up');
     const opened = advanceRecord(asked.record, { followUp: 'PRIVATE-FOLLOW-1' }, merged + hour);
     expect(opened.action).toBe(undefined);
     expect(advanceRecord(opened.record, {}, merged + 24 * hour - 1).action).toBe(undefined);
@@ -401,6 +409,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
 
   it('keeps the private audit link through write, readback and restart', () => {
     const fixture = reviewPolicyFixture();
+    fixture.api('pulls/6', { merged_at: null });
     const link = linkIncident(incident(), authorization());
     const tracker = new Map<string, string>();
     const step = (readBack: string, digest: string, facts: Record<string, string> = {}) => {
@@ -442,27 +451,27 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(restarted.record).toEqual(noticed.record);
 
     const merged = at(issued + 2 * hour);
-    const asked = step(restarted.json ?? '', restarted.digest ?? '', {
-      STENDAR_EMERGENCY_MERGED_AT: merged,
-    });
+    fixture.api('pulls/6', { merged_at: merged });
+    const escalated = step(tracker.get('PRIVATE-4821') ?? '', restarted.digest ?? '');
+    expect(escalated.stdout).toContain(
+      "Send this escalation only in the team lead's direct Grok Bot chat with the maintainer",
+    );
+    expect(escalated.stdout).toContain('follow-up not opened');
+    expect(step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '').status).toBe(1);
+    tracker.set('PRIVATE-4821', escalated.json ?? '');
+    const asked = step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '');
     expect(asked.stdout).toContain('Open a private follow-up linked to PRIVATE-4821');
-    tracker.set('PRIVATE-4821', asked.json ?? '');
+    expect(asked.record).toEqual(escalated.record);
     const askedAgain = step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '');
     expect(askedAgain.stdout).toContain(
       'Run the next step with its ID in STENDAR_EMERGENCY_FOLLOW_UP',
     );
-    expect(askedAgain.record).toEqual(asked.record);
-
-    const escalated = step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '', {
+    const followed = step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '', {
       STENDAR_EMERGENCY_FOLLOW_UP: 'PRIVATE-FOLLOW-1',
     });
-    expect(escalated.stdout).toContain(
-      "Send this escalation only in the team lead's direct Grok Bot chat with the maintainer",
-    );
-    const unstored = step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '');
-    expect(unstored.status).toBe(1);
-    tracker.set('PRIVATE-4821', escalated.json ?? '');
-    const resumed = step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '');
+    expect(followed.stdout.startsWith('Nothing is due now.')).toBe(true);
+    tracker.set('PRIVATE-4821', followed.json ?? '');
+    const resumed = step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '');
     expect(resumed.stdout.startsWith('Nothing is due now.')).toBe(true);
     expect(resumed.record).toEqual({
       version: 1,
@@ -472,6 +481,14 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       followUp: 'PRIVATE-FOLLOW-1',
       escalatedAt: escalated.record?.escalatedAt,
     });
+    fixture.api('pulls/6', { merged_at: at(issued + 3 * hour) });
+    expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
+      `already holds mergedAt ${merged}`,
+    );
+    fixture.api('pulls/6', { merged_at: null });
+    expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
+      'GitHub reports PR 6 unmerged',
+    );
 
     const record = resumed.record ?? opened;
     for (const forged of [

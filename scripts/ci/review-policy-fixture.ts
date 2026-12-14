@@ -169,7 +169,7 @@ fi
     });
   }
   requiredCheck('success');
-  api(pilotHistory, { workflow_runs: [] });
+  api(pilotHistory, { total_count: 0, workflow_runs: [] });
   api(emergencyHistory, { workflow_runs: [] });
 
   function decide(
@@ -189,6 +189,7 @@ fi
       }),
     );
     api(pilotHistory, {
+      total_count: 1,
       workflow_runs: [
         {
           ...run,

@@ -18,6 +18,7 @@ import {
 } from './emergency-review.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { checkPlans } from './review-coverage-plans.ts';
+import { githubJson } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
@@ -290,28 +291,28 @@ export function advanceRecord(
   if (record.mergedAt === undefined) return { record, action: undefined };
   const { incident, authorization } = record;
   const subject = `${authorization.repository} PR ${authorization.pullRequest}`;
-  if (record.followUp === undefined)
-    return {
-      record,
-      action: {
-        kind: 'follow-up',
-        request: {
-          linkedTo: incident.ticket,
-          private: true,
-          title: `Retrospective review for ${subject}`,
-          body: `Complete the normal independent review of ${authorization.base}..${authorization.head} within 24 hours of the merge at ${record.mergedAt}. Authorization run ${authorization.run} deferred it for ${authorization.reason}. Include any exemption rationale.`,
-        },
-      },
-    };
   const due = utcInstant(record.mergedAt) + retrospectiveWindow;
   const late = overdue(record, due, now);
-  if (late === undefined || record.escalatedAt !== undefined) return { record, action: undefined };
+  if (late !== undefined && record.escalatedAt === undefined)
+    return {
+      record: { ...record, escalatedAt: time },
+      action: {
+        kind: 'escalation',
+        to: ownerChat,
+        text: `Retrospective review overdue for ${subject}: due ${new Date(due).toISOString()}, follow-up ${record.followUp ?? 'not opened'}, incident ${incident.ticket}.${late}`,
+      },
+    };
+  if (record.followUp !== undefined) return { record, action: undefined };
   return {
-    record: { ...record, escalatedAt: time },
+    record,
     action: {
-      kind: 'escalation',
-      to: ownerChat,
-      text: `Retrospective review overdue for ${subject}: due ${new Date(due).toISOString()}, follow-up ${record.followUp}, incident ${incident.ticket}.${late}`,
+      kind: 'follow-up',
+      request: {
+        linkedTo: incident.ticket,
+        private: true,
+        title: `Retrospective review for ${subject}`,
+        body: `Complete the normal independent review of ${authorization.base}..${authorization.head} within 24 hours of the merge at ${record.mergedAt}. Authorization run ${authorization.run} deferred it for ${authorization.reason}. Include any exemption rationale.`,
+      },
     },
   };
 }
@@ -372,6 +373,21 @@ function checkCurrent(
   return live;
 }
 
+function mergeTime({ authorization, mergedAt }: AuditRecord) {
+  const { repository, pullRequest } = authorization;
+  const merged = fieldOf(githubJson(`repos/${repository}/pulls/${pullRequest}`), 'merged_at');
+  if (merged === null || merged === undefined) {
+    if (mergedAt !== undefined)
+      throw new Error(
+        `The private audit record holds a merge at ${mergedAt}, but GitHub reports PR ${pullRequest} unmerged`,
+      );
+    return undefined;
+  }
+  if (typeof merged !== 'string' || !Number.isFinite(utcInstant(merged)))
+    throw new Error(`Could not read when PR ${pullRequest} merged`);
+  return merged;
+}
+
 function step(env: NodeJS.ProcessEnv, now: number) {
   const stored = confirmStored(
     JSON.parse(env.STENDAR_EMERGENCY_RECORD ?? 'null'),
@@ -384,7 +400,7 @@ function step(env: NodeJS.ProcessEnv, now: number) {
   const { record, action } = advanceRecord(
     stored,
     {
-      mergedAt: fact('STENDAR_EMERGENCY_MERGED_AT'),
+      mergedAt: mergeTime(stored),
       followUp: fact('STENDAR_EMERGENCY_FOLLOW_UP'),
       reviewedAt: fact('STENDAR_EMERGENCY_REVIEWED_AT'),
     },
