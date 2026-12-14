@@ -19,7 +19,12 @@ import { pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { load } from 'js-yaml';
-import { loadVerifierCatalog, sanitizeVerifierSummary } from '../ci/verification-diagnostics.ts';
+import {
+  describeFailures,
+  loadFailureMessages,
+  loadVerifierCatalog,
+  sanitizeVerifierSummary,
+} from '../ci/verification-diagnostics.ts';
 import { requireLane } from '../../tests/applicability.js';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
@@ -175,6 +180,83 @@ describe('CI verifier catalog', () => {
   });
 });
 
+describe('CI verifier failure messages', () => {
+  const sourceTree = (files: Readonly<Record<string, string>>) => {
+    const root = mkdtempSync(join(tmpdir(), 'verification-messages-'));
+    scratch.push(root);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), text);
+    }
+    return pathToFileURL(`${root}/`);
+  };
+  const failedSummary = (detail: string) => {
+    const raw = {
+      schemaVersion: 1,
+      result: 'failed',
+      scenarios: [
+        {
+          name: 'daemon-and-doctor',
+          invariants: [
+            { id: 'daemon-isolated-startup', status: 'passed', detail: 'PRIVATE_CANARY' },
+            { id: 'daemon-tls-liveness', status: 'failed', detail },
+          ],
+        },
+      ],
+      skipped: [],
+    };
+    return { raw, summary: sanitizeVerifierSummary(raw, catalog) };
+  };
+
+  it('names each failed check by the message written in the verifier source, never by the values the run filled in', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'scenarios/conflict.ts': [
+          'export const reason = (x: string) => `status reported the conflict ${x}, expected webhook_set`;',
+          "export const edited = 'the notice with buttons was not edited to remove them';",
+          'export const replaced = (k: string, e: number) => `token replace ended ${k} with exit ${e}; expected replaced`;',
+          'export const vague = (x: string) => `${x}: ${x}`;',
+          '',
+        ].join('\n'),
+      }),
+    );
+    const { raw, summary } = failedSummary(
+      [
+        'status reported the conflict PRIVATE_CANARY, expected webhook_set',
+        'token replace ended PRIVATE_CANARY with exit 1; expected replaced',
+        'PRIVATE_CANARY: PRIVATE_CANARY',
+        'the notice with buttons was not edited to remove them',
+      ].join('; '),
+    );
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      {
+        id: 'daemon-tls-liveness',
+        checks: [
+          'status reported the conflict ${x}, expected webhook_set',
+          'token replace ended ${k} with exit ${e}; expected replaced',
+          'the notice with buttons was not edited to remove them',
+        ],
+        unmatched: 1,
+      },
+    ]);
+    expect(JSON.stringify(failures)).not.toContain('PRIVATE_CANARY');
+  });
+
+  it('counts a failure the verifier source never wrote as unmatched instead of publishing its text', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({ 'runner.ts': "export const reached = 'not reached';\n" }),
+    );
+    const { raw, summary } = failedSummary('PRIVATE_CANARY not reached');
+
+    expect(describeFailures(raw, summary, messages)).toStrictEqual([
+      { id: 'daemon-tls-liveness', checks: [], unmatched: 1 },
+    ]);
+  });
+});
+
 describe('CI verifier diagnostic publication', () => {
   it('publishes the harness pnpm version even when the ambient PATH starts with a Corepack shim that cannot download pnpm under a cold HOME', () => {
     const f = fixture();
@@ -237,6 +319,42 @@ describe('CI verifier diagnostic publication', () => {
     expect(run.stdout).not.toContain('PRIVATE_CANARY');
     expect(statSync(f.output).mode & 0o777).toBe(0o600);
     expect(statSync(join(f.root, 'stendar-verifier-diagnostics')).mode & 0o777).toBe(0o700);
+  });
+
+  it('prints the failed invariant and the verifier message for each failed check in the job log and the artifact', () => {
+    const f = fixture();
+    writeFileSync(
+      join(f.evidence, 'summary.json'),
+      JSON.stringify({
+        ...f.summary,
+        scenarios: [
+          {
+            name: 'daemon-and-doctor',
+            invariants: [
+              {
+                id: 'daemon-isolated-startup',
+                status: 'failed',
+                detail: 'composed daemon did not answer liveness; PRIVATE_CANARY',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const run = f.run();
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe('');
+    expect(parseOutput(run.stdout)).toMatchObject({
+      failures: [
+        {
+          id: 'daemon-isolated-startup',
+          checks: ['composed daemon did not answer liveness'],
+          unmatched: 1,
+        },
+      ],
+    });
+    expect(readFileSync(f.output, 'utf8')).toBe(run.stdout);
+    expect(run.stdout).not.toContain('PRIVATE_CANARY');
   });
 
   it.each([
