@@ -20,9 +20,11 @@ describe('review history', () => {
     repository,
     head_repository: repository,
     actor: { login: 'maintainer' },
+    status: 'completed',
     conclusion: 'success',
   };
-  const lookup = (...runs: unknown[]) => latestRecord({ workflow_runs: runs }, repo, 27);
+  const lookup = (...runs: unknown[]) =>
+    latestRecord({ total_count: runs.length, workflow_runs: runs }, repo, 27);
 
   it('selects the latest decision for this PR, independent of completion order', () => {
     const newer = { ...record, run_number: 4, id: 57 };

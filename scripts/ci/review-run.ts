@@ -45,7 +45,8 @@ export type CoverageStopKind =
   | 'unreadable'
   | 'old-request'
   | 'stale'
-  | 'mismatch';
+  | 'mismatch'
+  | 'changed';
 
 export class CoverageStop extends Error {
   readonly kind: CoverageStopKind;
@@ -58,43 +59,84 @@ export class CoverageStop extends Error {
   }
 }
 
+const positive = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
 export function latestRecord(listing: unknown, repo: string, pullRequest: number) {
+  const unreadable = (why: string, run?: number) =>
+    new CoverageStop(
+      'unreadable',
+      `${why}, so it is unknown whether PR ${pullRequest} has a current decision`,
+      run,
+    );
   const runs = fieldOf(listing, 'workflow_runs');
-  if (!Array.isArray(runs))
-    throw new CoverageStop('unreadable', 'GitHub returned review history that could not be read');
+  const total = fieldOf(listing, 'total_count');
+  if (
+    !Array.isArray(runs) ||
+    typeof total !== 'number' ||
+    !Number.isSafeInteger(total) ||
+    total < runs.length
+  )
+    throw unreadable('GitHub returned review history that could not be read');
+  if (runs.some((run: unknown) => typeof fieldOf(run, 'display_title') !== 'string'))
+    throw unreadable('The review history has a run without a title');
   const matching: unknown[] = runs.filter(
     (run: unknown) => fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest,
   );
   const numbers = matching.map((run) => fieldOf(run, 'run_number'));
   if (
-    !numbers.every(
-      (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0,
+    !matching.every(
+      (run) =>
+        positive(fieldOf(run, 'id')) &&
+        positive(fieldOf(run, 'run_number')) &&
+        typeof fieldOf(run, 'status') === 'string' &&
+        typeof fieldOf(run, 'head_branch') === 'string' &&
+        (fieldOf(run, 'conclusion') === null || typeof fieldOf(run, 'conclusion') === 'string'),
     ) ||
     new Set(numbers).size !== numbers.length
   )
-    throw new CoverageStop('unreadable', 'The review history is ambiguous');
+    throw unreadable('The review history is incomplete or ambiguous');
   const [run] = matching.toSorted(
     (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
   );
-  if (!run || fieldOf(run, 'head_branch') !== 'main')
+  if (!run) {
+    if (total > runs.length)
+      throw unreadable(
+        `None of the newest ${runs.length} of ${total} review runs is for PR ${pullRequest}`,
+      );
     throw new CoverageStop(
       'missing',
       `No recent review decision from main for PR ${pullRequest}. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand.`,
     );
-  const conclusion = fieldOf(run, 'conclusion');
-  if (conclusion !== 'success') {
-    const id = fieldOf(run, 'id');
-    const finished = fieldOf(run, 'status') === 'completed';
-    throw new CoverageStop(
-      finished ? 'failed' : 'pending',
-      `The latest review decision run ${String(id)} for PR ${pullRequest} ${finished ? `ended ${String(conclusion)}. Record a fresh decision with Observe review coverage at its current head` : 'has not finished. Wait for it to finish, then check again'}. An earlier decision never covers the PR in its place.`,
-      typeof id === 'number' ? id : undefined,
-    );
   }
-  return {
-    ...requireRun(run, repo, 'workflow_dispatch', 'review-coverage.yml'),
-    base: fieldOf(run, 'head_sha'),
-  };
+  const id = Number(fieldOf(run, 'id'));
+  if (fieldOf(run, 'head_branch') !== 'main')
+    throw unreadable(`The review history lists run ${id} outside main`, id);
+  const conclusion = fieldOf(run, 'conclusion');
+  if (fieldOf(run, 'status') !== 'completed')
+    throw new CoverageStop(
+      'pending',
+      `The latest review decision run ${id} for PR ${pullRequest} has not finished. Wait for it to finish, then check again. An earlier decision never covers the PR in its place.`,
+      id,
+    );
+  if (typeof conclusion !== 'string')
+    throw unreadable(`The review history gives no conclusion for finished run ${id}`, id);
+  if (conclusion !== 'success')
+    throw new CoverageStop(
+      'failed',
+      `The latest review decision run ${id} for PR ${pullRequest} ended ${conclusion}. Record a fresh decision with Observe review coverage at its current head. An earlier decision never covers the PR in its place.`,
+      id,
+    );
+  let selected: { id: number; actor: string };
+  try {
+    selected = requireRun(run, repo, 'workflow_dispatch', 'review-coverage.yml');
+  } catch {
+    throw unreadable(`The review history does not confirm how run ${id} was recorded`, id);
+  }
+  const base = fieldOf(run, 'head_sha');
+  if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
+    throw unreadable(`The review history does not give the main commit of run ${id}`, id);
+  return { ...selected, base };
 }
 
 export function checkCandidate(commit: unknown, candidate: Candidate, expectedTree: string) {

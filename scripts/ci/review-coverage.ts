@@ -25,13 +25,7 @@ const history = (repo: string) =>
   repo +
   '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
 
-function currentRecord(repo: string, pullRequest: number) {
-  return latestRecord(githubJson(history(repo)), repo, pullRequest);
-}
-
-const fromGitHub = (error: unknown) => error instanceof Error && 'stderr' in error;
-
-function loadRecord(repo: string, pullRequest: number, selected?: (run: number) => void) {
+function readHistory(repo: string, pullRequest: number) {
   let runs: unknown;
   try {
     runs = githubJson(history(repo));
@@ -41,7 +35,58 @@ function loadRecord(repo: string, pullRequest: number, selected?: (run: number) 
       `GitHub did not return the review history, so it is unknown whether PR ${pullRequest} has a decision`,
     );
   }
-  const record = latestRecord(runs, repo, pullRequest);
+  return latestRecord(runs, repo, pullRequest);
+}
+
+function recheckRecord(repo: string, pullRequest: number, recordId: number) {
+  let latest: ReturnType<typeof latestRecord>;
+  try {
+    latest = readHistory(repo, pullRequest);
+  } catch (error) {
+    if (error instanceof CoverageStop && error.kind === 'missing')
+      throw new CoverageStop(
+        'unreadable',
+        `The review history no longer lists decision run ${recordId} for PR ${pullRequest}, so its decision cannot be confirmed`,
+      );
+    throw error;
+  }
+  if (latest.id !== recordId)
+    throw new CoverageStop(
+      'changed',
+      `The review decision changed during the check: decision run ${latest.id} for PR ${pullRequest} was recorded after decision run ${recordId} was read`,
+      latest.id,
+    );
+}
+
+function liveSha(pullRequest: number, what: string, read: () => unknown) {
+  let value: unknown;
+  try {
+    value = read();
+  } catch {
+    value = undefined;
+  }
+  if (typeof value !== 'string' || !/^[a-f0-9]{40}$/.test(value))
+    throw new CoverageStop(
+      'unreadable',
+      `GitHub did not return the current ${what}, so the comparison for PR ${pullRequest} cannot be confirmed`,
+    );
+  return value;
+}
+
+const mainNow = (repo: string, pullRequest: number) =>
+  liveSha(pullRequest, 'commit of main', () =>
+    fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha'),
+  );
+
+const headNow = (repo: string, pullRequest: number) =>
+  liveSha(pullRequest, `head of PR ${pullRequest}`, () =>
+    fieldOf(fieldOf(githubJson(`repos/${repo}/pulls/${pullRequest}`), 'head'), 'sha'),
+  );
+
+const fromGitHub = (error: unknown) => error instanceof Error && 'stderr' in error;
+
+function loadRecord(repo: string, pullRequest: number, selected?: (run: number) => void) {
+  const record = readHistory(repo, pullRequest);
   selected?.(record.id);
   let decision: ReviewDecision;
   try {
@@ -60,7 +105,11 @@ function loadRecord(repo: string, pullRequest: number, selected?: (run: number) 
     );
   }
   if (decision.base !== record.base || decision.pullRequest !== pullRequest)
-    throw new Error('Decision does not match the recording workflow');
+    throw new CoverageStop(
+      'unreadable',
+      `The decision recorded by run ${record.id} for PR ${pullRequest} does not match the run that recorded it, so it neither covers nor clears the PR`,
+      record.id,
+    );
   return { decision, actor: record.actor, recordId: record.id };
 }
 
@@ -100,6 +149,7 @@ type HandoffFacts = {
   current?: Comparison;
   decision?: ReviewDecision;
   decisionRun?: number | undefined;
+  blockingRun?: number | undefined;
 };
 
 async function observe(facts: HandoffFacts) {
@@ -136,13 +186,10 @@ async function observe(facts: HandoffFacts) {
       required('GITHUB_EVENT_NAME') !== 'merge_group'
     )
       throw new Error('Unexpected merge group');
-    const queued = fieldOf(
-      fieldOf(githubJson(`repos/${repo}/pulls/${pullRequest}`), 'head'),
-      'sha',
-    );
+    const queued = headNow(repo, pullRequest);
     if (queued !== head)
       throw new Error(
-        `The latest review decision for PR ${pullRequest} covers head ${head}, but the queued PR is at ${String(queued)}. Record a fresh decision for the queued head.`,
+        `The latest review decision for PR ${pullRequest} covers head ${head}, but the queued PR is at ${queued}. Record a fresh decision for the queued head.`,
       );
     const tree = reviewGitText(
       process.cwd(),
@@ -172,14 +219,13 @@ async function observe(facts: HandoffFacts) {
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
-  if (recordId !== undefined && currentRecord(repo, pullRequest).id !== recordId)
-    throw new Error('Review decision changed during comparison');
+  if (recordId !== undefined) recheckRecord(repo, pullRequest, recordId);
   if (phase === 'admission' || phase === 'handoff') {
-    const now = fieldOf(fieldOf(githubJson(`repos/${repo}/pulls/${pullRequest}`), 'head'), 'sha');
+    const now = headNow(repo, pullRequest);
     if (now !== head)
-      throw new Error(`PR ${pullRequest} moved from ${head} to ${String(now)} during the check`);
+      throw new Error(`PR ${pullRequest} moved from ${head} to ${now} during the check`);
   }
-  if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== (candidate?.base ?? base))
+  if (mainNow(repo, pullRequest) !== (candidate?.base ?? base))
     throw new Error('Main moved during review coverage checks');
   const message =
     phase === 'record' && verdict === 'hold'
@@ -208,10 +254,7 @@ function handoffMismatch(
   decision: ReviewDecision,
   facts: HandoffFacts,
 ) {
-  const current = {
-    base: String(fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha')),
-    head: String(fieldOf(fieldOf(githubJson(`repos/${repo}/pulls/${pullRequest}`), 'head'), 'sha')),
-  };
+  const current = { base: mainNow(repo, pullRequest), head: headNow(repo, pullRequest) };
   facts.current = current;
   const same = (a: Comparison | undefined, b: Comparison) =>
     a?.base === b.base && a.head === b.head;
@@ -234,9 +277,11 @@ function handoffMismatch(
 function nextStep(facts: HandoffFacts, stop: CoverageStopKind | 'other') {
   const pr = `PR ${facts.pullRequest ?? 'unknown'}`;
   const current = facts.current ? pair(facts.current) : `the current comparison of ${pr}`;
-  const run =
-    facts.decisionRun === undefined ? 'the decision run' : `decision run ${facts.decisionRun}`;
+  const id = facts.blockingRun ?? facts.decisionRun;
+  const run = id === undefined ? 'the decision run' : `decision run ${id}`;
   switch (stop) {
+    case 'changed':
+      return `run this check again so it reads ${run}. Do not record another decision meanwhile`;
     case 'old-request':
       return `run this check again with the current head ${facts.current?.head ?? 'of ' + pr}. Do not record a new decision for the old head`;
     case 'pending':
@@ -254,16 +299,25 @@ function nextStep(facts: HandoffFacts, stop: CoverageStopKind | 'other') {
 }
 
 function handoffReport(facts: HandoffFacts, outcome: string, stop?: CoverageStopKind | 'other') {
-  const { repository, pullRequest, expected, current, decision, decisionRun } = facts;
+  const { repository, pullRequest, expected, current, decision, decisionRun, blockingRun } = facts;
+  const state =
+    stop === 'pending'
+      ? 'pending'
+      : stop === 'failed'
+        ? 'failed'
+        : stop === 'changed'
+          ? 'recorded'
+          : 'unverified';
   const runs = decision
     ? `, decision run ${decisionRun ?? 'unknown'}, PR CI run ${decision.prRun}` +
       (decision.reviewedRun === undefined ? '' : `, reviewed CI run ${decision.reviewedRun}`) +
-      `, round ${decision.round}`
+      `, round ${decision.round}` +
+      (blockingRun === undefined ? '' : `, newer decision run ${blockingRun} ${state}`)
     : '';
   const recorded = decision
     ? pair(decision)
     : decisionRun !== undefined
-      ? `${stop === 'pending' ? 'pending' : stop === 'failed' ? 'failed' : 'unverified'} in decision run ${decisionRun}`
+      ? `${state} in decision run ${decisionRun}`
       : stop === 'missing'
         ? 'none'
         : 'unknown';
@@ -294,7 +348,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!evidence) throw error;
     } else {
       if (!(error instanceof Error)) throw error;
-      if (error instanceof CoverageStop) facts.decisionRun ??= error.run;
+      if (error instanceof CoverageStop && error.run !== undefined) {
+        if (!facts.decision) facts.decisionRun ??= error.run;
+        else if (error.run !== facts.decisionRun) facts.blockingRun = error.run;
+      }
       const line = handoffReport(
         facts,
         (evidence ? 'Unable to read Git or GitHub evidence' : error.message.replace(/\.$/, '')) +
