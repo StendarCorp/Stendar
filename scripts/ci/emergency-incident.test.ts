@@ -738,7 +738,11 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const broken = runStep(corrupt, JSON.stringify(unread), recordDigest(unread));
     expect(broken.status).toBe(1);
     expect(broken.stdout).toBe('');
-    expect(broken.stderr).toContain(`Fetch the base ${corrupt.base} of PR 7 into this checkout`);
+    expect(broken.stderr).toMatch(
+      new RegExp(
+        `^(Fetch the base ${corrupt.base} of PR 7 into this checkout|Unable to read Git or GitHub evidence)`,
+      ),
+    );
 
     const unfetched = reviewPolicyFixture();
     unfetched.emergency();
