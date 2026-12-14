@@ -534,9 +534,12 @@ function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts
     throw new Error(`The private audit record already holds landedCommit ${record.landedCommit}`);
   const main = fieldOf(githubJson(`repos/${repository}/commits/main`), 'sha');
   if (!fullSha(main)) throw new Error(`Could not read main of ${repository}`);
+  if (!gitSucceeds(cwd, 'cat-file', '-e', `${main}^{commit}`))
+    throw new Error(
+      `Fetch main at ${main} into this checkout. The step compares what landed with main as GitHub reports it`,
+    );
   if (
     !gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) ||
-    !gitSucceeds(cwd, 'cat-file', '-e', `${main}^{commit}`) ||
     !gitTest(cwd, 'merge-base', '--is-ancestor', commit, policy)
   )
     throw new Error(

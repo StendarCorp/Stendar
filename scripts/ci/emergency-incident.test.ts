@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -630,6 +630,10 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
       `PR 7 landed as ${commit}, which is not on main at ${fixture.base}`,
     );
+    fixture.api('commits/main', { sha: 'e'.repeat(40) });
+    expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
+      `Fetch main at ${'e'.repeat(40)} into this checkout`,
+    );
     fixture.api('commits/main', { sha: commit });
 
     const shapes = {
@@ -735,14 +739,14 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
         ),
       ),
     );
+    writeFileSync(
+      join(corrupt.repo, corrupt.git('rev-parse', '--git-path', 'shallow')),
+      `${corrupt.git('rev-parse', 'HEAD')}\n`,
+    );
     const broken = runStep(corrupt, JSON.stringify(unread), recordDigest(unread));
     expect(broken.status).toBe(1);
     expect(broken.stdout).toBe('');
-    expect(broken.stderr).toMatch(
-      new RegExp(
-        `^(Fetch the base ${corrupt.base} of PR 7 into this checkout|Unable to read Git or GitHub evidence)`,
-      ),
-    );
+    expect(broken.stderr).toContain(`Fetch the base ${corrupt.base} of PR 7 into this checkout`);
 
     const unfetched = reviewPolicyFixture();
     unfetched.emergency();
