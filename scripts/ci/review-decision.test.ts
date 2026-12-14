@@ -70,6 +70,52 @@ describe('public decision fields', () => {
   });
 });
 
+describe('extra review rounds', () => {
+  const goAhead = 'A maintainer gave the go-ahead for this extra round';
+
+  it.each([4, 7])('rejects round %i without a go-ahead note', (round) => {
+    expect(() => parseDecision({ ...primary, round })).toThrow(/^Invalid review decision$/);
+  });
+
+  it.each([4, 7])('records round %i with its go-ahead note as the true round', (round) => {
+    expect(parseDecision({ ...primary, round, goAhead })).toEqual({ ...primary, round, goAhead });
+  });
+
+  it.each([
+    { round: 1 },
+    { round: 3, verdict: 'both-ready' },
+    { round: 0, verdict: 'emergency' },
+    { round: 4, verdict: 'emergency' },
+  ])('refuses a go-ahead note on a round inside the normal limit %#', (change) => {
+    expect(() => parseDecision({ ...primary, ...change, goAhead })).toThrow(
+      /^Invalid review decision$/,
+    );
+  });
+
+  it.each([
+    '',
+    ' ',
+    'ok',
+    17,
+    ['A maintainer approved this round'],
+    'A maintainer approved this round ',
+    'A maintainer  approved this round',
+    'A maintainer approved this round\nagain',
+    'Approved on ABC-9876',
+    'Approved on abc9876',
+    'Approved in #review',
+    'Approved at https://example.com/team',
+    'Approved in example.com',
+    'Approved by @maintainer',
+    'Approved: yes',
+    'A'.repeat(161),
+  ])('refuses a go-ahead note that is not short plain public text %#', (note) => {
+    expect(() => parseDecision({ ...primary, round: 4, goAhead: note })).toThrow(
+      /^Invalid review decision$/,
+    );
+  });
+});
+
 describe('emergency review', () => {
   const emergency = parseDecision({ ...primary, verdict: 'emergency', round: 0 });
   const exception = {

@@ -54,8 +54,12 @@ const commitSha = /^[0-9a-f]{40}$/;
 const pullRequestNumber = /^[1-9][0-9]{0,9}$/;
 const pullRequestNodeId = /^PR_[A-Za-z0-9_-]+$/;
 
+const neverRan = 'skipped';
+
 function passes(check: RequiredCheck, facts: QueueFacts): boolean {
-  const runs = facts.checkRuns.filter((candidate) => candidate.name === check.context);
+  const runs = facts.checkRuns.filter(
+    (candidate) => candidate.name === check.context && candidate.conclusion !== neverRan,
+  );
   const statuses = facts.statuses.filter((candidate) => candidate.context === check.context);
   const everyResultPassed =
     runs.every((candidate) => candidate.conclusion === 'success') &&
