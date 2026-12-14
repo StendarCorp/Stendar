@@ -778,8 +778,12 @@ function typeViolation(
     return undefined;
   }
   const given = `${where}.with.${input} gives ${shownValue(value)}`;
+  const fix = `pass a ${expected} literal or convert the value with fromJSON(...)`;
+  if (unconfirmed.size === 0 && !types.has(expected as InputType)) {
+    return `${given}, which can be ${describeTypes(types).join(' or ')}, to the ${expected} input of ${target}; ${refusedCall}, so ${fix}`;
+  }
   if (unconfirmed.size === 0) {
-    return `${given}, which can be ${describeTypes(types).join(' or ')}, to the ${expected} input of ${target}; ${refusedCall}, so pass a ${expected} literal or convert the value with fromJSON(...)`;
+    return `${given}, which can be ${describeTypes(types).join(' or ')} depending on how the workflow starts, to the ${expected} input of ${target}; GitHub refuses the call and never starts the job on any run where the value is not a ${expected}, so ${fix}`;
   }
   const outcomes = [...describeTypes(types), ...unconfirmed].join(' or ');
   return `${given} to the ${expected} input of ${target}, and this check can't confirm it is a ${expected} because it can be ${outcomes}; GitHub refuses the call when the value is not a ${expected}, so pass a ${expected} literal or a value whose type this check can confirm`;

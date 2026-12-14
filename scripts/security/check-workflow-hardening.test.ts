@@ -1062,15 +1062,19 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       ).toEqual([]);
     });
 
-    it('refuses an input that a dispatch trigger can give as a string even when a workflow_call trigger types it', () => {
+    it('refuses an input that a dispatch trigger can give as a string even when a workflow_call trigger types it, naming only the runs GitHub refuses', () => {
       const both = { ...dispatch, workflow_call: { inputs: calledInputs } };
       expect(callViolations(both, { 'pull-request': '${{ inputs.pull-request }}' })).toEqual([
-        mismatch(
-          'pull-request',
-          '${{ inputs.pull-request }}',
-          'which can be a number or a string',
-          'number',
-        ),
+        `.github/workflows/caller.yml jobs.observe.with.pull-request gives \${{ inputs.pull-request }}, which can be a number or a string depending on how the workflow starts, to the number input of ${called}; GitHub refuses the call and never starts the job on any run where the value is not a number, so pass a number literal or convert the value with fromJSON(...)`,
+      ]);
+      const stringOnBoth = {
+        ...dispatch,
+        workflow_call: { inputs: { ...calledInputs, 'pull-request': { type: 'string' } } },
+      };
+      expect(
+        callViolations(stringOnBoth, { 'pull-request': '${{ inputs.pull-request }}' }),
+      ).toEqual([
+        mismatch('pull-request', '${{ inputs.pull-request }}', 'which can be a string', 'number'),
       ]);
     });
 
