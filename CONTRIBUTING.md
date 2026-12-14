@@ -104,7 +104,7 @@ The run keeps its record as an artifact for 90 days. The judge accepts it only f
 
 GitHub authenticates only the account that dispatched the run. The declared role, the reason and the incident opened first rest on the operator's word. The private incident check compares them later. Anyone with write access can dispatch the workflow.
 
-The private audit record links the incident, the authorization, the notice, the merge, the follow-up, the retrospective and any escalation. It keeps a copy of the authorization, so the link outlives the artifact. The team lead owns it and keeps it as long as the incident ticket. Each `step` run takes the stored readback and the digest the last run printed. It records at most one action and prints the next record and digest:
+The private audit record links the incident, the authorization, the notice, the merge, the follow-up, the retrospective and any escalation. It keeps a copy of the authorization, so the link outlives the artifact. The team lead owns it and keeps it as long as the incident ticket. Run `step` from a fresh checkout of `main` with read access to GitHub, as for the check. Each `step` run takes the stored readback and the digest the last run printed. It records at most one action and prints the next record and digest:
 
 - Each step reads the merge time from GitHub and refuses a record that disagrees with it. Once the PR lands, the step asks for a private follow-up linked to the incident.
 - Open the follow-up and pass its ID in `STENDAR_EMERGENCY_FOLLOW_UP`.

@@ -256,9 +256,8 @@ function once<Key extends keyof IncidentFacts>(
 }
 
 function withFacts(record: AuditRecord, facts: IncidentFacts, now: number) {
-  for (const [key, value] of Object.entries(facts))
-    if (value !== undefined && key !== 'followUp' && utcInstant(value) > now)
-      throw new Error(`Record ${key} once it has happened, not ahead of time`);
+  if (facts.reviewedAt !== undefined && utcInstant(facts.reviewedAt) > now)
+    throw new Error('Record reviewedAt once it has happened, not ahead of time');
   let next = once(record, 'mergedAt', facts.mergedAt);
   next = once(next, 'followUp', facts.followUp);
   const reviewed = once(next, 'reviewedAt', facts.reviewedAt);
@@ -375,8 +374,11 @@ function checkCurrent(
 
 function mergeTime({ authorization, mergedAt }: AuditRecord) {
   const { repository, pullRequest } = authorization;
-  const merged = fieldOf(githubJson(`repos/${repository}/pulls/${pullRequest}`), 'merged_at');
-  if (merged === null || merged === undefined) {
+  const live = githubJson(`repos/${repository}/pulls/${pullRequest}`);
+  const merged = fieldOf(live, 'merged_at');
+  if (fieldOf(live, 'number') !== pullRequest || merged === undefined)
+    throw new Error(`Could not read when PR ${pullRequest} merged`);
+  if (merged === null) {
     if (mergedAt !== undefined)
       throw new Error(
         `The private audit record holds a merge at ${mergedAt}, but GitHub reports PR ${pullRequest} unmerged`,

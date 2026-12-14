@@ -151,6 +151,8 @@ fi
       head: { sha, repo: { id: 1, full_name: 'org/app' } },
       base: { ref: 'main', repo: { id: 1 } },
       created_at: '2026-01-01T00:00:00Z',
+      number: 7,
+      merged_at: null,
       ...extra,
     });
   }

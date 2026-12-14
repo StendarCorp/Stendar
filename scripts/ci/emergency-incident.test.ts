@@ -293,7 +293,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     ]);
 
     const fixture = reviewPolicyFixture();
-    fixture.api('pulls/6', { merged_at: null });
+    fixture.api('pulls/6', { number: 6, merged_at: null });
     const record = fresh();
     const step = fixture.spawn(
       'scripts/ci/emergency-incident.ts',
@@ -317,6 +317,9 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       action: undefined,
     });
     const asked = advanceRecord(noticed, { mergedAt: at(merged) }, merged + 60_000);
+    expect(advanceRecord(noticed, { mergedAt: at(merged) }, merged - 60_000).record.mergedAt).toBe(
+      at(merged),
+    );
     expect(asked.action).toEqual({
       kind: 'follow-up',
       request: {
@@ -409,7 +412,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
 
   it('keeps the private audit link through write, readback and restart', () => {
     const fixture = reviewPolicyFixture();
-    fixture.api('pulls/6', { merged_at: null });
+    fixture.api('pulls/6', { number: 6, merged_at: null });
     const link = linkIncident(incident(), authorization());
     const tracker = new Map<string, string>();
     const step = (readBack: string, digest: string, facts: Record<string, string> = {}) => {
@@ -451,7 +454,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(restarted.record).toEqual(noticed.record);
 
     const merged = at(issued + 2 * hour);
-    fixture.api('pulls/6', { merged_at: merged });
+    fixture.api('pulls/6', { number: 6, merged_at: merged });
     const escalated = step(tracker.get('PRIVATE-4821') ?? '', restarted.digest ?? '');
     expect(escalated.stdout).toContain(
       "Send this escalation only in the team lead's direct Grok Bot chat with the maintainer",
@@ -481,14 +484,20 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       followUp: 'PRIVATE-FOLLOW-1',
       escalatedAt: escalated.record?.escalatedAt,
     });
-    fixture.api('pulls/6', { merged_at: at(issued + 3 * hour) });
+    fixture.api('pulls/6', { number: 6, merged_at: at(issued + 3 * hour) });
     expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
       `already holds mergedAt ${merged}`,
     );
-    fixture.api('pulls/6', { merged_at: null });
+    fixture.api('pulls/6', { number: 6, merged_at: null });
     expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
       'GitHub reports PR 6 unmerged',
     );
+    for (const pull of [{ number: 6 }, { number: 7, merged_at: null }]) {
+      fixture.api('pulls/6', pull);
+      expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
+        'Could not read when PR 6 merged',
+      );
+    }
 
     const record = resumed.record ?? opened;
     for (const forged of [

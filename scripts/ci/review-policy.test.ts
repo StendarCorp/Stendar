@@ -220,6 +220,15 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(refused(capped.admission())).toContain(
       'Review history could not be read back to when PR 7 opened',
     );
+
+    const uncounted = reviewPolicyFixture();
+    uncounted.emergency();
+    listing(uncounted);
+    uncounted.api(uncounted.pilotHistory, others());
+    uncounted.api(uncounted.pilotHistory + '&page=2', { workflow_runs: [] });
+    expect(refused(uncounted.admission())).toContain(
+      'Review history could not be read back to when PR 7 opened',
+    );
   });
 
   it('checks the deadline and identity again before it reports coverage', () => {
