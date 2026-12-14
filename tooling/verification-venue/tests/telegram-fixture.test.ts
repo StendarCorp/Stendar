@@ -1723,6 +1723,60 @@ describe('Telegram fixture configured faults and conditions', () => {
     expect((await readRecord(stateDirectory)).faultUses).toEqual([]);
   });
 
+  it.each([
+    {
+      condition: 'a webhook set through the control',
+      faults: [],
+      begin: (control: TelegramFixtureControl) =>
+        Effect.runPromise(control.setWebhook({ url: webhookUrl })),
+      conflict: webhookConflict,
+    },
+    {
+      condition: 'a competing poller started by another request',
+      faults: [{ method: 'getWebhookInfo', occurrence: 1, kind: 'competing_poller_start' }],
+      begin: async (_control: TelegramFixtureControl, fixture: TelegramFixture) => {
+        await sendJson(fixture, telegramRequest({ method: 'getWebhookInfo' }));
+      },
+      conflict: pollerConflict,
+    },
+  ] satisfies {
+    condition: string;
+    faults: TelegramFixtureConfigurationInput['faults'];
+    begin: (control: TelegramFixtureControl, fixture: TelegramFixture) => Promise<void>;
+    conflict: unknown;
+  }[])(
+    'answers a long poll that was already waiting with the 409 conflict as soon as $condition, as a new getUpdates would be answered',
+    async ({ faults, begin, conflict }) => {
+      const { fixture, control, stateDirectory } = await openFixtureWithControl({
+        overrides: { faults },
+      });
+      const poll = Effect.runFork(
+        fixture.transport.send(getUpdates({ timeout: 30 }, { timeoutMilliseconds: 40_000 })),
+      );
+      await vi.waitFor(async () => {
+        expect((await readRecord(stateDirectory)).requests).toMatchObject([
+          { method: 'getUpdates', status: null },
+        ]);
+      }, waitForStorage);
+
+      const started = performance.now();
+      await begin(control, fixture);
+      const response = await Effect.runPromise(Fiber.join(poll));
+
+      expect(performance.now() - started).toBeLessThan(10_000);
+      expect({
+        status: response.status,
+        body: z.unknown().parse(JSON.parse(response.body)),
+      }).toEqual({
+        status: 409,
+        body: conflict,
+      });
+      expect(
+        (await readRecord(stateDirectory)).requests.filter(({ method }) => method === 'getUpdates'),
+      ).toMatchObject([{ status: 409 }]);
+    },
+  );
+
   it('runs a competing poller from its start occurrence to its stop occurrence, answering getUpdates with 409 and confirming no update meanwhile', async () => {
     const { fixture, control, stateDirectory } = await openFixtureWithControl({
       overrides: {
