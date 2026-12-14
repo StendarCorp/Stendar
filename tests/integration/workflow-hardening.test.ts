@@ -1756,7 +1756,7 @@ describe('nightly and stable release contracts', () => {
     const scripts = steps
       .slice(loadIndex + 1)
       .flatMap((step) => [...(step.run ?? '').matchAll(/\bnode (\S+\.ts)\b/g)])
-      .map((match) => match[1]);
+      .flatMap(([, script]) => (script ? [script] : []));
     expect(scripts).toContain('scripts/ci/review-coverage.ts');
     const directory = mkdtempSync(join(tmpdir(), 'review-coverage-bootstrap-'));
     try {
