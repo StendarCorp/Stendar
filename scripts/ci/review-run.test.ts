@@ -49,8 +49,10 @@ describe('review history', () => {
     expect(() => lookup(record, { ...record, run_number: 4, id: 43, ...change })).toThrow();
   });
 
-  it('leaves coverage pending if the decision is unavailable', () => {
-    expect(() => lookup()).toThrow(/No recent/);
+  it('leaves coverage pending if the decision is unavailable, and says how to record one', () => {
+    expect(() => lookup()).toThrow(
+      /No recent review decision from main for PR 27\. Record one with Observe review coverage/,
+    );
   });
 });
 
@@ -77,13 +79,13 @@ describe('merge queue comparison', () => {
     expect(() => queueCandidate(other, base, head, 123)).toThrow();
   });
   it.each([
-    { sha: base },
-    { parents: [{ sha: head }] },
-    { parents: [{ sha: base }, { sha: head }] },
-    { committer: { login: 'other' } },
-    { commit: { ...commit.commit, verification: { verified: false } } },
-    { commit: { ...commit.commit, tree: { sha: base } } },
-  ])('refuses a replacement, unsigned or mismatched candidate %#', (change) => {
-    expect(() => checkCandidate({ ...commit, ...change }, candidate, tree)).toThrow();
+    [{ sha: base }, /is not the merge group head/],
+    [{ parents: [{ sha: head }] }, /parents .* not the group base alone/],
+    [{ parents: [{ sha: base }, { sha: head }] }, /parents .* not the group base alone/],
+    [{ committer: { login: 'other' } }, /committed by other, not GitHub/],
+    [{ commit: { ...commit.commit, verification: { verified: false } } }, /signature/],
+    [{ commit: { ...commit.commit, tree: { sha: base } } }, /tree .* differs from merging/],
+  ])('refuses a replacement, unsigned or mismatched candidate and names why %#', (change, why) => {
+    expect(() => checkCandidate({ ...commit, ...change }, candidate, tree)).toThrow(why);
   });
 });

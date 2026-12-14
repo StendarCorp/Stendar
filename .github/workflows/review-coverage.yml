@@ -77,6 +77,13 @@ jobs:
         run: |
           git merge-base --is-ancestor "$POLICY_SHA" refs/remotes/origin/main
           git switch --detach "$POLICY_SHA"
+          for script in scripts/ci/install-corepack.ts scripts/ci/review-coverage.ts scripts/ci/job-time-budget.ts; do
+            if [ ! -f "$script" ]; then
+              echo "::error title=Review coverage unconfirmed::The protected base $POLICY_SHA has no $script. A pull request cannot supply the code that judges it, so the change that adds or moves it is observed once it is on main."
+              echo "Observation only. Review coverage could not be confirmed: the protected base $POLICY_SHA has no $script." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          done
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - name: Setup Node.js
