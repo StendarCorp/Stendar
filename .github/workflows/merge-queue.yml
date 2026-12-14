@@ -113,5 +113,5 @@ jobs:
       statuses: read
     uses: ./.github/workflows/review-policy.yml
     with:
-      pull-request: ${{ inputs.pull-request }}
+      pull-request: ${{ fromJSON(inputs.pull-request) }}
       head: ${{ inputs.head }}

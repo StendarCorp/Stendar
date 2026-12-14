@@ -1892,7 +1892,7 @@ describe('nightly and stable release contracts', () => {
     expect(call?.needs).toBe('admit');
     expect(call?.permissions).toEqual(readOnly);
     expect(call?.with).toEqual({
-      'pull-request': '${{ inputs.pull-request }}',
+      'pull-request': '${{ fromJSON(inputs.pull-request) }}',
       head: '${{ inputs.head }}',
     });
     expect(parsedWorkflow(mergeQueueWorkflow).jobs.enqueue?.needs).toBe('admit');
