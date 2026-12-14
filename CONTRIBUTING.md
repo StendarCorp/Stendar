@@ -77,7 +77,32 @@ Under **Settings → Secrets and variables → Actions → Variables**, set the 
 }
 ```
 
-Dispatch the observer with `emergency` and the current round. Use zero if review has yet to start. A change to either commit invalidates the exception. Delete the variable after the exercise. The proposed exception covers independent review alone and requires retrospective review. Keep the normal queue, verification, holds and CI checks. Before activation, require a human-only approval channel, a workflow pinned outside the proposed change and a separate maintainer decision.
+Dispatch the observer with `emergency` and the current round. Use zero if review has yet to start. A change to either commit invalidates the simulation. Delete the variable after the exercise. The review policy workflow ignores this variable and every other variable. To defer review, [record an emergency exception](#record-an-emergency-exception).
+
+### Judge review with the protected policy
+
+The [review policy workflow](.github/workflows/review-policy.yml) judges review coverage at queue admission and on every merge candidate, including a manual queue entry. It checks out the change, then switches to the merge base of the change and `main` before it installs or runs anything. A proposed change cannot supply the code that judges it. On a pull request it only reports which protected policy it loaded.
+
+The judge accepts the latest decision when it covers the head and the plans match. It needs `primary-ready` for one required reviewer and `both-ready` for two. Without such a decision it accepts a valid emergency exception. A `hold` blocks even with an exception. The judge reads no repository variables and no fix proof. When the PR owes fix proof, the summary says the private check still applies.
+
+The judge blocks nothing until a maintainer makes it a required check. Admission runs it beside the enqueue job without holding it. A failed merge group run stays visible but not required. The change that adds the judge fails its own run, because `main` has no judge yet. To roll back, remove the required check or revert the workflow.
+
+### Record an emergency exception
+
+An emergency exception defers only independent pre-merge review. CI, the secret scan, verification, holds, fix proof and the queue still apply. The maintainer, implementer, reviewer and team lead may each record one without a second approver. It needs failing main CI that blocks every PR (`main-ci-blocked`), an urgent security issue (`security`) or active financial harm (`financial-harm`). A review outage qualifies only alongside one of these. Slow reviews, convenience and exhausted review rounds never qualify.
+
+1. Open the private incident ticket first. Record the invoker, repository, PR, full base and head SHAs, reason, review outage, why review cannot wait, the GitHub account that will dispatch the workflow and the time.
+2. Dispatch [Record an emergency review exception](.github/workflows/emergency-review.yml) on `main`. Enter the PR number, current main and PR head SHAs, the successful PR CI run ID, the declared role and the reason code. Mark the review outage if it applies and confirm the incident is open. Keep names, tickets and private links out of the inputs.
+3. From a fresh checkout of `main`, set `STENDAR_EMERGENCY_INCIDENT` to the incident JSON. When the PR owes fix proof, set `STENDAR_REVIEW_FIX_PROOF` as for a normal review. Run `node scripts/ci/emergency-incident.ts`. It checks the run against GitHub, the incident and the fix proof, then prints the notice.
+4. The team lead sends the notice only in its direct Grok Bot chat with the maintainer, never in Slack or a shared channel. Queue the PR as usual.
+
+The run keeps its record as an artifact for 90 days. The judge accepts it only from a successful first attempt of that workflow on `refs/heads/main` in this repository. Its workflow and policy files must match the protected version. The exception ends when either commit changes, when the PR merges and four hours after the run started. A rerun cannot renew it, so record a new one.
+
+GitHub authenticates only the account that dispatched the run. The declared role, the reason and the incident opened first rest on the operator's word. The private incident check compares them later. Anyone with write access can dispatch the workflow.
+
+After the merge, open a private follow-up linked to the incident. Complete the normal independent review within 24 hours of the merge. The team lead escalates an overdue review in the same direct chat. An outstanding review does not block another eligible emergency.
+
+Test the policy with the `scripts/ci` and workflow hardening integration tests. A live exercise needs a separate maintainer decision. To roll back, stop dispatching the workflow and let open exceptions expire, or revert it.
 
 ### Verify the merge
 
