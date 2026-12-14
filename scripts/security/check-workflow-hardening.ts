@@ -659,12 +659,163 @@ export function findWorkflowViolations(file: string, content: string): string[] 
   return violations;
 }
 
+type InputType = 'boolean' | 'number' | 'string';
+type ValueTypes = ReadonlySet<InputType> | 'converted' | 'unknown';
+
+const workflowDirectory = './.github/workflows/';
+const callTrigger = 'workflow_call';
+const dispatchTrigger = 'workflow_dispatch';
+const refusedCall = 'GitHub refuses the call and never starts the job';
+const convertedValue = /^fromjson\([\s\S]*\)$/i;
+const inputReference = /^inputs\.([A-Za-z_][\w-]*)$/;
+
+function isInputType(value: unknown): value is InputType {
+  return value === 'boolean' || value === 'number' || value === 'string';
+}
+
+function triggerInputs(workflow: YamlMapping, trigger: string): YamlMapping {
+  const config = isMapping(workflow.on) ? workflow.on[trigger] : undefined;
+  return isMapping(config) && isMapping(config.inputs) ? config.inputs : {};
+}
+
+function contextTypes(workflow: YamlMapping, name: string): Set<InputType> {
+  const types = new Set<InputType>();
+  const dispatched = triggerInputs(workflow, dispatchTrigger)[name];
+  if (isMapping(dispatched)) types.add(dispatched.type === 'boolean' ? 'boolean' : 'string');
+  const called = triggerInputs(workflow, callTrigger)[name];
+  if (isMapping(called) && isInputType(called.type)) types.add(called.type);
+  return types;
+}
+
+function wholeExpression(value: string): string | undefined {
+  const bodies = stringExpressions(value);
+  const [body] = bodies;
+  return bodies.length === 1 &&
+    body !== undefined &&
+    value.trim() === `${expressionOpen}${body}${expressionClose}`
+    ? body.trim()
+    : undefined;
+}
+
+function valueTypes(value: unknown, caller: YamlMapping): ValueTypes {
+  if (typeof value === 'number') return new Set<InputType>(['number']);
+  if (typeof value === 'boolean') return new Set<InputType>(['boolean']);
+  if (typeof value !== 'string') return 'unknown';
+  const body = wholeExpression(value);
+  if (body === undefined) return new Set<InputType>(['string']);
+  if (convertedValue.test(body)) return 'converted';
+  const name = inputReference.exec(body)?.[1];
+  const types = name === undefined ? new Set<InputType>() : contextTypes(caller, name);
+  return types.size === 0 ? 'unknown' : types;
+}
+
+function describeTypes(types: ReadonlySet<InputType>): string {
+  return [...types]
+    .sort()
+    .map((type) => `a ${type}`)
+    .join(' or ');
+}
+
+function shownValue(value: unknown): string {
+  return typeof value === 'string' && value.includes(expressionOpen)
+    ? value
+    : JSON.stringify(value);
+}
+
+function inputViolations(
+  where: string,
+  target: string,
+  passed: YamlMapping,
+  declared: YamlMapping,
+  caller: YamlMapping,
+): string[] {
+  const violations: string[] = [];
+  for (const [input, value] of Object.entries(passed)) {
+    const declaration = declared[input];
+    if (!isMapping(declaration)) {
+      violations.push(
+        `${where}.with.${input} names an input that ${target} does not declare; ${refusedCall}, so remove it or declare it under on.workflow_call.inputs`,
+      );
+      continue;
+    }
+    const expected = declaration.type;
+    if (expected !== 'number' && expected !== 'boolean') continue;
+    const types = valueTypes(value, caller);
+    if (types === 'converted' || (types !== 'unknown' && types.size === 1 && types.has(expected)))
+      continue;
+    const actual =
+      types === 'unknown'
+        ? "whose type this check can't confirm"
+        : `which can be ${describeTypes(types)}`;
+    violations.push(
+      `${where}.with.${input} gives ${shownValue(value)}, ${actual}, to the ${expected} input of ${target}; ${refusedCall}, so pass a ${expected} literal or convert the value with fromJSON(...)`,
+    );
+  }
+  for (const [input, declaration] of Object.entries(declared)) {
+    if (isMapping(declaration) && declaration.required === true && !(input in passed)) {
+      violations.push(
+        `${where} leaves out ${input}, which ${target} requires; ${refusedCall}, so pass it`,
+      );
+    }
+  }
+  return violations;
+}
+
+function reusableCallViolations(
+  file: string,
+  id: string,
+  job: YamlMapping,
+  caller: YamlMapping,
+  callable: ReadonlyMap<string, YamlMapping>,
+): string[] {
+  const target = job.uses;
+  if (typeof target !== 'string' || !target.startsWith('./')) return [];
+  const where = `${file} jobs.${id}`;
+  const callee = target.startsWith(workflowDirectory)
+    ? callable.get(target.slice(workflowDirectory.length))
+    : undefined;
+  if (callee === undefined) {
+    return [
+      `${where} calls ${target}, which is not a workflow in this directory with an on.workflow_call trigger; ${refusedCall}, so call a workflow that declares on.workflow_call`,
+    ];
+  }
+  if (job.with !== undefined && !isMapping(job.with)) {
+    return [
+      `${where} passes its inputs as ${JSON.stringify(job.with)}; give with as a mapping of named inputs so each one can be checked`,
+    ];
+  }
+  const passed: YamlMapping = isMapping(job.with) ? job.with : {};
+  return inputViolations(where, target, passed, triggerInputs(callee, callTrigger), caller);
+}
+
+function findReusableCallViolations(workflows: readonly MatchingFile[]): string[] {
+  const parsed = workflows.flatMap(({ file, content }) => {
+    const result = parseYaml(file, content);
+    return result.error === undefined && isMapping(result.value)
+      ? [{ file, workflow: result.value }]
+      : [];
+  });
+  const callable = new Map(
+    parsed
+      .filter(({ workflow }) => triggerNames(workflow.on).includes(callTrigger))
+      .map(({ file, workflow }) => [basename(file), workflow] as const),
+  );
+  return parsed.flatMap(({ file, workflow }) =>
+    Object.entries(isMapping(workflow.jobs) ? workflow.jobs : {}).flatMap(([id, job]) =>
+      isMapping(job) ? reusableCallViolations(file, id, job, workflow, callable) : [],
+    ),
+  );
+}
+
 export function readWorkflows(directory: string): MatchingFile[] {
   return readMatchingFiles(directory, /\.ya?ml$/);
 }
 
 export function findWorkflowHardeningViolations(workflows: readonly MatchingFile[]): string[] {
-  return workflows.flatMap(({ file, content }) => findWorkflowViolations(file, content));
+  return [
+    ...workflows.flatMap(({ file, content }) => findWorkflowViolations(file, content)),
+    ...findReusableCallViolations(workflows),
+  ];
 }
 
 function main(): void {
