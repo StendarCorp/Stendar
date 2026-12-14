@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+unset NODE_OPTIONS
+
 ROOT="$(git rev-parse --show-toplevel)"
 if [[ -f "$HOME/.nvm/nvm.sh" ]]; then
   source "$HOME/.nvm/nvm.sh"

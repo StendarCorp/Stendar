@@ -27,10 +27,24 @@ import { Clock, Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
 import { isolatedChildEnvironment, testClockProjectProblem } from '../isolated-home.ts';
-import { anchorTestClock, testClockOption } from '../test-clock-option.ts';
-import { systemNow, testClockLead, testClockOffset } from '../test-clock.ts';
+import { anchorTestClock, testClockOption, testClockPreload } from '../test-clock-option.ts';
 
 const dayMilliseconds = 86_400_000;
+
+const tenCalendarYears = Date.UTC(2037, 0, 1) - Date.UTC(2027, 0, 1);
+
+const unclocked = ['-u', 'NODE_OPTIONS'];
+
+const realNow = (): number =>
+  Number(
+    execFileSync(
+      '/usr/bin/env',
+      [...unclocked, process.execPath, '-e', 'console.log(Date.now())'],
+      {
+        encoding: 'utf8',
+      },
+    ),
+  );
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -57,38 +71,48 @@ const helperRoot = (cli: string): string => {
   return root;
 };
 
-const helperArguments = (run: 'workspace' | 'installed' | 'performance'): string[] => [
-  '-u',
-  'NODE_OPTIONS',
+type HelperRun = 'workspace' | 'installed' | 'performance';
+
+type HelperCaller = 'clean' | 'clocked';
+
+const helperArguments = (run: HelperRun, caller: HelperCaller = 'clean'): string[] => [
+  ...(caller === 'clean' ? unclocked : []),
   'bash',
   verifierHelper,
   ...(run === 'performance' ? ['--performance'] : []),
 ];
 
+const callerOptions = '--max-old-space-size=4096';
+
 const helperEnvironment = (
   root: string,
-  run: 'workspace' | 'installed' | 'performance',
+  run: HelperRun,
+  caller: HelperCaller = 'clean',
 ): NodeJS.ProcessEnv => ({
   ...isolatedChildEnvironment(),
   PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
     path.delimiter,
   ),
   TMPDIR: root,
+  ...(caller === 'clocked' ? { NODE_OPTIONS: callerOptions } : {}),
   ...(run === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
 });
 
-const helperYear = (run: 'workspace' | 'installed' | 'performance'): string => {
-  const root = helperRoot(printYear);
+const printYearAndOptions =
+  "console.log(`${String(new Date().getUTCFullYear())} ${JSON.stringify(process.env.NODE_OPTIONS ?? '')}`)";
+
+const helperRun = (run: HelperRun, caller: HelperCaller): string => {
+  const root = helperRoot(printYearAndOptions);
   try {
-    const output = execFileSync('/usr/bin/env', helperArguments(run), {
+    const output = execFileSync('/usr/bin/env', helperArguments(run, caller), {
       cwd: root,
       encoding: 'utf8',
-      env: helperEnvironment(root, run),
+      env: helperEnvironment(root, run, caller),
     });
     return output
       .split('\n')
-      .filter((line) => /^\d{4}$/u.test(line))
-      .join(' ');
+      .filter((line) => /^\d{4} /u.test(line))
+      .join(' | ');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -176,7 +200,11 @@ const childOutput = (child: ChildProcess): Promise<string> =>
     });
   });
 
-const shiftedYear = (): string => String(new Date(systemNow() + testClockLead).getUTCFullYear());
+const shiftedYear = (): string => String(new Date(realNow() + tenCalendarYears).getUTCFullYear());
+
+const realYear = (): string => String(new Date(realNow()).getUTCFullYear());
+
+const printNow = 'console.log(Date.now())';
 
 const workerReport = (options: ConstructorParameters<typeof Worker>[1]): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -197,18 +225,18 @@ const workerReport = (options: ConstructorParameters<typeof Worker>[1]): Promise
   });
 
 describe('the test clock every test process runs on', () => {
-  it('runs Date.now, new Date() and the Effect clock ten years ahead of the system clock while real time keeps passing', () => {
-    expect(testClockOffset()).toBe(testClockLead);
-    const before = systemNow();
+  it('runs Date.now, new Date() and the Effect clock in the test process and in a child ten calendar years ahead of a process that reads the system clock, while real time keeps passing', () => {
+    const before = realNow();
     const shifted = [
       Date.now(),
       Date.parse(new Date().toISOString()),
       Effect.runSync(Clock.currentTimeMillis),
+      Number(execFileSync(process.execPath, ['-e', printNow], { encoding: 'utf8' })),
     ];
-    const after = systemNow();
+    const after = realNow();
     for (const reading of shifted) {
-      expect(reading).toBeGreaterThanOrEqual(before + testClockLead);
-      expect(reading).toBeLessThanOrEqual(after + testClockLead);
+      expect(reading).toBeGreaterThanOrEqual(before + tenCalendarYears);
+      expect(reading).toBeLessThanOrEqual(after + tenCalendarYears);
     }
   });
 
@@ -226,7 +254,7 @@ describe('the test clock every test process runs on', () => {
 
   it('makes every date in the next nine years, January 1 2027 included, already past for code under test', () => {
     expect(Date.parse('2027-01-01T00:00:00.000Z')).toBeLessThan(Date.now());
-    expect(systemNow() + 9 * 365 * dayMilliseconds).toBeLessThan(Date.now());
+    expect(realNow() + 9 * 365 * dayMilliseconds).toBeLessThan(Date.now());
     expect(new Date(Date.now() + dayMilliseconds).getTime()).toBeGreaterThan(Date.now());
   });
 
@@ -278,10 +306,14 @@ describe('the test clock every test process runs on', () => {
     }
   });
 
-  it('runs a Node program on the test clock when the only setting that reaches it is NODE_OPTIONS, as a privilege wrapper that keeps only that variable passes it on', () => {
+  it('gives a launcher the command-line arguments that put a Node program started with an empty environment on the test clock', () => {
+    const clockArguments = [Reflect.get(Date, Symbol.for('stendar.test-clock.node-arguments'))]
+      .flat()
+      .map(String);
+    expect(clockArguments).toStrictEqual(['--require', testClockPreload]);
     const run = spawnSync(
       '/usr/bin/env',
-      ['-i', `NODE_OPTIONS=${testClockOption}`, process.execPath, '-e', printYear],
+      ['-i', process.execPath, ...clockArguments, '-e', printYear],
       { encoding: 'utf8' },
     );
     expect(run.stderr).toBe('');
@@ -328,14 +360,26 @@ describe('the test clock every test process runs on', () => {
     expect(JSON.parse(seen)).toBe('');
   });
 
-  it('runs the source verifier of the workspace build on the test clock, and the verifier of an installed release on the real clock', () => {
-    expect(helperYear('workspace')).toBe(shiftedYear());
-    expect(helperYear('installed')).toBe(String(new Date(systemNow()).getUTCFullYear()));
-  });
+  it.each(['clean', 'clocked'] as const)(
+    'runs the source verifier of the workspace build on the test clock with no Node options of a %s caller',
+    (caller) => {
+      expect(helperRun('workspace', caller)).toBe(`${shiftedYear()} ""`);
+    },
+  );
 
-  it('measures the performance of the workspace build on the real clock, so the measured processes load no test code', () => {
-    expect(helperYear('performance')).toBe(String(new Date(systemNow()).getUTCFullYear()));
-  });
+  it.each(['clean', 'clocked'] as const)(
+    'runs the verifier of an installed release on the real clock with no Node options of a %s caller',
+    (caller) => {
+      expect(helperRun('installed', caller)).toBe(`${realYear()} ""`);
+    },
+  );
+
+  it.each(['clean', 'clocked'] as const)(
+    'measures the performance of the workspace build on the real clock with no Node options of a %s caller, so the measured processes load no test code',
+    (caller) => {
+      expect(helperRun('performance', caller)).toBe(`${realYear()} ""`);
+    },
+  );
 
   it('lets an interrupted verifier finish stopping before the helper removes its scratch folder', async () => {
     expect(await scratchAfterInterrupt()).toBe('kept');

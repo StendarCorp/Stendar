@@ -6,12 +6,14 @@ import {
   anchorTestClock,
 } from './test-clock-option.ts';
 
-export const testClockLead = 3653 * 86_400_000;
+const testClockLead = 3653 * 86_400_000;
 
 const systemNowKey = Symbol.for('stendar.test-clock.system-now');
 const offsetKey = Symbol.for('stendar.test-clock.offset');
+const nodeArgumentsKey = Symbol.for('stendar.test-clock.node-arguments');
+const nodeArguments: readonly string[] = Object.freeze(['--require', testClockPreload]);
 
-export const testClockOffset = (): number | undefined => {
+const testClockOffset = (): number | undefined => {
   const offset: unknown = Reflect.get(Date, offsetKey);
   return typeof offset === 'number' ? offset : undefined;
 };
@@ -111,6 +113,7 @@ const shiftedDate = (offset: number): DateConstructor => {
     get: (target, property, receiver): unknown => {
       if (property === systemNowKey) return realNow;
       if (property === offsetKey) return offset;
+      if (property === nodeArgumentsKey) return nodeArguments;
       return Reflect.get(target, property, receiver);
     },
   });
@@ -202,7 +205,7 @@ const patchWorkerThreads = (): void => {
               {
                 ...given,
                 ...(explicit === undefined ? {} : { env: clockEnvironment(explicit) }),
-                execArgv: [...inherited, '--require', testClockPreload],
+                execArgv: [...inherited, ...nodeArguments],
               },
             ],
             newTarget,

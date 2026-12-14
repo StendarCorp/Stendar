@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -20,6 +21,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { requireLane } from '../../../tests/applicability.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
+import { testClockPreload } from '../../../tests/test-clock-option.js';
 import { matching } from '../../../tests/matchers.js';
 
 import { generateCoinbaseFixtureKey } from '../src/coinbase-fixture-support.js';
@@ -35,6 +37,8 @@ import {
   killCommand,
   type HostRedirectCapability,
   namespaceCommands,
+  nodeProgramCommand,
+  privilegedPath,
 } from '../src/fake-coinbase/privilege.js';
 import { fakeCoinbaseLiveHosts } from '../src/fake-coinbase/routing.js';
 import {
@@ -73,6 +77,35 @@ const worldDirectory = (): string => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-fake-coinbase-world-'));
   directories.push(directory);
   return directory;
+};
+
+const elevatedReading = (input: {
+  readonly elevate: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
+}) => {
+  const program = join(worldDirectory(), 'read-clock.cjs');
+  writeFileSync(
+    program,
+    "console.log(Date.now()); console.log(JSON.stringify(process.env.NODE_OPTIONS ?? ''));",
+  );
+  chmodSync(program, 0o644);
+  const [command, ...args] = nodeProgramCommand({
+    nodeExecutable: process.execPath,
+    program,
+    args: [],
+  });
+  const launch = elevatedLaunch({ elevate: input.elevate, command, args });
+  const before = Date.now();
+  const run = spawnSync(launch.command, [...launch.args], { encoding: 'utf8', env: input.env });
+  const after = Date.now();
+  const [reading = '', options = 'null'] = run.stdout.trim().split('\n');
+  return {
+    before,
+    after,
+    stderr: run.stderr,
+    reading: Number(reading),
+    options: String(JSON.parse(options)),
+  };
 };
 
 const openWorld = async (
@@ -346,7 +379,7 @@ describe('Fake Coinbase front stop', () => {
 });
 
 describe('Fake Coinbase launch plan', () => {
-  it('runs the daemon launcher through a private mount namespace without elevation when already root', () => {
+  it('runs the daemon launcher through a private mount namespace without elevation when already root, passing the clock of the run as an argument to Node', () => {
     expect(
       namespaceDaemonLaunch({
         elevate: [],
@@ -361,6 +394,8 @@ describe('Fake Coinbase launch plan', () => {
         '--propagation',
         'private',
         '/usr/bin/node',
+        '--require',
+        testClockPreload,
         '/work/launcher.js',
         '/work/plan.json',
       ],
@@ -384,6 +419,8 @@ describe('Fake Coinbase launch plan', () => {
         '--propagation',
         'private',
         '/usr/bin/node',
+        '--require',
+        testClockPreload,
         '/work/launcher.js',
         '/work/plan.json',
       ],
@@ -422,7 +459,7 @@ describe('Fake Coinbase host capability', () => {
     expect(capability.kind === 'unavailable' ? capability.detail : '').toContain('sudo -n');
   });
 
-  it('needs no elevation when the run is already root', () => {
+  it('needs no elevation when the run is already root, and still starts its programs with only a fixed system PATH', () => {
     expect(
       hostRedirectCapability({
         uid: 0,
@@ -432,7 +469,7 @@ describe('Fake Coinbase host capability', () => {
         context: 'local',
         optIn: false,
       }),
-    ).toStrictEqual({ kind: 'available', elevate: [] });
+    ).toStrictEqual({ kind: 'available', elevate: ['env', '-i', `PATH=${privilegedPath}`] });
   });
 
   it('takes no root on the machine of a local run that did not ask for it, and names the variable that asks', () => {
@@ -456,7 +493,7 @@ describe('Fake Coinbase host capability', () => {
     );
   });
 
-  it('elevates a local run that asked for root with sudo, which keeps the Node options that carry the clock of the run', () => {
+  it('elevates a local run that asked for root with sudo into an environment that holds only a fixed system PATH', () => {
     expect(
       hostRedirectCapability({
         uid: 1000,
@@ -468,7 +505,7 @@ describe('Fake Coinbase host capability', () => {
       }),
     ).toStrictEqual({
       kind: 'available',
-      elevate: ['sudo', '-n', '--preserve-env=NODE_OPTIONS'],
+      elevate: ['sudo', '-n', 'env', '-i', `PATH=${privilegedPath}`],
     });
   });
 
@@ -484,11 +521,40 @@ describe('Fake Coinbase host capability', () => {
       }),
     ).toStrictEqual({
       kind: 'available',
-      elevate: ['sudo', '-n', '--preserve-env=NODE_OPTIONS'],
+      elevate: ['sudo', '-n', 'env', '-i', `PATH=${privilegedPath}`],
     });
   });
 
-  it('starts a Node program on the clock the run reads when it takes root through the elevation a run without root takes', (context) => {
+  it('starts a Node program on the clock the run reads, with none of the Node options of the run, through a sudo that keeps every variable it is given', () => {
+    const directory = worldDirectory();
+    const fakeSudo = join(directory, 'sudo');
+    writeFileSync(fakeSudo, '#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n');
+    chmodSync(fakeSudo, 0o755);
+    const elevation = hostRedirectCapability({
+      uid: 1000,
+      commands: [],
+      locate: () => true,
+      canElevate: () => true,
+      context: 'ci',
+      optIn: false,
+    });
+
+    const run = elevatedReading({
+      elevate: elevation.kind === 'available' ? elevation.elevate : [],
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: `${directory}:${process.env.PATH ?? ''}`,
+        NODE_OPTIONS: '--max-old-space-size=4096',
+      },
+    });
+
+    expect(run.stderr).toBe('');
+    expect(run.options).toBe('');
+    expect(run.reading).toBeGreaterThanOrEqual(run.before);
+    expect(run.reading).toBeLessThanOrEqual(run.after);
+  });
+
+  it('starts a Node program on the clock the run reads, with none of the Node options of the run, when it takes root through the elevation a run without root takes', (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: runWithoutRootElevation().kind === 'available',
@@ -496,19 +562,20 @@ describe('Fake Coinbase host capability', () => {
         'this machine gives a run without root no way to take root with sudo and no password, or this run did not ask for it',
     });
     const capability = runWithoutRootElevation();
-    const launch = elevatedLaunch({
+
+    const run = elevatedReading({
       elevate: capability.kind === 'available' ? capability.elevate : [],
-      command: process.execPath,
-      args: ['-e', 'console.log(Date.now())'],
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH ?? '',
+        NODE_OPTIONS: '--max-old-space-size=4096',
+      },
     });
-    const before = Date.now();
-    const run = spawnSync(launch.command, launch.args, { encoding: 'utf8' });
-    const after = Date.now();
 
     expect(run.stderr).toBe('');
-    const reading = Number(run.stdout.trim());
-    expect(reading).toBeGreaterThanOrEqual(before);
-    expect(reading).toBeLessThanOrEqual(after);
+    expect(run.options).toBe('');
+    expect(run.reading).toBeGreaterThanOrEqual(run.before);
+    expect(run.reading).toBeLessThanOrEqual(run.after);
   });
 
   it('reads the asked-for root from the environment of the run', () => {
