@@ -2,7 +2,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
-import { judgeWorkflow, passed, refused, reviewPolicyFixture } from './review-policy-fixture.ts';
+import {
+  heldReadMarginSeconds,
+  judgeWorkflow,
+  passed,
+  refused,
+  reviewPolicyFixture,
+} from './review-policy-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
 import { confirmJudged, type JudgedState } from './review-policy.ts';
 
@@ -292,7 +298,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
 
   it('refuses an exception that expires while the last evidence is read', () => {
     const lapsing = reviewPolicyFixture();
-    const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 30;
+    const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + heldReadMarginSeconds;
     lapsing.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
     const lastRead = lapsing.waitBefore(
       'actions/artifacts/40/zip',

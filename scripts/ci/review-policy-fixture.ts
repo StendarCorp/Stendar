@@ -6,8 +6,11 @@ import { dirname, join, resolve } from 'node:path';
 import { onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { emergencyPolicyFiles } from './emergency-review.ts';
+import { githubReadTimeoutMs } from './review-artifacts.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
+
+export const heldReadMarginSeconds = githubReadTimeoutMs / 1000 - 10;
 
 export type Outcome = {
   readonly status: number | null;
@@ -100,6 +103,12 @@ fi
     if (responses.length > 1) write(join(root, path + '.later.response'), JSON.stringify(after));
   }
   function waitBefore(path: string, ...untilSeconds: readonly number[]) {
+    const latest = Math.floor(Date.now() / 1000) + githubReadTimeoutMs / 1000 - 5;
+    const tooLong = untilSeconds.find((until) => until > latest);
+    if (tooLong !== undefined)
+      throw new Error(
+        `A read held until ${tooLong} would outlast the ${githubReadTimeoutMs} ms GitHub read timeout`,
+      );
     write(join(root, path + '.waits'), untilSeconds.join(' ') + '\n');
     write(join(root, path + '.started'), '');
     return Object.assign(() => readFileSync(join(root, path + '.waits'), 'utf8').trim() === '', {

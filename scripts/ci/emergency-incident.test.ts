@@ -18,7 +18,7 @@ import {
 } from './emergency-incident.ts';
 import { matching } from '../../tests/matchers.js';
 import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
-import { passed, reviewPolicyFixture } from './review-policy-fixture.ts';
+import { heldReadMarginSeconds, passed, reviewPolicyFixture } from './review-policy-fixture.ts';
 
 const hour = 60 * 60 * 1000;
 const sha = (digit: string) => digit.repeat(40);
@@ -554,7 +554,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const lastRead = 'commits/main';
     function lapsing() {
       const fixture = reviewPolicyFixture();
-      const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 30;
+      const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + heldReadMarginSeconds;
       fixture.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
       const opened = fixtureRecord(fixture, issuedSeconds * 1000 - 10 * 60 * 1000);
       return { fixture, opened, expired: issuedSeconds + 4 * 60 * 60 + 1 };
