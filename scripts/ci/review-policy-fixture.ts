@@ -83,6 +83,7 @@ path="\${4#repos/org/app/}"
 if [ -f "$path.waits" ]; then
   read -r until rest < "$path.waits"
   printf '%s\\n' "$rest" > "$path.waits"
+  if [ -n "$until" ] && [ "$until" != 0 ]; then date +%s >> "$path.started"; fi
   while [ -n "$until" ] && [ "$until" != 0 ] && [ "$(date +%s)" -lt "$until" ]; do sleep 0.2; done
 fi
 cat "$path.response" || exit 1
@@ -100,7 +101,14 @@ fi
   }
   function waitBefore(path: string, ...untilSeconds: readonly number[]) {
     write(join(root, path + '.waits'), untilSeconds.join(' ') + '\n');
-    return () => readFileSync(join(root, path + '.waits'), 'utf8').trim() === '';
+    write(join(root, path + '.started'), '');
+    return Object.assign(() => readFileSync(join(root, path + '.waits'), 'utf8').trim() === '', {
+      startedAt: () =>
+        readFileSync(join(root, path + '.started'), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map(Number),
+    });
   }
   function upload(id: number, name: string) {
     const archive = execFileSync('zip', ['-q', '-', name + '.json'], { cwd: root });

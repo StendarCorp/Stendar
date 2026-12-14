@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -66,7 +69,7 @@ type FollowUpRequest = {
   readonly body: string;
 };
 
-type Landing = 'covered' | 'unverified' | 'superseded';
+export type Landing = 'covered' | 'unverified' | 'superseded';
 
 const owesRetrospective = (landing: Landing | undefined) =>
   landing === 'covered' || landing === 'unverified';
@@ -494,15 +497,47 @@ function gitTest(cwd: string, ...args: string[]) {
 }
 
 function mergedTree(cwd: string, base: string, head: string) {
+  const [major = 0, minor = 0] = (/(\d+)\.(\d+)/.exec(reviewGitText(cwd, 'version')) ?? [])
+    .slice(1)
+    .map(Number);
+  if (major < 2 || (major === 2 && minor < 40))
+    throw new Error('Comparing an emergency landing needs git 2.40 or later');
+  const scratch = mkdtempSync(join(tmpdir(), 'stendar-landing-'));
   try {
-    return reviewGitText(cwd, 'merge-tree', '--write-tree', base, head).trim();
+    reviewGitText(scratch, 'init', '-q', '--bare', '--template=');
+    const objects = reviewGitText(
+      cwd,
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-path',
+      'objects',
+    );
+    mkdirSync(join(scratch, 'objects', 'info'), { recursive: true });
+    writeFileSync(join(scratch, 'objects', 'info', 'alternates'), objects);
+    const empty = reviewGitText(scratch, 'hash-object', '-t', 'tree', '-w', devNull).trim();
+    return mergedWithoutAttributes(scratch, empty, base, head);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function mergedWithoutAttributes(scratch: string, empty: string, base: string, head: string) {
+  try {
+    return reviewGitText(
+      scratch,
+      `--attr-source=${empty}`,
+      'merge-tree',
+      '--write-tree',
+      base,
+      head,
+    ).trim();
   } catch (error) {
     if (exitedOne(error)) return undefined;
     throw error;
   }
 }
 
-function classify(
+export function classify(
   cwd: string,
   authorization: EmergencyAuthorization,
   landing: { readonly commit: string; readonly head: string },
@@ -577,7 +612,7 @@ function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts
   const landing = classify(cwd, record.authorization, { commit, head });
   if (record.landing !== undefined && record.landing !== landing)
     throw new Error(
-      `The private audit record says PR ${pullRequest} landed as ${landingText[record.landing]}, but GitHub and this checkout now show ${landingText[landing]}. Run the step again from a full fresh checkout of main with the base and PR head fetched. If it still disagrees, the maintainer decides the landing on the incident and the retrospective review of ${record.authorization.base}..${commit} stays owed`,
+      `The private audit record says PR ${pullRequest} landed as ${landingText[record.landing]}, but GitHub and this checkout now show ${landingText[landing]}. Run the step again from a full fresh checkout of main with the base and PR head fetched. If it still disagrees, the maintainer decides the landing on the incident, the retrospective review of ${record.authorization.base}..${commit} stays owed and the team lead tracks it by hand on the incident`,
     );
   return { mergedAt: merged, landedCommit: commit, landing };
 }

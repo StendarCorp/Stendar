@@ -301,6 +301,9 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     );
     const outcome = refused(lapsing.admission());
     expect(lastRead()).toBe(true);
+    expect(lastRead.startedAt()).toHaveLength(1);
+    const [stalled] = lastRead.startedAt();
+    expect(stalled).toBeLessThan(issuedSeconds + 4 * 60 * 60);
     expect(outcome).toContain('four hours after it was issued');
     expect(outcome).not.toContain('Emergency exception for PR 7');
   });

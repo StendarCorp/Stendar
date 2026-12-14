@@ -1,10 +1,11 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { EvidenceTime } from './emergency-evidence.ts';
 import {
   advanceRecord as advanceAt,
   auditRecord,
+  classify,
   linkIncident,
   ownerChat,
   parseAuditRecord,
@@ -566,6 +567,8 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       recordDigest(noticed.opened),
     );
     expect(noticeRead()).toBe(true);
+    expect(noticeRead.startedAt()).toHaveLength(1);
+    expect(noticeRead.startedAt()[0]).toBeLessThan(noticed.expired - 1);
     expect(notice.status, notice.stdout).toBe(1);
     expect(notice.stderr).toContain('four hours after it was issued');
     expect(notice.stdout).toBe('');
@@ -586,10 +589,42 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       STENDAR_EMERGENCY_INCIDENT: JSON.stringify(checked.opened.incident),
     });
     expect(checkRead()).toBe(true);
+    expect(checkRead.startedAt()).toHaveLength(1);
+    expect(checkRead.startedAt()[0]).toBeLessThan(checked.expired - 1);
     expect(check.status, check.stdout).toBe(1);
     expect(check.stderr).toContain('four hours after it was issued');
     expect(check.stdout).toBe('');
   }, 120_000);
+
+  it('compares a landing by its commits alone, whatever merge attributes the checkout holds', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const { authorization } = fixtureRecord(fixture);
+    fixture.git('switch', '--detach', fixture.base);
+    const root = fixture.commit('notes.txt', 'one\ntwo\nthree\nfour\nfive\n', 'notes');
+    const main = fixture.commit('notes.txt', 'ONE\ntwo\nthree\nfour\nfive\n', 'main side');
+    fixture.git('switch', '--detach', root);
+    const head = fixture.commit('notes.txt', 'one\ntwo\nthree\nfour\nFIVE\n', 'head side');
+    const commit = fixture.git(
+      'commit-tree',
+      fixture.git('merge-tree', '--write-tree', main, head),
+      '-p',
+      main,
+      '-p',
+      head,
+      '-m',
+      'land',
+    );
+    fixture.git('switch', '--detach', commit);
+    const covered = { ...authorization, base: main, head };
+    expect(classify(fixture.repo, covered, { commit, head })).toBe('covered');
+    writeFileSync(join(fixture.repo, '.gitattributes'), 'notes.txt -merge\n');
+    const info = join(fixture.repo, fixture.git('rev-parse', '--git-path', 'info'));
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, 'attributes'), '* -merge\n');
+    expect(() => fixture.git('merge-tree', '--write-tree', main, head)).toThrow();
+    expect(classify(fixture.repo, covered, { commit, head })).toBe('covered');
+  });
 
   it('keeps the private audit link through write, readback and restart', () => {
     const fixture = reviewPolicyFixture();
