@@ -141,6 +141,7 @@ export type LiveComparison = {
   readonly head: string;
   readonly merged: boolean;
   readonly main: string;
+  readonly openedAt: string | undefined;
 };
 
 export function readLiveComparison(repo: string, pullRequest: number): LiveComparison {
@@ -149,7 +150,13 @@ export function readLiveComparison(repo: string, pullRequest: number): LiveCompa
   if (!fullSha(head)) throw new Error(`Could not read the head of PR ${pullRequest}`);
   const main = fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha');
   if (!fullSha(main)) throw new Error('Could not read the tip of main');
-  return { head, merged: fieldOf(live, 'merged') !== false, main };
+  const opened = fieldOf(live, 'created_at');
+  return {
+    head,
+    merged: fieldOf(live, 'merged') !== false,
+    main,
+    openedAt: typeof opened === 'string' ? opened : undefined,
+  };
 }
 
 export function requireExactComparison(input: {

@@ -150,6 +150,7 @@ fi
       user: actor,
       head: { sha, repo: { id: 1, full_name: 'org/app' } },
       base: { ref: 'main', repo: { id: 1 } },
+      created_at: '2026-01-01T00:00:00Z',
       ...extra,
     });
   }
@@ -205,9 +206,13 @@ fi
   }
 
   const summary = join(root, 'summary');
-  function spawn(script: string, env: Record<string, string>): Outcome {
+  function spawn(
+    script: string,
+    env: Record<string, string>,
+    args: readonly string[] = [],
+  ): Outcome {
     write(summary, '');
-    const result = spawnSync(process.execPath, [resolve(script)], {
+    const result = spawnSync(process.execPath, [resolve(script), ...args], {
       cwd: repo,
       encoding: 'utf8',
       env: {

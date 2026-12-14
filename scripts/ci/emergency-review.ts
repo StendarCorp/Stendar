@@ -164,7 +164,7 @@ export function parseAuthorization(value: unknown): EmergencyAuthorization {
 
 export function describeAuthorization(authorization: EmergencyAuthorization) {
   const outage = authorization.reviewOutage ? ' with a review outage' : '';
-  return `Emergency exception for PR ${authorization.pullRequest}, ${authorization.base}..${authorization.head}, declared by the ${authorization.declaredActor} through ${authorization.githubActor} for ${authorization.reason}${outage}, recorded by run ${authorization.run} at ${authorization.issuedAt}, expires ${authorization.expiresAt}. Only independent pre-merge review is deferred; a retrospective review is due within 24 hours of merge`;
+  return `Emergency exception for PR ${authorization.pullRequest}, ${authorization.base}..${authorization.head}, declared by the ${authorization.declaredActor} through ${authorization.githubActor} for ${authorization.reason}${outage}, recorded by run ${authorization.run} at ${authorization.issuedAt}, expires ${authorization.expiresAt}. Once a maintainer activates the judge, it defers only independent pre-merge review, and a retrospective review is due within 24 hours of merge. Until then ordinary review stays mandatory`;
 }
 
 function required(key: string) {

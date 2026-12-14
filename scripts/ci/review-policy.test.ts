@@ -170,6 +170,48 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     }
   });
 
+  it('reads review history back to when the PR opened before it trusts an exception', () => {
+    const opened = '2026-03-01T00:00:00Z';
+    const others = (createdAt?: string) => ({
+      workflow_runs: Array.from({ length: 100 }, (_, index) => ({
+        id: 500 + index,
+        run_number: 500 + index,
+        display_title: 'Review coverage for PR 8',
+        ...(createdAt === undefined ? {} : { created_at: createdAt }),
+      })),
+    });
+    const listing = (fixture: ReturnType<typeof reviewPolicyFixture>) => {
+      const pull = response(fixture, 'pulls/7');
+      fixture.api('pulls/7', { ...(pull as Record<string, unknown>), created_at: opened });
+    };
+
+    const held = reviewPolicyFixture();
+    held.emergency();
+    held.decide('hold');
+    listing(held);
+    const hold = response(held, held.pilotHistory);
+    held.api(held.pilotHistory, others('2026-03-02T00:00:00Z'));
+    held.api(held.pilotHistory + '&page=2', hold);
+    expect(refused(held.admission())).toContain(
+      'Review of PR 7 is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it',
+    );
+
+    const older = reviewPolicyFixture();
+    older.emergency();
+    listing(older);
+    older.api(older.pilotHistory, others('2026-02-28T00:00:00Z'));
+    expect(passed(older.admission())).toContain('Emergency exception for PR 7');
+
+    const endless = reviewPolicyFixture();
+    endless.emergency();
+    listing(endless);
+    for (let page = 1; page <= 20; page += 1)
+      endless.api(endless.pilotHistory + (page === 1 ? '' : '&page=' + page), others());
+    expect(refused(endless.admission())).toContain(
+      'Review history could not be read back to when PR 7 opened',
+    );
+  });
+
   it('checks the deadline and identity again before it reports coverage', () => {
     expect(() => confirmJudged(judged, judged, authorization, issued + 4 * hour - 1)).not.toThrow();
     expect(() => confirmJudged(judged, judged, authorization, issued + 4 * hour)).toThrow(

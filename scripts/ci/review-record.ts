@@ -8,12 +8,40 @@ const history = (repo: string) =>
   repo +
   '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
 
-export function currentRecord(repo: string, pullRequest: number) {
-  return latestRecord(githubJson(history(repo)), repo, pullRequest);
+const historyPage = 100;
+const historyPages = 20;
+const forPullRequest = (pullRequest: number) => (run: unknown) =>
+  fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest;
+
+function recordRuns(repo: string, pullRequest: number, openedAt: string | undefined) {
+  const opened = openedAt === undefined ? Number.NaN : Date.parse(openedAt);
+  const pages = openedAt === undefined ? 1 : historyPages;
+  for (let page = 1; page <= pages; page += 1) {
+    const runs = fieldOf(
+      githubJson(history(repo) + (page === 1 ? '' : '&page=' + page)),
+      'workflow_runs',
+    );
+    if (!Array.isArray(runs)) throw new Error('Could not read review history');
+    const matching: unknown[] = runs.filter(forPullRequest(pullRequest));
+    if (matching.length > 0 || runs.length < historyPage || pages === 1) return matching;
+    const oldest = fieldOf(runs.at(-1), 'created_at');
+    if (typeof oldest === 'string' && Date.parse(oldest) < opened) return matching;
+  }
+  throw new Error(
+    `Review history could not be read back to when PR ${pullRequest} opened. Record a new review decision for it`,
+  );
 }
 
-export function loadRecord(repo: string, pullRequest: number) {
-  const record = currentRecord(repo, pullRequest);
+export function currentRecord(repo: string, pullRequest: number, openedAt?: string) {
+  return latestRecord(
+    { workflow_runs: recordRuns(repo, pullRequest, openedAt) },
+    repo,
+    pullRequest,
+  );
+}
+
+export function loadRecord(repo: string, pullRequest: number, openedAt?: string) {
+  const record = currentRecord(repo, pullRequest, openedAt);
   const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
   const decision = parseDecision(JSON.parse(raw.toString('utf8')));
   if (decision.base !== record.base || decision.pullRequest !== pullRequest)
@@ -21,10 +49,6 @@ export function loadRecord(repo: string, pullRequest: number) {
   return { decision, actor: record.actor, recordId: record.id };
 }
 
-export function hasRecord(repo: string, pullRequest: number) {
-  const runs = fieldOf(githubJson(history(repo)), 'workflow_runs');
-  if (!Array.isArray(runs)) throw new Error('Could not read review history');
-  return runs.some(
-    (run: unknown) => fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest,
-  );
+export function hasRecord(repo: string, pullRequest: number, openedAt?: string) {
+  return recordRuns(repo, pullRequest, openedAt).length > 0;
 }

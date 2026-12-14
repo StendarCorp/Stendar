@@ -2,19 +2,16 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  advanceRetrospective,
+  advanceRecord,
   auditRecord,
   linkIncident,
-  notifyOwner,
   ownerChat,
   parseAuditRecord,
   parseIncident,
-  recordMerge,
-  recordRetrospective,
-  storeRecord,
-  type ChatDestination,
-  type FollowUpRequest,
-  type IncidentPorts,
+  recordDigest,
+  type AuditRecord,
+  type IncidentAction,
+  type IncidentFacts,
   type PrivateIncident,
 } from './emergency-incident.ts';
 import { matching } from '../../tests/matchers.js';
@@ -62,34 +59,28 @@ const incident = (changes: Partial<Record<keyof PrivateIncident, unknown>> = {})
     ...changes,
   });
 
-function ports(records = new Map<string, string>()) {
-  const sent: { destination: ChatDestination; text: string }[] = [];
-  const followUps: FollowUpRequest[] = [];
-  const failures = { write: false, keep: true };
-  const port: IncidentPorts = {
-    send: (destination, text) => {
-      sent.push({ destination, text });
-    },
-    openFollowUp: (request) => {
-      followUps.push(request);
-      return 'PRIVATE-FOLLOW-' + followUps.length;
-    },
-    writeRecord: (ticket, record) => {
-      if (failures.write) throw new Error('the private tracker is unavailable');
-      if (failures.keep) records.set(ticket, record);
-    },
-    readRecord: (ticket) => records.get(ticket),
-  };
-  return { port, sent, followUps, records, failures };
-}
-
-function stored(link = linkIncident(incident(), authorization())) {
-  const opened = ports();
-  storeRecord(auditRecord(link), opened.port);
-  return opened;
-}
-
+const fresh = () => auditRecord(linkIncident(incident(), authorization()));
 const at = (time: number) => new Date(time).toISOString();
+const messages = (actions: readonly (IncidentAction | undefined)[]) =>
+  actions.flatMap((action) => (action && action.kind !== 'follow-up' ? [action] : []));
+
+function drive(record: AuditRecord, steps: readonly (readonly [number, IncidentFacts])[]) {
+  const actions: (IncidentAction | undefined)[] = [];
+  let state = record;
+  for (const [now, facts] of steps) {
+    const next = advanceRecord(state, facts, now);
+    actions.push(next.action);
+    state = next.record;
+  }
+  return { record: state, actions };
+}
+
+function printed(stdout: string) {
+  const lines = stdout.trimEnd().split('\n');
+  const json = lines.at(-2) ?? 'null';
+  const digest = (lines.at(-1) ?? '').replace(/^Digest: /, '');
+  return { json, digest, record: parseAuditRecord(JSON.parse(json)) };
+}
 
 describe('private emergency incident', { timeout: 60_000 }, () => {
   it('records private incident without public disclosure', () => {
@@ -157,10 +148,23 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(operator.status, operator.stderr).toBe(0);
     expect(operator.summary).toBe('');
     expect(operator.stdout).toContain('Fix proof: not-required.');
-    expect(operator.stdout).toContain(
+    const opened = printed(operator.stdout);
+    expect(opened.record.incident).toMatchObject({
+      ticket: 'PRIVATE-4821',
+      invoker: 'Fixture Invoker Person',
+      githubIdentity: 'operator',
+    });
+    const notice = fixture.spawn(
+      'scripts/ci/emergency-incident.ts',
+      { STENDAR_EMERGENCY_RECORD: opened.json, STENDAR_EMERGENCY_RECORD_DIGEST: opened.digest },
+      ['step'],
+    );
+    expect(notice.status, notice.stderr).toBe(0);
+    expect(notice.stdout).toContain(
       'Declared invoker: Fixture Invoker Person (implementer, GitHub operator)',
     );
-    expect(operator.stdout).toContain('Incident: PRIVATE-4821');
+    expect(notice.stdout).toContain('Incident: PRIVATE-4821');
+    expect(notice.summary).toBe('');
 
     const late = fixture.spawn('scripts/ci/emergency-incident.ts', {
       STENDAR_EMERGENCY_INCIDENT: JSON.stringify({
@@ -206,8 +210,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       });
     const ok = check();
     expect(ok.status, ok.stderr).toBe(0);
-    const [, stored] = ok.stdout.split('read it back, and only then send the notice:\n');
-    expect(parseAuditRecord(JSON.parse(stored ?? 'null'))).toMatchObject({
+    expect(printed(ok.stdout).record).toMatchObject({
       version: 1,
       incident: { ticket: 'PRIVATE-4821' },
       authorization: { run: 40, head: fixture.head },
@@ -260,171 +263,233 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
   });
 
   it('notifies only ETL’s Grok Bot chat with Stendar and never Slack', () => {
-    for (const destination of [
-      { app: 'slack', kind: 'channel', members: ['team-lead', 'maintainer'] },
-      { app: 'slack', kind: 'direct', members: ['team-lead', 'maintainer'] },
-      { app: 'grok-bot', kind: 'group', members: ['team-lead', 'maintainer'] },
-      { app: 'grok-bot', kind: 'channel', members: ['team-lead', 'maintainer'] },
-      { app: 'grok-bot', kind: 'direct', members: ['team-lead', 'implementer'] },
-      { app: 'grok-bot', kind: 'direct', members: ['team-lead', 'maintainer', 'reviewer'] },
-      { app: 'grok-bot', kind: 'direct', members: ['team-lead', 'team-lead'] },
-    ] as const) {
-      const { port, sent } = stored();
-      expect(() => notifyOwner('PRIVATE-4821', destination, port, issued)).toThrow(
-        "only to the team lead's direct Grok Bot chat with the maintainer, never Slack",
-      );
-      expect(sent).toEqual([]);
-    }
-    const { port, sent } = stored();
-    notifyOwner(
-      'PRIVATE-4821',
-      { app: 'grok-bot', kind: 'direct', members: ['maintainer', 'team-lead'] },
-      port,
-      issued,
-    );
-    expect(sent).toEqual([
-      {
-        destination: ownerChat,
-        text: [
-          'Emergency review exception used.',
-          'Declared invoker: Fixture Invoker Person (team-lead, GitHub operator)',
-          'Reason: security with a review outage',
-          `PR: org/app PR 6, ${sha('a')}..${sha('b')}`,
-          'Incident: PRIVATE-4821',
-          'Authorization run 96, issued 2026-03-02T10:00:00.000Z, expires 2026-03-02T14:00:00.000Z',
-        ].join('\n'),
-      },
+    expect(ownerChat).toEqual({
+      app: 'grok-bot',
+      kind: 'direct',
+      members: ['team-lead', 'maintainer'],
+    });
+    const merged = issued + hour;
+    const { actions } = drive(fresh(), [
+      [issued, {}],
+      [merged, { mergedAt: at(merged) }],
+      [merged + hour, { followUp: 'PRIVATE-FOLLOW-1' }],
+      [merged + 25 * hour, {}],
     ]);
+    expect(actions[0]).toEqual({
+      kind: 'notice',
+      to: ownerChat,
+      text: [
+        'Emergency review exception used.',
+        'Declared invoker: Fixture Invoker Person (team-lead, GitHub operator)',
+        'Reason: security with a review outage',
+        `PR: org/app PR 6, ${sha('a')}..${sha('b')}`,
+        'Incident: PRIVATE-4821',
+        'Authorization run 96, issued 2026-03-02T10:00:00.000Z, expires 2026-03-02T14:00:00.000Z',
+      ].join('\n'),
+    });
+    expect(messages(actions).map(({ kind, to }) => [kind, to])).toEqual([
+      ['notice', ownerChat],
+      ['escalation', ownerChat],
+    ]);
+
+    const fixture = reviewPolicyFixture();
+    const record = fresh();
+    const step = fixture.spawn(
+      'scripts/ci/emergency-incident.ts',
+      {
+        STENDAR_EMERGENCY_RECORD: JSON.stringify(record),
+        STENDAR_EMERGENCY_RECORD_DIGEST: recordDigest(record),
+      },
+      ['step'],
+    );
+    expect(step.status, step.stderr).toBe(0);
+    expect(step.stdout).toContain(
+      "Send this notice only in the team lead's direct Grok Bot chat with the maintainer, never Slack or a shared channel:\nEmergency review exception used.",
+    );
   });
 
   it('escalates review overdue at 24 hours', () => {
     const merged = issued + hour;
-    const { port, sent, followUps } = stored();
-    expect(advanceRetrospective('PRIVATE-4821', merged + 25 * hour, port).followUp).toBe(undefined);
-    expect([sent, followUps]).toEqual([[], []]);
-    recordMerge('PRIVATE-4821', at(merged), port);
-    let state = advanceRetrospective('PRIVATE-4821', merged + 60_000, port);
-    expect(followUps).toEqual([
-      {
+    const noticed = advanceRecord(fresh(), {}, issued).record;
+    expect(advanceRecord(noticed, {}, merged + 25 * hour)).toEqual({
+      record: noticed,
+      action: undefined,
+    });
+    const asked = advanceRecord(noticed, { mergedAt: at(merged) }, merged + 60_000);
+    expect(asked.action).toEqual({
+      kind: 'follow-up',
+      request: {
         linkedTo: 'PRIVATE-4821',
         private: true,
         title: 'Retrospective review for org/app PR 6',
         body: matching.stringContaining('within 24 hours of the merge'),
       },
-    ]);
-    expect(state.followUp).toBe('PRIVATE-FOLLOW-1');
-    state = advanceRetrospective('PRIVATE-4821', merged + 24 * hour - 1, port);
-    expect(sent).toEqual([]);
-    state = advanceRetrospective('PRIVATE-4821', merged + 24 * hour, port);
-    expect(sent).toEqual([
-      {
-        destination: ownerChat,
-        text: `Retrospective review overdue for org/app PR 6: due ${at(merged + 24 * hour)}, follow-up PRIVATE-FOLLOW-1, incident PRIVATE-4821.`,
-      },
-    ]);
-    expect(state.escalatedAt).toBe(at(merged + 24 * hour));
-    advanceRetrospective('PRIVATE-4821', merged + 30 * hour, port);
-    expect([sent.length, followUps.length]).toEqual([1, 1]);
+    });
+    expect(advanceRecord(asked.record, {}, merged + hour).action?.kind).toBe('follow-up');
+    const opened = advanceRecord(asked.record, { followUp: 'PRIVATE-FOLLOW-1' }, merged + hour);
+    expect(opened.action).toBe(undefined);
+    expect(advanceRecord(opened.record, {}, merged + 24 * hour - 1).action).toBe(undefined);
+    const due = advanceRecord(opened.record, {}, merged + 24 * hour);
+    expect(due.action).toEqual({
+      kind: 'escalation',
+      to: ownerChat,
+      text: `Retrospective review overdue for org/app PR 6: due ${at(merged + 24 * hour)}, follow-up PRIVATE-FOLLOW-1, incident PRIVATE-4821.`,
+    });
+    expect(due.record.escalatedAt).toBe(at(merged + 24 * hour));
+    expect(advanceRecord(due.record, {}, merged + 30 * hour)).toEqual({
+      record: due.record,
+      action: undefined,
+    });
   });
 
   it('escalates a missed deadline once even when the review finished late', () => {
     const merged = issued + hour;
     const due = merged + 24 * hour;
-    const run = (reviewedAt: number, checks: readonly number[]) => {
-      const { port, sent } = stored();
-      recordMerge('PRIVATE-4821', at(merged), port);
-      advanceRetrospective('PRIVATE-4821', merged + 60_000, port);
-      recordRetrospective('PRIVATE-4821', at(reviewedAt), port);
-      const states = checks.map((now) => advanceRetrospective('PRIVATE-4821', now, port));
-      return { sent: sent.map(({ text }) => text), last: states.at(-1) };
+    const opened = drive(fresh(), [
+      [issued, {}],
+      [merged + 60_000, { mergedAt: at(merged), followUp: 'PRIVATE-FOLLOW-1' }],
+    ]).record;
+    const run = (steps: readonly (readonly [number, IncidentFacts])[]) => {
+      const driven = drive(opened, steps);
+      return { sent: messages(driven.actions).map(({ text }) => text), record: driven.record };
     };
-    const timely = run(due - 1, [due, due + hour, due + 48 * hour]);
-    expect([timely.sent, timely.last?.escalatedAt]).toEqual([[], undefined]);
-    const late = run(due, [due + 1, due + hour, due + 48 * hour]);
-    expect(late.sent).toEqual([
-      `Retrospective review overdue for org/app PR 6: due ${at(due)}, follow-up PRIVATE-FOLLOW-1, incident PRIVATE-4821. It was completed late at ${at(due)}.`,
+    const overdue = `Retrospective review overdue for org/app PR 6: due ${at(due)}, follow-up PRIVATE-FOLLOW-1, incident PRIVATE-4821.`;
+
+    const timely = run([
+      [due - 1, { reviewedAt: at(due - hour) }],
+      [due, {}],
+      [due + 48 * hour, {}],
     ]);
-    expect(late.last?.escalatedAt).toBe(at(due + 1));
-    const lateAfterCheck = run(due + 2 * hour, [due + 3 * hour, due + 4 * hour]);
-    expect(lateAfterCheck.sent).toHaveLength(1);
+    expect([timely.sent, timely.record.escalatedAt]).toEqual([[], undefined]);
+
+    const late = run([
+      [due + 1, { reviewedAt: at(due) }],
+      [due + hour, {}],
+      [due + 48 * hour, {}],
+    ]);
+    expect(late.sent).toEqual([`${overdue} It was completed late at ${at(due)}.`]);
+    expect(late.record.escalatedAt).toBe(at(due + 1));
+
+    const backdated = run([
+      [due + 3 * hour, { reviewedAt: at(due - hour) }],
+      [due + 4 * hour, {}],
+    ]);
+    expect(backdated.sent).toEqual([
+      `${overdue} It was completed at ${at(due - hour)} but recorded late at ${at(due + 3 * hour)}.`,
+    ]);
+
+    const afterEscalation = run([
+      [due + hour, {}],
+      [due + 2 * hour, { reviewedAt: at(due + 2 * hour) }],
+      [due + 3 * hour, {}],
+    ]);
+    expect(afterEscalation.sent).toEqual([overdue]);
+
+    const recorded = advanceRecord(opened, { reviewedAt: at(due - hour) }, due - 1).record;
+    expect(advanceRecord(recorded, { reviewedAt: at(due - hour) }, due + hour).record).toEqual(
+      recorded,
+    );
+    for (const [record, facts, now, reason] of [
+      [recorded, { reviewedAt: at(due - 2 * hour) }, due - 1, 'already holds reviewedAt'],
+      [opened, { reviewedAt: at(due) }, due - 1, 'not ahead of time'],
+      [opened, { reviewedAt: at(merged - 1) }, due, 'finished before the merge'],
+      [opened, { mergedAt: at(merged + 1) }, due, 'already holds mergedAt'],
+      [opened, { followUp: 'PRIVATE-FOLLOW-2' }, due, 'already holds followUp'],
+    ] as const)
+      expect(() => advanceRecord(record, facts, now)).toThrow(reason);
   });
 
   it('keeps the private audit link through write, readback and restart', () => {
+    const fixture = reviewPolicyFixture();
     const link = linkIncident(incident(), authorization());
-    const records = new Map<string, string>();
-    const first = ports(records);
-    first.failures.keep = false;
-    expect(() => storeRecord(auditRecord(link), first.port)).toThrow(
-      'did not keep the audit record',
+    const tracker = new Map<string, string>();
+    const step = (readBack: string, digest: string, facts: Record<string, string> = {}) => {
+      const outcome = fixture.spawn(
+        'scripts/ci/emergency-incident.ts',
+        {
+          STENDAR_EMERGENCY_RECORD: readBack,
+          STENDAR_EMERGENCY_RECORD_DIGEST: digest,
+          ...facts,
+        },
+        ['step'],
+      );
+      return { ...outcome, ...(outcome.status === 0 ? printed(outcome.stdout) : {}) };
+    };
+    const opened = auditRecord(link);
+    const openedDigest = recordDigest(opened);
+    const { authorization: kept, ...lossy } = opened;
+    expect(kept.run).toBe(96);
+    for (const [readBack, digest] of [
+      [JSON.stringify({ ...lossy, authorization: { ...kept, head: sha('c') } }), openedDigest],
+      [JSON.stringify({ ...opened, noticeSentAt: at(issued) }), openedDigest],
+      [JSON.stringify(opened), recordDigest({ ...opened, noticeSentAt: at(issued) })],
+      [JSON.stringify(opened), ''],
+    ] as const) {
+      const refused = step(readBack, digest);
+      expect(refused.status).toBe(1);
+      expect(refused.stdout).toBe('');
+    }
+    expect(step(JSON.stringify(opened), '').stderr).toContain(
+      'does not hold the audit record the last step printed',
     );
-    expect(() => notifyOwner('PRIVATE-4821', ownerChat, first.port, issued)).toThrow(
-      'holds no audit record',
-    );
-    expect(first.sent).toEqual([]);
-    first.failures.keep = true;
-    storeRecord(auditRecord(link), first.port);
-    notifyOwner('PRIVATE-4821', ownerChat, first.port, issued + 60_000);
 
-    const restarted = ports(records);
-    expect(notifyOwner('PRIVATE-4821', ownerChat, restarted.port, issued + hour).noticeSentAt).toBe(
-      at(issued + 60_000),
-    );
-    expect(restarted.sent).toEqual([]);
-    const merged = issued + 2 * hour;
-    recordMerge('PRIVATE-4821', at(merged), restarted.port);
-    restarted.failures.write = true;
-    expect(() => advanceRetrospective('PRIVATE-4821', merged + hour, restarted.port)).toThrow(
-      'Follow-up PRIVATE-FOLLOW-1 was opened, but the private tracker is unavailable',
-    );
+    tracker.set('PRIVATE-4821', JSON.stringify(opened));
+    const noticed = step(tracker.get('PRIVATE-4821') ?? '', openedDigest);
+    expect(noticed.stdout).toContain('Send this notice only');
+    tracker.set('PRIVATE-4821', noticed.json ?? '');
+    const restarted = step(tracker.get('PRIVATE-4821') ?? '', noticed.digest ?? '');
+    expect(restarted.stdout.startsWith('Nothing is due now.')).toBe(true);
+    expect(restarted.record).toEqual(noticed.record);
 
-    storeRecord(
-      {
-        ...parseAuditRecord(JSON.parse(records.get('PRIVATE-4821') ?? 'null')),
-        followUp: 'PRIVATE-FOLLOW-1',
-      },
-      ports(records).port,
+    const merged = at(issued + 2 * hour);
+    const asked = step(restarted.json ?? '', restarted.digest ?? '', {
+      STENDAR_EMERGENCY_MERGED_AT: merged,
+    });
+    expect(asked.stdout).toContain('Open a private follow-up linked to PRIVATE-4821');
+    tracker.set('PRIVATE-4821', asked.json ?? '');
+    const askedAgain = step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '');
+    expect(askedAgain.stdout).toContain(
+      'Run the next step with its ID in STENDAR_EMERGENCY_FOLLOW_UP',
     );
-    const recovered = ports(records);
-    expect(advanceRetrospective('PRIVATE-4821', merged + hour, recovered.port).followUp).toBe(
-      'PRIVATE-FOLLOW-1',
-    );
-    const again = ports(records);
-    expect(advanceRetrospective('PRIVATE-4821', merged + 2 * hour, again.port).followUp).toBe(
-      'PRIVATE-FOLLOW-1',
-    );
-    expect([
-      restarted.followUps.length,
-      recovered.followUps.length,
-      again.followUps.length,
-    ]).toEqual([1, 0, 0]);
-    const escalated = advanceRetrospective('PRIVATE-4821', merged + 25 * hour, ports(records).port);
-    expect(advanceRetrospective('PRIVATE-4821', merged + 26 * hour, again.port)).toEqual(escalated);
-    expect(again.sent).toEqual([]);
+    expect(askedAgain.record).toEqual(asked.record);
 
-    const kept = parseAuditRecord(JSON.parse(records.get('PRIVATE-4821') ?? 'null'));
-    expect(kept).toEqual({
+    const escalated = step(tracker.get('PRIVATE-4821') ?? '', asked.digest ?? '', {
+      STENDAR_EMERGENCY_FOLLOW_UP: 'PRIVATE-FOLLOW-1',
+    });
+    expect(escalated.stdout).toContain(
+      "Send this escalation only in the team lead's direct Grok Bot chat with the maintainer",
+    );
+    const unstored = step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '');
+    expect(unstored.status).toBe(1);
+    tracker.set('PRIVATE-4821', escalated.json ?? '');
+    const resumed = step(tracker.get('PRIVATE-4821') ?? '', escalated.digest ?? '');
+    expect(resumed.stdout.startsWith('Nothing is due now.')).toBe(true);
+    expect(resumed.record).toEqual({
       version: 1,
       ...link,
-      noticeSentAt: at(issued + 60_000),
-      mergedAt: at(merged),
+      noticeSentAt: noticed.record?.noticeSentAt,
+      mergedAt: merged,
       followUp: 'PRIVATE-FOLLOW-1',
-      escalatedAt: at(merged + 25 * hour),
+      escalatedAt: escalated.record?.escalatedAt,
     });
-    records.set('PRIVATE-9', records.get('PRIVATE-4821') ?? '');
-    expect(() => advanceRetrospective('PRIVATE-9', merged, ports(records).port)).toThrow(
-      'belongs to PRIVATE-4821',
-    );
+
+    const record = resumed.record ?? opened;
     for (const forged of [
-      { ...kept, version: 2 },
-      { ...kept, extra: true },
-      { ...kept, mergedAt: 'yesterday' },
-      { ...kept, followUp: ' ' },
-      { ...kept, authorization: { ...kept.authorization, head: sha('c') } },
+      { ...record, version: 2 },
+      { ...record, extra: true },
+      { ...record, mergedAt: 'yesterday' },
+      { ...record, mergedAt: at(issued - 1) },
+      { ...record, followUp: ' ' },
+      { ...record, authorization: { ...record.authorization, head: sha('c') } },
+      { ...record, reviewedAt: at(issued + 3 * hour) },
+      { ...record, reviewedAt: at(issued + hour), reviewRecordedAt: at(issued + 3 * hour) },
+      { ...record, reviewedAt: at(issued + 4 * hour), reviewRecordedAt: at(issued + 3 * hour) },
       {
         version: 1,
-        incident: kept.incident,
-        authorization: kept.authorization,
-        reviewedAt: at(merged),
+        incident: record.incident,
+        authorization: record.authorization,
+        reviewedAt: merged,
+        reviewRecordedAt: merged,
       },
     ])
       expect(() => parseAuditRecord(forged)).toThrow();
@@ -432,10 +497,11 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
 
   it('outstanding review allows another eligible emergency', () => {
     const merged = issued + hour;
-    const { port, sent } = stored();
-    recordMerge('PRIVATE-4821', at(merged), port);
-    const outstanding = advanceRetrospective('PRIVATE-4821', merged + 30 * hour, port);
-    expect([outstanding.reviewedAt, outstanding.escalatedAt]).toEqual([
+    const outstanding = drive(fresh(), [
+      [issued, {}],
+      [merged + 30 * hour, { mergedAt: at(merged), followUp: 'PRIVATE-FOLLOW-1' }],
+    ]);
+    expect([outstanding.record.reviewedAt, outstanding.record.escalatedAt]).toEqual([
       undefined,
       at(merged + 30 * hour),
     ]);
@@ -455,9 +521,12 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       }),
       parseAuthorization(fixture.authorization()),
     );
-    storeRecord(auditRecord(next), port);
-    notifyOwner('PRIVATE-4822', ownerChat, port, Date.now());
-    expect(sent.map(({ text }) => text.split('\n')[0])).toEqual([
+    const sent = messages([
+      ...outstanding.actions,
+      advanceRecord(auditRecord(next), {}, Date.now()).action,
+    ]).map(({ text }) => text.split('\n')[0]);
+    expect(sent).toEqual([
+      'Emergency review exception used.',
       'Retrospective review overdue for org/app PR 6: due 2026-03-03T11:00:00.000Z, follow-up PRIVATE-FOLLOW-1, incident PRIVATE-4821.',
       'Emergency review exception used.',
     ]);

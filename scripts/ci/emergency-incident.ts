@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
   newestEmergencyRun,
@@ -53,19 +54,12 @@ export const ownerChat: ChatDestination = {
   members: ['team-lead', 'maintainer'],
 };
 
-export type FollowUpRequest = {
+type FollowUpRequest = {
   readonly linkedTo: string;
   readonly private: true;
   readonly title: string;
   readonly body: string;
 };
-
-export interface IncidentPorts {
-  send(destination: ChatDestination, text: string): void;
-  openFollowUp(request: FollowUpRequest): string;
-  writeRecord(ticket: string, record: string): void;
-  readRecord(ticket: string): string | undefined;
-}
 
 export type AuditRecord = IncidentLink & {
   readonly version: 1;
@@ -73,11 +67,28 @@ export type AuditRecord = IncidentLink & {
   readonly mergedAt?: string;
   readonly followUp?: string;
   readonly reviewedAt?: string;
+  readonly reviewRecordedAt?: string;
   readonly escalatedAt?: string;
 };
 
+export type IncidentFacts = {
+  readonly mergedAt?: string | undefined;
+  readonly followUp?: string | undefined;
+  readonly reviewedAt?: string | undefined;
+};
+
+export type IncidentAction =
+  | { readonly kind: 'notice' | 'escalation'; readonly to: ChatDestination; readonly text: string }
+  | { readonly kind: 'follow-up'; readonly request: FollowUpRequest };
+
 const retrospectiveWindow = 24 * 60 * 60 * 1000;
-const lifecycle = ['noticeSentAt', 'mergedAt', 'reviewedAt', 'escalatedAt'] as const;
+const lifecycle = [
+  'noticeSentAt',
+  'mergedAt',
+  'reviewedAt',
+  'reviewRecordedAt',
+  'escalatedAt',
+] as const;
 
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 
@@ -157,15 +168,6 @@ export function linkIncident(incident: PrivateIncident, authorization: Emergency
   return { incident: checked, authorization } satisfies IncidentLink;
 }
 
-function sameDestination(destination: ChatDestination) {
-  return (
-    destination.app === ownerChat.app &&
-    destination.kind === ownerChat.kind &&
-    destination.members.length === ownerChat.members.length &&
-    ownerChat.members.every((member) => destination.members.includes(member))
-  );
-}
-
 function ownerNotice({ incident, authorization }: IncidentLink) {
   const outage = authorization.reviewOutage ? ' with a review outage' : '';
   return [
@@ -202,8 +204,21 @@ export function parseAuditRecord(value: unknown): AuditRecord {
   const followUp = fieldOf(value, 'followUp');
   if (followUp !== undefined && !text(followUp))
     throw new Error('The private audit record has an invalid follow-up');
-  if ((times.reviewedAt !== undefined || followUp !== undefined) && times.mergedAt === undefined)
+  const at = (key: (typeof lifecycle)[number]) =>
+    times[key] === undefined ? undefined : utcInstant(times[key]);
+  const merged = at('mergedAt');
+  const reviewed = at('reviewedAt');
+  const reviewRecorded = at('reviewRecordedAt');
+  if ((reviewed !== undefined || followUp !== undefined) && merged === undefined)
     throw new Error('The private audit record has a retrospective before the merge');
+  if (merged !== undefined && merged < utcInstant(link.authorization.issuedAt))
+    throw new Error('The private audit record has a merge before the exception was issued');
+  if (reviewed !== undefined && merged !== undefined && reviewed < merged)
+    throw new Error('The private audit record has a review that finished before the merge');
+  if ((reviewed === undefined) !== (reviewRecorded === undefined))
+    throw new Error('The private audit record must keep when the review was recorded');
+  if (reviewed !== undefined && reviewRecorded !== undefined && reviewRecorded < reviewed)
+    throw new Error('The private audit record has a review recorded before it finished');
   return { version: 1, ...link, ...times, ...(followUp === undefined ? {} : { followUp }) };
 }
 
@@ -213,108 +228,103 @@ export function auditRecord(link: IncidentLink): AuditRecord {
   return parseAuditRecord({ version: 1, ...link });
 }
 
-function readStored(ticket: string, ports: IncidentPorts) {
-  const stored = ports.readRecord(ticket);
-  if (stored === undefined)
-    throw new Error(`The private incident ${ticket} holds no audit record. Store it before acting`);
-  const record = parseAuditRecord(JSON.parse(stored));
-  if (record.incident.ticket !== ticket)
-    throw new Error(`The audit record stored on ${ticket} belongs to ${record.incident.ticket}`);
+export function recordDigest(record: AuditRecord) {
+  return createHash('sha256')
+    .update(serialize(parseAuditRecord(record)))
+    .digest('hex');
+}
+
+function confirmStored(readBack: unknown, digest: string | undefined) {
+  const record = parseAuditRecord(readBack);
+  if (digest === undefined || recordDigest(record) !== digest)
+    throw new Error(
+      `The private incident ${record.incident.ticket} does not hold the audit record the last step printed. Store that record again and read it back before the next step`,
+    );
   return record;
 }
 
-export function storeRecord(record: AuditRecord, ports: IncidentPorts) {
-  const checked = parseAuditRecord(record);
-  ports.writeRecord(checked.incident.ticket, serialize(checked));
-  const stored = ports.readRecord(checked.incident.ticket);
-  if (
-    stored === undefined ||
-    serialize(parseAuditRecord(JSON.parse(stored))) !== serialize(checked)
-  )
-    throw new Error(
-      `The private incident ${checked.incident.ticket} did not keep the audit record. Write it again and read it back before acting`,
-    );
-  return checked;
-}
-
-function afterAction(record: AuditRecord, ports: IncidentPorts, done: string) {
-  try {
-    return storeRecord(record, ports);
-  } catch (error) {
-    throw new Error(
-      `${done}, but ${error instanceof Error ? error.message : String(error)}. Add it to the private record by hand so it is not repeated`,
-      { cause: error },
-    );
-  }
-}
-
-export function notifyOwner(
-  ticket: string,
-  destination: ChatDestination,
-  ports: IncidentPorts,
-  now: number,
+function once<Key extends keyof IncidentFacts>(
+  record: AuditRecord,
+  key: Key,
+  value: IncidentFacts[Key],
 ): AuditRecord {
-  if (!sameDestination(destination))
-    throw new Error(
-      "Emergency notices go only to the team lead's direct Grok Bot chat with the maintainer, never Slack or any shared channel",
-    );
-  const record = readStored(ticket, ports);
-  if (record.noticeSentAt !== undefined) return record;
-  ports.send(ownerChat, ownerNotice(record));
-  const sentAt = new Date(now).toISOString();
-  return afterAction(
-    { ...record, noticeSentAt: sentAt },
-    ports,
-    `The notice was sent at ${sentAt}`,
-  );
+  if (value === undefined || record[key] === value) return record;
+  if (record[key] !== undefined)
+    throw new Error(`The private audit record already holds ${key} ${record[key]}`);
+  return { ...record, [key]: value };
 }
 
-export function recordMerge(ticket: string, mergedAt: string, ports: IncidentPorts) {
-  const record = readStored(ticket, ports);
-  if (record.mergedAt !== undefined && record.mergedAt !== mergedAt)
-    throw new Error(`The private record already holds a merge at ${record.mergedAt}`);
-  return storeRecord({ ...record, mergedAt }, ports);
+function withFacts(record: AuditRecord, facts: IncidentFacts, now: number) {
+  for (const [key, value] of Object.entries(facts))
+    if (value !== undefined && key !== 'followUp' && utcInstant(value) > now)
+      throw new Error(`Record ${key} once it has happened, not ahead of time`);
+  let next = once(record, 'mergedAt', facts.mergedAt);
+  next = once(next, 'followUp', facts.followUp);
+  const reviewed = once(next, 'reviewedAt', facts.reviewedAt);
+  if (reviewed !== next) next = { ...reviewed, reviewRecordedAt: new Date(now).toISOString() };
+  return parseAuditRecord(next);
 }
 
-export function recordRetrospective(ticket: string, reviewedAt: string, ports: IncidentPorts) {
-  return storeRecord({ ...readStored(ticket, ports), reviewedAt }, ports);
+function overdue(record: AuditRecord, due: number, now: number) {
+  const { reviewedAt, reviewRecordedAt } = record;
+  if (reviewedAt === undefined || reviewRecordedAt === undefined)
+    return now >= due ? '' : undefined;
+  if (utcInstant(reviewedAt) >= due) return ` It was completed late at ${reviewedAt}.`;
+  if (utcInstant(reviewRecordedAt) >= due)
+    return ` It was completed at ${reviewedAt} but recorded late at ${reviewRecordedAt}.`;
+  return undefined;
 }
 
-export function advanceRetrospective(
-  ticket: string,
+export function advanceRecord(
+  stored: AuditRecord,
+  facts: IncidentFacts,
   now: number,
-  ports: IncidentPorts,
-): AuditRecord {
-  let record = readStored(ticket, ports);
-  if (record.mergedAt === undefined) return record;
-  const merged = utcInstant(record.mergedAt);
+): { readonly record: AuditRecord; readonly action: IncidentAction | undefined } {
+  const record = withFacts(parseAuditRecord(stored), facts, now);
+  const time = new Date(now).toISOString();
+  if (record.noticeSentAt === undefined)
+    return {
+      record: { ...record, noticeSentAt: time },
+      action: { kind: 'notice', to: ownerChat, text: ownerNotice(record) },
+    };
+  if (record.mergedAt === undefined) return { record, action: undefined };
   const { incident, authorization } = record;
   const subject = `${authorization.repository} PR ${authorization.pullRequest}`;
-  if (record.followUp === undefined) {
-    const followUp = ports.openFollowUp({
-      linkedTo: incident.ticket,
-      private: true,
-      title: `Retrospective review for ${subject}`,
-      body: `Complete the normal independent review of ${authorization.base}..${authorization.head} within 24 hours of the merge at ${record.mergedAt}. Authorization run ${authorization.run} deferred it for ${authorization.reason}. Include any exemption rationale.`,
-    });
-    record = afterAction({ ...record, followUp }, ports, `Follow-up ${followUp} was opened`);
-  }
-  const due = merged + retrospectiveWindow;
-  const reviewed = record.reviewedAt === undefined ? undefined : utcInstant(record.reviewedAt);
-  const missed = reviewed === undefined ? now >= due : reviewed >= due;
-  if (!missed || record.escalatedAt !== undefined) return record;
-  const late =
-    record.reviewedAt === undefined ? '' : ` It was completed late at ${record.reviewedAt}.`;
-  ports.send(
-    ownerChat,
-    `Retrospective review overdue for ${subject}: due ${new Date(due).toISOString()}, follow-up ${record.followUp}, incident ${incident.ticket}.${late}`,
-  );
-  const escalatedAt = new Date(now).toISOString();
-  return afterAction(
-    { ...record, escalatedAt },
-    ports,
-    `The overdue review was escalated at ${escalatedAt}`,
-  );
+  if (record.followUp === undefined)
+    return {
+      record,
+      action: {
+        kind: 'follow-up',
+        request: {
+          linkedTo: incident.ticket,
+          private: true,
+          title: `Retrospective review for ${subject}`,
+          body: `Complete the normal independent review of ${authorization.base}..${authorization.head} within 24 hours of the merge at ${record.mergedAt}. Authorization run ${authorization.run} deferred it for ${authorization.reason}. Include any exemption rationale.`,
+        },
+      },
+    };
+  const due = utcInstant(record.mergedAt) + retrospectiveWindow;
+  const late = overdue(record, due, now);
+  if (late === undefined || record.escalatedAt !== undefined) return { record, action: undefined };
+  return {
+    record: { ...record, escalatedAt: time },
+    action: {
+      kind: 'escalation',
+      to: ownerChat,
+      text: `Retrospective review overdue for ${subject}: due ${new Date(due).toISOString()}, follow-up ${record.followUp}, incident ${incident.ticket}.${late}`,
+    },
+  };
+}
+
+function instructions(action: IncidentAction | undefined) {
+  if (action === undefined) return 'Nothing is due now.';
+  if (action.kind === 'follow-up')
+    return `Open a private follow-up linked to ${action.request.linkedTo}, titled "${action.request.title}":\n${action.request.body}\nRun the next step with its ID in STENDAR_EMERGENCY_FOLLOW_UP.`;
+  return `Send this ${action.kind} only in the team lead's direct Grok Bot chat with the maintainer, never Slack or a shared channel:\n${action.text}`;
+}
+
+function printRecord(record: AuditRecord) {
+  return `Private audit record. Store it on the incident, read it back and pass the readback to the next step with this digest:\n${serialize(record)}\nDigest: ${recordDigest(record)}`;
 }
 
 function emergencyFixProof(
@@ -362,32 +372,58 @@ function checkCurrent(
   return live;
 }
 
+function step(env: NodeJS.ProcessEnv, now: number) {
+  const stored = confirmStored(
+    JSON.parse(env.STENDAR_EMERGENCY_RECORD ?? 'null'),
+    env.STENDAR_EMERGENCY_RECORD_DIGEST,
+  );
+  const fact = (name: string) => {
+    const value = env[name];
+    return value === undefined || value === '' ? undefined : value;
+  };
+  const { record, action } = advanceRecord(
+    stored,
+    {
+      mergedAt: fact('STENDAR_EMERGENCY_MERGED_AT'),
+      followUp: fact('STENDAR_EMERGENCY_FOLLOW_UP'),
+      reviewedAt: fact('STENDAR_EMERGENCY_REVIEWED_AT'),
+    },
+    now,
+  );
+  return `${instructions(action)}\n\n${printRecord(record)}\n`;
+}
+
+function check() {
+  const incident = parseIncident(JSON.parse(process.env.STENDAR_EMERGENCY_INCIDENT ?? 'null'));
+  const cwd = process.cwd();
+  const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
+  const authorization = verifyEmergency({
+    repo: incident.repository,
+    pullRequest: incident.pullRequest,
+    policy,
+    cwd,
+    now: Date.now(),
+  });
+  const record = auditRecord(linkIncident(incident, authorization));
+  const before = checkCurrent(cwd, policy, authorization, Date.now());
+  const proof = emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
+  const after = checkCurrent(cwd, policy, authorization, Date.now());
+  if (after.head !== before.head || after.main !== before.main)
+    throw new Error('The PR or main moved during the private incident check');
+  if (
+    fieldOf(newestEmergencyRun(incident.repository, incident.pullRequest), 'id') !==
+    authorization.run
+  )
+    throw new Error('Emergency exception changed during the private incident check');
+  process.stdout.write(
+    `${describeAuthorization(authorization)}. Fix proof: ${proof}.\n\nRun the step command with this record to get the notice.\n\n${printRecord(record)}\n`,
+  );
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const incident = parseIncident(JSON.parse(process.env.STENDAR_EMERGENCY_INCIDENT ?? 'null'));
-    const cwd = process.cwd();
-    const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
-    const authorization = verifyEmergency({
-      repo: incident.repository,
-      pullRequest: incident.pullRequest,
-      policy,
-      cwd,
-      now: Date.now(),
-    });
-    const record = auditRecord(linkIncident(incident, authorization));
-    const before = checkCurrent(cwd, policy, authorization, Date.now());
-    const proof = emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
-    const after = checkCurrent(cwd, policy, authorization, Date.now());
-    if (after.head !== before.head || after.main !== before.main)
-      throw new Error('The PR or main moved during the private incident check');
-    if (
-      fieldOf(newestEmergencyRun(incident.repository, incident.pullRequest), 'id') !==
-      authorization.run
-    )
-      throw new Error('Emergency exception changed during the private incident check');
-    process.stdout.write(
-      `${describeAuthorization(authorization)}. Fix proof: ${proof}.\n\n${ownerNotice(record)}\n\nPrivate audit record. Store it on the incident, read it back, and only then send the notice:\n${serialize(record)}\n`,
-    );
+    if (process.argv[2] === 'step') process.stdout.write(step(process.env, Date.now()));
+    else check();
   } catch (error) {
     process.stderr.write(
       (error instanceof Error && !('stderr' in error)

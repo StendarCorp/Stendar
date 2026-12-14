@@ -85,6 +85,7 @@ type Context = {
   readonly head: string;
   readonly base: string;
   readonly candidate: Candidate | undefined;
+  readonly openedAt: string;
 };
 
 export type JudgedState = {
@@ -146,8 +147,10 @@ export function confirmJudged(
   requireUnexpired(authorization, now);
 }
 
-function latestRecordId(repo: string, pullRequest: number) {
-  return hasRecord(repo, pullRequest) ? currentRecord(repo, pullRequest).id : undefined;
+function latestRecordId(repo: string, pullRequest: number, openedAt: string) {
+  return hasRecord(repo, pullRequest, openedAt)
+    ? currentRecord(repo, pullRequest, openedAt).id
+    : undefined;
 }
 
 function latestEmergencyId(repo: string, pullRequest: number) {
@@ -160,14 +163,14 @@ function latestEmergencyId(repo: string, pullRequest: number) {
 }
 
 function reviewed(context: Context) {
-  const { repo, pullRequest, head, base, candidate } = context;
-  if (!hasRecord(repo, pullRequest))
+  const { repo, pullRequest, head, base, candidate, openedAt } = context;
+  if (!hasRecord(repo, pullRequest, openedAt))
     return {
       kind: 'missing',
       recordId: undefined,
       reason: `No review decision is recorded for PR ${pullRequest}`,
     } as const;
-  const record = loadRecord(repo, pullRequest);
+  const record = loadRecord(repo, pullRequest, openedAt);
   const { decision, recordId } = record;
   if (decision.verdict === 'hold')
     throw new Error(
@@ -229,7 +232,9 @@ async function judge(): Promise<string> {
     throw new Error('Queue admission is judged on main with the policy from that commit');
   const pullRequest = candidate?.pullRequest ?? Number(required('REVIEW_PR'));
   const live: LiveComparison = readLiveComparison(repo, pullRequest);
-  const { head } = live;
+  const { head, openedAt } = live;
+  if (openedAt === undefined || !Number.isFinite(Date.parse(openedAt)))
+    throw new Error(`Could not read when PR ${pullRequest} opened`);
   if (!candidate && head !== required('REVIEW_HEAD'))
     throw new Error(
       `PR ${pullRequest} is at ${head}, not the requested head ${required('REVIEW_HEAD')}`,
@@ -239,7 +244,7 @@ async function judge(): Promise<string> {
     const tree = reviewGitText(cwd, 'merge-tree', '--write-tree', candidate.base, head).trim();
     checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
   }
-  const context = { repo, policy, pullRequest, head, base, candidate };
+  const context = { repo, policy, pullRequest, head, base, candidate, openedAt };
   const review = reviewed(context);
   let decision: ReviewDecision;
   let actor: string;
@@ -292,7 +297,7 @@ async function judge(): Promise<string> {
       head: now.head,
       merged: now.merged,
       main: now.main,
-      record: latestRecordId(repo, pullRequest),
+      record: latestRecordId(repo, pullRequest, openedAt),
       emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
     },
     authorization,
