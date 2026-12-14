@@ -99,5 +99,5 @@ jobs:
     uses: ./.github/workflows/review-coverage.yml
     with:
       phase: admission
-      pull-request: ${{ inputs.pull-request }}
+      pull-request: ${{ fromJSON(inputs.pull-request) }}
       head: ${{ inputs.head }}
