@@ -78,6 +78,7 @@ import {
   definedEnvironment,
   localRuntimeBindings,
   prepareScratchLayout,
+  reasonsDetail,
   verifierAdmissionDescriptor,
   verifierSetupArguments,
   verifierUnlockDescriptor,
@@ -589,7 +590,7 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
   let summary: VerifierSummary;
   try {
     if (declarationFailures.length > 0) {
-      summary = blankSummary(selection, declarationFailures.join(', '));
+      summary = blankSummary(selection, reasonsDetail(declarationFailures));
     } else if (
       selection.unknown.length > 0 ||
       (input.scenarioNames && selection.selected.length === 0)
@@ -647,12 +648,12 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
     summary = {
       ...summary,
       result: 'failed',
-      detail: [
-        summary.detail,
-        `no scenarios ran: no applicable scenario supports platform ${selection.os}`,
-      ]
-        .filter((part) => part !== undefined)
-        .join('; '),
+      detail: reasonsDetail(
+        [
+          summary.detail,
+          `no scenarios ran: no applicable scenario supports platform ${selection.os}`,
+        ].filter((part) => part !== undefined),
+      ),
     };
   }
   if (input.requiredEndStates && !input.scenarioNames) {

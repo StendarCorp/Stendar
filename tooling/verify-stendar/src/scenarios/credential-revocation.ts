@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
 import { composedClient } from '../composed-client.js';
-import { failed, passed } from '../scenario-support.js';
+import { failed, failedBecause, passed, verdict } from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 
@@ -274,9 +274,10 @@ export const credentialRevocationScenario: ScenarioModule = {
       results.push(
         scoped && scopedAuditFailures.length === 0
           ? passed('credential-scoped-read')
-          : failed(
+          : failedBecause(
               'credential-scoped-read',
-              scopedAuditFailures.join(', ') || 'identity self read failed',
+              scopedAuditFailures,
+              'identity self read failed',
             ),
       );
       const revoked = await context.runCliResult(
@@ -324,11 +325,7 @@ export const credentialRevocationScenario: ScenarioModule = {
         auditVerified: auditVerify.status === 0,
         auditRecordFailures: recordFailures,
       });
-      results.push(
-        persistenceFailures.length === 0
-          ? passed('credential-restart-persistence')
-          : failed('credential-restart-persistence', persistenceFailures.join(', ')),
-      );
+      results.push(verdict('credential-restart-persistence', persistenceFailures));
       return results;
     },
   },

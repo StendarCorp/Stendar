@@ -83,12 +83,28 @@ export function passed(id: string): InvariantResult {
   return { id, status: 'passed' };
 }
 
-export function failed(id: string, detail: string): InvariantResult {
-  return { id, status: 'failed', detail };
+export const reasonSeparator = '; ';
+
+export function reasonsDetail(reasons: readonly string[]): string {
+  return reasons.join(reasonSeparator);
+}
+
+export function failed(id: string, reason: string, ...more: readonly string[]): InvariantResult {
+  return { id, status: 'failed', detail: reasonsDetail([reason, ...more]) };
 }
 
 export function verdict(id: string, failures: readonly string[]): InvariantResult {
-  return failures.length === 0 ? passed(id) : failed(id, failures.join('; '));
+  const [first, ...rest] = failures;
+  return first === undefined ? passed(id) : failed(id, first, ...rest);
+}
+
+export function failedBecause(
+  id: string,
+  reasons: readonly string[],
+  otherwise: string,
+): InvariantResult {
+  const [first = otherwise, ...rest] = reasons;
+  return failed(id, first, ...rest);
 }
 
 function createEvidenceWriter(evidenceRoot: string): (name: string, body: string) => void {

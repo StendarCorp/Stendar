@@ -10,6 +10,7 @@ import { waitSchema, waitThroughDecision } from '../decision-wait.js';
 import { forbiddenEvidenceMaterial, holdsSecretFragment } from '../evidence-redaction.js';
 import {
   failed,
+  failedBecause,
   isUnparsed,
   parsedJson,
   passed,
@@ -403,8 +404,8 @@ export function applyRejectionFailures(
   results: readonly InvariantResult[],
   rejectedFailures: readonly string[],
 ): InvariantResult[] {
-  if (rejectedFailures.length === 0) return [...results];
-  const detail = rejectedFailures.join(', ');
+  const [firstRejected, ...otherRejected] = rejectedFailures;
+  if (firstRejected === undefined) return [...results];
   return results.map((result) => {
     if (
       result.id !== 'human-decides' &&
@@ -414,7 +415,7 @@ export function applyRejectionFailures(
       return result;
     }
     if (result.status === 'failed') return result;
-    return failed(result.id, detail);
+    return failed(result.id, firstRejected, ...otherRejected);
   });
 }
 
@@ -594,9 +595,10 @@ export const requestDecisionScenario: ScenarioModule = {
       results.push(
         unknownBefore.unknown && unknownAfter.unknown
           ? passed('agent-cannot-decide')
-          : failed(
+          : failedBecause(
               'agent-cannot-decide',
-              acceptedFailures.filter((failure) => failure.includes('agent decision')).join(', '),
+              acceptedFailures.filter((failure) => failure.includes('agent decision')),
+              'the agent decision was not unknown',
             ),
       );
       results.push(
@@ -605,7 +607,7 @@ export const requestDecisionScenario: ScenarioModule = {
           acceptedTermsShown &&
           acceptedTerminal.request.state === 'accepted'
           ? passed('human-decides')
-          : failed('human-decides', acceptedFailures.join(', ') || 'human acceptance failed'),
+          : failedBecause('human-decides', acceptedFailures, 'human acceptance failed'),
       );
       results.push(
         acceptedWaitOutput.kind === 'record-changed' &&
@@ -613,12 +615,20 @@ export const requestDecisionScenario: ScenarioModule = {
           acceptedWaitOutput.version.value <= acceptedTerminal.request.recordVersion &&
           acceptedTerminal.request.state === 'accepted'
           ? passed('wait-observes-decision')
-          : failed('wait-observes-decision', acceptedFailures.join(', ')),
+          : failedBecause(
+              'wait-observes-decision',
+              acceptedFailures,
+              'the wait did not observe the accepted decision',
+            ),
       );
       results.push(
         auditVerificationSucceeded(acceptedVerify)
           ? passed('scope-applied')
-          : failed('scope-applied', acceptedFailures.join(', ')),
+          : failedBecause(
+              'scope-applied',
+              acceptedFailures,
+              'accepted scope was not available to the credential',
+            ),
       );
       try {
         const rejectedCreation = await createScopeChange({

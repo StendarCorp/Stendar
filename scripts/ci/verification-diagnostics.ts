@@ -57,11 +57,20 @@ interface SourceMessages {
   readonly patterns: readonly FailureMessage[];
 }
 
+interface ScenarioDeclaration {
+  readonly name: string;
+  readonly file: string;
+  readonly invariantIds: readonly string[];
+  readonly prerequisites: readonly string[];
+}
+
 export interface FailureMessages {
   readonly files: ReadonlyMap<string, SourceMessages>;
   readonly imports: ReadonlyMap<string, readonly string[]>;
   readonly literalFiles: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly scenarios: readonly ScenarioDeclaration[];
   readonly invariantWide: readonly string[];
+  readonly separator: string;
 }
 
 interface DiagnosticsOutput {
@@ -262,9 +271,9 @@ const minimumTemplateWeight = 3;
 const maximumDetailParts = 64;
 const maximumDetailLength = 16 * 1024;
 const maximumChecks = 32;
-const failureSeparator = '; ';
 const holeMarker = '…';
-const invariantWideSources = ['runner.ts'];
+const runnerSource = 'runner.ts';
+const separatorDeclaration = 'reasonSeparator';
 
 const sourceFiles = (root: URL, prefix = ''): string[] =>
   readdirSync(new URL(prefix, root), { withFileTypes: true }).flatMap((entry) => {
@@ -272,11 +281,11 @@ const sourceFiles = (root: URL, prefix = ''): string[] =>
     return entry.isFile() && entry.name.endsWith('.ts') ? [`${prefix}${entry.name}`] : [];
   });
 
-const segmentsOf = (fixed: readonly string[]): string[][] => {
+const segmentsOf = (fixed: readonly string[], separator: string): string[][] => {
   const segments: string[][] = [];
   let current = [''];
   fixed.forEach((part, index) => {
-    const [first = '', ...rest] = part.split(failureSeparator);
+    const [first = '', ...rest] = part.split(separator);
     current[current.length - 1] += first;
     for (const piece of rest) {
       segments.push(current);
@@ -288,21 +297,120 @@ const segmentsOf = (fixed: readonly string[]): string[][] => {
   return segments;
 };
 
-const failureMessage = (fixed: readonly string[]): FailureMessage => ({
+const failureMessage = (fixed: readonly string[], separator: string): FailureMessage => ({
   label: fixed.join(holeMarker),
-  segments: segmentsOf(fixed),
+  segments: segmentsOf(fixed, separator),
   weight: fixed.join('').replace(/[^A-Za-z]/g, '').length,
 });
+
+const closure = (
+  seeds: Iterable<string>,
+  imports: ReadonlyMap<string, readonly string[]>,
+  enters: (name: string) => boolean,
+): Set<string> => {
+  const reached = new Set<string>();
+  const pending = [...seeds];
+  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    if (reached.has(name) || !imports.has(name) || !enters(name)) continue;
+    reached.add(name);
+    pending.push(...(imports.get(name) ?? []));
+  }
+  return reached;
+};
+
+function readScenarioDeclarations(
+  typescript: typeof ts,
+  file: ts.SourceFile,
+  name: string,
+): ScenarioDeclaration[] {
+  const constArrays = new Map<string, ts.Expression>();
+  for (const statement of file.statements.filter(typescript.isVariableStatement)) {
+    if (!(statement.declarationList.flags & typescript.NodeFlags.Const)) continue;
+    for (const entry of statement.declarationList.declarations) {
+      const value = entry.initializer;
+      if (
+        typescript.isIdentifier(entry.name) &&
+        !entry.type &&
+        value &&
+        typescript.isAsExpression(value) &&
+        typescript.isConstTypeReference(value.type)
+      )
+        constArrays.set(entry.name.text, value.expression);
+    }
+  }
+  const literalArray = (node: ts.Expression | undefined): ts.ArrayLiteralExpression | undefined => {
+    const value = node && typescript.isIdentifier(node) ? constArrays.get(node.text) : node;
+    return value && typescript.isArrayLiteralExpression(value) ? value : undefined;
+  };
+  const strings = (value: ts.ArrayLiteralExpression): string[] =>
+    value.elements.map((element) => {
+      if (!typescript.isStringLiteral(element)) invalid();
+      return element.text;
+    });
+  const declarations: ScenarioDeclaration[] = [];
+  const visit = (node: ts.Node): void => {
+    if (typescript.isObjectLiteralExpression(node)) {
+      const assigned = new Map<string, ts.Expression>();
+      for (const property of node.properties)
+        if (typescript.isPropertyAssignment(property) && typescript.isIdentifier(property.name))
+          assigned.set(property.name.text, property.initializer);
+      const declaredName = assigned.get('name');
+      if (assigned.has('invariantIds') && assigned.has('prerequisites')) {
+        const ids = literalArray(assigned.get('invariantIds'));
+        const prerequisites = literalArray(assigned.get('prerequisites'));
+        if (!declaredName || !typescript.isStringLiteral(declaredName) || !prerequisites) invalid();
+        declarations.push({
+          name: declaredName.text,
+          file: name,
+          invariantIds: ids ? strings(ids) : [],
+          prerequisites: strings(prerequisites),
+        });
+      }
+    }
+    typescript.forEachChild(node, visit);
+  };
+  visit(file);
+  return declarations;
+}
+
+function readSeparators(typescript: typeof ts, file: ts.SourceFile): string[] {
+  return file.statements
+    .filter(typescript.isVariableStatement)
+    .flatMap((statement) => statement.declarationList.declarations)
+    .filter(
+      (entry) => typescript.isIdentifier(entry.name) && entry.name.text === separatorDeclaration,
+    )
+    .map((entry) => {
+      if (!entry.initializer || !typescript.isStringLiteral(entry.initializer)) invalid();
+      return entry.initializer.text;
+    });
+}
 
 export async function loadFailureMessages(
   sourceRoot: URL = new URL('../../tooling/verify-stendar/src/', import.meta.url),
 ): Promise<FailureMessages> {
-  const { default: ts } = await import('typescript');
+  const { default: typescript } = await import('typescript');
+  const names = sourceFiles(sourceRoot).sort((a, b) => a.localeCompare(b));
+  const parsed = new Map(
+    names.map((name) => [
+      name,
+      typescript.createSourceFile(
+        name,
+        readFileSync(new URL(name, sourceRoot), 'utf8'),
+        typescript.ScriptTarget.Latest,
+        true,
+        typescript.ScriptKind.TS,
+      ),
+    ]),
+  );
+  const separators = [...parsed.values()].flatMap((file) => readSeparators(typescript, file));
+  const [separator] = separators;
+  if (separators.length !== 1 || !separator) invalid();
   const files = new Map<string, SourceMessages>();
   const imports = new Map<string, string[]>();
   const literalFiles = new Map<string, Set<string>>();
-  const names = sourceFiles(sourceRoot).sort((a, b) => a.localeCompare(b));
-  for (const name of names) {
+  const scenarios: ScenarioDeclaration[] = [];
+  for (const [name, file] of parsed) {
     const exact = new Map<string, FailureMessage>();
     const patterns = new Map<string, FailureMessage>();
     const linked = new Set<string>();
@@ -314,57 +422,68 @@ export async function loadFailureMessages(
     };
     const visit = (node: ts.Node): void => {
       if (
-        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        (typescript.isImportDeclaration(node) || typescript.isExportDeclaration(node)) &&
         node.moduleSpecifier !== undefined &&
-        ts.isStringLiteral(node.moduleSpecifier) &&
+        typescript.isStringLiteral(node.moduleSpecifier) &&
         node.moduleSpecifier.text.startsWith('.')
       ) {
         const target = posix.join(posix.dirname(name), node.moduleSpecifier.text);
         linked.add(target.replace(/\.js$/u, '.ts'));
         return;
       }
-      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      if (typescript.isStringLiteral(node) || typescript.isNoSubstitutionTemplateLiteral(node)) {
         const seen = literalFiles.get(node.text) ?? new Set<string>();
         seen.add(name);
         literalFiles.set(node.text, seen);
-        add(failureMessage([node.text]), 1);
+        add(failureMessage([node.text], separator), 1);
         return;
       }
-      if (ts.isTemplateExpression(node))
+      if (typescript.isTemplateExpression(node))
         add(
-          failureMessage([node.head.text, ...node.templateSpans.map((span) => span.literal.text)]),
+          failureMessage(
+            [node.head.text, ...node.templateSpans.map((span) => span.literal.text)],
+            separator,
+          ),
           minimumTemplateWeight,
         );
-      ts.forEachChild(node, visit);
+      typescript.forEachChild(node, visit);
     };
-    visit(
-      ts.createSourceFile(
-        name,
-        readFileSync(new URL(name, sourceRoot), 'utf8'),
-        ts.ScriptTarget.Latest,
-        true,
-        ts.ScriptKind.TS,
-      ),
-    );
+    visit(file);
     files.set(name, { exact, patterns: [...patterns.values()] });
     imports.set(name, [...linked]);
+    scenarios.push(...readScenarioDeclarations(typescript, file, name));
   }
+  const scenarioFiles = new Set(scenarios.map((scenario) => scenario.file));
   return {
     files,
     imports,
     literalFiles,
-    invariantWide: invariantWideSources.filter((name) => files.has(name)),
+    scenarios,
+    invariantWide: [...closure([runnerSource], imports, (name) => !scenarioFiles.has(name))].sort(
+      (a, b) => a.localeCompare(b),
+    ),
+    separator,
   };
 }
 
 export function failureMessagesFor(id: string, messages: FailureMessages): SourceMessages {
-  const reached = new Set<string>();
-  const pending = [...(messages.literalFiles.get(id) ?? [])];
-  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
-    if (reached.has(name) || !messages.files.has(name)) continue;
-    reached.add(name);
-    pending.push(...(messages.imports.get(name) ?? []));
+  const byName = new Map(messages.scenarios.map((scenario) => [scenario.name, scenario]));
+  const owners = messages.scenarios.filter((scenario) => scenario.invariantIds.includes(id));
+  const forwarding = new Set<ScenarioDeclaration>();
+  const pendingScenarios = [...owners];
+  for (let scenario = pendingScenarios.pop(); scenario; scenario = pendingScenarios.pop()) {
+    if (forwarding.has(scenario)) continue;
+    forwarding.add(scenario);
+    for (const prerequisite of scenario.prerequisites) {
+      const declared = byName.get(prerequisite);
+      if (declared) pendingScenarios.push(declared);
+    }
   }
+  const reached = closure(
+    [...(messages.literalFiles.get(id) ?? []), ...[...forwarding].map((scenario) => scenario.file)],
+    messages.imports,
+    () => true,
+  );
   if (reached.size === 0) return { exact: new Map(), patterns: [] };
   for (const name of messages.invariantWide) reached.add(name);
   const exact = new Map<string, FailureMessage>();
@@ -378,21 +497,24 @@ export function failureMessagesFor(id: string, messages: FailureMessages): Sourc
   return { exact, patterns: [...patterns.values()] };
 }
 
-const fillsSegment = (fixed: readonly string[], text: string): boolean => {
-  if (fixed.length === 1) return text === fixed[0];
+const lastHole = (fixed: readonly string[], text: string): string | undefined => {
+  if (fixed.length === 1) return undefined;
   const first = fixed[0] ?? '';
   const last = fixed.at(-1) ?? '';
   if (text.length < first.length + last.length || !text.startsWith(first) || !text.endsWith(last))
-    return false;
+    return undefined;
   const middle = text.slice(first.length, text.length - last.length);
   let from = 0;
   for (const part of fixed.slice(1, -1)) {
     const found = middle.indexOf(part, from);
-    if (found === -1) return false;
+    if (found === -1) return undefined;
     from = found + part.length;
   }
-  return true;
+  return middle.slice(from);
 };
+
+const fillsSegment = (fixed: readonly string[], text: string): boolean =>
+  fixed.length === 1 ? text === fixed[0] : lastHole(fixed, text) !== undefined;
 
 const fills = (message: FailureMessage, parts: readonly string[], start: number): boolean =>
   message.segments.every((fixed, offset) => {
@@ -400,48 +522,77 @@ const fills = (message: FailureMessage, parts: readonly string[], start: number)
     return part !== undefined && fillsSegment(fixed, part);
   });
 
+interface Reading {
+  readonly label: string;
+  readonly weight: number;
+}
+
+const maximumWrapping = 4;
+
 const matchAt = (
   parts: readonly string[],
   start: number,
   messages: SourceMessages,
-): Map<number, FailureMessage> => {
-  const found = new Map<number, FailureMessage[]>();
+  depth = 0,
+): Map<number, Reading> => {
+  const found = new Map<number, Reading[]>();
+  const offer = (span: number, reading: Reading): void => {
+    const current = found.get(span) ?? [];
+    const top = current[0]?.weight ?? -1;
+    if (reading.weight > top) found.set(span, [reading]);
+    else if (reading.weight === top) found.set(span, [...current, reading]);
+  };
   const exact = messages.exact.get(parts[start] ?? '');
   if (exact) found.set(1, [exact]);
   for (const message of messages.patterns) {
     const span = message.segments.length;
     if (exact && span === 1) continue;
     if (!fills(message, parts, start)) continue;
-    const current = found.get(span) ?? [];
-    const top = current[0]?.weight ?? -1;
-    if (message.weight > top) found.set(span, [message]);
-    else if (message.weight === top) found.set(span, [...current, message]);
+    offer(span, wrapped(message, parts[start + span - 1] ?? '', messages, depth));
   }
-  const chosen = new Map<number, FailureMessage>();
+  const chosen = new Map<number, Reading>();
   for (const [span, candidates] of found) {
-    const labels = new Set(candidates.map((message) => message.label));
+    const labels = new Set(candidates.map((reading) => reading.label));
     const [only] = candidates;
     if (labels.size === 1 && only) chosen.set(span, only);
   }
   return chosen;
 };
 
+const wrapped = (
+  message: FailureMessage,
+  text: string,
+  messages: SourceMessages,
+  depth: number,
+): Reading => {
+  const fixed = message.segments.at(-1) ?? [];
+  if (depth >= maximumWrapping || fixed.length < 2 || fixed.at(-1) !== '') return message;
+  const cause = lastHole(fixed, text);
+  const inner = cause ? matchAt([cause], 0, messages, depth + 1).get(1) : undefined;
+  if (!inner) return message;
+  return {
+    label: `${message.label.slice(0, -holeMarker.length)}${inner.label}`,
+    weight: message.weight + inner.weight,
+  };
+};
+
 const describeDetail = (
   detail: unknown,
   messages: SourceMessages,
+  separator: string,
 ): { readonly checks: string[]; readonly unmatched: number } => {
   if (typeof detail !== 'string' || detail.length === 0 || detail.length > maximumDetailLength)
     return { checks: [], unmatched: 1 };
-  const all = detail.split(failureSeparator);
+  const all = detail.split(separator);
   const parts = all.slice(0, maximumDetailParts);
   const overflow = all.length > parts.length ? 1 : 0;
-  interface Reading {
+  interface Interpretation {
     readonly weight: number;
     readonly unmatched: number;
     readonly checks: readonly string[];
   }
-  const best: (Reading | undefined)[] = [{ weight: 0, unmatched: 0, checks: [] }];
-  const better = (next: Reading, current: Reading | undefined): boolean =>
+  const best: (Interpretation | undefined)[] = [{ weight: 0, unmatched: 0, checks: [] }];
+  const better = (next: Interpretation, current: Interpretation | undefined): boolean =>
     !current ||
     next.unmatched < current.unmatched ||
     (next.unmatched === current.unmatched && next.weight > current.weight);
@@ -450,11 +601,11 @@ const describeDetail = (
     if (!before) continue;
     const skipped = { ...before, unmatched: before.unmatched + 1 };
     if (better(skipped, best[start + 1])) best[start + 1] = skipped;
-    for (const [span, message] of matchAt(parts, start, messages)) {
+    for (const [span, reading] of matchAt(parts, start, messages)) {
       const read = {
-        weight: before.weight + message.weight,
+        weight: before.weight + reading.weight,
         unmatched: before.unmatched,
-        checks: [...before.checks, message.label],
+        checks: [...before.checks, reading.label],
       };
       if (better(read, best[start + span])) best[start + span] = read;
     }
@@ -486,7 +637,7 @@ export function describeFailures(
     .sort((a, b) => a.localeCompare(b))
     .map((id) => ({
       id,
-      ...describeDetail(details.get(id), failureMessagesFor(id, messages)),
+      ...describeDetail(details.get(id), failureMessagesFor(id, messages), messages.separator),
     }));
 }
 
