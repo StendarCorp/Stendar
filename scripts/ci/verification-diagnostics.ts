@@ -40,10 +40,28 @@ interface DiagnosticsCounts {
   readonly invalidInputs: number;
 }
 
+export interface FailureReport {
+  readonly id: string;
+  readonly checks: readonly string[];
+  readonly unmatched: number;
+}
+
+interface FailureMessage {
+  readonly text: string;
+  readonly fixed: readonly string[];
+  readonly weight: number;
+}
+
+export interface FailureMessages {
+  readonly exact: ReadonlyMap<string, FailureMessage>;
+  readonly patterns: readonly FailureMessage[];
+}
+
 interface DiagnosticsOutput {
   readonly status: string;
   readonly features: readonly Entry<string>[];
   readonly invariants: readonly Entry<string>[];
+  readonly failures: readonly FailureReport[];
   readonly counts: DiagnosticsCounts;
   readonly durationMs?: number;
   readonly exits: { readonly verifier?: number; readonly diagnostics: number };
@@ -233,6 +251,147 @@ const directory = (path: string): void => {
   if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) invalid();
 };
 
+const minimumMessageWeight = 8;
+const maximumMessageParts = 8;
+const maximumDetailParts = 64;
+const maximumDetailLength = 16 * 1024;
+const maximumChecks = 32;
+const failureSeparator = '; ';
+
+const sourceFiles = (root: URL): URL[] =>
+  readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return sourceFiles(new URL(`${entry.name}/`, root));
+    return entry.isFile() && entry.name.endsWith('.ts') ? [new URL(entry.name, root)] : [];
+  });
+
+export async function loadFailureMessages(
+  sourceRoot: URL = new URL('../../tooling/verify-stendar/src/', import.meta.url),
+): Promise<FailureMessages> {
+  const { default: ts } = await import('typescript');
+  const exact = new Map<string, FailureMessage>();
+  const patterns = new Map<string, FailureMessage>();
+  const weigh = (fixed: readonly string[]): number =>
+    fixed.join('').replace(/[^A-Za-z]/g, '').length;
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const fixed = [node.text];
+      const weight = weigh(fixed);
+      if (weight >= minimumMessageWeight) exact.set(node.text, { text: node.text, fixed, weight });
+      return;
+    }
+    if (ts.isTemplateExpression(node)) {
+      const fixed = [node.head.text, ...node.templateSpans.map((span) => span.literal.text)];
+      const text = node.templateSpans.reduce(
+        (sum, span) => `${sum}\${${span.expression.getText()}}${span.literal.text}`,
+        node.head.text,
+      );
+      const weight = weigh(fixed);
+      if (weight >= minimumMessageWeight) patterns.set(text, { text, fixed, weight });
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const url of sourceFiles(sourceRoot).sort((a, b) => a.href.localeCompare(b.href)))
+    visit(
+      ts.createSourceFile(
+        url.pathname,
+        readFileSync(url, 'utf8'),
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TS,
+      ),
+    );
+  return { exact, patterns: [...patterns.values()] };
+}
+
+const fills = ({ fixed }: FailureMessage, text: string): boolean => {
+  const first = fixed[0] ?? '';
+  const last = fixed.at(-1) ?? '';
+  if (text.length < first.length + last.length || !text.startsWith(first) || !text.endsWith(last))
+    return false;
+  const middle = text.slice(first.length, text.length - last.length);
+  let from = 0;
+  for (const part of fixed.slice(1, -1)) {
+    const found = middle.indexOf(part, from);
+    if (found === -1) return false;
+    from = found + part.length;
+  }
+  return true;
+};
+
+const matchMessage = (text: string, messages: FailureMessages): FailureMessage | undefined => {
+  let best = messages.exact.get(text);
+  for (const message of messages.patterns)
+    if ((!best || message.weight > best.weight) && fills(message, text)) best = message;
+  return best;
+};
+
+const describeDetail = (
+  detail: unknown,
+  messages: FailureMessages,
+): { readonly checks: string[]; readonly unmatched: number } => {
+  if (typeof detail !== 'string' || detail.length === 0 || detail.length > maximumDetailLength)
+    return { checks: [], unmatched: 1 };
+  const all = detail.split(failureSeparator);
+  const parts = all.slice(0, maximumDetailParts);
+  const overflow = all.length > parts.length ? 1 : 0;
+  interface Reading {
+    readonly weight: number;
+    readonly unmatched: number;
+    readonly checks: readonly string[];
+  }
+  const best: (Reading | undefined)[] = [{ weight: 0, unmatched: 0, checks: [] }];
+  const better = (next: Reading, current: Reading | undefined): boolean =>
+    !current ||
+    next.unmatched < current.unmatched ||
+    (next.unmatched === current.unmatched && next.weight > current.weight);
+  for (let start = 0; start < parts.length; start += 1) {
+    const before = best[start];
+    if (!before) continue;
+    const skipped = { ...before, unmatched: before.unmatched + 1 };
+    if (better(skipped, best[start + 1])) best[start + 1] = skipped;
+    for (
+      let end = start + 1;
+      end <= Math.min(parts.length, start + maximumMessageParts);
+      end += 1
+    ) {
+      const message = matchMessage(parts.slice(start, end).join(failureSeparator), messages);
+      if (!message) continue;
+      const read = {
+        weight: before.weight + message.weight,
+        unmatched: before.unmatched,
+        checks: [...before.checks, message.text],
+      };
+      if (better(read, best[end])) best[end] = read;
+    }
+  }
+  const reading = best[parts.length] ?? { weight: 0, unmatched: parts.length, checks: [] };
+  const checks = [...new Set(reading.checks)];
+  return {
+    checks: checks.slice(0, maximumChecks),
+    unmatched: reading.unmatched + overflow + Math.max(0, checks.length - maximumChecks),
+  };
+};
+
+export function describeFailures(
+  value: unknown,
+  summary: VerifierSummary,
+  messages: FailureMessages,
+): FailureReport[] {
+  const failed = new Set(summary.invariants.filter((i) => i.status === 'failed').map((i) => i.id));
+  const details = new Map<string, unknown>();
+  const scenarios = isRecord(value) && Array.isArray(value.scenarios) ? value.scenarios : [];
+  for (const scenario of scenarios) {
+    const invariants =
+      isRecord(scenario) && Array.isArray(scenario.invariants) ? scenario.invariants : [];
+    for (const invariant of invariants)
+      if (isRecord(invariant) && typeof invariant.id === 'string' && failed.has(invariant.id))
+        details.set(invariant.id, invariant.detail);
+  }
+  return [...failed]
+    .sort((a, b) => a.localeCompare(b))
+    .map((id) => ({ id, ...describeDetail(details.get(id), messages) }));
+}
+
 const readJson = (path: string, maximum: number): unknown => {
   let descriptor: number;
   try {
@@ -299,6 +458,7 @@ const failure = (exit: number): DiagnosticsOutput => ({
   status: 'failed',
   features: [],
   invariants: [],
+  failures: [],
   counts: { passed: 0, failed: 0, skipped: 0, missingReports: 0, invalidInputs: 1 },
   exits: { diagnostics: exit },
   versions: { node: process.version },
@@ -372,6 +532,7 @@ async function diagnostics(runnerTemp: string): Promise<DiagnosticsOutput> {
       status: 'skipped',
       features: [],
       invariants: [],
+      failures: [],
       counts,
       exits: { diagnostics: 0 },
       versions: version,
@@ -386,13 +547,23 @@ async function diagnostics(runnerTemp: string): Promise<DiagnosticsOutput> {
     invalid();
   const raw = readSummary(runnerTemp);
   if (raw === undefined && execution.exitCode === 0) invalid();
-  const summary: Omit<DiagnosticsOutput, 'exits' | 'versions'> | VerifierSummary =
-    raw === undefined
-      ? { status: 'failed', features: [], invariants: [], counts }
-      : sanitizeVerifierSummary(raw, await loadVerifierCatalog());
+  const sanitized =
+    raw === undefined ? undefined : sanitizeVerifierSummary(raw, await loadVerifierCatalog());
+  const summary: Omit<DiagnosticsOutput, 'exits' | 'versions' | 'failures'> | VerifierSummary =
+    sanitized ?? {
+      status: 'failed',
+      features: [],
+      invariants: [],
+      counts,
+    };
   if (summary.status === 'failed' && execution.exitCode === 0) invalid();
+  const failures =
+    sanitized === undefined || sanitized.counts.failed === 0
+      ? []
+      : describeFailures(raw, sanitized, await loadFailureMessages());
   return {
     ...summary,
+    failures,
     status: execution.exitCode === 0 ? summary.status : 'failed',
     counts: { ...summary.counts, missingReports: raw === undefined ? 1 : 0, invalidInputs: 0 },
     durationMs: execution.durationMs,
