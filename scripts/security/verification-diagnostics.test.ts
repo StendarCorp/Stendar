@@ -19,6 +19,7 @@ import { pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { load } from 'js-yaml';
+import type ts from 'typescript';
 import {
   describeFailures,
   loadFailureMessages,
@@ -209,12 +210,18 @@ describe('CI verifier failure messages', () => {
     };
     return { raw, summary: sanitizeVerifierSummary(raw, catalog) };
   };
+  const supportSource = [
+    "export const reasonSeparator = '; ';",
+    'export const verdict = (id: string, f: string[]) => ({ id, f });',
+    '',
+  ].join('\n');
   const scenarioFile = (...lines: string[]) =>
     [
       "import { verdict } from '../support.js';",
       ...lines,
       "export const startup = (f: string[]) => verdict('daemon-isolated-startup', f);",
       "export const liveness = (f: string[]) => verdict('daemon-tls-liveness', f);",
+      "export const doctorScenario = { name: 'daemon-and-doctor', invariantIds: ['daemon-isolated-startup', 'daemon-tls-liveness'], prerequisites: [] };",
       '',
     ].join('\n');
   const expectNoRunValues = (failures: unknown) => {
@@ -224,7 +231,7 @@ describe('CI verifier failure messages', () => {
   it('names each failed check by the message written in the verifier source, never by the values the run filled in', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'support.ts': supportSource,
         'scenarios/conflict.ts': scenarioFile(
           'export const reason = (x: string) => `status reported the conflict ${x}, expected webhook_set`;',
           "export const edited = 'the notice with buttons was not edited to remove them';",
@@ -261,7 +268,7 @@ describe('CI verifier failure messages', () => {
   it('labels two checks that share one message shape under their own invariants without naming the operation of either', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'support.ts': supportSource,
         'scenarios/decision.ts': scenarioFile(
           'export const approved = (approve: { submits: number }) => `the venue recorded ${String(approve.submits)} submissions`;',
           'export const repeated = (repeat: { submits: number }) => `the venue recorded ${String(repeat.submits)} submissions`;',
@@ -289,7 +296,7 @@ describe('CI verifier failure messages', () => {
   it('does not guess between equally specific messages with different wording', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'support.ts': supportSource,
         'scenarios/decision.ts': scenarioFile(
           'export const one = (a: string) => `the approval for ${a} failed`;',
           'export const two = (a: string) => `the approval ${a} for failed`;',
@@ -308,11 +315,7 @@ describe('CI verifier failure messages', () => {
   it('reads messages only from the source that declares the invariant and the modules it imports', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'support.ts': [
-          'export const verdict = (id: string, f: string[]) => ({ id, f });',
-          'export const waited = (label: string) => `${label} after the restart window`;',
-          '',
-        ].join('\n'),
+        'support.ts': `${supportSource}export const waited = (label: string) => \`\${label} after the restart window\`;\n`,
         'scenarios/card.ts': scenarioFile(
           'export const card = (label: string, json: string) => `${label} card was ${json}`;',
         ),
@@ -337,7 +340,7 @@ describe('CI verifier failure messages', () => {
   it('keeps a single short reason and every separate reason in a joined detail', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'support.ts': supportSource,
         'scenarios/card.ts': scenarioFile(
           'export const card = (label: string, json: string) => `${label} card was ${json}`;',
           'export const ended = (k: string) => `token replace ended ${k}`;',
@@ -371,7 +374,7 @@ describe('CI verifier failure messages', () => {
   it('counts a failure the verifier source never wrote as unmatched instead of publishing its text', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'support.ts': supportSource,
         'scenarios/card.ts': scenarioFile(),
         'runner.ts': "export const reached = 'not reached';\n",
       }),
@@ -386,7 +389,7 @@ describe('CI verifier failure messages', () => {
   it('names a runner failure that applies to every invariant', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'support.ts': supportSource,
         'scenarios/card.ts': scenarioFile(),
         'runner.ts': "export const unproved = 'invariant was not proved';\n",
       }),
@@ -396,6 +399,298 @@ describe('CI verifier failure messages', () => {
     expect(describeFailures(raw, summary, messages)).toStrictEqual([
       { id: 'daemon-tls-liveness', checks: ['invariant was not proved'], unmatched: 0 },
     ]);
+  });
+
+  const chainedSummary = (details: Readonly<Record<string, string>>) => {
+    const chained = new Map([
+      ['base', new Set(['base-ready'])],
+      ['dependent', new Set(['dependent-ready'])],
+    ]);
+    const raw = {
+      schemaVersion: 1,
+      result: 'failed',
+      scenarios: [
+        { name: 'base', invariants: [{ id: 'base-ready', status: 'passed' }] },
+        {
+          name: 'dependent',
+          invariants: [{ id: 'dependent-ready', status: 'failed', detail: details.dependent }],
+        },
+      ],
+      skipped: [],
+    };
+    return { raw, summary: sanitizeVerifierSummary(raw, chained) };
+  };
+
+  it('names a reason that the runner forwards from its own helpers, without reading the scenarios the runner composes', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': supportSource,
+        'runner.ts': [
+          "import { capability } from './privilege.js';",
+          "import { doctorScenario } from './scenarios/card.js';",
+          "import { otherScenario } from './scenarios/other.js';",
+          'export const run = [capability, doctorScenario, otherScenario];',
+          '',
+        ].join('\n'),
+        'privilege.ts':
+          'export const capability = (missing: string) => `${missing} is not on PATH, and the exchange needs it`;\n',
+        'scenarios/card.ts': scenarioFile(),
+        'scenarios/other.ts': [
+          'export const late = (x: string) => `${x} is not on PATH, and the exchange needs it after the restart`;',
+          "export const otherScenario = { name: 'other', invariantIds: ['other-ready'], prerequisites: [] };",
+          '',
+        ].join('\n'),
+      }),
+    );
+    const { raw, summary } = failedSummary({
+      'daemon-tls-liveness': [
+        'PRIVATE_CANARY is not on PATH, and the exchange needs it',
+        'PRIVATE_CANARY is not on PATH, and the exchange needs it after the restart',
+      ].join('; '),
+    });
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      {
+        id: 'daemon-tls-liveness',
+        checks: ['… is not on PATH, and the exchange needs it'],
+        unmatched: 1,
+      },
+    ]);
+    expectNoRunValues(failures);
+  });
+
+  it('names a reason raised by a prerequisite scenario on the invariants that depend on it', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': supportSource,
+        'runner.ts': "export const prerequisiteFailed = 'prerequisite failed';\n",
+        'scenarios/root.ts': [
+          'export const described = (op: string) => `describe ${op} failed at the root`;',
+          "export const rootScenario = { name: 'root', invariantIds: ['root-ready'], prerequisites: [] };",
+          '',
+        ].join('\n'),
+        'scenarios/base.ts': [
+          'export const described = (op: string) => `describe ${op} failed`;',
+          "export const baseScenario = { name: 'base', invariantIds: ['base-ready'], prerequisites: ['root'] };",
+          '',
+        ].join('\n'),
+        'scenarios/dependent.ts': [
+          "import { verdict } from '../support.js';",
+          "export const ready = (f: string[]) => verdict('dependent-ready', f);",
+          "export const dependentScenario = { name: 'dependent', invariantIds: ['dependent-ready'], prerequisites: ['base'] };",
+          '',
+        ].join('\n'),
+        'scenarios/unrelated.ts': [
+          'export const described = (op: string) => `describe ${op} failed twice`;',
+          "export const unrelatedScenario = { name: 'unrelated', invariantIds: ['unrelated-ready'], prerequisites: [] };",
+          '',
+        ].join('\n'),
+      }),
+    );
+    const { raw, summary } = chainedSummary({
+      dependent: [
+        'describe PRIVATE_CANARY failed',
+        'describe PRIVATE_CANARY failed at the root',
+        'describe PRIVATE_CANARY failed twice',
+      ].join('; '),
+    });
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      {
+        id: 'dependent-ready',
+        checks: ['describe … failed', 'describe … failed at the root'],
+        unmatched: 1,
+      },
+    ]);
+    expectNoRunValues(failures);
+  });
+
+  it('keeps every separate reason apart and never splits one written message at its commas', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': supportSource,
+        'scenarios/books.ts': scenarioFile(
+          'export const fees = (a: string, b: string) => `the books fees were ${a}, expected ${b}`;',
+          "export const missing = 'credential revocation missing';",
+          "export const audit = 'audit verification failed, so the chain was not read';",
+        ),
+      }),
+    );
+    const { raw, summary } = failedSummary({
+      'daemon-tls-liveness': [
+        'credential revocation missing',
+        'the books fees were PRIVATE_CANARY, PRIVATE_CANARY, expected PRIVATE_CANARY',
+        'audit verification failed, so the chain was not read',
+      ].join('; '),
+    });
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      {
+        id: 'daemon-tls-liveness',
+        checks: [
+          'credential revocation missing',
+          'the books fees were …, expected …',
+          'audit verification failed, so the chain was not read',
+        ],
+        unmatched: 0,
+      },
+    ]);
+    expectNoRunValues(failures);
+  });
+
+  it('names the written reason that another message wraps, and keeps a wrapped run value as a hole', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': supportSource,
+        'runner.ts': [
+          'export const opened = (cause: string) => `the exchange did not open: ${cause}`;',
+          'export const capability = (missing: string) => `${missing} is not on PATH, and the exchange needs it`;',
+          '',
+        ].join('\n'),
+        'scenarios/card.ts': scenarioFile(),
+      }),
+    );
+    const { raw, summary } = failedSummary({
+      'daemon-isolated-startup':
+        'the exchange did not open: PRIVATE_CANARY is not on PATH, and the exchange needs it',
+      'daemon-tls-liveness': 'the exchange did not open: PRIVATE_CANARY',
+    });
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      {
+        id: 'daemon-isolated-startup',
+        checks: ['the exchange did not open: … is not on PATH, and the exchange needs it'],
+        unmatched: 0,
+      },
+      { id: 'daemon-tls-liveness', checks: ['the exchange did not open: …'], unmatched: 0 },
+    ]);
+    expectNoRunValues(failures);
+  });
+
+  const separateReasonJoins = async (root: URL): Promise<string[]> => {
+    const { default: typescript } = await import('typescript');
+    const sinks = new Set(['failed', 'failScenario', 'failDependents', 'blankSummary']);
+    const files = (prefix: string): string[] =>
+      readdirSync(new URL(prefix, root), { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory()
+          ? files(`${prefix}${entry.name}/`)
+          : entry.name.endsWith('.ts')
+            ? [`${prefix}${entry.name}`]
+            : [],
+      );
+    return files('').flatMap((name) => {
+      const file = typescript.createSourceFile(
+        name,
+        readFileSync(new URL(name, root), 'utf8'),
+        typescript.ScriptTarget.Latest,
+        true,
+        typescript.ScriptKind.TS,
+      );
+      const initializers = new Map<string, ts.Expression[]>();
+      const collect = (node: ts.Node): void => {
+        if (
+          typescript.isVariableDeclaration(node) &&
+          typescript.isIdentifier(node.name) &&
+          node.initializer
+        )
+          initializers.set(node.name.text, [
+            ...(initializers.get(node.name.text) ?? []),
+            node.initializer,
+          ]);
+        typescript.forEachChild(node, collect);
+      };
+      collect(file);
+      const found: string[] = [];
+      const check = (expression: ts.Expression, seen: ReadonlySet<string>): void => {
+        if (
+          typescript.isParenthesizedExpression(expression) ||
+          typescript.isAsExpression(expression) ||
+          typescript.isNonNullExpression(expression) ||
+          typescript.isSatisfiesExpression(expression)
+        )
+          return check(expression.expression, seen);
+        if (typescript.isBinaryExpression(expression)) {
+          const operator = expression.operatorToken.kind;
+          if (
+            operator === typescript.SyntaxKind.BarBarToken ||
+            operator === typescript.SyntaxKind.QuestionQuestionToken
+          ) {
+            check(expression.left, seen);
+            check(expression.right, seen);
+          }
+          return;
+        }
+        if (typescript.isConditionalExpression(expression)) {
+          check(expression.whenTrue, seen);
+          check(expression.whenFalse, seen);
+          return;
+        }
+        if (typescript.isIdentifier(expression) && !seen.has(expression.text)) {
+          for (const value of initializers.get(expression.text) ?? [])
+            check(value, new Set([...seen, expression.text]));
+          return;
+        }
+        if (
+          typescript.isCallExpression(expression) &&
+          typescript.isPropertyAccessExpression(expression.expression) &&
+          expression.expression.name.text === 'join'
+        ) {
+          const { line } = file.getLineAndCharacterOfPosition(expression.getStart());
+          found.push(`${name}:${String(line + 1)}`);
+        }
+      };
+      const visit = (node: ts.Node): void => {
+        if (typescript.isCallExpression(node) && typescript.isIdentifier(node.expression)) {
+          if (sinks.has(node.expression.text))
+            for (const argument of node.arguments) check(argument, new Set());
+        }
+        if (
+          typescript.isPropertyAssignment(node) &&
+          typescript.isIdentifier(node.name) &&
+          node.name.text === 'detail'
+        )
+          check(node.initializer, new Set());
+        typescript.forEachChild(node, visit);
+      };
+      visit(file);
+      return found;
+    });
+  };
+
+  it('finds separate reasons joined into one failure detail by anything but the verifier reason separator', async () => {
+    const root = sourceTree({
+      'joined.ts': [
+        "export const direct = (f: string[]) => failed('one', f.join(', '));",
+        "export const fallback = (f: string[]) => failed('two', f.join(', ') || 'nothing ran');",
+        "export const named = (f: string[]) => { const detail = f.join(', '); return failed('three', detail); };",
+        "export const runner = (f: string[]) => ({ id: 'four', status: 'failed', detail: f.join('; ') });",
+        "export const listed = (m: string[]) => failed('five', `the report lacked ${m.join(', ')}`);",
+        "export const spread = (f: [string, ...string[]]) => failed('six', ...f);",
+        '',
+      ].join('\n'),
+    });
+
+    expect(await separateReasonJoins(root)).toStrictEqual([
+      'joined.ts:1',
+      'joined.ts:2',
+      'joined.ts:3',
+      'joined.ts:4',
+    ]);
+  });
+
+  it('keeps every separate verifier failure reason apart with the one reason separator the diagnostics read', async () => {
+    const verifierSource = new URL('../../tooling/verify-stendar/src/', import.meta.url);
+
+    expect(await separateReasonJoins(verifierSource)).toStrictEqual([]);
+    expect((await loadFailureMessages(verifierSource)).separator).toBe('; ');
   });
 });
 
