@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 import {
@@ -441,6 +440,5 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
     });
     expect(mismatched.status).toBe(1);
     expect(mismatched.stderr).toContain('The fix proof covers different commits');
-    expect(join(fixture.root)).toBeTruthy();
   });
 });

@@ -49,7 +49,7 @@ function gitSucceeds(cwd: string, ...args: string[]) {
   }
 }
 
-function blob(cwd: string, commit: string, path: string) {
+export function fileBlob(cwd: string, commit: string, path: string) {
   try {
     return reviewGitText(cwd, 'rev-parse', '--verify', '--quiet', `${commit}:${path}`).trim();
   } catch {
@@ -57,7 +57,7 @@ function blob(cwd: string, commit: string, path: string) {
   }
 }
 
-export function isMerged(cwd: string, head: string, policy: string) {
+function isMerged(cwd: string, head: string, policy: string) {
   return gitSucceeds(cwd, 'merge-base', '--is-ancestor', head, policy);
 }
 
@@ -104,8 +104,8 @@ export function verifyEmergency(input: {
       `Unverifiable provenance: emergency run ${id} names commit ${String(commit)}, which is not in the protected history of ${policy}`,
     );
   const changed = emergencyPolicyFiles.filter((path) => {
-    const recorded = blob(cwd, commit, path);
-    return recorded === undefined || recorded !== blob(cwd, policy, path);
+    const recorded = fileBlob(cwd, commit, path);
+    return recorded === undefined || recorded !== fileBlob(cwd, policy, path);
   });
   if (changed.length)
     throw new Error(
@@ -125,9 +125,52 @@ export function verifyEmergency(input: {
     utcInstant(authorization.issuedAt) !== created
   )
     throw new Error(`The authorization from emergency run ${id} does not match its GitHub run`);
-  if (!(created <= now && now < created + emergencyLifetime))
-    throw new Error(
-      `The emergency exception from run ${id} expired at ${authorization.expiresAt}, four hours after it was issued`,
-    );
+  requireUnexpired(authorization, now);
   return authorization;
+}
+
+export function requireUnexpired(authorization: EmergencyAuthorization, now: number) {
+  const issued = utcInstant(authorization.issuedAt);
+  if (!(issued <= now && now < issued + emergencyLifetime))
+    throw new Error(
+      `The emergency exception from run ${authorization.run} expired at ${authorization.expiresAt}, four hours after it was issued`,
+    );
+}
+
+export type LiveComparison = {
+  readonly head: string;
+  readonly merged: boolean;
+  readonly main: string;
+};
+
+export function readLiveComparison(repo: string, pullRequest: number): LiveComparison {
+  const live = githubJson(`repos/${repo}/pulls/${pullRequest}`);
+  const head = fieldOf(fieldOf(live, 'head'), 'sha');
+  if (!fullSha(head)) throw new Error(`Could not read the head of PR ${pullRequest}`);
+  const main = fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha');
+  if (!fullSha(main)) throw new Error('Could not read the tip of main');
+  return { head, merged: fieldOf(live, 'merged') !== false, main };
+}
+
+export function requireExactComparison(input: {
+  readonly authorization: EmergencyAuthorization;
+  readonly live: LiveComparison;
+  readonly base: string;
+  readonly queued: boolean;
+  readonly cwd: string;
+  readonly policy: string;
+}) {
+  const { authorization, live, base, queued, cwd, policy } = input;
+  if (live.merged || isMerged(cwd, authorization.head, policy))
+    throw new Error(
+      `PR ${authorization.pullRequest} at ${authorization.head} is already merged. An emergency exception ends at merge and cannot be reused`,
+    );
+  if (authorization.head !== live.head)
+    throw new Error(
+      `The emergency exception covers head ${authorization.head}, but PR ${authorization.pullRequest} is at ${live.head}. A changed head ends the exception`,
+    );
+  if (authorization.base !== base)
+    throw new Error(
+      `The emergency exception covers base ${authorization.base}, but the ${queued ? 'merge group' : 'main'} base is ${base}. A changed base ends the exception`,
+    );
 }

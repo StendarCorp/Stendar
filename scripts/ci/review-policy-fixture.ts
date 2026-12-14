@@ -18,6 +18,7 @@ export type Outcome = {
 
 const pilotHistory =
   'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+export const judgeWorkflow = '.github/workflows/review-policy.yml';
 const emergencyHistory =
   'actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100';
 
@@ -54,7 +55,8 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
       ],
     }),
   );
-  for (const path of emergencyPolicyFiles) write(join(repo, path), `protected ${path}\n`);
+  for (const path of [...emergencyPolicyFiles, judgeWorkflow])
+    write(join(repo, path), `protected ${path}\n`);
   git('init', '-q');
   const original = commit('scripts/ci/review-plan.ts', 'planner');
   const change = dual
@@ -79,10 +81,18 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
 cd .. || exit 1
 path="\${4#repos/org/app/}"
 cat "$path.response" || exit 1
-if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response"; fi
+if [ -f "$path.next.response" ]; then
+  mv "$path.next.response" "$path.response"
+  if [ -f "$path.later.response" ]; then mv "$path.later.response" "$path.next.response"; fi
+fi
 `,
     { mode: 0o700 },
   );
+  function later(path: string, ...responses: readonly unknown[]) {
+    const [next, after] = responses;
+    write(join(root, path + '.next.response'), JSON.stringify(next));
+    if (responses.length > 1) write(join(root, path + '.later.response'), JSON.stringify(after));
+  }
   function upload(id: number, name: string) {
     const archive = execFileSync('zip', ['-q', '-', name + '.json'], { cwd: root });
     const digest = 'sha256:' + createHash('sha256').update(archive).digest('hex');
@@ -210,6 +220,8 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
         GITHUB_RUN_ATTEMPT: '1',
         GITHUB_REF: 'refs/heads/main',
         GITHUB_SHA: base,
+        GITHUB_WORKFLOW_REF: 'org/app/.github/workflows/merge-queue.yml@refs/heads/main',
+        GITHUB_WORKFLOW_SHA: env.GITHUB_SHA ?? base,
         RUNNER_TEMP: root,
         ...env,
       },
@@ -337,6 +349,8 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
         GROUP_BASE: next,
         GROUP_HEAD: candidate,
         GITHUB_SHA: candidate,
+        GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/heads/gh-readonly-queue/main/pr-7-${next}`,
+        GITHUB_WORKFLOW_SHA: candidate,
         REVIEW_POLICY_SHA: next,
       },
     };
@@ -362,6 +376,9 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     commit,
     write,
     api,
+    later,
+    pilotHistory,
+    emergencyHistory,
     original,
     reviewed,
     base,
