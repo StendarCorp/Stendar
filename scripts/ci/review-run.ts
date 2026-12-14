@@ -56,7 +56,9 @@ export function latestRecord(listing: unknown, repo: string, pullRequest: number
     (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
   );
   if (!run || fieldOf(run, 'head_branch') !== 'main')
-    throw new Error('No recent review decision from main for this pull request');
+    throw new Error(
+      `No recent review decision from main for PR ${pullRequest}. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand.`,
+    );
   return {
     ...requireRun(run, repo, 'workflow_dispatch', 'review-coverage.yml'),
     base: fieldOf(run, 'head_sha'),
@@ -66,14 +68,22 @@ export function latestRecord(listing: unknown, repo: string, pullRequest: number
 export function checkCandidate(commit: unknown, candidate: Candidate, expectedTree: string) {
   const data = fieldOf(commit, 'commit');
   const parents = fieldOf(commit, 'parents');
-  if (
-    fieldOf(commit, 'sha') !== candidate.head ||
-    !Array.isArray(parents) ||
-    parents.length !== 1 ||
-    fieldOf(parents[0], 'sha') !== candidate.base ||
-    fieldOf(fieldOf(commit, 'committer'), 'login') !== 'web-flow' ||
-    fieldOf(fieldOf(data, 'verification'), 'verified') !== true ||
-    fieldOf(fieldOf(data, 'tree'), 'sha') !== expectedTree
-  )
-    throw new Error('The signed queue commit, parent or tree does not match the PR');
+  const sha = fieldOf(commit, 'sha');
+  if (sha !== candidate.head)
+    throw new Error(`Queue commit ${String(sha)} is not the merge group head ${candidate.head}`);
+  const parentShas = Array.isArray(parents) ? parents.map((parent) => fieldOf(parent, 'sha')) : [];
+  if (parentShas.length !== 1 || parentShas[0] !== candidate.base)
+    throw new Error(
+      `Queue commit parents [${parentShas.join(', ')}] are not the group base alone, ${candidate.base}`,
+    );
+  const committer = fieldOf(fieldOf(commit, 'committer'), 'login');
+  if (committer !== 'web-flow')
+    throw new Error(`Queue commit was committed by ${String(committer)}, not GitHub`);
+  if (fieldOf(fieldOf(data, 'verification'), 'verified') !== true)
+    throw new Error('GitHub does not report a verified signature on the queue commit');
+  const tree = fieldOf(fieldOf(data, 'tree'), 'sha');
+  if (tree !== expectedTree)
+    throw new Error(
+      `Queue commit tree ${String(tree)} differs from merging the reviewed head into the group base, ${expectedTree}`,
+    );
 }

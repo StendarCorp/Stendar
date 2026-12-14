@@ -75,6 +75,14 @@ async function observe() {
       required('GITHUB_EVENT_NAME') !== 'merge_group'
     )
       throw new Error('Unexpected merge group');
+    const queued = fieldOf(
+      fieldOf(githubJson(`repos/${repo}/pulls/${pullRequest}`), 'head'),
+      'sha',
+    );
+    if (queued !== head)
+      throw new Error(
+        `The latest review decision for PR ${pullRequest} covers head ${head}, but the queued PR is at ${String(queued)}. Record a fresh decision for the queued head.`,
+      );
     const tree = reviewGitText(
       process.cwd(),
       'merge-tree',
@@ -95,7 +103,8 @@ async function observe() {
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
   const request = { pullRequest, head, actor };
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
-  if (result.kind !== 'admitted') throw new Error('PR admission requirements are not met');
+  if (result.kind !== 'admitted')
+    throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
   if (recordId !== undefined && currentRecord(repo, pullRequest).id !== recordId)
     throw new Error('Review decision changed during comparison');
   if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== (candidate?.base ?? base))
