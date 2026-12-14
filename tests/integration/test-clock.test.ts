@@ -1,11 +1,22 @@
-import { execFileSync, execSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import { Clock, Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
+import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
 import { isolatedChildEnvironment, testClockProjectProblem } from '../isolated-home.ts';
 import {
   anchorTestClock,
@@ -17,57 +28,111 @@ import {
 
 const dayMilliseconds = 86_400_000;
 
-const runner = fileURLToPath(new URL('../run-on-test-clock.ts', import.meta.url));
-
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 const verifierHelper = '.agents/skills/verify-stendar/helpers/verify-stendar.sh';
 
-const helperYear = (run: 'workspace' | 'installed' | 'performance'): string => {
+const helperRoot = (cli: string): string => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-helper-clock-'));
+  for (const file of [
+    verifierHelper,
+    '.nvmrc',
+    'package.json',
+    'tests/test-clock.ts',
+    'tests/test-clock-preload.ts',
+  ]) {
+    cpSync(path.join(repositoryRoot, file), path.join(root, file), { recursive: true });
+  }
+  mkdirSync(path.join(root, 'tooling/verify-stendar/dist'), { recursive: true });
+  writeFileSync(path.join(root, 'tooling/verify-stendar/dist/cli.js'), cli);
+  mkdirSync(path.join(root, 'bin'));
+  writeFileSync(path.join(root, 'bin/corepack'), '#!/bin/sh\nexit 0\n');
+  chmodSync(path.join(root, 'bin/corepack'), 0o755);
+  execFileSync('git', ['init', '--quiet', root]);
+  return root;
+};
+
+const helperArguments = (run: 'workspace' | 'installed' | 'performance'): string[] => [
+  '-u',
+  'NODE_OPTIONS',
+  'bash',
+  verifierHelper,
+  ...(run === 'performance' ? ['--performance'] : []),
+];
+
+const helperEnvironment = (
+  root: string,
+  run: 'workspace' | 'installed' | 'performance',
+): NodeJS.ProcessEnv => ({
+  ...isolatedChildEnvironment(),
+  PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
+    path.delimiter,
+  ),
+  TMPDIR: root,
+  ...(run === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
+});
+
+const helperYear = (run: 'workspace' | 'installed' | 'performance'): string => {
+  const root = helperRoot(printYear);
   try {
-    for (const file of [
-      verifierHelper,
-      '.nvmrc',
-      'package.json',
-      'tests/test-clock.ts',
-      'tests/test-clock-preload.ts',
-      'tests/run-on-test-clock.ts',
-    ]) {
-      cpSync(path.join(repositoryRoot, file), path.join(root, file), { recursive: true });
-    }
-    mkdirSync(path.join(root, 'tooling/verify-stendar/dist'), { recursive: true });
-    writeFileSync(path.join(root, 'tooling/verify-stendar/dist/cli.js'), printYear);
-    mkdirSync(path.join(root, 'bin'));
-    writeFileSync(path.join(root, 'bin/corepack'), '#!/bin/sh\nexit 0\n');
-    chmodSync(path.join(root, 'bin/corepack'), 0o755);
-    execFileSync('git', ['init', '--quiet', root]);
-    const output = execFileSync(
-      '/usr/bin/env',
-      [
-        '-u',
-        'NODE_OPTIONS',
-        'bash',
-        verifierHelper,
-        ...(run === 'performance' ? ['--performance'] : []),
-      ],
-      {
-        cwd: root,
-        encoding: 'utf8',
-        env: {
-          ...isolatedChildEnvironment(),
-          PATH: [path.join(root, 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(
-            path.delimiter,
-          ),
-          TMPDIR: root,
-          ...(run === 'installed' ? { STENDAR_VERIFY_BUILD: 'installed' } : {}),
-        },
-      },
-    );
+    const output = execFileSync('/usr/bin/env', helperArguments(run), {
+      cwd: root,
+      encoding: 'utf8',
+      env: helperEnvironment(root, run),
+    });
     return output
       .split('\n')
       .filter((line) => /^\d{4}$/u.test(line))
       .join(' ');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+const stopSlowlyOnInterrupt = [
+  "import { existsSync, writeFileSync } from 'node:fs';",
+  "import path from 'node:path';",
+  'const alive = setInterval(() => undefined, 1000);',
+  "process.on('SIGINT', () => {",
+  '  setTimeout(() => {',
+  "    const kept = existsSync(process.env.STENDAR_VERIFY_SCRATCH ?? '') ? 'kept' : 'removed';",
+  "    writeFileSync(path.join(process.env.TMPDIR ?? '', 'scratch-after-interrupt'), kept);",
+  '    clearInterval(alive);',
+  '  }, 300);',
+  '});',
+  "console.log('ready');",
+].join('\n');
+
+const scratchAfterInterrupt = async (): Promise<string> => {
+  const root = helperRoot(stopSlowlyOnInterrupt);
+  try {
+    const helper = spawn('/usr/bin/env', helperArguments('workspace'), {
+      cwd: root,
+      detached: true,
+      env: helperEnvironment(root, 'workspace'),
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const closed = once(helper, 'close');
+    let output = '';
+    for await (const chunk of helper.stdout) {
+      output += String(chunk);
+      if (output.includes('ready')) {
+        break;
+      }
+    }
+    const recorded = helper.pid === undefined ? undefined : recordProcess(helper.pid);
+    if (recorded === undefined) {
+      throw new Error('The verifier helper did not start.');
+    }
+    signalProcessGroup(recorded, 'SIGINT');
+    await closed;
+    const marker = path.join(root, 'scratch-after-interrupt');
+    await vi.waitFor(() => {
+      if (!existsSync(marker)) {
+        throw new Error('The verifier has not finished stopping.');
+      }
+    });
+    return readFileSync(marker, 'utf8');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -200,17 +265,6 @@ describe('the test clock every test process runs on', () => {
     expect(env.NODE_OPTIONS).toBe(`${own} ${testClockOption}`);
   });
 
-  it('starts a script on the test clock from an environment without it, and exits with the status the script exits with', () => {
-    const run = spawnSync(
-      '/usr/bin/env',
-      ['-u', 'NODE_OPTIONS', process.execPath, runner, '-e', `${printYear}; process.exitCode = 3`],
-      { env: isolatedChildEnvironment(), encoding: 'utf8' },
-    );
-    expect(run.stderr).toBe('');
-    expect(run.stdout.trim()).toBe(shiftedYear());
-    expect(run.status).toBe(3);
-  });
-
   it('hides its own setting from process.env in the test process and in a child it starts', () => {
     expect(process.env.NODE_OPTIONS ?? '').not.toContain(testClockOption);
     const seen = execFileSync(
@@ -228,6 +282,10 @@ describe('the test clock every test process runs on', () => {
 
   it('measures the performance of the workspace build on the real clock, so the measured processes load no test code', () => {
     expect(helperYear('performance')).toBe(String(new Date(systemNow()).getUTCFullYear()));
+  });
+
+  it('lets an interrupted verifier finish stopping before the helper removes its scratch folder', async () => {
+    expect(await scratchAfterInterrupt()).toBe('kept');
   });
 });
 

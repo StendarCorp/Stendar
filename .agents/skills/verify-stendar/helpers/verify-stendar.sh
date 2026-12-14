@@ -74,5 +74,5 @@ export STENDAR_VERIFY_RELEASE_SCRATCH=0
 if [[ "${STENDAR_VERIFY_BUILD:-}" == installed || "$*" == --performance ]]; then
   node "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
 else
-  node "$ROOT/tests/run-on-test-clock.ts" "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
+  node --require="$ROOT/tests/test-clock-preload.ts" "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
 fi

@@ -105,8 +105,7 @@
         "entry": [
           "formal/conformance/generate.ts",
           "scripts/ci/mutation/vitest.config.ts",
-          "scripts/ci/sea-addon-probe-program.ts",
-          "tests/run-on-test-clock.ts"
+          "scripts/ci/sea-addon-probe-program.ts"
         ],
         "ignore": [
           ".agents/skills/poteto-mode/scripts/**",
