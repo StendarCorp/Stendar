@@ -1,5 +1,5 @@
 import { addAbortListener } from 'node:events';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -67,20 +67,6 @@ const chromeArguments = (profile: string, resolvedHosts: readonly string[]): rea
   'about:blank',
 ];
 
-const devtoolsEndpoint = (browser: ChildProcess, output: () => string): Promise<string> =>
-  new Promise((settle, fail) => {
-    browser.stderr?.on('data', () => {
-      const match = /DevTools listening on ws:\/\/([^/\s]+)\//u.exec(output());
-      if (match?.[1] !== undefined) settle(match[1]);
-    });
-    browser.once('exit', () => {
-      fail(new Error(`the browser exited before it listened for DevTools:\n${output()}`));
-    });
-    browser.once('error', (cause) => {
-      fail(new Error(`the browser could not start: ${cause.message}`, { cause }));
-    });
-  });
-
 const browserEnvironmentNames = [
   'PATH',
   'HOME',
@@ -101,28 +87,68 @@ const browserEnvironment = (): NodeJS.ProcessEnv =>
     }),
   );
 
-const spawnBrowser = (executable: string, profile: string, resolvedHosts: readonly string[]) =>
-  spawn(executable, chromeArguments(profile, resolvedHosts), {
+export type SpawnBrowser = (
+  file: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => ChildProcess;
+
+interface BrowserLaunch {
+  readonly output: () => string;
+  readonly listening: Promise<string>;
+  readonly stop: () => Promise<void>;
+}
+
+const launchBrowser = (
+  spawnProcess: SpawnBrowser,
+  executable: string,
+  profile: string,
+  resolvedHosts: readonly string[],
+): BrowserLaunch => {
+  const browser = spawnProcess(executable, chromeArguments(profile, resolvedHosts), {
     stdio: ['ignore', 'ignore', 'pipe'],
     detached: true,
     env: browserEnvironment(),
   });
+  let stderr = '';
+  const output = (): string => stderr;
+  const listening = new Promise<string>((settle, fail) => {
+    browser.once('error', (cause) => {
+      fail(new Error(`the browser could not start: ${cause.message}`, { cause }));
+    });
+    browser.once('exit', () => {
+      fail(new Error(`the browser exited before it listened for DevTools:\n${output()}`));
+    });
+    browser.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+      const match = /DevTools listening on ws:\/\/([^/\s]+)\//u.exec(stderr);
+      if (match?.[1] !== undefined) settle(match[1]);
+    });
+  });
+  listening.catch(() => undefined);
+  return {
+    output,
+    listening,
+    stop: async () => {
+      if (browser.pid === undefined) return;
+      await stopChild(browser, { group: true, signal: 'SIGKILL' });
+    },
+  };
+};
 
-const listeningWithin = (
-  browser: ChildProcess,
-  output: () => string,
-  deadlineMs: number,
-): Promise<string> => {
+const listeningWithin = (launch: BrowserLaunch, deadlineMs: number): Promise<string> => {
   const deadline = AbortSignal.timeout(deadlineMs);
   let stopWaiting: Disposable | undefined;
   const late = new Promise<never>((_, fail) => {
     stopWaiting = addAbortListener(deadline, () => {
       fail(
-        new Error(`the browser did not listen for DevTools within ${deadlineMs} ms:\n${output()}`),
+        new Error(
+          `the browser did not listen for DevTools within ${deadlineMs} ms:\n${launch.output()}`,
+        ),
       );
     });
   });
-  return Promise.race([devtoolsEndpoint(browser, output), late]).finally(() => {
+  return Promise.race([launch.listening, late]).finally(() => {
     stopWaiting?.[Symbol.dispose]();
   });
 };
@@ -135,32 +161,28 @@ const browserWarmUpDeadlineMs = 60_000;
 export const warmUpBrowser = async ({
   executable = browserPath,
   deadlineMs = browserWarmUpDeadlineMs,
+  spawnProcess = spawn,
 }: {
   readonly executable?: string | undefined;
   readonly deadlineMs?: number;
+  readonly spawnProcess?: SpawnBrowser;
 } = {}): Promise<string | undefined> => {
   if (executable === undefined) return undefined;
   const failures: string[] = [];
-  const profile = mkdtempSync(join(tmpdir(), 'stendar-browser-warm-up-'));
-  let browser: ChildProcess | undefined;
+  let profile: string | undefined;
+  let launch: BrowserLaunch | undefined;
   try {
-    const started = spawnBrowser(executable, profile, []);
-    browser = started;
-    let stderr = '';
-    started.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-      stderr += chunk;
-    });
-    await listeningWithin(started, () => stderr, deadlineMs);
+    profile = mkdtempSync(join(tmpdir(), 'stendar-browser-warm-up-'));
+    launch = launchBrowser(spawnProcess, executable, profile, []);
+    await listeningWithin(launch, deadlineMs);
   } catch (cause) {
     failures.push(messageOf(cause));
   }
-  if (browser !== undefined) {
-    await stopChild(browser, { group: true, signal: 'SIGKILL' }).catch((cause: unknown) => {
-      failures.push(`the warm-up browser could not be stopped: ${messageOf(cause)}`);
-    });
-  }
+  await launch?.stop().catch((cause: unknown) => {
+    failures.push(`the warm-up browser could not be stopped: ${messageOf(cause)}`);
+  });
   try {
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
+    if (profile !== undefined) rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
   } catch (cause) {
     failures.push(`the warm-up profile could not be removed: ${messageOf(cause)}`);
   }
@@ -455,34 +477,34 @@ export const openChromePage = async (options: {
   readonly profilePrefix: string;
   readonly resolvedHosts?: readonly string[];
   readonly onStartupPhase?: (phase: ChromeStartupPhase) => void;
+  readonly spawnProcess?: SpawnBrowser;
 }): Promise<ChromePage> => {
   const profile = mkdtempSync(join(tmpdir(), options.profilePrefix));
-  const browser = spawnBrowser(browserPath ?? '', profile, options.resolvedHosts ?? []);
-  let stderr = '';
-  browser.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
-  });
   const waits = browserWaits();
   const readiness = new AbortController();
+  let launch: BrowserLaunch | undefined = undefined;
   let pageSocket: WebSocket | undefined;
   onTestFinished(async ({ task }) => {
     const outstanding = waits.outstanding();
     readiness.abort();
     pageSocket?.close();
-    await stopChild(browser, { group: true, signal: 'SIGKILL' });
+    await launch?.stop();
     rmSync(profile, { recursive: true, force: true, maxRetries: 10 });
     if (task.result?.state === 'fail' && outstanding.length > 0) {
       throw new Error(
-        `the test failed while it waited for ${outstanding.join(' and ')}. The browser printed:\n${stderr}`,
+        `the test failed while it waited for ${outstanding.join(' and ')}. The browser printed:\n${launch?.output() ?? ''}`,
       );
     }
   });
-  options.onStartupPhase?.(chromeStartupPhases.spawnRequested);
-  const output = (): string => stderr;
-  const endpoint = await waits.during(
-    'the browser to listen for DevTools',
-    devtoolsEndpoint(browser, output),
+  launch = launchBrowser(
+    options.spawnProcess ?? spawn,
+    browserPath ?? '',
+    profile,
+    options.resolvedHosts ?? [],
   );
+  options.onStartupPhase?.(chromeStartupPhases.spawnRequested);
+  const { output } = launch;
+  const endpoint = await waits.during('the browser to listen for DevTools', launch.listening);
   options.onStartupPhase?.(chromeStartupPhases.devtoolsListening);
   try {
     pageSocket = await waitForPageSocket(endpoint, output, waits, readiness.signal);
