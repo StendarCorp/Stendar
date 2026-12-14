@@ -325,6 +325,20 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     expect(refuse('admission')).toContain('Main moved');
   });
 
+  it('names the admission reason when a required check has not passed at the reviewed head', () => {
+    const { observe, refuse, publish, api, head } = fixture();
+    const recorded = observe('record', { REVIEW_REVIEWED_RUN: '' });
+    expect(recorded.status, recorded.stderr).toBe(0);
+    publish();
+    api(`commits/${head}/status?per_page=100&page=1`, {
+      total_count: 1,
+      statuses: [{ context: 'ci', state: 'pending' }],
+    });
+    expect(refuse('admission')).toContain(
+      `PR admission requirements are not met: required check ci has not passed at ${head}`,
+    );
+  });
+
   it('names the stale decision when the queued PR moved past the recorded head', () => {
     const { observe, refuse, publish, api, queue, head, pullRequestAt } = fixture();
     const recorded = observe('record', { REVIEW_REVIEWED_RUN: '' });
