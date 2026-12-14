@@ -69,7 +69,7 @@ export const hostRedirectCapability = (input: {
   if (!input.canElevate()) {
     return {
       kind: 'unavailable',
-      detail: `a private mount namespace and the HTTPS port need root, and ${elevationCommand} ${elevationArguments.join(' ')} cannot take it without a password`,
+      detail: `a private mount namespace and the HTTPS port need root, and ${elevationCommand} ${elevationArguments.join(' ')} cannot take it without a password while keeping NODE_OPTIONS`,
     };
   }
   return { kind: 'available', elevate: [elevationCommand, ...elevationArguments] };

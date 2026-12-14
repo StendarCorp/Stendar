@@ -1,4 +1,13 @@
-import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
+import {
+  type ChildProcess,
+  exec,
+  execFile,
+  execFileSync,
+  execSync,
+  fork,
+  spawn,
+  spawnSync,
+} from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync,
@@ -146,6 +155,31 @@ const printYearAndChildYear = [
   'console.log(`${String(new Date().getUTCFullYear())} ${grandchild.stdout.trim()}`);',
 ].join('\n');
 
+const commandOutput = (
+  start: (done: (error: Error | null, stdout: string) => void) => unknown,
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    start((error, stdout) => {
+      if (error === null) {
+        resolve(stdout.trim());
+      } else {
+        reject(error);
+      }
+    });
+  });
+
+const childOutput = (child: ChildProcess): Promise<string> =>
+  new Promise((resolve, reject) => {
+    let output = '';
+    child.stdout?.on('data', (chunk) => {
+      output += String(chunk);
+    });
+    child.once('error', reject);
+    child.once('close', () => {
+      resolve(output.trim());
+    });
+  });
+
 const shiftedYear = (): string => String(new Date(systemNow() + testClockLead).getUTCFullYear());
 
 const workerReport = (options: ConstructorParameters<typeof Worker>[1]): Promise<string> =>
@@ -223,6 +257,29 @@ describe('the test clock every test process runs on', () => {
     ].map((output) => String(output).trim());
     expect(years).toEqual(Array.from({ length: 8 }, shiftedYear));
     expect(process.env.NODE_OPTIONS ?? '').not.toContain(testClockOption);
+  });
+
+  it('reaches a child started without waiting by spawn, fork, exec and execFile, with an inherited or an explicit environment', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'stendar-async-clock-'));
+    try {
+      const script = path.join(folder, 'print-year.cjs');
+      writeFileSync(script, printYear);
+      const command = `"${process.execPath}" -e "${printYear}"`;
+      const env = isolatedChildEnvironment();
+      const years = await Promise.all([
+        childOutput(spawn(process.execPath, ['-e', printYear])),
+        childOutput(spawn(process.execPath, ['-e', printYear], { env })),
+        childOutput(fork(script, [], { stdio: 'pipe' })),
+        childOutput(fork(script, [], { stdio: 'pipe', env })),
+        commandOutput((done) => exec(command, done)),
+        commandOutput((done) => exec(command, { env }, done)),
+        commandOutput((done) => execFile(process.execPath, ['-e', printYear], done)),
+        commandOutput((done) => execFile(process.execPath, ['-e', printYear], { env }, done)),
+      ]);
+      expect(years).toEqual(Array.from({ length: 8 }, shiftedYear));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('runs a Node program on the test clock when the only setting that reaches it is NODE_OPTIONS, as a privilege wrapper that keeps only that variable passes it on', () => {

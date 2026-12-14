@@ -168,13 +168,12 @@ const patchChildProcess = (): void => {
     prototype,
     'spawn',
     function spawnWithTestClock(this: unknown, options: unknown): unknown {
-      if (
-        typeof options === 'object' &&
-        options !== null &&
-        'envPairs' in options &&
-        Array.isArray(options.envPairs)
-      ) {
-        Reflect.set(options, 'envPairs', withClockPairs(options.envPairs));
+      if (typeof options !== 'object' || options === null) {
+        throw new Error('Node no longer passes ChildProcess.spawn its options as an object.');
+      }
+      const pairs: unknown = Reflect.get(options, 'envPairs');
+      if (pairs === undefined || Array.isArray(pairs)) {
+        Reflect.set(options, 'envPairs', withClockPairs(pairs ?? []));
       }
       const started: unknown = Reflect.apply(spawn, this, [options]);
       return started;
