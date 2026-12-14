@@ -57,7 +57,7 @@ export function fileBlob(cwd: string, commit: string, path: string) {
   }
 }
 
-export function isMerged(cwd: string, head: string, policy: string) {
+function isMerged(cwd: string, head: string, policy: string) {
   return gitSucceeds(cwd, 'merge-base', '--is-ancestor', head, policy);
 }
 

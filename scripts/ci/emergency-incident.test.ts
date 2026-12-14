@@ -625,6 +625,12 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
       `PR 7 landed as ${commit}, which is not in the history of this checkout`,
     );
+    fixture.git('switch', '--detach', commit);
+    fixture.api('commits/main', { sha: fixture.base });
+    expect(step(tracker.get('PRIVATE-4821') ?? '', followed.digest ?? '').stderr).toContain(
+      `PR 7 landed as ${commit}, which is not on main at ${fixture.base}`,
+    );
+    fixture.api('commits/main', { sha: commit });
 
     const shapes = {
       merge: (other: Fixture) => land(other, { parents: [other.base, other.head] }),
@@ -704,6 +710,35 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       `Complete the normal independent review of ${lapsed.base}..${lapsed.head} within 24 hours`,
     );
     expect(after.record?.landing).toBe('covered');
+
+    const before = reviewPolicyFixture();
+    const priorIssue = Date.now() - hour;
+    before.emergency({}, at(priorIssue).replace(/\.\d{3}Z$/, 'Z'));
+    const preceded = fixtureRecord(before, priorIssue - 10 * 60 * 1000);
+    land(before, { mergedAt: at(priorIssue - 60 * 1000).replace(/\.\d{3}Z$/, 'Z') });
+    const unusedLanding = runStep(before, JSON.stringify(preceded), recordDigest(preceded));
+    expect(unusedLanding.status).toBe(1);
+    expect(unusedLanding.stderr).toContain('so it never used this exception');
+    expect(unusedLanding.stdout).toBe('');
+
+    const corrupt = reviewPolicyFixture();
+    corrupt.emergency();
+    const unread = fixtureRecord(corrupt);
+    land(corrupt);
+    rmSync(
+      join(
+        corrupt.repo,
+        corrupt.git(
+          'rev-parse',
+          '--git-path',
+          `objects/${corrupt.base.slice(0, 2)}/${corrupt.base.slice(2)}`,
+        ),
+      ),
+    );
+    const broken = runStep(corrupt, JSON.stringify(unread), recordDigest(unread));
+    expect(broken.status).toBe(1);
+    expect(broken.stdout).toBe('');
+    expect(broken.stderr).toContain(`Fetch the base ${corrupt.base} of PR 7 into this checkout`);
 
     const unfetched = reviewPolicyFixture();
     unfetched.emergency();

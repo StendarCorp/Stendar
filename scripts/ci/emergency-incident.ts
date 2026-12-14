@@ -3,7 +3,6 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
   gitSucceeds,
-  isMerged,
   newestEmergencyRun,
   readLiveComparison,
   requireExactComparison,
@@ -491,10 +490,14 @@ function classify(
 ): Landing {
   const { commit, head } = landing;
   if (head !== authorization.head) return 'superseded';
-  if (!gitSucceeds(cwd, 'cat-file', '-e', `${head}^{commit}`))
-    throw new Error(
-      `Fetch the head ${head} of PR ${authorization.pullRequest} into this checkout so the step can compare it with what landed`,
-    );
+  for (const [name, revision] of [
+    ['head', head],
+    ['base', authorization.base],
+  ] as const)
+    if (!gitSucceeds(cwd, 'cat-file', '-e', `${revision}^{commit}`))
+      throw new Error(
+        `Fetch the ${name} ${revision} of PR ${authorization.pullRequest} into this checkout so the step can compare it with what landed`,
+      );
   const expected = mergedTree(cwd, authorization.base, head);
   return expected !== undefined &&
     gitTest(cwd, 'merge-base', '--is-ancestor', authorization.base, commit) &&
@@ -529,10 +532,18 @@ function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts
     throw new Error(`The private audit record already holds mergedAt ${record.mergedAt}`);
   if (record.landedCommit !== undefined && commit !== record.landedCommit)
     throw new Error(`The private audit record already holds landedCommit ${record.landedCommit}`);
-  if (!gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) || !isMerged(cwd, commit, policy))
+  const main = fieldOf(githubJson(`repos/${repository}/commits/main`), 'sha');
+  if (!fullSha(main)) throw new Error(`Could not read main of ${repository}`);
+  if (
+    !gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) ||
+    !gitSucceeds(cwd, 'cat-file', '-e', `${main}^{commit}`) ||
+    !gitTest(cwd, 'merge-base', '--is-ancestor', commit, policy)
+  )
     throw new Error(
       `PR ${pullRequest} landed as ${commit}, which is not in the history of this checkout at ${policy}. Run the step from a fresh checkout of main`,
     );
+  if (!gitTest(cwd, 'merge-base', '--is-ancestor', commit, main))
+    throw new Error(`PR ${pullRequest} landed as ${commit}, which is not on main at ${main}`);
   if (record.landing !== undefined)
     return { mergedAt: merged, landedCommit: commit, landing: record.landing };
   if (utcInstant(merged) < utcInstant(issuedAt))
