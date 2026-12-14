@@ -5,6 +5,7 @@ export type ReviewDecision = {
   prRun: number;
   reviewedRun?: number;
   round: number;
+  goAhead?: string;
   verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
 };
 
@@ -26,10 +27,30 @@ export function fullSha(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 }
 
+const requiredFields = ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict'];
+const optionalFields = ['reviewedRun', 'goAhead'];
+
+function decisionFields(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return (
+    requiredFields.every((field) => keys.includes(field)) &&
+    keys.every((key) => requiredFields.includes(key) || optionalFields.includes(key))
+  );
+}
+
+function publicGoAhead(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 160 &&
+    /^[A-Za-z][A-Za-z0-9 ,.'-]*$/.test(value) &&
+    /[A-Za-z]{3}/.test(value) &&
+    !/[A-Za-z]+-?\d|[A-Za-z0-9]\.[A-Za-z0-9]|\s{2}|\s$/.test(value)
+  );
+}
+
 export function parseDecision(value: unknown): ReviewDecision {
-  const fields = ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict'];
-  if (!hasFields(value, fields) && !hasFields(value, [...fields, 'reviewedRun']))
-    throw new Error('Invalid review decision');
+  if (!decisionFields(value)) throw new Error('Invalid review decision');
   const { pullRequest, base, head, prRun, round, verdict } = value;
   if (
     !positiveId(pullRequest) ||
@@ -41,9 +62,10 @@ export function parseDecision(value: unknown): ReviewDecision {
       verdict !== 'hold' &&
       verdict !== 'emergency') ||
     typeof round !== 'number' ||
-    !Number.isInteger(round) ||
+    !Number.isSafeInteger(round) ||
     round < (verdict === 'emergency' ? 0 : 1) ||
-    round > 3
+    (round > 3 && verdict === 'emergency') ||
+    round > 3 !== Object.hasOwn(value, 'goAhead')
   )
     throw new Error('Invalid review decision');
   const decision: ReviewDecision = { pullRequest, base, head, prRun, round, verdict };
@@ -51,6 +73,10 @@ export function parseDecision(value: unknown): ReviewDecision {
     if (!positiveId(value.reviewedRun) || verdict === 'emergency' || verdict === 'hold')
       throw new Error('Invalid review decision');
     decision.reviewedRun = value.reviewedRun;
+  }
+  if (Object.hasOwn(value, 'goAhead')) {
+    if (!publicGoAhead(value.goAhead)) throw new Error('Invalid review decision');
+    decision.goAhead = value.goAhead;
   }
   return decision;
 }
