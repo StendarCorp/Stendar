@@ -464,6 +464,67 @@ describe('doctor report limits', () => {
     expect(encoded(report) + encoded(shownBulk[0]) + 1).toBeGreaterThan(reportLimits.bytes);
   });
 
+  it.each([1, 71, 72, 73])(
+    'selects the largest serialized report budget with %i multibyte characters per latch',
+    async (width) => {
+      const quiet = latches({ count: 97, prefix: '界'.repeat(width) });
+      const owner = { cause: 'latch_owner_known', state: 'set' };
+      const urgent = latches({ count: 2, cause: 'latch_set_by_agent', prefix: 'urgent' });
+      const ownerStep = { ...listStep, text: 'x'.repeat(900) };
+      const gauges = latches({
+        count: 198,
+        cause: 'gauge_steady',
+        prefix: 'gauge',
+        subjectLength: 256,
+      });
+      const { result } = await readDoctor([
+        {
+          ...latchSource([...quiet, owner, ...urgent]),
+          notShown: { latch: listStep, latch_owner: ownerStep },
+        },
+        { ...healthySource, read: async () => gauges },
+      ]);
+
+      const summary = { cause: 'not_shown', state: 'not_shown', needsAction: false };
+      const candidates = Array.from({ length: gauges.length }, (_, index) => {
+        const budget = index + 1;
+        const shown = quiet.slice(0, Math.max(0, budget - urgent.length));
+        const showOwner = budget > quiet.length + urgent.length;
+        const parts: DoctorPart[] = [
+          ...shown.map((part) => ({ ...part, kind: 'latch', needsAction: false })),
+          ...(showOwner ? [{ ...owner, kind: 'latch_owner', needsAction: false }] : []),
+          ...urgent.slice(0, budget).map((part) => ({ ...part, kind: 'latch', needsAction: true })),
+        ];
+        const hidden =
+          quiet.length + urgent.length - Math.min(budget, urgent.length) - shown.length;
+        if (hidden > 0)
+          parts.push({
+            ...summary,
+            kind: 'latch',
+            count: hidden,
+            needsAction: budget < urgent.length,
+            step: listStep.text,
+          });
+        if (!showOwner)
+          parts.push({ ...summary, kind: 'latch_owner', count: 1, step: ownerStep.text });
+        parts.push(
+          ...gauges
+            .slice(0, budget)
+            .map((part) => ({ ...part, kind: 'gauge', needsAction: false })),
+        );
+        if (budget < gauges.length)
+          parts.push({ ...summary, kind: 'gauge', count: gauges.length - budget });
+        return { view: 'human', parts };
+      });
+      const expected = candidates.findLast(
+        (candidate) =>
+          candidate.parts.length <= reportLimits.parts &&
+          new TextEncoder().encode(JSON.stringify(candidate)).length <= reportLimits.bytes,
+      );
+      expect(reportOf(result)).toEqual(expected);
+    },
+  );
+
   it('rejects the read as invalid output, without echoing the value, when the malformed part is one the budget would leave out', async () => {
     const malformed = { cause: 'latch_set_by_human', state: 'set', subjectId: 'malformed' };
     Object.defineProperty(malformed, 'subjectLabel', {

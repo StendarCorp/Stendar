@@ -21,6 +21,7 @@ import {
   fixProofWithoutRuns,
   proveFix,
   provedOrOutOfScope,
+  reviewFixProof,
   type FixProof,
   type ProveFixInput,
 } from './prove-fix.ts';
@@ -105,6 +106,7 @@ export interface ChangeResult {
   merged: string | null;
   integrationFiles: readonly string[] | null;
   fixProof: FixProof | null;
+  reviewFixProof: ReturnType<typeof reviewFixProof>;
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
   evidence: ChangeEvidence;
@@ -485,6 +487,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     merged: null,
     integrationFiles: null,
     fixProof: null,
+    reviewFixProof: null,
     status: 'failed',
     reason: 'invalid-comparison',
     evidence: {
@@ -789,6 +792,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.status = 'failed';
     }
   }
+  if (result.status === 'passed') result.reviewFixProof = reviewFixProof(result.fixProof);
   if (result.evidence.summary) {
     try {
       writeFileSync(result.evidence.summary, `${JSON.stringify(result, null, 2)}\n`, {
@@ -797,6 +801,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     } catch {
       result.status = 'failed';
       result.reason = 'evidence-unavailable';
+      result.reviewFixProof = null;
     }
   }
   return result;

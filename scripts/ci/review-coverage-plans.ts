@@ -63,8 +63,12 @@ export function checkPlans(repo: string, decision: ReviewDecision, candidate?: C
     }
     args.push('--reviewed', original.base, original.head);
     if (candidate) args.push('--queue-base', candidate.base);
-    compareReviewPlans(args);
-    return { count: original.count, reviewed: { base: original.base, head: original.head } };
+    const { requiredPrProof } = compareReviewPlans(args);
+    return {
+      count: original.count,
+      reviewed: { base: original.base, head: original.head },
+      needsFixProof: requiredPrProof !== undefined,
+    };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

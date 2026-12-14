@@ -130,7 +130,14 @@ async function withDocsFixture(use: (fixture: DocsFixture) => Promise<void>): Pr
   try {
     const root = join(scratch, 'docs');
     mkdirSync(join(root, 'src/pages'), { recursive: true });
-    writeFileSync(join(root, 'src/pages/index.astro'), `<html><head>${pageTitle}</head></html>`);
+    writeFileSync(
+      join(root, 'astro.config.mjs'),
+      "process.chdir(import.meta.dirname); export default { cacheDir: './.astro/cache', vite: { cacheDir: './.astro/vite' } };",
+    );
+    writeFileSync(
+      join(root, 'src/pages/index.astro'),
+      `<html><head>${pageTitle}</head><body>{import.meta.url}</body></html>`,
+    );
     symlinkSync(join(docsProject, 'node_modules'), join(root, 'node_modules'));
     const flags = ['--root', root];
     await use({ scratch, root, flags, site: [...flags, '--outDir', join(root, 'site')] });
@@ -148,6 +155,10 @@ it('serves and builds the documentation without starting an outbound telemetry r
   await withDocsFixture(async ({ scratch, root, flags, site }) => {
     const direct = observe(join(scratch, 'build'));
     runPnpm([...docs, 'build', ...site], direct.env);
+
+    expect(readFileSync(join(root, 'site', 'index.html'), 'utf8')).toContain(
+      pathToFileURL(join(root, 'site')).href + '/',
+    );
 
     const dev = observe(join(scratch, 'dev'));
     await serve('dev', flags, dev.env);
@@ -175,7 +186,9 @@ it('serves and builds the documentation without starting an outbound telemetry r
       ],
       turbo.env,
     );
-    expect(readFileSync(join(turboOutput, 'index.html'), 'utf8')).toContain(pageTitle);
+    const turboPage = readFileSync(join(turboOutput, 'index.html'), 'utf8');
+    expect(turboPage).toContain(pageTitle);
+    expect(turboPage).toContain(pathToFileURL(turboOutput).href + '/');
 
     expect(direct.commands()).toContain('build');
     expect(dev.commands()).toContain('dev');

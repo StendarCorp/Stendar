@@ -538,9 +538,7 @@ const attemptRows = (harness: FinancialHarness, actionId: string) =>
   );
 
 const restrictionRows = (harness: FinancialHarness) =>
-  harness.query(
-    'SELECT id, event, scope_key, actor_kind, actor_id, authority_source, emergency_grant_id, idempotency_key, recorded_at FROM stendar_authority_emergency_restrictions ORDER BY sequence, rowid',
-  );
+  harness.query('SELECT * FROM stendar_authority_emergency_restrictions ORDER BY sequence, rowid');
 
 const stopAudits = (harness: FinancialHarness) =>
   harness.query(
@@ -1215,6 +1213,7 @@ describe('emergency stop transition', () => {
 });
 
 type ReplayChange = 'stop' | 'resume';
+type ReplayCall = { change: ReplayChange; binding: string; key: string };
 type ReplayAnswer = 'stopped' | 'resumed' | 'not_stopped' | 'rejected' | 'idempotency_conflict';
 
 interface ReplayModel {
@@ -1310,9 +1309,9 @@ describe('emergency stop and resume replays', () => {
               );
 
               expect(answer).toBe(expected.answer);
-              expect((await restrictionRows(harness)).length - before.length).toBe(
-                expected.writes ? 1 : 0,
-              );
+              const after = await restrictionRows(harness);
+              expect(after.length - before.length).toBe(expected.writes ? 1 : 0);
+              if (!expected.writes) expect(after).toStrictEqual(before);
               expect(bindingIds.filter((id) => stopped.includes(id))).toStrictEqual(
                 bindingIds.filter((id) => modelStopped(model, id)),
               );
@@ -1322,6 +1321,21 @@ describe('emergency stop and resume replays', () => {
         {
           ...propertyRunParameters(process.env.STENDAR_PROPERTY_SEED, { seeded: 60, random: 300 }),
           examples: [
+            ...[2, 3, 4].map((lifts): [ReplayCall[]] => {
+              const history: ReplayCall[] = [];
+              for (let index = 0; index < lifts; index++) {
+                history.push({ change: 'stop', binding: 'a', key: `stop-${index}` });
+                history.push({ change: 'resume', binding: 'a', key: `lift-${index}` });
+              }
+              return [
+                [
+                  ...history,
+                  { change: 'stop', binding: 'b', key: 'stop-1' },
+                  { change: 'stop', binding: 'a', key: 'stop-1' },
+                  { change: 'stop', binding: 'a', key: 'stop-1' },
+                ],
+              ];
+            }),
             [
               [
                 { change: 'stop', binding: 'a', key: 'k0' },
