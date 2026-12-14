@@ -80,6 +80,11 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
 [ "$1 $2 $3" = 'api --method GET' ] || exit 1
 cd .. || exit 1
 path="\${4#repos/org/app/}"
+if [ -f "$path.waits" ]; then
+  read -r until rest < "$path.waits"
+  printf '%s\\n' "$rest" > "$path.waits"
+  while [ -n "$until" ] && [ "$until" != 0 ] && [ "$(date +%s)" -lt "$until" ]; do sleep 0.2; done
+fi
 cat "$path.response" || exit 1
 if [ -f "$path.next.response" ]; then
   mv "$path.next.response" "$path.response"
@@ -92,6 +97,10 @@ fi
     const [next, after] = responses;
     write(join(root, path + '.next.response'), JSON.stringify(next));
     if (responses.length > 1) write(join(root, path + '.later.response'), JSON.stringify(after));
+  }
+  function waitBefore(path: string, ...untilSeconds: readonly number[]) {
+    write(join(root, path + '.waits'), untilSeconds.join(' ') + '\n');
+    return () => readFileSync(join(root, path + '.waits'), 'utf8').trim() === '';
   }
   function upload(id: number, name: string) {
     const archive = execFileSync('zip', ['-q', '-', name + '.json'], { cwd: root });
@@ -385,6 +394,7 @@ fi
     write,
     api,
     later,
+    waitBefore,
     pilotHistory,
     emergencyHistory,
     original,

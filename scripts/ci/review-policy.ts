@@ -9,8 +9,10 @@ import {
   NoEmergency,
   readLiveComparison,
   requireExactComparison,
+  readEvidence,
   requireUnexpired,
   verifyEmergency,
+  type EvidenceTime,
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
@@ -129,7 +131,7 @@ export function confirmJudged(
   judged: JudgedState,
   current: JudgedState,
   authorization: EmergencyAuthorization | undefined,
-  now: number,
+  now: EvidenceTime,
 ) {
   if (current.merged)
     throw new Error('The PR merged during the review policy checks. Its coverage cannot be judged');
@@ -207,7 +209,7 @@ type Evaluation = {
   readonly authorization: EmergencyAuthorization | undefined;
 };
 
-function evaluate(context: Context, live: LiveComparison, now: number): Evaluation {
+function evaluate(context: Context, live: LiveComparison): Evaluation {
   const { cwd, repo, policy, pullRequest, base, candidate } = context;
   const review = reviewed(context);
   if (review.kind === 'reviewed') {
@@ -225,7 +227,7 @@ function evaluate(context: Context, live: LiveComparison, now: number): Evaluati
   }
   let authorization: EmergencyAuthorization;
   try {
-    authorization = verifyEmergency({ repo, pullRequest, policy, cwd, now });
+    authorization = verifyEmergency({ repo, pullRequest, policy, cwd });
     requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
   } catch (error) {
     throw new Error(
@@ -297,8 +299,10 @@ async function judge(): Promise<string> {
     checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
   }
   const context = { cwd, repo, policy, pullRequest, head, base, candidate, openedAt };
-  const judged = evaluate(context, live, Date.now());
+  const first = readEvidence(() => evaluate(context, live));
+  const judged = first.evidence;
   const { decision, actor, coverage, authorization } = judged;
+  if (authorization) requireUnexpired(authorization, first.at);
   const { count, needsFixProof } = checkPlans(repo, decision, candidate);
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new Error('The second reviewer is still required');
@@ -306,7 +310,21 @@ async function judge(): Promise<string> {
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
-  const now = readLiveComparison(repo, pullRequest);
+  const last = readEvidence(() => {
+    const now = readLiveComparison(repo, pullRequest);
+    const current: JudgedState = {
+      head: now.head,
+      merged: now.merged,
+      main: now.main,
+      record: latestRecordId(repo, pullRequest, openedAt),
+      emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
+    };
+    try {
+      return { current, again: evaluate(context, now) };
+    } catch (error) {
+      return { current, failure: error };
+    }
+  });
   confirmJudged(
     {
       head,
@@ -315,17 +333,12 @@ async function judge(): Promise<string> {
       record: judged.recordId,
       emergency: authorization?.run,
     },
-    {
-      head: now.head,
-      merged: now.merged,
-      main: now.main,
-      record: latestRecordId(repo, pullRequest, openedAt),
-      emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
-    },
+    last.evidence.current,
     authorization,
-    Date.now(),
+    last.at,
   );
-  if (!isDeepStrictEqual(evaluate(context, now, Date.now()), judged))
+  if ('failure' in last.evidence) throw last.evidence.failure;
+  if (!isDeepStrictEqual(last.evidence.again, judged))
     throw new Error(
       'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
     );

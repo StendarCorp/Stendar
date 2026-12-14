@@ -152,6 +152,11 @@ function emergencyRuns(fixture: Fixture) {
   return listed.workflow_runs;
 }
 
+const landingWords = {
+  covered: 'the change this exception covered',
+  unverified: 'the covered head, but the landed tree was not shown to be the covered change',
+  superseded: 'a different head from the one this exception covered',
+} as const;
 describe('private emergency incident', { timeout: 60_000 }, () => {
   it('records private incident without public disclosure', () => {
     const fixture = reviewPolicyFixture();
@@ -540,6 +545,48 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(outcome.stdout).toBe('');
   });
 
+  it('stops at the deadline when it passes during the last reads', () => {
+    const lastRead = 'commits/main';
+    function lapsing() {
+      const fixture = reviewPolicyFixture();
+      const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 15;
+      fixture.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
+      const opened = fixtureRecord(fixture, issuedSeconds * 1000 - 10 * 60 * 1000);
+      return { fixture, opened, expired: issuedSeconds + 4 * 60 * 60 + 1 };
+    }
+    const noticed = lapsing();
+    const noticeRead = noticed.fixture.waitBefore(lastRead, noticed.expired);
+    const notice = runStep(
+      noticed.fixture,
+      JSON.stringify(noticed.opened),
+      recordDigest(noticed.opened),
+    );
+    expect(noticeRead()).toBe(true);
+    expect(notice.status, notice.stdout).toBe(1);
+    expect(notice.stderr).toContain('four hours after it was issued');
+    expect(notice.stdout).toBe('');
+
+    const timed = reviewPolicyFixture();
+    timed.emergency();
+    const unsent = fixtureRecord(timed);
+    const readDone = Math.floor(Date.now() / 1000) + 2;
+    const timedRead = timed.waitBefore(lastRead, readDone);
+    const sent = runStep(timed, JSON.stringify(unsent), recordDigest(unsent));
+    expect(timedRead()).toBe(true);
+    expect(sent.status, sent.stderr).toBe(0);
+    expect(Date.parse(sent.record?.noticeSentAt ?? '')).toBeGreaterThanOrEqual(readDone * 1000);
+
+    const checked = lapsing();
+    const checkRead = checked.fixture.waitBefore(lastRead, 0, checked.expired);
+    const check = checked.fixture.spawn('scripts/ci/emergency-incident.ts', {
+      STENDAR_EMERGENCY_INCIDENT: JSON.stringify(checked.opened.incident),
+    });
+    expect(checkRead()).toBe(true);
+    expect(check.status, check.stdout).toBe(1);
+    expect(check.stderr).toContain('four hours after it was issued');
+    expect(check.stdout).toBe('');
+  }, 120_000);
+
   it('keeps the private audit link through write, readback and restart', () => {
     const fixture = reviewPolicyFixture();
     fixture.emergency();
@@ -676,15 +723,31 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
         [shape, settled.record?.landedCommit, settled.record?.landing],
         settled.stderr,
       ).toEqual([shape, landing.commit, outcome]);
+      const kept = settled.record;
+      if (kept)
+        for (const stored of (['covered', 'unverified', 'superseded'] as const).filter(
+          (wrong) => wrong !== outcome,
+        )) {
+          const miscounted = { ...kept, landing: stored };
+          const restarted = runStep(other, JSON.stringify(miscounted), recordDigest(miscounted));
+          expect([shape, stored, restarted.status]).toEqual([shape, stored, 1]);
+          expect(restarted.stderr).toContain(
+            `The private audit record says PR 7 landed as ${landingWords[stored]}, but GitHub and this checkout now show ${landingWords[outcome]}`,
+          );
+          expect(restarted.stdout).toBe('');
+        }
       if (outcome === 'covered')
         expect(settled.stdout).toContain(
           `Complete the normal independent review of ${other.base}..${other.head} within 24 hours`,
         );
-      else if (outcome === 'unverified')
+      else if (outcome === 'unverified') {
         expect(settled.stdout).toContain(
           `Complete the normal independent review of what landed, ${other.base}..${landing.commit}, within 24 hours`,
         );
-      else {
+        expect(settled.stdout).toContain(
+          'so its use is not confirmed and this review is owed as a precaution',
+        );
+      } else {
         expect(settled.stdout).toContain(
           `Nothing is due now. PR 7 landed as ${landing.commit}, a different head from the one this exception covered.`,
         );
@@ -705,15 +768,42 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     const unused = fixtureRecord(lapsed, issuedAt - 10 * 60 * 1000);
     const late = land(lapsed);
     const recorded = runStep(lapsed, JSON.stringify(unused), recordDigest(unused));
-    expect(recorded.stdout, recorded.stderr).toContain('Emergency review exception used.');
+    expect(recorded.stdout, recorded.stderr).toContain(
+      'Emergency review exception use not confirmed. A retrospective review of what landed is owed as a precaution.',
+    );
+    expect(recorded.stdout).not.toContain('Emergency review exception used.');
     expect(recorded.stdout).toContain(
-      `Landed: ${late.commit} at ${late.mergedAt}, the change this exception covered`,
+      `Landed: ${late.commit} at ${late.mergedAt}, the change this exception covered, after the exception expired at ${unused.authorization.expiresAt}`,
     );
     const after = runStep(lapsed, recorded.json ?? '', recorded.digest ?? '');
     expect(after.stdout).toContain(
       `Complete the normal independent review of ${lapsed.base}..${lapsed.head} within 24 hours`,
     );
+    expect(after.stdout).toContain(
+      `expired at ${unused.authorization.expiresAt}, so its use is not confirmed and this review is owed as a precaution`,
+    );
     expect(after.record?.landing).toBe('covered');
+
+    const doubtful = reviewPolicyFixture();
+    doubtful.emergency();
+    const undecided = fixtureRecord(doubtful);
+    const odd = land(doubtful, { tree: doubtful.git('rev-parse', `${doubtful.base}^{tree}`) });
+    const told = runStep(doubtful, JSON.stringify(undecided), recordDigest(undecided));
+    expect(told.stdout, told.stderr).toContain(
+      'Emergency review exception use not confirmed. A retrospective review of what landed is owed as a precaution.',
+    );
+    expect(told.stdout).not.toContain('Emergency review exception used.');
+    expect(told.stdout).toContain(
+      `Landed: ${odd.commit} at ${odd.mergedAt}, the covered head, but the landed tree was not shown to be the covered change`,
+    );
+    const owed = runStep(doubtful, told.json ?? '', told.digest ?? '');
+    expect(owed.record?.landing).toBe('unverified');
+    expect(owed.stdout).toContain(
+      `Complete the normal independent review of what landed, ${doubtful.base}..${odd.commit}, within 24 hours`,
+    );
+    expect(owed.stdout).toContain(
+      'so its use is not confirmed and this review is owed as a precaution',
+    );
 
     const before = reviewPolicyFixture();
     const priorIssue = Date.now() - hour;

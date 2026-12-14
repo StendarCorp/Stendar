@@ -6,6 +6,7 @@ import {
   newestEmergencyRun,
   readLiveComparison,
   requireExactComparison,
+  readEvidence,
   requireUnexpired,
   verifyEmergency,
 } from './emergency-evidence.ts';
@@ -186,18 +187,36 @@ const landingText: Record<Landing, string> = {
   superseded: 'a different head from the one this exception covered',
 };
 
-function landingLine({ mergedAt, landedCommit, landing }: AuditRecord) {
+const noticeHeadline: Record<Landing | 'unmerged', string> = {
+  unmerged: 'Emergency review exception used.',
+  covered: 'Emergency review exception used.',
+  unverified:
+    'Emergency review exception use not confirmed. A retrospective review of what landed is owed as a precaution.',
+  superseded: 'Emergency review exception recorded, but not used for what landed.',
+};
+
+const mergedAfterExpiry = ({ mergedAt, authorization }: AuditRecord) =>
+  mergedAt !== undefined && utcInstant(mergedAt) >= utcInstant(authorization.expiresAt);
+
+function headline(record: AuditRecord) {
+  if (record.landing === 'covered' && mergedAfterExpiry(record)) return noticeHeadline.unverified;
+  return noticeHeadline[record.landing ?? 'unmerged'];
+}
+
+function landingLine(record: AuditRecord) {
+  const { mergedAt, landedCommit, landing, authorization } = record;
   if (mergedAt === undefined || landedCommit === undefined || landing === undefined) return [];
-  return [`Landed: ${landedCommit} at ${mergedAt}, ${landingText[landing]}`];
+  const late = mergedAfterExpiry(record)
+    ? `, after the exception expired at ${authorization.expiresAt}`
+    : '';
+  return [`Landed: ${landedCommit} at ${mergedAt}, ${landingText[landing]}${late}`];
 }
 
 function ownerNotice(record: AuditRecord) {
   const { incident, authorization } = record;
   const outage = authorization.reviewOutage ? ' with a review outage' : '';
   return [
-    record.landing === undefined || owesRetrospective(record.landing)
-      ? 'Emergency review exception used.'
-      : 'Emergency review exception recorded, but not used for what landed.',
+    headline(record),
     `Declared invoker: ${incident.invoker} (${authorization.declaredActor}, GitHub ${authorization.githubActor})`,
     `Reason: ${authorization.reason}${outage}`,
     `PR: ${authorization.repository} PR ${authorization.pullRequest}, ${authorization.base}..${authorization.head}`,
@@ -375,7 +394,14 @@ export function advanceRecord(
         linkedTo: incident.ticket,
         private: true,
         title: `Retrospective review for ${subject}`,
-        body: `Complete the normal independent review of ${record.landing === 'covered' ? `${authorization.base}..${authorization.head}` : `what landed, ${authorization.base}..${String(record.landedCommit)},`} within 24 hours of the merge at ${record.mergedAt}. Authorization run ${authorization.run} deferred it for ${authorization.reason}. Include any exemption rationale.`,
+        body:
+          record.landing === 'covered'
+            ? `Complete the normal independent review of ${authorization.base}..${authorization.head} within 24 hours of the merge at ${record.mergedAt}. ${
+                mergedAfterExpiry(record)
+                  ? `It merged after authorization run ${authorization.run} for ${authorization.reason} expired at ${authorization.expiresAt}, so its use is not confirmed and this review is owed as a precaution.`
+                  : `Authorization run ${authorization.run} deferred it for ${authorization.reason}.`
+              } Include any exemption rationale.`
+            : `Complete the normal independent review of what landed, ${authorization.base}..${String(record.landedCommit)}, within 24 hours of the merge at ${record.mergedAt}. The landed tree was not shown to be the change authorization run ${authorization.run} covered for ${authorization.reason}, so its use is not confirmed and this review is owed as a precaution. Include any exemption rationale.`,
       },
     },
   };
@@ -424,37 +450,26 @@ function emergencyFixProof(
   );
 }
 
-function checkCurrent(
-  cwd: string,
-  policy: string,
-  authorization: EmergencyAuthorization,
-  now: number,
-) {
+function readCurrent(cwd: string, policy: string, authorization: EmergencyAuthorization) {
   const live = readLiveComparison(authorization.repository, authorization.pullRequest);
   if (live.main !== policy)
     throw new Error(
       `This checkout is at ${policy}, but main is at ${live.main}. Run the check from a fresh checkout of main`,
     );
   requireExactComparison({ authorization, live, base: live.main, queued: false, cwd, policy });
-  requireUnexpired(authorization, now);
   return live;
 }
 
-function confirmEligible(
-  cwd: string,
-  policy: string,
-  authorization: EmergencyAuthorization,
-  now: number,
-) {
+function readEligible(cwd: string, policy: string, authorization: EmergencyAuthorization) {
   const { repository: repo, pullRequest } = authorization;
   if (fieldOf(newestEmergencyRun(repo, pullRequest), 'id') !== authorization.run)
     throw new Error('Emergency exception changed during the private incident check');
-  const current = verifyEmergency({ repo, pullRequest, policy, cwd, now });
+  const current = verifyEmergency({ repo, pullRequest, policy, cwd });
   if (!isDeepStrictEqual(current, authorization))
     throw new Error(
       `The emergency exception from run ${authorization.run} no longer matches the one this record holds`,
     );
-  return checkCurrent(cwd, policy, authorization, now);
+  return readCurrent(cwd, policy, authorization);
 }
 
 function treeOf(cwd: string, revision: string) {
@@ -547,17 +562,16 @@ function landed(cwd: string, policy: string, record: AuditRecord): IncidentFacts
     );
   if (!gitTest(cwd, 'merge-base', '--is-ancestor', commit, main))
     throw new Error(`PR ${pullRequest} landed as ${commit}, which is not on main at ${main}`);
-  if (record.landing !== undefined)
-    return { mergedAt: merged, landedCommit: commit, landing: record.landing };
   if (utcInstant(merged) < utcInstant(issuedAt))
     throw new Error(
       `PR ${pullRequest} merged at ${merged}, before authorization run ${run} was issued, so it never used this exception. Close the incident without a retrospective`,
     );
-  return {
-    mergedAt: merged,
-    landedCommit: commit,
-    landing: classify(cwd, record.authorization, { commit, head }),
-  };
+  const landing = classify(cwd, record.authorization, { commit, head });
+  if (record.landing !== undefined && record.landing !== landing)
+    throw new Error(
+      `The private audit record says PR ${pullRequest} landed as ${landingText[record.landing]}, but GitHub and this checkout now show ${landingText[landing]}`,
+    );
+  return { mergedAt: merged, landedCommit: commit, landing };
 }
 
 function step(env: NodeJS.ProcessEnv) {
@@ -571,10 +585,13 @@ function step(env: NodeJS.ProcessEnv) {
   };
   const cwd = process.cwd();
   const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
-  const landing = landed(cwd, policy, stored);
-  const now = Date.now();
-  if (stored.noticeSentAt === undefined && landing === undefined)
-    confirmEligible(cwd, policy, stored.authorization, now);
+  const beforeNotice = stored.noticeSentAt === undefined;
+  const { evidence: landing, at } = readEvidence(() => {
+    const merged = landed(cwd, policy, stored);
+    if (beforeNotice && merged === undefined) readEligible(cwd, policy, stored.authorization);
+    return merged;
+  });
+  if (beforeNotice && landing === undefined) requireUnexpired(stored.authorization, at);
   const { record, action } = advanceRecord(
     stored,
     {
@@ -582,7 +599,7 @@ function step(env: NodeJS.ProcessEnv) {
       followUp: fact('STENDAR_EMERGENCY_FOLLOW_UP'),
       reviewedAt: fact('STENDAR_EMERGENCY_REVIEWED_AT'),
     },
-    now,
+    at,
   );
   return `${instructions(record, action)}\n\n${printRecord(record)}\n`;
 }
@@ -591,19 +608,26 @@ function check() {
   const incident = parseIncident(JSON.parse(process.env.STENDAR_EMERGENCY_INCIDENT ?? 'null'));
   const cwd = process.cwd();
   const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
-  const authorization = verifyEmergency({
-    repo: incident.repository,
-    pullRequest: incident.pullRequest,
-    policy,
-    cwd,
-    now: Date.now(),
+  const before = readEvidence(() => {
+    const authorization = verifyEmergency({
+      repo: incident.repository,
+      pullRequest: incident.pullRequest,
+      policy,
+      cwd,
+    });
+    return { authorization, live: readCurrent(cwd, policy, authorization) };
   });
+  const { authorization } = before.evidence;
+  requireUnexpired(authorization, before.at);
   const record = auditRecord(linkIncident(incident, authorization));
-  const before = checkCurrent(cwd, policy, authorization, Date.now());
   const proof = emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
-  const after = confirmEligible(cwd, policy, authorization, Date.now());
-  if (after.head !== before.head || after.main !== before.main)
+  const after = readEvidence(() => readEligible(cwd, policy, authorization));
+  if (
+    after.evidence.head !== before.evidence.live.head ||
+    after.evidence.main !== before.evidence.live.main
+  )
     throw new Error('The PR or main moved during the private incident check');
+  requireUnexpired(authorization, after.at);
   process.stdout.write(
     `${describeAuthorization(authorization)}. Fix proof: ${proof}.\n\nRun the step command with this record to get the notice.\n\n${printRecord(record)}\n`,
   );

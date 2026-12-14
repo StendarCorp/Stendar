@@ -66,9 +66,8 @@ export function verifyEmergency(input: {
   readonly pullRequest: number;
   readonly policy: string;
   readonly cwd: string;
-  readonly now: number;
 }): EmergencyAuthorization {
-  const { repo, pullRequest, policy, cwd, now } = input;
+  const { repo, pullRequest, policy, cwd } = input;
   const run = newestEmergencyRun(repo, pullRequest);
   const id = fieldOf(run, 'id');
   const actor = fieldOf(fieldOf(run, 'actor'), 'login');
@@ -125,11 +124,22 @@ export function verifyEmergency(input: {
     utcInstant(authorization.issuedAt) !== created
   )
     throw new Error(`The authorization from emergency run ${id} does not match its GitHub run`);
-  requireUnexpired(authorization, now);
   return authorization;
 }
 
-export function requireUnexpired(authorization: EmergencyAuthorization, now: number) {
+declare const readAfterEvidence: unique symbol;
+
+export type EvidenceTime = number & { readonly [readAfterEvidence]: true };
+
+export function readEvidence<Evidence>(read: () => Evidence): {
+  readonly evidence: Evidence;
+  readonly at: EvidenceTime;
+} {
+  const evidence = read();
+  return { evidence, at: Date.now() as EvidenceTime };
+}
+
+export function requireUnexpired(authorization: EmergencyAuthorization, now: EvidenceTime) {
   const issued = utcInstant(authorization.issuedAt);
   if (!(issued <= now && now < issued + emergencyLifetime))
     throw new Error(

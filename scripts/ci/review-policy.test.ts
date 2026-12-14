@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
 import { judgeWorkflow, passed, refused, reviewPolicyFixture } from './review-policy-fixture.ts';
+import type { EvidenceTime } from './emergency-evidence.ts';
 import { confirmJudged, type JudgedState } from './review-policy.ts';
 
 const hour = 60 * 60 * 1000;
@@ -262,11 +263,16 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
   });
 
   it('checks the deadline and identity again before it reports coverage', () => {
-    expect(() => confirmJudged(judged, judged, authorization, issued + 4 * hour - 1)).not.toThrow();
-    expect(() => confirmJudged(judged, judged, authorization, issued + 4 * hour)).toThrow(
+    const readAt = (time: number) => time as EvidenceTime;
+    expect(() =>
+      confirmJudged(judged, judged, authorization, readAt(issued + 4 * hour - 1)),
+    ).not.toThrow();
+    expect(() => confirmJudged(judged, judged, authorization, readAt(issued + 4 * hour))).toThrow(
       'four hours after it was issued',
     );
-    expect(() => confirmJudged(judged, judged, authorization, issued - 1)).toThrow('expired');
+    expect(() => confirmJudged(judged, judged, authorization, readAt(issued - 1))).toThrow(
+      'expired',
+    );
     for (const [current, reason] of [
       [{ ...judged, emergency: 41 }, 'Emergency exception changed'],
       [{ ...judged, emergency: undefined }, 'Emergency exception changed'],
@@ -275,11 +281,28 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       [{ ...judged, merged: true }, 'The PR merged'],
       [{ ...judged, main: sha('c') }, 'Main moved'],
     ] as const)
-      expect(() => confirmJudged(judged, current, authorization, issued + hour)).toThrow(reason);
+      expect(() => confirmJudged(judged, current, authorization, readAt(issued + hour))).toThrow(
+        reason,
+      );
     const queued = { ...judged, main: undefined, record: 3, emergency: undefined };
     expect(() =>
-      confirmJudged(queued, { ...queued, main: sha('c'), emergency: 41 }, undefined, 0),
+      confirmJudged(queued, { ...queued, main: sha('c'), emergency: 41 }, undefined, readAt(0)),
     ).not.toThrow();
+  });
+
+  it('refuses an exception that expires while the last evidence is read', () => {
+    const lapsing = reviewPolicyFixture();
+    const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + 8;
+    lapsing.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
+    const lastRead = lapsing.waitBefore(
+      'actions/artifacts/40/zip',
+      0,
+      issuedSeconds + 4 * 60 * 60 + 1,
+    );
+    const outcome = refused(lapsing.admission());
+    expect(lastRead()).toBe(true);
+    expect(outcome).toContain('four hours after it was issued');
+    expect(outcome).not.toContain('Emergency exception for PR 7');
   });
 
   it('carries a review to a later queue base but never an emergency', () => {
