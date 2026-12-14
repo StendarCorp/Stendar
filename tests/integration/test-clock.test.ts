@@ -27,13 +27,8 @@ import { Clock, Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
 import { isolatedChildEnvironment, testClockProjectProblem } from '../isolated-home.ts';
-import {
-  anchorTestClock,
-  systemNow,
-  testClockLead,
-  testClockOffset,
-  testClockOption,
-} from '../test-clock.ts';
+import { anchorTestClock, testClockOption } from '../test-clock-option.ts';
+import { systemNow, testClockLead, testClockOffset } from '../test-clock.ts';
 
 const dayMilliseconds = 86_400_000;
 
@@ -48,6 +43,7 @@ const helperRoot = (cli: string): string => {
     '.nvmrc',
     'package.json',
     'tests/test-clock.ts',
+    'tests/test-clock-option.ts',
     'tests/test-clock-preload.ts',
   ]) {
     cpSync(path.join(repositoryRoot, file), path.join(root, file), { recursive: true });

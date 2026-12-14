@@ -1,10 +1,12 @@
 import { createRequire, registerHooks, syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import {
+  testClockPreload,
+  withTestClock,
+  withoutTestClock,
+  anchorTestClock,
+} from './test-clock-option.ts';
 
 export const testClockLead = 3653 * 86_400_000;
-
-const testClockPreload = fileURLToPath(new URL('test-clock-preload.ts', import.meta.url));
-export const testClockOption = `--require=${JSON.stringify(testClockPreload)}`;
 
 const systemNowKey = Symbol.for('stendar.test-clock.system-now');
 const offsetKey = Symbol.for('stendar.test-clock.offset');
@@ -18,28 +20,6 @@ export const systemNow = (): number => {
   const read: unknown = Reflect.get(Date, systemNowKey);
   const now: unknown = typeof read === 'function' ? Reflect.apply(read, undefined, []) : undefined;
   return typeof now === 'number' ? now : Date.now();
-};
-
-const withoutTestClock = (nodeOptions: string | undefined): string =>
-  (nodeOptions ?? '')
-    .split(testClockOption)
-    .map((part) => part.trim())
-    .filter((part) => part !== '')
-    .join(' ');
-
-const withTestClock = (nodeOptions: string | undefined): string =>
-  [withoutTestClock(nodeOptions), testClockOption].filter((part) => part !== '').join(' ');
-
-export const anchorTestClock = (env: NodeJS.ProcessEnv): (() => void) => {
-  const original = env.NODE_OPTIONS;
-  env.NODE_OPTIONS = withTestClock(original);
-  return () => {
-    if (original === undefined) {
-      delete env.NODE_OPTIONS;
-    } else {
-      env.NODE_OPTIONS = original;
-    }
-  };
 };
 
 const withClockPairs = (pairs: readonly unknown[]): readonly unknown[] => {
