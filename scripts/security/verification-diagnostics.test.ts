@@ -211,7 +211,7 @@ describe('CI verifier failure messages', () => {
     return { raw, summary: sanitizeVerifierSummary(raw, catalog) };
   };
   const supportSource = [
-    "export const reasonSeparator = '; ';",
+    "const reasonSeparator = '; ';",
     'export const verdict = (id: string, f: string[]) => ({ id, f });',
     '',
   ].join('\n');

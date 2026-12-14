@@ -83,7 +83,7 @@ export function passed(id: string): InvariantResult {
   return { id, status: 'passed' };
 }
 
-export const reasonSeparator = '; ';
+const reasonSeparator = '; ';
 
 export function reasonsDetail(reasons: readonly string[]): string {
   return reasons.join(reasonSeparator);
