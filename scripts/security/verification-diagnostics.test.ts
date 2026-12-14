@@ -190,44 +190,57 @@ describe('CI verifier failure messages', () => {
     }
     return pathToFileURL(`${root}/`);
   };
-  const failedSummary = (detail: string) => {
+  const failedSummary = (details: Readonly<Record<string, string>>) => {
     const raw = {
       schemaVersion: 1,
       result: 'failed',
       scenarios: [
         {
           name: 'daemon-and-doctor',
-          invariants: [
-            { id: 'daemon-isolated-startup', status: 'passed', detail: 'PRIVATE_CANARY' },
-            { id: 'daemon-tls-liveness', status: 'failed', detail },
-          ],
+          invariants: ['daemon-isolated-startup', 'daemon-tls-liveness'].map((id) => {
+            const detail = details[id];
+            return detail === undefined
+              ? { id, status: 'passed', detail: 'PRIVATE_CANARY' }
+              : { id, status: 'failed', detail };
+          }),
         },
       ],
       skipped: [],
     };
     return { raw, summary: sanitizeVerifierSummary(raw, catalog) };
   };
+  const scenarioFile = (...lines: string[]) =>
+    [
+      "import { verdict } from '../support.js';",
+      ...lines,
+      "export const startup = (f: string[]) => verdict('daemon-isolated-startup', f);",
+      "export const liveness = (f: string[]) => verdict('daemon-tls-liveness', f);",
+      '',
+    ].join('\n');
+  const expectNoRunValues = (failures: unknown) => {
+    expect(JSON.stringify(failures)).not.toContain('PRIVATE_CANARY');
+  };
 
   it('names each failed check by the message written in the verifier source, never by the values the run filled in', async () => {
     const messages = await loadFailureMessages(
       sourceTree({
-        'scenarios/conflict.ts': [
+        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'scenarios/conflict.ts': scenarioFile(
           'export const reason = (x: string) => `status reported the conflict ${x}, expected webhook_set`;',
           "export const edited = 'the notice with buttons was not edited to remove them';",
           'export const replaced = (k: string, e: number) => `token replace ended ${k} with exit ${e}; expected replaced`;',
           'export const vague = (x: string) => `${x}: ${x}`;',
-          '',
-        ].join('\n'),
+        ),
       }),
     );
-    const { raw, summary } = failedSummary(
-      [
+    const { raw, summary } = failedSummary({
+      'daemon-tls-liveness': [
         'status reported the conflict PRIVATE_CANARY, expected webhook_set',
         'token replace ended PRIVATE_CANARY with exit 1; expected replaced',
         'PRIVATE_CANARY: PRIVATE_CANARY',
         'the notice with buttons was not edited to remove them',
       ].join('; '),
-    );
+    });
 
     const failures = describeFailures(raw, summary, messages);
 
@@ -235,24 +248,153 @@ describe('CI verifier failure messages', () => {
       {
         id: 'daemon-tls-liveness',
         checks: [
-          'status reported the conflict ${x}, expected webhook_set',
-          'token replace ended ${k} with exit ${e}; expected replaced',
+          'status reported the conflict …, expected webhook_set',
+          'token replace ended … with exit …; expected replaced',
           'the notice with buttons was not edited to remove them',
         ],
         unmatched: 1,
       },
     ]);
-    expect(JSON.stringify(failures)).not.toContain('PRIVATE_CANARY');
+    expectNoRunValues(failures);
+  });
+
+  it('labels two checks that share one message shape under their own invariants without naming the operation of either', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'scenarios/decision.ts': scenarioFile(
+          'export const approved = (approve: { submits: number }) => `the venue recorded ${String(approve.submits)} submissions`;',
+          'export const repeated = (repeat: { submits: number }) => `the venue recorded ${String(repeat.submits)} submissions`;',
+        ),
+      }),
+    );
+    const { raw, summary } = failedSummary({
+      'daemon-isolated-startup': 'the venue recorded 2 submissions',
+      'daemon-tls-liveness': 'the venue recorded 3 submissions',
+    });
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      {
+        id: 'daemon-isolated-startup',
+        checks: ['the venue recorded … submissions'],
+        unmatched: 0,
+      },
+      { id: 'daemon-tls-liveness', checks: ['the venue recorded … submissions'], unmatched: 0 },
+    ]);
+    expect(JSON.stringify(failures)).not.toMatch(/approve|repeat|[23]/u);
+  });
+
+  it('does not guess between equally specific messages with different wording', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'scenarios/decision.ts': scenarioFile(
+          'export const one = (a: string) => `the approval for ${a} failed`;',
+          'export const two = (a: string) => `the approval ${a} for failed`;',
+        ),
+      }),
+    );
+    const { raw, summary } = failedSummary({
+      'daemon-tls-liveness': 'the approval for PRIVATE_CANARY for failed',
+    });
+
+    expect(describeFailures(raw, summary, messages)).toStrictEqual([
+      { id: 'daemon-tls-liveness', checks: [], unmatched: 1 },
+    ]);
+  });
+
+  it('reads messages only from the source that declares the invariant and the modules it imports', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': [
+          'export const verdict = (id: string, f: string[]) => ({ id, f });',
+          'export const waited = (label: string) => `${label} after the restart window`;',
+          '',
+        ].join('\n'),
+        'scenarios/card.ts': scenarioFile(
+          'export const card = (label: string, json: string) => `${label} card was ${json}`;',
+        ),
+        'scenarios/other.ts':
+          'export const other = (label: string, json: string) => `${label} card was ${json} after the restart`;\n',
+      }),
+    );
+    const { raw, summary } = failedSummary({
+      'daemon-isolated-startup': 'PRIVATE_CANARY after the restart window',
+      'daemon-tls-liveness': 'the first proposal card was PRIVATE_CANARY after the restart',
+    });
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      { id: 'daemon-isolated-startup', checks: ['… after the restart window'], unmatched: 0 },
+      { id: 'daemon-tls-liveness', checks: ['… card was …'], unmatched: 0 },
+    ]);
+    expectNoRunValues(failures);
+  });
+
+  it('keeps a single short reason and every separate reason in a joined detail', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'scenarios/card.ts': scenarioFile(
+          'export const card = (label: string, json: string) => `${label} card was ${json}`;',
+          'export const ended = (k: string) => `token replace ended ${k}`;',
+          "export const edited = 'the notice was not edited';",
+        ),
+      }),
+    );
+    const { raw, summary } = failedSummary({
+      'daemon-isolated-startup': 'the first proposal card was PRIVATE_CANARY',
+      'daemon-tls-liveness': [
+        'token replace ended PRIVATE_CANARY',
+        'PRIVATE_CANARY gave an unknown reason',
+        'the notice was not edited',
+        'the second proposal card was PRIVATE_CANARY',
+      ].join('; '),
+    });
+
+    const failures = describeFailures(raw, summary, messages);
+
+    expect(failures).toStrictEqual([
+      { id: 'daemon-isolated-startup', checks: ['… card was …'], unmatched: 0 },
+      {
+        id: 'daemon-tls-liveness',
+        checks: ['token replace ended …', 'the notice was not edited', '… card was …'],
+        unmatched: 1,
+      },
+    ]);
+    expectNoRunValues(failures);
   });
 
   it('counts a failure the verifier source never wrote as unmatched instead of publishing its text', async () => {
     const messages = await loadFailureMessages(
-      sourceTree({ 'runner.ts': "export const reached = 'not reached';\n" }),
+      sourceTree({
+        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'scenarios/card.ts': scenarioFile(),
+        'runner.ts': "export const reached = 'not reached';\n",
+      }),
     );
-    const { raw, summary } = failedSummary('PRIVATE_CANARY not reached');
+    const { raw, summary } = failedSummary({ 'daemon-tls-liveness': 'PRIVATE_CANARY not reached' });
 
     expect(describeFailures(raw, summary, messages)).toStrictEqual([
       { id: 'daemon-tls-liveness', checks: [], unmatched: 1 },
+    ]);
+  });
+
+  it('names a runner failure that applies to every invariant', async () => {
+    const messages = await loadFailureMessages(
+      sourceTree({
+        'support.ts': 'export const verdict = (id: string, f: string[]) => ({ id, f });\n',
+        'scenarios/card.ts': scenarioFile(),
+        'runner.ts': "export const unproved = 'invariant was not proved';\n",
+      }),
+    );
+    const { raw, summary } = failedSummary({ 'daemon-tls-liveness': 'invariant was not proved' });
+
+    expect(describeFailures(raw, summary, messages)).toStrictEqual([
+      { id: 'daemon-tls-liveness', checks: ['invariant was not proved'], unmatched: 0 },
     ]);
   });
 });
