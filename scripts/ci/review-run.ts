@@ -38,9 +38,30 @@ export function requireRun(run: unknown, repo: string, event: string, path: stri
   return { id, actor };
 }
 
+export type CoverageStopKind =
+  | 'missing'
+  | 'pending'
+  | 'failed'
+  | 'unreadable'
+  | 'old-request'
+  | 'stale'
+  | 'mismatch';
+
+export class CoverageStop extends Error {
+  readonly kind: CoverageStopKind;
+  readonly run: number | undefined;
+
+  constructor(kind: CoverageStopKind, message: string, run?: number) {
+    super(message);
+    this.kind = kind;
+    this.run = run;
+  }
+}
+
 export function latestRecord(listing: unknown, repo: string, pullRequest: number) {
   const runs = fieldOf(listing, 'workflow_runs');
-  if (!Array.isArray(runs)) throw new Error('Could not read review history');
+  if (!Array.isArray(runs))
+    throw new CoverageStop('unreadable', 'GitHub returned review history that could not be read');
   const matching: unknown[] = runs.filter(
     (run: unknown) => fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest,
   );
@@ -51,19 +72,25 @@ export function latestRecord(listing: unknown, repo: string, pullRequest: number
     ) ||
     new Set(numbers).size !== numbers.length
   )
-    throw new Error('Ambiguous review history');
+    throw new CoverageStop('unreadable', 'The review history is ambiguous');
   const [run] = matching.toSorted(
     (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
   );
   if (!run || fieldOf(run, 'head_branch') !== 'main')
-    throw new Error(
+    throw new CoverageStop(
+      'missing',
       `No recent review decision from main for PR ${pullRequest}. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand.`,
     );
   const conclusion = fieldOf(run, 'conclusion');
-  if (conclusion !== 'success')
-    throw new Error(
-      `The latest review decision run ${String(fieldOf(run, 'id'))} for PR ${pullRequest} ${fieldOf(run, 'status') === 'completed' ? `ended ${String(conclusion)}. Record a fresh decision with Observe review coverage at its current head` : 'has not finished. Wait for it to succeed, or record a fresh decision'}. An earlier decision never covers the PR in its place.`,
+  if (conclusion !== 'success') {
+    const id = fieldOf(run, 'id');
+    const finished = fieldOf(run, 'status') === 'completed';
+    throw new CoverageStop(
+      finished ? 'failed' : 'pending',
+      `The latest review decision run ${String(id)} for PR ${pullRequest} ${finished ? `ended ${String(conclusion)}. Record a fresh decision with Observe review coverage at its current head` : 'has not finished. Wait for it to finish, then check again'}. An earlier decision never covers the PR in its place.`,
+      typeof id === 'number' ? id : undefined,
     );
+  }
   return {
     ...requireRun(run, repo, 'workflow_dispatch', 'review-coverage.yml'),
     base: fieldOf(run, 'head_sha'),
