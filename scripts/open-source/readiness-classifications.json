@@ -85,6 +85,11 @@
     "reason": "Observes whether a recorded review covers the pull request and its merge candidate."
   },
   {
+    "path": ".github/workflows/review-handoff.yml",
+    "classification": "public",
+    "reason": "Checks, without changing anything, whether the latest recorded review decision covers a pull request before it is handed off for the queue."
+  },
+  {
     "path": ".github/workflows/review-policy.yml",
     "classification": "public",
     "reason": "Judges review coverage at queue admission and on each merge candidate with the policy from main."
