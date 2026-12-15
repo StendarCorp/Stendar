@@ -482,6 +482,7 @@ const withCeremonyListener = async (
     }),
     describe: () => undefined,
     invocationExecutionShape: () => undefined,
+    invocationOutcome: () => ({ kind: 'succeeded' as const }),
     invoke: async () => {
       throw new Error('invoke is not a ceremony');
     },

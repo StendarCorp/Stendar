@@ -2,6 +2,7 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  outcomesAlwaysSucceeded,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   type OperationDefinition,
@@ -43,6 +44,7 @@ const registry = makeOperationRegistry([
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
+      resultOutcomes: outcomesAlwaysSucceeded(),
       stateEffect: { kind: 'read' },
       authorityEffect: { kind: 'neither' },
       access: {
@@ -286,6 +288,7 @@ const recoverableOperation = (operationId: string) =>
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'durable', idempotencyKey: 'required', callerRequestId: 'required' },
+      resultOutcomes: outcomesAlwaysSucceeded(),
       stateEffect: { kind: 'inert-create' },
       authorityEffect: { kind: 'neither' },
       access: {
