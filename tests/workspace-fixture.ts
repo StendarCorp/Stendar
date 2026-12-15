@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 
 import { Schema } from 'effect';
 import { afterAll } from 'vitest';
@@ -108,22 +108,24 @@ export function withWorkspaceFixture<T>(
   fixture: WorkspaceFixture,
   use: (directory: string) => T,
 ): T {
+  using cleanup = new DisposableStack();
+  return use(writeFixture(fixture, cleanup));
+}
+
+function writeFixture(fixture: WorkspaceFixture, cleanup: DisposableStack): string {
   const root = workspaceRoot();
   const parent = resolve(root, fixture.parent);
   refuseOutsideCopy(root, parent, `parent ${fixture.parent}`);
   const directory = mkdtempSync(join(parent, 'fixture-'));
-  try {
-    for (const [name, source] of Object.entries(fixture.files)) {
-      const file = resolve(directory, name);
-      if (!within(directory, file))
-        throw new Error(`The fixture file ${name} resolves outside its fixture directory.`);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, source);
-    }
-    return use(directory);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
+  cleanup.defer(() => rmSync(directory, { recursive: true, force: true }));
+  for (const [name, source] of Object.entries(fixture.files)) {
+    const file = resolve(directory, name);
+    if (!within(directory, file))
+      throw new Error(`The fixture file ${name} resolves outside its fixture directory.`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, source);
   }
+  return directory;
 }
 
 const packageBin = Schema.decodeUnknownSync(
@@ -163,6 +165,40 @@ export function lintWorkspaceFixture(
       Object.keys(fixture.files).map((name) => relative(root, join(directory, name))),
     );
   });
+}
+
+const lintReport = Schema.decodeUnknownSync(
+  Schema.Struct({
+    number_of_files: Schema.Number,
+    diagnostics: Schema.Array(
+      Schema.Struct({
+        filename: Schema.String,
+        severity: Schema.Literal('error'),
+        code: Schema.String,
+      }),
+    ),
+  }),
+);
+
+export function lintWorkspaceCases(parent: string, name: string, sources: readonly string[]) {
+  using cleanup = new DisposableStack();
+  const root = workspaceRoot();
+  const files = sources.map((source) => {
+    const directory = writeFixture({ parent, files: { [name]: source } }, cleanup);
+    return relative(root, join(directory, name));
+  });
+  const result = runLint(root, 'lint', ['--format=json', ...files]);
+  if (!result.output.trimStart().startsWith('{')) throw new Error(result.output);
+  const report = lintReport(JSON.parse(result.output));
+  if (report.number_of_files !== files.length)
+    throw new Error(`Expected Oxlint to check ${files.length} files, got ${result.output}`);
+  const errors = files.map((file) =>
+    report.diagnostics
+      .filter((entry) => normalize(entry.filename) === file)
+      .map((entry) => entry.code)
+      .join('\n'),
+  );
+  return { ...result, errors };
 }
 
 export function lintAsWorkspaceFile(replacement: {

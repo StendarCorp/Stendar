@@ -1012,7 +1012,11 @@ jobs:
 
   integration-test:
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.scope.result == 'success') }}
-    name: Integration tests (ubuntu-latest)
+    name: Integration tests (ubuntu-latest, ${{ matrix.shard }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     needs: scope
     runs-on: ubuntu-latest
     permissions:
@@ -1074,7 +1078,7 @@ jobs:
         run: corepack pnpm turbo build
 
       - name: Run integration contracts and mock money paths
-        run: corepack pnpm turbo run test:integration
+        run: corepack pnpm turbo run test:integration -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 40
