@@ -15,15 +15,34 @@ The beta supports five AI clients: Claude Code, Codex CLI, Cursor, Claude Deskto
 
 Use `codex` for both Codex CLI and the ChatGPT desktop app, which reads Codex's configuration, so one entry serves both.
 
-| Client              | Setup name       | On Linux, setup                                                   | Windows file                                  |
-| ------------------- | ---------------- | ----------------------------------------------------------------- | --------------------------------------------- |
-| Claude Code         | `claude-code`    | Runs `claude mcp add --scope user`, which writes `~/.claude.json` | `%USERPROFILE%\.claude.json`                  |
-| Codex CLI           | `codex`          | Runs `codex mcp add`, which writes `~/.codex/config.toml`         | `%USERPROFILE%\.codex\config.toml`            |
-| ChatGPT desktop app | `codex`          | Has no Linux app to set up                                        | Shares Codex's `config.toml`                  |
-| Claude Desktop      | `claude-desktop` | Prints the entry for `claude_desktop_config.json`                 | `%APPDATA%\Claude\claude_desktop_config.json` |
-| Cursor              | `cursor`         | Writes `~/.cursor/mcp.json`                                       | `%USERPROFILE%\.cursor\mcp.json`              |
+| Client              | Setup name       | On Linux, setup                                                   | Windows file                                                       |
+| ------------------- | ---------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Claude Code         | `claude-code`    | Runs `claude mcp add --scope user`, which writes `~/.claude.json` | `%USERPROFILE%\.claude.json`                                       |
+| Codex CLI           | `codex`          | Runs `codex mcp add`, which writes `~/.codex/config.toml`         | `%USERPROFILE%\.codex\config.toml`                                 |
+| ChatGPT desktop app | `codex`          | Has no Linux app to set up                                        | Shares Codex's `config.toml`                                       |
+| Claude Desktop      | `claude-desktop` | Prints the entry for `claude_desktop_config.json`                 | [Depends on the build](#find-claude_desktop_configjson-on-windows) |
+| Cursor              | `cursor`         | Writes `~/.cursor/mcp.json`                                       | `%USERPROFILE%\.cursor\mcp.json`                                   |
 
-Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor or reload its MCP servers. `CLAUDE_CONFIG_DIR` moves Claude Code's `.claude.json`, and `CODEX_HOME` moves Codex's configuration directory, when you set them. Anthropic's Claude Desktop documentation names no Linux folder for its file, so setup prints the entry for Claude Desktop and changes no file. The Microsoft Store build of Claude Desktop on Windows reads `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\claude_desktop_config.json` instead, so check which file your build reads.
+Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor or reload its MCP servers. `CLAUDE_CONFIG_DIR` moves Claude Code's `.claude.json`, and `CODEX_HOME` moves Codex's configuration directory, when you set them. Anthropic's Claude Desktop documentation names no Linux folder for its file, so setup prints the entry for Claude Desktop and changes no file.
+
+### Find `claude_desktop_config.json` on Windows
+
+Claude Desktop on Windows reads `claude_desktop_config.json` from a folder that depends on its build, and it has moved that folder between builds. Find the file the running app reads before you add the entry. Under WSL and with `--ssh`, `stendar mcp setup claude-desktop` prints these steps after the entry.
+
+1. While Claude Desktop runs, show its command line in PowerShell:
+
+   ```powershell
+   Get-CimInstance Win32_Process -Filter "Name = 'Claude.exe'" | Select-Object -ExpandProperty CommandLine
+   ```
+
+2. Find the folder:
+   - When a command line has `--user-data-dir` followed by a folder, Claude Desktop reads `claude_desktop_config.json` in that folder. Microsoft Store builds that moved their data, such as build 4.4212.0.0, use `%LOCALAPPDATA%\Claude-Data\claude_<id>`.
+   - Otherwise it reads `%APPDATA%\Claude\claude_desktop_config.json`, the file that Anthropic's guide names. Older Microsoft Store builds can read `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\claude_desktop_config.json` instead.
+   - Claude Desktop no longer reads a folder that holds a `.user-data-left` file. A Store build that moved its data leaves that file in its old folders.
+3. Quit Claude Desktop from its icon in the system tray. Closing its window can leave it running, and it can rewrite the file as it quits.
+4. Add the `stendar` entry to the file, then start Claude Desktop. Settings > Developer lists `stendar` once Claude Desktop reads the entry. If it does not, check the folder again.
+
+Settings > Developer > Edit Config opens the configuration file, as [Anthropic's guide to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers) describes. On some Microsoft Store builds it opened a file the app did not read, as [Claude Code issue 26073](https://github.com/anthropics/claude-code/issues/26073) reports, so check the command line too. [A comment on that issue](https://github.com/anthropics/claude-code/issues/26073#issuecomment-6868988457) reports the `Claude-Data` folder and the `.user-data-left` file on Microsoft Store build 4.4212.0.0.
 
 ### What the setup command changes
 

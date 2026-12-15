@@ -442,12 +442,19 @@ const configLocations = {
     windows: `%USERPROFILE%\\${cursorConfigInHome.join('\\')}`,
     ssh: `~/${cursorConfigInHome.join('/')}`,
   },
-  'claude-desktop': {
-    linux: 'claude_desktop_config.json',
-    windows: '%APPDATA%\\Claude\\claude_desktop_config.json',
-    ssh: 'claude_desktop_config.json',
-  },
 } as const;
+
+const claudeDesktopConfigFile = 'claude_desktop_config.json';
+
+const claudeDesktopWindowsFolders = [
+  'Claude Desktop on Windows reads claude_desktop_config.json from a folder that depends on its build:',
+  "- the folder after --user-data-dir in the running app's command line, such as %LOCALAPPDATA%\\Claude-Data\\claude_<id> on Microsoft Store builds that moved their data there;",
+  '- otherwise %APPDATA%\\Claude, or %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude on older Microsoft Store builds.',
+  'Claude Desktop no longer reads a folder that holds a .user-data-left file.',
+  'While Claude Desktop runs, this PowerShell command shows its command line:',
+  'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'" | Select-Object -ExpandProperty CommandLine',
+  'Quit Claude Desktop from its icon in the system tray before you edit the file, because it can rewrite the file as it quits. Start it again, and Settings > Developer lists stendar once it reads the entry.',
+];
 
 const formEntries = (
   client: McpClient,
@@ -479,7 +486,7 @@ const formEntries = (
         {
           form,
           format: 'json',
-          target: configLocations['claude-desktop'][form],
+          target: claudeDesktopConfigFile,
           text: mcpServersJson(server),
         },
       ];
@@ -638,7 +645,15 @@ const clientConfigLines = (
   entries: readonly ClientEntry[],
 ): readonly string[] => {
   const summary = clientConfigSummary(command.client, outcome);
-  if (outcome.kind !== 'written') return [...summary, ...entryLines(entries)];
+  if (outcome.kind !== 'written') {
+    const offLinux =
+      command.client === 'claude-desktop' && entries.some((entry) => entry.form !== 'linux');
+    return [
+      ...summary,
+      ...entryLines(entries),
+      ...(offLinux ? ['', ...claudeDesktopWindowsFolders] : []),
+    ];
+  }
   const windows = entries.filter((entry) => entry.form === 'windows');
   return windows.length === 0
     ? summary
