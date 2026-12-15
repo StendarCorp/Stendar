@@ -392,6 +392,30 @@ describe('a test run warms each browser up and starts it in a test group no othe
     );
   });
 
+  it('names the projects that schedule a browser test in the order the config declares them, whichever finds its files first', async () => {
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        'tests/browser.test.ts': headlessLauncher,
+        'tests/integration/vitest.config.ts': `export default {
+  test: {
+    projects: [
+      { test: { name: 'main', ${bothTimeouts}, include: ['tests/**/*.test.ts'] } },
+      { test: { name: 'browser', ${warmedUp}, ${bothTimeouts}, include: ['tests/browser.test.ts'], sequence: { groupOrder: 1 } } },
+    ],
+  },
+};
+`,
+        'tests/nested/busy.test.ts': 'export const busy = true;\n',
+      }),
+    );
+
+    expect(issues).toEqual([
+      'tests/integration/vitest.config.ts runs tests/browser.test.ts, which launches a browser, 2 times, in projects main, browser; include it in exactly one project, the one that warms the browser up.',
+      `tests/integration/vitest.config.ts project main runs tests/browser.test.ts, which launches a browser, without ${browserWarmUpSetup} in its test.globalSetup; add it, so the browser's one-off cold start on a fresh runner happens before any test's timeout starts.`,
+      'tests/integration/vitest.config.ts project main runs tests/browser.test.ts, which launches a browser, in the same test group as a test file that does not, such as tests/nested/busy.test.ts; move the browser tests into their own Vitest project with a sequence.groupOrder no other project shares, so the browser starts on a runner no other test is loading.',
+    ]);
+  });
+
   it('plans the run with only the variables the planner needs, not every variable of the process that checks', async () => {
     vi.stubEnv('STENDAR_PLANNER_SENTINEL', 'inert');
     const { issues } = await browserTestTimeoutIssues(

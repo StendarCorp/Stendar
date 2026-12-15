@@ -227,7 +227,16 @@ const planRun = async (repoRoot: string, root: string, config: string): Promise<
       relative(canonicalRoot, existsSync(file) ? realpathSync(file) : file)
         .split(sep)
         .join('/');
-    const specifications = await vitest.globTestSpecifications();
+    const declaredOrder = new Map(vitest.projects.map(({ name }, index) => [name, index]));
+    const positionOf = (name: string): number => declaredOrder.get(name) ?? declaredOrder.size;
+    const byCodeUnits = (left: string, right: string): number =>
+      Number(left > right) - Number(left < right);
+    const found = await vitest.globTestSpecifications();
+    const specifications = found.toSorted(
+      (left, right) =>
+        positionOf(left.project.name) - positionOf(right.project.name) ||
+        byCodeUnits(left.moduleId, right.moduleId),
+    );
     return specifications.map(({ moduleId, project }) => ({
       file: repositoryPath(moduleId),
       project: project.name,
