@@ -40,6 +40,11 @@
     "reason": "Code scanning."
   },
   {
+    "path": ".github/workflows/emergency-review.yml",
+    "classification": "public",
+    "reason": "Records an emergency exception that defers independent review, when dispatched on main."
+  },
+  {
     "path": ".github/workflows/merge-queue.yml",
     "classification": "public",
     "reason": "Puts a reviewed pull request into the merge queue when a maintainer dispatches it on main."
@@ -78,6 +83,11 @@
     "path": ".github/workflows/review-coverage.yml",
     "classification": "public",
     "reason": "Observes whether a recorded review covers the pull request and its merge candidate."
+  },
+  {
+    "path": ".github/workflows/review-policy.yml",
+    "classification": "public",
+    "reason": "Judges review coverage at queue admission and on each merge candidate with the policy from main."
   },
   {
     "path": ".github/workflows/supply-chain-ioc.yml",

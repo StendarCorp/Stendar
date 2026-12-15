@@ -3,28 +3,12 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkPlans } from './review-coverage-plans.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
-import { githubJson, readArtifact } from './review-artifacts.ts';
+import { githubJson } from './review-artifacts.ts';
 import { assessDecision, simulateEmergency, parseDecision } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
-import { checkCandidate, latestRecord, queueCandidate } from './review-run.ts';
-
-function currentRecord(repo: string, pullRequest: number) {
-  const path =
-    'repos/' +
-    repo +
-    '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
-  return latestRecord(githubJson(path), repo, pullRequest);
-}
-
-function loadRecord(repo: string, pullRequest: number) {
-  const record = currentRecord(repo, pullRequest);
-  const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
-  const decision = parseDecision(JSON.parse(raw.toString('utf8')));
-  if (decision.base !== record.base || decision.pullRequest !== pullRequest)
-    throw new Error('Decision does not match the recording workflow');
-  return { decision, actor: record.actor, recordId: record.id };
-}
+import { currentRecord, loadRecord } from './review-record.ts';
+import { checkCandidate, queueCandidate } from './review-run.ts';
 
 function required(key: string) {
   const value = process.env[key];
