@@ -22,6 +22,7 @@ import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/rep
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
+import { passed, refused, reviewPolicyFixture } from '../../scripts/ci/review-policy-fixture.ts';
 import { matching } from '../matchers.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
 
@@ -31,6 +32,8 @@ const nightlyWorkflow = 'nightly.yml';
 const stableWorkflow = 'release.yml';
 const mergeQueueWorkflow = 'merge-queue.yml';
 const reviewCoverageWorkflow = 'review-coverage.yml';
+const reviewPolicyWorkflow = 'review-policy.yml';
+const emergencyReviewWorkflow = 'emergency-review.yml';
 const releaseWorkflows = new Set([releaseBuildWorkflow, nightlyWorkflow, stableWorkflow]);
 const workflowDirectory = resolve(root, '.github/workflows');
 
@@ -401,8 +404,19 @@ describe('workflow security and required CI contracts', () => {
         ]);
         continue;
       }
-      if (file === mergeQueueWorkflow) {
+      if (file === mergeQueueWorkflow || file === emergencyReviewWorkflow) {
         expect(Object.keys(parseWorkflowTriggers(content))).toEqual(['workflow_dispatch']);
+        continue;
+      }
+      if (file === reviewPolicyWorkflow) {
+        const triggers = parseWorkflowTriggers(content);
+        expect(Object.keys(triggers).sort()).toEqual([
+          'merge_group',
+          'pull_request',
+          'workflow_call',
+        ]);
+        expect(triggers.merge_group).toEqual({ types: ['checks_requested'], branches: ['main'] });
+        expect(triggers.pull_request).toEqual({ branches: ['main'] });
         continue;
       }
       expect(content, file).toMatch(/^  workflow_dispatch:/m);
@@ -1819,7 +1833,7 @@ describe('nightly and stable release contracts', () => {
     const mainOnly = "github.ref == 'refs/heads/main'";
 
     expect(Object.keys(on)).toEqual(['workflow_dispatch']);
-    expect(Object.keys(jobs)).toEqual(['admit', 'enqueue', 'observe-review']);
+    expect(Object.keys(jobs)).toEqual(['admit', 'enqueue', 'observe-review', 'judge-review']);
     expect(jobs.admit?.if).toBe(mainOnly);
     expect(jobs.admit?.environment).toBeUndefined();
     expect(admission?.run).toBe('node scripts/ci/queue-admission.ts');
@@ -1837,6 +1851,204 @@ describe('nightly and stable release contracts', () => {
     expect(jobs.enqueue?.steps?.at(-1)?.env?.QUEUE_PULL_REQUEST_ID).toBe(
       '${{ needs.admit.outputs.pull-request-id }}',
     );
+  });
+
+  it('normal single and dual reviews', { timeout: 120_000 }, () => {
+    const single = reviewPolicyFixture();
+    for (const outcome of [single.admission(), single.candidate(single.queue())])
+      expect(refused(outcome)).toContain('No review decision is recorded for PR 7');
+    single.decide('primary-ready', single.reviewed);
+    expect(refused(single.admission())).toContain('No emergency exception applies either');
+    single.decide('primary-ready');
+    for (const outcome of [single.admission(), single.candidate(single.queue())]) {
+      const summary = passed(outcome);
+      expect(summary).toContain('Primary review reported ready');
+      expect(summary).toContain('required reviewers 1');
+    }
+
+    const dual = reviewPolicyFixture({ dual: true });
+    dual.decide('primary-ready');
+    for (const outcome of [dual.admission(), dual.candidate(dual.queue())])
+      expect(refused(outcome)).toContain('The second reviewer is still required');
+    dual.decide('both-ready');
+    for (const outcome of [dual.admission(), dual.candidate(dual.queue())]) {
+      const summary = passed(outcome);
+      expect(summary).toContain('Both reviewers reported ready');
+      expect(summary).toContain('required reviewers 2');
+    }
+  });
+
+  it('manual queue checks the candidate', { timeout: 120_000 }, () => {
+    const readOnly = {
+      contents: 'read',
+      actions: 'read',
+      'pull-requests': 'read',
+      checks: 'read',
+      statuses: 'read',
+    };
+    const call = parsedWorkflow(mergeQueueWorkflow).jobs['judge-review'];
+    expect(call?.uses).toBe(`./.github/workflows/${reviewPolicyWorkflow}`);
+    expect(call?.if).toBe("github.ref == 'refs/heads/main'");
+    expect(call?.needs).toBe('admit');
+    expect(call?.permissions).toEqual(readOnly);
+    expect(call?.with).toEqual({
+      'pull-request': '${{ fromJSON(inputs.pull-request) }}',
+      head: '${{ inputs.head }}',
+    });
+    expect(parsedWorkflow(mergeQueueWorkflow).jobs.enqueue?.needs).toBe('admit');
+    const policy = parsedWorkflow(reviewPolicyWorkflow);
+    expect(Object.keys(policy.on)).toContain('merge_group');
+    expect(Object.keys(policy.jobs)).toEqual(['judge']);
+    expect(policy.jobs.judge?.permissions).toEqual(readOnly);
+    expect(policy.jobs.judge?.['continue-on-error']).toBe(
+      "${{ github.event_name == 'workflow_dispatch' }}",
+    );
+
+    const fixture = reviewPolicyFixture();
+    fixture.decide('primary-ready');
+    passed(fixture.admission());
+    const group = fixture.queue({ advance: true });
+    expect(passed(fixture.candidate(group))).toContain(`queue ${group.next}..${group.candidate}`);
+    fixture.api('commits/' + group.candidate, {
+      sha: group.candidate,
+      parents: [{ sha: group.next }],
+      committer: { login: 'web-flow' },
+      commit: { verification: { verified: true }, tree: { sha: 'f'.repeat(40) } },
+    });
+    expect(refused(fixture.candidate(group))).toContain(
+      'differs from merging the reviewed head into the group base',
+    );
+    const mismatched = fixture.queue();
+    expect(
+      refused(
+        fixture.candidate(mismatched, { GROUP_BASE: fixture.original, GITHUB_SHA: 'e'.repeat(40) }),
+      ),
+    ).toContain('not confirmed');
+    const unplanned = fixture.queue();
+    fixture.api('actions/runs/5/jobs?per_page=100', {
+      jobs: [
+        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
+      ],
+    });
+    expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
+  });
+
+  it('proposed policy cannot replace protected policy', () => {
+    const { jobs } = parsedWorkflow(reviewPolicyWorkflow);
+    const steps = jobs.judge?.steps;
+    assert(steps);
+    const loadIndex = steps.findIndex((step) => step.name === 'Load only the protected policy');
+    const load = steps[loadIndex];
+    assert(load?.run);
+    expect(steps.slice(0, loadIndex).some((step) => /\bnode\b|\bpnpm\b/.test(step.run ?? ''))).toBe(
+      false,
+    );
+    const scripts = steps
+      .slice(loadIndex + 1)
+      .flatMap((step) => [...(step.run ?? '').matchAll(/\bnode (\S+\.ts)\b/g)])
+      .flatMap(([, script]) => (script ? [script] : []));
+    expect(scripts).toEqual([
+      'scripts/ci/install-corepack.ts',
+      'scripts/ci/review-policy.ts',
+      'scripts/ci/job-time-budget.ts',
+    ]);
+    for (const file of [reviewPolicyWorkflow, emergencyReviewWorkflow])
+      expect(workflow(file), file).not.toMatch(/\bvars\.|\bsecrets\.|STENDAR_EMERGENCY_REVIEW/);
+
+    const directory = mkdtempSync(join(tmpdir(), 'review-policy-load-'));
+    try {
+      const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH };
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=fixture',
+            '-c',
+            'user.email=fixture@localhost',
+            '-c',
+            'commit.gpgSign=false',
+            ...args,
+          ],
+          { cwd: directory, encoding: 'utf8', env },
+        ).trim();
+      const writeAll = (text: string) => {
+        for (const script of scripts) {
+          mkdirSync(join(directory, dirname(script)), { recursive: true });
+          writeFileSync(join(directory, script), text);
+        }
+      };
+      git('init', '-q');
+      writeFileSync(join(directory, 'README.md'), 'fixture\n');
+      git('add', '.');
+      git('commit', '-qm', 'before the policy');
+      const bare = git('rev-parse', 'HEAD');
+      writeAll('protected\n');
+      git('add', '.');
+      git('commit', '-qm', 'protected policy');
+      const main = git('rev-parse', 'HEAD');
+      git('switch', '-q', '-c', 'proposal');
+      writeAll('proposed\n');
+      git('add', '.');
+      git('commit', '-qm', 'proposed policy');
+      git('switch', '-q', '--detach', main);
+      git('merge', '-q', '--no-ff', '-m', 'pull request merge', 'proposal');
+      const pullRequest = git('rev-parse', 'HEAD');
+      const firstEntry = git('commit-tree', `${pullRequest}^{tree}`, '-p', main, '-m', 'entry');
+      const stacked = git(
+        'commit-tree',
+        `${pullRequest}^{tree}`,
+        '-p',
+        firstEntry,
+        '-m',
+        'stacked',
+      );
+      const run = (sha: string, mainAt = main) => {
+        const summary = join(directory, '.summary');
+        const githubEnv = join(directory, '.env');
+        writeFileSync(summary, '');
+        writeFileSync(githubEnv, '');
+        git('update-ref', 'refs/remotes/origin/main', mainAt);
+        git('switch', '-q', '--detach', '--force', sha);
+        const result = spawnSync('bash', ['-e', '-c', load.run ?? ''], {
+          cwd: directory,
+          encoding: 'utf8',
+          env: { ...env, GITHUB_SHA: sha, GITHUB_STEP_SUMMARY: summary, GITHUB_ENV: githubEnv },
+        });
+        return {
+          ...result,
+          summary: readFileSync(summary, 'utf8'),
+          environment: readFileSync(githubEnv, 'utf8'),
+          loaded: scripts.map((script) =>
+            existsSync(join(directory, script))
+              ? readFileSync(join(directory, script), 'utf8')
+              : '',
+          ),
+        };
+      };
+      for (const sha of [pullRequest, firstEntry, stacked]) {
+        const loaded = run(sha);
+        expect(loaded.status, loaded.stderr).toBe(0);
+        expect(git('rev-parse', 'HEAD')).toBe(main);
+        expect(loaded.loaded).toEqual(scripts.map(() => 'protected\n'));
+        expect(loaded.environment).toBe(`REVIEW_POLICY_SHA=${main}\n`);
+      }
+      const lacking = run(pullRequest, bare);
+      expect(lacking.status).not.toBe(0);
+      expect(lacking.stdout).toContain(`The protected policy ${bare} has no ${scripts[0]}`);
+      expect(lacking.summary).toContain('Review coverage is not confirmed');
+      expect(lacking.environment).toBe('');
+      git('switch', '-q', '--orphan', 'unrelated');
+      writeAll('proposed\n');
+      git('add', '.');
+      git('commit', '-qm', 'unrelated history');
+      const unrelated = run(git('rev-parse', 'HEAD'));
+      expect(unrelated.status).not.toBe(0);
+      expect(unrelated.summary).toContain('needs one common ancestor');
+      expect(unrelated.environment).toBe('');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('publishes a stable release only on a v tag push, through the stable-release environment', () => {
