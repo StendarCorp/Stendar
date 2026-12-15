@@ -72,6 +72,28 @@ const readLive = (repo: string, pullRequest: number): Comparison => ({
   head: headNow(repo, pullRequest),
 });
 
+function confirmComparison(
+  facts: HandoffFacts,
+  pullRequest: number,
+  expected: Comparison,
+  observed: Partial<Comparison>,
+  when: string,
+) {
+  const moved =
+    observed.head !== undefined && observed.head !== expected.head
+      ? `PR ${pullRequest} moved from ${expected.head} to ${observed.head}`
+      : observed.base !== undefined && observed.base !== expected.base
+        ? `Main moved from ${expected.base} to ${observed.base}`
+        : undefined;
+  if (!moved) return;
+  if (observed.base !== undefined && observed.head !== undefined)
+    facts.current = { base: observed.base, head: observed.head };
+  throw new CoverageStop(
+    'unconfirmed',
+    `${moved} ${when}, so the comparison for PR ${pullRequest} cannot be confirmed`,
+  );
+}
+
 const fromGitHub = (error: unknown) => error instanceof Error && 'stderr' in error;
 
 function loadRecord(repo: string, pullRequest: number, selected?: (run: number) => void) {
@@ -204,6 +226,8 @@ async function observe(facts: HandoffFacts) {
         : new Error(
             `The latest review decision for PR ${pullRequest} covers ${base}..${head}, not the expected ${required('GITHUB_SHA')}..${required('REVIEW_HEAD')}, so it is stale`,
           );
+  const expected: Comparison = { base, head };
+  if (live) confirmComparison(facts, pullRequest, expected, live, 'when the check started');
   if (verdict === 'emergency' && candidate && candidate.base !== base)
     throw new Error('Emergency approval cannot carry to a different base');
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
@@ -217,23 +241,29 @@ async function observe(facts: HandoffFacts) {
       `GitHub did not return queue admission facts for PR ${pullRequest} that could be read (${error instanceof Error ? error.message.replace(/\.$/, '') : 'unknown error'}), so its admission cannot be confirmed`,
     );
   }
-  if (live) {
-    const listed = liveSha(
+  if (live)
+    confirmComparison(
+      facts,
       pullRequest,
-      `head of PR ${pullRequest}`,
-      () => queueFacts.pullRequest.head,
+      expected,
+      {
+        head: liveSha(pullRequest, `head of PR ${pullRequest}`, () => queueFacts.pullRequest.head),
+      },
+      'during the check',
     );
-    if (listed !== head)
-      throw new Error(`PR ${pullRequest} moved from ${head} to ${listed} during the check`);
-  }
   const result = admit(request, queueFacts);
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
   if (record) confirmRecord(readHistory(repo, pullRequest), repo, record);
-  const after = live ? readLive(repo, pullRequest) : undefined;
-  if (after && after.head !== head)
-    throw new Error(`PR ${pullRequest} moved from ${head} to ${after.head} during the check`);
-  if ((after?.base ?? mainNow(repo, pullRequest)) !== (candidate?.base ?? base))
+  if (live)
+    confirmComparison(
+      facts,
+      pullRequest,
+      expected,
+      readLive(repo, pullRequest),
+      'during the check',
+    );
+  else if (mainNow(repo, pullRequest) !== (candidate?.base ?? base))
     throw new Error('Main moved during review coverage checks');
   const message =
     phase === 'record' && verdict === 'hold'
@@ -357,7 +387,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!(error instanceof Error)) throw error;
       if (error instanceof CoverageStop && error.run !== undefined) {
         if (!facts.decision) facts.decisionRun ??= error.run;
-        else if (error.run !== facts.decisionRun) facts.blockingRun = error.run;
+        else if (
+          error.run !== facts.decisionRun &&
+          (error.kind === 'pending' || error.kind === 'failed' || error.kind === 'changed')
+        )
+          facts.blockingRun = error.run;
       }
       const line = handoffReport(
         facts,

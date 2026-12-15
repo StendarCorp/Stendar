@@ -18,7 +18,7 @@ export function queueCandidate(ref: string, base: string, head: string, run: num
   return { pullRequest: Number(match[1]), base, head, run };
 }
 
-export function requireRun(run: unknown, repo: string, event: string, path: string) {
+function runIdentity(run: unknown, repo: string, event: string, path: string) {
   const id = fieldOf(run, 'id');
   const actor = fieldOf(fieldOf(run, 'actor'), 'login');
   if (
@@ -31,11 +31,17 @@ export function requireRun(run: unknown, repo: string, event: string, path: stri
     fieldOf(run, 'event') !== event ||
     fieldOf(run, 'run_attempt') !== 1 ||
     fieldOf(fieldOf(run, 'repository'), 'full_name') !== repo ||
-    fieldOf(fieldOf(run, 'head_repository'), 'full_name') !== repo ||
-    fieldOf(run, 'conclusion') !== 'success'
+    fieldOf(fieldOf(run, 'head_repository'), 'full_name') !== repo
   )
-    throw new Error('Expected a successful first attempt of the selected GitHub workflow');
+    return undefined;
   return { id, actor };
+}
+
+export function requireRun(run: unknown, repo: string, event: string, path: string) {
+  const identity = runIdentity(run, repo, event, path);
+  if (!identity || fieldOf(run, 'conclusion') !== 'success')
+    throw new Error('Expected a successful first attempt of the selected GitHub workflow');
+  return identity;
 }
 
 export type CoverageStopKind =
@@ -135,7 +141,7 @@ export function parseHistory(listing: unknown, pullRequest: number): ReviewHisto
         ? !filled(conclusion)
         : conclusion !== null && conclusion !== undefined)
     )
-      throw unconfirmed(pullRequest, `The review history does not fully describe run ${id}`, id);
+      throw unconfirmed(pullRequest, `The review history does not fully describe run ${id}`);
     runs.push({
       id,
       sequence,
@@ -155,40 +161,68 @@ export type ReviewRecord = {
   readonly base: string;
 };
 
-function classifyRun(run: HistoryRun, repo: string, pullRequest: number): ReviewRecord {
-  const { id, sequence } = run;
+const unfinished = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+
+const unsuccessful = new Set([
+  'failure',
+  'cancelled',
+  'timed_out',
+  'action_required',
+  'neutral',
+  'skipped',
+  'stale',
+  'startup_failure',
+]);
+
+type VerifiedRun = ReviewRecord & { readonly state: 'pending' | 'failed' | 'passed' };
+
+function verifyRun(run: HistoryRun, repo: string, pullRequest: number): VerifiedRun {
+  const { id, sequence, status, conclusion } = run;
+  const identity = runIdentity(run.row, repo, 'workflow_dispatch', 'review-coverage.yml');
+  if (!identity || identity.id !== id)
+    throw unconfirmed(
+      pullRequest,
+      `The review history does not confirm how run ${id} was recorded`,
+    );
   if (run.branch !== 'main')
-    throw unconfirmed(pullRequest, `The review history lists run ${id} outside main`, id);
-  if (run.status !== 'completed')
+    throw unconfirmed(pullRequest, `The review history lists run ${id} outside main`);
+  const base = fieldOf(run.row, 'head_sha');
+  if (typeof base !== 'string' || !sha.test(base))
+    throw unconfirmed(pullRequest, `The review history does not give the main commit of run ${id}`);
+  const state =
+    status === 'completed'
+      ? conclusion === 'success'
+        ? 'passed'
+        : conclusion !== undefined && unsuccessful.has(conclusion)
+          ? 'failed'
+          : undefined
+      : unfinished.has(status) && conclusion === undefined
+        ? 'pending'
+        : undefined;
+  if (!state)
+    throw unconfirmed(
+      pullRequest,
+      `The review history gives run ${id} a state it cannot confirm (${status}${conclusion === undefined ? '' : ', ' + conclusion})`,
+    );
+  return { id, sequence, actor: identity.actor, base, state };
+}
+
+function classifyRun(run: HistoryRun, repo: string, pullRequest: number): ReviewRecord {
+  const verified = verifyRun(run, repo, pullRequest);
+  const { id, state } = verified;
+  if (state === 'pending')
     throw new CoverageStop(
       'pending',
       `The latest review decision run ${id} for PR ${pullRequest} has not finished. Wait for it to finish, then check again. An earlier decision never covers the PR in its place.`,
       id,
     );
-  if (run.conclusion !== 'success')
+  if (state === 'failed')
     throw new CoverageStop(
       'failed',
       `The latest review decision run ${id} for PR ${pullRequest} ended ${String(run.conclusion)}. Record a fresh decision with Observe review coverage at its current head. An earlier decision never covers the PR in its place.`,
       id,
     );
-  let selected: { id: number; actor: string };
-  try {
-    selected = requireRun(run.row, repo, 'workflow_dispatch', 'review-coverage.yml');
-  } catch {
-    throw unconfirmed(
-      pullRequest,
-      `The review history does not confirm how run ${id} was recorded`,
-      id,
-    );
-  }
-  const base = fieldOf(run.row, 'head_sha');
-  if (typeof base !== 'string' || !sha.test(base))
-    throw unconfirmed(
-      pullRequest,
-      `The review history does not give the main commit of run ${id}`,
-      id,
-    );
-  return { ...selected, sequence, base };
+  return { id, sequence: verified.sequence, actor: verified.actor, base: verified.base };
 }
 
 export function selectRecord(history: ReviewHistory, repo: string): ReviewRecord {

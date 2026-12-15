@@ -695,24 +695,37 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       'a newer run without a title',
       { display_title: undefined },
       'has a run without its id, number or title',
-      undefined,
     ],
     [
       'a newer run with a blank title',
       { display_title: ' ' },
       'has a run without its id, number or title',
-      undefined,
+    ],
+    ['a newer run without its branch', { head_branch: undefined }, 'does not fully describe run 4'],
+    ['a newer run without its status', { status: undefined }, 'does not fully describe run 4'],
+    [
+      'a newer run in an unknown status',
+      { status: 'mystery', conclusion: null },
+      'gives run 4 a state it cannot confirm (mystery)',
     ],
     [
-      'a newer run without its branch',
-      { head_branch: undefined },
-      'does not fully describe run 4',
-      4,
+      'a newer run with an unknown conclusion',
+      { conclusion: 'mystery' },
+      'gives run 4 a state it cannot confirm (completed, mystery)',
     ],
-    ['a newer run without its status', { status: undefined }, 'does not fully describe run 4', 4],
+    [
+      'a newer run of another workflow still in progress',
+      { path: '.github/workflows/ci.yml', status: 'in_progress', conclusion: null },
+      'does not confirm how run 4 was recorded',
+    ],
+    [
+      'a newer run from another event that failed',
+      { event: 'push', conclusion: 'failure' },
+      'does not confirm how run 4 was recorded',
+    ],
   ])(
-    'reports history with %s as unconfirmed, never as missing or as the older pass',
-    (_what, change, why, blocking) => {
+    'reports history with %s as unconfirmed, never as missing, pending, failed or the older pass',
+    (_what, change, why) => {
       const { observe, publish, api, history, recordRun, base } = fixture();
       expect(observe('record', fresh).status).toBe(0);
       publish();
@@ -720,20 +733,13 @@ describe('review handoff check', { timeout: 60_000 }, () => {
         total_count: 2,
         workflow_runs: [recordRun(4, base, change), recordRun(3, base)],
       });
-      const result = expectNotReady(
-        observe('handoff'),
-        unreadableNext(blocking ? `decision run ${blocking}` : 'the decision run'),
-      );
+      const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
       expect(result).toContain(
         `The review history ${why}, so it is unknown whether PR 7 has a current decision.`,
       );
-      expect(result).toContain(
-        blocking
-          ? `, recorded unverified in decision run ${blocking}. Next step`
-          : ', recorded unknown. Next step',
-      );
-      expect(result).not.toContain('No recent review decision');
-      expect(result).not.toContain('decision run 3');
+      expect(result).toContain(', recorded unknown. Next step');
+      for (const definitive of ['No recent review decision', 'decision run 3', 'wait for', 'ended'])
+        expect(result).not.toContain(definitive);
     },
   );
 
@@ -775,6 +781,75 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       expect(result).toContain(
         `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
       );
+    },
+  );
+
+  it.each(['head', 'main'] as const)(
+    'keeps the handoff unconfirmed when the first read of the %s conflicts with the expected comparison, even if later reads agree',
+    (what) => {
+      const { observe, publish, api, base, head } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      const other = 'e'.repeat(40);
+      if (what === 'head') {
+        const pullRequest = (sha: string) => ({
+          node_id: 'PR_7',
+          state: 'open',
+          merged: false,
+          draft: false,
+          labels: [],
+          user: { login: 'operator' },
+          head: { sha, repo: { id: 1 } },
+          base: { ref: 'main', repo: { id: 1 } },
+        });
+        api('pulls/7', pullRequest(other));
+        api('pulls/7.next', pullRequest(head));
+      } else {
+        api('commits/main', { sha: other });
+        api('commits/main.next', { sha: base });
+      }
+      const result = observe('handoff');
+      expectNotReady(result, unreadableNext('decision run 3'));
+      const conflict =
+        what === 'head'
+          ? `PR 7 moved from ${head} to ${other} when the check started`
+          : `Main moved from ${base} to ${other} when the check started`;
+      for (const text of [result.summary, result.stdout]) {
+        expect(text).toContain(`${conflict}, so the comparison for PR 7 cannot be confirmed.`);
+        expect(text).toContain(
+          `expected ${base}..${head}, current ${what === 'head' ? `${base}..${other}` : `${other}..${head}`}, recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+        );
+      }
+    },
+  );
+
+  it.each([
+    ['an incomplete older row', [4, 3], 3],
+    ['an incomplete newer row', [5, 4, 3], 5],
+  ] as const)(
+    'never describes %s found by the final read as a newer decision',
+    (_what, ids, incomplete) => {
+      const { observe, publishRuns, recordRun, api, history, base, head } = fixture();
+      expect(observe('record', { ...fresh, REVIEW_ROUND: '2' }).status).toBe(0);
+      publishRuns(recordRun(4, base), recordRun(3, base));
+      api(history + '.next', {
+        total_count: ids.length,
+        workflow_runs: ids.map((id) =>
+          recordRun(id, base, id === incomplete ? { status: undefined } : {}),
+        ),
+      });
+      const result = observe('handoff');
+      expectNotReady(result, unreadableNext('decision run 4'));
+      for (const text of [result.summary, result.stdout]) {
+        expect(text).toContain(
+          `The review history does not fully describe run ${incomplete}, so it is unknown whether PR 7 has a current decision.`,
+        );
+        expect(text).toContain(
+          `recorded ${base}..${head}, decision run 4, PR CI run 2, round 2. Next step`,
+        );
+        expect(text).not.toContain('newer decision run');
+        expect(text).not.toContain(`check decision run ${incomplete}`);
+      }
     },
   );
 
@@ -918,8 +993,8 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       head: { sha: moved, repo: { id: 1 } },
       base: { ref: 'main', repo: { id: 1 } },
     });
-    expect(expectNotReady(observe('handoff'))).toContain(
-      `PR 7 moved from ${head} to ${moved} during the check.`,
+    expect(expectNotReady(observe('handoff'), unreadableNext('decision run 3'))).toContain(
+      `PR 7 moved from ${head} to ${moved} during the check, so the comparison for PR 7 cannot be confirmed.`,
     );
     pullRequestAt(head);
     expectReady(observe('handoff'));
@@ -937,8 +1012,8 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     );
 
     api('commits/main', { sha: original });
-    expect(expectNotReady(observe('handoff'))).toContain(
-      'Main moved during review coverage checks.',
+    expect(expectNotReady(observe('handoff'), unreadableNext('decision run 4'))).toContain(
+      `Main moved from ${base} to ${original} when the check started, so the comparison for PR 7 cannot be confirmed.`,
     );
   });
 
