@@ -3,10 +3,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
-import { OperationReferenceSchema } from '@stendar/control/contracts/domain-envelopes';
+import {
+  OperationIdSchema,
+  OperationReferenceSchema,
+} from '@stendar/control/contracts/domain-envelopes';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
 import { coinbaseConnectorId, humanInvoke, plan, sellInput } from './coinbase-exchange-fixture.js';
-import { issueAgent, M3_AGENT_SCOPES } from './exchange-lifecycle-flow.js';
+import { agentClient, issueAgent, M3_AGENT_SCOPES } from './exchange-lifecycle-flow.js';
 import {
   authedClient,
   authenticateHuman,
@@ -184,6 +187,41 @@ describe('the daemon call record', () => {
     expect(
       invocationsOf(daemon, 'connections.enrollment-request.create').map((call) => call.outcome),
     ).toEqual(['rail_not_allowed_in_lineage', 'accepted']);
+  }, 180_000);
+
+  it('writes a query the operation answered as ok and a query it refused under the code it gave', async () => {
+    const daemon = await start();
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'reader', M3_AGENT_SCOPES);
+    const client = agentClient(daemon, agent.credentialSecret);
+    const query = async (operationId: string, input: Readonly<Record<string, unknown>>) => {
+      const queryKind = OperationIdSchema.parse(operationId);
+      const described = await client.describe(queryKind);
+      if (described.kind !== 'operation-described') throw new Error(`${operationId} not described`);
+      return client.query({
+        queryKind,
+        contractVersion: described.contract.contractVersion,
+        contractDigest: described.contract.contractDigest,
+        arguments: input,
+        requestId: `query-${operationId}`,
+      });
+    };
+
+    const listed = await query('action.list', {});
+    const unknown = await query('action.read', { actionId: `act_${'c'.repeat(32)}` });
+
+    expect(listed).toMatchObject({ kind: 'normalized-result', output: { kind: 'listed' } });
+    expect(unknown).toMatchObject({ kind: 'normalized-result', output: { kind: 'unknown' } });
+    await expect
+      .poll(() =>
+        recordedCalls(daemon)
+          .filter((call) => call.facility === 'query')
+          .map((call) => [call.operation, call.outcome]),
+      )
+      .toEqual([
+        ['action.list', 'ok'],
+        ['action.read', 'unknown'],
+      ]);
   }, 180_000);
 
   it('writes one line with OPERATION_UNAVAILABLE for a human session the listener refuses an unregistered operation', async () => {

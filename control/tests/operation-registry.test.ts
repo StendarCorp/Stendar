@@ -1,12 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { assert, describe, expect, it } from 'vitest';
+import { assert, describe, expect, expectTypeOf, it } from 'vitest';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   invocationOutcome,
   operationOrigin,
   type OperationDefinition,
+  type ResultOutcome,
+  type ResultOutcomes,
 } from '@stendar/control/contracts';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
@@ -153,6 +155,23 @@ const kindedRead = (resultOutcomes: Readonly<Record<string, 'succeeded' | 'refus
     handler: async () => ({ kind: 'found' as const, balance: 1 }),
   });
 };
+
+const mixedKindOutputs: readonly (readonly [string, z.ZodType])[] = [
+  [
+    'an object without a kind',
+    z.union([
+      z.object({ kind: z.literal('found'), balance: z.number() }).strict(),
+      z.object({ balance: z.number() }).strict(),
+    ]),
+  ],
+  [
+    'a null result',
+    z
+      .object({ kind: z.literal('found') })
+      .strict()
+      .nullable(),
+  ],
+];
 
 const expectRule = (
   operationId: string,
@@ -610,6 +629,39 @@ describe('operation registry', () => {
     expect(error.message).toContain('must be a literal');
   });
 
+  it.each(mixedKindOutputs)(
+    'rejects an output that mixes kinds with %s, because that result could not be classified',
+    (_shape, output) => {
+      const operation = immediateRead();
+      const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+        makeOperationRegistry([
+          defineOperation({
+            contract: { ...operation.contract, output, resultOutcomes: { found: 'succeeded' } },
+            handler: async () => ({ kind: 'found' as const, balance: 1 }),
+          }),
+        ]),
+      );
+      expect(error.message).toContain('must have a kind');
+    },
+  );
+
+  it('rejects an output whose kind is optional, because a result without it could not be classified', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([
+        defineOperation({
+          contract: {
+            ...operation.contract,
+            output: z.object({ kind: z.literal('found').optional() }).strict(),
+            resultOutcomes: { found: 'succeeded' },
+          },
+          handler: async () => ({ kind: 'found' as const }),
+        }),
+      ]),
+    );
+    expect(error.message).toContain('must be required');
+  });
+
   it('accepts result outcomes that classify exactly the output kinds', () => {
     const registry = makeOperationRegistry([
       kindedRead({ found: 'succeeded', blocked: 'refused' }),
@@ -760,6 +812,18 @@ describe('operation registry', () => {
 
 describe('invocation outcome', () => {
   const outcomes = { planned: 'succeeded', blocked: 'refused', rejected: 'refused' } as const;
+
+  it('types the result outcomes of a union output as a table that names every one of its kinds', () => {
+    type Output =
+      | { readonly kind: 'planned' }
+      | { readonly kind: 'blocked'; readonly code: string };
+    expectTypeOf<ResultOutcomes<Output>>().toEqualTypeOf<
+      Readonly<Record<'planned' | 'blocked', ResultOutcome>>
+    >();
+    expectTypeOf<ResultOutcomes<{ readonly balance: number }>>().toEqualTypeOf<
+      Readonly<Record<string, ResultOutcome>>
+    >();
+  });
 
   it('treats a result whose kind is classified as succeeded as a success', () => {
     expect(invocationOutcome(outcomes, { kind: 'planned', planId: 'plan-1' })).toEqual({

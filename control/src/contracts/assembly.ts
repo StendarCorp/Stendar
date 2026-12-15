@@ -340,38 +340,73 @@ const KindPropertySchema = z
   })
   .loose();
 
-const outputKinds = (
-  outputJsonSchema: unknown,
-): { readonly kinds: ReadonlySet<string>; readonly open: boolean } => {
-  const declared = schemaBranches(outputJsonSchema).flatMap((branch) =>
-    branch.properties?.kind === undefined ? [] : [KindPropertySchema.parse(branch.properties.kind)],
+const OutputBranchSchema = z
+  .object({
+    properties: z.record(z.string(), z.unknown()).default({}),
+    required: z.array(z.string()).default([]),
+  })
+  .loose();
+
+type OutputKinds =
+  | { readonly kind: 'kinds'; readonly kinds: ReadonlySet<string> }
+  | { readonly kind: 'unclassifiable'; readonly reason: string };
+
+type DeclaredKind =
+  | { readonly kind: 'literal'; readonly values: readonly string[] }
+  | { readonly kind: 'open' };
+
+const declaredKind = (kindSchema: unknown): DeclaredKind => {
+  const kind = KindPropertySchema.safeParse(kindSchema);
+  if (!kind.success) return { kind: 'open' };
+  if (kind.data.const !== undefined) return { kind: 'literal', values: [kind.data.const] };
+  return kind.data.enum === undefined
+    ? { kind: 'open' }
+    : { kind: 'literal', values: kind.data.enum };
+};
+
+const outputLeaves = (outputJsonSchema: unknown) =>
+  schemaBranches(outputJsonSchema).flatMap((branch) =>
+    branch.anyOf === undefined && branch.oneOf === undefined && branch.allOf === undefined
+      ? [OutputBranchSchema.parse(branch)]
+      : [],
   );
-  return {
-    kinds: new Set(
-      declared.flatMap((kind) => [
-        ...(kind.const === undefined ? [] : [kind.const]),
-        ...(kind.enum ?? []),
-      ]),
-    ),
-    open: declared.some((kind) => kind.const === undefined && kind.enum === undefined),
-  };
+
+const outputKinds = (outputJsonSchema: unknown): OutputKinds => {
+  const leaves = outputLeaves(outputJsonSchema);
+  const kinded = leaves.filter((branch) => branch.properties.kind !== undefined);
+  if (kinded.length === 0) return { kind: 'kinds', kinds: new Set() };
+  if (kinded.length < leaves.length) {
+    return {
+      kind: 'unclassifiable',
+      reason: 'every output shape must have a kind when any output shape has one',
+    };
+  }
+  if (kinded.some((branch) => !branch.required.includes('kind'))) {
+    return { kind: 'unclassifiable', reason: 'every output kind must be required' };
+  }
+  const declared = kinded.map((branch) => declaredKind(branch.properties.kind));
+  const literals = declared.flatMap((kind) => (kind.kind === 'literal' ? [kind.values] : []));
+  if (literals.length < declared.length) {
+    return {
+      kind: 'unclassifiable',
+      reason: 'every output kind must be a literal so that result outcomes can classify it',
+    };
+  }
+  return { kind: 'kinds', kinds: new Set(literals.flat()) };
 };
 
 const validateResultOutcomes = (
   contract: OperationContract,
   outputJsonSchema: Readonly<Record<string, unknown>>,
 ): void => {
-  const { kinds, open } = outputKinds(outputJsonSchema);
-  if (open) {
-    registryError(
-      contract.operationId,
-      'result-outcomes-mismatch',
-      'every output kind must be a literal so that result outcomes can classify it',
-    );
+  const output = outputKinds(outputJsonSchema);
+  if (output.kind === 'unclassifiable') {
+    registryError(contract.operationId, 'result-outcomes-mismatch', output.reason);
+    return;
   }
   const classified = Object.keys(contract.resultOutcomes);
-  const unclassified = [...kinds].filter((kind) => !classified.includes(kind));
-  const extra = classified.filter((kind) => !kinds.has(kind));
+  const unclassified = [...output.kinds].filter((kind) => !classified.includes(kind));
+  const extra = classified.filter((kind) => !output.kinds.has(kind));
   if (unclassified.length > 0 || extra.length > 0) {
     registryError(
       contract.operationId,

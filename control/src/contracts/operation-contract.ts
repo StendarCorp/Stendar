@@ -227,11 +227,10 @@ export const ResultKindSchema = z
   .regex(/^[a-z][a-z0-9_-]*$/)
   .max(64);
 export const ResultOutcomesSchema = z.record(ResultKindSchema, ResultOutcomeSchema);
-export type ResultOutcomes<Output = unknown> = Output extends {
-  readonly kind: infer Kind;
-}
-  ? Readonly<Record<Kind & string, ResultOutcome>>
-  : Readonly<Record<string, ResultOutcome>>;
+type KindedOutput<Output> = Extract<Output, { readonly kind: string }>;
+export type ResultOutcomes<Output = unknown> = [KindedOutput<Output>] extends [never]
+  ? Readonly<Record<string, ResultOutcome>>
+  : Readonly<Record<KindedOutput<Output>['kind'], ResultOutcome>>;
 
 export const OperationContractBoundarySchema = z
   .object({

@@ -88,14 +88,19 @@ interface ScopedOperationListing {
 
 type InvocationExecutionShape = 'immediate' | 'durable' | 'contract-mismatch' | 'unresolved';
 
-type CallAnswer =
-  | 'ok'
-  | 'accepted'
-  | 'described'
-  | 'changed'
-  | 'wait-ended'
-  | 'recovered'
-  | 'record-unknown';
+const CALL_ANSWERS = [
+  'ok',
+  'accepted',
+  'described',
+  'changed',
+  'wait-ended',
+  'recovered',
+  'record-unknown',
+] as const;
+
+type CallAnswer = (typeof CALL_ANSWERS)[number];
+
+const callOutcomeWords: ReadonlySet<string> = new Set([...CALL_ANSWERS, 'client-closed', 'failed']);
 
 export type CallOutcome =
   | { readonly kind: 'answered'; readonly answer: CallAnswer }
@@ -972,7 +977,10 @@ interface AnsweredCall {
 }
 
 const answered = (answer: CallAnswer): CallOutcome => ({ kind: 'answered', answer });
-const refused = (code: string): CallOutcome => ({ kind: 'refused', code });
+const refused = (code: string): CallOutcome => ({
+  kind: 'refused',
+  code: callOutcomeWords.has(code) ? 'refused' : code,
+});
 
 const failedAnswer = (response: ServerResponse): ClientReceivedError | null => {
   if (response.writableEnded) return 'REQUEST_TIMEOUT';
