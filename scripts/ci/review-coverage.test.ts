@@ -880,6 +880,53 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     }
   });
 
+  it.each([
+    [
+      'first read stops short of when the PR opened',
+      'history',
+      'The review history for PR 7 could not be read or confirmed (Review history could not be read back to when the PR opened), so it is unknown whether PR 7 has a current decision.',
+      'the decision run',
+    ],
+    [
+      'final recheck stops short of when the PR opened',
+      'recheck',
+      'The review history could not be confirmed again during the check (Review history could not be read back to when the PR opened), so decision run 3 is no longer confirmed as the latest record.',
+      'decision run 3',
+    ],
+    [
+      'final recheck finds no decision',
+      'empty',
+      'The review history could not be confirmed again during the check (No recent review decision from main), so decision run 3 is no longer confirmed as the latest record.',
+      'decision run 3',
+    ],
+  ])('gives only the neutral unconfirmed step when the %s', (_case, when, explanation, run) => {
+    const { observe, publish, api, history, recordRun, base } = fixture();
+    const incomplete = {
+      total_count: 9,
+      workflow_runs: Array.from({ length: 5 }, (_, index) =>
+        recordRun(20 - index, base, { display_title: 'Review coverage for PR 8' }),
+      ),
+    };
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    if (when === 'history') api(history, incomplete);
+    if (when === 'recheck') api(history + '.next', incomplete);
+    if (when === 'empty') api(history + '.next', { total_count: 0, workflow_runs: [] });
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext(run));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(explanation);
+      for (const replacement of [
+        'Record a new review decision',
+        'Record one with Observe review coverage',
+        'Record a fresh',
+        'record its actual decision',
+        'recorded none',
+      ])
+        expect(text).not.toContain(replacement);
+    }
+  });
+
   it('refuses a primary pass when the plan requires a second reviewer', () => {
     const { observe, publish, writeDecision } = fixture({ risk: true });
     writeDecision();

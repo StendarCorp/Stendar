@@ -113,6 +113,32 @@ const reason = (error: unknown) =>
       ? error.message.replace(/\.$/, '')
       : 'it is unreadable';
 
+const readerFacts: readonly (readonly [RegExp, string?])[] = [
+  [/^Could not read review history$/],
+  [/^Ambiguous review history$/],
+  [/^Expected a successful first attempt of the selected GitHub workflow$/],
+  [
+    /^Review history could not be read back to when PR \d+ opened\./,
+    'Review history could not be read back to when the PR opened',
+  ],
+  [/^No recent review decision from main for PR \d+\./, 'No recent review decision from main'],
+  [/^Expected one review-decision artifact for run \d+$/],
+  [/^Invalid or expired review-decision artifact for run \d+$/],
+  [/^Digest mismatch for review-decision artifact \d+$/],
+  [/^Expected only review-decision\.json in artifact \d+$/],
+  [/^Invalid review decision$/],
+  [/^Decision does not match the recording workflow$/],
+];
+
+const readerFact = (error: unknown) => {
+  if (error instanceof Error && 'stderr' in error) return 'GitHub did not return it';
+  if (error instanceof SyntaxError) return 'the decision file is not valid JSON';
+  const message = error instanceof Error ? error.message : '';
+  const known = readerFacts.find(([pattern]) => pattern.test(message));
+  if (!known) return 'the review reader did not accept it';
+  return known[1] ?? message;
+};
+
 function handoffRecord(facts: HandoffFacts, repo: string, pullRequest: number, openedAt: string) {
   let record: ReturnType<typeof currentRecord>;
   try {
@@ -122,7 +148,7 @@ function handoffRecord(facts: HandoffFacts, repo: string, pullRequest: number, o
     if (detail.startsWith('No recent review decision')) throw new CoverageStop('missing', detail);
     throw new CoverageStop(
       'unconfirmed',
-      `The review history for PR ${pullRequest} could not be read or confirmed (${detail}), so it is unknown whether PR ${pullRequest} has a current decision`,
+      `The review history for PR ${pullRequest} could not be read or confirmed (${readerFact(error)}), so it is unknown whether PR ${pullRequest} has a current decision`,
     );
   }
   facts.decisionRun = record.id;
@@ -131,7 +157,7 @@ function handoffRecord(facts: HandoffFacts, repo: string, pullRequest: number, o
   } catch (error) {
     throw new CoverageStop(
       'unconfirmed',
-      `The decision recorded by run ${record.id} for PR ${pullRequest} could not be read or verified (${reason(error)}), so it neither covers nor clears the PR`,
+      `The decision recorded by run ${record.id} for PR ${pullRequest} could not be read or verified (${readerFact(error)}), so it neither covers nor clears the PR`,
     );
   }
 }
@@ -149,7 +175,7 @@ function confirmLatest(
   } catch (error) {
     throw new CoverageStop(
       'unconfirmed',
-      `The review history could not be confirmed again during the check (${reason(error)}), so decision run ${read} is no longer confirmed as the latest record`,
+      `The review history could not be confirmed again during the check (${readerFact(error)}), so decision run ${read} is no longer confirmed as the latest record`,
     );
   }
   if (latest === read) return;
