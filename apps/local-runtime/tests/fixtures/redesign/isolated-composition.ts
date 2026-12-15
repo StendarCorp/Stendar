@@ -507,6 +507,7 @@ const createPersistentFixtureDispatcher = (input: {
   return {
     auditService,
     invocationExecutionShape: operationDispatcher.invocationExecutionShape,
+    invocationOutcome: operationDispatcher.invocationOutcome,
     invoke,
     query: async (request: QueryRequest): Promise<QueryResult> =>
       rejected(request.requestId, 'QUERY_KIND_UNKNOWN', ['queryKind'], 'query is unavailable'),
@@ -578,6 +579,7 @@ export const startIsolatedRedesignComposition = async (input: {
           ? { contract: fixtureOperation, artifact: fixtureContractArtifact }
           : undefined,
       invocationExecutionShape: dispatcher.invocationExecutionShape,
+      invocationOutcome: dispatcher.invocationOutcome,
       invoke: dispatcher.invoke,
       query: dispatcher.query,
       recover: dispatcher.recover,

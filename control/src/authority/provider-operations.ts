@@ -5,6 +5,7 @@ import {
   VerifiedPrincipalContextSchema,
 } from '../contracts/domain-envelopes.js';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
 } from '../contracts/operation-contract.js';
@@ -76,6 +77,7 @@ export const valuationSettingsReadContract = {
     z.object({ kind: z.literal('setting'), setting: ValuationSettingSchema }).strict(),
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({ setting: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(VALUATION_SETTINGS_READ_OPERATION, 'any'),
@@ -98,6 +100,11 @@ export const valuationParityDisableContract = {
     idempotencyKey: 'required' as const,
     callerRequestId: 'required' as const,
   },
+  resultOutcomes: outcomesByKind({
+    disabled: 'succeeded' as const,
+    already_disabled: 'succeeded' as const,
+    version_conflict: 'refused' as const,
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(VALUATION_PARITY_DISABLE_OPERATION, 'human'),
@@ -132,6 +139,7 @@ export const capabilityControlsReadContract = {
       .strict(),
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({ controls: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CAPABILITY_CONTROLS_READ_OPERATION, 'any'),
@@ -163,6 +171,11 @@ export const capabilityControlsNarrowContract = {
     idempotencyKey: 'required' as const,
     callerRequestId: 'required' as const,
   },
+  resultOutcomes: outcomesByKind({
+    narrowed: 'succeeded' as const,
+    version_conflict: 'refused' as const,
+    not_narrower: 'refused' as const,
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(CAPABILITY_CONTROLS_NARROW_OPERATION, 'human'),

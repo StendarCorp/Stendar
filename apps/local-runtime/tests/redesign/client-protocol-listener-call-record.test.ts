@@ -358,6 +358,40 @@ describe('the client protocol listener call record', () => {
     expect(calls[0]).toMatchObject({ operation: 'fixture.unknown.read' });
   });
 
+  it('records an operation refusal under its own code for invoke and query, and as refused when the code is one of the call record outcome words', async () => {
+    const dispatcher = createFixtureProtocolDispatcher();
+    const codes = ['EXECUTION_BINDING_UNKNOWN', 'unknown', 'ok', 'failed', 'client-closed'];
+    const { calls } = await recordingListener(
+      {
+        ...dispatcherOptions(dispatcher),
+        invocationOutcome: () => ({ kind: 'refused', code: codes.shift() ?? 'unexpected' }),
+      },
+      async (server) => {
+        const client = clientFor(server);
+        for (const requestId of ['request-a', 'request-b', 'request-c']) {
+          await client.invoke({ operation: fixtureOperation, input: {}, requestId });
+        }
+        for (const requestId of ['request-d', 'request-e']) {
+          await client.query({
+            queryKind: fixtureOperation.operationId,
+            contractVersion: fixtureOperation.contractVersion,
+            contractDigest: fixtureOperation.contractDigest,
+            arguments: {},
+            requestId,
+          });
+        }
+      },
+    );
+
+    expect(calls.map(({ facility, outcome }) => ({ facility, outcome }))).toEqual([
+      { facility: 'invoke', outcome: { kind: 'refused', code: 'EXECUTION_BINDING_UNKNOWN' } },
+      { facility: 'invoke', outcome: { kind: 'refused', code: 'unknown' } },
+      { facility: 'invoke', outcome: { kind: 'refused', code: 'refused' } },
+      { facility: 'query', outcome: { kind: 'refused', code: 'refused' } },
+      { facility: 'query', outcome: { kind: 'refused', code: 'refused' } },
+    ]);
+  });
+
   it('records a wait whose client went away as client-closed', async () => {
     const waitStarted = signalled();
     const { calls } = await recordingListener(
