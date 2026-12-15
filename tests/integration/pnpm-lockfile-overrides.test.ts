@@ -496,10 +496,17 @@ describe('integration: pnpm lockfile overrides', () => {
   });
 
   it('replaces vulnerable Vite 7 releases with a floor that keeps later compatible releases', () => {
-    const entry = Object.entries(overrides).find(([selector]) => selector.startsWith('vite@'));
+    const viteOverrides = Object.entries(overrides).filter(
+      ([selector]) => selectorParts(selector).name === 'vite',
+    );
+    expect(
+      viteOverrides.map(([selector]) => selector),
+      'Expected exactly one workspace override that replaces vite itself',
+    ).toHaveLength(1);
+    const [entry] = viteOverrides;
     if (entry === undefined) throw new Error('Expected a workspace override for vite');
     const [selector, replacement] = entry;
-    const range = selector.slice(selector.lastIndexOf('@') + 1);
+    const { version: range } = selectorParts(selector);
 
     expect(satisfies('7.3.7', range), `${selector} must catch vite 7.3.7`).toBe(true);
     expect(satisfies('7.3.7', replacement)).toBe(false);
@@ -666,6 +673,7 @@ describe('integration: pnpm lockfile overrides', () => {
       ['sharp', 'npm:^0.34.5', '>=0.35.5'],
       ['astro', '>7.4.6 <7.4.7-beta.1', '>=7.4.7'],
       ['vite', '>=7.3.7 <8.0.0', '^7.3.8 || ~8.1.7 || ~8.2.5 || >=8.3.7'],
+      ['vite', '>=7.3.8 <8.1.8', '^7.3.8 || ~8.1.7 || ~8.2.5 || >=8.3.7'],
       ['sharp', `>0.35.5-${'1'.repeat(249)} <0.35.5--`, '>=0.35.5'],
       ['sharp', `>0.35.5-9007199254740993.${'a'.repeat(232)} <0.35.5`, '>=0.35.5'],
     ])('rejects %s at %s when a matching version is outside the floor', (name, range, floor) => {
