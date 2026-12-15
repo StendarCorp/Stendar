@@ -1,19 +1,15 @@
-import { githubJson, readArtifact } from './review-artifacts.ts';
 import { reviewedHead } from './review-coverage-plans.ts';
-import { parseDecision, type ReviewDecision } from './review-decision.ts';
+import type { ReviewDecision } from './review-decision.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
+import { readDecision, recordRuns } from './review-record.ts';
 import { latestRecord } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const counts = 'so this round counts toward the limit. Record it with the next round number';
 
-function earlierRecord(listing: unknown, repo: string, pullRequest: number, running: number) {
-  const runs = fieldOf(listing, 'workflow_runs');
-  if (!Array.isArray(runs)) throw new Error('Could not read review history');
-  const earlier: unknown[] = runs.filter(
-    (run: unknown) =>
-      fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest &&
-      fieldOf(run, 'id') !== running,
+function earlierRecord(repo: string, pullRequest: number, running: number) {
+  const earlier = recordRuns(repo, pullRequest, undefined).filter(
+    (run: unknown) => fieldOf(run, 'id') !== running,
   );
   const [newest] = earlier.toSorted(
     (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
@@ -101,16 +97,8 @@ export function checkRefresh(
   running: number,
 ) {
   const { pullRequest, base, head } = decision;
-  const listing = githubJson(
-    'repos/' +
-      repo +
-      '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100',
-  );
-  const record = earlierRecord(listing, repo, pullRequest, running);
-  const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
-  const previous = parseDecision(JSON.parse(raw.toString('utf8')));
-  if (previous.base !== record.base || previous.pullRequest !== pullRequest)
-    throw new Error('Decision does not match the recording workflow');
+  const record = earlierRecord(repo, pullRequest, running);
+  const previous = readDecision(repo, record, pullRequest);
   const reviewed =
     previous.reviewedRun === undefined ? previous.head : reviewedHead(repo, previous.reviewedRun);
   checkLatest(previous, reviewed, decision, refreshOf);

@@ -13,7 +13,7 @@ const historyPages = 10;
 const forPullRequest = (pullRequest: number) => (run: unknown) =>
   fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest;
 
-function recordRuns(repo: string, pullRequest: number, openedAt: string | undefined) {
+export function recordRuns(repo: string, pullRequest: number, openedAt: string | undefined) {
   const opened = openedAt === undefined ? Number.NaN : Date.parse(openedAt);
   const pages = openedAt === undefined ? 1 : historyPages;
   let read = 0;
@@ -45,13 +45,25 @@ export function currentRecord(repo: string, pullRequest: number, openedAt?: stri
   );
 }
 
-export function loadRecord(repo: string, pullRequest: number, openedAt?: string) {
-  const record = currentRecord(repo, pullRequest, openedAt);
+export function readDecision(
+  repo: string,
+  record: { id: number; base: string },
+  pullRequest: number,
+) {
   const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
   const decision = parseDecision(JSON.parse(raw.toString('utf8')));
   if (decision.base !== record.base || decision.pullRequest !== pullRequest)
     throw new Error('Decision does not match the recording workflow');
-  return { decision, actor: record.actor, recordId: record.id };
+  return decision;
+}
+
+export function loadRecord(repo: string, pullRequest: number, openedAt?: string) {
+  const record = currentRecord(repo, pullRequest, openedAt);
+  return {
+    decision: readDecision(repo, record, pullRequest),
+    actor: record.actor,
+    recordId: record.id,
+  };
 }
 
 export function hasRecord(repo: string, pullRequest: number, openedAt?: string) {
