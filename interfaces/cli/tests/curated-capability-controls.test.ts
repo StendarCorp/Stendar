@@ -28,6 +28,7 @@ import {
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 import {
+  promptedBy,
   requestedByAgent,
   requestedByAgentRow,
   requestedByAgentRows,
@@ -1257,6 +1258,7 @@ const decideWorld = (
           },
           prompt: prompted
             ? {
+                ...promptedBy(requestId),
                 material: {
                   ...(promptedProposal ?? proposal),
                   changes: { kind: 'not_compared' },

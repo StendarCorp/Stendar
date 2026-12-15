@@ -389,7 +389,9 @@ export const registerMcpRemoteCommands = (
           server: serverOptionsOf(source),
           service: servicePlatformOf(facts, source.service === true),
           serviceEnvironment: layoutEnvironment(facts),
-          secretOutput: secretOutputFor(source.outputFd, facts.stderr),
+          secretOutput: secretOutputFor(source.outputFd, facts.stderr, {
+            kind: 'standard-streams-allowed',
+          }),
         },
         secretFd: descriptor(text(source.secretFd)),
       };
@@ -412,7 +414,9 @@ export const registerMcpRemoteCommands = (
           holder: holderOf(facts, ['rotate', placeholder('name')], source),
           lifetimeMilliseconds: requestedTokenLifetime(source.expiresIn),
           launcher: httpLauncher(facts),
-          secretOutput: secretOutputFor(source.outputFd, facts.stderr),
+          secretOutput: secretOutputFor(source.outputFd, facts.stderr, {
+            kind: 'standard-streams-allowed',
+          }),
         },
         secretFd: descriptor(text(source.secretFd)),
       };
@@ -693,14 +697,14 @@ const showToken = (
   renewal: string,
   start: readonly string[],
 ): number => {
-  const heading = joined(
-    literal('The remote token for '),
-    token(command.name),
-    literal(
-      ' follows. Stendar shows it this once and keeps only its SHA-256 digest. The app that connects sends it as: Authorization: Bearer <token>',
+  const shown = {
+    subject: joined(literal('The remote token for '), token(command.name)),
+    keeping: literal(
+      'Stendar shows it this once and keeps only its SHA-256 digest. The app that connects sends it as: Authorization: Bearer <token>',
     ),
-  );
-  if (!deliverSecret(runtime, { heading, secret: written.token }, command.secretOutput)) {
+    secret: written.token,
+  };
+  if (!deliverSecret(runtime, shown, command.secretOutput)) {
     runtime.stderr.write(
       `The token could not be written to the output descriptor, so nobody holds it. Make a new one with: ${rotateText(command)}\n`,
     );

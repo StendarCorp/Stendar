@@ -829,6 +829,11 @@ describe('verify-stendar request-decision human acceptance at a terminal', () =>
       false,
     ],
     [
+      'the ID shown is longer than the requester ID and only starts with it',
+      `Requested by: agent "Verifier scope requester"\r\nRequester ID: nhp_4f0c2a9e7b13d58c6e21a0f9b7d4c3e2ff\r\n${prompt}yes`,
+      false,
+    ],
+    [
       'the requester rows appear only after the accept prompt',
       `${prompt}yes\r\n${requesterRows}`,
       false,

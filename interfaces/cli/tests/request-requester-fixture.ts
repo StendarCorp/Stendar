@@ -21,5 +21,16 @@ export const requestedByAgentRows = [
 
 export const requestedByAgentRow = requestedByAgentRows.join('\n');
 
+export const promptedBy = (
+  requestId: string,
+  requester: { readonly principalKind: string; readonly principalId: string } = requestedByAgent,
+) => ({ requestId, actor: { kind: requester.principalKind, id: requester.principalId } });
+
+const secretKeeping =
+  'Stendar shows it this once and keeps only its SHA-256 digest, so store it now.';
+
 export const secretHeading = (credentialId: string) =>
-  `The secret for credential ${credentialId} follows. Stendar shows it this once and keeps only its SHA-256 digest, so store it now.`;
+  `The secret for credential ${credentialId} follows. ${secretKeeping}`;
+
+export const secretWrittenHeading = (credentialId: string, fd: number) =>
+  `The secret for credential ${credentialId} was written to descriptor ${String(fd)}. ${secretKeeping}`;

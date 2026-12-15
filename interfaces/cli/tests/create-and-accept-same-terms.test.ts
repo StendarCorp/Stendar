@@ -172,7 +172,7 @@ const run = async (command: CuratedCommand, answers: Answers) => {
       case 'authority.decision.accept':
         return answers.accepted ?? decided;
       case 'authority.issuance-secret.reveal':
-        return { kind: 'revealed', secret: 'credential-secret' };
+        return { kind: 'revealed', credentialId: issuedCredentialId, secret: 'credential-secret' };
       default:
         throw new Error(`unexpected operation ${operationId}`);
     }

@@ -53,7 +53,7 @@ import {
   streamingStopsMarker,
   widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
-import { requestedByAgent, requestedByHuman } from './request-requester-fixture.js';
+import { promptedBy, requestedByAgent, requestedByHuman } from './request-requester-fixture.js';
 
 harnessLoaded();
 
@@ -281,6 +281,7 @@ const unassigned = process.env.STENDAR_HARNESS_UNASSIGNED === '1';
 const readPrompts: Readonly<Partial<Record<ConsentSite, unknown>>> = {
   emergency: { requestId, actor: { kind: 'human', id: 'human-2' } },
   'capability-controls-accept': {
+    ...promptedBy(requestId),
     material: {
       kind: 'change_capability_controls',
       bindingId,

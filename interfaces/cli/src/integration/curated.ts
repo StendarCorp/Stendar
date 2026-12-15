@@ -224,6 +224,7 @@ import {
   secretOutputFor,
   deliverSecret,
   type SecretOutput,
+  type ShownSecret,
   simple,
   succeededOrReported,
   text,
@@ -299,14 +300,7 @@ import {
   refuseRequestAcceptance,
   unavailableTerminal,
 } from './terms-confirmation.js';
-import {
-  isTerminalOutput,
-  joined,
-  literal,
-  screenOf,
-  token,
-  type TermsText,
-} from './terminal-terms.js';
+import { isTerminalOutput, joined, literal, screenOf, token } from './terminal-terms.js';
 import {
   isPolicyCommand,
   registerPolicyCommands,
@@ -1061,7 +1055,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             ? source.scope.filter((entry): entry is string => typeof entry === 'string')
             : [],
           expiresIn: text(source.expiresIn),
-          secretOutput: secretOutputFor(source.outputFd, runtime.stderr),
+          secretOutput: secretOutputFor(source.outputFd, runtime.stderr, {
+            kind: 'apart-from-standard-streams',
+          }),
         },
         secretFd: descriptor(text(source.secretFd)),
       };
@@ -1111,7 +1107,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           kind: 'requests-decide',
           requestId: text(id) ?? '',
           outcome: reject ? 'rejected' : 'accepted',
-          secretOutput: secretOutputFor(source.outputFd, runtime.stderr),
+          secretOutput: secretOutputFor(source.outputFd, runtime.stderr, {
+            kind: 'apart-from-standard-streams',
+          }),
           confirmedNoLimit: confirmedNoLimitFields(source),
         },
         secretFd: descriptor(text(source.secretFd)),
@@ -1726,14 +1724,13 @@ const secretOutputUnavailable = (runtime: CuratedRuntime): number => {
   return integrationExitCodes.rejection;
 };
 
-const credentialSecretHeading = (credentialId: string): TermsText =>
-  joined(
-    literal('The secret for credential '),
-    token(credentialId),
-    literal(
-      ' follows. Stendar shows it this once and keeps only its SHA-256 digest, so store it now.',
-    ),
-  );
+const credentialSecret = (credentialId: string, secret: string): ShownSecret => ({
+  subject: joined(literal('The secret for credential '), token(credentialId)),
+  keeping: literal(
+    'Stendar shows it this once and keeps only its SHA-256 digest, so store it now.',
+  ),
+  secret,
+});
 
 const issuanceSecretShown = (
   runtime: CuratedRuntime,
@@ -1745,11 +1742,7 @@ const issuanceSecretShown = (
     Effect.map(
       (secret) =>
         secret !== undefined &&
-        deliverSecret(
-          runtime,
-          { heading: credentialSecretHeading(credentialId), secret },
-          secretOutput,
-        ),
+        deliverSecret(runtime, credentialSecret(credentialId, secret), secretOutput),
     ),
   );
 
@@ -1902,7 +1895,10 @@ const confirmAcceptanceTerms = (
   const parsed = ControlChangeProposalV2WireSchema.safeParse(input.proposal);
   if (!parsed.success) return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
   const proposal = parsed.data;
-  const reading = requesterOf(input.request);
+  const reading = requesterOf(input.request, {
+    requestId: input.requestId,
+    prompt: input.readPrompt,
+  });
   if (reading.kind === 'invalid') {
     return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
   }

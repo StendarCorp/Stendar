@@ -361,11 +361,11 @@ export const requesterShownBeforeAccept = (
   requester: { readonly kind: string; readonly id: string; readonly name: string },
 ): boolean => {
   const prompt = transcript.indexOf(acceptPrompt);
-  const shown = transcript.slice(0, Math.max(prompt, 0));
+  const shownRows = transcript.slice(0, Math.max(prompt, 0)).split(/\r?\n/u);
   return (
     prompt >= 0 &&
-    shown.includes(`Requested by: ${requester.kind} "${requester.name}"`) &&
-    shown.includes(`Requester ID: ${requester.id}`)
+    shownRows.includes(`Requested by: ${requester.kind} "${requester.name}"`) &&
+    shownRows.includes(`Requester ID: ${requester.id}`)
   );
 };
 

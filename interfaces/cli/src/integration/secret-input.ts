@@ -497,6 +497,23 @@ const isWritableDescriptor = (fd: number): boolean => {
 
 export const outputDescriptorWritable = (fd: number): boolean => isWritableDescriptor(fd);
 
+export const descriptorSharesAny = (fd: number, others: readonly number[]): boolean => {
+  if (others.includes(fd)) return true;
+  let target: DescriptorIdentity;
+  try {
+    target = identityOf(fstatSync(fd));
+  } catch {
+    return false;
+  }
+  return others.some((other) => {
+    try {
+      return sameIdentity(target, identityOf(fstatSync(other)));
+    } catch {
+      return false;
+    }
+  });
+};
+
 const darwinPipeListing = (): string | undefined => {
   try {
     return execFileSync(

@@ -5,7 +5,7 @@ import { registerCapabilityControlsCommands } from '../src/integration/curated-c
 import { readCommandSecret, typedAheadRuling } from '../src/integration/secret-input.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { holdUntilReleased } from './pty-driver.js';
-import { requestedByAgent } from './request-requester-fixture.js';
+import { promptedBy, requestedByAgent } from './request-requester-fixture.js';
 
 const kind = process.argv[2];
 if (kind !== 'decide' && kind !== 'enable-live') {
@@ -65,6 +65,7 @@ const daemonAnswers: Readonly<Record<string, unknown>> = {
   'authority.control-change.read': {
     kind: 'visible',
     prompt: {
+      ...promptedBy(pendingRequest.id),
       material: { ...proposal, changes: { kind: 'not_compared' }, disclosures: [liveDisclosure] },
     },
     sameTerms: null,

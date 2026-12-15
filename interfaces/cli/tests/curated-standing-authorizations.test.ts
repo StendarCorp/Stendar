@@ -1004,14 +1004,18 @@ describe('stendar requests decide refuses a standing authorization when no termi
 });
 
 describe('the standing authorization acceptance at a terminal', () => {
-  const reading = requesterOf({
-    requester: {
-      revision: 'safe-principal-summary.v1',
-      kind: 'safe-principal-summary',
-      principalId: 'principal-1',
-      principalKind: 'agent',
+  const reading = requesterOf(
+    {
+      id: 'request-1',
+      requester: {
+        revision: 'safe-principal-summary.v1',
+        kind: 'safe-principal-summary',
+        principalId: 'principal-1',
+        principalKind: 'agent',
+      },
     },
-  });
+    { requestId: 'request-1', prompt: null },
+  );
   if (reading.kind === 'invalid') throw new Error('the requester summary is valid');
   const shownRequester = reading.requester;
   const accepting = async (input: {

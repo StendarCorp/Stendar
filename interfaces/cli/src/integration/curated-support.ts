@@ -59,7 +59,7 @@ import {
   type SameTermsOutcome,
   type WithdrawalOutcome,
 } from './curated-same-terms.js';
-import { isTerminalOutput, type TermsText } from './terminal-terms.js';
+import { isTerminalOutput, joined, literal, numeral, type TermsText } from './terminal-terms.js';
 import {
   InvocationOutcomeUnknown,
   knowing,
@@ -70,7 +70,7 @@ import {
   type LostAnswerReporting,
   outcomeUnknownStatement,
 } from './outcome-unknown.js';
-import { outputDescriptorWritable, readOpenedFile } from './secret-input.js';
+import { descriptorSharesAny, outputDescriptorWritable, readOpenedFile } from './secret-input.js';
 import type { AcceptanceProof } from './terms-confirmation.js';
 
 interface CuratedSession {
@@ -834,7 +834,11 @@ export const revealIssuanceSecret = (
     {
       succeeded: (revealed: unknown) => {
         const reveal = record(revealed);
-        return Effect.succeed(reveal?.kind === 'revealed' ? text(reveal.secret) : undefined);
+        return Effect.succeed(
+          reveal?.kind === 'revealed' && reveal.credentialId === credentialId
+            ? text(reveal.secret)
+            : undefined,
+        );
       },
       refused: () => Effect.succeed(undefined),
       outcomeUnknown: () => Effect.succeed(undefined),
@@ -995,10 +999,28 @@ export type SecretOutput =
   | { readonly kind: 'terminal' }
   | { readonly kind: 'unavailable' };
 
-export const secretOutputFor = (value: unknown, stderr: Writable): SecretOutput => {
+export type SecretSeparation =
+  | { readonly kind: 'apart-from-standard-streams' }
+  | { readonly kind: 'standard-streams-allowed' };
+
+const standardStreams = [1, 2] as const;
+
+export const secretOutputFor = (
+  value: unknown,
+  stderr: Writable,
+  separation: SecretSeparation,
+): SecretOutput => {
   if (value !== undefined) {
     const fd = descriptor(text(value));
     if (fd === undefined) throw new Error('--output-fd must be a file descriptor number.');
+    if (
+      separation.kind === 'apart-from-standard-streams' &&
+      descriptorSharesAny(fd, standardStreams)
+    ) {
+      throw new Error(
+        `--output-fd ${String(fd)} writes to stdout or stderr, where Stendar prints its result and messages. Give a descriptor of its own, such as 3 with 3>secret-file. Nothing was changed.`,
+      );
+    }
     if (!outputDescriptorWritable(fd)) {
       throw new Error(
         `--output-fd ${String(fd)} is not an open descriptor Stendar can write to. Nothing was changed.`,
@@ -1009,27 +1031,46 @@ export const secretOutputFor = (value: unknown, stderr: Writable): SecretOutput 
   return isTerminalOutput(stderr) ? { kind: 'terminal' } : { kind: 'unavailable' };
 };
 
+export interface ShownSecret {
+  readonly subject: TermsText;
+  readonly keeping: TermsText;
+  readonly secret: string;
+}
+
+const secretHeading = (
+  shown: ShownSecret,
+  destination: Exclude<SecretOutput, { readonly kind: 'unavailable' }>,
+): TermsText =>
+  joined(
+    shown.subject,
+    destination.kind === 'terminal'
+      ? literal(' follows. ')
+      : joined(literal(' was written to descriptor '), numeral(destination.fd), literal('. ')),
+    shown.keeping,
+  );
+
 export const deliverSecret = (
   runtime: {
     readonly stderr: Writable;
     readonly writeDescriptor: (fd: number, text: string) => void;
   },
-  shown: { readonly heading: TermsText; readonly secret: string },
+  shown: ShownSecret,
   secretOutput: SecretOutput,
 ): boolean => {
-  if (secretOutput.kind === 'unavailable') return false;
-  runtime.stderr.write(`${shown.heading}\n`);
-  const { secret } = shown;
   switch (secretOutput.kind) {
+    case 'unavailable':
+      return false;
     case 'terminal':
-      runtime.stderr.write(`${secret}\n`);
+      runtime.stderr.write(`${secretHeading(shown, secretOutput)}\n`);
+      runtime.stderr.write(`${shown.secret}\n`);
       return true;
     case 'descriptor':
       try {
-        runtime.writeDescriptor(secretOutput.fd, `${secret}\n`);
-        return true;
+        runtime.writeDescriptor(secretOutput.fd, `${shown.secret}\n`);
       } catch {
         return false;
       }
+      runtime.stderr.write(`${secretHeading(shown, secretOutput)}\n`);
+      return true;
   }
 };
