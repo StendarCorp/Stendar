@@ -147,71 +147,84 @@ const repeatedTexts = (units: readonly RepeatedUnit[]): readonly GrowingText[] =
       `${head.repeat(head === '' ? 0 : Math.ceil(size / 2 / head.length))}${key}${unit.repeat(Math.ceil(size / unit.length))}${tail}`,
   }));
 
-const GROWTH_LIMIT_PER_SIZE_STEP = 1.5;
+const EXTRA_WORK_LIMIT_PER_DOUBLING = 0.03;
+const EXTRA_WORK_GROWTH_LIMIT = 0.005;
 
-interface SizeStep {
+interface SizeLadder {
   readonly length: number;
-  readonly step: number;
+  readonly doublings: number;
 }
 
 interface HostileFamilies {
   readonly title: string;
   readonly texts: readonly GrowingText[];
-  readonly sizes: Readonly<Record<MeterKind, SizeStep>>;
+  readonly ladders: Readonly<Record<MeterKind, SizeLadder>>;
 }
 
 const hostileFamilies: readonly HostileFamilies[] = [
   {
     title: 'a repeated one- or two-character unit',
     texts: repeatedTexts(characterUnits),
-    sizes: {
-      source: { length: 4 * 1024, step: 4 },
-      matcher: { length: 256, step: 4 },
-    },
+    ladders: { source: { length: 1024, doublings: 4 }, matcher: { length: 256, doublings: 3 } },
   },
   {
     title: 'a repeated key, header or token start',
     texts: repeatedTexts(keyedUnits),
-    sizes: {
-      source: { length: 4 * 1024, step: 4 },
-      matcher: { length: 4 * 1024, step: 4 },
-    },
+    ladders: { source: { length: 1024, doublings: 4 }, matcher: { length: 1024, doublings: 4 } },
   },
   {
     title: 'quotes that each open with one more backslash',
     texts: nestedOpenerTexts,
-    sizes: {
-      source: { length: 128 * 1024, step: 16 },
-      matcher: { length: 8 * 1024, step: 16 },
+    ladders: {
+      source: { length: 128 * 1024, doublings: 4 },
+      matcher: { length: 8 * 1024, doublings: 4 },
     },
   },
 ];
 
 const meters = new Map<MeterKind, SanitizerWorkMeter>();
 
-const fasterThanText = async (
+const percent = (fraction: number): string =>
+  Number.isFinite(fraction) ? `${(fraction * 100).toFixed(2)}%` : 'over its budget';
+
+const superlinearWork = async (
   kind: MeterKind,
   text: GrowingText['text'],
-  { length, step }: SizeStep,
-): Promise<Readonly<Record<string, number>>> => {
+  { length, doublings }: SizeLadder,
+): Promise<Readonly<Record<string, string>>> => {
   const meter = meters.get(kind);
   if (meter === undefined) throw new Error(`the ${kind} work meter is not open`);
-  const short = await meter.measure(text(length));
-  const budget = Object.fromEntries(
-    MEASURES[kind].map((measure) => [measure, GROWTH_LIMIT_PER_SIZE_STEP * step * short[measure]]),
-  );
-  const long = await meter.measure(text(step * length), budget);
-  return Object.fromEntries(
-    MEASURES[kind]
-      .map(
-        (measure) =>
-          [
-            `${kind} ${measure} growth per ${step}x from ${length} characters`,
-            long[measure] / (short[measure] * step),
-          ] as const,
-      )
-      .filter(([, perStep]) => !(perStep <= GROWTH_LIMIT_PER_SIZE_STEP)),
-  );
+  const texts = Array.from({ length: doublings + 1 }, (_, index) => text(length * 2 ** index));
+  const works = [await meter.measure(texts[0] ?? '')];
+  for (const [index, current] of texts.entries()) {
+    const previous = works[index - 1];
+    if (previous === undefined) continue;
+    const growth =
+      (1 + EXTRA_WORK_LIMIT_PER_DOUBLING) * (current.length / (texts[index - 1] ?? '').length);
+    const budget = Object.fromEntries(
+      MEASURES[kind].map((measure) => [measure, growth * previous[measure]]),
+    );
+    const work = await meter.measure(current, budget);
+    works.push(work);
+    if (MEASURES[kind].some((measure) => work[measure] === Number.POSITIVE_INFINITY)) break;
+  }
+  const failures: Record<string, string> = {};
+  for (const measure of MEASURES[kind]) {
+    const extra = works.slice(1).map((work, index) => {
+      const shorter = works[index]?.[measure] ?? Number.NaN;
+      const ratio = (texts[index + 1] ?? '').length / (texts[index] ?? '').length;
+      return work[measure] / (ratio * shorter) - 1;
+    });
+    const first = extra[0] ?? Number.NaN;
+    const last = extra.at(-1) ?? Number.NaN;
+    const withinLimit = extra.every((fraction) => fraction <= EXTRA_WORK_LIMIT_PER_DOUBLING);
+    const steady = last <= Math.max(first, 0) + EXTRA_WORK_GROWTH_LIMIT;
+    if (!(withinLimit && steady))
+      failures[
+        `${kind} ${measure}, extra work per character on each doubling from ${length} characters`
+      ] = extra.map(percent).join(', ');
+  }
+  return failures;
 };
 
 describe('sanitizeErrorText work on large hostile text', () => {
@@ -225,11 +238,11 @@ describe('sanitizeErrorText work on large hostile text', () => {
     meters.clear();
   });
 
-  describe.each(hostileFamilies)('on $title', ({ texts, sizes }) => {
+  describe.each(hostileFamilies)('on $title', ({ texts, ladders }) => {
     it.for(texts)('grows its work no faster than the text on $name', async ({ text }) => {
       const [source, matcher] = await Promise.all([
-        fasterThanText('source', text, sizes.source),
-        fasterThanText('matcher', text, sizes.matcher),
+        superlinearWork('source', text, ladders.source),
+        superlinearWork('matcher', text, ladders.matcher),
       ]);
       expect({ ...source, ...matcher }).toEqual({});
     });
