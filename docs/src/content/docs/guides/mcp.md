@@ -27,22 +27,24 @@ Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor or
 
 ### Find `claude_desktop_config.json` on Windows
 
-Claude Desktop on Windows reads `claude_desktop_config.json` from a folder that depends on its build, and it has moved that folder between builds. Find the file the running app reads before you add the entry. Under WSL and with `--ssh`, `stendar mcp setup claude-desktop` prints these steps after the entry.
+Claude Desktop on Windows reads `claude_desktop_config.json` from one folder, and it has moved that folder between builds. Treat the folders below as candidates and confirm the one the running app reads before you add the entry. Under WSL and with `--ssh`, `stendar mcp setup claude-desktop` prints the same steps after the entry.
 
-1. While Claude Desktop runs, show its command line in PowerShell:
+1. While Claude Desktop runs, show its command line in PowerShell. When the line has `--user-data-dir` followed by a folder, Claude Desktop reads `claude_desktop_config.json` in that folder.
 
    ```powershell
    Get-CimInstance Win32_Process -Filter "Name = 'Claude.exe'" | Select-Object -ExpandProperty CommandLine
    ```
 
-2. Find the folder:
-   - When a command line has `--user-data-dir` followed by a folder, Claude Desktop reads `claude_desktop_config.json` in that folder. Microsoft Store builds that moved their data, such as build 4.4212.0.0, use `%LOCALAPPDATA%\Claude-Data\claude_<id>`.
-   - Otherwise it reads `%APPDATA%\Claude\claude_desktop_config.json`, the file that Anthropic's guide names. Older Microsoft Store builds can read `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\claude_desktop_config.json` instead.
-   - Claude Desktop no longer reads a folder that holds a `.user-data-left` file. A Store build that moved its data leaves that file in its old folders.
-3. Quit Claude Desktop from its icon in the system tray. Closing its window can leave it running, and it can rewrite the file as it quits.
-4. Add the `stendar` entry to the file, then start Claude Desktop. Settings > Developer lists `stendar` once Claude Desktop reads the entry. If it does not, check the folder again.
+2. Otherwise treat each of these folders that exists as a candidate:
+   - `%LOCALAPPDATA%\Claude-Data\claude_<id>`, which Microsoft Store builds that moved their data use, such as build 4.4212.0.0.
+   - `%APPDATA%\Claude`, the folder that Anthropic's guide names.
+   - `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude`, which older Microsoft Store builds can read.
+3. Rule out a folder that holds a file whose name starts with `.user-data-left`, such as `.user-data-left` or `.user-data-left.<package family name>`. A Store build that moved its data leaves that file in the folders it no longer reads.
+4. Confirm the folder before you edit. Claude Desktop keeps its logs, such as `mcp.log`, in a `logs` folder inside the folder it reads, so those logs change while it runs. If no candidate or more than one fits, add nothing yet: start Claude Desktop, quit it, and check which logs changed.
+5. Quit Claude Desktop from its icon in the system tray. Closing its window can leave it running, and it can rewrite the file as it quits.
+6. Add the `stendar` entry to the file, then start Claude Desktop. Settings > Developer lists `stendar` once Claude Desktop reads the entry. If it does not, check the folder again.
 
-Settings > Developer > Edit Config opens the configuration file, as [Anthropic's guide to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers) describes. On some Microsoft Store builds it opened a file the app did not read, as [Claude Code issue 26073](https://github.com/anthropics/claude-code/issues/26073) reports, so check the command line too. [A comment on that issue](https://github.com/anthropics/claude-code/issues/26073#issuecomment-6868988457) reports the `Claude-Data` folder and the `.user-data-left` file on Microsoft Store build 4.4212.0.0.
+Settings > Developer > Edit Config opens the configuration file, as [Anthropic's guide to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers) describes. On some Microsoft Store builds it opened a file the app did not read, as [Claude Code issue 26073](https://github.com/anthropics/claude-code/issues/26073) reports, so check the command line too. [A comment on that issue](https://github.com/anthropics/claude-code/issues/26073#issuecomment-6868988457) reports the `Claude-Data` folder and the `.user-data-left` file on Microsoft Store build 4.4212.0.0. [Anthropic's guide](https://modelcontextprotocol.io/docs/develop/connect-local-servers) puts the logs in `%APPDATA%\Claude\logs`, beside the file it names, and [Electron](https://www.electronjs.org/docs/latest/api/app) keeps an app's logs inside its data folder on Windows by default.
 
 ### What the setup command changes
 

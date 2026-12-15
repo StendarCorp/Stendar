@@ -447,13 +447,13 @@ const configLocations = {
 const claudeDesktopConfigFile = 'claude_desktop_config.json';
 
 const claudeDesktopWindowsFolders = [
-  'Claude Desktop on Windows reads claude_desktop_config.json from a folder that depends on its build:',
-  "- the folder after --user-data-dir in the running app's command line, such as %LOCALAPPDATA%\\Claude-Data\\claude_<id> on Microsoft Store builds that moved their data there;",
-  '- otherwise %APPDATA%\\Claude, or %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude on older Microsoft Store builds.',
-  'Claude Desktop no longer reads a folder that holds a .user-data-left file.',
-  'While Claude Desktop runs, this PowerShell command shows its command line:',
+  'Claude Desktop on Windows reads claude_desktop_config.json from one folder, and which folder depends on its build. Find that folder before you add the entry:',
+  '1. While Claude Desktop runs, this PowerShell command shows its command line. When the line has --user-data-dir followed by a folder, Claude Desktop reads that folder:',
   'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'" | Select-Object -ExpandProperty CommandLine',
-  'Quit Claude Desktop from its icon in the system tray before you edit the file, because it can rewrite the file as it quits. Start it again, and Settings > Developer lists stendar once it reads the entry.',
+  '2. Otherwise treat each of these folders that exists as a candidate: %LOCALAPPDATA%\\Claude-Data\\claude_<id> on Microsoft Store builds that moved their data, %APPDATA%\\Claude, and %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude on older Microsoft Store builds.',
+  '3. Rule out a folder that holds a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>. Claude Desktop leaves that file in a folder it no longer reads.',
+  '4. Confirm the folder before you edit. Claude Desktop keeps its logs, such as mcp.log, in a logs folder inside the folder it reads, so those logs change while it runs. If no candidate or more than one fits, add nothing yet: start Claude Desktop, quit it, and check which logs changed.',
+  '5. Quit Claude Desktop from its icon in the system tray, because it can rewrite the file as it quits. Add the entry, start Claude Desktop again, and check that Settings > Developer lists stendar.',
 ];
 
 const formEntries = (
