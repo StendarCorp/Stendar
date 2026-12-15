@@ -3945,6 +3945,7 @@ describe('every CLI command in the command registry, classified by what a lost a
   const botToken = () =>
     `${String(7_000_000 + (randomBytes(2).readUInt16BE() % 1000))}:AAH${randomBytes(24).toString('base64url')}\n`;
   const decidedRequest = `ccr_${'e'.repeat(32)}`;
+  const pinnedRecoveryCodeSet = `rcs_${'c'.repeat(32)}`;
   const actionId = `act_${'7'.repeat(32)}`;
   const pairedPhone = `mch_${'d'.repeat(32)}`;
   const bindingId = `con_${'b'.repeat(32)}`;
@@ -5255,6 +5256,64 @@ describe('every CLI command in the command registry, classified by what a lost a
     expect(observed.followed.out).toContain('record-unknown');
     expect(repeatAdvice(observed.followed.err)).toEqual([]);
   }, 60_000);
+
+  it.each([
+    {
+      gap: 'a replace that made another set active',
+      after: { setId: `rcs_${'d'.repeat(32)}`, version: 3, remainingCodeCount: 8 },
+      told: `Set rcs_${'d'.repeat(32)} is active.`,
+    },
+    {
+      gap: 'nothing left active',
+      after: null,
+      told: 'No recovery-code set is active.',
+    },
+  ])(
+    'recovery-codes invalidate reports a lost answer with the set it pinned, and the follow-up it names after $gap invalidates nothing, says the pinned set is already invalid, and exits 2',
+    async ({ after, told }) => {
+      const { argv } = registryRow('recovery-codes invalidate');
+      const pinned = { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 };
+      const observed = await runFirstChange({
+        argv,
+        reads: { 'identity.self.read': { kind: 'self', recoveryCodeSet: pinned } },
+        readFor: (_operationId, changed) => ({
+          kind: 'self',
+          recoveryCodeSet: changed.includes('identity.recovery-codes.invalidate') ? after : pinned,
+        }),
+        onChange: (_operationId, proxy) => brokeAfterHandler('broken-record')(proxy),
+        followUp: (stderr) => {
+          const named = /stendar (recovery-codes invalidate --set \S+),/u.exec(stderr)?.[1];
+          assert(named !== undefined, `the report names no pinned invalidate:\n${stderr}`);
+          return adviceWords(named);
+        },
+      });
+      const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
+      expect(observed.code, observed.err).toBe(6);
+      expect(JSON.parse(last)).toMatchObject({
+        result: { kind: 'outcome-unknown', operationId: 'identity.recovery-codes.invalidate' },
+      });
+      expect(observed.err).toContain('Check it with: stendar recovery-codes show.');
+      expect(observed.err).toContain(
+        'Do not run stendar recovery-codes invalidate without --set to find out',
+      );
+      expect(repeatAdvice(observed.err)).toEqual([]);
+      assert(observed.followed !== undefined, 'the pinned invalidate did not run');
+      expect(observed.changed).toEqual(['identity.recovery-codes.invalidate']);
+      expect(observed.followed.code, observed.followed.err).toBe(2);
+      expect(JSON.parse(observed.followed.out.trimEnd().split('\n').at(-1) ?? '')).toMatchObject({
+        result: {
+          kind: 'not-active',
+          setId: pinnedRecoveryCodeSet,
+          activeSetId: after?.setId ?? null,
+        },
+      });
+      expect(observed.followed.err).toContain(
+        `Recovery-code set ${pinnedRecoveryCodeSet} is not active, so it is already invalid and nothing changed. ${told}`,
+      );
+    },
+    60_000,
+  );
 
   const enrollmentCreated = {
     kind: 'accepted',
