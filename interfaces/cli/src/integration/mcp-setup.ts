@@ -452,8 +452,9 @@ const claudeDesktopWindowsFolders = [
   'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'" | Select-Object -ExpandProperty CommandLine',
   '2. Rule out a folder that holds a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>. Claude Desktop leaves that file in a folder it no longer reads.',
   '3. Open the local MCP servers that Claude Desktop lists: Connectors from the + button in the chat box, or Settings > Desktop app > Extensions. The file is confirmed when exactly one candidate claude_desktop_config.json names, under mcpServers, a server that the list shows.',
-  '4. If the list shows no server, or no candidate or more than one names one, the file is not confirmed: add the entry to no candidate on a guess. Try one candidate at a time instead: add the entry to that file only, start Claude Desktop, and check the list; if stendar is missing, take the entry out of that file before you try the next.',
-  '5. Quit Claude Desktop from its icon in the system tray before each edit, because it can rewrite the file as it quits. After you add the entry and start it again, stendar shows in Connectors.',
+  '4. If the list shows no server, or no candidate or more than one names one, the file is not confirmed: add the entry to no candidate on a guess. When the file is not confirmed and stendar is already in the list, or a candidate already names stendar under mcpServers, change no file, because an entry that was already there proves nothing about a file you edit.',
+  '5. Otherwise, try one candidate at a time. Save a copy of its claude_desktop_config.json, or note that it has none, add the entry to that file only, start Claude Desktop, and check the list. The file is confirmed only if stendar shows now and did not before. If stendar is still missing, put the saved copy back, or delete the file if it had none, before you try the next.',
+  '6. Quit Claude Desktop from its icon in the system tray before each edit and before you put a copy back, because it can rewrite the file as it quits. After you add the entry and start it again, stendar shows in Connectors.',
 ];
 
 const formEntries = (
