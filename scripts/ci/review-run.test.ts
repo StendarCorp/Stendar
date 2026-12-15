@@ -106,6 +106,33 @@ describe('review history', () => {
     );
   });
 
+  it.each([
+    ['without a status', { status: undefined }],
+    ['as unfinished yet succeeded', { status: 'in_progress', conclusion: 'success' }],
+    ['with an unknown conclusion', { status: 'completed', conclusion: 'unknown' }],
+    ['with an unknown status', { status: 'paused', conclusion: null }],
+  ])(
+    'never selects the newest pass while an older run for this PR is listed %s',
+    (_case, change) => {
+      const older = { ...record, id: 41, run_number: 2, ...change };
+      expect(() => lookup({ ...record, id: 43, run_number: 4 }, older)).toThrow(
+        /^Review history could not be confirmed: run 41 is listed with a state it cannot confirm/,
+      );
+    },
+  );
+
+  it.each([
+    ['failed', { conclusion: 'failure' }],
+    ['was cancelled', { conclusion: 'cancelled' }],
+    ['is still queued', { status: 'queued', conclusion: null }],
+  ])('still selects the newest pass above an older run for this PR that %s', (_case, change) => {
+    const older = { ...record, id: 41, run_number: 2, ...change };
+    expect(lookup({ ...record, id: 43, run_number: 4 }, older)).toMatchObject({
+      id: 43,
+      sequence: 4,
+    });
+  });
+
   it('checks identity before it reads the state of the newest run', () => {
     expect(() =>
       lookup({ ...record, actor: { login: '' }, status: 'paused', conclusion: 'success' }),
@@ -163,6 +190,46 @@ describe('review history', () => {
         /^Review history could not (be confirmed: |be read back to when PR 27 opened$)/,
       );
     });
+
+    it.each([
+      ['not a time', 'yesterday'],
+      ['a date without a time', '2026-03-02'],
+      ['a time with an offset', '2026-03-02T00:00:00+01:00'],
+      ['a day that does not exist', '2026-02-30T00:00:00Z'],
+      ['a number', 1772409600],
+    ])(
+      'stays unconfirmed when the oldest run on a page has a creation time that is %s',
+      (_case, created) => {
+        const listed = [...full(900).slice(0, 99), other(801, { created_at: created })];
+        const history = pages(1000, listed, full(800, '2026-02-28T00:00:00Z'));
+        expect(() => latestRecord(history.at, repo, 27, opened)).toThrow(
+          'Review history could not be confirmed: run 1801 on page 1 is listed with a creation time that is not a time',
+        );
+        expect(history.read).toEqual([1]);
+      },
+    );
+
+    it('keeps reading when the oldest run on a page has no creation time', () => {
+      const listed = [...full(900).slice(0, 99), other(801)];
+      const history = pages(1000, listed, full(800, '2026-02-28T00:00:00Z'));
+      expect(() => latestRecord(history.at, repo, 27, opened)).toThrow(NoReviewDecision);
+      expect(history.read).toEqual([1, 2]);
+    });
+
+    it('stops at the first page whose oldest run is older than the PR', () => {
+      const history = pages(1000, full(900, '2026-02-28T23:59:59Z'), full(800));
+      expect(() => latestRecord(history.at, repo, 27, opened)).toThrow(NoReviewDecision);
+      expect(history.read).toEqual([1]);
+    });
+
+    it.each(['March 1', '2026-03-01', '2026-02-30T00:00:00Z'])(
+      'stays unconfirmed when the PR opening time %s is not a time',
+      (when) => {
+        expect(() => latestRecord(pages(1, [record]).at, repo, 27, when)).toThrow(
+          'Review history could not be confirmed: the opening time of PR 27 is not a time',
+        );
+      },
+    );
 
     it('stays unconfirmed when one page cannot show the PR has no decision', () => {
       expect(() => latestRecord(pages(150, full(900)).at, repo, 27)).toThrow(

@@ -1,6 +1,11 @@
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { parseDecision } from './review-decision.ts';
-import { latestRecord, newestRun, UnconfirmedHistory, type ReviewRecord } from './review-run.ts';
+import {
+  latestRecord,
+  observeRecord,
+  UnconfirmedHistory,
+  type ReviewRecord,
+} from './review-run.ts';
 
 const history = (repo: string) =>
   'repos/' +
@@ -41,6 +46,6 @@ export function readDecision(repo: string, pullRequest: number, record: ReviewRe
   return { decision, actor: record.actor, recordId: record.id, record };
 }
 
-export function hasRecord(repo: string, pullRequest: number, openedAt?: string) {
-  return newestRun(historyPage(repo), pullRequest, openedAt) !== undefined;
+export function observedRecord(repo: string, pullRequest: number, openedAt?: string) {
+  return observeRecord(historyPage(repo), repo, pullRequest, openedAt);
 }

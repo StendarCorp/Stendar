@@ -12,9 +12,10 @@ import {
 } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
-import { currentRecord, loadRecord, readDecision } from './review-record.ts';
+import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
 import {
   checkCandidate,
+  compareRecords,
   NoReviewDecision,
   queueCandidate,
   UnconfirmedHistory,
@@ -167,13 +168,12 @@ function handoffRecord(facts: HandoffFacts, repo: string, pullRequest: number, o
 }
 
 function confirmRecordUnchanged(repo: string, pullRequest: number, read: ReviewRecord) {
-  const latest = currentRecord(repo, pullRequest);
-  if (latest.id === read.id && latest.sequence === read.sequence) return;
-  if (latest.id !== read.id && latest.sequence > read.sequence)
-    throw new Error('Review decision changed during comparison');
-  throw new UnconfirmedHistory(
-    `Review history could not be confirmed again during the check: it no longer lists decision run ${read.id} as it was read, and nothing recorded after it replaced it`,
-  );
+  const change = compareRecords(read, observedRecord(repo, pullRequest));
+  if (change.kind === 'later') throw new Error('Review decision changed during comparison');
+  if (change.kind === 'unconfirmed')
+    throw new UnconfirmedHistory(
+      `Review history could not be confirmed again during the check: ${change.fact}`,
+    );
 }
 
 function confirmLatest(
@@ -183,31 +183,24 @@ function confirmLatest(
   openedAt: string,
   read: ReviewRecord,
 ) {
-  let latest: ReviewRecord;
+  const unconfirmedAgain = (fact: string) =>
+    new CoverageStop(
+      'unconfirmed',
+      `The review history could not be confirmed again during the check (${fact}), so decision run ${read.id} is no longer confirmed as the latest record`,
+    );
+  let latest: ReviewRecord | undefined;
   try {
-    latest = currentRecord(repo, pullRequest, openedAt);
+    latest = observedRecord(repo, pullRequest, openedAt);
   } catch (error) {
-    throw new CoverageStop(
-      'unconfirmed',
-      `The review history could not be confirmed again during the check (${readerFact(error)}), so decision run ${read.id} is no longer confirmed as the latest record`,
-    );
+    throw unconfirmedAgain(readerFact(error));
   }
-  if (
-    latest.id === read.id &&
-    latest.sequence === read.sequence &&
-    latest.base === read.base &&
-    latest.actor === read.actor
-  )
-    return;
-  if (latest.id === read.id || latest.sequence <= read.sequence)
-    throw new CoverageStop(
-      'unconfirmed',
-      `The review history no longer lists decision run ${read.id} as it was read, and run ${latest.id} that it lists in its place was not recorded after it, so decision run ${read.id} is no longer confirmed as the latest record`,
-    );
-  facts.latestRun = latest.id;
+  const change = compareRecords(read, latest);
+  if (change.kind === 'unchanged') return;
+  if (change.kind === 'unconfirmed') throw unconfirmedAgain(change.fact);
+  facts.latestRun = change.now.id;
   throw new CoverageStop(
     'changed',
-    `The review decision changed during the check: the latest decision for PR ${pullRequest} is now decision run ${latest.id}, not decision run ${read.id} that was read`,
+    `The review decision changed during the check: the latest decision for PR ${pullRequest} is now decision run ${change.now.id}, not decision run ${read.id} that was read`,
   );
 }
 

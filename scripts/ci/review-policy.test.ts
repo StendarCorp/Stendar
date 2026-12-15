@@ -43,6 +43,13 @@ const judged: JudgedState = {
   emergency: 40,
 };
 
+const recorded = (id: number, sequence: number, actor = 'Stendar-Support') => ({
+  id,
+  sequence,
+  actor,
+  base: sha('a'),
+});
+
 function response(fixture: ReturnType<typeof reviewPolicyFixture>, path: string): unknown {
   return JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
 }
@@ -137,8 +144,36 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     replaced.decide('hold', replaced.head, 4);
     const holdLater = response(replaced, replaced.pilotHistory);
     replaced.api(replaced.pilotHistory, first);
-    replaced.later(replaced.pilotHistory, first, holdLater);
+    replaced.later(replaced.pilotHistory, holdLater);
     changed(replaced, 'Review decision changed during comparison');
+
+    const relisted = reviewPolicyFixture();
+    relisted.decide('primary-ready');
+    const judgedListing = response(relisted, relisted.pilotHistory) as {
+      workflow_runs: Record<string, unknown>[];
+    };
+    relisted.later(relisted.pilotHistory, {
+      ...judgedListing,
+      workflow_runs: judgedListing.workflow_runs.map((run) =>
+        run.display_title === 'Review coverage for PR 7'
+          ? { ...run, actor: { login: 'someone-else' } }
+          : run,
+      ),
+    });
+    const relistedOutcome = refused(relisted.admission());
+    expect(relistedOutcome).toContain(
+      'Review history could not be confirmed again during the review policy checks: it lists decision run 3 again with different details',
+    );
+    expect(relistedOutcome).not.toContain('Review decision changed');
+
+    const vanished = reviewPolicyFixture();
+    vanished.decide('primary-ready');
+    vanished.later(vanished.pilotHistory, { total_count: 0, workflow_runs: [] });
+    const vanishedOutcome = refused(vanished.admission());
+    expect(vanishedOutcome).toContain(
+      'Review history could not be confirmed again during the review policy checks: it lists no decision where it listed decision run 3',
+    );
+    expect(vanishedOutcome).not.toContain('Emergency exception for PR 7');
 
     const renewed = reviewPolicyFixture();
     renewed.emergency();
@@ -328,7 +363,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     for (const [current, reason] of [
       [{ ...judged, emergency: 41 }, 'Emergency exception changed'],
       [{ ...judged, emergency: undefined }, 'Emergency exception changed'],
-      [{ ...judged, record: 3 }, 'Review decision changed'],
+      [{ ...judged, record: recorded(3, 3) }, 'Review decision changed'],
       [{ ...judged, head: sha('c') }, 'The PR moved'],
       [{ ...judged, merged: true }, 'The PR merged'],
       [{ ...judged, main: sha('c') }, 'Main moved'],
@@ -336,10 +371,47 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       expect(() => confirmJudged(judged, current, authorization, readAt(issued + hour))).toThrow(
         reason,
       );
-    const queued = { ...judged, main: undefined, record: 3, emergency: undefined };
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
     expect(() =>
       confirmJudged(queued, { ...queued, main: sha('c'), emergency: 41 }, undefined, readAt(0)),
     ).not.toThrow();
+  });
+
+  it.each([
+    [
+      'the decision it judged disappears',
+      undefined,
+      'it lists no decision where it listed decision run 3',
+    ],
+    [
+      'the decision it judged comes back with another actor',
+      recorded(3, 3, 'someone-else'),
+      'it lists decision run 3 again with different details',
+    ],
+    [
+      'the decision it judged comes back with another number',
+      recorded(3, 4),
+      'it lists decision run 3 again with different details',
+    ],
+    [
+      'an older run takes the place of the decision it judged',
+      recorded(2, 2),
+      'it lists run 2 in place of decision run 3, and run 2 was not recorded after it',
+    ],
+  ])('stops as unconfirmed, not as a new decision, when %s', (_case, record, fact) => {
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
+    const stop = () => confirmJudged(queued, { ...queued, record }, undefined, 0 as EvidenceTime);
+    expect(stop).toThrow(
+      `Review history could not be confirmed again during the review policy checks: ${fact}`,
+    );
+    expect(stop).not.toThrow('Review decision changed');
+  });
+
+  it('still reports a decision recorded after the one it judged as a new decision', () => {
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
+    expect(() =>
+      confirmJudged(queued, { ...queued, record: recorded(9, 4) }, undefined, 0 as EvidenceTime),
+    ).toThrow('Review decision changed during comparison');
   });
 
   it('refuses an exception that expires while the last evidence is read', () => {

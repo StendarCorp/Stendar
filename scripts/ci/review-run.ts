@@ -67,15 +67,48 @@ const positive = (value: unknown): value is number =>
 const filled = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '';
 
-export type HistoryRun = { readonly id: number; readonly sequence: number; readonly row: unknown };
+const unfinished = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+const unsuccessful = new Set([
+  'failure',
+  'cancelled',
+  'timed_out',
+  'action_required',
+  'neutral',
+  'skipped',
+  'stale',
+  'startup_failure',
+]);
 
-export function newestRun(
+function stateOf(row: unknown) {
+  const status = fieldOf(row, 'status');
+  const conclusion = fieldOf(row, 'conclusion');
+  const known =
+    status === 'completed'
+      ? typeof conclusion === 'string' && (conclusion === 'success' || unsuccessful.has(conclusion))
+      : typeof status === 'string' &&
+        unfinished.has(status) &&
+        (conclusion === null || conclusion === undefined);
+  return { known, conclusion, fact: `${String(status)}, ${String(conclusion)}` };
+}
+
+const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+function timeOf(value: unknown) {
+  if (typeof value !== 'string' || !isoTime.test(value)) return undefined;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return undefined;
+  return new Date(time).toISOString().slice(0, 19) === value.slice(0, 19) ? time : undefined;
+}
+
+type HistoryRun = { readonly id: number; readonly sequence: number; readonly row: unknown };
+
+function newestRun(
   readPage: (page: number) => unknown,
   pullRequest: number,
   openedAt?: string,
 ): HistoryRun | undefined {
-  const opened = openedAt === undefined ? undefined : Date.parse(openedAt);
-  if (opened !== undefined && !Number.isFinite(opened))
+  const opened = openedAt === undefined ? undefined : timeOf(openedAt);
+  if (openedAt !== undefined && opened === undefined)
     throw unconfirmed(`the opening time of PR ${pullRequest} is not a time`);
   const title = 'Review coverage for PR ' + pullRequest;
   const pages = opened === undefined ? 1 : historyPages;
@@ -110,7 +143,15 @@ export function newestRun(
       ids.add(id);
       previous = sequence;
     }
-    const match = (rows as unknown[]).find((row) => fieldOf(row, 'display_title') === title);
+    const matching = (rows as unknown[]).filter((row) => fieldOf(row, 'display_title') === title);
+    const match = matching.at(0);
+    for (const row of matching.slice(1)) {
+      const state = stateOf(row);
+      if (!state.known)
+        throw unconfirmed(
+          `run ${String(fieldOf(row, 'id'))} is listed with a state it cannot confirm (${state.fact})`,
+        );
+    }
     if (match !== undefined)
       return {
         id: Number(fieldOf(match, 'id')),
@@ -119,8 +160,15 @@ export function newestRun(
       };
     read += rows.length;
     if (read === total) return undefined;
-    const oldest = Date.parse(String(fieldOf(rows.at(-1), 'created_at')));
-    if (opened !== undefined && oldest < opened) return undefined;
+    if (opened === undefined) continue;
+    const created = fieldOf(rows.at(-1), 'created_at');
+    if (created === undefined) continue;
+    const oldest = timeOf(created);
+    if (oldest === undefined)
+      throw unconfirmed(
+        `run ${String(fieldOf(rows.at(-1), 'id'))} on page ${page} is listed with a creation time that is not a time`,
+      );
+    if (oldest < opened) return undefined;
   }
   if (opened === undefined)
     throw unconfirmed(`none of the newest ${read} of ${total} runs is for PR ${pullRequest}`);
@@ -128,18 +176,6 @@ export function newestRun(
     `Review history could not be read back to when PR ${pullRequest} opened`,
   );
 }
-
-const unfinished = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
-const unsuccessful = new Set([
-  'failure',
-  'cancelled',
-  'timed_out',
-  'action_required',
-  'neutral',
-  'skipped',
-  'stale',
-  'startup_failure',
-]);
 
 export type ReviewRecord = {
   readonly id: number;
@@ -157,20 +193,21 @@ function confirmRecord(newest: HistoryRun, repo: string): ReviewRecord {
   const base = fieldOf(row, 'head_sha');
   if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
     throw unconfirmed(`run ${id} is listed without a full main commit`);
-  const status = fieldOf(row, 'status');
-  const conclusion = fieldOf(row, 'conclusion');
-  const known =
-    status === 'completed'
-      ? typeof conclusion === 'string' && (conclusion === 'success' || unsuccessful.has(conclusion))
-      : typeof status === 'string' &&
-        unfinished.has(status) &&
-        (conclusion === null || conclusion === undefined);
-  if (!known)
-    throw unconfirmed(
-      `run ${id} is listed with a state it cannot confirm (${String(status)}, ${String(conclusion)})`,
-    );
-  if (conclusion !== 'success') throw new Error(notSuccessful);
+  const state = stateOf(row);
+  if (!state.known)
+    throw unconfirmed(`run ${id} is listed with a state it cannot confirm (${state.fact})`);
+  if (state.conclusion !== 'success') throw new Error(notSuccessful);
   return { id, sequence, actor: identity.actor, base };
+}
+
+export function observeRecord(
+  readPage: (page: number) => unknown,
+  repo: string,
+  pullRequest: number,
+  openedAt?: string,
+): ReviewRecord | undefined {
+  const newest = newestRun(readPage, pullRequest, openedAt);
+  return newest === undefined ? undefined : confirmRecord(newest, repo);
 }
 
 export function latestRecord(
@@ -179,9 +216,38 @@ export function latestRecord(
   pullRequest: number,
   openedAt?: string,
 ): ReviewRecord {
-  const newest = newestRun(readPage, pullRequest, openedAt);
-  if (!newest) throw new NoReviewDecision(pullRequest);
-  return confirmRecord(newest, repo);
+  const record = observeRecord(readPage, repo, pullRequest, openedAt);
+  if (record === undefined) throw new NoReviewDecision(pullRequest);
+  return record;
+}
+
+export type RecordChange =
+  | { readonly kind: 'unchanged' }
+  | { readonly kind: 'later'; readonly now: ReviewRecord }
+  | { readonly kind: 'unconfirmed'; readonly fact: string };
+
+export function compareRecords(
+  read: ReviewRecord | undefined,
+  now: ReviewRecord | undefined,
+): RecordChange {
+  if (read === undefined) return now === undefined ? { kind: 'unchanged' } : { kind: 'later', now };
+  if (now === undefined)
+    return {
+      kind: 'unconfirmed',
+      fact: `it lists no decision where it listed decision run ${read.id}`,
+    };
+  if (now.id === read.id)
+    return now.sequence === read.sequence && now.actor === read.actor && now.base === read.base
+      ? { kind: 'unchanged' }
+      : {
+          kind: 'unconfirmed',
+          fact: `it lists decision run ${read.id} again with different details`,
+        };
+  if (now.sequence > read.sequence) return { kind: 'later', now };
+  return {
+    kind: 'unconfirmed',
+    fact: `it lists run ${now.id} in place of decision run ${read.id}, and run ${now.id} was not recorded after it`,
+  };
 }
 
 export function checkCandidate(commit: unknown, candidate: Candidate, expectedTree: string) {

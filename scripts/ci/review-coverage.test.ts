@@ -449,10 +449,35 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     api(history + '.next', { total_count: 1, workflow_runs: [recordRun(3, base)] });
     const refused = refuse('admission');
     expect(refused).toContain(
-      'Review history could not be confirmed again during the check: it no longer lists decision run 4 as it was read',
+      'Review history could not be confirmed again during the check: it lists run 3 in place of decision run 4, and run 3 was not recorded after it',
     );
     expect(refused).not.toContain('decision changed');
   });
+
+  it.each([
+    ['lists no decision', [], 'it lists no decision where it listed decision run 4'],
+    [
+      'lists the same run with another actor',
+      [{ actor: { login: 'someone-else' } }],
+      'it lists decision run 4 again with different details',
+    ],
+  ])(
+    'keeps admission unconfirmed, not changed, when the history %s during the check',
+    (_case, changes, fact) => {
+      const { observe, refuse, publishRuns, recordRun, api, history, base } = fixture();
+      expect(observe('record', { REVIEW_REVIEWED_RUN: '' }).status).toBe(0);
+      publishRuns(recordRun(4, base));
+      api(history + '.next', {
+        total_count: changes.length,
+        workflow_runs: changes.map((change) => recordRun(4, base, change)),
+      });
+      const refused = refuse('admission');
+      expect(refused).toContain(
+        `Review history could not be confirmed again during the check: ${fact}`,
+      );
+      expect(refused).not.toContain('decision changed');
+    },
+  );
 
   it('names the admission reason when a required check has not passed at the reviewed head', () => {
     const { observe, refuse, publish, api, head } = fixture();
@@ -829,7 +854,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     expectNotReady(result, unreadableNext('decision run 4'));
     for (const text of [result.summary, result.stdout]) {
       expect(text).toContain(
-        'The review history no longer lists decision run 4 as it was read, and run 3 that it lists in its place was not recorded after it, so decision run 4 is no longer confirmed as the latest record.',
+        'The review history could not be confirmed again during the check (it lists run 3 in place of decision run 4, and run 3 was not recorded after it), so decision run 4 is no longer confirmed as the latest record.',
       );
       expect(text).toContain(
         `recorded ${base}..${head}, decision run 4, PR CI run 2, round 2. Next step`,
@@ -838,6 +863,31 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       expect(text).not.toContain('newer');
     }
   });
+
+  it.each([
+    ['another actor', { actor: { login: 'someone-else' } }],
+    ['another number', { run_number: 5 }],
+    ['another main commit', { head_sha: 'e'.repeat(40) }],
+  ])(
+    'keeps the decision unconfirmed when the history lists the same run again with %s',
+    (_case, change) => {
+      const { observe, publish, api, history, recordRun, base, head } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      api(history + '.next', { total_count: 1, workflow_runs: [recordRun(3, base, change)] });
+      const result = observe('handoff');
+      expectNotReady(result, unreadableNext('decision run 3'));
+      for (const text of [result.summary, result.stdout]) {
+        expect(text).toContain(
+          'The review history could not be confirmed again during the check (it lists decision run 3 again with different details), so decision run 3 is no longer confirmed as the latest record.',
+        );
+        expect(text).toContain(
+          `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+        );
+        expect(text).not.toContain('latest decision run now');
+      }
+    },
+  );
 
   it('never reports a different run with an older number as a newer or changed decision', () => {
     const { observe, publish, api, history, recordRun, base, head } = fixture();
@@ -851,7 +901,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     expectNotReady(result, unreadableNext('decision run 3'));
     for (const text of [result.summary, result.stdout]) {
       expect(text).toContain(
-        'The review history no longer lists decision run 3 as it was read, and run 9 that it lists in its place was not recorded after it, so decision run 3 is no longer confirmed as the latest record.',
+        'The review history could not be confirmed again during the check (it lists run 9 in place of decision run 3, and run 9 was not recorded after it), so decision run 3 is no longer confirmed as the latest record.',
       );
       expect(text).toContain(
         `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
@@ -964,7 +1014,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     [
       'final recheck finds no decision',
       'empty',
-      'The review history could not be confirmed again during the check (No recent review decision from main), so decision run 3 is no longer confirmed as the latest record.',
+      'The review history could not be confirmed again during the check (it lists no decision where it listed decision run 3), so decision run 3 is no longer confirmed as the latest record.',
       'decision run 3',
     ],
   ])('gives only the neutral unconfirmed step when the %s', (_case, when, explanation, run) => {
@@ -1069,6 +1119,14 @@ describe('review handoff check', { timeout: 60_000 }, () => {
           workflow_runs: [older, newer],
         }),
         'Review history could not be confirmed: its runs are not in a single newest-first order',
+      ],
+      [
+        'an older row for this PR has a state GitHub does not use',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [newer, { ...older, status: 'paused', conclusion: null }],
+        }),
+        'Review history could not be confirmed: run 3 is listed with a state it cannot confirm (paused, null)',
       ],
     ])('when %s', (_case, listing, reason) => {
       const { observe, api, history, recordRun, base } = fixture();
