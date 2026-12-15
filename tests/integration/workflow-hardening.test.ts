@@ -1428,12 +1428,19 @@ describe('workflow security and required CI contracts', () => {
     expect(turbo.tasks['@stendar/verify-stendar#test']?.dependsOn).toContain('@stendar/cli#build');
   });
 
-  it('runs integration contracts in their own job, beside build-test', () => {
+  it('runs every integration shard after the build and lets the other shards finish on failure', () => {
     const ci = workflow('ci.yml');
+    const integrationJob = parsedWorkflow('ci.yml').jobs['integration-test'];
+    expect(integrationJob?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { shard: Array.from({ length: 12 }, (_, index) => index + 1) },
+    });
     const steps = jobSteps('integration-test');
     const build = steps.findIndex((step) => step.run === 'corepack pnpm turbo build');
     const integration = steps.findIndex(
-      (step) => step.run === 'corepack pnpm turbo run test:integration',
+      (step) =>
+        step.run ===
+        'corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
     );
 
     expect(build).toBeGreaterThanOrEqual(0);
@@ -1582,6 +1589,7 @@ const parsedWorkflow = (name: string) =>
           if: Schema.optionalKey(Schema.Unknown),
           'continue-on-error': Schema.optionalKey(Schema.Unknown),
           permissions: Schema.optionalKey(mapping),
+          strategy: Schema.optionalKey(mapping),
           uses: Schema.optionalKey(Schema.String),
           with: Schema.optionalKey(mapping),
           environment: Schema.optionalKey(Schema.Unknown),
