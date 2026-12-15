@@ -20,10 +20,12 @@ import {
   createInstallationClient,
   daemonRunStates,
   isWsl,
+  ownRuntimeLockMarker,
   readDaemonRunRecord,
   readHostBootIdentity,
   readProcessStartTime,
   reportDaemonRun,
+  runtimeLockMarkerPath,
   type DaemonRunHost,
   type DaemonRunState,
   systemRuntimeLocked,
@@ -830,7 +832,8 @@ const secretHumanCommand = (command: string): NextStep => ({
 const SETUP_STEP = humanCommand('stendar mcp setup <client>');
 const DAEMON_START_STEP = secretHumanCommand('stendar daemon start');
 const DOCTOR_STEP = secretHumanCommand('stendar doctor');
-const DAEMON_UNLOCK_STEP = secretHumanCommand('sudo stendar daemon unlock');
+const SYSTEM_DAEMON_UNLOCK_STEP = secretHumanCommand('sudo stendar daemon unlock');
+const DAEMON_UNLOCK_STEP = secretHumanCommand('stendar daemon unlock');
 const SETUP_OR_DAEMON_START_STEP: NextStep = {
   kind: 'human-steps',
   commands: ['stendar setup', 'stendar daemon start'],
@@ -918,6 +921,8 @@ const unreachableStep = (runState: DaemonRunState): NextStep => {
     case 'not_started_since_restart':
     case 'stopped':
       return DAEMON_START_STEP;
+    case 'locked':
+      return DAEMON_UNLOCK_STEP;
     case 'running':
     case 'exited_unexpectedly':
     case 'failed_to_start':
@@ -929,16 +934,21 @@ const unreachableStep = (runState: DaemonRunState): NextStep => {
 
 interface UnreachableRuntime {
   readonly stateDirectory: string;
+  readonly socketPath: string;
   readonly platform: NodeJS.Platform;
   readonly host: MCPServerHost;
 }
 
-const runtimeUnreachable = (runtime: UnreachableRuntime): Failure => {
-  const { runState } = reportDaemonRun({
+const unansweredRunState = (runtime: UnreachableRuntime): DaemonRunState =>
+  reportDaemonRun({
     record: readDaemonRunRecord(runtime.stateDirectory),
     live: false,
     host: runtime.host,
-  });
+    runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(runtime.socketPath)),
+  }).runState;
+
+const runtimeUnreachable = (runtime: UnreachableRuntime): Failure => {
+  const runState = unansweredRunState(runtime);
   const wsl = isWsl({ platform: runtime.platform, kernelRelease: runtime.host.kernelRelease() });
   return blocked(
     { code: 'runtime_unreachable', runState, retryable: false },
@@ -1610,6 +1620,15 @@ const withRuntime = async <T>(
   });
   if (layout.kind !== 'located') return runtimeTrustInvalid;
   if (layout.profile === 'system' && (config.runtimeLocked ?? systemRuntimeLocked)()) {
+    return blocked({ code: 'runtime_locked', retryable: false }, SYSTEM_DAEMON_UNLOCK_STEP);
+  }
+  const runtime: UnreachableRuntime = {
+    stateDirectory: layout.stateDirectory,
+    socketPath: layout.socketPath,
+    platform: config.platform,
+    host: config.host ?? defaultHost,
+  };
+  if (layout.profile !== 'system' && unansweredRunState(runtime) === 'locked') {
     return blocked({ code: 'runtime_locked', retryable: false }, DAEMON_UNLOCK_STEP);
   }
   const credential = await readAgentCredential({
@@ -1636,11 +1655,7 @@ const withRuntime = async <T>(
   try {
     return await call(client);
   } catch (error) {
-    return transportFailure(error, {
-      stateDirectory: layout.stateDirectory,
-      platform: config.platform,
-      host: config.host ?? defaultHost,
-    });
+    return transportFailure(error, runtime);
   }
 };
 

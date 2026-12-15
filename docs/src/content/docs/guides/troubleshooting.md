@@ -41,6 +41,8 @@ When the message says instead that the system clock reads earlier than the last 
 
 Outside the system service profile, Stendar does not start at boot. After a reboot, `stendar daemon status` reports `not_started_since_restart`. Run `stendar daemon start` and type the unlock passphrase. Until then, AI clients get `runtime_unreachable`.
 
+To bring the daemon back without a terminal, such as from a command that runs after a reboot, run `stendar daemon start --locked`. It reads no unlock passphrase. The daemon then runs locked. It opens no secret, starts no socket and sends nothing. `stendar daemon status` and `stendar doctor` report `locked`, and AI clients get `runtime_locked` with the step `stendar daemon unlock`. Later, at a terminal, run `stendar daemon unlock` and type the unlock passphrase. It refuses a passphrase piped to it. Stendar does not set up a command that runs at boot for you.
+
 Under WSL, `wsl --shutdown`, a WSL update, and a Windows restart also stop the daemon, and WSL can stop an idle distribution. [Keep WSL running](/getting-started/installation/#keep-wsl-running) shows the setting that prevents the idle stop.
 
 On the [system service](/guides/headless-server/#reboots-outages-and-a-locked-service), unattended start brings the service back at boot. A service set up for a passphrase at each start comes back locked, and doctor reports `service_locked`. Run `sudo stendar daemon unlock` and type the unlock passphrase.
@@ -116,6 +118,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 - `stopped`: `stendar daemon stop` stopped the daemon.
 - `exited_unexpectedly`: the recorded daemon process no longer exists, and nobody stopped it.
 - `failed_to_start`: the last start failed. Doctor adds a `start_failure` part that names the reason.
+- `locked`: `stendar daemon start --locked` started the recorded daemon process, and it waits for `stendar daemon unlock`.
 - `not_responding`: the recorded daemon process exists but does not answer liveness.
 - `record_unreadable`: the run record cannot be read.
 
@@ -215,6 +218,7 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `running`                   | No           | None                                                                       | No             |
 | `never_started`             | Yes          | Run `stendar setup` before enrollment, or `stendar daemon start` after it. | Yes            |
 | `not_started_since_restart` | Yes          | Run `stendar daemon start`.                                                | Yes            |
+| `locked`                    | Yes          | Run `stendar daemon unlock` and type the unlock passphrase.                | Yes            |
 | `stopped`                   | No           | Run `stendar daemon start`.                                                | Yes            |
 | `exited_unexpectedly`       | Yes          | Run `stendar daemon start`.                                                | Yes            |
 | `failed_to_start`           | Yes          | None                                                                       | No             |

@@ -279,6 +279,24 @@ Otherwise it asks for the unlock passphrase without echo at the `Unlock passphra
 
 The command watches the daemon it starts. A daemon that exits before it becomes reachable is reported at once. A wrong unlock passphrase reports `unlock passphrase rejected` and exits `2`. Any other failed start exits `3` and names a typed reason, such as `custody_unavailable`, `installation_occupied`, or `readiness_timeout`. Run `stendar doctor` to see the reason's next step.
 
+### Start locked and unlock later
+
+When no terminal is available, such as in a command that runs after a reboot, start the daemon locked:
+
+```sh
+stendar daemon start --locked
+```
+
+The command reads no passphrase and refuses `--unlock-secret-fd` and `--automation`. The locked daemon opens no secret, starts no socket, and sends nothing. The command reports `locked`, or `already-locked` when a locked daemon already runs. `stendar daemon status` and `stendar doctor` report the run state `locked`, and AI clients get `runtime_locked`. While the daemon is locked, `stendar daemon start` without `--locked` exits `2` with `runtime_locked`.
+
+To unlock it, run this command at a terminal and type the unlock passphrase:
+
+```sh
+stendar daemon unlock
+```
+
+The command reads the passphrase from the terminal only and has no `--automation`. It stops the locked daemon and starts it unlocked, and reports `unlocked`. When the daemon already runs unlocked, it reports `already-unlocked` and reads no passphrase. When no daemon runs, it exits `2` with `not_running`. When the new daemon does not start, such as after a wrong passphrase, the command exits `2` with `unlock-failed` and starts the daemon locked again. The result says whether it did. Run `stendar doctor` to see why the start failed.
+
 ### The start lock
 
 When the start lock in the state directory cannot be taken, `stendar daemon start` and `stendar daemon stop` exit `3` with `start_lock_unavailable`, start nothing, and send no signal. The message names the lock file or the error code, such as `(EPERM)`. Doctor records nothing for it. Keep the state directory on a Linux file system that supports hard links, and remove a lock file that holds no valid process ID only after you confirm that no daemon start is running.

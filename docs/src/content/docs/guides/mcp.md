@@ -336,13 +336,13 @@ The result of `mcp setup` gives the result as `offHostRoute`:
 
 When local-runtime never received the call, or a read changed nothing and lost its connection, the server returns one of five blockers with `isError: true`, `retryable: false`, and one next step.
 
-| Code                        | Cause                                                                                                                                                                                            | Next step                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
-| `credential_not_configured` | No `--credential`, or a name that breaks the naming rule                                                                                                                                         | `stendar mcp setup <client>` |
-| `credential_file_invalid`   | The file or directory is `missing`, is `not_owner_only`, or is `malformed`                                                                                                                       | `stendar mcp setup <client>` |
-| `runtime_unreachable`       | The daemon stopped and its socket file is missing (`ENOENT`), the connection fails before the server sent anything or breaks after a read was sent, or the daemon never published a trust record | Depends on the run state     |
-| `runtime_trust_invalid`     | The trust record is malformed, unreadable, or pins another identity, the TLS handshake fails, or a layout override is not absolute                                                               | `stendar doctor`             |
-| `runtime_locked`            | The system service is running but waits locked for its unlock passphrase, so it runs nothing and the server sends nothing                                                                        | `sudo stendar daemon unlock` |
+| Code                        | Cause                                                                                                                                                                                            | Next step                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `credential_not_configured` | No `--credential`, or a name that breaks the naming rule                                                                                                                                         | `stendar mcp setup <client>`                                                           |
+| `credential_file_invalid`   | The file or directory is `missing`, is `not_owner_only`, or is `malformed`                                                                                                                       | `stendar mcp setup <client>`                                                           |
+| `runtime_unreachable`       | The daemon stopped and its socket file is missing (`ENOENT`), the connection fails before the server sent anything or breaks after a read was sent, or the daemon never published a trust record | Depends on the run state                                                               |
+| `runtime_trust_invalid`     | The trust record is malformed, unreadable, or pins another identity, the TLS handshake fails, or a layout override is not absolute                                                               | `stendar doctor`                                                                       |
+| `runtime_locked`            | The daemon is running but waits locked for its unlock passphrase, so it runs nothing and the server sends nothing                                                                                | `sudo stendar daemon unlock` for the system service, otherwise `stendar daemon unlock` |
 
 When the connection fails, `runtime_unreachable` also gives the daemon's run state, so your agent can tell you whether starting the daemon will help:
 
@@ -350,6 +350,7 @@ When the connection fails, `runtime_unreachable` also gives the daemon's run sta
 | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `never_started`                                                                 | Run `stendar setup` before enrollment, or `stendar daemon start` after it |
 | `not_started_since_restart`, `stopped`                                          | `stendar daemon start`                                                    |
+| `locked`                                                                        | `stendar daemon unlock`                                                   |
 | `exited_unexpectedly`, `failed_to_start`, `not_responding`, `record_unreadable` | `stendar doctor`                                                          |
 
 Under WSL, the next step is always `stendar doctor`, which also checks the WSL keep-alive setting. When the daemon never published a trust record, the blocker gives no run state and names `stendar doctor`. The blocker never says why a start failed. Run `stendar doctor` yourself to see that reason.
