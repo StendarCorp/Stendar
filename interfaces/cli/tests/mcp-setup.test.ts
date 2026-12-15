@@ -137,7 +137,10 @@ const claudeDesktopFolderSteps = [
   'a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>',
   'The file is confirmed when exactly one candidate claude_desktop_config.json names, under mcpServers, a server that the list shows.',
   'If the list shows no server, or no candidate or more than one names one, the file is not confirmed: add the entry to no candidate on a guess.',
-  'if stendar is missing, take the entry out of that file before you try the next',
+  'When the file is not confirmed and stendar is already in the list, or a candidate already names stendar under mcpServers, change no file, because an entry that was already there proves nothing about a file you edit.',
+  'Save a copy of its claude_desktop_config.json, or note that it has none',
+  'The file is confirmed only if stendar shows now and did not before.',
+  'put the saved copy back, or delete the file if it had none, before you try the next',
   'system tray',
   'Connectors',
 ];
@@ -146,6 +149,7 @@ const unprovenFolderClaims = [
   'Claude Desktop reads that folder',
   'logs',
   'Settings > Developer lists stendar',
+  'take the entry out of that file',
 ];
 
 const expectClaudeDesktopFolderSteps = (stderr: string) => {
