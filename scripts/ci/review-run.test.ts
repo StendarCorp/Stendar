@@ -34,7 +34,7 @@ describe('review history', () => {
         { ...newer, display_title: 'Review coverage for PR 270', run_number: 5, id: 58 },
         record,
       ),
-    ).toEqual({ id: 57, base, actor: 'maintainer' });
+    ).toEqual({ id: 57, base, actor: 'maintainer', sequence: 4 });
   });
 
   it.each([

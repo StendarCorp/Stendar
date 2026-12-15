@@ -15,6 +15,7 @@ import { fieldOf } from './unknown-fields.ts';
 import {
   checkCandidate,
   CoverageStop,
+  historyPageSize,
   latestRecord,
   queueCandidate,
   type CoverageStopKind,
@@ -23,7 +24,7 @@ import {
 const history = (repo: string) =>
   'repos/' +
   repo +
-  '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+  `/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=${historyPageSize}`;
 
 function readHistory(repo: string, pullRequest: number) {
   let runs: unknown;
@@ -38,7 +39,16 @@ function readHistory(repo: string, pullRequest: number) {
   return latestRecord(runs, repo, pullRequest);
 }
 
-function recheckRecord(repo: string, pullRequest: number, recordId: number) {
+function recheckRecord(
+  repo: string,
+  pullRequest: number,
+  record: { id: number; sequence: number },
+) {
+  const recordId = record.id;
+  const regressed = new CoverageStop(
+    'unreadable',
+    `The review history changed during the check without a newer run, and decision run ${recordId} is no longer the latest record for PR ${pullRequest}, so its decision cannot be confirmed`,
+  );
   let latest: ReturnType<typeof latestRecord>;
   try {
     latest = readHistory(repo, pullRequest);
@@ -48,8 +58,16 @@ function recheckRecord(repo: string, pullRequest: number, recordId: number) {
         'unreadable',
         `The review history no longer lists decision run ${recordId} for PR ${pullRequest}, so its decision cannot be confirmed`,
       );
+    if (
+      error instanceof CoverageStop &&
+      error.run !== undefined &&
+      (error.sequence === undefined || error.sequence <= record.sequence)
+    )
+      throw regressed;
     throw error;
   }
+  if (latest.id === recordId && latest.sequence === record.sequence) return;
+  if (latest.sequence <= record.sequence) throw regressed;
   if (latest.id !== recordId)
     throw new CoverageStop(
       'changed',
@@ -110,7 +128,7 @@ function loadRecord(repo: string, pullRequest: number, selected?: (run: number) 
       `The decision recorded by run ${record.id} for PR ${pullRequest} does not match the run that recorded it, so it neither covers nor clears the PR`,
       record.id,
     );
-  return { decision, actor: record.actor, recordId: record.id };
+  return { decision, actor: record.actor, recordId: record.id, recordSequence: record.sequence };
 }
 
 function required(key: string) {
@@ -127,6 +145,7 @@ function dispatch() {
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
+    recordSequence: undefined,
     decision: parseDecision({
       pullRequest: Number(required('REVIEW_PR')),
       base: required('REVIEW_BASE'),
@@ -171,7 +190,7 @@ async function observe(facts: HandoffFacts) {
   facts.pullRequest = pullRequest;
   if (phase === 'handoff')
     facts.expected = { base: required('GITHUB_SHA'), head: required('REVIEW_HEAD') };
-  const { decision, actor, recordId } =
+  const { decision, actor, recordId, recordSequence } =
     phase === 'record'
       ? dispatch()
       : loadRecord(repo, pullRequest, (run) => {
@@ -215,11 +234,34 @@ async function observe(facts: HandoffFacts) {
   if (verdict === 'emergency' && candidate && candidate.base !== base)
     throw new Error('Emergency approval cannot carry to a different base');
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
+  if (phase === 'admission' || phase === 'handoff') {
+    headNow(repo, pullRequest);
+    mainNow(repo, pullRequest);
+  }
   const request = { pullRequest, head, actor };
-  const result = admit(request, await readQueueFacts(ghReader(), repo, request));
+  let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
+  try {
+    queueFacts = await readQueueFacts(ghReader(), repo, request);
+  } catch (error) {
+    throw new CoverageStop(
+      'unreadable',
+      `GitHub did not return queue admission facts for PR ${pullRequest} that could be read (${error instanceof Error ? error.message.replace(/\.$/, '') : 'unknown error'}), so its admission cannot be confirmed`,
+    );
+  }
+  if (phase === 'admission' || phase === 'handoff') {
+    const listed = liveSha(
+      pullRequest,
+      `head of PR ${pullRequest}`,
+      () => queueFacts.pullRequest.head,
+    );
+    if (listed !== head)
+      throw new Error(`PR ${pullRequest} moved from ${head} to ${listed} during the check`);
+  }
+  const result = admit(request, queueFacts);
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
-  if (recordId !== undefined) recheckRecord(repo, pullRequest, recordId);
+  if (recordId !== undefined && recordSequence !== undefined)
+    recheckRecord(repo, pullRequest, { id: recordId, sequence: recordSequence });
   if (phase === 'admission' || phase === 'handoff') {
     const now = headNow(repo, pullRequest);
     if (now !== head)

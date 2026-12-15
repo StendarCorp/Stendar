@@ -691,6 +691,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
 
   it.each([
     ['a newer run without a title', { display_title: undefined }, 'has a run without a title'],
+    ['a newer run with a blank title', { display_title: ' ' }, 'has a run without a title'],
     ['a newer run without its branch', { head_branch: undefined }, 'is incomplete or ambiguous'],
     ['a newer run without its status', { status: undefined }, 'is incomplete or ambiguous'],
   ])(
@@ -712,15 +713,76 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     },
   );
 
+  it('refuses a short history page even when it holds an older pass', () => {
+    const { observe, publish, api, history, recordRun, base } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    api(history, { total_count: 3, workflow_runs: [recordRun(3, base)] });
+    const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
+    expect(result).toContain(
+      'GitHub returned 1 of the 3 review runs it should have listed, so it is unknown whether PR 7 has a current decision.',
+    );
+    expect(result).toContain(', recorded unknown. Next step');
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['malformed', 'not-a-commit'],
+  ])(
+    'reports a %s PR head on a matching request as unreadable and keeps the decision it read',
+    (_what, sha) => {
+      const { observe, publish, api, base, head } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      api('pulls/7', {
+        node_id: 'PR_7',
+        state: 'open',
+        merged: false,
+        draft: false,
+        labels: [],
+        user: { login: 'operator' },
+        head: { sha, repo: { id: 1 } },
+        base: { ref: 'main', repo: { id: 1 } },
+      });
+      const result = expectNotReady(observe('handoff'), unreadableNext('decision run 3'));
+      expect(result).toContain(
+        'GitHub did not return the current head of PR 7, so the comparison for PR 7 cannot be confirmed.',
+      );
+      expect(result).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+    },
+  );
+
+  it('reports history that regresses to an older run during the check as unconfirmed, keeping the selected decision', () => {
+    const { observe, publishRuns, recordRun, api, history, base, head } = fixture();
+    expect(observe('record', { ...fresh, REVIEW_ROUND: '2' }).status).toBe(0);
+    publishRuns(recordRun(4, base), recordRun(3, base));
+    api(history + '.next', { total_count: 1, workflow_runs: [recordRun(3, base)] });
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext('decision run 4'));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review history changed during the check without a newer run, and decision run 4 is no longer the latest record for PR 7, so its decision cannot be confirmed.',
+      );
+      expect(text).toContain(
+        `recorded ${base}..${head}, decision run 4, PR CI run 2, round 2. Next step`,
+      );
+      expect(text).not.toContain('newer decision run');
+    }
+  });
+
   it('does not call a decision missing when the history has more runs than it read', () => {
     const { observe, api, history, recordRun, base } = fixture();
     api(history, {
       total_count: 150,
-      workflow_runs: [recordRun(5, base, { display_title: 'Review coverage for PR 8' })],
+      workflow_runs: Array.from({ length: 100 }, (_, index) =>
+        recordRun(200 - index, base, { display_title: 'Review coverage for PR 8' }),
+      ),
     });
     const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
     expect(result).toContain(
-      'None of the newest 1 of 150 review runs is for PR 7, so it is unknown whether PR 7 has a current decision.',
+      'None of the newest 100 of 150 review runs is for PR 7, so it is unknown whether PR 7 has a current decision.',
     );
     expect(result).not.toContain('recorded none');
   });
