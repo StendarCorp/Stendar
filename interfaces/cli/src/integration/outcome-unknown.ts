@@ -429,7 +429,6 @@ const challengeLifetimeText = `${String(challengeLifetimeMilliseconds / 60_000)}
 
 type RepeatedByDesign =
   | 'recovery-codes-replace'
-  | 'recovery-codes-invalidate'
   | 'audit-export'
   | 'emergency-revoke-authority'
   | 'emergency-self-stop';
@@ -462,6 +461,7 @@ export type LostAnswerAdvice =
       readonly stage: AgentCredentialStage;
     }
   | { readonly kind: 'repeat'; readonly command: RepeatedByDesign }
+  | { readonly kind: 'pinned-recovery-code-set'; readonly setId: string; readonly version: number }
   | { readonly kind: 'setup'; readonly setup: string; readonly recoveryCodesCreated: boolean }
   | {
       readonly kind: 'recovery-attempt';
@@ -493,8 +493,6 @@ const credentialReceiptCheck = (requestId: string): string =>
 const repeatedByDesignSteps = {
   'recovery-codes-replace':
     'A set that this replace stored cannot be shown again, so run stendar recovery-codes replace again to get a set you have seen.',
-  'recovery-codes-invalidate':
-    'Run stendar recovery-codes invalidate again to make sure the set is invalid.',
   'audit-export':
     'Run stendar audit export again. Another export writes another file and changes no authority.',
   'emergency-revoke-authority':
@@ -570,6 +568,8 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
       return agentCredentialSteps(advice);
     case 'repeat':
       return repeatedByDesignSteps[advice.command];
+    case 'pinned-recovery-code-set':
+      return `This command asked to invalidate recovery-code set ${advice.setId} at version ${String(advice.version)}. Check it with: stendar recovery-codes show. If that shows set ${advice.setId}, invalidate it with: stendar recovery-codes invalidate --set ${posixWord(advice.setId)}, which acts only on that set. If it shows no set or another set, set ${advice.setId} is already invalid. Do not run stendar recovery-codes invalidate without --set to find out: it invalidates whichever set is active when it runs, so after a replace it invalidates the new set.`;
     case 'setup':
       return [
         `Run ${advice.setup} again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,

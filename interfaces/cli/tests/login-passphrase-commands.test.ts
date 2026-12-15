@@ -263,8 +263,9 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['routes', 'list']),
   enrolled(['routes', 'set', 'global'], () => ['--primary', 'self']),
   enrolled(['routes', 'history'], () => ['global']),
+  enrolled(['recovery-codes', 'show']),
   enrolled(['recovery-codes', 'replace']),
-  enrolled(['recovery-codes', 'invalidate']),
+  enrolled(['recovery-codes', 'invalidate'], () => ['--set', `rcs_${'c'.repeat(32)}`]),
   {
     ...enrolled(['recover'], () => ['--code-fd', String(codeDescriptor)]),
     confirmsTypedPassphrase: true,
