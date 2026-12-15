@@ -16,7 +16,8 @@ import { failureEnvelope } from './failure-envelope.js';
 import { delayedWrapRows, immediateWrapRows, type WrapModel } from './terminal-wrap.ts';
 import {
   requestedByAgent,
-  requestedByAgentRow,
+  requestedByAgentRows,
+  requestedByHuman,
   secretHeading,
 } from './request-requester-fixture.js';
 
@@ -80,18 +81,37 @@ const decisionBegun = {
 const noReadPrompt = Symbol('no read prompt');
 const noSameTerms = Symbol('no same terms');
 
+const requesterOfPrompt = (readPrompt: unknown) => {
+  const actor =
+    typeof readPrompt === 'object' && readPrompt !== null && 'actor' in readPrompt
+      ? readPrompt.actor
+      : undefined;
+  return typeof actor === 'object' &&
+    actor !== null &&
+    'kind' in actor &&
+    actor.kind === 'human' &&
+    'id' in actor &&
+    typeof actor.id === 'string'
+    ? requestedByHuman(actor.id)
+    : requestedByAgent;
+};
+
+const humanRequesterRows = (id: string) => ['Requested by: human', `Requester ID: ${id}`];
+
 const requestWorld = (
   proposal: unknown,
   {
     proposalOnLaterReads = proposal,
     secret,
     readPrompt = null,
+    requester = requesterOfPrompt(readPrompt),
     sameTerms = null,
     routedAfterFirstRead = false,
   }: {
     readonly proposalOnLaterReads?: unknown;
     readonly secret?: string;
     readonly readPrompt?: unknown;
+    readonly requester?: unknown;
     readonly sameTerms?: unknown;
     readonly routedAfterFirstRead?: boolean;
   } = {},
@@ -112,7 +132,7 @@ const requestWorld = (
             recordVersion: 1,
             revisionDigest,
             decisionEpoch: 1,
-            requester: requestedByAgent,
+            requester,
             assignment: unrouted
               ? null
               : { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
@@ -525,7 +545,8 @@ const emergencyReadPrompt = (
 const emergencyWorld = (
   proposal: unknown = emergencyGrant({ kind: 'global' }),
   readPrompt: unknown = emergencyReadPrompt(),
-) => requestWorld(proposal, { readPrompt });
+  requester: unknown = requesterOfPrompt(readPrompt),
+) => requestWorld(proposal, { readPrompt, requester });
 
 describe('stendar requests decide --accept shows the proposed terms before it accepts', () => {
   it('shows a credential issuance and accepts only after the human types yes', async () => {
@@ -552,7 +573,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         'Scope: "audit:read"',
         'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
         secretHeading('cred_1'),
@@ -600,7 +621,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         'Scope: "audit:read"',
         'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `Already active with the same terms: credential "${activeCredential}"`,
         `Also pending with the same terms: request "${pendingRequest}"`,
@@ -715,7 +736,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         'Scope: "proposal:create"',
         'The credential keeps only these scopes.',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
         '',
@@ -738,7 +759,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         changeLine,
         'Human: "human-2"',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
         '',
@@ -801,7 +822,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         'Rules: 4',
         'This policy replaces the current policy and all of its rules.',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
         '',
@@ -880,7 +901,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         'Some lists are shortened. To see every value, run:',
         `stendar requests show "${requestId}"`,
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
         '',
@@ -924,14 +945,14 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       const result = await decide('accepted', deciding);
 
       expect(result.exitCode).toBe(0);
-      expect(result.stderr.split('\n').slice(-10, -1)).toEqual([
+      expect(result.stderr.split('\n').slice(-11, -1)).toEqual([
         'Rules that allow: 1',
         `Largest per-action limit of the allow rules: ${largest}`,
         'Default decision: deny',
         'Rules: 64',
         'This policy replaces the current policy and all of its rules.',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
       ]);
@@ -963,7 +984,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     const result = await decide('accepted', deciding);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stderr.split('\n').slice(-10, -8)).toEqual([
+    expect(result.stderr.split('\n').slice(-11, -9)).toEqual([
       'Rules that allow: 1, 2',
       `Largest per-action limit of the allow rules: ${largest}`,
     ]);
@@ -1028,14 +1049,14 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         expect(page.some((row) => row.startsWith('Rule summary: '))).toBe(true);
         expect(page.at(-1)).toContain(`of 64`);
       }
-      expect(result.screens.at(-1)!.slice(-9)).toEqual([
+      expect(result.screens.at(-1)!.slice(-10)).toEqual([
         'Rules that allow: 1, 2',
         'Largest per-action limit of the allow rules: at most 10.5 USD worst case, rule 2',
         'Default decision: deny',
         'Rules: 64',
         'This policy replaces the current policy and all of its rules.',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         prompt,
       ]);
@@ -1220,12 +1241,12 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         expect(screen, row).toBeDefined();
         expect(screen![screen!.indexOf(row) + 1]).toMatch(/^ {2}Matches /u);
       }
-      expect(result.screens.at(-1)!.slice(-7)).toEqual([
+      expect(result.screens.at(-1)!.slice(-8)).toEqual([
         'This policy replaces the current policy and all of its rules.',
         'Some lists are shortened. To see every value, run:',
         `stendar requests show "${requestId}"`,
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         prompt,
       ]);
@@ -1260,14 +1281,14 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         everyRuleAbovePrompt(
           result.transcripts.map((shown) => visibleOnScreen(shown, immediateWrapRows, screen)),
         );
-        expect(result.screens.at(-1)!.slice(-9)).toEqual([
+        expect(result.screens.at(-1)!.slice(-10)).toEqual([
           'Rules that allow: 1, 2',
           'Largest per-action limit of the allow rules: at most 10.5 USD worst case, rule 2',
           'Default decision: deny',
           'Rules: 64',
           'This policy replaces the current policy and all of its rules.',
           '',
-          requestedByAgentRow,
+          ...requestedByAgentRows,
           '',
           prompt,
         ]);
@@ -1291,7 +1312,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
 
     it('pages a policy that fits one 80 by 24 screen when the terminal is shorter', async () => {
       const standard = await decide('accepted', requestWorld(policyChange));
-      const screen = { rows: 12, columns: 80 };
+      const screen = { rows: 13, columns: 80 };
       const deciding = requestWorld(policyChange);
 
       const result = await decide('accepted', deciding, { afterPrompt: 'yes\n', screen });
@@ -1429,7 +1450,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     describe('when the terminal is resized', () => {
       const policyTooSmall =
         "The request was not accepted. The terminal is too small to show each rule's result and limits on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n";
-      const shortScreen = { rows: 12, columns: 80 };
+      const shortScreen = { rows: 13, columns: 80 };
       const narrowScreen = { rows: 24, columns: 40 };
       const fourRules = () => requestWorld(policyChange);
       const noRules = () =>
@@ -1448,8 +1469,8 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       const acceptCalls = ['authority.decision.begin', 'authority.decision.accept'];
 
       it.each([
-        { rows: 17, columns: 46 },
-        { rows: 21, columns: 45 },
+        { rows: 18, columns: 46 },
+        { rows: 22, columns: 45 },
       ])(
         'accepts a four-rule policy at $columns columns by $rows rows, where the typed yes wraps the prompt row, because the pages are laid out with that row counted',
         async (screen) => {
@@ -1690,7 +1711,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       });
 
       it.each([
-        ['smaller but still large enough for every shown row', { rows: 19, columns: 80 }],
+        ['smaller but still large enough for every shown row', { rows: 20, columns: 80 }],
         ['larger', { rows: 50, columns: 200 }],
       ])(
         'accepts the typed yes when the terminal is made %s while the acceptance prompt waits',
@@ -1740,7 +1761,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
 
         const result = await decide('accepted', deciding, {
           afterPrompt: 'no\n',
-          resizesAtPrompt: [{ to: { rows: 19, columns: 80 }, event: true }],
+          resizesAtPrompt: [{ to: { rows: 20, columns: 80 }, event: true }],
         });
 
         expect(result.exitCode).toBe(2);
@@ -1792,7 +1813,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     const result = await decide('accepted', deciding);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stderr.split('\n').slice(-10, -8)).toEqual([
+    expect(result.stderr.split('\n').slice(-11, -9)).toEqual([
       'Rules that allow: 1, 2, 3',
       'Largest per-action limit of the allow rules: no limit, rules 1, 3',
     ]);
@@ -1834,13 +1855,13 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     const result = await decide('accepted', deciding);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stderr.split('\n').slice(-9, -1)).toEqual([
+    expect(result.stderr.split('\n').slice(-10, -1)).toEqual([
       'Rules that allow: none',
       'Default decision: deny',
       'Rules: 2',
       'This policy replaces the current policy and all of its rules.',
       '',
-      requestedByAgentRow,
+      ...requestedByAgentRows,
       '',
       `${prompt}yes`,
     ]);
@@ -1871,11 +1892,11 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         ...values.slice(0, 8).map((shown) => `  ${label}: "${shown}"`),
         `  ${label}: 1 more, not shown`,
       ]);
-      expect(rows.slice(-7, -1)).toEqual([
+      expect(rows.slice(-8, -1)).toEqual([
         'Some lists are shortened. To see every value, run:',
         `stendar requests show "${requestId}"`,
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
       ]);
@@ -1907,10 +1928,10 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
         values.map((shown) => `  ${label}: "${shown}"`),
       );
       expect(result.stderr).not.toContain('Some lists are shortened');
-      expect(rows.slice(-6, -1)).toEqual([
+      expect(rows.slice(-7, -1)).toEqual([
         'This policy replaces the current policy and all of its rules.',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${prompt}yes`,
       ]);
@@ -1959,7 +1980,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           'Rules: 0',
           'This policy replaces the current policy and all of its rules.',
           '',
-          requestedByAgentRow,
+          ...requestedByAgentRows,
           '',
           `${prompt}yes`,
           '',
@@ -1968,9 +1989,9 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     });
 
     it.each([
-      ['an 80 by 6', { rows: 6, columns: 80 }],
-      ['a 40 by 9', { rows: 9, columns: 40 }],
-      ['a 20 by 14', { rows: 14, columns: 20 }],
+      ['an 80 by 7', { rows: 7, columns: 80 }],
+      ['a 40 by 10', { rows: 10, columns: 40 }],
+      ['a 20 by 16', { rows: 16, columns: 20 }],
     ])(
       'declines with no decision call when %s terminal cannot show the default decision with the prompt',
       async (_, screen) => {
@@ -1990,9 +2011,9 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
     );
 
     it.each([
-      ['an 80 by 7', { rows: 7, columns: 80 }],
-      ['a 40 by 10', { rows: 10, columns: 40 }],
-      ['a 20 by 15', { rows: 15, columns: 20 }],
+      ['an 80 by 8', { rows: 8, columns: 80 }],
+      ['a 40 by 11', { rows: 11, columns: 40 }],
+      ['a 20 by 17', { rows: 17, columns: 20 }],
     ])(
       'accepts on %s terminal that shows the default decision above the prompt',
       async (_, screen) => {
@@ -2225,7 +2246,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
             'Granted to: human "human-2"',
             `Accepting lets this human use emergency ${capability} at this scope.`,
             '',
-            requestedByAgentRow,
+            ...humanRequesterRows('human-2'),
             '',
             `${prompt}yes`,
             '',
@@ -2277,15 +2298,17 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           'Accepting lets this human use emergency resume at this scope.',
         ];
         expect(result.stderr).toBe(
-          [...terms, '', requestedByAgentRow, '', `${prompt}yes`, ''].join('\n'),
+          [...terms, '', ...humanRequesterRows(recipient), '', `${prompt}yes`, ''].join('\n'),
         );
-        expect(result.screens).toEqual([[...terms, '', requestedByAgentRow, '', prompt]]);
+        expect(result.screens).toEqual([
+          [...terms, '', ...humanRequesterRows(recipient), '', prompt],
+        ]);
       },
     );
 
     it.each([
       ['narrow', { rows: 28, columns: 20 }],
-      ['short', { rows: 10, columns: 80 }],
+      ['short', { rows: 11, columns: 80 }],
     ])(
       'shows a longest valid scope ID in full on one screen with the prompt, in rows narrower than a %s terminal that can hold it',
       async (_, screen) => {
@@ -2356,7 +2379,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           'Granted to: human "human-2"',
           'Accepting lets this human use emergency resume at this scope.',
           '',
-          requestedByAgentRow,
+          ...humanRequesterRows('human-2'),
           '',
           `Already active with the same terms: emergency grant "${activeGrant}"`,
           'Accepting issues another emergency grant with these terms.',
@@ -2389,7 +2412,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           'Granted to: human "human-2"',
           'Accepting lets this human use emergency resume at this scope.',
           '',
-          requestedByAgentRow,
+          ...humanRequesterRows('human-2'),
           '',
           `Also pending with the same terms: request "${pendingRequest}"`,
           'Stendar accepts only one of these requests while its grant stays active.',
@@ -2705,18 +2728,28 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       },
     );
 
-    it('escapes terminal control characters in a human ID that a hostile runtime sends', async () => {
-      const deciding = emergencyWorld(emergencyGrant({ kind: 'global' }), {
-        ...emergencyReadPrompt(),
-        actor: { kind: 'human', id: 'human-2\u001b[2J' },
-      });
+    it.each([
+      ['another human', 'human-3'],
+      ['a human ID with terminal control characters', 'human-2\u001b[2J'],
+    ])(
+      'reports a decision prompt whose grant goes to %s, not the requester the request names, as malformed before it shows anything or decides',
+      async (_, actorId) => {
+        const deciding = emergencyWorld(
+          emergencyGrant({ kind: 'global' }),
+          { ...emergencyReadPrompt(), actor: { kind: 'human', id: actorId } },
+          requestedByHuman('human-2'),
+        );
 
-      const result = await decide('accepted', deciding);
+        const result = await decide('accepted', deciding);
 
-      expect(result.exitCode).toBe(0);
-      expect(result.stderr).not.toContain('\u001b');
-      expect(result.stderr).toContain('Granted to: human "human-2\\u001b[2J"\n');
-    });
+        expect(result.exitCode).toBe(3);
+        expect(decisionCalls(deciding.calls)).toEqual([]);
+        expect(JSON.parse(result.stdout)).toEqual(
+          failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+        );
+        expect(result.stderr).toBe('malformed runtime response\n');
+      },
+    );
 
     it.each([
       ['a decision prompt with no requester', { ...emergencyReadPrompt(), actor: undefined }],

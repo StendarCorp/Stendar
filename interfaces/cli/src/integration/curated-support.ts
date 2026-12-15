@@ -1014,7 +1014,7 @@ export const deliverSecret = (
     readonly stderr: Writable;
     readonly writeDescriptor: (fd: number, text: string) => void;
   },
-  shown: { readonly heading: string; readonly secret: string },
+  shown: { readonly heading: TermsText; readonly secret: string },
   secretOutput: SecretOutput,
 ): boolean => {
   if (secretOutput.kind === 'unavailable') return false;

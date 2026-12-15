@@ -36,7 +36,11 @@ import { PromptedTerminal } from './passphrase-terminal-harness.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
-import { requestedByAgent, requestedByAgentRow } from './request-requester-fixture.js';
+import {
+  requestedByAgent,
+  requestedByAgentRow,
+  requestedByAgentRows,
+} from './request-requester-fixture.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -1222,12 +1226,12 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     expect(agentWrittenLines).toHaveLength(4);
     expect(agentWrittenLines.every((line) => line.length <= 80)).toBe(true);
     expect(lines).toContainEqual(matching.stringMatching(/^Account: "x+"\.\.\."x+"$/u));
-    expect(lines.slice(-7)).toEqual([
+    expect(lines.slice(-8)).toEqual([
       'Effect: "transfer"',
       'Subject: agent "agent-7"',
       'Workspace: "ws-main"',
       'Any agent with a shell on this OS account can use this standing authorization.',
-      requestedByAgentRow,
+      ...requestedByAgentRows,
       'Accept this standing authorization? Type yes to continue: yes',
       '',
     ]);

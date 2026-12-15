@@ -157,9 +157,6 @@ export const shownRow = (
     `${label}${quotedWithin(value, terminalColumns - label.length - suffix.length)}${suffix}`,
   );
 
-export const shownValueWidth = (label: TermsText, suffix: TermsText): number =>
-  terminalColumns - label.length - suffix.length;
-
 export const fullRow = (label: TermsText, value: string): TermsText => joined(label, inFull(value));
 
 const rowWidthOn = (screen: TerminalScreen): number => Math.max(screen.columns - 1, 1);

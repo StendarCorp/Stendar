@@ -357,6 +357,17 @@ const withOperations = async <A>(
                 .execute(
                   "INSERT INTO stendar_identity_non_human_principals (id, kind, display_name, deciding_human_id, decision_reference, created_at, revocation_version, workspace_id) VALUES ('agent-1', 'agent', 'Ledger bot', 'human-1', 'decision-agent-1', '2026-09-23T00:00:00.000Z', 1, 'default')",
                 );
+              for (const [id, displayName] of [
+                ['agent-blank-name', '   '],
+                ['agent-long-name', 'n'.repeat(257)],
+              ]) {
+                resource
+                  .writeTransaction(context)
+                  .execute(
+                    "INSERT INTO stendar_identity_non_human_principals (id, kind, display_name, deciding_human_id, decision_reference, created_at, revocation_version, workspace_id) VALUES (?, 'agent', ?, 'human-1', ?, '2026-09-23T00:00:00.000Z', 1, 'default')",
+                    [id, displayName, `decision-${id}`],
+                  );
+              }
             }),
           );
         }
@@ -793,10 +804,7 @@ const revealIssuance = (
   harness: Harness,
   principal: VerifiedPrincipalContext,
   credentialId: string,
-) =>
-  invoke(harness, principal, ISSUANCE_SECRET_REVEAL_OPERATION, {
-    credentialId,
-  });
+) => invoke(harness, principal, ISSUANCE_SECRET_REVEAL_OPERATION, { credentialId });
 
 const authenticateSecondSession = async (harness: Harness) => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -1116,6 +1124,60 @@ describe('authority operations', () => {
     });
   });
 
+  it.each([
+    ['an agent whose stored name is blank', 'agent-blank-name'],
+    ['an agent whose stored name is longer than a summary carries', 'agent-long-name'],
+    ['an agent with no registered principal', 'agent-unregistered'],
+  ])('names %s by its ID alone', async (_, principalId) => {
+    await withOperations(async (harness) => {
+      const requester = NonHumanCredentialPrincipalContextSchema.parse({
+        ...agent,
+        principalId,
+        credentialId: `credential-${principalId}`,
+      });
+      const created = normalized(
+        await invoke(
+          harness,
+          requester,
+          'authority.control-change.create',
+          createBody(`idem-${principalId}`),
+        ),
+      );
+      const read = normalized(
+        await invoke(harness, harness.human, 'authority.control-change.read', {
+          requestId: recordOf(created.request).id,
+        }),
+      );
+      expect(recordOf(read.request).requester).toStrictEqual({
+        revision: 'safe-principal-summary.v1',
+        kind: 'safe-principal-summary',
+        principalId,
+        principalKind: 'agent',
+      });
+    });
+  });
+
+  it('names a requesting human by its registered name and ID', async () => {
+    await withOperations(async (harness) => {
+      const created = normalized(
+        await invoke(
+          harness,
+          harness.human,
+          'authority.control-change.create',
+          createBody('idem-human-requester'),
+        ),
+      );
+      expect(created.kind).toBe('accepted');
+      expect(recordOf(created.request).requester).toStrictEqual({
+        revision: 'safe-principal-summary.v1',
+        kind: 'safe-principal-summary',
+        principalId: 'human-1',
+        principalKind: 'human',
+        displayName: 'Avery',
+      });
+    });
+  });
+
   it('lists the request for its requester and assignee and omits it for another human', async () => {
     await withOperations(async (harness) => {
       const { request } = await createdRequest(harness, 'idem-list');
@@ -1278,9 +1340,7 @@ describe('authority operations', () => {
       let pages = 1;
       while (cursor !== null && pages < 8) {
         const listed = normalized(
-          await invoke(harness, agent, 'authority.control-change.list', {
-            cursor,
-          }),
+          await invoke(harness, agent, 'authority.control-change.list', { cursor }),
         );
         pages += 1;
         expect(listed.kind).toBe('listed');
@@ -1342,9 +1402,7 @@ describe('authority operations', () => {
       expect(cursor.length).toBeLessThanOrEqual(1_024);
       const seen = (first.requests as { id: string }[]).map((request) => request.id);
       const second = normalized(
-        await invoke(harness, longest, 'authority.control-change.list', {
-          cursor,
-        }),
+        await invoke(harness, longest, 'authority.control-change.list', { cursor }),
       );
       expect(second.kind).toBe('listed');
       seen.push(...(second.requests as { id: string }[]).map((request) => request.id));

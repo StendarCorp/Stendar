@@ -27,7 +27,11 @@ import {
 } from './outcome-unknown.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
-import { requestedByAgent, requestedByAgentRow } from './request-requester-fixture.js';
+import {
+  requestedByAgent,
+  requestedByAgentRow,
+  requestedByAgentRows,
+} from './request-requester-fixture.js';
 
 const bindingId = `con_${'b'.repeat(32)}`;
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -1345,7 +1349,7 @@ describe('stendar requests decide --accept of a capability controls change', () 
         'weakRecovery: refused',
         `Binding: ${bindingId}`,
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         liveDisclosureText,
         '',
@@ -1465,16 +1469,16 @@ describe('stendar requests decide --accept of a capability controls change', () 
     expect(result.stderr).toContain('The terminal is too small to show the complete terms');
   });
 
-  it('keeps the binding, the requester and every other control on one 80x27 screen when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed', async () => {
+  it('keeps the binding, the requester and every other control on one 80x28 screen when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed', async () => {
     const { deciding, instrumentIds } = longestControls();
 
-    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 27);
+    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 28);
 
     expect(result.stderr).toContain(`\ninstruments: ${instrumentIds.join(',')}\n`);
     const screen = result.stderr.slice(result.stderr.indexOf('\nliveExecutionEnabled: ') + 1);
     expect(screen).toContain(`\nBinding: ${bindingId}\n`);
     expect(screen).toContain(`\n${requestedByAgentRow}\n`);
-    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(27);
+    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(28);
     expect(decisionCalls(deciding.calls)).toEqual([
       'authority.decision.begin',
       'authority.decision.accept',

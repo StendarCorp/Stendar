@@ -53,7 +53,7 @@ import {
   streamingStopsMarker,
   widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
-import { requestedByAgent } from './request-requester-fixture.js';
+import { requestedByAgent, requestedByHuman } from './request-requester-fixture.js';
 
 harnessLoaded();
 
@@ -232,7 +232,7 @@ const pendingRequest = {
   recordVersion: 1,
   revisionDigest,
   decisionEpoch: 1,
-  requester: requestedByAgent,
+  requester: site === 'emergency' ? requestedByHuman('human-2') : requestedByAgent,
   assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
 };
 

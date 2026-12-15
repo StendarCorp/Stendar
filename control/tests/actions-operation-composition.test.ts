@@ -1232,9 +1232,7 @@ describe('actions operation composition over SQLite', () => {
       if (cancellationAttempt.kind !== 'recorded') {
         throw new Error(`expected a cancellation attempt ${cancellationAttempt.kind}`);
       }
-      const read = await invoke(composition, agentA, actionReadContract, {
-        actionId,
-      });
+      const read = await invoke(composition, agentA, actionReadContract, { actionId });
       const listed = await invoke(composition, agentA, actionListContract, {});
 
       expect(cancelled).toMatchObject({

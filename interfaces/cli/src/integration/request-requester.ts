@@ -1,24 +1,27 @@
 import { SafePrincipalSummaryWireSchema } from '@stendar/control/contracts/domain-envelopes';
 import type { RecordValue } from './curated-support.js';
-import {
-  joined,
-  lines,
-  literal,
-  shownRow,
-  shownValueWidth,
-  token,
-  type TermsText,
-} from './terminal-terms.js';
+import { joined, lines, literal, shownRow, token, type TermsText } from './terminal-terms.js';
+
+interface RequesterPrincipal {
+  readonly kind: string;
+  readonly id: string;
+}
 
 class ShownRequester {
   readonly #row: TermsText;
+  readonly #principal: RequesterPrincipal;
 
-  constructor(row: TermsText) {
+  constructor(row: TermsText, principal: RequesterPrincipal) {
     this.#row = row;
+    this.#principal = principal;
   }
 
   get row(): TermsText {
     return this.#row;
+  }
+
+  isPrincipal(principal: RequesterPrincipal): boolean {
+    return principal.kind === this.#principal.kind && principal.id === this.#principal.id;
   }
 }
 
@@ -26,16 +29,14 @@ export type { ShownRequester };
 
 const requesterKinds = new Set(['human', 'agent', 'automation']);
 
-const shortestShownName = '"0123456789"..."0123456789"'.length;
-
 const requesterRow = (kind: string, id: string, displayName: string | undefined): TermsText => {
-  const requestedBy = joined(literal('Requested by: '), token(kind), literal(' '));
-  const idText = joined(literal('(ID '), token(id), literal(')'));
-  if (displayName === undefined) return joined(requestedBy, idText);
-  const suffix = joined(literal(' '), idText);
-  return shownValueWidth(requestedBy, suffix) >= shortestShownName
-    ? shownRow(requestedBy, displayName, suffix)
-    : lines([shownRow(requestedBy, displayName), joined(literal('Requester ID: '), token(id))]);
+  const requestedBy = joined(literal('Requested by: '), token(kind));
+  return lines([
+    displayName === undefined
+      ? requestedBy
+      : shownRow(joined(requestedBy, literal(' ')), displayName),
+    joined(literal('Requester ID: '), token(id)),
+  ]);
 };
 
 export type RequesterReading =
@@ -48,6 +49,9 @@ export const requesterOf = (request: RecordValue): RequesterReading => {
   const { principalKind, principalId, displayName } = parsed.data;
   return {
     kind: 'shown',
-    requester: new ShownRequester(requesterRow(principalKind, principalId, displayName)),
+    requester: new ShownRequester(requesterRow(principalKind, principalId, displayName), {
+      kind: principalKind,
+      id: principalId,
+    }),
   };
 };

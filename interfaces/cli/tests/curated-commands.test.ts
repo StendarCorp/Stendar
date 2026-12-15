@@ -41,7 +41,7 @@ import { matching } from '../../../tests/matchers.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 import {
   requestedByAgent,
-  requestedByAgentRow,
+  requestedByAgentRows,
   requestedByHuman,
   secretHeading,
 } from './request-requester-fixture.js';
@@ -964,7 +964,7 @@ describe('curated command presentation', () => {
         'Scope: "account:read"',
         'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${acceptPrompt}yes`,
         secretHeading('cred_pending'),
@@ -1065,7 +1065,7 @@ describe('curated command presentation', () => {
         'Scope: "audit:read"',
         'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${acceptPrompt}yes`,
         secretHeading('cred_assigned'),
@@ -1102,7 +1102,11 @@ describe('curated command presentation', () => {
     sameTerms: null,
   });
 
-  const assignedIssuanceAccepting = (requester: unknown, invoked: string[]) =>
+  const assignedIssuanceAccepting = (
+    requester: unknown,
+    invoked: string[],
+    credentialId = 'cred_assigned',
+  ) =>
     vi.fn(async (operationId: string) => {
       invoked.push(operationId);
       if (operationId === 'authority.control-change.read') return assignedIssuanceRead(requester);
@@ -1120,36 +1124,32 @@ describe('curated command presentation', () => {
         };
       }
       if (operationId === 'authority.decision.accept') {
-        return { kind: 'decided', outcome: 'accepted', credentialId: 'cred_assigned' };
+        return { kind: 'decided', outcome: 'accepted', credentialId };
       }
       if (operationId === 'authority.issuance-secret.reveal') {
-        return { kind: 'revealed', credentialId: 'cred_assigned', secret: 'stendar_secret_named' };
+        return { kind: 'revealed', credentialId, secret: 'stendar_secret_named' };
       }
       return { kind: 'unknown' };
     });
 
-  const longRequesterId = `nhp_${'x'.repeat(36)}`;
+  const agentIdRow = `Requester ID: ${requestedByAgent.principalId}`;
+  const humanRequesterId = 'hum_9d2b7e4a1c6f30855e7a2b9c4d1f6e03';
 
   it.each([
     [
-      'an agent with no registered name by its ID alone',
+      'an agent with no registered name by its kind and ID',
       { ...requestedByAgent, displayName: undefined },
-      ['Requested by: agent (ID nhp_ledger)'],
+      ['Requested by: agent', agentIdRow],
     ],
     [
       'a human requester as a human',
-      { ...requestedByHuman('hum_owner'), displayName: 'Pat Doe' },
-      ['Requested by: human "Pat Doe" (ID hum_owner)'],
+      { ...requestedByHuman(humanRequesterId), displayName: 'Pat Doe' },
+      ['Requested by: human "Pat Doe"', `Requester ID: ${humanRequesterId}`],
     ],
     [
-      'a long name shortened on one row with the ID kept whole',
+      'a long name shortened on its row with the ID kept whole on the next',
       { ...requestedByAgent, displayName: `${'a'.repeat(100)}${'z'.repeat(100)}` },
-      [`Requested by: agent "${'a'.repeat(18)}"..."${'z'.repeat(18)}" (ID nhp_ledger)`],
-    ],
-    [
-      'a long ID on its own row so the name stays readable',
-      { ...requestedByAgent, principalId: longRequesterId },
-      ['Requested by: agent "Ledger bot"', `Requester ID: ${longRequesterId}`],
+      [`Requested by: agent "${'a'.repeat(26)}"..."${'z'.repeat(26)}"`, agentIdRow],
     ],
   ])('requests decide --accept names %s before asking', async (_case, requester, rows) => {
     const invoked: string[] = [];
@@ -1243,6 +1243,31 @@ describe('curated command presentation', () => {
     );
     expect(result.stderr.value()).not.toContain('stendar_secret_named');
     expect(result.stdout.value()).not.toContain('stendar_secret_named');
+  });
+
+  it('requests decide --accept escapes terminal control characters in the credential ID of the secret heading', async () => {
+    const invoked: string[] = [];
+    const result = acceptingRuntime(
+      connection(assignedIssuanceAccepting(requestedByAgent, invoked, 'cred_\u001b[2J')),
+    );
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'descriptor', fd: 7 },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(0);
+    expect(result.descriptors.get(7)).toBe('stendar_secret_named\n');
+    expect(result.stderr.value()).not.toContain('\u001b');
+    expect(result.stderr.value()).toContain(
+      `${acceptPrompt}yes\n${secretHeading('cred_\\u001b[2J')}\n`,
+    );
   });
 
   it('credential issue refuses before creating the request when the secret has no terminal or output descriptor', async () => {
@@ -1576,7 +1601,7 @@ describe('curated command presentation', () => {
         'Scope: "audit:verify"',
         'The credential keeps only these scopes.',
         '',
-        requestedByAgentRow,
+        ...requestedByAgentRows,
         '',
         `${acceptPrompt}yes`,
         '',

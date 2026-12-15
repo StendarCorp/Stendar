@@ -4453,6 +4453,13 @@ const requestDto = (overrides: Record<string, unknown> = {}) => ({
   proposal: STANDING_PROPOSAL,
   expiresAt: '2026-10-26T07:00:00.000Z',
   assignment: null,
+  requester: {
+    revision: 'safe-principal-summary.v1',
+    kind: 'safe-principal-summary',
+    principalId: 'nhp_ledger',
+    principalKind: 'agent',
+    displayName: 'Ledger bot',
+  },
   ...overrides,
 });
 

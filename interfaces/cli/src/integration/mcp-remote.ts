@@ -111,6 +111,7 @@ import {
   type ListedAgents,
 } from './agent-card-approvals.js';
 import { onAgentComputer } from './agent-computer.js';
+import { joined, literal, token } from './terminal-terms.js';
 import {
   holdsControlCharacter,
   noRemoteServerOptions,
@@ -692,7 +693,13 @@ const showToken = (
   renewal: string,
   start: readonly string[],
 ): number => {
-  const heading = `The remote token for ${command.name} follows. Stendar shows it this once and keeps only its SHA-256 digest. The app that connects sends it as: Authorization: Bearer <token>`;
+  const heading = joined(
+    literal('The remote token for '),
+    token(command.name),
+    literal(
+      ' follows. Stendar shows it this once and keeps only its SHA-256 digest. The app that connects sends it as: Authorization: Bearer <token>',
+    ),
+  );
   if (!deliverSecret(runtime, { heading, secret: written.token }, command.secretOutput)) {
     runtime.stderr.write(
       `The token could not be written to the output descriptor, so nobody holds it. Make a new one with: ${rotateText(command)}\n`,

@@ -299,7 +299,14 @@ import {
   refuseRequestAcceptance,
   unavailableTerminal,
 } from './terms-confirmation.js';
-import { isTerminalOutput, literal, screenOf } from './terminal-terms.js';
+import {
+  isTerminalOutput,
+  joined,
+  literal,
+  screenOf,
+  token,
+  type TermsText,
+} from './terminal-terms.js';
 import {
   isPolicyCommand,
   registerPolicyCommands,
@@ -1719,8 +1726,14 @@ const secretOutputUnavailable = (runtime: CuratedRuntime): number => {
   return integrationExitCodes.rejection;
 };
 
-const credentialSecretHeading = (credentialId: string): string =>
-  `The secret for credential ${credentialId} follows. Stendar shows it this once and keeps only its SHA-256 digest, so store it now.`;
+const credentialSecretHeading = (credentialId: string): TermsText =>
+  joined(
+    literal('The secret for credential '),
+    token(credentialId),
+    literal(
+      ' follows. Stendar shows it this once and keeps only its SHA-256 digest, so store it now.',
+    ),
+  );
 
 const issuanceSecretShown = (
   runtime: CuratedRuntime,
