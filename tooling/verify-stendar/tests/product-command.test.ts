@@ -148,9 +148,10 @@ describe('runProductCommand input channels', () => {
     expect(processRunning(startedProcesses[0]!)).toBe(false);
   });
 
-  it('stops a background process that still holds the output after the command exits, once the time bound ends', async () => {
+  it('stops a background process holding stdout after a slow command starts and exits', async () => {
     const result = await run(
       [
+        'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 450);',
         "const kept = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'ignore'] });",
         "require('node:fs').writeSync(1, 'pid ' + kept.pid + '\\n');",
         'process.exit(0);',
