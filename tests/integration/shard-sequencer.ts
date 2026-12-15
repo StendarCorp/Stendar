@@ -53,7 +53,8 @@ export class IntegrationSequencer extends BaseSequencer {
     if (!shard) return Promise.resolve(files);
     const workers = Array.from({ length: shard.count * workersPerRunner }, () => 0);
     const ordered = files.toSorted(
-      (a, b) => seconds(b) - seconds(a) || a.moduleId.localeCompare(b.moduleId, 'en'),
+      (a, b) =>
+        seconds(b) - seconds(a) || (a.moduleId < b.moduleId ? -1 : a.moduleId > b.moduleId ? 1 : 0),
     );
     const selected: TestSpecification[] = [];
     for (const file of ordered) {

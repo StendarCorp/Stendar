@@ -1,5 +1,5 @@
-import { relative } from 'node:path';
-import { expect, it } from 'vitest';
+import { relative, resolve, sep } from 'node:path';
+import { assert, expect, it } from 'vitest';
 import { createVitest } from 'vitest/node';
 
 it('distributes slow integration files and covers the same suite once regardless of discovery order', async () => {
@@ -18,10 +18,18 @@ it('distributes slow integration files and covers the same suite once regardless
     });
     try {
       const files = await runner.globTestSpecifications();
-      for (const file of files) discovered.add(relative(process.cwd(), file.moduleId));
+      const project = runner.projects[0];
+      assert(project);
+      for (const name of ['a\u0301', '\u00e1']) {
+        files.push(project.createSpecification(resolve(`tests/integration/${name}.test.ts`)));
+      }
+      for (const file of files)
+        discovered.add(relative(process.cwd(), file.moduleId).split(sep).join('/'));
       const sequencer = new runner.config.sequence.sequencer(runner);
       const shard = await sequencer.shard(index % 2 === 0 ? files.toReversed() : files);
-      const paths = shard.map((file) => relative(process.cwd(), file.moduleId));
+      const paths = shard.map((file) =>
+        relative(process.cwd(), file.moduleId).split(sep).join('/'),
+      );
       expect(paths.filter((path) => slow.includes(path))).toHaveLength(1);
       assigned.push(...paths);
     } finally {
