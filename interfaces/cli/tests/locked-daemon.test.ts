@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   recordEncryptedFileCustody,
@@ -19,6 +20,7 @@ import {
 import { signalProcess } from '@stendar/control/resources/process-signal';
 import cliPackage from '../package.json' with { type: 'json' };
 import { attemptComposedDaemonStartLock } from '../src/integration/child-env.js';
+import { unlockRecordedDaemon } from '../src/integration/daemon-launch.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
@@ -212,6 +214,34 @@ const startLockIsFree = async (installed: Installation): Promise<boolean> => {
   return true;
 };
 
+const recordedProcessOf = (installed: Installation): { pid: number; startTime: string } => {
+  const parsed: unknown = JSON.parse(
+    readFileSync(path.join(installed.state, 'daemon-process.json'), 'utf8'),
+  );
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    !('pid' in parsed) ||
+    !('startTimeTicks' in parsed) ||
+    typeof parsed.pid !== 'number' ||
+    typeof parsed.startTimeTicks !== 'string'
+  ) {
+    throw new Error('no recorded daemon process');
+  }
+  return { pid: parsed.pid, startTime: parsed.startTimeTicks };
+};
+
+const unlockAtTerminal = (installed: Installation, typed: string = unlockPassphrase) => {
+  const terminal = new TypedTerminal([typed]);
+  return run(['daemon', 'unlock'], { env: installed.env, stdin: terminal, stdinIsTTY: true }).then(
+    (result) => ({ ...result, terminal }),
+  );
+};
+
+const removeSecretFile = (installed: Installation): void => {
+  rmSync(installed.env.STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE, { force: true });
+};
+
 describe('stendar daemon start --locked', () => {
   it.each(['same-user', 'agent-computer'] as const)(
     'on the %s profile, starts the daemon locked without reading a passphrase, opens nothing, and status and doctor say how to unlock it',
@@ -248,6 +278,43 @@ describe('stendar daemon start --locked', () => {
     },
     120_000,
   );
+
+  it('refuses --locked while an unlocked daemon runs, without reading input or changing the daemon', async () => {
+    const installed = await startedAndStopped();
+    expect((await startUnlocked(installed)).code).toBe(0);
+    const before = recordedProcessOf(installed);
+    const stdin = new CountedInput(`${unlockPassphrase}\n`);
+
+    const refused = await startLocked(installed, stdin);
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toMatchObject({ kind: 'command-failed', code: 'running_unlocked' });
+    expect(refused.err).toContain('stendar daemon stop');
+    expect(stdin.reads).toBe(0);
+    expect(existsSync(installed.markerPath)).toBe(false);
+    expect(recordedProcessOf(installed)).toEqual(before);
+    expect(await runStateOf(installed)).toMatchObject({ runState: 'running' });
+  }, 180_000);
+
+  it('refuses a start at a terminal while a locked daemon runs, without prompting or changing the daemon', async () => {
+    const installed = installation();
+    expect((await startLocked(installed)).code).toBe(0);
+    const before = recordedProcessOf(installed);
+    const terminal = new TypedTerminal([unlockPassphrase]);
+
+    const refused = await run(['daemon', 'start'], {
+      env: installed.env,
+      stdin: terminal,
+      stdinIsTTY: true,
+    });
+
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain('stendar daemon unlock');
+    expect(refused.err).not.toContain('Unlock passphrase: ');
+    expect(terminal.rawModes).toEqual([]);
+    expect(recordedProcessOf(installed)).toEqual(before);
+    expect(await runStateOf(installed)).toEqual(lockedStatus);
+  }, 120_000);
 
   it('refuses an unlock passphrase descriptor or the automation flag beside --locked', async () => {
     const installed = installation();
@@ -338,49 +405,146 @@ describe('stendar daemon unlock on a user profile', () => {
     expect(await startLockIsFree(installed)).toBe(true);
   }, 120_000);
 
-  it('locks the daemon again after a wrong unlock passphrase and releases the start lock', async () => {
-    const installed = await startedAndStopped();
-    expect((await startLocked(installed)).code).toBe(0);
-
-    const failed = await run(['daemon', 'unlock'], {
-      env: installed.env,
-      stdin: new TypedTerminal(['a-wrong-unlock-passphrase']),
-      stdinIsTTY: true,
-    });
-
-    expect(failed.code).toBe(2);
-    expect(failed.result).toEqual({
-      kind: 'unlock-failed',
+  it.each([
+    {
+      cause: 'a wrong unlock passphrase',
+      typed: 'a-wrong-unlock-passphrase',
+      prepare: (_installed: Installation) => undefined,
       reason: 'unlock_passphrase_rejected',
-      relocked: true,
-    });
-    expect(failed.err).toContain('stendar daemon unlock');
-    expect(failed.err).not.toContain('a-wrong-unlock-passphrase');
-    expect(await runStateOf(installed)).toEqual(lockedStatus);
-    expect(existsSync(installed.markerPath)).toBe(true);
+      said: 'unlock passphrase rejected',
+    },
+    {
+      cause: 'a missing secret file',
+      typed: unlockPassphrase,
+      prepare: removeSecretFile,
+      reason: 'custody_file_missing',
+      said: 'custody_file_missing',
+    },
+  ])(
+    'after $cause, locks the daemon again, names the reason in its own result and releases the start lock',
+    async ({ typed, prepare, reason, said }) => {
+      const installed = await startedAndStopped();
+      expect((await startLocked(installed)).code).toBe(0);
+      prepare(installed);
+
+      const failed = await unlockAtTerminal(installed, typed);
+
+      expect(failed.code).toBe(2);
+      expect(failed.result).toMatchObject({ kind: 'unlock-failed', reason, relocked: true });
+      expect(failed.err).toContain(said);
+      expect(failed.err).toContain('locked again');
+      expect(failed.err).toContain('stendar daemon unlock');
+      expect(failed.err).not.toContain('stendar doctor');
+      expect(failed.err).not.toContain(typed);
+      expect(await runStateOf(installed)).toEqual(lockedStatus);
+      expect(existsSync(installed.markerPath)).toBe(true);
+      expect(await startLockIsFree(installed)).toBe(true);
+    },
+    180_000,
+  );
+
+  it.each([
+    {
+      cause: 'a wrong unlock passphrase',
+      typed: 'a-wrong-unlock-passphrase',
+      prepare: (_installed: Installation) => undefined,
+      reason: 'unlock_passphrase_rejected',
+      said: 'unlock passphrase rejected',
+    },
+    {
+      cause: 'a missing secret file',
+      typed: unlockPassphrase,
+      prepare: removeSecretFile,
+      reason: 'custody_file_missing',
+      said: 'custody_file_missing',
+    },
+  ])(
+    'after $cause and a failed locked start, names both reasons, says nothing runs and releases the start lock',
+    async ({ typed, prepare, reason, said }) => {
+      const installed = await startedAndStopped();
+      expect((await startLocked(installed)).code).toBe(0);
+      prepare(installed);
+      chmodSync(path.dirname(installed.markerPath), 0o755);
+
+      const failed = await unlockAtTerminal(installed, typed);
+
+      expect(failed.code).toBe(2);
+      expect(failed.result).toMatchObject({
+        kind: 'unlock-failed',
+        reason,
+        relocked: false,
+        relockReason: 'socket_not_private',
+      });
+      expect(failed.err).toContain(said);
+      expect(failed.err).toContain(
+        'did not start locked again: Another user owns the daemon socket',
+      );
+      expect(failed.err).toContain('Nothing runs now.');
+      expect(failed.err).toContain('stendar daemon start --locked');
+      expect(failed.err).not.toContain('stendar doctor');
+      expect(existsSync(installed.markerPath)).toBe(false);
+      expect(await runStateOf(installed)).toMatchObject({ runState: 'failed_to_start' });
+      expect(await startLockIsFree(installed)).toBe(true);
+    },
+    180_000,
+  );
+
+  it('reports an unreadable run record without reading a passphrase or touching the daemon', async () => {
+    const installed = installation();
+    expect((await startLocked(installed)).code).toBe(0);
+    const before = recordedProcessOf(installed);
+    writeFileSync(path.join(installed.state, 'daemon-process.json'), 'not a record\n');
+    try {
+      const refused = await unlockAtTerminal(installed);
+
+      expect(refused.code).toBe(3);
+      expect(refused.result).toMatchObject({ kind: 'command-failed', code: 'record_unreadable' });
+      expect(refused.err).not.toContain('Unlock passphrase: ');
+      expect(refused.terminal.rawModes).toEqual([]);
+      expect(existsSync(installed.markerPath)).toBe(true);
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      signalProcess(before, 'SIGKILL');
+    }
+  }, 120_000);
+
+  it('reports a daemon that neither answers nor holds the lock marker as not responding, without reading a passphrase', async () => {
+    const installed = installation();
+    expect((await startLocked(installed)).code).toBe(0);
+    const before = recordedProcessOf(installed);
+    rmSync(installed.markerPath);
+
+    const refused = await unlockAtTerminal(installed);
+
+    expect(refused.code).toBe(3);
+    expect(refused.result).toMatchObject({ kind: 'command-failed', code: 'not_responding' });
+    expect(refused.err).not.toContain('Unlock passphrase: ');
+    expect(refused.terminal.rawModes).toEqual([]);
+    expect(recordedProcessOf(installed)).toEqual(before);
     expect(await startLockIsFree(installed)).toBe(true);
-  }, 180_000);
+  }, 120_000);
 
-  it('reports that the daemon is stopped, and releases the start lock, when neither the unlock nor the locked start again succeeds', async () => {
+  it('starts the daemon unlocked and says so when the locked daemon exits after the passphrase is read', async () => {
     const installed = await startedAndStopped();
     expect((await startLocked(installed)).code).toBe(0);
-    chmodSync(path.dirname(installed.markerPath), 0o755);
-
-    const failed = await run(['daemon', 'unlock'], {
-      env: installed.env,
-      stdin: new TypedTerminal(['a-wrong-unlock-passphrase']),
-      stdinIsTTY: true,
+    const locked = recordedProcessOf(installed);
+    const readAfterTheLockedDaemonExits = Effect.sync(() => {
+      signalProcess(locked, 'SIGKILL');
+      return { kind: 'unlock' as const, bytes: Buffer.from(unlockPassphrase, 'utf8') };
     });
 
-    expect(failed.code).toBe(2);
-    expect(failed.result).toEqual({
-      kind: 'unlock-failed',
-      reason: 'unlock_passphrase_rejected',
-      relocked: false,
-    });
-    expect(failed.err).toContain('Run `stendar daemon start`.');
+    const result = await Effect.runPromise(
+      unlockRecordedDaemon({
+        platform: 'linux',
+        env: installed.env,
+        readUnlockPassphrase: readAfterTheLockedDaemonExits,
+      }),
+    );
+
+    expect(result).toMatchObject({ kind: 'unlocked' });
+    expect(recordedProcessOf(installed).pid).not.toBe(locked.pid);
     expect(existsSync(installed.markerPath)).toBe(false);
-    expect(await runStateOf(installed)).toMatchObject({ runState: 'failed_to_start' });
+    expect(await runStateOf(installed)).toMatchObject({ runState: 'running' });
     expect(await startLockIsFree(installed)).toBe(true);
   }, 180_000);
 

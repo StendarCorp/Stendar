@@ -884,11 +884,20 @@ const startLockedWithoutTerminal =
 const unlockWithoutDaemon =
   'The daemon is not running. Run `stendar daemon start`, or `stendar daemon start --locked` and then `stendar daemon unlock`.';
 
-const unlockFailedRelocked =
-  'The daemon did not unlock, and it is locked again. The unlock passphrase may be wrong. Run `stendar daemon unlock` again.';
+const runningUnlocked =
+  'The daemon already runs unlocked, and `--locked` does not lock a running daemon. To run it locked, run `stendar daemon stop`, then `stendar daemon start --locked`.';
 
-const unlockFailedStopped =
-  'The daemon did not unlock, and it did not start locked again either. Run `stendar daemon start`.';
+const unlockFailedRelocked =
+  'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
+
+const unlockFailedStopped = (relockDetail: string): string =>
+  `The daemon did not unlock, and it did not start locked again: ${relockDetail}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`;
+
+const unlockNotResponding =
+  'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
+
+const unlockRecordUnreadable =
+  'The daemon run record cannot be read, so nothing was unlocked. Run `stendar doctor` for the next step.';
 
 const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
   const layout = installationLayoutOf(runtime);
@@ -1530,6 +1539,12 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         runtime.stderr.write(`${describeMountRefusal(result.refusal).message}\n`);
         return;
       }
+      if (result.kind === 'running-unlocked') {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, runningUnlocked, {
+          failureCode: 'running_unlocked',
+        });
+        return;
+      }
       if (result.kind === 'running-locked') {
         reportCommandFailure(
           runtime,
@@ -1590,10 +1605,23 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           });
           runtime.stderr.write(`${result.message}\n`);
           return;
+        case 'not-responding':
+          reportCommandFailure(runtime, integrationExitCodes.protocolError, unlockNotResponding, {
+            failureCode: 'not_responding',
+          });
+          return;
+        case 'record-unreadable':
+          reportCommandFailure(
+            runtime,
+            integrationExitCodes.protocolError,
+            unlockRecordUnreadable,
+            { failureCode: 'record_unreadable' },
+          );
+          return;
         case 'unlock-failed':
           reportResult(runtime, integrationExitCodes.rejection, result);
           runtime.stderr.write(
-            `${result.relocked ? unlockFailedRelocked : unlockFailedStopped} ${daemonLogAdvice(runtime)}\n`,
+            `${result.detail}\n${result.relocked ? unlockFailedRelocked : unlockFailedStopped(result.relockDetail)} ${daemonLogAdvice(runtime)}\n`,
           );
           return;
         case 'start-lock-unavailable':

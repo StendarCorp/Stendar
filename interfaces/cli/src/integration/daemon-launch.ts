@@ -911,6 +911,7 @@ type StartDaemonResult =
   | { readonly kind: 'already-running'; readonly pid: number }
   | { readonly kind: 'already-locked'; readonly pid: number }
   | { readonly kind: 'running-locked'; readonly pid: number }
+  | { readonly kind: 'running-unlocked'; readonly pid: number }
   | { readonly kind: 'not-set-up'; readonly reason: NotSetUpReason; readonly recordPath: string }
   | {
       readonly kind: 'refused';
@@ -1090,7 +1091,11 @@ const startHoldingStartLock = (
       });
       if (occupancy.kind === 'running') {
         const { pid } = occupancy;
-        if (!runsLocked(layout)) return { kind: 'already-running' as const, pid };
+        if (!runsLocked(layout)) {
+          return input.locked === true
+            ? { kind: 'running-unlocked' as const, pid }
+            : { kind: 'already-running' as const, pid };
+        }
         return input.locked === true
           ? { kind: 'already-locked' as const, pid }
           : { kind: 'running-locked' as const, pid };
@@ -1145,16 +1150,34 @@ interface UnlockDaemonInput {
   readonly host?: HostFacts;
 }
 
+type LaunchFailure = {
+  readonly reason: StartFailed['reason'] | 'unavailable';
+  readonly detail: string;
+};
+
+const launchFailureOf = (
+  failed: StartFailed | { readonly kind: 'unavailable'; readonly detail: string },
+): LaunchFailure =>
+  failed.kind === 'start-failed'
+    ? { reason: failed.reason, detail: startFailedMessage(failed) }
+    : { reason: 'unavailable', detail: failed.detail };
+
 type UnlockDaemonResult =
   | { readonly kind: 'unlocked'; readonly pid: number }
-  | { readonly kind: 'already-unlocked'; readonly pid: number }
+  | { readonly kind: 'already-unlocked'; readonly pid?: number }
   | { readonly kind: 'not-running' }
+  | { readonly kind: 'not-responding'; readonly pid?: number }
+  | { readonly kind: 'record-unreadable' }
   | { readonly kind: 'rejected'; readonly message: string }
-  | {
-      readonly kind: 'unlock-failed';
-      readonly reason: StartFailed['reason'] | 'unavailable';
-      readonly relocked: boolean;
-    }
+  | ({ readonly kind: 'unlock-failed' } & LaunchFailure &
+      (
+        | { readonly relocked: true }
+        | {
+            readonly relocked: false;
+            readonly relockReason: LaunchFailure['reason'];
+            readonly relockDetail: string;
+          }
+      ))
   | StartLockUnavailable
   | StartLockReleaseFailed
   | { readonly kind: 'unavailable'; readonly detail: string };
@@ -1174,11 +1197,33 @@ const unlockHoldingStartLock = (
       }
       if (lock.kind === 'start-lock-unavailable') return lock;
       const stored = readDaemonRunRecord(layout.stateDirectory);
-      if (stored.kind !== 'present' || !recordedDaemonIsRunning(stored.record, host)) {
-        return { kind: 'not-running' as const };
-      }
-      if (!runsLocked(layout)) {
-        return { kind: 'already-unlocked' as const, pid: stored.record.pid };
+      const recordedPid =
+        stored.kind === 'present' && 'pid' in stored.record ? stored.record.pid : undefined;
+      const live = yield* defectOnRejection(() => answersLiveness(layout));
+      const { runState } = reportDaemonRun({
+        record: stored,
+        live,
+        host,
+        runtimeLocked: () => runsLocked(layout),
+      });
+      const pid = recordedPid === undefined ? {} : { pid: recordedPid };
+      switch (runState) {
+        case 'locked':
+          break;
+        case 'running':
+          return { kind: 'already-unlocked' as const, ...pid };
+        case 'record_unreadable':
+          return { kind: 'record-unreadable' as const };
+        case 'not_responding':
+          return { kind: 'not-responding' as const, ...pid };
+        case 'never_started':
+        case 'stopped':
+        case 'failed_to_start':
+        case 'exited_unexpectedly':
+        case 'not_started_since_restart':
+          return { kind: 'not-running' as const };
+        default:
+          return runState satisfies never;
       }
       const launch = (next: Launch) =>
         launchDaemon({ layout, host, env: input.env, launch: next, dependencies: undefined });
@@ -1194,7 +1239,10 @@ const unlockHoldingStartLock = (
                 readStartTimeTicks: host.processStartTime,
               },
             });
-            if (stopped.kind !== 'stopped') {
+            if (stopped.kind === 'record-unreadable') {
+              return { kind: 'record-unreadable' as const };
+            }
+            if (stopped.kind === 'exit-timeout') {
               return {
                 kind: 'unavailable' as const,
                 detail: 'the locked daemon did not stop, so it is still locked',
@@ -1204,11 +1252,18 @@ const unlockHoldingStartLock = (
             if (unlocked.kind === 'started') {
               return { kind: 'unlocked' as const, pid: unlocked.pid };
             }
+            const failure = launchFailureOf(unlocked);
             const relocked = yield* launch({ kind: 'locked' });
+            if (relocked.kind === 'started') {
+              return { kind: 'unlock-failed' as const, ...failure, relocked: true as const };
+            }
+            const relockFailure = launchFailureOf(relocked);
             return {
               kind: 'unlock-failed' as const,
-              reason: unlocked.kind === 'start-failed' ? unlocked.reason : unlocked.kind,
-              relocked: relocked.kind === 'started',
+              ...failure,
+              relocked: false as const,
+              relockReason: relockFailure.reason,
+              relockDetail: relockFailure.detail,
             };
           }),
       );
