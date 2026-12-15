@@ -570,6 +570,22 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     },
   );
 
+  it('keeps a decision recorded by a blank actor unconfirmed, naming no run and giving no definitive step', () => {
+    const { observe, publishRuns, recordRun, base } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publishRuns(recordRun(4, base, { actor: { login: ' ' } }), recordRun(3, base));
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext('the decision run'));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review history for PR 7 could not be read or confirmed (Expected a successful first attempt of the selected GitHub workflow), so it is unknown whether PR 7 has a current decision.',
+      );
+      expect(text).toContain(', recorded unknown. Next step');
+      for (const definitive of ['decision run 3', 'decision run 4', 'wait for', 'Record a fresh'])
+        expect(text).not.toContain(definitive);
+    }
+  });
+
   it('names a stale request, not a stale decision, when the PR moved on and the decision covers its current head', () => {
     const { observe, publishRuns, recordRun, advance, base, head } = fixture();
     expect(observe('record', { ...fresh, REVIEW_ROUND: '2' }).status).toBe(0);
