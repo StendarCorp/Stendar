@@ -184,7 +184,6 @@ const issueAgent = async (daemon: DaemonEndpoints, human: Human) => {
     principalKind: 'agent',
     displayName: 'Agent',
     scopes: ['audit:read'],
-    expiresAt: '2027-01-01T00:00:00.000Z',
   });
   const credentialId = textField(recordOf(decided)?.output, 'credentialId');
   const revealed = await invokeOperation(
@@ -309,7 +308,7 @@ describe('exchange lifecycle authority composition', () => {
           principalId: agent.principalId,
           principalKind: 'agent',
           credentialId: agent.credentialId,
-          expiresAt: '2027-01-01T00:00:00.000Z',
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
           revocationVersion: 1,
           workspaceId: DEFAULT_WORKSPACE_ID,
           scopes: ['standing-authorizations:read'],
@@ -484,7 +483,6 @@ describe('exchange lifecycle authority composition', () => {
       principalKind: 'agent',
       displayName: 'Agent',
       scopes: ['audit:read'],
-      expiresAt: '2027-01-01T00:00:00.000Z',
     };
     await acceptAsHuman(daemon, human, 'standing-first', standing);
     await acceptAsHuman(daemon, human, 'emergency-first', resumeAuthority);
@@ -683,7 +681,6 @@ describe('exchange lifecycle authority composition', () => {
       principalKind: 'agent',
       displayName,
       scopes: ['audit:read'],
-      expiresAt: '2027-01-01T00:00:00.000Z',
     });
     expect(created).toMatchObject({
       kind: 'normalized-result',

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+import { systemNow } from '../../tests/test-clock.ts';
 import { emergencyPolicyFiles } from './emergency-review.ts';
 import { githubReadTimeoutMs } from './review-artifacts.ts';
 import { reviewGitText } from './review-git.ts';
@@ -109,14 +110,16 @@ fi
       throw new Error(
         `A read held until ${tooLong} would outlast the ${githubReadTimeoutMs} ms GitHub read timeout`,
       );
-    write(join(root, path + '.waits'), untilSeconds.join(' ') + '\n');
+    const leadSeconds = Math.round((Date.now() - systemNow()) / 1000);
+    const systemUntil = untilSeconds.map((until) => (until === 0 ? 0 : until - leadSeconds));
+    write(join(root, path + '.waits'), systemUntil.join(' ') + '\n');
     write(join(root, path + '.started'), '');
     return Object.assign(() => readFileSync(join(root, path + '.waits'), 'utf8').trim() === '', {
       startedAt: () =>
         readFileSync(join(root, path + '.started'), 'utf8')
           .split('\n')
           .filter(Boolean)
-          .map(Number),
+          .map((started) => Number(started) + leadSeconds),
     });
   }
   function upload(id: number, name: string) {

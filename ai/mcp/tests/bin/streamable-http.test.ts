@@ -40,13 +40,14 @@ const run = (args: readonly string[]) =>
 const writeRemoteToken = (configDirectory: string, token: string) => {
   const directory = join(configDirectory, 'agent-credentials');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const createdAt = Date.now();
   writeFileSync(
     join(directory, 'grok-bot.remote-token'),
     formatAgentRemoteTokenRecord({
       version: 1,
       sha256: agentRemoteTokenDigest(token),
-      createdAt: '2026-11-23T00:00:00.000Z',
-      expiresAt: '2099-01-01T00:00:00.000Z',
+      createdAt: new Date(createdAt).toISOString(),
+      expiresAt: new Date(createdAt + 90 * 86_400_000).toISOString(),
     }),
     { mode: 0o600 },
   );
