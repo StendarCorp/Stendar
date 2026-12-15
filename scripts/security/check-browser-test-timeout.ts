@@ -211,11 +211,38 @@ const plannedSpecSchema = Schema.Struct({
   groupOrder: Schema.Number,
   globalSetup: Schema.Array(Schema.String),
 });
-const plannedRunSchema = Schema.Array(plannedSpecSchema);
+const discoveredRunSchema = Schema.Struct({
+  projects: Schema.Array(Schema.String),
+  specs: Schema.Array(plannedSpecSchema),
+});
 
 type PlannedSpec = typeof plannedSpecSchema.Type;
 
-const planRun = async (repoRoot: string, root: string, config: string): Promise<PlannedSpec[]> => {
+export type DiscoveredRun = typeof discoveredRunSchema.Type;
+
+export type DiscoverRun = (
+  repoRoot: string,
+  root: string,
+  config: string,
+) => Promise<DiscoveredRun>;
+
+const byCodeUnits = (left: string, right: string): number =>
+  Number(left > right) - Number(left < right);
+
+const inDeclaredOrder = ({ projects, specs }: DiscoveredRun): readonly PlannedSpec[] => {
+  const declaredOrder = new Map(projects.map((name, index) => [name, index]));
+  const positionOf = (name: string): number => declaredOrder.get(name) ?? declaredOrder.size;
+  return specs.toSorted(
+    (left, right) =>
+      positionOf(left.project) - positionOf(right.project) || byCodeUnits(left.file, right.file),
+  );
+};
+
+const discoverInProcess = async (
+  repoRoot: string,
+  root: string,
+  config: string,
+): Promise<DiscoveredRun> => {
   const vitest = await createVitest('test', {
     config: join(repoRoot, config),
     root: join(repoRoot, root),
@@ -227,34 +254,24 @@ const planRun = async (repoRoot: string, root: string, config: string): Promise<
       relative(canonicalRoot, existsSync(file) ? realpathSync(file) : file)
         .split(sep)
         .join('/');
-    const declaredOrder = new Map(vitest.projects.map(({ name }, index) => [name, index]));
-    const positionOf = (name: string): number => declaredOrder.get(name) ?? declaredOrder.size;
-    const byCodeUnits = (left: string, right: string): number =>
-      Number(left > right) - Number(left < right);
-    const found = await vitest.globTestSpecifications();
-    const specifications = found.toSorted(
-      (left, right) =>
-        positionOf(left.project.name) - positionOf(right.project.name) ||
-        byCodeUnits(left.moduleId, right.moduleId),
-    );
-    return specifications.map(({ moduleId, project }) => ({
-      file: repositoryPath(moduleId),
-      project: project.name,
-      testTimeout: project.config.testTimeout,
-      hookTimeout: project.config.hookTimeout,
-      groupOrder: project.config.sequence.groupOrder,
-      globalSetup: [project.config.globalSetup].flat().map(repositoryPath),
-    }));
+    const specifications = await vitest.globTestSpecifications();
+    return {
+      projects: vitest.projects.map(({ name }) => name),
+      specs: specifications.map(({ moduleId, project }) => ({
+        file: repositoryPath(moduleId),
+        project: project.name,
+        testTimeout: project.config.testTimeout,
+        hookTimeout: project.config.hookTimeout,
+        groupOrder: project.config.sequence.groupOrder,
+        globalSetup: [project.config.globalSetup].flat().map(repositoryPath),
+      })),
+    };
   } finally {
     await vitest.close();
   }
 };
 
-const plannedRun = async (
-  repoRoot: string,
-  root: string,
-  config: string,
-): Promise<readonly PlannedSpec[]> => {
+export const discoverRun: DiscoverRun = async (repoRoot, root, config) => {
   const environment = Object.fromEntries(
     plannerEnvironmentNames.flatMap((name) => {
       const value = process.env[name];
@@ -281,7 +298,7 @@ const plannedRun = async (
       },
     );
   });
-  return Schema.decodeUnknownSync(plannedRunSchema)(JSON.parse(stdout));
+  return Schema.decodeUnknownSync(discoveredRunSchema)(JSON.parse(stdout));
 };
 
 const integrationConfigOf = (repoRoot: string): string | undefined => {
@@ -316,9 +333,11 @@ function testHomes(repoRoot: string): TestHome[] {
 export async function browserTestTimeoutIssues({
   repoRoot,
   trackedFiles,
+  discover = discoverRun,
 }: {
   readonly repoRoot: string;
   readonly trackedFiles: readonly string[];
+  readonly discover?: DiscoverRun;
 }): Promise<{ issues: string[]; checked: number }> {
   const issues: string[] = [];
   let checked = 0;
@@ -348,7 +367,7 @@ export async function browserTestTimeoutIssues({
       );
       continue;
     }
-    const run = await plannedRun(repoRoot, home.root, config);
+    const run = inDeclaredOrder(await discover(repoRoot, home.root, config));
     const launching = new Set(launchers);
     for (const launcher of launchers.filter((file) => testFile.test(file))) {
       const projects = run.filter(({ file }) => file === launcher).map(({ project }) => project);
@@ -408,7 +427,9 @@ const requiredArgument = (index: number): string => {
 
 if (process.argv[2] === '--plan') {
   process.stdout.write(
-    JSON.stringify(await planRun(requiredArgument(3), requiredArgument(4), requiredArgument(5))),
+    JSON.stringify(
+      await discoverInProcess(requiredArgument(3), requiredArgument(4), requiredArgument(5)),
+    ),
   );
 } else if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const repoRoot = realpathSync(resolve(dirname(scriptPath), '../..'));
