@@ -110,7 +110,7 @@
     },
     {
       "paths": ["skills/statechart"],
-      "phrases": ["./lean/", "STATECHART_LEAN"]
+      "phrases": ["./lean/", "STATECHART_LEAN_EXTRACT_CMD", "STATECHART_LEAN_REPLAY"]
     }
   ],
   "unvendored": [
