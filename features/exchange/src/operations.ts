@@ -8,6 +8,7 @@ import type {
 } from '@stendar/control/actions';
 import type { CapabilityControlsDocument } from '@stendar/control/authority/capability-controls';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   type ValuationBasisReader,
@@ -101,6 +102,11 @@ export const exchangePlanContract = {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({
+    planned: 'succeeded' as const,
+    blocked: 'refused' as const,
+    clock_uncertain: 'refused' as const,
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {
@@ -145,6 +151,7 @@ export const exchangeQuoteReadContract = {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({ quote: 'succeeded' as const, blocked: 'refused' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

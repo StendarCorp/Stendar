@@ -1,7 +1,11 @@
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { DISPATCHER_INVOCATION_REJECTION_CODES, defineOperation } from '@stendar/control/contracts';
+import {
+  outcomesAlwaysSucceeded,
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  defineOperation,
+} from '@stendar/control/contracts';
 import {
   assessOperationAvailability,
   listScopedOperations,
@@ -61,6 +65,7 @@ const contractFor = (capabilityFamily?: string) =>
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
+      resultOutcomes: outcomesAlwaysSucceeded(),
       stateEffect: { kind: 'read' },
       authorityEffect: { kind: 'neither' },
       access: {

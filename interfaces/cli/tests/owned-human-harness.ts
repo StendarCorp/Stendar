@@ -153,6 +153,7 @@ export const listenerOptions = (
           artifact: { name: 'fixture' },
         },
   invocationExecutionShape: (operation) => publishedExecution(operation.operationId) ?? 'immediate',
+  invocationOutcome: () => ({ kind: 'succeeded' as const }),
   invoke: async (request) => ({
     revision: 'normalized-invocation-result.v1',
     kind: 'normalized-result',
