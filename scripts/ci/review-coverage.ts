@@ -14,8 +14,15 @@ import {
 import { reviewGitText } from './review-git.ts';
 import { checkRefresh } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
-import { currentRecord, loadRecord, readDecision } from './review-record.ts';
-import { checkCandidate, queueCandidate } from './review-run.ts';
+import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
+import {
+  checkCandidate,
+  compareRecords,
+  NoReviewDecision,
+  queueCandidate,
+  UnconfirmedHistory,
+  type ReviewRecord,
+} from './review-run.ts';
 
 type CoverageStopKind =
   | 'missing'
@@ -116,14 +123,13 @@ const reason = (error: unknown) =>
       : 'it is unreadable';
 
 const readerFacts: readonly (readonly [RegExp, string?])[] = [
-  [/^Could not read review history$/],
-  [/^Ambiguous review history$/],
   [/^Expected a successful first attempt of the selected GitHub workflow$/],
   [
-    /^Review history could not be read back to when PR \d+ opened\./,
+    /^Review history could not be read back to when PR \d+ opened$/,
     'Review history could not be read back to when the PR opened',
   ],
   [/^No recent review decision from main for PR \d+\./, 'No recent review decision from main'],
+  [/^The review-decision\.json file is not valid JSON$/],
   [/^Expected one review-decision artifact for run \d+$/],
   [/^Invalid or expired review-decision artifact for run \d+$/],
   [/^Digest mismatch for review-decision artifact \d+$/],
@@ -134,20 +140,19 @@ const readerFacts: readonly (readonly [RegExp, string?])[] = [
 
 const readerFact = (error: unknown) => {
   if (error instanceof Error && 'stderr' in error) return 'GitHub did not return it';
-  if (error instanceof SyntaxError) return 'the decision file is not valid JSON';
+  if (error instanceof SyntaxError) return 'GitHub returned text that is not valid JSON';
   const message = error instanceof Error ? error.message : '';
   const known = readerFacts.find(([pattern]) => pattern.test(message));
-  if (!known) return 'the review reader did not accept it';
-  return known[1] ?? message;
+  if (known) return known[1] ?? message;
+  return error instanceof UnconfirmedHistory ? message : 'the review reader did not accept it';
 };
 
 function handoffRecord(facts: HandoffFacts, repo: string, pullRequest: number, openedAt: string) {
-  let record: ReturnType<typeof currentRecord>;
+  let record: ReviewRecord;
   try {
     record = currentRecord(repo, pullRequest, openedAt);
   } catch (error) {
-    const detail = reason(error);
-    if (detail.startsWith('No recent review decision')) throw new CoverageStop('missing', detail);
+    if (error instanceof NoReviewDecision) throw new CoverageStop('missing', reason(error));
     throw new CoverageStop(
       'unconfirmed',
       `The review history for PR ${pullRequest} could not be read or confirmed (${readerFact(error)}), so it is unknown whether PR ${pullRequest} has a current decision`,
@@ -164,27 +169,40 @@ function handoffRecord(facts: HandoffFacts, repo: string, pullRequest: number, o
   }
 }
 
+function confirmRecordUnchanged(repo: string, pullRequest: number, read: ReviewRecord) {
+  const change = compareRecords(read, observedRecord(repo, pullRequest));
+  if (change.kind === 'later') throw new Error('Review decision changed during comparison');
+  if (change.kind === 'unconfirmed')
+    throw new UnconfirmedHistory(
+      `Review history could not be confirmed again during the check: ${change.fact}`,
+    );
+}
+
 function confirmLatest(
   facts: HandoffFacts,
   repo: string,
   pullRequest: number,
   openedAt: string,
-  read: number,
+  read: ReviewRecord,
 ) {
-  let latest: number;
-  try {
-    latest = currentRecord(repo, pullRequest, openedAt).id;
-  } catch (error) {
-    throw new CoverageStop(
+  const unconfirmedAgain = (fact: string) =>
+    new CoverageStop(
       'unconfirmed',
-      `The review history could not be confirmed again during the check (${readerFact(error)}), so decision run ${read} is no longer confirmed as the latest record`,
+      `The review history could not be confirmed again during the check (${fact}), so decision run ${read.id} is no longer confirmed as the latest record`,
     );
+  let latest: ReviewRecord | undefined;
+  try {
+    latest = observedRecord(repo, pullRequest, openedAt);
+  } catch (error) {
+    throw unconfirmedAgain(readerFact(error));
   }
-  if (latest === read) return;
-  facts.latestRun = latest;
+  const change = compareRecords(read, latest);
+  if (change.kind === 'unchanged') return;
+  if (change.kind === 'unconfirmed') throw unconfirmedAgain(change.fact);
+  facts.latestRun = change.now.id;
   throw new CoverageStop(
     'changed',
-    `The review decision changed during the check: the latest decision for PR ${pullRequest} is now decision run ${latest}, not decision run ${read} that was read`,
+    `The review decision changed during the check: the latest decision for PR ${pullRequest} is now decision run ${change.now.id}, not decision run ${read.id} that was read`,
   );
 }
 
@@ -203,6 +221,7 @@ function dispatch() {
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
+    record: undefined,
     decision: parseDecision({
       pullRequest: Number(required('REVIEW_PR')),
       base: required('REVIEW_BASE'),
@@ -238,7 +257,7 @@ async function observe(facts: HandoffFacts) {
   if (handoff) facts.expected = { base: required('GITHUB_SHA'), head: required('REVIEW_HEAD') };
   const pull = handoff ? readPull(repo, pullRequest) : undefined;
   const openedAt = handoff ? openedAtOf(pullRequest, pull) : undefined;
-  const { decision, actor, recordId } =
+  const { decision, actor, recordId, record } =
     phase === 'record'
       ? dispatch()
       : openedAt === undefined
@@ -317,12 +336,11 @@ async function observe(facts: HandoffFacts) {
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
   if (openedAt !== undefined) {
-    if (recordId !== undefined) confirmLatest(facts, repo, pullRequest, openedAt, recordId);
+    if (record !== undefined) confirmLatest(facts, repo, pullRequest, openedAt, record);
     const now = comparisonOf(repo, pullRequest, readPull(repo, pullRequest));
     confirmComparison(facts, pullRequest, expected, now, 'during the check');
   } else {
-    if (recordId !== undefined && currentRecord(repo, pullRequest).id !== recordId)
-      throw new Error('Review decision changed during comparison');
+    if (record !== undefined) confirmRecordUnchanged(repo, pullRequest, record);
     if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== (candidate?.base ?? base))
       throw new Error('Main moved during review coverage checks');
   }
