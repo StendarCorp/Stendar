@@ -127,6 +127,36 @@ const commandFor = (
   };
 };
 
+const claudeDesktopFolderSteps = [
+  'the folder alone does not prove which file it reads',
+  "the folder after --user-data-dir in the running app's command line, if it has one",
+  'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'"',
+  '%LOCALAPPDATA%\\Claude-Data\\claude_<id>',
+  '%APPDATA%\\Claude',
+  '%LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude',
+  'a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>',
+  'The file is confirmed when exactly one candidate claude_desktop_config.json names, under mcpServers, a server that the list shows.',
+  'If the list shows no server, or no candidate or more than one names one, the file is not confirmed: add the entry to no candidate on a guess.',
+  'if stendar is missing, take the entry out of that file before you try the next',
+  'system tray',
+  'Connectors',
+];
+
+const unprovenFolderClaims = [
+  'Claude Desktop reads that folder',
+  'logs',
+  'Settings > Developer lists stendar',
+];
+
+const expectClaudeDesktopFolderSteps = (stderr: string) => {
+  for (const step of claudeDesktopFolderSteps) {
+    expect(stderr).toContain(step);
+  }
+  for (const claim of unprovenFolderClaims) {
+    expect(stderr).not.toContain(claim);
+  }
+};
+
 const setUp = async (
   command: McpSetupCommand,
   daemon: FakeDaemon = fakeDaemon(),
@@ -332,28 +362,13 @@ describe('stendar mcp setup client entries', () => {
     });
   });
 
-  const claudeDesktopFolderSteps = [
-    'When the line has --user-data-dir followed by a folder, Claude Desktop reads that folder',
-    'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'"',
-    'treat each of these folders that exists as a candidate: %LOCALAPPDATA%\\Claude-Data\\claude_<id>',
-    '%APPDATA%\\Claude',
-    '%LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude',
-    'a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>',
-    'Confirm the folder before you edit',
-    'If no candidate or more than one fits, add nothing yet',
-    'system tray',
-    'Settings > Developer lists stendar',
-  ];
-
   it('names no fixed Windows folder for Claude Desktop and says how to find the file the running app reads', async () => {
     const { result, stderr } = await setUp(commandFor('claude-desktop', { host: wsl }));
 
     expect(entry(result, 'windows', 'json').target).toBe('claude_desktop_config.json');
     expect(stderr).toContain('Windows: add this entry to claude_desktop_config.json:');
     expect(stderr).not.toContain('%APPDATA%\\Claude\\claude_desktop_config.json:');
-    for (const step of claudeDesktopFolderSteps) {
-      expect(stderr).toContain(step);
-    }
+    expectClaudeDesktopFolderSteps(stderr);
 
     const native = await setUp(commandFor('claude-desktop'));
     expect(native.stderr).not.toContain('--user-data-dir');
@@ -2627,11 +2642,10 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
       if (client === 'claude-desktop') {
         expect(entry(setup.result, 'ssh', 'json').target).toBe('claude_desktop_config.json');
         expect(setup.stderr).toContain('add this entry to claude_desktop_config.json:');
-        expect(setup.stderr).toContain('Confirm the folder before you edit');
-        expect(setup.stderr).toContain('.user-data-left.<package family name>');
+        expectClaudeDesktopFolderSteps(setup.stderr);
       } else {
         expect(setup.stderr).not.toContain('claude_desktop_config.json');
-        expect(setup.stderr).not.toContain('Confirm the folder before you edit');
+        expect(setup.stderr).not.toContain('the folder alone does not prove which file it reads');
       }
     }
   });
