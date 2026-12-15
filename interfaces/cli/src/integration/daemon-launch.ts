@@ -891,7 +891,6 @@ interface StartDaemonBase {
   readonly host?: HostFacts;
   readonly dependencies?: {
     readonly spawnDaemon?: SpawnDaemon;
-    readonly spawnLockedDaemon?: SpawnLockedDaemon;
     readonly probeSocket?: (socketPath: string) => Effect.Effect<boolean>;
     readonly waitForReady?: WaitForReady;
   };
@@ -972,7 +971,7 @@ const launchDaemon = (input: {
       }
       const spawned = yield* (
         input.launch.kind === 'locked'
-          ? (input.dependencies?.spawnLockedDaemon ?? spawnEnrollmentDaemon)({
+          ? spawnEnrollmentDaemon({
               ...spawnInput,
               locked: true,
             })
@@ -1259,8 +1258,6 @@ const unavailable = (detail: string, spawned = false, child?: ChildProcess): Pre
 });
 
 export type SpawnDaemon = (input: SpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
-
-export type SpawnLockedDaemon = (input: LockedSpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
 
 type LaunchEnd =
   | { readonly kind: 'keep' }
