@@ -39,6 +39,7 @@ describe('review history', () => {
     { conclusion: null },
     { conclusion: 'failure' },
     { run_attempt: 2 },
+    { actor: { login: ' ' } },
     { run_number: 3 },
     { run_number: null },
     { event: 'pull_request' },
