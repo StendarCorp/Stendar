@@ -242,6 +242,20 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     }
   });
 
+  it('classifies the final evaluation from the same history read it confirmed', () => {
+    for (const path of ['reviewed', 'emergency'] as const) {
+      const fixture = reviewPolicyFixture();
+      if (path === 'emergency') fixture.emergency();
+      fixture.decide('primary-ready');
+      const listing = response(fixture, fixture.pilotHistory);
+      fixture.later(fixture.pilotHistory, listing, { total_count: 0, workflow_runs: [] });
+      const outcome = passed(fixture.admission());
+      expect(outcome).toContain('Primary review reported ready');
+      expect(outcome).not.toContain('No review decision is recorded');
+      expect(outcome).not.toContain('Emergency exception for PR 7');
+    }
+  });
+
   it('reads review history back to when the PR opened before it trusts an exception', () => {
     const opened = '2026-03-01T00:00:00Z';
     const others = (page: number, createdAt?: string) => ({

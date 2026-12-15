@@ -95,7 +95,6 @@ type Context = {
   readonly head: string;
   readonly base: string;
   readonly candidate: Candidate | undefined;
-  readonly openedAt: string;
 };
 
 export type JudgedState = {
@@ -171,9 +170,8 @@ function latestEmergencyId(repo: string, pullRequest: number) {
   }
 }
 
-function reviewed(context: Context) {
-  const { repo, pullRequest, head, base, candidate, openedAt } = context;
-  const seen = observedRecord(repo, pullRequest, openedAt);
+function reviewed(context: Context, seen: ReviewRecord | undefined) {
+  const { repo, pullRequest, head, base, candidate } = context;
   if (seen === undefined)
     return {
       kind: 'missing',
@@ -215,9 +213,13 @@ type Evaluation = {
   readonly authorization: EmergencyAuthorization | undefined;
 };
 
-function evaluate(context: Context, live: LiveComparison): Evaluation {
+function evaluate(
+  context: Context,
+  live: LiveComparison,
+  seen: ReviewRecord | undefined,
+): Evaluation {
   const { cwd, repo, policy, pullRequest, base, candidate } = context;
-  const review = reviewed(context);
+  const review = reviewed(context, seen);
   if (review.kind === 'reviewed') {
     const { decision, actor } = review.record;
     return {
@@ -304,8 +306,10 @@ async function judge(): Promise<string> {
     const tree = reviewGitText(cwd, 'merge-tree', '--write-tree', candidate.base, head).trim();
     checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
   }
-  const context = { cwd, repo, policy, pullRequest, head, base, candidate, openedAt };
-  const first = readEvidence(() => evaluate(context, live));
+  const context = { cwd, repo, policy, pullRequest, head, base, candidate };
+  const first = readEvidence(() =>
+    evaluate(context, live, observedRecord(repo, pullRequest, openedAt)),
+  );
   const judged = first.evidence;
   const { decision, actor, coverage, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
@@ -318,15 +322,16 @@ async function judge(): Promise<string> {
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
   const last = readEvidence(() => {
     const now = readLiveComparison(repo, pullRequest);
+    const record = observedRecord(repo, pullRequest, openedAt);
     const current: JudgedState = {
       head: now.head,
       merged: now.merged,
       main: now.main,
-      record: observedRecord(repo, pullRequest, openedAt),
+      record,
       emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
     };
     try {
-      return { current, again: evaluate(context, now) };
+      return { current, again: evaluate(context, now, record) };
     } catch (error) {
       return { current, failure: error };
     }
