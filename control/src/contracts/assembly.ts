@@ -50,7 +50,9 @@ export type {
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   OperationContractBoundarySchema,
+  invocationOutcome,
   recoversByIdempotencyKey,
+  type InvocationOutcome,
   type OperationContract,
   type OperationDefinition,
 } from './operation-contract.js';
@@ -191,6 +193,7 @@ type OperationRegistryRule =
   | 'presence-requires-human-audience'
   | 'read-must-be-immediate'
   | 'read-scope-requires-read-effect'
+  | 'result-outcomes-mismatch'
   | 'secret-input-field-not-string'
   | 'secret-input-field-unknown'
   | 'single-reveal-contract-invalid'
@@ -326,6 +329,134 @@ const schemaArtifact = (
       operationId,
       `unsupported-${direction}-schema`,
       `${direction} schema has no lossless restricted JSON Schema form: ${detail}`,
+    );
+  }
+};
+
+const KindPropertySchema = z
+  .object({
+    const: z.string().optional(),
+    enum: z.array(z.string()).optional(),
+  })
+  .loose();
+
+const OutputBranchSchema = z
+  .object({
+    properties: z.record(z.string(), z.unknown()).default({}),
+    required: z.array(z.string()).default([]),
+  })
+  .loose();
+
+type OutputKinds =
+  | { readonly kind: 'kinds'; readonly kinds: ReadonlySet<string> }
+  | { readonly kind: 'unclassifiable'; readonly reason: string };
+
+type DeclaredKind =
+  | { readonly kind: 'literal'; readonly values: readonly string[] }
+  | { readonly kind: 'open' };
+
+const declaredKind = (kindSchema: unknown): DeclaredKind => {
+  const kind = KindPropertySchema.safeParse(kindSchema);
+  if (!kind.success) return { kind: 'open' };
+  if (kind.data.const !== undefined) return { kind: 'literal', values: [kind.data.const] };
+  return kind.data.enum === undefined
+    ? { kind: 'open' }
+    : { kind: 'literal', values: kind.data.enum };
+};
+
+const outputLeaves = (outputJsonSchema: unknown) =>
+  schemaBranches(outputJsonSchema).flatMap((branch) =>
+    branch.anyOf === undefined && branch.oneOf === undefined && branch.allOf === undefined
+      ? [OutputBranchSchema.parse(branch)]
+      : [],
+  );
+
+const outputKinds = (outputJsonSchema: unknown): OutputKinds => {
+  const leaves = outputLeaves(outputJsonSchema);
+  const kinded = leaves.filter((branch) => branch.properties.kind !== undefined);
+  if (kinded.length === 0) return { kind: 'kinds', kinds: new Set() };
+  if (kinded.length < leaves.length) {
+    return {
+      kind: 'unclassifiable',
+      reason: 'every output shape must have a kind when any output shape has one',
+    };
+  }
+  if (kinded.some((branch) => !branch.required.includes('kind'))) {
+    return { kind: 'unclassifiable', reason: 'every output kind must be required' };
+  }
+  const declared = kinded.map((branch) => declaredKind(branch.properties.kind));
+  const literals = declared.flatMap((kind) => (kind.kind === 'literal' ? [kind.values] : []));
+  if (literals.length < declared.length) {
+    return {
+      kind: 'unclassifiable',
+      reason: 'every output kind must be a literal so that result outcomes can classify it',
+    };
+  }
+  return { kind: 'kinds', kinds: new Set(literals.flat()) };
+};
+
+const AcceptedFlagPropertySchema = z.object({ type: z.literal('boolean') }).loose();
+
+const requiresAcceptedFlag = (outputJsonSchema: unknown): boolean =>
+  outputLeaves(outputJsonSchema).every(
+    (branch) =>
+      branch.required.includes('accepted') &&
+      AcceptedFlagPropertySchema.safeParse(branch.properties.accepted).success,
+  );
+
+const declaresAcceptedFlag = (outputJsonSchema: unknown): boolean =>
+  outputLeaves(outputJsonSchema).some((branch) => Object.hasOwn(branch.properties, 'accepted'));
+
+const validateResultOutcomes = (
+  contract: OperationContract,
+  outputJsonSchema: Readonly<Record<string, unknown>>,
+): void => {
+  const output = outputKinds(outputJsonSchema);
+  if (output.kind === 'unclassifiable') {
+    registryError(contract.operationId, 'result-outcomes-mismatch', output.reason);
+    return;
+  }
+  const declared = contract.resultOutcomes;
+  if (output.kinds.size === 0) {
+    if (declared.kind === 'by-result-kind') {
+      registryError(
+        contract.operationId,
+        'result-outcomes-mismatch',
+        'an output without a kind must be classified as always succeeded or by its accepted flag',
+      );
+    }
+    if (declared.kind === 'always-succeeded' && declaresAcceptedFlag(outputJsonSchema)) {
+      registryError(
+        contract.operationId,
+        'result-outcomes-mismatch',
+        'an output with an accepted field must be classified by its accepted flag',
+      );
+    }
+    if (declared.kind === 'by-accepted-flag' && !requiresAcceptedFlag(outputJsonSchema)) {
+      registryError(
+        contract.operationId,
+        'result-outcomes-mismatch',
+        'an output classified by its accepted flag must require a boolean accepted field',
+      );
+    }
+    return;
+  }
+  if (declared.kind !== 'by-result-kind') {
+    registryError(
+      contract.operationId,
+      'result-outcomes-mismatch',
+      'an output with kinds must be classified by its result kind',
+    );
+    return;
+  }
+  const classified = Object.keys(declared.outcomes);
+  const unclassified = [...output.kinds].filter((kind) => !classified.includes(kind));
+  const extra = classified.filter((kind) => !output.kinds.has(kind));
+  if (unclassified.length > 0 || extra.length > 0) {
+    registryError(
+      contract.operationId,
+      'result-outcomes-mismatch',
+      `result outcomes must classify exactly the output kinds (unclassified: ${unclassified.join(', ') || 'none'}; not an output kind: ${extra.join(', ') || 'none'})`,
     );
   }
 };
@@ -573,6 +704,7 @@ const accept = (
     contract.access.secretInputFields,
   );
   const outputJsonSchema = schemaArtifact(contract.operationId, contract.output, 'output');
+  validateResultOutcomes(contract, outputJsonSchema);
   const artifact = normativeArtifact(contract, inputJsonSchema, outputJsonSchema);
   const published = {
     operationId: contract.operationId,
@@ -760,6 +892,7 @@ export interface OperationDispatcher extends InvocationDispatcher {
     operation: OperationReference,
     principal: VerifiedPrincipalContext,
   ) => 'immediate' | 'durable' | 'contract-mismatch' | undefined;
+  readonly invocationOutcome: (operationId: string, output: unknown) => InvocationOutcome;
   readonly query: (request: {
     readonly principal: VerifiedPrincipalContext;
     readonly queryKind: string;
@@ -1265,7 +1398,22 @@ export const makeOperationDispatcher = (input: {
     return definition.contract.execution.kind;
   };
 
-  return { admits, describe, dispatch, invocationExecutionShape, query, waitForRecordVersion };
+  const outcomeOf = (operationId: string, output: unknown): InvocationOutcome => {
+    const definition = input.registry.resolve(operationId);
+    return definition === undefined
+      ? { kind: 'refused', code: 'OPERATION_UNKNOWN' }
+      : invocationOutcome(definition.contract.resultOutcomes, output);
+  };
+
+  return {
+    admits,
+    describe,
+    dispatch,
+    invocationExecutionShape,
+    invocationOutcome: outcomeOf,
+    query,
+    waitForRecordVersion,
+  };
 };
 
 export interface ScopedOperationDescription {

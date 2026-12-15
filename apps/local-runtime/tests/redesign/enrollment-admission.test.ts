@@ -1532,6 +1532,7 @@ describe('first enrollment admission and coordinated completion', () => {
         },
         describe: () => undefined,
         invocationExecutionShape: () => undefined,
+        invocationOutcome: () => ({ kind: 'succeeded' as const }),
         invoke: async () => {
           throw new Error('ordinary invoke is not enrollment admission');
         },

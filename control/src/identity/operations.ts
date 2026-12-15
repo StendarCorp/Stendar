@@ -14,7 +14,9 @@ import {
   defineOperation,
   grantsReversedBy,
   reversedBy,
+  outcomesByKind,
   reversedBySelf,
+  type KindOutcomes,
   type OperationContract,
 } from '../contracts/operation-contract.js';
 import type { TransactionContext } from '../resources/index.js';
@@ -85,6 +87,7 @@ const contractFor = <Input, Output>(
   authorityEffect: OperationContract['authorityEffect'],
   access: ReturnType<typeof accessFor>,
   sharedEnvelopeRevisions: readonly string[],
+  outcomes: KindOutcomes<Output>,
 ) => ({
   operationId: OperationIdSchema.parse(operationId),
   owner: 'control.identity',
@@ -95,6 +98,7 @@ const contractFor = <Input, Output>(
   sharedEnvelopeRevisions: [...sharedEnvelopeRevisions],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind(outcomes),
   stateEffect: { kind: stateEffect },
   authorityEffect,
   access,
@@ -142,6 +146,7 @@ export const identitySelfReadContract = contractFor(
   { kind: 'neither' },
   accessFor('any', 'verified', 'identity.self.summary', 'none'),
   ['operation-reference.v1', SAFE_PRINCIPAL_SUMMARY_ENVELOPE_REVISION],
+  { self: 'succeeded' },
 );
 
 export const identityPrincipalsListContract = contractFor(
@@ -153,6 +158,7 @@ export const identityPrincipalsListContract = contractFor(
   { kind: 'neither' },
   accessFor('human', 'human-session', 'identity.principals.list', 'none'),
   ['operation-reference.v1'],
+  { principals: 'succeeded' },
 );
 
 export const identityCredentialsListContract = contractFor(
@@ -164,6 +170,7 @@ export const identityCredentialsListContract = contractFor(
   { kind: 'neither' },
   accessFor('human', 'human-session', 'identity.credentials.list', 'none'),
   ['operation-reference.v1'],
+  { credentials: 'succeeded', 'credentials-under-name': 'succeeded' },
 );
 
 export const identityCredentialRevokeContract = contractFor(
@@ -189,6 +196,7 @@ export const identityCredentialRevokeContract = contractFor(
   { kind: 'reduces' },
   accessFor('any', 'verified', 'identity.credential.revoke', 'none'),
   ['operation-reference.v1'],
+  { revoked: 'succeeded', rejected: 'refused' },
 );
 
 const challengeFields = {
@@ -224,6 +232,11 @@ export const identityRecoveryCodesReplaceContract = contractFor(
   grantsReversedBy(reversedBy(IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION)),
   accessFor('human', 'human-session', 'identity.recovery-codes.replaced', 'fresh-human-presence'),
   ['operation-reference.v1'],
+  {
+    authentication_required: 'refused',
+    'recovery-codes-replaced': 'succeeded',
+    rejected: 'refused',
+  },
 );
 
 export const identityRecoveryCodesInvalidateContract = contractFor(
@@ -256,6 +269,11 @@ export const identityRecoveryCodesInvalidateContract = contractFor(
     'fresh-human-presence',
   ),
   ['operation-reference.v1'],
+  {
+    authentication_required: 'refused',
+    invalidated: 'succeeded',
+    rejected: 'refused',
+  },
 );
 
 export const identitySessionLifetimeReadContract = contractFor(
@@ -280,6 +298,7 @@ export const identitySessionLifetimeReadContract = contractFor(
   { kind: 'neither' },
   accessFor('human', 'human-session', 'identity.session-lifetime.read', 'none'),
   ['operation-reference.v1'],
+  { lifetime: 'succeeded', rejected: 'refused' },
 );
 
 export const identitySessionLifetimeChangeContract = contractFor(
@@ -315,6 +334,11 @@ export const identitySessionLifetimeChangeContract = contractFor(
   grantsReversedBy(reversedBySelf),
   accessFor('human', 'human-session', 'identity.session-lifetime.change', 'fresh-human-presence'),
   ['operation-reference.v1'],
+  {
+    authentication_required: 'refused',
+    changed: 'succeeded',
+    rejected: 'refused',
+  },
 );
 
 export const identityOperationScopeSources = [

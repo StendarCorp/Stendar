@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
+  outcomesAlwaysSucceeded,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   canonicalJsonSha256,
   defineOperation,
@@ -103,6 +104,7 @@ const fixtureReadDefinition = defineOperation({
     sharedEnvelopeRevisions: ['operation-reference.v1'],
     compatibility: { kind: 'exact' },
     execution: { kind: 'immediate' },
+    resultOutcomes: outcomesAlwaysSucceeded(),
     stateEffect: { kind: 'read' },
     authorityEffect: { kind: 'neither' },
     access: {
@@ -145,6 +147,7 @@ const fixtureDurableDefinition = defineOperation({
       idempotencyKey: 'required',
       callerRequestId: 'required',
     },
+    resultOutcomes: outcomesAlwaysSucceeded(),
     stateEffect: { kind: 'inert-create' },
     authorityEffect: { kind: 'neither' },
     access: {
@@ -589,6 +592,7 @@ export const createFixtureProtocolDispatcher = () => {
       operation: OperationReference,
       principal: VerifiedPrincipalContext = fixturePrincipal,
     ) => dispatcher.invocationExecutionShape(operation, principal),
+    invocationOutcome: dispatcher.invocationOutcome,
     invoke,
     query,
     recover,

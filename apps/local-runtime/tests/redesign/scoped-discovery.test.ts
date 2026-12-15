@@ -160,6 +160,7 @@ describe('scoped discovery and enrollment status', () => {
       },
       facilities: ['describe', 'invoke'],
       invocationExecutionShape: () => undefined,
+      invocationOutcome: () => ({ kind: 'succeeded' as const }),
       invoke: async () => {
         throw new Error('unused');
       },
@@ -227,6 +228,7 @@ describe('scoped discovery and enrollment status', () => {
         describe: () => undefined,
         facilities: ['describe'],
         invocationExecutionShape: () => undefined,
+        invocationOutcome: () => ({ kind: 'succeeded' as const }),
         invoke: async () => {
           throw new Error('unused');
         },
