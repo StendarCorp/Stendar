@@ -1837,15 +1837,40 @@ describe('curated command presentation', () => {
     },
   );
 
-  it('recovery-codes invalidate rejects a malformed --set with exit 2 before connecting', async () => {
-    const parsed = await parseCurated(['recovery-codes', 'invalidate', '--set', 'not-a-set']);
+  it.each(['', ' ', 'not-a-set', `rcs_${'C'.repeat(32)}`, `rcs_${'c'.repeat(31)}`])(
+    'recovery-codes invalidate rejects --set %j with exit 2 before connecting',
+    async (value) => {
+      const parsed = await parseCurated(['recovery-codes', 'invalidate', '--set', value]);
 
-    expect(parsed.exitCode).toBe(2);
-    expect(parsed.stderr).toBe(
-      '--set must be a recovery-code set ID, as stendar recovery-codes show prints it.\n',
-    );
-    expect(parsed.connected).not.toHaveBeenCalled();
-  });
+      expect(parsed.exitCode).toBe(2);
+      expect(parsed.stderr).toBe(
+        '--set must be a recovery-code set ID, as stendar recovery-codes show prints it.\n',
+      );
+      expect(parsed.connected).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { given: 'no --set', selection: [] },
+    { given: 'a well-formed --set', selection: ['--set', `rcs_${'c'.repeat(32)}`] },
+  ])(
+    'recovery-codes invalidate with $given passes the option check and stops at the missing enrollment',
+    async ({ selection }) => {
+      const home = await mkdtemp(join(tmpdir(), 'stendar-curated-invalidate-'));
+      let parsed: Awaited<ReturnType<typeof parseCurated>>;
+      try {
+        parsed = await parseCurated(['recovery-codes', 'invalidate', ...selection], { HOME: home });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+
+      expect(parsed.exitCode).toBe(2);
+      expect(parsed.stderr).toBe('enrolled human unavailable\n');
+      expect(JSON.parse(parsed.stdout)).toMatchObject({
+        result: { kind: 'command-failed', code: 'REJECTED', message: 'enrolled human unavailable' },
+      });
+    },
+  );
 
   it('reduces an unavailable operation description to the discovery result and leaves served operations to invoke', () => {
     const blocker = {

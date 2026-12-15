@@ -5029,6 +5029,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     readonly argv: (root: string, opened: number[]) => Promise<readonly string[]>;
     readonly reads: Readonly<Record<string, unknown>>;
     readonly answerChange?: (operationId: string) => unknown;
+    readonly check?: (stderr: string) => readonly string[];
     readonly followUp?: (stderr: string) => readonly string[];
     readonly onDescribe?: (operationId: string, proxy: FaultingProxy) => void;
     readonly onRecoveryBegin?: (proxy: FaultingProxy) => void;
@@ -5148,6 +5149,13 @@ describe('every CLI command in the command registry, classified by what a lost a
         env: paths.env,
         stdin: secretStdin('human-passphrase\n'),
       });
+      const checked =
+        input.check === undefined
+          ? undefined
+          : await run([...input.check(observed.err), '--automation'], {
+              env: paths.env,
+              stdin: secretStdin('human-passphrase\n'),
+            });
       const followed =
         input.followUp === undefined
           ? undefined
@@ -5155,7 +5163,7 @@ describe('every CLI command in the command registry, classified by what a lost a
               env: paths.env,
               stdin: secretStdin('human-passphrase\n'),
             });
-      return { ...observed, changed, followed };
+      return { ...observed, changed, checked, followed };
     } finally {
       for (const descriptor of descriptors.filter(stillOpen)) closeSync(descriptor);
       await proxy.close();
@@ -5270,7 +5278,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       told: 'No recovery-code set is active.',
     },
   ])(
-    'recovery-codes invalidate reports a lost answer with the set it pinned, and the follow-up it names after $gap invalidates nothing, says the pinned set is already invalid, and exits 2',
+    'recovery-codes invalidate reports a lost answer with the set it pinned; after $gap, the status check it names shows the active set without a write, and the pinned follow-up invalidates nothing, says the pinned set is already invalid, and exits 2',
     async ({ after, told }) => {
       const { argv } = registryRow('recovery-codes invalidate');
       const pinned = { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 };
@@ -5282,6 +5290,11 @@ describe('every CLI command in the command registry, classified by what a lost a
           recoveryCodeSet: changed.includes('identity.recovery-codes.invalidate') ? after : pinned,
         }),
         onChange: (_operationId, proxy) => brokeAfterHandler('broken-record')(proxy),
+        check: (stderr) => {
+          const named = /Check it with: stendar (recovery-codes show)\./u.exec(stderr)?.[1];
+          assert(named !== undefined, `the report names no status check:\n${stderr}`);
+          return adviceWords(named);
+        },
         followUp: (stderr) => {
           const named = /stendar (recovery-codes invalidate --set \S+),/u.exec(stderr)?.[1];
           assert(named !== undefined, `the report names no pinned invalidate:\n${stderr}`);
@@ -5299,6 +5312,13 @@ describe('every CLI command in the command registry, classified by what a lost a
         'Do not run stendar recovery-codes invalidate without --set to find out',
       );
       expect(repeatAdvice(observed.err)).toEqual([]);
+      assert(observed.checked !== undefined, 'the status check did not run');
+      expect(observed.checked.code, observed.checked.err).toBe(0);
+      expect(JSON.parse(observed.checked.out.trimEnd().split('\n').at(-1) ?? '')).toEqual({
+        kind: 'recovery-code-set',
+        active: after,
+      });
+      expect(observed.checked.err).toBe(after === null ? 'No recovery-code set is active.\n' : '');
       assert(observed.followed !== undefined, 'the pinned invalidate did not run');
       expect(observed.changed).toEqual(['identity.recovery-codes.invalidate']);
       expect(observed.followed.code, observed.followed.err).toBe(2);
