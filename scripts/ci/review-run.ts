@@ -68,7 +68,7 @@ const positive = (value: unknown): value is number =>
 
 const filled = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 
-export type HistoryRun = {
+type HistoryRun = {
   readonly id: number;
   readonly sequence: number;
   readonly status: string;
@@ -155,7 +155,7 @@ export type ReviewRecord = {
   readonly base: string;
 };
 
-export function classifyRun(run: HistoryRun, repo: string, pullRequest: number): ReviewRecord {
+function classifyRun(run: HistoryRun, repo: string, pullRequest: number): ReviewRecord {
   const { id, sequence } = run;
   if (run.branch !== 'main')
     throw unconfirmed(pullRequest, `The review history lists run ${id} outside main`, id);
