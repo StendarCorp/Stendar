@@ -240,11 +240,9 @@ const ResultOutcomesSchema = z.discriminatedUnion('kind', [
 type DeclaredResultOutcomes = z.infer<typeof ResultOutcomesSchema>;
 type KindedOutput<Output> = Extract<Output, { readonly kind: string }>;
 export type KindOutcomes<Output> = Readonly<Record<KindedOutput<Output>['kind'], ResultOutcome>>;
-type KindlessResultOutcomes<Output> =
-  | { readonly kind: 'always-succeeded' }
-  | ([Output] extends [{ readonly accepted: boolean }]
-      ? { readonly kind: 'by-accepted-flag'; readonly refusedCode: string }
-      : never);
+type KindlessResultOutcomes<Output> = [Output] extends [{ readonly accepted: boolean }]
+  ? { readonly kind: 'by-accepted-flag'; readonly refusedCode: string }
+  : { readonly kind: 'always-succeeded' };
 export type ResultOutcomes<Output = unknown> = [KindedOutput<Output>] extends [never]
   ? KindlessResultOutcomes<Output>
   : { readonly kind: 'by-result-kind'; readonly outcomes: KindOutcomes<Output> };

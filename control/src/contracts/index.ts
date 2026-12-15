@@ -77,7 +77,6 @@ export type {
   OperationLifecycle,
   OperationReversal,
   PostHandlerInvocationRejectionCode,
-  ResultOutcome,
   ResultOutcomes,
 } from './operation-contract.js';
 export {

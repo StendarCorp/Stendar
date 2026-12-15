@@ -404,6 +404,9 @@ const requiresAcceptedFlag = (outputJsonSchema: unknown): boolean =>
       AcceptedFlagPropertySchema.safeParse(branch.properties.accepted).success,
   );
 
+const declaresAcceptedFlag = (outputJsonSchema: unknown): boolean =>
+  outputLeaves(outputJsonSchema).some((branch) => Object.hasOwn(branch.properties, 'accepted'));
+
 const validateResultOutcomes = (
   contract: OperationContract,
   outputJsonSchema: Readonly<Record<string, unknown>>,
@@ -420,6 +423,13 @@ const validateResultOutcomes = (
         contract.operationId,
         'result-outcomes-mismatch',
         'an output without a kind must be classified as always succeeded or by its accepted flag',
+      );
+    }
+    if (declared.kind === 'always-succeeded' && declaresAcceptedFlag(outputJsonSchema)) {
+      registryError(
+        contract.operationId,
+        'result-outcomes-mismatch',
+        'an output with an accepted field must be classified by its accepted flag',
       );
     }
     if (declared.kind === 'by-accepted-flag' && !requiresAcceptedFlag(outputJsonSchema)) {

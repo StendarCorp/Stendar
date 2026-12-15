@@ -726,6 +726,25 @@ describe('operation registry', () => {
     expect(error.message).toContain('must require a boolean accepted field');
   });
 
+  it('rejects an output with an accepted field declared to always succeed, so a refused read cannot read as success', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([
+        declaring(
+          defineOperation({
+            contract: {
+              ...operation.contract,
+              output: z.object({ accepted: z.boolean(), records: z.array(z.string()) }).strict(),
+            },
+            handler: async () => ({ accepted: false, records: [] }),
+          }),
+          outcomesAlwaysSucceeded(),
+        ),
+      ]),
+    );
+    expect(error.message).toContain('must be classified by its accepted flag');
+  });
+
   it('rejects a durable operation with a bounded record wait without idempotency-binding recovery', () => {
     const operation = durableCreate();
     const error = expectRule(
@@ -885,6 +904,12 @@ describe('invocation outcome', () => {
     >();
     expectTypeOf(outcomesByAcceptedFlag('rejected')).not.toExtend<
       ResultOutcomes<{ readonly balance: number }>
+    >();
+    expectTypeOf(outcomesAlwaysSucceeded()).toExtend<
+      ResultOutcomes<{ readonly balance: number }>
+    >();
+    expectTypeOf(outcomesAlwaysSucceeded()).not.toExtend<
+      ResultOutcomes<{ readonly accepted: boolean }>
     >();
   });
 
