@@ -1,0 +1,33 @@
+name: Check review coverage before handoff
+run-name: Review handoff check for PR ${{ inputs.pull-request }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Pull request number
+        required: true
+        type: number
+      head:
+        description: Full PR head SHA to hand off for the queue
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: none
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    uses: ./.github/workflows/review-coverage.yml
+    with:
+      phase: handoff
+      pull-request: ${{ fromJSON(inputs.pull-request) }}
+      head: ${{ inputs.head }}
