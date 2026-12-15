@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { MEASURES, type MeterKind } from './support/work-measures.ts';
-import { openSanitizerWorkMeter, type SanitizerWorkMeter } from './support/work-meter.ts';
+import { MEASURES, METER_KINDS, type MeterKind } from './support/work-measures.ts';
+import { openSanitizerWorkMeter, type WorkMeter } from './support/work-meter.ts';
 
 const scanCharacters = [
   'a',
@@ -150,6 +150,16 @@ const repeatedTexts = (units: readonly RepeatedUnit[]): readonly GrowingText[] =
 const EXTRA_WORK_LIMIT_PER_DOUBLING = 0.03;
 const EXTRA_WORK_GROWTH_LIMIT = 0.005;
 
+const growsNoFasterThanText = (extraPerDoubling: readonly number[]): boolean => {
+  const first = extraPerDoubling[0];
+  if (first === undefined) return false;
+  const ceiling = Math.min(
+    EXTRA_WORK_LIMIT_PER_DOUBLING,
+    Math.max(first, 0) + EXTRA_WORK_GROWTH_LIMIT,
+  );
+  return extraPerDoubling.every((extra) => extra <= ceiling);
+};
+
 interface SizeLadder {
   readonly length: number;
   readonly doublings: number;
@@ -159,6 +169,7 @@ interface HostileFamilies {
   readonly title: string;
   readonly texts: readonly GrowingText[];
   readonly ladders: Readonly<Record<MeterKind, SizeLadder>>;
+  readonly coveredSizes: Readonly<Record<MeterKind, readonly number[]>>;
 }
 
 const hostileFamilies: readonly HostileFamilies[] = [
@@ -166,11 +177,19 @@ const hostileFamilies: readonly HostileFamilies[] = [
     title: 'a repeated one- or two-character unit',
     texts: repeatedTexts(characterUnits),
     ladders: { source: { length: 1024, doublings: 4 }, matcher: { length: 256, doublings: 3 } },
+    coveredSizes: {
+      source: [1024, 2048, 4096, 8192, 16_384],
+      matcher: [256, 512, 1024, 2048],
+    },
   },
   {
     title: 'a repeated key, header or token start',
     texts: repeatedTexts(keyedUnits),
     ladders: { source: { length: 1024, doublings: 4 }, matcher: { length: 1024, doublings: 4 } },
+    coveredSizes: {
+      source: [1024, 2048, 4096, 8192, 16_384],
+      matcher: [1024, 2048, 4096, 8192, 16_384],
+    },
   },
   {
     title: 'quotes that each open with one more backslash',
@@ -179,22 +198,32 @@ const hostileFamilies: readonly HostileFamilies[] = [
       source: { length: 128 * 1024, doublings: 4 },
       matcher: { length: 8 * 1024, doublings: 4 },
     },
+    coveredSizes: {
+      source: [131_072, 262_144, 524_288, 1_048_576, 2_097_152],
+      matcher: [8192, 16_384, 32_768, 65_536, 131_072],
+    },
   },
 ];
 
-const meters = new Map<MeterKind, SanitizerWorkMeter>();
+const meters = new Map<MeterKind, WorkMeter>();
 
 const percent = (fraction: number): string =>
   Number.isFinite(fraction) ? `${(fraction * 100).toFixed(2)}%` : 'over its budget';
+
+interface LadderResult {
+  readonly sizes: readonly number[];
+  readonly failures: Readonly<Record<string, string>>;
+}
 
 const superlinearWork = async (
   kind: MeterKind,
   text: GrowingText['text'],
   { length, doublings }: SizeLadder,
-): Promise<Readonly<Record<string, string>>> => {
+): Promise<LadderResult> => {
   const meter = meters.get(kind);
   if (meter === undefined) throw new Error(`the ${kind} work meter is not open`);
-  const texts = Array.from({ length: doublings + 1 }, (_, index) => text(length * 2 ** index));
+  const sizes = Array.from({ length: doublings + 1 }, (_, index) => length * 2 ** index);
+  const texts = sizes.map((size) => text(size));
   const works = [await meter.measure(texts[0] ?? '')];
   for (const [index, current] of texts.entries()) {
     const previous = works[index - 1];
@@ -215,36 +244,66 @@ const superlinearWork = async (
       const ratio = (texts[index + 1] ?? '').length / (texts[index] ?? '').length;
       return work[measure] / (ratio * shorter) - 1;
     });
-    const first = extra[0] ?? Number.NaN;
-    const last = extra.at(-1) ?? Number.NaN;
-    const withinLimit = extra.every((fraction) => fraction <= EXTRA_WORK_LIMIT_PER_DOUBLING);
-    const steady = last <= Math.max(first, 0) + EXTRA_WORK_GROWTH_LIMIT;
-    if (!(withinLimit && steady))
+    if (!growsNoFasterThanText(extra))
       failures[
         `${kind} ${measure}, extra work per character on each doubling from ${length} characters`
       ] = extra.map(percent).join(', ');
   }
-  return failures;
+  const measured = sizes.slice(0, works.length).filter((size, index) => {
+    const measuredText = texts[index];
+    return measuredText !== undefined && measuredText.length >= size;
+  });
+  return { sizes: measured, failures };
 };
+
+describe('the growth rule for sanitizer work', () => {
+  it.for([
+    { name: 'flat linear work', extra: [0, 0, 0, 0], grows: true },
+    { name: 'steady extra work at the per-doubling limit', extra: [0.03, 0.03, 0.03], grows: true },
+    { name: 'a slow log factor', extra: [0.0095, 0.0098, 0.01, 0.0102], grows: true },
+    { name: 'falling extra work', extra: [0.02, 0.01, -0.01], grows: true },
+    {
+      name: 'a negative first step then a rise to the growth limit',
+      extra: [-0.02, 0, 0.005],
+      grows: true,
+    },
+    { name: 'a rise just past the growth limit', extra: [0, 0.002, 0.0051], grows: false },
+    { name: 'a rise in the middle that falls back', extra: [0, 0.02, 0], grows: false },
+    {
+      name: 'a negative first step then a rise past the growth limit',
+      extra: [-0.02, 0.006, 0],
+      grows: false,
+    },
+    { name: 'a first step past the per-doubling limit', extra: [0.031, 0.031], grows: false },
+    { name: 'a measure over its budget', extra: [0, Number.POSITIVE_INFINITY], grows: false },
+    { name: 'a measure that could not be compared', extra: [0, Number.NaN], grows: false },
+    { name: 'no doubling', extra: [], grows: false },
+  ])('judges $name', ({ extra, grows }) => {
+    expect(growsNoFasterThanText(extra)).toBe(grows);
+  });
+});
 
 describe('sanitizeErrorText work on large hostile text', () => {
   beforeAll(async () => {
-    for (const kind of ['source', 'matcher'] as const)
-      meters.set(kind, await openSanitizerWorkMeter(kind));
+    for (const kind of METER_KINDS) meters.set(kind, openSanitizerWorkMeter(kind));
+    await Promise.all([...meters.values()].map(async (meter) => meter.ready));
   });
 
-  afterAll(() => {
-    for (const meter of meters.values()) meter.close();
+  afterAll(async () => {
+    await Promise.all([...meters.values()].map(async (meter) => meter.close()));
     meters.clear();
   });
 
-  describe.each(hostileFamilies)('on $title', ({ texts, ladders }) => {
+  describe.each(hostileFamilies)('on $title', ({ texts, ladders, coveredSizes }) => {
     it.for(texts)('grows its work no faster than the text on $name', async ({ text }) => {
       const [source, matcher] = await Promise.all([
         superlinearWork('source', text, ladders.source),
         superlinearWork('matcher', text, ladders.matcher),
       ]);
-      expect({ ...source, ...matcher }).toEqual({});
+      expect({
+        failures: { ...source.failures, ...matcher.failures },
+        sizes: { source: source.sizes, matcher: matcher.sizes },
+      }).toEqual({ failures: {}, sizes: coveredSizes });
     });
   });
 });

@@ -1,80 +1,152 @@
 import { type ChildProcess, fork } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { isolatedChildEnvironment } from '../../../../tests/isolated-home.ts';
 import type { MeterKind, WorkMeasures } from './work-measures.ts';
-import type { WorkResponse } from './work-meter-process.ts';
+import type { WorkRequest, WorkResponse } from './work-meter-process.ts';
 
-export interface SanitizerWorkMeter {
+export interface WorkMeter {
+  readonly ready: Promise<void>;
   readonly measure: (text: string, budget?: Partial<WorkMeasures>) => Promise<WorkMeasures>;
-  readonly close: () => void;
+  readonly close: () => Promise<void>;
+  readonly runningChildren: () => readonly number[];
+}
+
+interface MeterChild {
+  readonly process: ChildProcess;
+  readonly events: EventEmitter;
+  readonly stopReason: () => string | undefined;
+  readonly stopped: Promise<void>;
+  readonly ready: Promise<void>;
 }
 
 const UNOPTIMIZED = ['--no-turbofan', '--no-maglev'];
 
-const nextMessage = async (meter: ChildProcess): Promise<unknown> =>
+const nextMessage = async (child: MeterChild): Promise<unknown> =>
   new Promise((resolve, reject) => {
-    const settle = (settled: () => void): void => {
-      meter.off('message', onMessage);
-      meter.off('error', onError);
-      meter.off('exit', onExit);
-      settled();
-    };
+    const already = child.stopReason();
+    if (already !== undefined) {
+      reject(new Error(already));
+      return;
+    }
     const onMessage = (message: unknown): void => {
-      settle(() => {
-        resolve(message);
-      });
+      child.events.off('stopped', onStopped);
+      resolve(message);
     };
-    const onError = (error: Error): void => {
-      settle(() => {
-        reject(error);
-      });
+    const onStopped = (reason: string): void => {
+      child.process.off('message', onMessage);
+      reject(new Error(reason));
     };
-    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-      settle(() => {
-        reject(new Error(`the work meter stopped (exit code ${code}, signal ${signal})`));
-      });
-    };
-    meter.on('message', onMessage);
-    meter.on('error', onError);
-    meter.on('exit', onExit);
+    child.process.once('message', onMessage);
+    child.events.once('stopped', onStopped);
   });
 
-const startMeter = async (kind: MeterKind): Promise<ChildProcess> => {
-  const meter = fork(fileURLToPath(new URL('work-meter-process.ts', import.meta.url)), [kind], {
+const sendTo = async (child: MeterChild, message: WorkRequest): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (!child.process.connected) {
+      reject(new Error(child.stopReason() ?? 'the work meter has no open message channel'));
+      return;
+    }
+    child.process.send(message, (error) => {
+      if (error === null) resolve();
+      else reject(error);
+    });
+  });
+
+const startChild = (
+  entry: URL,
+  args: readonly string[],
+  execArgv: readonly string[],
+): MeterChild => {
+  const process = fork(fileURLToPath(entry), [...args], {
     env: { ...isolatedChildEnvironment() },
-    execArgv: kind === 'source' ? UNOPTIMIZED : [],
+    execArgv: [...execArgv],
     serialization: 'advanced',
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
-  await nextMessage(meter);
-  return meter;
+  const events = new EventEmitter();
+  let reason: string | undefined;
+  const stopped = new Promise<void>((resolve) => {
+    const stop = (why: string): void => {
+      if (reason !== undefined) return;
+      reason = why;
+      events.emit('stopped', why);
+      resolve();
+    };
+    process.once('exit', (code, signal) => {
+      stop(`the work meter stopped (exit code ${code}, signal ${signal})`);
+    });
+    process.on('error', (error) => {
+      if (process.pid === undefined) stop(`the work meter did not start: ${error.message}`);
+    });
+  });
+  const child = {
+    process,
+    events,
+    stopReason: () => reason,
+    stopped,
+  };
+  const ready = nextMessage({ ...child, ready: stopped }).then((message) => {
+    if (typeof message !== 'object' || message === null || !('ready' in message)) {
+      throw new Error('the work meter sent something other than readiness first');
+    }
+  });
+  ready.catch(() => undefined);
+  return { ...child, ready };
 };
 
-export const openSanitizerWorkMeter = async (kind: MeterKind): Promise<SanitizerWorkMeter> => {
-  let meter = await startMeter(kind);
+export const openWorkMeter = (
+  entry: URL,
+  args: readonly string[] = [],
+  execArgv: readonly string[] = [],
+): WorkMeter => {
+  const children = new Set<MeterChild>();
+  let closing: Promise<void> | undefined;
+  const start = (): MeterChild => {
+    const child = startChild(entry, args, execArgv);
+    children.add(child);
+    void child.stopped.then(() => children.delete(child));
+    return child;
+  };
+  let current = start();
   let busy = false;
   const measure = async (
     text: string,
     budget: Partial<WorkMeasures> = {},
   ): Promise<WorkMeasures> => {
+    if (closing !== undefined) throw new Error('the work meter is closed');
     if (busy) {
-      meter.kill();
-      meter = await startMeter(kind);
+      current.process.kill();
+      current = start();
     }
-    const current = meter;
+    const child = current;
     busy = true;
     try {
-      const answer = nextMessage(current);
-      current.send({ text, budget });
-      const response = (await answer) as WorkResponse;
-      if ('failure' in response) throw new Error(response.failure);
-      return response.measures;
+      await child.ready;
+      const [response] = await Promise.all([nextMessage(child), sendTo(child, { text, budget })]);
+      const answer = response as WorkResponse;
+      if ('failure' in answer) throw new Error(answer.failure);
+      return answer.measures;
     } finally {
-      if (current === meter) busy = false;
+      if (child === current) busy = false;
     }
   };
-  const close = (): void => {
-    meter.disconnect();
+  const close = async (): Promise<void> => {
+    closing ??= (async () => {
+      const running = [...children];
+      for (const child of running) child.process.kill();
+      await Promise.all(running.map(async (child) => child.stopped));
+    })();
+    return closing;
   };
-  return { measure, close };
+  const runningChildren = (): readonly number[] =>
+    [...children].flatMap(({ process }) => (process.pid === undefined ? [] : [process.pid]));
+  return { ready: current.ready, measure, close, runningChildren };
 };
+
+export const openSanitizerWorkMeter = (kind: MeterKind): WorkMeter =>
+  openWorkMeter(
+    new URL('work-meter-process.ts', import.meta.url),
+    [kind],
+    kind === 'source' ? UNOPTIMIZED : [],
+  );
