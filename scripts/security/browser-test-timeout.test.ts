@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   browserTestTimeoutIssues,
+  type DiscoveredRun,
+  discoverRun,
   minimumBrowserTestTimeout,
   sharedChromeLauncher,
 } from './check-browser-test-timeout.ts';
@@ -390,6 +392,97 @@ describe('a test run warms each browser up and starts it in a test group no othe
     expect(issues).toContain(
       'tests/integration/vitest.config.ts runs tests/browser.test.ts, which launches a browser, 2 times, in projects main, browser; include it in exactly one project, the one that warms the browser up.',
     );
+  });
+
+  it('names the projects that schedule a browser test in the order the config declares them, whichever finds its files first', async () => {
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        'tests/browser.test.ts': headlessLauncher,
+        'tests/integration/vitest.config.ts': `export default {
+  test: {
+    projects: [
+      { test: { name: 'main', ${bothTimeouts}, include: ['tests/**/*.test.ts'] } },
+      { test: { name: 'browser', ${warmedUp}, ${bothTimeouts}, include: ['tests/browser.test.ts'], sequence: { groupOrder: 1 } } },
+    ],
+  },
+};
+`,
+        'tests/nested/busy.test.ts': 'export const busy = true;\n',
+      }),
+    );
+
+    expect(issues).toEqual([
+      'tests/integration/vitest.config.ts runs tests/browser.test.ts, which launches a browser, 2 times, in projects main, browser; include it in exactly one project, the one that warms the browser up.',
+      `tests/integration/vitest.config.ts project main runs tests/browser.test.ts, which launches a browser, without ${browserWarmUpSetup} in its test.globalSetup; add it, so the browser's one-off cold start on a fresh runner happens before any test's timeout starts.`,
+      'tests/integration/vitest.config.ts project main runs tests/browser.test.ts, which launches a browser, in the same test group as a test file that does not, such as tests/nested/busy.test.ts; move the browser tests into their own Vitest project with a sequence.groupOrder no other project shares, so the browser starts on a runner no other test is loading.',
+    ]);
+  });
+
+  it('reports the same issues however Vitest orders the files it discovers', async () => {
+    const files = {
+      'tests/browser.test.ts': headlessLauncher,
+      'tests/integration/vitest.config.ts': `export default {
+  test: {
+    projects: [
+      { test: { name: 'main', ${bothTimeouts}, include: ['tests/**/*.test.ts'] } },
+      { test: { name: 'browser', ${warmedUp}, ${bothTimeouts}, include: ['tests/browser.test.ts'], sequence: { groupOrder: 1 } } },
+    ],
+  },
+};
+`,
+      'tests/nested/first.test.ts': 'export const busy = true;\n',
+      'tests/nested/second.test.ts': 'export const busy = true;\n',
+    };
+    const declaredFirst = ['main', 'browser'];
+    const browserFirst = ['browser', 'main'];
+    const ordered =
+      (projects: readonly string[], fileDirection: 1 | -1) => (specs: DiscoveredRun['specs']) =>
+        specs.toSorted(
+          (left, right) =>
+            projects.indexOf(left.project) - projects.indexOf(right.project) ||
+            fileDirection * left.file.localeCompare(right.file),
+        );
+    const arrangements = [
+      (specs: DiscoveredRun['specs']) => specs,
+      (specs: DiscoveredRun['specs']) => specs.toReversed(),
+      ordered(declaredFirst, 1),
+      ordered(browserFirst, 1),
+      ordered(declaredFirst, -1),
+      ordered(browserFirst, -1),
+    ];
+    const repository = fixture(files);
+    let snapshot: DiscoveredRun | undefined;
+    let discoveries = 0;
+
+    for (const arrange of arrangements) {
+      const { issues } = await browserTestTimeoutIssues({
+        ...repository,
+        discover: async (...where) => {
+          if (snapshot === undefined) {
+            discoveries += 1;
+            snapshot = await discoverRun(...where);
+          }
+          return { ...snapshot, specs: arrange(snapshot.specs) };
+        },
+      });
+
+      expect(issues).toEqual([
+        'tests/integration/vitest.config.ts runs tests/browser.test.ts, which launches a browser, 2 times, in projects main, browser; include it in exactly one project, the one that warms the browser up.',
+        `tests/integration/vitest.config.ts project main runs tests/browser.test.ts, which launches a browser, without ${browserWarmUpSetup} in its test.globalSetup; add it, so the browser's one-off cold start on a fresh runner happens before any test's timeout starts.`,
+        'tests/integration/vitest.config.ts project main runs tests/browser.test.ts, which launches a browser, in the same test group as 2 test files that do not, such as tests/nested/first.test.ts; move the browser tests into their own Vitest project with a sequence.groupOrder no other project shares, so the browser starts on a runner no other test is loading.',
+      ]);
+    }
+
+    expect(discoveries).toBe(1);
+    expect(snapshot?.projects).toEqual(declaredFirst);
+    expect(
+      snapshot?.specs.map(({ project, file }) => `${project} ${posix.basename(file)}`).toSorted(),
+    ).toEqual([
+      'browser browser.test.ts',
+      'main browser.test.ts',
+      'main first.test.ts',
+      'main second.test.ts',
+    ]);
   });
 
   it('plans the run with only the variables the planner needs, not every variable of the process that checks', async () => {

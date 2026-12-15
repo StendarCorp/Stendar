@@ -21,8 +21,14 @@ import { githubJson } from './review-artifacts.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { fullSha, type ReviewDecision } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
-import { currentRecord, hasRecord, loadRecord } from './review-record.ts';
-import { checkCandidate, queueCandidate, type Candidate } from './review-run.ts';
+import { observedRecord, readDecision } from './review-record.ts';
+import {
+  checkCandidate,
+  compareRecords,
+  queueCandidate,
+  type Candidate,
+  type ReviewRecord,
+} from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const planJob = 'Plan change verification and review';
@@ -89,14 +95,13 @@ type Context = {
   readonly head: string;
   readonly base: string;
   readonly candidate: Candidate | undefined;
-  readonly openedAt: string;
 };
 
 export type JudgedState = {
   readonly head: string;
   readonly merged: boolean;
   readonly main: string | undefined;
-  readonly record: number | undefined;
+  readonly record: ReviewRecord | undefined;
   readonly emergency: number | undefined;
 };
 
@@ -141,7 +146,12 @@ export function confirmJudged(
     );
   if (judged.main !== undefined && current.main !== judged.main)
     throw new Error('Main moved during review policy checks');
-  if (current.record !== judged.record)
+  const change = compareRecords(judged.record, current.record);
+  if (change.kind === 'unconfirmed')
+    throw new Error(
+      `Review history could not be confirmed again during the review policy checks: ${change.fact}`,
+    );
+  if (change.kind === 'later')
     throw new Error(
       'Review decision changed during comparison. A new decision, including a hold, needs a new judgment',
     );
@@ -149,12 +159,6 @@ export function confirmJudged(
   if (current.emergency !== authorization.run)
     throw new Error('Emergency exception changed during comparison');
   requireUnexpired(authorization, now);
-}
-
-function latestRecordId(repo: string, pullRequest: number, openedAt: string) {
-  return hasRecord(repo, pullRequest, openedAt)
-    ? currentRecord(repo, pullRequest, openedAt).id
-    : undefined;
 }
 
 function latestEmergencyId(repo: string, pullRequest: number) {
@@ -166,16 +170,16 @@ function latestEmergencyId(repo: string, pullRequest: number) {
   }
 }
 
-function reviewed(context: Context) {
-  const { repo, pullRequest, head, base, candidate, openedAt } = context;
-  if (!hasRecord(repo, pullRequest, openedAt))
+function reviewed(context: Context, seen: ReviewRecord | undefined) {
+  const { repo, pullRequest, head, base, candidate } = context;
+  if (seen === undefined)
     return {
       kind: 'missing',
-      recordId: undefined,
+      seen,
       reason: `No review decision is recorded for PR ${pullRequest}`,
     } as const;
-  const record = loadRecord(repo, pullRequest, openedAt);
-  const { decision, recordId } = record;
+  const record = readDecision(repo, pullRequest, seen);
+  const { decision } = record;
   if (decision.verdict === 'hold')
     throw new Error(
       `Review of PR ${pullRequest} is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it`,
@@ -183,39 +187,43 @@ function reviewed(context: Context) {
   if (decision.verdict === 'emergency')
     return {
       kind: 'missing',
-      recordId,
+      seen,
       reason: `The latest review decision for PR ${pullRequest} is an emergency simulation, which never authorizes a merge`,
     } as const;
   if (decision.head !== head)
     return {
       kind: 'missing',
-      recordId,
+      seen,
       reason: `The latest review decision for PR ${pullRequest} covers head ${decision.head}, but the PR is at ${head}`,
     } as const;
   if (!candidate && decision.base !== base)
     return {
       kind: 'missing',
-      recordId,
+      seen,
       reason: `The latest review decision for PR ${pullRequest} covers base ${decision.base}, but main is at ${base}`,
     } as const;
-  return { kind: 'reviewed', recordId, record } as const;
+  return { kind: 'reviewed', seen, record } as const;
 }
 
 type Evaluation = {
-  readonly recordId: number | undefined;
+  readonly record: ReviewRecord | undefined;
   readonly decision: ReviewDecision;
   readonly actor: string;
   readonly coverage: string;
   readonly authorization: EmergencyAuthorization | undefined;
 };
 
-function evaluate(context: Context, live: LiveComparison): Evaluation {
+function evaluate(
+  context: Context,
+  live: LiveComparison,
+  seen: ReviewRecord | undefined,
+): Evaluation {
   const { cwd, repo, policy, pullRequest, base, candidate } = context;
-  const review = reviewed(context);
+  const review = reviewed(context, seen);
   if (review.kind === 'reviewed') {
     const { decision, actor } = review.record;
     return {
-      recordId: review.recordId,
+      record: review.seen,
       decision,
       actor,
       coverage:
@@ -236,7 +244,7 @@ function evaluate(context: Context, live: LiveComparison): Evaluation {
     );
   }
   return {
-    recordId: review.recordId,
+    record: review.seen,
     decision: {
       pullRequest,
       base: authorization.base,
@@ -298,8 +306,10 @@ async function judge(): Promise<string> {
     const tree = reviewGitText(cwd, 'merge-tree', '--write-tree', candidate.base, head).trim();
     checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
   }
-  const context = { cwd, repo, policy, pullRequest, head, base, candidate, openedAt };
-  const first = readEvidence(() => evaluate(context, live));
+  const context = { cwd, repo, policy, pullRequest, head, base, candidate };
+  const first = readEvidence(() =>
+    evaluate(context, live, observedRecord(repo, pullRequest, openedAt)),
+  );
   const judged = first.evidence;
   const { decision, actor, coverage, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
@@ -312,15 +322,16 @@ async function judge(): Promise<string> {
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
   const last = readEvidence(() => {
     const now = readLiveComparison(repo, pullRequest);
+    const record = observedRecord(repo, pullRequest, openedAt);
     const current: JudgedState = {
       head: now.head,
       merged: now.merged,
       main: now.main,
-      record: latestRecordId(repo, pullRequest, openedAt),
+      record,
       emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
     };
     try {
-      return { current, again: evaluate(context, now) };
+      return { current, again: evaluate(context, now, record) };
     } catch (error) {
       return { current, failure: error };
     }
@@ -330,7 +341,7 @@ async function judge(): Promise<string> {
       head,
       merged: live.merged,
       main: candidate ? undefined : base,
-      record: judged.recordId,
+      record: judged.record,
       emergency: authorization?.run,
     },
     last.evidence.current,

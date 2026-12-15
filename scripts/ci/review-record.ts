@@ -1,66 +1,56 @@
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { parseDecision } from './review-decision.ts';
-import { latestRecord } from './review-run.ts';
-import { fieldOf } from './unknown-fields.ts';
+import {
+  earlierRun,
+  latestRecord,
+  observeRecord,
+  UnconfirmedHistory,
+  type ReviewRecord,
+} from './review-run.ts';
 
 const history = (repo: string) =>
   'repos/' +
   repo +
   '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
 
-const historyPage = 100;
-const historyPages = 10;
-const forPullRequest = (pullRequest: number) => (run: unknown) =>
-  fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest;
-
-function recordRuns(repo: string, pullRequest: number, openedAt: string | undefined) {
-  const opened = openedAt === undefined ? Number.NaN : Date.parse(openedAt);
-  const pages = openedAt === undefined ? 1 : historyPages;
-  let read = 0;
-  for (let page = 1; page <= pages; page += 1) {
-    const listing = githubJson(history(repo) + (page === 1 ? '' : '&page=' + page));
-    const runs = fieldOf(listing, 'workflow_runs');
-    if (!Array.isArray(runs)) throw new Error('Could not read review history');
-    const matching: unknown[] = runs.filter(forPullRequest(pullRequest));
-    if (matching.length > 0 || pages === 1) return matching;
-    read += runs.length;
-    const total = fieldOf(listing, 'total_count');
-    if (runs.length < historyPage) {
-      if (typeof total !== 'number' || read < total) break;
-      return matching;
-    }
-    const oldest = fieldOf(runs.at(-1), 'created_at');
-    if (typeof oldest === 'string' && Date.parse(oldest) < opened) return matching;
+const historyPage = (repo: string) => (page: number) => {
+  try {
+    return githubJson(history(repo) + (page === 1 ? '' : '&page=' + page));
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      throw new UnconfirmedHistory(
+        `Review history could not be confirmed: GitHub returned page ${page} as text that is not valid JSON`,
+      );
+    throw error;
   }
-  throw new Error(
-    `Review history could not be read back to when PR ${pullRequest} opened. Record a new review decision for it`,
-  );
+};
+
+export function earlierDecisionRun(repo: string, pullRequest: number, running: number) {
+  return earlierRun(historyPage(repo), repo, pullRequest, running);
 }
 
 export function currentRecord(repo: string, pullRequest: number, openedAt?: string) {
-  return latestRecord(
-    { workflow_runs: recordRuns(repo, pullRequest, openedAt) },
-    repo,
-    pullRequest,
-  );
+  return latestRecord(historyPage(repo), repo, pullRequest, openedAt);
 }
 
 export function loadRecord(repo: string, pullRequest: number, openedAt?: string) {
   return readDecision(repo, pullRequest, currentRecord(repo, pullRequest, openedAt));
 }
 
-export function readDecision(
-  repo: string,
-  pullRequest: number,
-  record: ReturnType<typeof currentRecord>,
-) {
+export function readDecision(repo: string, pullRequest: number, record: ReviewRecord) {
   const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
-  const decision = parseDecision(JSON.parse(raw.toString('utf8')));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new Error('The review-decision.json file is not valid JSON');
+  }
+  const decision = parseDecision(parsed);
   if (decision.base !== record.base || decision.pullRequest !== pullRequest)
     throw new Error('Decision does not match the recording workflow');
-  return { decision, actor: record.actor, recordId: record.id };
+  return { decision, actor: record.actor, recordId: record.id, record };
 }
 
-export function hasRecord(repo: string, pullRequest: number, openedAt?: string) {
-  return recordRuns(repo, pullRequest, openedAt).length > 0;
+export function observedRecord(repo: string, pullRequest: number, openedAt?: string) {
+  return observeRecord(historyPage(repo), repo, pullRequest, openedAt);
 }

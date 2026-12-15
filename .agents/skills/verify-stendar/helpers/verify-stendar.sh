@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+unset NODE_OPTIONS
+
 ROOT="$(git rev-parse --show-toplevel)"
 if [[ -f "$HOME/.nvm/nvm.sh" ]]; then
   source "$HOME/.nvm/nvm.sh"
@@ -71,4 +73,8 @@ export STENDAR_VERIFY_SCRATCH="$SCRATCH_ROOT"
 export STENDAR_VERIFY_EVIDENCE_ROOT="$EVIDENCE_ROOT"
 export STENDAR_VERIFY_SUPPRESS_MARKER=1
 export STENDAR_VERIFY_RELEASE_SCRATCH=0
-node "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
+if [[ "${STENDAR_VERIFY_BUILD:-}" == installed || "$*" == --performance ]]; then
+  node "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
+else
+  node --require="$ROOT/tests/test-clock-preload.ts" "$ROOT/tooling/verify-stendar/dist/cli.js" "$@"
+fi

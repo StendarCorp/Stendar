@@ -43,6 +43,13 @@ const judged: JudgedState = {
   emergency: 40,
 };
 
+const recorded = (id: number, sequence: number, actor = 'Stendar-Support') => ({
+  id,
+  sequence,
+  actor,
+  base: sha('a'),
+});
+
 function response(fixture: ReturnType<typeof reviewPolicyFixture>, path: string): unknown {
   return JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
 }
@@ -137,8 +144,36 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     replaced.decide('hold', replaced.head, 4);
     const holdLater = response(replaced, replaced.pilotHistory);
     replaced.api(replaced.pilotHistory, first);
-    replaced.later(replaced.pilotHistory, first, holdLater);
+    replaced.later(replaced.pilotHistory, holdLater);
     changed(replaced, 'Review decision changed during comparison');
+
+    const relisted = reviewPolicyFixture();
+    relisted.decide('primary-ready');
+    const judgedListing = response(relisted, relisted.pilotHistory) as {
+      workflow_runs: Record<string, unknown>[];
+    };
+    relisted.later(relisted.pilotHistory, {
+      ...judgedListing,
+      workflow_runs: judgedListing.workflow_runs.map((run) =>
+        run.display_title === 'Review coverage for PR 7'
+          ? { ...run, actor: { login: 'someone-else' } }
+          : run,
+      ),
+    });
+    const relistedOutcome = refused(relisted.admission());
+    expect(relistedOutcome).toContain(
+      'Review history could not be confirmed again during the review policy checks: it lists decision run 3 again with different details',
+    );
+    expect(relistedOutcome).not.toContain('Review decision changed');
+
+    const vanished = reviewPolicyFixture();
+    vanished.decide('primary-ready');
+    vanished.later(vanished.pilotHistory, { total_count: 0, workflow_runs: [] });
+    const vanishedOutcome = refused(vanished.admission());
+    expect(vanishedOutcome).toContain(
+      'Review history could not be confirmed again during the review policy checks: it lists no decision where it listed decision run 3',
+    );
+    expect(vanishedOutcome).not.toContain('Emergency exception for PR 7');
 
     const renewed = reviewPolicyFixture();
     renewed.emergency();
@@ -207,13 +242,27 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     }
   });
 
+  it('classifies the final evaluation from the same history read it confirmed', () => {
+    for (const path of ['reviewed', 'emergency'] as const) {
+      const fixture = reviewPolicyFixture();
+      if (path === 'emergency') fixture.emergency();
+      fixture.decide('primary-ready');
+      const listing = response(fixture, fixture.pilotHistory);
+      fixture.later(fixture.pilotHistory, listing, { total_count: 0, workflow_runs: [] });
+      const outcome = passed(fixture.admission());
+      expect(outcome).toContain('Primary review reported ready');
+      expect(outcome).not.toContain('No review decision is recorded');
+      expect(outcome).not.toContain('Emergency exception for PR 7');
+    }
+  });
+
   it('reads review history back to when the PR opened before it trusts an exception', () => {
     const opened = '2026-03-01T00:00:00Z';
-    const others = (createdAt?: string) => ({
+    const others = (page: number, createdAt?: string) => ({
       total_count: 1500,
       workflow_runs: Array.from({ length: 100 }, (_, index) => ({
-        id: 500 + index,
-        run_number: 500 + index,
+        id: 5000 - (page - 1) * 100 - index,
+        run_number: 2000 - (page - 1) * 100 - index,
         display_title: 'Review coverage for PR 8',
         ...(createdAt === undefined ? {} : { created_at: createdAt }),
       })),
@@ -227,9 +276,14 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     held.emergency();
     held.decide('hold');
     listing(held);
-    const hold = response(held, held.pilotHistory);
-    held.api(held.pilotHistory, others('2026-03-02T00:00:00Z'));
-    held.api(held.pilotHistory + '&page=2', hold);
+    const [hold] = (response(held, held.pilotHistory) as { workflow_runs: unknown[] })
+      .workflow_runs as Record<string, unknown>[];
+    held.api(held.pilotHistory, others(1, '2026-03-02T00:00:00Z'));
+    const secondPage = others(2, '2026-03-02T00:00:00Z');
+    held.api(held.pilotHistory + '&page=2', {
+      ...secondPage,
+      workflow_runs: [{ ...hold, run_number: 1900 }, ...secondPage.workflow_runs.slice(1)],
+    });
     expect(refused(held.admission())).toContain(
       'Review of PR 7 is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it',
     );
@@ -237,14 +291,14 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     const older = reviewPolicyFixture();
     older.emergency();
     listing(older);
-    older.api(older.pilotHistory, others('2026-02-28T00:00:00Z'));
+    older.api(older.pilotHistory, others(1, '2026-02-28T00:00:00Z'));
     expect(passed(older.admission())).toContain('Emergency exception for PR 7');
 
     const endless = reviewPolicyFixture();
     endless.emergency();
     listing(endless);
     for (let page = 1; page <= 10; page += 1)
-      endless.api(endless.pilotHistory + (page === 1 ? '' : '&page=' + page), others());
+      endless.api(endless.pilotHistory + (page === 1 ? '' : '&page=' + page), others(page));
     expect(refused(endless.admission())).toContain(
       'Review history could not be read back to when PR 7 opened',
     );
@@ -252,21 +306,62 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     const capped = reviewPolicyFixture();
     capped.emergency();
     listing(capped);
-    capped.api(capped.pilotHistory, others());
+    capped.api(capped.pilotHistory, others(1));
     capped.api(capped.pilotHistory + '&page=2', { total_count: 1500, workflow_runs: [] });
     expect(refused(capped.admission())).toContain(
-      'Review history could not be read back to when PR 7 opened',
+      'Review history could not be confirmed: page 2 lists 0 of the 100 runs GitHub counts for it',
     );
 
     const uncounted = reviewPolicyFixture();
     uncounted.emergency();
     listing(uncounted);
-    uncounted.api(uncounted.pilotHistory, others());
+    uncounted.api(uncounted.pilotHistory, others(1));
     uncounted.api(uncounted.pilotHistory + '&page=2', { workflow_runs: [] });
     expect(refused(uncounted.admission())).toContain(
-      'Review history could not be read back to when PR 7 opened',
+      'Review history could not be confirmed: GitHub returned page 2 without its runs and their count',
     );
   });
+
+  it.each([
+    [
+      'a newer row has a blank title',
+      { display_title: ' ' },
+      'a run on page 1 has no valid id, number or title',
+    ],
+    ['a newer row has no branch', { head_branch: null }, 'is listed without main as its branch'],
+    [
+      'a newer row says it is unfinished yet succeeded',
+      { status: 'in_progress', conclusion: 'success' },
+      'is listed with a state it cannot confirm (in_progress, success)',
+    ],
+  ])(
+    'never falls back to an emergency exception or an older pass when %s',
+    (_case, change, reason) => {
+      const fixture = reviewPolicyFixture();
+      fixture.emergency();
+      fixture.decide('primary-ready');
+      const listed = response(fixture, fixture.pilotHistory) as {
+        workflow_runs: Record<string, unknown>[];
+      };
+      const [pass] = listed.workflow_runs as [Record<string, unknown>];
+      fixture.api(fixture.pilotHistory, {
+        total_count: 2,
+        workflow_runs: [
+          {
+            ...pass,
+            ...change,
+            id: Number(pass.id) + 1,
+            run_number: Number(pass.run_number) + 1,
+          },
+          pass,
+        ],
+      });
+      const result = refused(fixture.admission());
+      expect(result).toContain('Review history could not be confirmed: ');
+      expect(result).toContain(reason);
+      expect(result).not.toContain('Emergency exception for PR 7');
+    },
+  );
 
   it('checks the deadline and identity again before it reports coverage', () => {
     const readAt = (time: number) => time as EvidenceTime;
@@ -282,7 +377,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     for (const [current, reason] of [
       [{ ...judged, emergency: 41 }, 'Emergency exception changed'],
       [{ ...judged, emergency: undefined }, 'Emergency exception changed'],
-      [{ ...judged, record: 3 }, 'Review decision changed'],
+      [{ ...judged, record: recorded(3, 3) }, 'Review decision changed'],
       [{ ...judged, head: sha('c') }, 'The PR moved'],
       [{ ...judged, merged: true }, 'The PR merged'],
       [{ ...judged, main: sha('c') }, 'Main moved'],
@@ -290,10 +385,47 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       expect(() => confirmJudged(judged, current, authorization, readAt(issued + hour))).toThrow(
         reason,
       );
-    const queued = { ...judged, main: undefined, record: 3, emergency: undefined };
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
     expect(() =>
       confirmJudged(queued, { ...queued, main: sha('c'), emergency: 41 }, undefined, readAt(0)),
     ).not.toThrow();
+  });
+
+  it.each([
+    [
+      'the decision it judged disappears',
+      undefined,
+      'it lists no decision where it listed decision run 3',
+    ],
+    [
+      'the decision it judged comes back with another actor',
+      recorded(3, 3, 'someone-else'),
+      'it lists decision run 3 again with different details',
+    ],
+    [
+      'the decision it judged comes back with another number',
+      recorded(3, 4),
+      'it lists decision run 3 again with different details',
+    ],
+    [
+      'an older run takes the place of the decision it judged',
+      recorded(2, 2),
+      'it lists run 2 in place of decision run 3, and run 2 was not recorded after it',
+    ],
+  ])('stops as unconfirmed, not as a new decision, when %s', (_case, record, fact) => {
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
+    const stop = () => confirmJudged(queued, { ...queued, record }, undefined, 0 as EvidenceTime);
+    expect(stop).toThrow(
+      `Review history could not be confirmed again during the review policy checks: ${fact}`,
+    );
+    expect(stop).not.toThrow('Review decision changed');
+  });
+
+  it('still reports a decision recorded after the one it judged as a new decision', () => {
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
+    expect(() =>
+      confirmJudged(queued, { ...queued, record: recorded(9, 4) }, undefined, 0 as EvidenceTime),
+    ).toThrow('Review decision changed during comparison');
   });
 
   it('refuses an exception that expires while the last evidence is read', () => {

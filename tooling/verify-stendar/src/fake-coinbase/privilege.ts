@@ -6,6 +6,9 @@ export const killCommand = 'kill';
 export const namespaceCommands = ['unshare', 'mount', killCommand] as const;
 const elevationCommand = 'sudo';
 const elevationArguments = ['-n'] as const;
+export const privilegedPath = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+const privilegedEnvironment = ['env', '-i', `PATH=${privilegedPath}`] as const;
+const clockArgumentsKey = Symbol.for('stendar.test-clock.node-arguments');
 
 export const elevationOptInVariable = 'STENDAR_VERIFY_ALLOW_SUDO';
 
@@ -53,7 +56,7 @@ export const hostRedirectCapability = (input: {
       detail: `${missing.join(' and ')} is not on PATH, and the fake Coinbase exchange needs it`,
     };
   }
-  if (input.uid === 0) return { kind: 'available', elevate: [] };
+  if (input.uid === 0) return { kind: 'available', elevate: [...privilegedEnvironment] };
   if (!input.locate(elevationCommand)) {
     return {
       kind: 'unavailable',
@@ -72,7 +75,10 @@ export const hostRedirectCapability = (input: {
       detail: `a private mount namespace and the HTTPS port need root, and ${elevationCommand} ${elevationArguments.join(' ')} cannot take it without a password`,
     };
   }
-  return { kind: 'available', elevate: [elevationCommand, ...elevationArguments] };
+  return {
+    kind: 'available',
+    elevate: [elevationCommand, ...elevationArguments, ...privilegedEnvironment],
+  };
 };
 
 export const dropPrivileges = (input: { readonly uid: number; readonly gid: number }): void => {
@@ -95,3 +101,22 @@ export const elevatedLaunch = (input: {
     ? { command: input.command, args: input.args }
     : { command: elevation, args: [...rest, input.command, ...input.args] };
 };
+
+const launcherClockArguments = (): readonly string[] => {
+  const given: unknown = Reflect.get(Date, clockArgumentsKey);
+  return Array.isArray(given) &&
+    given.every((argument): argument is string => typeof argument === 'string')
+    ? given
+    : [];
+};
+
+export const nodeProgramCommand = (input: {
+  readonly nodeExecutable: string;
+  readonly program: string;
+  readonly args: readonly string[];
+}): readonly [string, ...string[]] => [
+  input.nodeExecutable,
+  ...launcherClockArguments(),
+  input.program,
+  ...input.args,
+];
