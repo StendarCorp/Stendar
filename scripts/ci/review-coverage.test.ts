@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -9,7 +9,7 @@ import { parseDecision } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
 
-function fixture({ overlap = false, fix = false } = {}) {
+function fixture({ overlap = false, fix = false, risk = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'coverage-flow-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
@@ -38,13 +38,18 @@ function fixture({ overlap = false, fix = false } = {}) {
       modules: [
         { id: 'docs', roots: ['docs'] },
         { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+        { id: 'control', roots: ['control'], moneyPath: true },
         { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts'] },
       ],
     }),
   );
   git('init', '-q');
   const original = commit('scripts/ci/review-plan.ts', 'planner');
-  const guide = fix ? 'docs/src/demo.ts' : 'docs/src/content/docs/reference/demo.md';
+  const guide = risk
+    ? 'control/src/authority/demo.ts'
+    : fix
+      ? 'docs/src/demo.ts'
+      : 'docs/src/content/docs/reference/demo.md';
   const reviewed = commit(guide, 'guide', fix ? 'fix(docs): correct the example' : 'guide');
   git('switch', '--detach', original);
   const base = commit(overlap ? guide : 'docs/src/content/docs/reference/formatting.md', 'target');
@@ -54,6 +59,7 @@ function fixture({ overlap = false, fix = false } = {}) {
 
   const api = (path: string, data: unknown) =>
     write(join(root, path + '.response'), JSON.stringify(data));
+  const withhold = (path: string) => rmSync(join(root, path + '.response'));
   writeFileSync(
     join(root, 'gh'),
     `#!/bin/sh
@@ -111,6 +117,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   function pullRequestAt(sha: string) {
     api('pulls/7', {
       node_id: 'PR_7',
+      created_at: '2026-01-01T00:00:00Z',
       state: 'open',
       merged: false,
       draft: false,
@@ -124,33 +131,70 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   api('rules/branches/main?per_page=100&page=1', [
     { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci' }] } },
   ]);
-  api(`commits/${head}/status?per_page=100&page=1`, {
-    total_count: 1,
-    statuses: [{ context: 'ci', state: 'success' }],
-  });
-  api(`commits/${head}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
-    total_count: 0,
-    check_runs: [],
-  });
+  function checksPass(sha: string) {
+    api(`commits/${sha}/status?per_page=100&page=1`, {
+      total_count: 1,
+      statuses: [{ context: 'ci', state: 'success' }],
+    });
+    api(`commits/${sha}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
+      total_count: 0,
+      check_runs: [],
+    });
+  }
+  checksPass(head);
   const history =
     'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+  function listed(id: number) {
+    return {
+      ...run,
+      id,
+      run_number: id,
+      status: 'completed',
+      display_title: 'Review coverage for PR 7',
+      event: 'workflow_dispatch',
+      path: '.github/workflows/review-coverage.yml',
+      head_branch: 'main',
+      head_sha: base,
+    };
+  }
   function publish(when: 'now' | 'afterRead' = 'now') {
-    const id = when === 'now' ? 3 : 4;
+    const ids = when === 'now' ? [3] : [4, 3];
     api(when === 'now' ? history : history + '.next', {
-      workflow_runs: [
-        {
-          ...run,
-          id,
-          run_number: id,
-          display_title: 'Review coverage for PR 7',
-          event: 'workflow_dispatch',
-          path: '.github/workflows/review-coverage.yml',
-          head_branch: 'main',
-          head_sha: base,
-        },
-      ],
+      total_count: ids.length,
+      workflow_runs: ids.map(listed),
     });
-    upload(id, 'review-decision');
+    upload(ids[0] ?? 3, 'review-decision');
+  }
+  function recordRun(id: number, recordedBase: string, outcome: Record<string, unknown> = {}) {
+    return {
+      ...run,
+      id,
+      run_number: id,
+      status: 'completed',
+      display_title: 'Review coverage for PR 7',
+      event: 'workflow_dispatch',
+      path: '.github/workflows/review-coverage.yml',
+      head_branch: 'main',
+      head_sha: recordedBase,
+      ...outcome,
+    };
+  }
+  function publishRuns(...runs: ReturnType<typeof recordRun>[]) {
+    api(history, { total_count: runs.length, workflow_runs: runs });
+    const [latest] = runs;
+    if (latest?.conclusion === 'success') upload(latest.id, 'review-decision');
+  }
+  function advance() {
+    git('switch', '--detach', base);
+    const next = commit('docs/src/content/docs/reference/later.md', 'later');
+    git('switch', '--detach', head);
+    git('merge', '--no-ff', '-m', 'refresh', next);
+    const refreshed = git('rev-parse', 'HEAD');
+    ci(8, next, refreshed);
+    api('commits/main', { sha: next });
+    pullRequestAt(refreshed);
+    checksPass(refreshed);
+    return { base: next, head: refreshed };
   }
   function queue(targetPath = 'docs/src/content/docs/reference/other.md') {
     git('switch', '--detach', base);
@@ -205,7 +249,12 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
         ...overrides,
       },
     });
-    return { status: result.status, stderr: result.stderr, summary: readFileSync(summary, 'utf8') };
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      summary: readFileSync(summary, 'utf8'),
+    };
   }
   function refuse(phase: string, overrides: Record<string, string> = {}) {
     const result = observe(phase, overrides);
@@ -214,31 +263,41 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     expect(result.status, result.stderr).toBe(1);
     return result.stderr;
   }
+  const decisionFile = join(root, 'review-decision.json');
   function publishCarry() {
+    writeDecision({ reviewedRun: 1 });
+    publish();
+  }
+  function writeDecision(change: Record<string, unknown> = {}) {
     write(
-      join(root, 'review-decision.json'),
+      decisionFile,
       JSON.stringify({
         pullRequest: 7,
         base,
         head,
         prRun: 2,
-        reviewedRun: 1,
         round: 1,
         verdict: 'primary-ready',
+        ...change,
       }),
     );
-    publish();
   }
   return {
     observe,
     refuse,
-    recorded: () =>
-      parseDecision(JSON.parse(readFileSync(join(root, 'review-decision.json'), 'utf8'))),
+    recorded: () => parseDecision(JSON.parse(readFileSync(decisionFile, 'utf8'))),
+    decisionFile,
+    writeDecision,
+    recordRun,
+    publishRuns,
+    advance,
     original,
     reviewed,
     base,
     head,
     api,
+    withhold,
+    history,
     publish,
     publishCarry,
     queue,
@@ -394,5 +453,538 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     expect(recorded.status, recorded.stderr).toBe(0);
     publish();
     expect(refuse('candidate', { ...queue(), REVIEW_EXCEPTION })).toContain('different base');
+  });
+});
+
+describe('review handoff check', { timeout: 60_000 }, () => {
+  const fresh = { REVIEW_REVIEWED_RUN: '' };
+  function at(comparison: { base: string; head: string }) {
+    return { GITHUB_SHA: comparison.base, REVIEW_HEAD: comparison.head };
+  }
+  function expectReady(result: ReturnType<ReturnType<typeof fixture>['observe']>) {
+    expect(result.status, result.stderr + result.summary).toBe(0);
+    expect(result.summary).toContain('Ready to hand off: ');
+    expect(result.stdout).toMatch(/^::notice title=Ready to hand off::Ready to hand off: /);
+    return result.summary;
+  }
+  const recordNext =
+    'Resolve the reason, verify the review of the current comparison of PR 7, record its actual decision with Observe review coverage, then run this check again.';
+  const unreadableNext = (run: string) =>
+    `do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision. Run this check again, and if the evidence still cannot be confirmed, check ${run} and the review history by hand before recording anything.`;
+  function expectNotReady(
+    result: ReturnType<ReturnType<typeof fixture>['observe']>,
+    next = `do not hand off or queue PR 7. ${recordNext}`,
+  ) {
+    expect(result.status).toBe(1);
+    expect(result.summary).toContain(
+      'Review coverage could not be confirmed. Not ready to hand off: ',
+    );
+    expect(result.summary).not.toContain('Ready to hand off');
+    expect(result.stdout).toMatch(/^::error title=Not ready to hand off::Not ready to hand off: /);
+    expect(result.summary).toContain(`Next step: ${next}`);
+    expect(result.stdout).toContain(`Next step: ${next}`);
+    return result.summary;
+  }
+
+  it('flags a decision left at the old comparison after a refresh and clears once the final decision is recorded', () => {
+    const { observe, publishRuns, recordRun, advance, base, head, decisionFile } = fixture();
+    const first = observe('record', { ...fresh, REVIEW_ROUND: '2' });
+    expect(first.status, first.stderr).toBe(0);
+    publishRuns(recordRun(3, base));
+    expect(expectReady(observe('handoff'))).toContain(
+      `expected ${base}..${head}, recorded ${base}..${head}, decision run 3, PR CI run 2, round 2.`,
+    );
+
+    const refreshed = advance();
+    const stale = expectNotReady(
+      observe('handoff', at(refreshed)),
+      `do not hand off or queue PR 7. Resolve the reason, verify the review of ${refreshed.base}..${refreshed.head}, record its actual decision with Observe review coverage, then run this check again.`,
+    );
+    expect(stale).toContain(
+      `The latest review decision for PR 7 covers ${base}..${head}, not the current ${refreshed.base}..${refreshed.head}, so the decision is stale.`,
+    );
+    expect(stale).toContain(
+      `Repository org/app, PR 7, expected ${refreshed.base}..${refreshed.head}, recorded ${base}..${head}, decision run 3, PR CI run 2, round 2.`,
+    );
+
+    const final = observe('record', {
+      ...fresh,
+      ...at(refreshed),
+      REVIEW_BASE: refreshed.base,
+      REVIEW_PR_RUN: '8',
+      REVIEW_ROUND: '3',
+    });
+    expect(final.status, final.stderr).toBe(0);
+    publishRuns(recordRun(4, refreshed.base), recordRun(3, base));
+    rmSync(decisionFile);
+    const ready = expectReady(observe('handoff', at(refreshed)));
+    expect(ready).toContain(
+      `expected ${refreshed.base}..${refreshed.head}, recorded ${refreshed.base}..${refreshed.head}, decision run 4, PR CI run 8, round 3.`,
+    );
+    expect(ready).toContain(
+      `Next step: hand off PR 7 at ${refreshed.head}, and whoever queues it runs this check again just before queueing.`,
+    );
+    expect(existsSync(decisionFile)).toBe(false);
+  });
+
+  it('accepts an eligible carry recorded at the refreshed head with the original run and its round', () => {
+    const { observe, publishRuns, recordRun, advance, base, head } = fixture();
+    expect(observe('record', { ...fresh, REVIEW_ROUND: '2' }).status).toBe(0);
+    publishRuns(recordRun(3, base));
+    const refreshed = advance();
+    expect(observe('handoff', at(refreshed)).summary).toContain('so the decision is stale.');
+    const carry = observe('record', {
+      ...at(refreshed),
+      REVIEW_BASE: refreshed.base,
+      REVIEW_PR_RUN: '8',
+      REVIEW_REVIEWED_RUN: '2',
+      REVIEW_ROUND: '2',
+    });
+    expect(carry.status, carry.stderr).toBe(0);
+    publishRuns(recordRun(4, refreshed.base), recordRun(3, base));
+    expect(expectReady(observe('handoff', at(refreshed)))).toContain(
+      `reviewed ${base}..${head}, current ${refreshed.base}..${refreshed.head}, round 2, required reviewers 1. Repository org/app, PR 7, expected ${refreshed.base}..${refreshed.head}, recorded ${refreshed.base}..${refreshed.head}, decision run 4, PR CI run 8, reviewed CI run 2, round 2.`,
+    );
+  });
+
+  it('never treats green CI as a decision when none is recorded', () => {
+    const { observe, publishRuns, base, head } = fixture();
+    publishRuns();
+    expect(expectNotReady(observe('handoff'))).toContain(
+      `No recent review decision from main for PR 7. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand. Repository org/app, PR 7, expected ${base}..${head}, recorded none.`,
+    );
+  });
+
+  it.each([{ conclusion: 'failure' }, { status: 'in_progress', conclusion: null }])(
+    'never falls back to an older pass under a newer %o dispatch',
+    (outcome) => {
+      const { observe, publishRuns, recordRun, base } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publishRuns(recordRun(4, base, outcome), recordRun(3, base));
+      const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
+      expect(result).toContain(
+        'The review history for PR 7 could not be read or confirmed (Expected a successful first attempt of the selected GitHub workflow), so it is unknown whether PR 7 has a current decision.',
+      );
+      expect(result).toContain(', recorded unknown. Next step');
+      expect(result).not.toContain('decision run 3');
+    },
+  );
+
+  it('keeps a decision recorded by a blank actor unconfirmed, naming no run and giving no definitive step', () => {
+    const { observe, publishRuns, recordRun, base } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publishRuns(recordRun(4, base, { actor: { login: ' ' } }), recordRun(3, base));
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext('the decision run'));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review history for PR 7 could not be read or confirmed (Expected a successful first attempt of the selected GitHub workflow), so it is unknown whether PR 7 has a current decision.',
+      );
+      expect(text).toContain(', recorded unknown. Next step');
+      for (const definitive of ['decision run 3', 'decision run 4', 'wait for', 'Record a fresh'])
+        expect(text).not.toContain(definitive);
+    }
+  });
+
+  it('names a stale request, not a stale decision, when the PR moved on and the decision covers its current head', () => {
+    const { observe, publishRuns, recordRun, advance, base, head } = fixture();
+    expect(observe('record', { ...fresh, REVIEW_ROUND: '2' }).status).toBe(0);
+    const refreshed = advance();
+    expect(
+      observe('record', {
+        ...fresh,
+        ...at(refreshed),
+        REVIEW_BASE: refreshed.base,
+        REVIEW_PR_RUN: '8',
+        REVIEW_ROUND: '3',
+      }).status,
+    ).toBe(0);
+    publishRuns(recordRun(4, refreshed.base), recordRun(3, base));
+
+    const old = expectNotReady(
+      observe('handoff', { GITHUB_SHA: refreshed.base, REVIEW_HEAD: head }),
+      `run this check again with the current head ${refreshed.head}. Do not record a new decision for the old head.`,
+    );
+    expect(old).toContain(
+      `The check asked about ${refreshed.base}..${head}, but PR 7 is now at ${refreshed.base}..${refreshed.head}, which the latest decision covers, so the request is out of date.`,
+    );
+    expect(old).toContain(
+      `expected ${refreshed.base}..${head}, current ${refreshed.base}..${refreshed.head}, recorded ${refreshed.base}..${refreshed.head}, decision run 4, PR CI run 8, round 3.`,
+    );
+    expect(old).not.toContain('so the decision is stale');
+  });
+
+  it('reports an unclassified mismatch when neither the request nor the decision is current', () => {
+    const { observe, publishRuns, recordRun, advance, base, head } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publishRuns(recordRun(3, base));
+    const refreshed = advance();
+    const result = expectNotReady(
+      observe('handoff', { GITHUB_SHA: refreshed.base, REVIEW_HEAD: head }),
+      `do not hand off or queue PR 7. Confirm its current comparison ${refreshed.base}..${refreshed.head} and run this check with that head. Record a fresh decision only after verifying the review of that comparison.`,
+    );
+    expect(result).toContain(
+      `The latest review decision for PR 7 covers ${base}..${head}, the check asked about ${refreshed.base}..${head}, and PR 7 is now at ${refreshed.base}..${refreshed.head}, so neither the request nor the decision matches the current comparison.`,
+    );
+  });
+
+  it('keeps unreadable history apart from a missing decision', () => {
+    const { observe, publish, withhold, history } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    withhold(history);
+    const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
+    expect(result).toContain(
+      'The review history for PR 7 could not be read or confirmed (GitHub did not return it), so it is unknown whether PR 7 has a current decision.',
+    );
+    expect(result).toContain(', recorded unknown. Next step');
+    expect(result).not.toContain('No recent review decision');
+    expect(result).not.toContain('recorded none');
+  });
+
+  it.each([
+    [
+      'the artifact listing',
+      'actions/runs/3/artifacts?name=review-decision',
+      'GitHub did not return it',
+    ],
+    ['the artifact archive', 'actions/artifacts/3/zip', 'GitHub did not return it'],
+  ])('keeps the selected decision run when %s cannot be read', (_what, path, detail) => {
+    const { observe, publish, withhold } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    withhold(path);
+    const result = expectNotReady(observe('handoff'), unreadableNext('decision run 3'));
+    expect(result).toContain(
+      `The decision recorded by run 3 for PR 7 could not be read or verified (${detail}), so it neither covers nor clears the PR.`,
+    );
+    expect(result).toContain(', recorded unverified in decision run 3. Next step');
+  });
+
+  it('keeps the selected decision run when its artifact has expired', () => {
+    const { observe, publish, api } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    api('actions/runs/3/artifacts?name=review-decision', {
+      total_count: 1,
+      artifacts: [
+        { id: 3, name: 'review-decision', expired: true, workflow_run: { id: 3 }, digest: 'x' },
+      ],
+    });
+    expect(expectNotReady(observe('handoff'), unreadableNext('decision run 3'))).toContain(
+      'The decision recorded by run 3 for PR 7 could not be read or verified (Invalid or expired review-decision artifact for run 3), so it neither covers nor clears the PR. Repository org/app, PR 7, expected',
+    );
+  });
+
+  it.each([
+    [{ verdict: 'hold' }, 'Review is on hold.'],
+    [{ prRun: 1 }, 'The current PR plan does not cover the requested base and head.'],
+  ])('refuses a recorded %o decision', (change, why) => {
+    const { observe, publish, writeDecision } = fixture();
+    writeDecision(change);
+    publish();
+    expect(expectNotReady(observe('handoff'))).toContain(why);
+  });
+
+  it('reports a decision that does not match its recording run as unverified, not as one to replace', () => {
+    const { observe, publish, writeDecision } = fixture();
+    writeDecision({ pullRequest: 8 });
+    publish();
+    const result = expectNotReady(observe('handoff'), unreadableNext('decision run 3'));
+    expect(result).toContain(
+      'The decision recorded by run 3 for PR 7 could not be read or verified (Decision does not match the recording workflow), so it neither covers nor clears the PR.',
+    );
+    expect(result).toContain(', recorded unverified in decision run 3. Next step');
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['malformed', 'not-a-commit'],
+  ])(
+    'reports a %s PR head on a matching request as unreadable and keeps the decision it read',
+    (_what, sha) => {
+      const { observe, publish, api, base, head } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      api('pulls/7', {
+        node_id: 'PR_7',
+        created_at: '2026-01-01T00:00:00Z',
+        state: 'open',
+        merged: false,
+        draft: false,
+        labels: [],
+        user: { login: 'operator' },
+        head: { sha, repo: { id: 1 } },
+        base: { ref: 'main', repo: { id: 1 } },
+      });
+      const result = expectNotReady(observe('handoff'), unreadableNext('decision run 3'));
+      expect(result).toContain(
+        'GitHub did not return the current head of PR 7, so the comparison for PR 7 cannot be confirmed.',
+      );
+      expect(result).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+    },
+  );
+
+  it.each(['head', 'main'] as const)(
+    'keeps the handoff unconfirmed when the first read of the %s conflicts with the expected comparison, even if later reads agree',
+    (what) => {
+      const { observe, publish, api, base, head } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      const other = 'e'.repeat(40);
+      if (what === 'head') {
+        const pullRequest = (sha: string) => ({
+          node_id: 'PR_7',
+          created_at: '2026-01-01T00:00:00Z',
+          state: 'open',
+          merged: false,
+          draft: false,
+          labels: [],
+          user: { login: 'operator' },
+          head: { sha, repo: { id: 1 } },
+          base: { ref: 'main', repo: { id: 1 } },
+        });
+        api('pulls/7', pullRequest(other));
+        api('pulls/7.next', pullRequest(head));
+      } else {
+        api('commits/main', { sha: other });
+        api('commits/main.next', { sha: base });
+      }
+      const result = observe('handoff');
+      expectNotReady(result, unreadableNext('decision run 3'));
+      const conflict =
+        what === 'head'
+          ? `PR 7 moved from ${head} to ${other} when the check started`
+          : `Main moved from ${base} to ${other} when the check started`;
+      for (const text of [result.summary, result.stdout]) {
+        expect(text).toContain(`${conflict}, so the comparison for PR 7 cannot be confirmed.`);
+        expect(text).toContain(
+          `expected ${base}..${head}, current ${what === 'head' ? `${base}..${other}` : `${other}..${head}`}, recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+        );
+      }
+    },
+  );
+
+  it('reports history that regresses to an older run during the check as changed, keeping the selected decision and never calling it newer', () => {
+    const { observe, publishRuns, recordRun, api, history, base, head } = fixture();
+    expect(observe('record', { ...fresh, REVIEW_ROUND: '2' }).status).toBe(0);
+    publishRuns(recordRun(4, base), recordRun(3, base));
+    api(history + '.next', { total_count: 1, workflow_runs: [recordRun(3, base)] });
+    const result = observe('handoff');
+    expectNotReady(
+      result,
+      'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
+    );
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review decision changed during the check: the latest decision for PR 7 is now decision run 3, not decision run 4 that was read.',
+      );
+      expect(text).toContain(
+        `recorded ${base}..${head}, decision run 4, PR CI run 2, round 2, latest decision run now 3. Next step`,
+      );
+      expect(text).not.toContain('newer');
+    }
+  });
+
+  it('never reports a different run with an older number as a newer decision', () => {
+    const { observe, publish, api, history, recordRun, base, head } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    api(history + '.next', {
+      total_count: 1,
+      workflow_runs: [recordRun(9, base, { run_number: 2 })],
+    });
+    const result = observe('handoff');
+    expectNotReady(
+      result,
+      'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
+    );
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review decision changed during the check: the latest decision for PR 7 is now decision run 9, not decision run 3 that was read.',
+      );
+      expect(text).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1, latest decision run now 9. Next step`,
+      );
+      expect(text).not.toContain('newer');
+    }
+  });
+
+  it('does not call a decision missing when the history has more runs than it read', () => {
+    const { observe, api, history, recordRun, base } = fixture();
+    api(history, {
+      total_count: 150,
+      workflow_runs: Array.from({ length: 100 }, (_, index) =>
+        recordRun(200 - index, base, { display_title: 'Review coverage for PR 8' }),
+      ),
+    });
+    const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
+    expect(result).toContain(
+      'The review history for PR 7 could not be read or confirmed (GitHub did not return it), so it is unknown whether PR 7 has a current decision.',
+    );
+    expect(result).not.toContain('No recent review decision');
+    expect(result).not.toContain('recorded none');
+  });
+
+  it.each([
+    ['commit of main', 'commits/main', {}],
+    [
+      'head of PR 7',
+      'pulls/7',
+      { node_id: 'PR_7', created_at: '2026-01-01T00:00:00Z', head: { repo: { id: 1 } } },
+    ],
+  ])(
+    'reports a missing current %s as unreadable and keeps the decision it read',
+    (what, path, response) => {
+      const { observe, publish, api, base, head } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      api(path, response);
+      const result = expectNotReady(
+        observe('handoff', { REVIEW_HEAD: 'f'.repeat(40) }),
+        unreadableNext('decision run 3'),
+      );
+      expect(result).toContain(
+        `GitHub did not return the current ${what}, so the comparison for PR 7 cannot be confirmed.`,
+      );
+      expect(result).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+      expect(result).not.toContain('undefined');
+    },
+  );
+
+  it('keeps the handoff unconfirmed when the final recheck finds an unfinished dispatch, keeping the earlier decision labelled as its own', () => {
+    const { observe, publish, api, history, recordRun, base, head } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    api(history + '.next', {
+      total_count: 2,
+      workflow_runs: [
+        recordRun(4, base, { status: 'in_progress', conclusion: null }),
+        recordRun(3, base),
+      ],
+    });
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext('decision run 3'));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review history could not be confirmed again during the check (Expected a successful first attempt of the selected GitHub workflow), so decision run 3 is no longer confirmed as the latest record.',
+      );
+      expect(text).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+      expect(text).not.toContain('wait for');
+    }
+  });
+
+  it.each([
+    [
+      'first read stops short of when the PR opened',
+      'history',
+      'The review history for PR 7 could not be read or confirmed (Review history could not be read back to when the PR opened), so it is unknown whether PR 7 has a current decision.',
+      'the decision run',
+    ],
+    [
+      'final recheck stops short of when the PR opened',
+      'recheck',
+      'The review history could not be confirmed again during the check (Review history could not be read back to when the PR opened), so decision run 3 is no longer confirmed as the latest record.',
+      'decision run 3',
+    ],
+    [
+      'final recheck finds no decision',
+      'empty',
+      'The review history could not be confirmed again during the check (No recent review decision from main), so decision run 3 is no longer confirmed as the latest record.',
+      'decision run 3',
+    ],
+  ])('gives only the neutral unconfirmed step when the %s', (_case, when, explanation, run) => {
+    const { observe, publish, api, history, recordRun, base } = fixture();
+    const incomplete = {
+      total_count: 9,
+      workflow_runs: Array.from({ length: 5 }, (_, index) =>
+        recordRun(20 - index, base, { display_title: 'Review coverage for PR 8' }),
+      ),
+    };
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    if (when === 'history') api(history, incomplete);
+    if (when === 'recheck') api(history + '.next', incomplete);
+    if (when === 'empty') api(history + '.next', { total_count: 0, workflow_runs: [] });
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext(run));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(explanation);
+      for (const replacement of [
+        'Record a new review decision',
+        'Record one with Observe review coverage',
+        'Record a fresh',
+        'record its actual decision',
+        'recorded none',
+      ])
+        expect(text).not.toContain(replacement);
+    }
+  });
+
+  it('refuses a primary pass when the plan requires a second reviewer', () => {
+    const { observe, publish, writeDecision } = fixture({ risk: true });
+    writeDecision();
+    publish();
+    expect(expectNotReady(observe('handoff'))).toContain('The second reviewer is still required.');
+  });
+
+  it('refuses when the head, main or the decision changes during the check', () => {
+    const { observe, publish, api, pullRequestAt, original, base, head } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    expectReady(observe('handoff'));
+
+    const moved = 'e'.repeat(40);
+    api('pulls/7.next', {
+      node_id: 'PR_7',
+      created_at: '2026-01-01T00:00:00Z',
+      state: 'open',
+      merged: false,
+      draft: false,
+      labels: [],
+      user: { login: 'operator' },
+      head: { sha: moved, repo: { id: 1 } },
+      base: { ref: 'main', repo: { id: 1 } },
+    });
+    expect(expectNotReady(observe('handoff'), unreadableNext('decision run 3'))).toContain(
+      `PR 7 moved from ${head} to ${moved} during the check, so the comparison for PR 7 cannot be confirmed.`,
+    );
+    pullRequestAt(head);
+    expectReady(observe('handoff'));
+
+    publish('afterRead');
+    const changed = expectNotReady(
+      observe('handoff'),
+      'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
+    );
+    expect(changed).toContain(
+      'The review decision changed during the check: the latest decision for PR 7 is now decision run 4, not decision run 3 that was read.',
+    );
+    expect(changed).toContain(
+      `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1, latest decision run now 4. Next step`,
+    );
+
+    api('commits/main', { sha: original });
+    expect(expectNotReady(observe('handoff'), unreadableNext('decision run 4'))).toContain(
+      `Main moved from ${base} to ${original} when the check started, so the comparison for PR 7 cannot be confirmed.`,
+    );
+  });
+
+  it('reports the private proof requirement without the proof, and leaves no decision behind', () => {
+    const { observe, publish, decisionFile } = fixture({ fix: true });
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    rmSync(decisionFile);
+    const secret = 'private-fix-proof-sentinel';
+    const result = observe('handoff', { STENDAR_REVIEW_FIX_PROOF: secret });
+    expect(expectReady(result)).toContain('PR fix proof requires a separate private check.');
+    expect(result.stdout + result.stderr + result.summary).not.toContain(secret);
+    expect(existsSync(decisionFile)).toBe(false);
   });
 });
