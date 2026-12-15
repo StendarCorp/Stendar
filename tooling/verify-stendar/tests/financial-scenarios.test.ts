@@ -3113,7 +3113,7 @@ describe('verify-stendar financial scenario support', () => {
   });
 
   it('builds the live smoke grant as a canonical standing authorization document: one agent buying BTC-USD on acct-1 through the verification venue, 5 per action, 10 and two actions per day', () => {
-    const expiresAt = '2026-10-15T13:00:00.000Z';
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     expect(
       StandingAuthorizationDocumentSchema.parse(
         liveSmokeGrantDocument({ principalId: 'agent-principal', expiresAt }),

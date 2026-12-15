@@ -111,7 +111,6 @@ const parkAuditCredential = async (
         principalKind: 'agent',
         displayName: 'Reader',
         scopes: ['audit:read'],
-        expiresAt: '2027-01-01T00:00:00.000Z',
       },
     },
     'create-parked-audit-read',
@@ -274,7 +273,7 @@ const insertPendingMessagingReference = (
     }
     writer
       .prepare(
-        "INSERT INTO stendar_authority_messaging_references (reference_id, reference_hash, channel_id, action_id, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_id, human_authority_epoch, runtime_instance_id, discontinuity_count, platform_user_id, chat_id, message_id, outcome, state, issued_at, expires_at) VALUES (?, ?, ?, ?, 1, ?, ?, 1, 1, 'human-messaging', 1, ?, (SELECT discontinuity_count FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1), 4200001, 4200001, 52, 'approve', 'pending', ?, '2099-01-01T00:00:00.000Z')",
+        "INSERT INTO stendar_authority_messaging_references (reference_id, reference_hash, channel_id, action_id, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_id, human_authority_epoch, runtime_instance_id, discontinuity_count, platform_user_id, chat_id, message_id, outcome, state, issued_at, expires_at) VALUES (?, ?, ?, ?, 1, ?, ?, 1, 1, 'human-messaging', 1, ?, (SELECT discontinuity_count FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1), 4200001, 4200001, 52, 'approve', 'pending', ?, ?)",
       )
       .run(
         reference.referenceId,
@@ -285,6 +284,7 @@ const insertPendingMessagingReference = (
         'a'.repeat(64),
         reference.runtimeInstanceId,
         recordedAt,
+        new Date(Date.now() + 30 * 86_400_000).toISOString(),
       );
   } finally {
     writer.close();

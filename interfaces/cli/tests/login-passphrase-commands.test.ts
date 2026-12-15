@@ -487,7 +487,7 @@ const principal = NonHumanCredentialPrincipalContextSchema.parse({
   principalId: 'table-principal',
   principalKind: 'agent',
   credentialId: 'table-credential',
-  expiresAt: '2027-09-20T00:00:00.000Z',
+  expiresAt: new Date(Date.now() + 365 * dayMilliseconds).toISOString(),
   revocationVersion: 1,
   workspaceId: 'table-workspace',
   scopes: ['table.read'],

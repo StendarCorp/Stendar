@@ -968,6 +968,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                     ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
                     : {}),
                 }),
+                plannedAt: Date.now(),
               }),
             ),
             { mode: 0o600 },
