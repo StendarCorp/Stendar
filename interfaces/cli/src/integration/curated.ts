@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
-import { daemonLogPath } from '@stendar/client-protocol/installation';
+import { daemonLogPath, type DaemonRunState } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
   IDENTITY_CREDENTIALS_LIST_OPERATION,
@@ -890,8 +890,13 @@ const runningUnlocked =
 const unlockFailedRelocked =
   'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
 
-const unlockFailedStopped = (relockDetail: string): string =>
-  `The daemon did not unlock, and it did not start locked again: ${relockDetail}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`;
+const daemonStillRuns = (runState: DaemonRunState): boolean =>
+  runState === 'running' || runState === 'locked' || runState === 'not_responding';
+
+const unlockFailedStopped = (relockDetail: string, runState: DaemonRunState): string =>
+  daemonStillRuns(runState)
+    ? `The daemon did not unlock, and it did not start locked again: ${relockDetail}\nA daemon process still shows as ${runState}, so something may still run. Run \`stendar doctor\` for the next step.`
+    : `The daemon did not unlock, and it did not start locked again: ${relockDetail}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`;
 
 const unlockNotResponding =
   'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
@@ -1621,7 +1626,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         case 'unlock-failed':
           reportResult(runtime, integrationExitCodes.rejection, result);
           runtime.stderr.write(
-            `${result.detail}\n${result.relocked ? unlockFailedRelocked : unlockFailedStopped(result.relockDetail)} ${daemonLogAdvice(runtime)}\n`,
+            `${result.detail}\n${result.relocked ? unlockFailedRelocked : unlockFailedStopped(result.relockDetail, result.runState)} ${daemonLogAdvice(runtime)}\n`,
           );
           return;
         case 'start-lock-unavailable':

@@ -12,8 +12,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  readProcessStartTime,
   recordEncryptedFileCustody,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
@@ -524,14 +525,19 @@ describe('stendar daemon unlock on a user profile', () => {
     expect(await startLockIsFree(installed)).toBe(true);
   }, 120_000);
 
-  it('starts the daemon unlocked and says so when the locked daemon exits after the passphrase is read', async () => {
+  it('starts the daemon unlocked when the locked daemon is already gone once the passphrase is read', async () => {
     const installed = await startedAndStopped();
     expect((await startLocked(installed)).code).toBe(0);
     const locked = recordedProcessOf(installed);
-    const readAfterTheLockedDaemonExits = Effect.sync(() => {
+    let goneBeforeStop = false;
+    const readAfterTheLockedDaemonExits = Effect.tryPromise(async () => {
       signalProcess(locked, 'SIGKILL');
+      await vi.waitFor(() => {
+        expect(readProcessStartTime(locked.pid)).not.toBe(locked.startTime);
+      });
+      goneBeforeStop = true;
       return { kind: 'unlock' as const, bytes: Buffer.from(unlockPassphrase, 'utf8') };
-    });
+    }).pipe(Effect.orDie);
 
     const result = await Effect.runPromise(
       unlockRecordedDaemon({
@@ -541,11 +547,66 @@ describe('stendar daemon unlock on a user profile', () => {
       }),
     );
 
+    expect(goneBeforeStop).toBe(true);
     expect(result).toMatchObject({ kind: 'unlocked' });
     expect(recordedProcessOf(installed).pid).not.toBe(locked.pid);
     expect(existsSync(installed.markerPath)).toBe(false);
     expect(await runStateOf(installed)).toMatchObject({ runState: 'running' });
     expect(await startLockIsFree(installed)).toBe(true);
+  }, 180_000);
+
+  it('keeps the unlock failure and reports the relock error when starting locked again throws', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+
+    const result = await Effect.runPromise(
+      unlockRecordedDaemon({
+        platform: 'linux',
+        env: installed.env,
+        readUnlockPassphrase: Effect.succeed({
+          kind: 'unlock',
+          bytes: Buffer.from('a-wrong-unlock-passphrase', 'utf8'),
+        }),
+        dependencies: {
+          spawnLockedDaemon: () =>
+            Effect.fail(new Error('the locked relaunch broke for this test')),
+        },
+      }),
+    );
+
+    expect(result).toEqual({
+      kind: 'unlock-failed',
+      reason: 'unlock_passphrase_rejected',
+      detail: 'unlock passphrase rejected',
+      relocked: false,
+      relockReason: 'unavailable',
+      relockDetail: 'the locked relaunch broke for this test',
+      runState: 'failed_to_start',
+    });
+    expect(existsSync(installed.markerPath)).toBe(false);
+    expect(await runStateOf(installed)).toMatchObject({ runState: 'failed_to_start' });
+    expect(await startLockIsFree(installed)).toBe(true);
+  }, 180_000);
+
+  it('reports already-unlocked without a process ID when the run record names another process', async () => {
+    const installed = await startedAndStopped();
+    expect((await startUnlocked(installed)).code).toBe(0);
+    const recordPath = path.join(installed.state, 'daemon-process.json');
+    const current = readFileSync(recordPath, 'utf8');
+    const parsed: unknown = JSON.parse(current);
+    writeFileSync(
+      recordPath,
+      `${JSON.stringify({ ...(parsed as Record<string, unknown>), startTimeTicks: '1' })}\n`,
+    );
+    try {
+      const again = await unlockAtTerminal(installed);
+
+      expect(again.code).toBe(0);
+      expect(again.result).toEqual({ kind: 'already-unlocked' });
+      expect(again.err).not.toContain('Unlock passphrase: ');
+    } finally {
+      writeFileSync(recordPath, current);
+    }
   }, 180_000);
 
   it('reads no passphrase and says how to start when no daemon runs', async () => {

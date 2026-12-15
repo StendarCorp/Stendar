@@ -27,6 +27,7 @@ import {
   type DaemonRunRecord,
   type LaunchedDaemonRunRecord,
   type DaemonRunReport,
+  type DaemonRunState,
   type FailedToStart,
   type DaemonStartupFailureReason,
   type HostBootIdentity,
@@ -952,12 +953,20 @@ const waitForLockMarker = (markerPath: string): Effect.Effect<boolean> =>
     return false;
   });
 
+type SpawnLockedDaemon = (input: LockedSpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
+
+interface LaunchDependencies {
+  readonly spawnDaemon?: SpawnDaemon;
+  readonly spawnLockedDaemon?: SpawnLockedDaemon;
+  readonly waitForReady?: WaitForReady;
+}
+
 const launchDaemon = (input: {
   readonly layout: LocatedLayout;
   readonly host: HostFacts;
   readonly env: NodeJS.ProcessEnv;
   readonly launch: Launch;
-  readonly dependencies: StartDaemonBase['dependencies'];
+  readonly dependencies: LaunchDependencies | undefined;
 }): Effect.Effect<LaunchResult, unknown> =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -972,7 +981,7 @@ const launchDaemon = (input: {
       }
       const spawned = yield* (
         input.launch.kind === 'locked'
-          ? spawnEnrollmentDaemon({
+          ? (input.dependencies?.spawnLockedDaemon ?? spawnEnrollmentDaemon)({
               ...spawnInput,
               locked: true,
             })
@@ -1148,6 +1157,7 @@ interface UnlockDaemonInput {
   readonly env: NodeJS.ProcessEnv;
   readonly readUnlockPassphrase: Effect.Effect<UnlockPassphraseRead>;
   readonly host?: HostFacts;
+  readonly dependencies?: Pick<LaunchDependencies, 'spawnDaemon' | 'spawnLockedDaemon'>;
 }
 
 type LaunchFailure = {
@@ -1176,11 +1186,27 @@ type UnlockDaemonResult =
             readonly relocked: false;
             readonly relockReason: LaunchFailure['reason'];
             readonly relockDetail: string;
+            readonly runState: DaemonRunState;
           }
       ))
   | StartLockUnavailable
   | StartLockReleaseFailed
   | { readonly kind: 'unavailable'; readonly detail: string };
+
+const confirmedRunState = (
+  layout: LocatedLayout,
+  host: HostFacts,
+  stored: ReturnType<typeof readDaemonRunRecord>,
+): Effect.Effect<DaemonRunReport> =>
+  Effect.gen(function* () {
+    const live = yield* defectOnRejection(() => answersLiveness(layout));
+    return reportDaemonRun({
+      record: stored,
+      live,
+      host,
+      runtimeLocked: () => runsLocked(layout),
+    });
+  });
 
 const unlockHoldingStartLock = (
   input: UnlockDaemonInput,
@@ -1197,16 +1223,11 @@ const unlockHoldingStartLock = (
       }
       if (lock.kind === 'start-lock-unavailable') return lock;
       const stored = readDaemonRunRecord(layout.stateDirectory);
-      const recordedPid =
-        stored.kind === 'present' && 'pid' in stored.record ? stored.record.pid : undefined;
-      const live = yield* defectOnRejection(() => answersLiveness(layout));
-      const { runState } = reportDaemonRun({
-        record: stored,
-        live,
-        host,
-        runtimeLocked: () => runsLocked(layout),
-      });
-      const pid = recordedPid === undefined ? {} : { pid: recordedPid };
+      const { runState } = yield* confirmedRunState(layout, host, stored);
+      const pid =
+        stored.kind === 'present' && recordedDaemonIsRunning(stored.record, host)
+          ? { pid: stored.record.pid }
+          : {};
       switch (runState) {
         case 'locked':
           break;
@@ -1225,8 +1246,17 @@ const unlockHoldingStartLock = (
         default:
           return runState satisfies never;
       }
-      const launch = (next: Launch) =>
-        launchDaemon({ layout, host, env: input.env, launch: next, dependencies: undefined });
+      const launch = (next: Launch): Effect.Effect<LaunchResult> =>
+        launchDaemon({
+          layout,
+          host,
+          env: input.env,
+          launch: next,
+          dependencies: input.dependencies,
+        }).pipe(
+          Effect.catch(launchFailed),
+          recoverUnwritableRecord((detail) => ({ kind: 'unavailable' as const, detail })),
+        );
       return yield* withUnlockPassphrase(
         input.readUnlockPassphrase,
         (message): UnlockDaemonResult => ({ kind: 'rejected', message }),
@@ -1258,12 +1288,18 @@ const unlockHoldingStartLock = (
               return { kind: 'unlock-failed' as const, ...failure, relocked: true as const };
             }
             const relockFailure = launchFailureOf(relocked);
+            const now = yield* confirmedRunState(
+              layout,
+              host,
+              readDaemonRunRecord(layout.stateDirectory),
+            );
             return {
               kind: 'unlock-failed' as const,
               ...failure,
               relocked: false as const,
               relockReason: relockFailure.reason,
               relockDetail: relockFailure.detail,
+              runState: now.runState,
             };
           }),
       );
