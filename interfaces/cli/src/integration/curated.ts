@@ -891,6 +891,14 @@ const mcpRemoteWarning = (command: McpRemoteCommand): string | undefined =>
 
 const noWarning = (): undefined => undefined;
 
+const recoveryCodeSetOption = (value: unknown): string | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value === 'string' && isRecoveryCodeSetId(value)) return value;
+  throw new Error(
+    '--set must be a recovery-code set ID, as stendar recovery-codes show prints it.',
+  );
+};
+
 export const registerCuratedCommands = (program: Command, runtime: IntegrationRuntime): void => {
   const asHuman = <C>(
     prepared: { readonly command: C; readonly secretFd?: number | undefined },
@@ -1139,14 +1147,8 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     recoveryCodes.command('invalidate').option('--set <set-id>').option('--secret-fd <fd>'),
     (options) => {
       const source = record(options) ?? {};
-      const setId = text(source.set);
-      if (setId !== undefined && !isRecoveryCodeSetId(setId)) {
-        throw new Error(
-          '--set must be a recovery-code set ID, as stendar recovery-codes show prints it.',
-        );
-      }
       return {
-        command: { kind: 'recovery-codes-invalidate', setId },
+        command: { kind: 'recovery-codes-invalidate', setId: recoveryCodeSetOption(source.set) },
         secretFd: descriptor(text(source.secretFd)),
       };
     },
