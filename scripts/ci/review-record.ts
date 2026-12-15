@@ -47,7 +47,7 @@ export function currentRecord(repo: string, pullRequest: number, openedAt?: stri
 
 export function readDecision(
   repo: string,
-  record: { id: number; base: string },
+  record: ReturnType<typeof latestRecord>,
   pullRequest: number,
 ) {
   const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
