@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest';
 
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
+import { systemNow } from '../test-clock.ts';
 
 const REPO_ROOT = resolve(process.cwd());
 const MISSING_SCRIPT = '<NONEXISTENT>';
@@ -336,7 +337,7 @@ describe('turbo workspace task graph', () => {
       const writeEntry = (hash: string, ageInDays: number): string => {
         const entry = join(cacheDirectory, `${hash}.tar.zst`);
         writeFileSync(entry, hash);
-        const writtenAt = new Date(Date.now() - ageInDays * DAY_MS);
+        const writtenAt = new Date(systemNow() - ageInDays * DAY_MS);
         utimesSync(entry, writtenAt, writtenAt);
         return entry;
       };

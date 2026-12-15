@@ -13,7 +13,7 @@ const historyPages = 10;
 const forPullRequest = (pullRequest: number) => (run: unknown) =>
   fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest;
 
-function recordRuns(repo: string, pullRequest: number, openedAt: string | undefined) {
+export function recordRuns(repo: string, pullRequest: number, openedAt: string | undefined) {
   const opened = openedAt === undefined ? Number.NaN : Date.parse(openedAt);
   const pages = openedAt === undefined ? 1 : historyPages;
   let read = 0;

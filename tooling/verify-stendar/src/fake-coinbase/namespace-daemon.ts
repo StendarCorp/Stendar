@@ -1,5 +1,5 @@
 import type { ProductLaunch } from '../types.js';
-import { elevatedLaunch } from './privilege.js';
+import { elevatedLaunch, nodeProgramCommand } from './privilege.js';
 
 const unshareCommand = 'unshare';
 const unshareArguments = ['--mount', '--propagation', 'private'] as const;
@@ -13,7 +13,14 @@ export const namespaceDaemonLaunch = (input: {
   const launch = elevatedLaunch({
     elevate: input.elevate,
     command: unshareCommand,
-    args: [...unshareArguments, input.nodeExecutable, input.programPath, input.planPath],
+    args: [
+      ...unshareArguments,
+      ...nodeProgramCommand({
+        nodeExecutable: input.nodeExecutable,
+        program: input.programPath,
+        args: [input.planPath],
+      }),
+    ],
   });
   return { command: launch.command, args: [...launch.args] };
 };

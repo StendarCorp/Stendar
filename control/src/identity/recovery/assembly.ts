@@ -110,7 +110,8 @@ export type RecoveryCodeSetId = string & {
   readonly [RecoveryCodeSetIdTypeId]: typeof RecoveryCodeSetIdTypeId;
 };
 
-const isRecoveryCodeSetId = (value: string): value is RecoveryCodeSetId => setIdPattern.test(value);
+export const isRecoveryCodeSetId = (value: string): value is RecoveryCodeSetId =>
+  setIdPattern.test(value);
 
 export const recoveryCodeSetId = (value: string): RecoveryCodeSetId => {
   if (!isRecoveryCodeSetId(value))

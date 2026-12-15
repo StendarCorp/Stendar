@@ -25,11 +25,15 @@ on:
         required: false
         type: string
       round:
-        description: Review round (1 to 3, 0 for an incident before review, or above 3 for an extra round a maintainer approved)
+        description: Review round (1 to 3, 0 for an incident before review, or above 3 for an extra round a maintainer approved). A refresh-only round keeps the round of the latest decision
         required: true
         type: number
       go-ahead:
         description: For a round above 3 only, a short public note that a maintainer gave the go-ahead for this extra round, with no ticket IDs, links or names
+        required: false
+        type: string
+      refresh-of:
+        description: For a refresh-only round only, the full SHA of the last head every reviewer reported ready, which this head merges with main and nothing else. For a carried pass, the head of the original review
         required: false
         type: string
       verdict:
@@ -109,6 +113,7 @@ jobs:
           REVIEW_REVIEWED_RUN: ${{ inputs.reviewed-run }}
           REVIEW_ROUND: ${{ inputs.round }}
           REVIEW_GO_AHEAD: ${{ inputs.go-ahead }}
+          REVIEW_REFRESH_OF: ${{ inputs.refresh-of }}
           REVIEW_VERDICT: ${{ inputs.verdict }}
           REVIEW_EXCEPTION: ${{ vars.STENDAR_EMERGENCY_REVIEW }}
           GROUP_REF: ${{ github.event.merge_group.head_ref }}
