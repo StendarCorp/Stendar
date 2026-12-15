@@ -6,6 +6,7 @@ export type ReviewDecision = {
   reviewedRun?: number;
   round: number;
   goAhead?: string;
+  refreshOf?: string;
   verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
 };
 
@@ -28,7 +29,7 @@ export function fullSha(value: unknown): value is string {
 }
 
 const requiredFields = ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict'];
-const optionalFields = ['reviewedRun', 'goAhead'];
+const optionalFields = ['reviewedRun', 'goAhead', 'refreshOf'];
 
 function decisionFields(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -78,7 +79,25 @@ export function parseDecision(value: unknown): ReviewDecision {
     if (!publicGoAhead(value.goAhead)) throw new Error('Invalid review decision');
     decision.goAhead = value.goAhead;
   }
+  if (Object.hasOwn(value, 'refreshOf')) {
+    if (
+      !fullSha(value.refreshOf) ||
+      value.refreshOf === head ||
+      decision.reviewedRun !== undefined ||
+      (verdict !== 'primary-ready' && verdict !== 'both-ready')
+    )
+      throw new Error('Invalid review decision');
+    decision.refreshOf = value.refreshOf;
+  }
   return decision;
+}
+
+export function describeRound({ round, goAhead, refreshOf }: ReviewDecision): string {
+  const notes = [
+    ...(goAhead ? [goAhead] : []),
+    ...(refreshOf ? [`refresh-only review of ${refreshOf} merged with main, not counted`] : []),
+  ];
+  return `round ${round}` + (notes.length ? ` (${notes.join('; ')})` : '');
 }
 
 function utcMillis(value: unknown): number {
