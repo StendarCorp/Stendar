@@ -32,12 +32,12 @@
     "sha": "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
   },
   "github/codeql-action/init": {
-    "version": "v4.39.5",
-    "sha": "915412ff23e8b7659517e607487dbeae018f2934"
+    "version": "v4.39.7",
+    "sha": "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"
   },
   "github/codeql-action/analyze": {
-    "version": "v4.39.5",
-    "sha": "915412ff23e8b7659517e607487dbeae018f2934"
+    "version": "v4.39.7",
+    "sha": "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"
   },
   "pnpm/action-setup": {
     "version": "v6.1.1",
