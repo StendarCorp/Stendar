@@ -51,9 +51,11 @@ const everyAdvice = {
   ],
   repeat: [
     { kind: 'repeat', command: 'recovery-codes-replace' },
-    { kind: 'repeat', command: 'recovery-codes-invalidate' },
     { kind: 'repeat', command: 'audit-export' },
     { kind: 'repeat', command: 'emergency-self-stop' },
+  ],
+  'pinned-recovery-code-set': [
+    { kind: 'pinned-recovery-code-set', setId: `rcs_${'c'.repeat(32)}`, version: 2 },
   ],
   setup: [
     { kind: 'setup', setup: 'stendar setup', recoveryCodesCreated: false },

@@ -3945,6 +3945,7 @@ describe('every CLI command in the command registry, classified by what a lost a
   const botToken = () =>
     `${String(7_000_000 + (randomBytes(2).readUInt16BE() % 1000))}:AAH${randomBytes(24).toString('base64url')}\n`;
   const decidedRequest = `ccr_${'e'.repeat(32)}`;
+  const pinnedRecoveryCodeSet = `rcs_${'c'.repeat(32)}`;
   const actionId = `act_${'7'.repeat(32)}`;
   const pairedPhone = `mch_${'d'.repeat(32)}`;
   const bindingId = `con_${'b'.repeat(32)}`;
@@ -4047,9 +4048,10 @@ describe('every CLI command in the command registry, classified by what a lost a
       rerunByDesign:
         'A set that this replace stored cannot be shown again, so run stendar recovery-codes replace again to get a set you have seen.',
     },
+    'recovery-codes show': read,
     'recovery-codes invalidate': {
       ...fixed('recovery-codes', 'invalidate'),
-      rerunByDesign: 'Run stendar recovery-codes invalidate again to make sure the set is invalid.',
+      told: `stendar recovery-codes invalidate --set ${pinnedRecoveryCodeSet}`,
     },
     recover: {
       kind: 'change',
@@ -4606,7 +4608,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       reads: {
         'identity.self.read': {
           kind: 'self',
-          recoveryCodeSet: { setId: `rcs_${'c'.repeat(32)}`, version: 2 },
+          recoveryCodeSet: { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 },
         },
       },
     },
@@ -5027,6 +5029,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     readonly argv: (root: string, opened: number[]) => Promise<readonly string[]>;
     readonly reads: Readonly<Record<string, unknown>>;
     readonly answerChange?: (operationId: string) => unknown;
+    readonly check?: (stderr: string) => readonly string[];
     readonly followUp?: (stderr: string) => readonly string[];
     readonly onDescribe?: (operationId: string, proxy: FaultingProxy) => void;
     readonly onRecoveryBegin?: (proxy: FaultingProxy) => void;
@@ -5146,6 +5149,13 @@ describe('every CLI command in the command registry, classified by what a lost a
         env: paths.env,
         stdin: secretStdin('human-passphrase\n'),
       });
+      const checked =
+        input.check === undefined
+          ? undefined
+          : await run([...input.check(observed.err), '--automation'], {
+              env: paths.env,
+              stdin: secretStdin('human-passphrase\n'),
+            });
       const followed =
         input.followUp === undefined
           ? undefined
@@ -5153,7 +5163,7 @@ describe('every CLI command in the command registry, classified by what a lost a
               env: paths.env,
               stdin: secretStdin('human-passphrase\n'),
             });
-      return { ...observed, changed, followed };
+      return { ...observed, changed, checked, followed };
     } finally {
       for (const descriptor of descriptors.filter(stillOpen)) closeSync(descriptor);
       await proxy.close();
@@ -5255,6 +5265,76 @@ describe('every CLI command in the command registry, classified by what a lost a
     expect(observed.followed.out).toContain('record-unknown');
     expect(repeatAdvice(observed.followed.err)).toEqual([]);
   }, 60_000);
+
+  it.each([
+    {
+      gap: 'a replace that made another set active',
+      after: { setId: `rcs_${'d'.repeat(32)}`, version: 3, remainingCodeCount: 8 },
+      told: `Set rcs_${'d'.repeat(32)} is active.`,
+    },
+    {
+      gap: 'nothing left active',
+      after: null,
+      told: 'No recovery-code set is active.',
+    },
+  ])(
+    'recovery-codes invalidate, run through the source command parser over the TLS fixture, reports a lost answer with the set it pinned; after $gap, the status check it names shows the active set without a write, and the pinned follow-up invalidates nothing, says the pinned set is already invalid, and exits 2',
+    async ({ after, told }) => {
+      const { argv } = registryRow('recovery-codes invalidate');
+      const pinned = { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 };
+      const observed = await runFirstChange({
+        argv,
+        reads: { 'identity.self.read': { kind: 'self', recoveryCodeSet: pinned } },
+        readFor: (_operationId, changed) => ({
+          kind: 'self',
+          recoveryCodeSet: changed.includes('identity.recovery-codes.invalidate') ? after : pinned,
+        }),
+        onChange: (_operationId, proxy) => brokeAfterHandler('broken-record')(proxy),
+        check: (stderr) => {
+          const named = /Check it with: stendar (recovery-codes show)\./u.exec(stderr)?.[1];
+          assert(named !== undefined, `the report names no status check:\n${stderr}`);
+          return adviceWords(named);
+        },
+        followUp: (stderr) => {
+          const named = /stendar (recovery-codes invalidate --set \S+),/u.exec(stderr)?.[1];
+          assert(named !== undefined, `the report names no pinned invalidate:\n${stderr}`);
+          return adviceWords(named);
+        },
+      });
+      const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
+
+      expect(observed.code, observed.err).toBe(6);
+      expect(JSON.parse(last)).toMatchObject({
+        result: { kind: 'outcome-unknown', operationId: 'identity.recovery-codes.invalidate' },
+      });
+      expect(observed.err).toContain('Check it with: stendar recovery-codes show.');
+      expect(observed.err).toContain(
+        'Do not run stendar recovery-codes invalidate without --set to find out',
+      );
+      expect(repeatAdvice(observed.err)).toEqual([]);
+      assert(observed.checked !== undefined, 'the status check did not run');
+      expect(observed.checked.code, observed.checked.err).toBe(0);
+      expect(JSON.parse(observed.checked.out.trimEnd().split('\n').at(-1) ?? '')).toEqual({
+        kind: 'recovery-code-set',
+        active: after,
+      });
+      expect(observed.checked.err).toBe(after === null ? 'No recovery-code set is active.\n' : '');
+      assert(observed.followed !== undefined, 'the pinned invalidate did not run');
+      expect(observed.changed).toEqual(['identity.recovery-codes.invalidate']);
+      expect(observed.followed.code, observed.followed.err).toBe(2);
+      expect(JSON.parse(observed.followed.out.trimEnd().split('\n').at(-1) ?? '')).toMatchObject({
+        result: {
+          kind: 'not-active',
+          setId: pinnedRecoveryCodeSet,
+          activeSetId: after?.setId ?? null,
+        },
+      });
+      expect(observed.followed.err).toContain(
+        `Recovery-code set ${pinnedRecoveryCodeSet} is not active, so it is already invalid and nothing changed. ${told}`,
+      );
+    },
+    60_000,
+  );
 
   const enrollmentCreated = {
     kind: 'accepted',

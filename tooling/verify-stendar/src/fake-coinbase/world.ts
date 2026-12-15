@@ -17,7 +17,7 @@ import {
   fakeCoinbaseLiveHosts,
   fakeCoinbaseLoopbackAddress,
 } from './routing.js';
-import { elevatedLaunch, killCommand } from './privilege.js';
+import { elevatedLaunch, killCommand, nodeProgramCommand } from './privilege.js';
 import { mintFakeCoinbaseTls } from './tls.js';
 
 const fakeCoinbasePort = 443;
@@ -234,14 +234,20 @@ export const openFakeCoinbaseWorld = async (input: {
         exchangeConfigurationPath,
         uid: input.uid,
         gid: input.gid,
+        plannedAt: Date.now(),
       }),
     ),
     { mode: 0o600 },
   );
+  const [frontCommand, ...frontArguments] = nodeProgramCommand({
+    nodeExecutable: process.execPath,
+    program: input.programPath,
+    args: [configurationPath],
+  });
   const launch = elevatedLaunch({
     elevate: input.elevate,
-    command: process.execPath,
-    args: [input.programPath, configurationPath],
+    command: frontCommand,
+    args: frontArguments,
   });
   const logFd = openSync(input.logPath, 'a', 0o600);
   let front: ChildProcess;

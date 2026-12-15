@@ -4,13 +4,18 @@ import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import type { StdioOptions } from 'node:child_process';
 
-import { NamespaceDaemonPlanSchema, readConfigurationFile } from './configuration.js';
+import {
+  clockDisagreement,
+  NamespaceDaemonPlanSchema,
+  readConfigurationFile,
+} from './configuration.js';
 import { dropPrivileges } from './privilege.js';
 
 const usageExit = 64;
 const mountExit = 71;
 const resolutionExit = 72;
 const launchExit = 73;
+const clockExit = 74;
 const systemHostsPath = '/etc/hosts';
 
 function refuse(code: number, detail: string): never {
@@ -28,6 +33,11 @@ const plan = readConfigurationFile({
   text: readFileSync(planPath, 'utf8'),
   path: planPath,
 });
+
+const disagreement = clockDisagreement({ plannedAt: plan.plannedAt, now: Date.now() });
+if (disagreement !== undefined) {
+  refuse(clockExit, `the namespace daemon launcher will not start: ${disagreement}`);
+}
 
 const mounted = spawnSync('mount', ['--bind', plan.hostsFile, systemHostsPath], {
   encoding: 'utf8',
