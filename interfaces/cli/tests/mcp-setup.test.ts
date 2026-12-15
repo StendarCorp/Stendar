@@ -127,6 +127,40 @@ const commandFor = (
   };
 };
 
+const claudeDesktopFolderSteps = [
+  'the folder alone does not prove which file it reads',
+  "the folder after --user-data-dir in the running app's command line, if it has one",
+  'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'"',
+  '%LOCALAPPDATA%\\Claude-Data\\claude_<id>',
+  '%APPDATA%\\Claude',
+  '%LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude',
+  'a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>',
+  'The file is confirmed when exactly one candidate claude_desktop_config.json names, under mcpServers, a server that the list shows.',
+  'If the list shows no server, or no candidate or more than one names one, the file is not confirmed: add the entry to no candidate on a guess.',
+  'When the file is not confirmed and stendar is already in the list, or a candidate already names stendar under mcpServers, change no file, because an entry that was already there proves nothing about a file you edit.',
+  'Save a copy of its claude_desktop_config.json, or note that it has none',
+  'The file is confirmed only if stendar shows now and did not before.',
+  'put the saved copy back, or delete the file if it had none, before you try the next',
+  'system tray',
+  'Connectors',
+];
+
+const unprovenFolderClaims = [
+  'Claude Desktop reads that folder',
+  'logs',
+  'Settings > Developer lists stendar',
+  'take the entry out of that file',
+];
+
+const expectClaudeDesktopFolderSteps = (stderr: string) => {
+  for (const step of claudeDesktopFolderSteps) {
+    expect(stderr).toContain(step);
+  }
+  for (const claim of unprovenFolderClaims) {
+    expect(stderr).not.toContain(claim);
+  }
+};
+
 const setUp = async (
   command: McpSetupCommand,
   daemon: FakeDaemon = fakeDaemon(),
@@ -163,6 +197,7 @@ const revokeInputs = (daemon: FakeDaemon): readonly unknown[] =>
 interface PrintedEntry {
   readonly form: string;
   readonly format: string;
+  readonly target: string;
   readonly text: string;
 }
 
@@ -170,11 +205,17 @@ const printedEntry = (value: unknown): PrintedEntry => {
   const source = record(value);
   const form = text(source?.form);
   const format = text(source?.format);
+  const target = text(source?.target);
   const entryText = text(source?.text);
-  if (form === undefined || format === undefined || entryText === undefined) {
-    throw new Error('expected a printed entry with form, format, and text');
+  if (
+    form === undefined ||
+    format === undefined ||
+    target === undefined ||
+    entryText === undefined
+  ) {
+    throw new Error('expected a printed entry with form, format, target, and text');
   }
-  return { form, format, text: entryText };
+  return { form, format, target, text: entryText };
 };
 
 const entriesOf = (result: unknown): readonly PrintedEntry[] => {
@@ -323,6 +364,18 @@ describe('stendar mcp setup client entries', () => {
     expect(serverOfJson(entry(windows.result, 'windows', 'json').text)).toEqual({
       stendar: { command: 'wsl.exe', args: windowsArguments('claude-desktop') },
     });
+  });
+
+  it('names no fixed Windows folder for Claude Desktop and says how to find the file the running app reads', async () => {
+    const { result, stderr } = await setUp(commandFor('claude-desktop', { host: wsl }));
+
+    expect(entry(result, 'windows', 'json').target).toBe('claude_desktop_config.json');
+    expect(stderr).toContain('Windows: add this entry to claude_desktop_config.json:');
+    expect(stderr).not.toContain('%APPDATA%\\Claude\\claude_desktop_config.json:');
+    expectClaudeDesktopFolderSteps(stderr);
+
+    const native = await setUp(commandFor('claude-desktop'));
+    expect(native.stderr).not.toContain('--user-data-dir');
   });
 
   it('prints the Cursor mcp.json entry and an install link that carries the same server entry', async () => {
@@ -2590,6 +2643,14 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
       expect(JSON.parse(entry(setup.result, 'ssh', 'json').text)).toEqual({
         mcpServers: { stendar: { command: 'ssh', args: sshServerWords(client).slice(1) } },
       });
+      if (client === 'claude-desktop') {
+        expect(entry(setup.result, 'ssh', 'json').target).toBe('claude_desktop_config.json');
+        expect(setup.stderr).toContain('add this entry to claude_desktop_config.json:');
+        expectClaudeDesktopFolderSteps(setup.stderr);
+      } else {
+        expect(setup.stderr).not.toContain('claude_desktop_config.json');
+        expect(setup.stderr).not.toContain('the folder alone does not prove which file it reads');
+      }
     }
   });
 
