@@ -26,7 +26,7 @@ export function requireRun(run: unknown, repo: string, event: string, path: stri
     !Number.isSafeInteger(id) ||
     id < 1 ||
     typeof actor !== 'string' ||
-    !actor ||
+    !actor.trim() ||
     fieldOf(run, 'path') !== '.github/workflows/' + path ||
     fieldOf(run, 'event') !== event ||
     fieldOf(run, 'run_attempt') !== 1 ||
