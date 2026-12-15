@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
-import { daemonLogPath, type DaemonRunState } from '@stendar/client-protocol/installation';
+import { daemonLogPath } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
   IDENTITY_CREDENTIALS_LIST_OPERATION,
@@ -123,6 +123,7 @@ import {
   stopRecordedDaemon,
   unlockRecordedDaemon,
   type StartLockReleaseFailed,
+  type RunStateAfterRelock,
   type StartLockUnavailable,
 } from './daemon-launch.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
@@ -892,14 +893,22 @@ const runningUnlocked =
 const unlockFailedRelocked =
   'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
 
-const unlockFailedStopped = (failed: {
-  readonly relockDetail: string;
-  readonly runState: DaemonRunState;
-  readonly nothingRuns: boolean;
-}): string =>
-  failed.nothingRuns
-    ? `The daemon did not unlock, and it did not start locked again: ${failed.relockDetail}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`
-    : `The daemon did not unlock, and it did not start locked again: ${failed.relockDetail}\nStendar could not confirm that no daemon process runs (run state: ${failed.runState}). Run \`stendar doctor\` for the next step.`;
+const unlockFailedStopped = (
+  failed: {
+    readonly relockDetail: string;
+    readonly nothingRuns: boolean;
+  } & RunStateAfterRelock,
+): string => {
+  const failure = `The daemon did not unlock, and it did not start locked again: ${failed.relockDetail}`;
+  if (failed.nothingRuns) {
+    return `${failure}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`;
+  }
+  const checked =
+    failed.runState === 'unknown'
+      ? `checking for one failed: ${failed.runStateDetail}`
+      : `run state: ${failed.runState}`;
+  return `${failure}\nStendar could not confirm that no daemon process runs (${checked}). Run \`stendar doctor\` for the next step.`;
+};
 
 const unlockNotResponding =
   'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';

@@ -31,6 +31,7 @@ import {
   type FailedToStart,
   type DaemonStartupFailureReason,
   type HostBootIdentity,
+  type ReadDaemonRunRecord,
   type ReadEnrollmentClient,
   type RecordedStartFailureReason,
   type StartFailureReason,
@@ -43,7 +44,7 @@ import {
 } from '@stendar/control/resources/process-signal';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { defectOnRejection } from '@stendar/control/resources';
-import { Effect, Option, type Scope } from 'effect';
+import { Cause, Effect, Option, type Scope } from 'effect';
 import {
   attemptComposedDaemonStartLock,
   buildComposedDaemonChildEnv,
@@ -956,7 +957,26 @@ type Launch =
 type LaunchResult =
   | { readonly kind: 'started'; readonly pid: number }
   | StartFailed
-  | { readonly kind: 'unavailable'; readonly detail: string; readonly processMayRun?: true };
+  | { readonly kind: 'unavailable'; readonly detail: string };
+
+type SpawnWitness = { spawned: 'nothing' | 'spawning' | ChildProcess };
+
+type LaunchedProcess = 'none' | 'exited' | 'may-run';
+
+interface LaunchAttempt {
+  readonly result: LaunchResult;
+  readonly process: LaunchedProcess;
+}
+
+const launchedProcessOf = (witness: SpawnWitness): LaunchedProcess => {
+  const { spawned } = witness;
+  if (spawned === 'nothing') return 'none';
+  if (spawned === 'spawning') return 'may-run';
+  return hasExited(spawned) ? 'exited' : 'may-run';
+};
+
+const spawnCreatedNoProcess = (cause: unknown): boolean =>
+  cause instanceof ReleaseFilesMissing || cause instanceof DaemonLaunchIoFailed;
 
 const lockMarkerOf = (layout: LocatedLayout): string => runtimeLockMarkerPath(layout.socketPath);
 
@@ -986,10 +1006,12 @@ const launchDaemon = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly launch: Launch;
   readonly dependencies: LaunchDependencies | undefined;
+  readonly witness?: SpawnWitness;
 }): Effect.Effect<LaunchResult, unknown> =>
   Effect.scoped(
     Effect.gen(function* () {
       const { layout, host } = input;
+      const witness = input.witness ?? { spawned: 'nothing' };
       const spawnInput = { env: input.env, stateDirectory: layout.stateDirectory };
       if (input.launch.kind === 'locked') {
         const markerPath = lockMarkerOf(layout);
@@ -998,6 +1020,7 @@ const launchDaemon = (input: {
           catch: (cause) => cause,
         });
       }
+      witness.spawned = 'spawning';
       const spawned = yield* (
         input.launch.kind === 'locked'
           ? (input.dependencies?.spawnLockedDaemon ?? spawnEnrollmentDaemon)({
@@ -1009,6 +1032,16 @@ const launchDaemon = (input: {
               unlockPassphrase: input.launch.unlockPassphrase,
             })
       ).pipe(
+        Effect.tap(({ child }) =>
+          Effect.sync(() => {
+            witness.spawned = child;
+          }),
+        ),
+        Effect.tapError((cause: unknown) =>
+          Effect.sync(() => {
+            if (spawnCreatedNoProcess(cause)) witness.spawned = 'nothing';
+          }),
+        ),
         Effect.map((daemon) => ({ kind: 'spawned' as const, daemon })),
         Effect.catch((cause: unknown) =>
           cause instanceof ReleaseFilesMissing
@@ -1031,11 +1064,7 @@ const launchDaemon = (input: {
       const run = launchedRun(child, host);
       if (run === undefined) {
         yield* stopChild(child);
-        return {
-          kind: 'unavailable' as const,
-          detail: 'daemon process identity is unavailable',
-          ...(child.pid !== undefined && !hasExited(child) ? { processMayRun: true as const } : {}),
-        };
+        return { kind: 'unavailable' as const, detail: 'daemon process identity is unavailable' };
       }
       let recorded = false;
       let failure: Exclude<RecordedStartFailureReason, 'release_files_missing'> = 'untyped';
@@ -1205,13 +1234,12 @@ type UnlockDaemonResult =
   | ({ readonly kind: 'unlock-failed' } & LaunchFailure &
       (
         | { readonly relocked: true }
-        | {
+        | ({
             readonly relocked: false;
             readonly relockReason: LaunchFailure['reason'];
             readonly relockDetail: string;
-            readonly runState: DaemonRunState;
             readonly nothingRuns: boolean;
-          }
+          } & RunStateAfterRelock)
       ))
   | StartLockUnavailable
   | StartLockReleaseFailed
@@ -1250,27 +1278,73 @@ const runStateShowsNoProcess = (runState: DaemonRunState): boolean => {
   }
 };
 
-const recordedProcessGone = (
-  stored: ReturnType<typeof readDaemonRunRecord>,
-  host: HostFacts,
-): boolean => {
-  if (stored.kind === 'absent') return true;
-  if (stored.kind === 'unreadable') return false;
+export type RunStateAfterRelock =
+  | { readonly runState: DaemonRunState }
+  | { readonly runState: 'unknown'; readonly runStateDetail: string };
+
+const recordNamesRunningProcess = (stored: ReadDaemonRunRecord, host: HostFacts): boolean => {
+  if (stored.kind === 'absent') return false;
+  if (stored.kind === 'unreadable') return true;
   const { record } = stored;
-  if (!('pid' in record)) return true;
+  if (!('pid' in record)) return false;
   const currentBoot = host.bootIdentity();
   if (
     record.boot.kind === 'known' &&
     currentBoot.kind === 'known' &&
     record.boot.id !== currentBoot.id
   ) {
-    return true;
+    return false;
   }
-  return host.processStartTime(record.pid) !== record.startTimeTicks;
+  return host.processStartTime(record.pid) === record.startTimeTicks;
 };
 
-const launchMayHaveLeftProcess = (result: LaunchResult): boolean =>
-  result.kind === 'unavailable' && result.processMayRun === true;
+const readRunRecordForCheck = (stateDirectory: string): ReadDaemonRunRecord => {
+  try {
+    return readDaemonRunRecord(stateDirectory);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+};
+
+const failureDetail = (cause: Cause.Cause<unknown>): string => {
+  const error = Cause.squash(cause);
+  return error instanceof Error ? `${error.message}${errnoSuffix(error)}` : 'unknown error';
+};
+
+const unlessInterrupted =
+  <A>(recover: (cause: Cause.Cause<unknown>) => A) =>
+  <B, E, R>(effect: Effect.Effect<B, E, R>): Effect.Effect<A | B, never, R> =>
+    effect.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(recover(cause)),
+      ),
+    );
+
+const checkAfterFailedRelock = (
+  layout: LocatedLayout,
+  host: HostFacts,
+  earlier: ReadDaemonRunRecord,
+): Effect.Effect<RunStateAfterRelock & { readonly quiet: boolean }> =>
+  Effect.gen(function* () {
+    const live = yield* defectOnRejection(() => answersLiveness(layout));
+    const latest = readDaemonRunRecord(layout.stateDirectory);
+    const { runState } = reportDaemonRun({
+      record: latest,
+      live,
+      host,
+      runtimeLocked: () => runsLocked(layout),
+    });
+    const recorded = [earlier, latest].some((stored) => recordNamesRunningProcess(stored, host));
+    return { runState, quiet: runStateShowsNoProcess(runState) && !recorded };
+  }).pipe(
+    unlessInterrupted((cause) => ({
+      runState: 'unknown' as const,
+      runStateDetail: failureDetail(cause),
+      quiet: false,
+    })),
+  );
+
+const leftNothingRunning = (attempt: LaunchAttempt): boolean => attempt.process !== 'may-run';
 
 const unlockHoldingStartLock = (
   input: UnlockDaemonInput,
@@ -1310,21 +1384,24 @@ const unlockHoldingStartLock = (
         default:
           return runState satisfies never;
       }
-      const launch = (next: Launch): Effect.Effect<LaunchResult> =>
-        launchDaemon({
-          layout,
-          host,
-          env: input.env,
-          launch: next,
-          dependencies: input.dependencies,
-        }).pipe(
-          Effect.catch(launchFailed),
-          recoverUnwritableRecord((detail) => ({
-            kind: 'unavailable' as const,
-            detail,
-            processMayRun: true as const,
-          })),
-        );
+      const launch = (next: Launch): Effect.Effect<LaunchAttempt> =>
+        Effect.suspend(() => {
+          const witness: SpawnWitness = { spawned: 'nothing' };
+          return launchDaemon({
+            layout,
+            host,
+            env: input.env,
+            launch: next,
+            dependencies: input.dependencies,
+            witness,
+          }).pipe(
+            unlessInterrupted((cause) => ({
+              kind: 'unavailable' as const,
+              detail: failureDetail(cause),
+            })),
+            Effect.map((result) => ({ result, process: launchedProcessOf(witness) })),
+          );
+        });
       return yield* withUnlockPassphrase(
         input.readUnlockPassphrase,
         (message): UnlockDaemonResult => ({ kind: 'rejected', message }),
@@ -1347,31 +1424,29 @@ const unlockHoldingStartLock = (
               };
             }
             const unlocked = yield* launch({ kind: 'unlocked', unlockPassphrase });
-            if (unlocked.kind === 'started') {
-              return { kind: 'unlocked' as const, pid: unlocked.pid };
+            if (unlocked.result.kind === 'started') {
+              return { kind: 'unlocked' as const, pid: unlocked.result.pid };
             }
-            const failure = launchFailureOf(unlocked);
-            const afterUnlock = readDaemonRunRecord(layout.stateDirectory);
+            const failure = launchFailureOf(unlocked.result);
+            const afterUnlock = readRunRecordForCheck(layout.stateDirectory);
             const relocked = yield* launch({ kind: 'locked' });
-            if (relocked.kind === 'started') {
+            if (relocked.result.kind === 'started') {
               return { kind: 'unlock-failed' as const, ...failure, relocked: true as const };
             }
-            const relockFailure = launchFailureOf(relocked);
-            const afterRelock = readDaemonRunRecord(layout.stateDirectory);
-            const now = yield* confirmedRunState(layout, host, afterRelock);
+            const relockFailure = launchFailureOf(relocked.result);
+            const { quiet, ...afterRelock } = yield* checkAfterFailedRelock(
+              layout,
+              host,
+              afterUnlock,
+            );
             return {
               kind: 'unlock-failed' as const,
               ...failure,
               relocked: false as const,
               relockReason: relockFailure.reason,
               relockDetail: relockFailure.detail,
-              runState: now.runState,
-              nothingRuns:
-                runStateShowsNoProcess(now.runState) &&
-                !launchMayHaveLeftProcess(unlocked) &&
-                !launchMayHaveLeftProcess(relocked) &&
-                recordedProcessGone(afterUnlock, host) &&
-                recordedProcessGone(afterRelock, host),
+              ...afterRelock,
+              nothingRuns: quiet && leftNothingRunning(unlocked) && leftNothingRunning(relocked),
             };
           }),
       );
