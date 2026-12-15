@@ -77,6 +77,8 @@ const runtime = (connection: CuratedConnection) => {
   return { value, stdout, stderr, descriptors };
 };
 
+const pinnedRecoveryCodeSet = `rcs_${'c'.repeat(32)}`;
+
 const acceptPrompt = 'Accept this request? Type yes to continue: ';
 
 class RawCapableTerminal extends PassThrough {
@@ -1727,6 +1729,149 @@ describe('curated command presentation', () => {
     }
   });
 
+  const recoveryCodeDaemon = (active: unknown) => {
+    const invoked: { readonly operationId: string; readonly input: unknown }[] = [];
+    const begun = vi.fn(async () => ({
+      kind: 'challenge' as const,
+      challengeId: 'fresh-challenge',
+      challenge: 'Y2hhbGxlbmdl',
+    }));
+    const result = runtime(
+      connection(
+        async (operationId, input) => {
+          invoked.push({ operationId, input });
+          if (operationId === 'identity.self.read') {
+            return { kind: 'self', recoveryCodeSet: active };
+          }
+          return { kind: 'invalidated', setId: pinnedRecoveryCodeSet, version: 2 };
+        },
+        { beginFreshChallenge: begun },
+      ),
+    );
+    return { result, invoked, begun };
+  };
+  const activeSet = { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 };
+
+  it.each([
+    { active: activeSet, stderr: '' },
+    { active: null, stderr: 'No recovery-code set is active.\n' },
+  ])(
+    'recovery-codes show reads the active set ($active) without a challenge or a write',
+    async ({ active, stderr }) => {
+      const daemon = recoveryCodeDaemon(active);
+
+      const code = await executeCuratedCommand(
+        { kind: 'recovery-codes-show' },
+        daemon.result.value,
+      );
+
+      expect(code).toBe(0);
+      expect(JSON.parse(daemon.result.stdout.value())).toEqual({
+        kind: 'recovery-code-set',
+        active,
+      });
+      expect(daemon.result.stderr.value()).toBe(stderr);
+      expect(daemon.invoked.map(({ operationId }) => operationId)).toEqual(['identity.self.read']);
+      expect(daemon.begun).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      named: undefined,
+      active: null,
+      stderr:
+        'No recovery-code set is active, so there is nothing to invalidate and nothing changed.\n',
+    },
+    {
+      named: pinnedRecoveryCodeSet,
+      active: null,
+      stderr: `Recovery-code set ${pinnedRecoveryCodeSet} is not active, so it is already invalid and nothing changed. No recovery-code set is active.\n`,
+    },
+    {
+      named: pinnedRecoveryCodeSet,
+      active: { setId: `rcs_${'d'.repeat(32)}`, version: 3, remainingCodeCount: 8 },
+      stderr: `Recovery-code set ${pinnedRecoveryCodeSet} is not active, so it is already invalid and nothing changed. Set rcs_${'d'.repeat(32)} is active.\n`,
+    },
+  ])(
+    'recovery-codes invalidate with --set $named while the active set is $active says the set is not active, invalidates nothing and exits 2',
+    async ({ named, active, stderr }) => {
+      const daemon = recoveryCodeDaemon(active);
+
+      const code = await executeCuratedCommand(
+        { kind: 'recovery-codes-invalidate', setId: named },
+        daemon.result.value,
+      );
+
+      expect(code).toBe(2);
+      expect(JSON.parse(daemon.result.stdout.value())).toMatchObject({
+        result: { kind: 'not-active', setId: named ?? null, activeSetId: active?.setId ?? null },
+      });
+      expect(daemon.result.stderr.value()).toBe(stderr);
+      expect(daemon.invoked.map(({ operationId }) => operationId)).toEqual(['identity.self.read']);
+      expect(daemon.begun).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([undefined, pinnedRecoveryCodeSet])(
+    'recovery-codes invalidate with --set %s invalidates the active set pinned to its ID and version',
+    async (named) => {
+      const daemon = recoveryCodeDaemon(activeSet);
+
+      const code = await executeCuratedCommand(
+        { kind: 'recovery-codes-invalidate', setId: named },
+        daemon.result.value,
+      );
+
+      expect(code).toBe(0);
+      expect(daemon.begun).toHaveBeenCalledTimes(1);
+      expect(daemon.invoked.at(-1)).toEqual({
+        operationId: 'identity.recovery-codes.invalidate',
+        input: {
+          setId: pinnedRecoveryCodeSet,
+          version: 2,
+          challengeId: 'fresh-challenge',
+          signature: matching.any(String),
+        },
+      });
+    },
+  );
+
+  it.each(['', ' ', 'not-a-set', `rcs_${'C'.repeat(32)}`, `rcs_${'c'.repeat(31)}`])(
+    'recovery-codes invalidate rejects --set %j with exit 2 before connecting',
+    async (value) => {
+      const parsed = await parseCurated(['recovery-codes', 'invalidate', '--set', value]);
+
+      expect(parsed.exitCode).toBe(2);
+      expect(parsed.stderr).toBe(
+        '--set must be a recovery-code set ID, as stendar recovery-codes show prints it.\n',
+      );
+      expect(parsed.connected).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { given: 'no --set', selection: [] },
+    { given: 'a well-formed --set', selection: ['--set', `rcs_${'c'.repeat(32)}`] },
+  ])(
+    'recovery-codes invalidate with $given passes the option check and stops at the missing enrollment',
+    async ({ selection }) => {
+      const home = await mkdtemp(join(tmpdir(), 'stendar-curated-invalidate-'));
+      let parsed: Awaited<ReturnType<typeof parseCurated>>;
+      try {
+        parsed = await parseCurated(['recovery-codes', 'invalidate', ...selection], { HOME: home });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+
+      expect(parsed.exitCode).toBe(2);
+      expect(parsed.stderr).toBe('enrolled human unavailable\n');
+      expect(JSON.parse(parsed.stdout)).toMatchObject({
+        result: { kind: 'command-failed', code: 'REJECTED', message: 'enrolled human unavailable' },
+      });
+    },
+  );
+
   it('reduces an unavailable operation description to the discovery result and leaves served operations to invoke', () => {
     const blocker = {
       revision: 'blocker.v1',
@@ -2175,15 +2320,15 @@ const stateChangingCuratedCommands: readonly {
   },
   {
     command: 'recovery-codes invalidate',
-    input: { kind: 'recovery-codes-invalidate' },
+    input: { kind: 'recovery-codes-invalidate', setId: undefined },
     write: 'identity.recovery-codes.invalidate',
-    next: repeatedByDesign(
-      'Run stendar recovery-codes invalidate again to make sure the set is invalid.',
+    next: told(
+      `This command asked to invalidate recovery-code set ${pinnedRecoveryCodeSet} at version 2. Check it with: stendar recovery-codes show. If that shows set ${pinnedRecoveryCodeSet}, invalidate it with: stendar recovery-codes invalidate --set ${pinnedRecoveryCodeSet}, which acts only on that set. If it shows no set or another set, set ${pinnedRecoveryCodeSet} is already invalid. Do not run stendar recovery-codes invalidate without --set to find out: it invalidates whichever set is active when it runs, so after a replace it invalidates the new set.`,
     ),
     answers: {
       'identity.self.read': {
         kind: 'self',
-        recoveryCodeSet: { setId: `rcs_${'c'.repeat(32)}`, version: 2 },
+        recoveryCodeSet: { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 },
       },
     },
   },

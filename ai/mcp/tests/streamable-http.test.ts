@@ -55,7 +55,10 @@ const installation = () => {
     STENDAR_LOCAL_RUNTIME_CONFIG_DIR: configDirectory,
     STENDAR_LOCAL_RUNTIME_STATE_DIR: join(root, 'state'),
   };
-  const writeToken = (token: string, expiresAt = '2099-01-01T00:00:00.000Z') => {
+  const writeToken = (
+    token: string,
+    expiresAt = new Date(Date.now() + 90 * 86_400_000).toISOString(),
+  ) => {
     writeFileSync(
       tokenPath,
       formatAgentRemoteTokenRecord({
@@ -643,7 +646,7 @@ describe('the remote token check on a system install', () => {
         version: 1,
         sha256: agentRemoteTokenDigest(agentToken),
         createdAt: '2026-11-23T00:00:00.000Z',
-        expiresAt: '2099-01-01T00:00:00.000Z',
+        expiresAt: new Date(Date.now() + 90 * 86_400_000).toISOString(),
       }),
       { mode: 0o600 },
     );

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   assessDecision,
+  describeRound,
   simulateEmergency,
   parseDecision,
   type ReviewDecision,
@@ -65,6 +66,11 @@ describe('public decision fields', () => {
     { ...primary, round: 1.5 },
     { ...primary, round: 4, verdict: 'emergency' },
     { ...primary, verdict: 'private' },
+    { ...primary, refreshOf: 'c'.repeat(39) },
+    { ...primary, refreshOf: primary.head },
+    { ...primary, refreshOf: 'c'.repeat(40), reviewedRun: 42 },
+    { ...primary, refreshOf: 'c'.repeat(40), verdict: 'hold' },
+    { ...primary, refreshOf: 'c'.repeat(40), verdict: 'emergency' },
   ])('rejects malformed decision %# without repeating the input', (input) => {
     expect(() => parseDecision(input)).toThrow(/^Invalid review decision$/);
   });
@@ -184,5 +190,24 @@ describe('emergency review', () => {
     });
     const march = Date.parse('2026-03-01T12:15:00Z');
     expect(() => assessDecision(emergency, 2, setting, march)).toThrow(/time window/i);
+  });
+});
+
+describe('refresh-only rounds', () => {
+  const refreshOf = 'c'.repeat(40);
+
+  it('keeps the round of the last reviewed head and needs no go-ahead note', () => {
+    const decision = parseDecision({ ...primary, round: 3, refreshOf });
+    expect(decision).toEqual({ ...primary, round: 3, refreshOf });
+    expect(describeRound(decision)).toBe(
+      `round 3 (refresh-only review of ${refreshOf} merged with main, not counted)`,
+    );
+  });
+
+  it('names an approved extra round and its note alongside the refresh', () => {
+    const goAhead = 'A maintainer gave the go-ahead for this extra round';
+    expect(describeRound(parseDecision({ ...primary, round: 4, goAhead, refreshOf }))).toBe(
+      `round 4 (${goAhead}; refresh-only review of ${refreshOf} merged with main, not counted)`,
+    );
   });
 });

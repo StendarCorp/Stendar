@@ -33,7 +33,6 @@ import {
 } from './outcome-unknown.js';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { matching } from '../../../tests/matchers.js';
-import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 
 const watchedDigests = vi.hoisted(() => ({
   hex: new Set<string>(),
@@ -670,7 +669,7 @@ spec = json.loads(sys.argv[1])
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(spec['cwd'])
-    os.execve(spec['argv'][0], spec['argv'], spec['env'])
+    os.execv(spec['argv'][0], spec['argv'])
 output = b''
 step = 0
 steps = spec['steps']
@@ -714,9 +713,14 @@ const onTerminal = async (
 ): Promise<{ readonly code: number; readonly answered: number; readonly output: string }> => {
   const child = spawn(
     'python3',
-    ['-I', '-c', ptyDriver, JSON.stringify({ ...launch, steps, seconds: 150 })],
+    [
+      '-I',
+      '-c',
+      ptyDriver,
+      JSON.stringify({ cwd: launch.cwd, argv: launch.argv, steps, seconds: 150 }),
+    ],
     {
-      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      env: launch.env,
       stdio: [
         'ignore',
         'pipe',

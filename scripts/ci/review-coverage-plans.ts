@@ -40,6 +40,15 @@ function prPlan(repo: string, id: number, directory: string) {
   return { file, base, head, count } as const;
 }
 
+export function reviewedHead(repo: string, run: number) {
+  const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
+  try {
+    return prPlan(repo, run, directory).head;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 export function checkPlans(repo: string, decision: ReviewDecision, candidate?: Candidate) {
   const { prRun, reviewedRun = prRun, base, head } = decision;
   const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
