@@ -2,8 +2,8 @@
   "repository": "https://github.com/cursor/plugins.git",
   "ref": "main",
   "subdirectory": "pstack",
-  "commit": "7a583913eb1b8d1a0ee76753d1a2cf072e7b54f9",
-  "version": "0.15.46",
+  "commit": "c49a83a23da9d0c91acaa9be218beeee1708e908",
+  "version": "0.15.51",
   "files": ["LICENSE", "agents/poteto-agent.md", "docs/harness"],
   "exclude": [
     "skills/statechart/scripts/test",
