@@ -19,6 +19,7 @@ import {
 import { conditionsAfter, conditionsDue, responseFaultAt } from './faults.js';
 import {
   openTelegramFixtureStore,
+  type TelegramFixtureConditions,
   type TelegramFixtureKeyboard,
   type TelegramFixtureMessageKey,
   type TelegramFixturePendingUpdate,
@@ -349,11 +350,20 @@ interface MethodContext {
   readonly parameters: Readonly<Record<string, unknown>>;
 }
 
+const pollConflict = ({
+  webhookUrl,
+  competingPoller,
+}: TelegramFixtureConditions): ProviderHttpResponse | null =>
+  webhookUrl !== null
+    ? errorResponse(409, webhookConflictDescription)
+    : competingPoller
+      ? errorResponse(409, pollerConflictDescription)
+      : null;
+
 const getUpdatesReply = (context: MethodContext): Reply => {
   const { transaction, parameters } = context;
-  const { webhookUrl, competingPoller } = transaction.conditions();
-  if (webhookUrl !== null) return respond(errorResponse(409, webhookConflictDescription));
-  if (competingPoller) return respond(errorResponse(409, pollerConflictDescription));
+  const conflict = pollConflict(transaction.conditions());
+  if (conflict !== null) return respond(conflict);
   const parsed = getUpdatesParameters.safeParse(parameters);
   if (!parsed.success) return respond(badRequest('invalid getUpdates parameters'));
   const { offset, limit, timeout } = parsed.data;
@@ -571,10 +581,11 @@ const longPoll = ({
   Effect.suspend(() => {
     const response = store.transaction((transaction) => {
       const pending = transaction.pendingUpdates(limit);
-      if (pending.length === 0 && performance.now() < deadline) return null;
-      const answered = okResponse(
-        pending.map((update) => updateObject({ objects, transaction }, update)),
-      );
+      const conflict = pollConflict(transaction.conditions());
+      if (conflict === null && pending.length === 0 && performance.now() < deadline) return null;
+      const answered =
+        conflict ??
+        okResponse(pending.map((update) => updateObject({ objects, transaction }, update)));
       if (!dropped) transaction.completeRequest({ sequence, status: answered.status });
       return answered;
     });
