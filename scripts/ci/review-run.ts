@@ -25,8 +25,7 @@ function runIdentity(run: unknown, repo: string, event: string, path: string) {
     typeof id !== 'number' ||
     !Number.isSafeInteger(id) ||
     id < 1 ||
-    typeof actor !== 'string' ||
-    !actor ||
+    !filled(actor) ||
     fieldOf(run, 'path') !== '.github/workflows/' + path ||
     fieldOf(run, 'event') !== event ||
     fieldOf(run, 'run_attempt') !== 1 ||

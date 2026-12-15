@@ -719,6 +719,11 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       'does not confirm how run 4 was recorded',
     ],
     [
+      'a newer run by a blank actor still in progress',
+      { actor: { login: ' ' }, status: 'in_progress', conclusion: null },
+      'does not confirm how run 4 was recorded',
+    ],
+    [
       'a newer run from another event that failed',
       { event: 'push', conclusion: 'failure' },
       'does not confirm how run 4 was recorded',

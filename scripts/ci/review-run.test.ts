@@ -63,6 +63,7 @@ describe('review history', () => {
       /gives run 43 a state it cannot confirm/,
     ],
     [{ run_attempt: 2 }, 'unconfirmed', /does not confirm how run 43 was recorded/],
+    [{ actor: { login: ' ' } }, 'unconfirmed', /does not confirm how run 43 was recorded/],
     [{ event: 'pull_request' }, 'unconfirmed', /does not confirm how run 43 was recorded/],
     [
       { path: '.github/workflows/ci.yml' },
