@@ -163,6 +163,7 @@ const revokeInputs = (daemon: FakeDaemon): readonly unknown[] =>
 interface PrintedEntry {
   readonly form: string;
   readonly format: string;
+  readonly target: string;
   readonly text: string;
 }
 
@@ -170,11 +171,17 @@ const printedEntry = (value: unknown): PrintedEntry => {
   const source = record(value);
   const form = text(source?.form);
   const format = text(source?.format);
+  const target = text(source?.target);
   const entryText = text(source?.text);
-  if (form === undefined || format === undefined || entryText === undefined) {
-    throw new Error('expected a printed entry with form, format, and text');
+  if (
+    form === undefined ||
+    format === undefined ||
+    target === undefined ||
+    entryText === undefined
+  ) {
+    throw new Error('expected a printed entry with form, format, target, and text');
   }
-  return { form, format, text: entryText };
+  return { form, format, target, text: entryText };
 };
 
 const entriesOf = (result: unknown): readonly PrintedEntry[] => {
@@ -323,6 +330,28 @@ describe('stendar mcp setup client entries', () => {
     expect(serverOfJson(entry(windows.result, 'windows', 'json').text)).toEqual({
       stendar: { command: 'wsl.exe', args: windowsArguments('claude-desktop') },
     });
+  });
+
+  it('names no fixed Windows folder for Claude Desktop and says how to find the file the running app reads', async () => {
+    const { result, stderr } = await setUp(commandFor('claude-desktop', { host: wsl }));
+
+    expect(entry(result, 'windows', 'json').target).toBe('claude_desktop_config.json');
+    expect(stderr).toContain('Windows: add this entry to claude_desktop_config.json:');
+    expect(stderr).not.toContain('%APPDATA%\\Claude\\claude_desktop_config.json:');
+    for (const step of [
+      '--user-data-dir',
+      '%LOCALAPPDATA%\\Claude-Data\\claude_<id>',
+      '%APPDATA%\\Claude',
+      '.user-data-left',
+      'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'"',
+      'system tray',
+      'Settings > Developer',
+    ]) {
+      expect(stderr).toContain(step);
+    }
+
+    const native = await setUp(commandFor('claude-desktop'));
+    expect(native.stderr).not.toContain('--user-data-dir');
   });
 
   it('prints the Cursor mcp.json entry and an install link that carries the same server entry', async () => {
