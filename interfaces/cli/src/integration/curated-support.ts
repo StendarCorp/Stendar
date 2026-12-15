@@ -1014,9 +1014,12 @@ export const deliverSecret = (
     readonly stderr: Writable;
     readonly writeDescriptor: (fd: number, text: string) => void;
   },
-  secret: string,
+  shown: { readonly heading: TermsText; readonly secret: string },
   secretOutput: SecretOutput,
 ): boolean => {
+  if (secretOutput.kind === 'unavailable') return false;
+  runtime.stderr.write(`${shown.heading}\n`);
+  const { secret } = shown;
   switch (secretOutput.kind) {
     case 'terminal':
       runtime.stderr.write(`${secret}\n`);
@@ -1028,7 +1031,5 @@ export const deliverSecret = (
       } catch {
         return false;
       }
-    case 'unavailable':
-      return false;
   }
 };

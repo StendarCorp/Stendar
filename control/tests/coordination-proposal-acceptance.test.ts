@@ -239,6 +239,7 @@ const acceptPolicyDocument = (harness: FinancialHarness, document: unknown) =>
       request: {
         id: controlChangeRequestId(`ccr_${'c'.repeat(32)}`),
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'policy',
         proposal,
@@ -305,6 +306,7 @@ const createAgentGrant = async (
       request: {
         id: requestId,
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'financial_authority',
         proposal: { kind: 'create_standing_authorization', document },

@@ -58,6 +58,7 @@ import {
   type TermsConfirmation,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
+import type { ShownRequester } from './request-requester.js';
 import { joined, literal, numeral, token, type TermsText } from './terminal-terms.js';
 
 type ChangeDocument = CapabilityControlsChangeDocument;
@@ -564,6 +565,7 @@ export const confirmCapabilityControlsAcceptance = (
     readonly requestId: string;
     readonly proposal: CapabilityControlsProposal;
     readonly readPrompt: unknown;
+    readonly requester: ShownRequester;
   },
 ): Effect.Effect<AcceptanceConfirmation> => {
   if (input.readPrompt === null) {
@@ -584,6 +586,7 @@ export const confirmCapabilityControlsAcceptance = (
   return confirmRequestAcceptance(runtime, {
     requestId: input.requestId,
     proposal: input.proposal,
+    requester: input.requester,
     kind: 'one-screen',
     ...proposedControlLines(bindingId, document),
     disclosures: prompted.disclosures.map((disclosure) => literal(disclosure.text)),

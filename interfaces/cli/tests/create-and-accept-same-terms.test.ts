@@ -14,6 +14,7 @@ import {
 import { isGrantKind } from '../src/integration/curated-same-terms.js';
 import { standingRequestCommand } from '../src/integration/curated-standing-authorizations.js';
 import { matching } from '../../../tests/matchers.js';
+import { requestedByAgent } from './request-requester-fixture.js';
 
 const requestId = `ccr_${'c'.repeat(32)}`;
 const otherRequestId = `ccr_${'e'.repeat(32)}`;
@@ -65,6 +66,7 @@ const pendingRequest = {
   recordVersion: 1,
   revisionDigest,
   decisionEpoch: 1,
+  requester: requestedByAgent,
   assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
 };
 

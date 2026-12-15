@@ -2,6 +2,7 @@ import { Writable } from 'node:stream';
 import { record, text, type CuratedConnection } from '../src/integration/curated-support.js';
 import type { WriteFailure } from './outcome-unknown.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import { requestedByAgent } from './request-requester-fixture.js';
 
 export const pastOutputBound = { kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' };
 
@@ -150,6 +151,7 @@ export const fakeDaemon = (
           recordVersion: 1,
           revisionDigest: digest,
           decisionEpoch: 1,
+          requester: requestedByAgent,
           proposal: (input as { readonly proposal: unknown }).proposal,
           assignment:
             assignedHumanId === null

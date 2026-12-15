@@ -21,6 +21,7 @@ import {
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
+import { requestedByAgent } from './request-requester-fixture.js';
 
 const requestId = `ccr_${'d'.repeat(32)}`;
 const revisionDigest = 'd'.repeat(64);
@@ -208,6 +209,7 @@ const createdRequest = (assignment: unknown) => ({
     recordVersion: 1,
     revisionDigest,
     decisionEpoch: 1,
+    requester: requestedByAgent,
     assignment,
   },
 });
