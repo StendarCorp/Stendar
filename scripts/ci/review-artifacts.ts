@@ -6,7 +6,13 @@ import { join } from 'node:path';
 
 import { fieldOf } from './unknown-fields.ts';
 
-const limits = { maxBuffer: 16 * 1024 * 1024, timeout: 30_000, stdio: 'pipe' } as const;
+export const githubReadTimeoutMs = 30_000;
+
+const limits = {
+  maxBuffer: 16 * 1024 * 1024,
+  timeout: githubReadTimeoutMs,
+  stdio: 'pipe',
+} as const;
 
 function github(path: string): Buffer {
   return execFileSync('gh', ['api', '--method', 'GET', path], {
