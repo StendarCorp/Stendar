@@ -322,6 +322,7 @@ const createStandingGrant = async (harness: FinancialHarness) => {
       request: {
         id: requestId,
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'financial_authority',
         proposal: { kind: 'create_standing_authorization', document: grantDocument },
@@ -354,6 +355,7 @@ const grantHumanResume = (harness: FinancialHarness, scope: EmergencyScope) =>
       request: {
         id: controlChangeRequestId(`ccr_${'3'.repeat(32)}`),
         requester: { kind: 'human', id: 'human-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'execution_controls',
         proposal: { kind: 'grant_emergency_authority', capability: 'resume', scope },
@@ -407,6 +409,7 @@ const grantHumanStop = (harness: FinancialHarness, scope: EmergencyScope) =>
       request: {
         id: controlChangeRequestId(`ccr_${'2'.repeat(32)}`),
         requester: { kind: 'human', id: 'human-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'execution_controls',
         proposal: { kind: 'grant_emergency_authority', capability: 'stop', scope },

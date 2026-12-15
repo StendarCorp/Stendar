@@ -93,7 +93,7 @@ stendar requests decide <request-id> --accept
 
 `stendar requests receipt <request-id>` prints the exact credential that an accepted credential request issued, as `{"kind": "issued", "credentialId"}`. It prints `{"kind": "pending"}` while the request can still be decided. It prints `{"kind": "not-issued", "state"}` for a decided request that issued no credential, such as one that was rejected, withdrawn or expired, or an accepted request of another kind. Only the human who made the request or the human it is assigned to gets an answer. Anyone else gets `{"kind": "unknown"}`, and the command exits `2`.
 
-The issued secret appears once, on stderr when stderr is a terminal or on the descriptor that `--output-fd <fd>` names. `credential issue` and `requests decide --accept` both accept `--output-fd`.
+The issued secret appears once, on stderr when stderr is a terminal or on the descriptor that `--output-fd <fd>` names. `credential issue` and `requests decide --accept` both accept `--output-fd`. Just before the secret, stderr names the credential ID and says that Stendar shows the secret only this once and keeps only its SHA-256 digest. The descriptor receives the secret alone.
 
 - When stderr is not a terminal and no `--output-fd` is given, both commands exit `2` before the request is created or decided.
 - An `--output-fd` that is not open for writing also exits `2` before anything changes.
@@ -116,7 +116,7 @@ The command changes whether an approval card in the agent's app can decide for o
 
 ### Accept a request at the terminal
 
-An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. The terms depend on the kind of request:
+An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. Below the terms and above the prompt, a `Requested by:` row names who asked: `agent`, `human`, or `automation`, the requester's registered name in quotes when it has one, and its ID. When the ID is too long to leave room for the name on that row, the ID moves to a `Requester ID:` row of its own. `stendar requests list` and `stendar requests show` carry the same requester as a `requester` object. The terms depend on the kind of request:
 
 - A credential issuance shows the principal kind, the name, each scope, and the expiry. The request keeps the scopes in sorted order and the expiry as a UTC time to the millisecond, whatever order and zone the requester sent. When an active credential has the same principal kind, name, OS account, and scopes, or another pending request asks for the same credential, the command names each of them above the prompt and says that accepting issues another credential.
 - A credential scope change shows the credential ID and every scope the credential keeps.

@@ -352,6 +352,11 @@ const withOperations = async <A>(
                 .execute(
                   "INSERT INTO stendar_identity_memberships (workspace_id, human_id) VALUES ('default', 'human-1')",
                 );
+              resource
+                .writeTransaction(context)
+                .execute(
+                  "INSERT INTO stendar_identity_non_human_principals (id, kind, display_name, deciding_human_id, decision_reference, created_at, revocation_version, workspace_id) VALUES ('agent-1', 'agent', 'Ledger bot', 'human-1', 'decision-agent-1', '2026-09-23T00:00:00.000Z', 1, 'default')",
+                );
             }),
           );
         }
@@ -788,7 +793,10 @@ const revealIssuance = (
   harness: Harness,
   principal: VerifiedPrincipalContext,
   credentialId: string,
-) => invoke(harness, principal, ISSUANCE_SECRET_REVEAL_OPERATION, { credentialId });
+) =>
+  invoke(harness, principal, ISSUANCE_SECRET_REVEAL_OPERATION, {
+    credentialId,
+  });
 
 const authenticateSecondSession = async (harness: Harness) => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -1049,23 +1057,62 @@ describe('authority operations', () => {
     });
   });
 
-  it('rejects a create call made against contract version 2 as stale and names version 3 as current', async () => {
+  it('rejects a create call made against contract version 3 as stale and names version 4 as current', async () => {
     await withOperations(async (harness) => {
       const result = await invoke(
         harness,
         agent,
         'authority.control-change.create',
         createBody('idem-stale-version'),
-        2,
+        3,
       );
       expect(result).toMatchObject({
         kind: 'invocation-rejected',
         code: 'OPERATION_VERSION_STALE',
-        currentContract: { operationId: 'authority.control-change.create', contractVersion: 3 },
+        currentContract: { operationId: 'authority.control-change.create', contractVersion: 4 },
       });
       expect(
         await Effect.runPromise(harness.composition.recover(agent, 'idem-stale-version')),
       ).toEqual({ kind: 'unknown' });
+    });
+  });
+
+  it('names the requesting agent by its registered name and ID to the requester and the assignee', async () => {
+    await withOperations(async (harness) => {
+      const { output, request } = await createdRequest(harness, 'idem-requester');
+      const requesterRead = normalized(
+        await invoke(harness, agent, 'authority.control-change.read', {
+          requestId: request.id,
+        }),
+      );
+      const assigneeRead = normalized(
+        await invoke(harness, harness.human, 'authority.control-change.read', {
+          requestId: request.id,
+        }),
+      );
+      const assigneeList = normalized(
+        await invoke(harness, harness.human, 'authority.control-change.list', {}),
+      );
+      const named = {
+        revision: 'safe-principal-summary.v1',
+        kind: 'safe-principal-summary',
+        principalId: 'agent-1',
+        principalKind: 'agent',
+        displayName: 'Ledger bot',
+      };
+      expect({
+        created: recordOf(output.request).requester,
+        requesterRead: recordOf(requesterRead.request).requester,
+        assigneeRead: recordOf(assigneeRead.request).requester,
+        assigneeList: (assigneeList.requests as unknown[]).map(
+          (listed) => recordOf(listed).requester,
+        ),
+      }).toStrictEqual({
+        created: named,
+        requesterRead: named,
+        assigneeRead: named,
+        assigneeList: [named],
+      });
     });
   });
 
@@ -1231,7 +1278,9 @@ describe('authority operations', () => {
       let pages = 1;
       while (cursor !== null && pages < 8) {
         const listed = normalized(
-          await invoke(harness, agent, 'authority.control-change.list', { cursor }),
+          await invoke(harness, agent, 'authority.control-change.list', {
+            cursor,
+          }),
         );
         pages += 1;
         expect(listed.kind).toBe('listed');
@@ -1293,7 +1342,9 @@ describe('authority operations', () => {
       expect(cursor.length).toBeLessThanOrEqual(1_024);
       const seen = (first.requests as { id: string }[]).map((request) => request.id);
       const second = normalized(
-        await invoke(harness, longest, 'authority.control-change.list', { cursor }),
+        await invoke(harness, longest, 'authority.control-change.list', {
+          cursor,
+        }),
       );
       expect(second.kind).toBe('listed');
       seen.push(...(second.requests as { id: string }[]).map((request) => request.id));
@@ -1340,7 +1391,7 @@ describe('authority operations', () => {
     });
   });
 
-  it('rejects a read made against contract version 1 as stale and names version 2 as current', async () => {
+  it('rejects a read made against contract version 2 as stale and names version 3 as current', async () => {
     await withOperations(async (harness) => {
       const { request } = await createdRequest(harness, 'idem-read-stale-version');
       const result = await invoke(
@@ -1348,12 +1399,12 @@ describe('authority operations', () => {
         harness.human,
         'authority.control-change.read',
         { requestId: request.id },
-        1,
+        2,
       );
       expect(result).toMatchObject({
         kind: 'invocation-rejected',
         code: 'OPERATION_VERSION_STALE',
-        currentContract: { operationId: 'authority.control-change.read', contractVersion: 2 },
+        currentContract: { operationId: 'authority.control-change.read', contractVersion: 3 },
       });
     });
   });

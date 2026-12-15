@@ -317,6 +317,7 @@ const allowVenueAccountOne = (harness: FinancialHarness) =>
       request: {
         id: controlChangeRequestId(`ccr_${'c'.repeat(32)}`),
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'policy',
         proposal,
@@ -1231,7 +1232,9 @@ describe('actions operation composition over SQLite', () => {
       if (cancellationAttempt.kind !== 'recorded') {
         throw new Error(`expected a cancellation attempt ${cancellationAttempt.kind}`);
       }
-      const read = await invoke(composition, agentA, actionReadContract, { actionId });
+      const read = await invoke(composition, agentA, actionReadContract, {
+        actionId,
+      });
       const listed = await invoke(composition, agentA, actionListContract, {});
 
       expect(cancelled).toMatchObject({

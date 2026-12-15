@@ -278,6 +278,7 @@ import {
   type NoLimitField,
 } from './no-limit-confirmation.js';
 import { standingAuthorizationDocument } from './standing-authorization-interrupt.js';
+import { requesterOf } from './request-requester.js';
 import {
   askConsent,
   consentOutcomeOf,
@@ -1718,6 +1719,9 @@ const secretOutputUnavailable = (runtime: CuratedRuntime): number => {
   return integrationExitCodes.rejection;
 };
 
+const credentialSecretHeading = (credentialId: string): string =>
+  `The secret for credential ${credentialId} follows. Stendar shows it this once and keeps only its SHA-256 digest, so store it now.`;
+
 const issuanceSecretShown = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,
@@ -1725,7 +1729,15 @@ const issuanceSecretShown = (
   secretOutput: SecretOutput,
 ): Effect.Effect<boolean> =>
   revealIssuanceSecret(connection, credentialId).pipe(
-    Effect.map((secret) => secret !== undefined && deliverSecret(runtime, secret, secretOutput)),
+    Effect.map(
+      (secret) =>
+        secret !== undefined &&
+        deliverSecret(
+          runtime,
+          { heading: credentialSecretHeading(credentialId), secret },
+          secretOutput,
+        ),
+    ),
   );
 
 const issuanceSecretLost = (runtime: CuratedRuntime, credentialId: string): number => {
@@ -1855,6 +1867,7 @@ const confirmAcceptanceTerms = (
   runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
   input: {
     readonly requestId: string;
+    readonly request: RecordValue;
     readonly proposal: RecordValue | undefined;
     readonly readPrompt: unknown;
     readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
@@ -1876,12 +1889,18 @@ const confirmAcceptanceTerms = (
   const parsed = ControlChangeProposalV2WireSchema.safeParse(input.proposal);
   if (!parsed.success) return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
   const proposal = parsed.data;
+  const reading = requesterOf(input.request);
+  if (reading.kind === 'invalid') {
+    return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
+  }
+  const { requester } = reading;
   switch (proposal.kind) {
     case 'create_standing_authorization':
       return Effect.map(
         confirmStandingAuthorizationAcceptance({
           requestId: input.requestId,
           proposal: input.proposal,
+          requester,
           document: proposal.document,
           stderr: runtime.stderr,
           terminal: runtime.input,
@@ -1909,9 +1928,14 @@ const confirmAcceptanceTerms = (
         requestId: input.requestId,
         proposal,
         readPrompt: input.readPrompt,
+        requester,
       });
     case 'change_valuation_settings':
-      return confirmValuationAcceptance(runtime, { requestId: input.requestId, proposal });
+      return confirmValuationAcceptance(runtime, {
+        requestId: input.requestId,
+        proposal,
+        requester,
+      });
     case 'issue_credential':
     case 'change_credential_scopes':
     case 'change_route_management_grant':
@@ -1921,6 +1945,7 @@ const confirmAcceptanceTerms = (
         requestId: input.requestId,
         proposal,
         readPrompt: input.readPrompt,
+        requester,
         disclosures: sameTermsDisclosures(input.sameTerms),
       });
   }
@@ -2079,6 +2104,7 @@ const requestsDecide = (
       }
       const confirmation = yield* confirmAcceptanceTerms(runtime, {
         requestId: command.requestId,
+        request: refreshedRequest,
         proposal,
         readPrompt: record(refreshed)?.prompt,
         confirmedNoLimit: command.confirmedNoLimit,

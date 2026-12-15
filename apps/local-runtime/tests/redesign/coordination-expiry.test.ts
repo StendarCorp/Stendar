@@ -500,6 +500,7 @@ const createGrant = async (harness: ExpiryHarness, uncertainty: GrantUncertainty
       request: {
         id: requestId,
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'financial_authority',
         proposal: { kind: 'create_standing_authorization', document: grantDocument(uncertainty) },

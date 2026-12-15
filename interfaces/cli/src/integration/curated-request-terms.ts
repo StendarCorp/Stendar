@@ -13,6 +13,7 @@ import {
   type ShownTerms,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
+import type { ShownRequester } from './request-requester.js';
 import {
   brokenRows,
   counted,
@@ -511,6 +512,7 @@ export const confirmRequestTermsAcceptance = (
     readonly requestId: string;
     readonly proposal: ShownProposal;
     readonly readPrompt: unknown;
+    readonly requester: ShownRequester;
     readonly disclosures: readonly TermsText[];
   },
 ): Effect.Effect<AcceptanceConfirmation> =>
@@ -533,6 +535,7 @@ export const confirmRequestTermsAcceptance = (
     return yield* confirmRequestAcceptance(runtime, {
       requestId: input.requestId,
       proposal: input.proposal,
+      requester: input.requester,
       ...shown,
       disclosures: input.disclosures,
       prompt: acceptancePrompt,

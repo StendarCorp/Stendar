@@ -27,6 +27,7 @@ import {
 } from './outcome-unknown.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
+import { requestedByAgent, requestedByAgentRow } from './request-requester-fixture.js';
 
 const bindingId = `con_${'b'.repeat(32)}`;
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -405,6 +406,7 @@ const createdRequest = (assignment: unknown) => ({
     recordVersion: 1,
     revisionDigest,
     decisionEpoch: 1,
+    requester: requestedByAgent,
     assignment,
   },
 });
@@ -1343,6 +1345,8 @@ describe('stendar requests decide --accept of a capability controls change', () 
         'weakRecovery: refused',
         `Binding: ${bindingId}`,
         '',
+        requestedByAgentRow,
+        '',
         liveDisclosureText,
         '',
         `${confirmationPrompt}enable`,
@@ -1451,25 +1455,26 @@ describe('stendar requests decide --accept of a capability controls change', () 
     };
   };
 
-  it('declines with no decision call on an 80x24 terminal when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed, since a row that fills all 80 columns is counted as two', async () => {
+  it('declines with no decision call on an 80x26 terminal when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed, since a row that fills all 80 columns is counted as two', async () => {
     const { deciding } = longestControls();
 
-    const result = await decide('accepted', deciding.client, 'enable\n');
+    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 26);
 
     expect(result.exitCode).toBe(2);
     expect(decisionCalls(deciding.calls)).toEqual([]);
     expect(result.stderr).toContain('The terminal is too small to show the complete terms');
   });
 
-  it('keeps the binding and every other control on one 80x25 screen when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed', async () => {
+  it('keeps the binding, the requester and every other control on one 80x27 screen when both order types, the longest margin, eight of the longest instruments, and the largest limits are proposed', async () => {
     const { deciding, instrumentIds } = longestControls();
 
-    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 25);
+    const result = await decide('accepted', deciding.client, 'enable\n', undefined, undefined, 27);
 
     expect(result.stderr).toContain(`\ninstruments: ${instrumentIds.join(',')}\n`);
     const screen = result.stderr.slice(result.stderr.indexOf('\nliveExecutionEnabled: ') + 1);
     expect(screen).toContain(`\nBinding: ${bindingId}\n`);
-    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(25);
+    expect(screen).toContain(`\n${requestedByAgentRow}\n`);
+    expect(rowsAt80Columns(screen)).toBeLessThanOrEqual(27);
     expect(decisionCalls(deciding.calls)).toEqual([
       'authority.decision.begin',
       'authority.decision.accept',

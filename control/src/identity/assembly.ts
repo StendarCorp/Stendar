@@ -116,6 +116,45 @@ export const readHumanAuthority = (
   throw new TypeError('invalid human authority record');
 };
 
+const PRINCIPAL_DISPLAY_NAME_MAXIMUM_LENGTH = 256;
+
+export interface PrincipalReference {
+  readonly kind: 'human' | 'agent' | 'automation';
+  readonly id: string;
+}
+
+export interface PrincipalSummary extends PrincipalReference {
+  readonly displayName: string | null;
+}
+
+export const readPrincipalSummary = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  principal: PrincipalReference,
+): PrincipalSummary => {
+  const row =
+    principal.kind === 'human'
+      ? access.queryRows(context, 'SELECT display_name FROM stendar_identity_humans WHERE id = ?', [
+          principal.id,
+        ])[0]
+      : access.queryRows(
+          context,
+          'SELECT display_name FROM stendar_identity_non_human_principals WHERE id = ? AND kind = ?',
+          [principal.id, principal.kind],
+        )[0];
+  const displayName = row?.display_name;
+  return {
+    kind: principal.kind,
+    id: principal.id,
+    displayName:
+      typeof displayName === 'string' &&
+      displayName.trim().length > 0 &&
+      displayName.length <= PRINCIPAL_DISPLAY_NAME_MAXIMUM_LENGTH
+        ? displayName
+        : null,
+  };
+};
+
 export const countRegisteredHumans = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,

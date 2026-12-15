@@ -5,6 +5,7 @@ import { registerCapabilityControlsCommands } from '../src/integration/curated-c
 import { readCommandSecret, typedAheadRuling } from '../src/integration/secret-input.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { holdUntilReleased } from './pty-driver.js';
+import { requestedByAgent } from './request-requester-fixture.js';
 
 const kind = process.argv[2];
 if (kind !== 'decide' && kind !== 'enable-live') {
@@ -46,6 +47,7 @@ const pendingRequest = {
   recordVersion: 1,
   revisionDigest,
   decisionEpoch: 1,
+  requester: requestedByAgent,
   assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
 };
 const proposal = {

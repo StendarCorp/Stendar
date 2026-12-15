@@ -216,6 +216,7 @@ const grantEmergency = (
       request: {
         id: controlChangeRequestId(`ccr_${grantNumber.toString(16).padStart(32, '0')}`),
         requester: { kind: 'human', id: 'human-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'execution_controls',
         proposal: { kind: 'grant_emergency_authority', capability, scope },
@@ -266,6 +267,7 @@ const createStandingGrant = async (
       request: {
         id: controlChangeRequestId(`ccr_${grantNumber.toString(16).padStart(32, '0')}`),
         requester: { kind: 'agent', id: principalId },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'financial_authority',
         proposal: { kind: 'create_standing_authorization', document },
@@ -737,6 +739,7 @@ describe('financial authority operations over the coordination programs and SQLi
           request: {
             id: controlChangeRequestId(`ccr_${'c'.repeat(32)}`),
             requester: { kind: 'human', id: 'human-1' },
+            requesterDisplayName: null,
             workspaceId: 'default',
             category: 'policy',
             proposal,
