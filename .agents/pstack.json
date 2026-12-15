@@ -7,6 +7,7 @@
   "files": ["LICENSE", "agents/poteto-agent.md", "docs/harness"],
   "exclude": [
     "skills/statechart/scripts/test",
+    "skills/statechart/scripts/lean",
     "skills/poteto-mode/scripts/watch-pr/cli.test.ts",
     "skills/poteto-mode/scripts/watch-pr/github.test.ts",
     "skills/poteto-mode/scripts/watch-pr/policy.test.ts",
@@ -106,6 +107,10 @@
         "skip adding a new test",
         "first land the focused regression path"
       ]
+    },
+    {
+      "paths": ["skills/statechart"],
+      "phrases": ["./lean/", "STATECHART_LEAN"]
     }
   ],
   "unvendored": [
