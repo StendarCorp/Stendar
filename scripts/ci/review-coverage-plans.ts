@@ -77,6 +77,7 @@ export function checkPlans(repo: string, decision: ReviewDecision, candidate?: C
       count: original.count,
       reviewed: { base: original.base, head: original.head },
       needsFixProof: requiredPrProof !== undefined,
+      fixProof: requiredPrProof,
     };
   } finally {
     rmSync(directory, { recursive: true, force: true });
