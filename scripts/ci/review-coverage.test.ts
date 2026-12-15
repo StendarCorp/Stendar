@@ -60,6 +60,7 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
   const api = (path: string, data: unknown) =>
     write(join(root, path + '.response'), JSON.stringify(data));
   const withhold = (path: string) => rmSync(join(root, path + '.response'));
+  const answerText = (path: string, text: string) => write(join(root, path + '.response'), text);
   writeFileSync(
     join(root, 'gh'),
     `#!/bin/sh
@@ -184,6 +185,9 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       ...outcome,
     };
   }
+  function running() {
+    return recordRun(9, base, { status: 'in_progress', conclusion: null });
+  }
   function publishRuns(...runs: ReturnType<typeof recordRun>[]) {
     api(history, { total_count: runs.length, workflow_runs: runs });
     const [latest] = runs;
@@ -207,9 +211,10 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     recordedAt = original,
   ) {
     write(join(root, 'review-decision.json'), JSON.stringify(decision));
+    const listed = [running(), ...newer, recordRun(3, recordedAt)] as { run_number: number }[];
     api(history, {
-      total_count: newer.length + 2,
-      workflow_runs: [...newer, recordRun(9, base, { conclusion: null }), recordRun(3, recordedAt)],
+      total_count: listed.length,
+      workflow_runs: listed.toSorted((a, b) => b.run_number - a.run_number),
     });
     upload(3, 'review-decision');
   }
@@ -314,6 +319,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     decisionFile,
     writeDecision,
     recordRun,
+    running,
     publishRuns,
     advance,
     original,
@@ -322,6 +328,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     head,
     api,
     withhold,
+    answerText,
     history,
     publish,
     publishCarry,
@@ -431,6 +438,82 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     api('commits/main', { sha: original });
     expect(refuse('admission')).toContain('Main moved');
   });
+
+  it.each([
+    [
+      'a newer row has a blank title',
+      { display_title: ' ' },
+      'a run on page 1 has no valid id, number or title',
+    ],
+    [
+      'a newer row has no branch',
+      { head_branch: null },
+      'run 4 is listed without main as its branch',
+    ],
+    [
+      'a newer row says it is unfinished yet succeeded',
+      { status: 'in_progress' },
+      'run 4 is listed with a state it cannot confirm (in_progress, success)',
+    ],
+  ])('refuses admission without selecting an older pass when %s', (_case, change, reason) => {
+    const { observe, refuse, publishRuns, recordRun, api, history, base } = fixture();
+    expect(observe('record', { REVIEW_REVIEWED_RUN: '' }).status).toBe(0);
+    publishRuns(recordRun(3, base));
+    api(history, {
+      total_count: 2,
+      workflow_runs: [recordRun(4, base, change), recordRun(3, base)],
+    });
+    const refused = refuse('admission');
+    expect(refused).toContain('Review history could not be confirmed: ' + reason);
+    expect(refused).not.toContain('No recent review decision');
+  });
+
+  it('refuses admission without selecting an older pass when the page lists fewer runs than GitHub counts', () => {
+    const { observe, refuse, publishRuns, recordRun, api, history, base } = fixture();
+    expect(observe('record', { REVIEW_REVIEWED_RUN: '' }).status).toBe(0);
+    publishRuns(recordRun(3, base));
+    api(history, { total_count: 2, workflow_runs: [recordRun(3, base)] });
+    expect(refuse('admission')).toContain(
+      'Review history could not be confirmed: page 1 lists 1 of the 2 runs GitHub counts for it',
+    );
+  });
+
+  it('keeps admission unconfirmed, not changed, when history regresses to an older run during the check', () => {
+    const { observe, refuse, publishRuns, recordRun, api, history, base } = fixture();
+    expect(observe('record', { REVIEW_REVIEWED_RUN: '' }).status).toBe(0);
+    publishRuns(recordRun(4, base), recordRun(3, base));
+    api(history + '.next', { total_count: 1, workflow_runs: [recordRun(3, base)] });
+    const refused = refuse('admission');
+    expect(refused).toContain(
+      'Review history could not be confirmed again during the check: it lists run 3 in place of decision run 4, and run 3 was not recorded after it',
+    );
+    expect(refused).not.toContain('decision changed');
+  });
+
+  it.each([
+    ['lists no decision', [], 'it lists no decision where it listed decision run 4'],
+    [
+      'lists the same run with another actor',
+      [{ actor: { login: 'someone-else' } }],
+      'it lists decision run 4 again with different details',
+    ],
+  ])(
+    'keeps admission unconfirmed, not changed, when the history %s during the check',
+    (_case, changes, fact) => {
+      const { observe, refuse, publishRuns, recordRun, api, history, base } = fixture();
+      expect(observe('record', { REVIEW_REVIEWED_RUN: '' }).status).toBe(0);
+      publishRuns(recordRun(4, base));
+      api(history + '.next', {
+        total_count: changes.length,
+        workflow_runs: changes.map((change) => recordRun(4, base, change)),
+      });
+      const refused = refuse('admission');
+      expect(refused).toContain(
+        `Review history could not be confirmed again during the check: ${fact}`,
+      );
+      expect(refused).not.toContain('decision changed');
+    },
+  );
 
   it('names the admission reason when a required check has not passed at the reviewed head', () => {
     const { observe, refuse, publish, api, head } = fixture();
@@ -634,7 +717,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     it('confirms only the newest earlier decision and waits for one still being recorded', () => {
       const { observe, refuse, publishEarlier, recordRun, original, reviewed, base } = fixture();
       const ready = { ...last, base: original, head: reviewed };
-      publishEarlier(ready, [recordRun(6, base, { conclusion: null })]);
+      publishEarlier(ready, [recordRun(6, base, { status: 'in_progress', conclusion: null })]);
       expect(refuse('record', refresh(reviewed))).toContain('still being recorded');
       publishEarlier(ready, [recordRun(5, base, { conclusion: 'failure' })]);
       const stderr = refuse('record', refresh(reviewed));
@@ -645,11 +728,53 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       expect(result.status, result.stderr).toBe(0);
     });
 
+    it.each([
+      ['a newer row has a blank title', 'has no valid id, number or title'],
+      ['an older row for this PR has a state GitHub does not use', 'state it cannot confirm'],
+      ['the page lists fewer runs than GitHub counts', 'of the 4 runs GitHub counts'],
+      ['the runs are listed oldest first', 'not in a single newest-first order'],
+    ] as const)(
+      'never treats a round as refresh-only from history it cannot confirm when %s',
+      (change, fact) => {
+        const { refuse, api, publishEarlier, recordRun, running, original, reviewed, base } =
+          fixture();
+        publishEarlier({ ...last, base: original, head: reviewed });
+        const decision = recordRun(3, original);
+        const listings = {
+          'a newer row has a blank title': [
+            running(),
+            { ...decision, id: 5, run_number: 5, display_title: ' ' },
+            decision,
+          ],
+          'an older row for this PR has a state GitHub does not use': [
+            running(),
+            decision,
+            recordRun(2, base, { conclusion: 'mystery' }),
+          ],
+          'the page lists fewer runs than GitHub counts': [running(), decision],
+          'the runs are listed oldest first': [decision, running()],
+        };
+        const runs = listings[change];
+        api(
+          'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100',
+          {
+            total_count:
+              change === 'the page lists fewer runs than GitHub counts' ? 4 : runs.length,
+            workflow_runs: runs,
+          },
+        );
+        const stderr = refuse('record', refresh(reviewed));
+        expect(stderr).toContain('Review history could not be confirmed');
+        expect(stderr).toContain(fact);
+        expect(stderr).not.toContain('not counted');
+      },
+    );
+
     it('needs an earlier decision before a round can be refresh-only', () => {
-      const { refuse, api, reviewed } = fixture();
+      const { refuse, api, running, reviewed } = fixture();
       api(
         'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100',
-        { workflow_runs: [] },
+        { total_count: 1, workflow_runs: [running()] },
       );
       expect(refuse('record', refresh(reviewed))).toContain('No earlier decision for PR 7');
     });
@@ -967,28 +1092,51 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     },
   );
 
-  it('reports history that regresses to an older run during the check as changed, keeping the selected decision and never calling it newer', () => {
+  it('keeps the decision unconfirmed when history regresses to an older run during the check, never calling it changed or newer', () => {
     const { observe, publishRuns, recordRun, api, history, base, head } = fixture();
     expect(observe('record', { ...fresh, REVIEW_ROUND: '2' }).status).toBe(0);
     publishRuns(recordRun(4, base), recordRun(3, base));
     api(history + '.next', { total_count: 1, workflow_runs: [recordRun(3, base)] });
     const result = observe('handoff');
-    expectNotReady(
-      result,
-      'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
-    );
+    expectNotReady(result, unreadableNext('decision run 4'));
     for (const text of [result.summary, result.stdout]) {
       expect(text).toContain(
-        'The review decision changed during the check: the latest decision for PR 7 is now decision run 3, not decision run 4 that was read.',
+        'The review history could not be confirmed again during the check (it lists run 3 in place of decision run 4, and run 3 was not recorded after it), so decision run 4 is no longer confirmed as the latest record.',
       );
       expect(text).toContain(
-        `recorded ${base}..${head}, decision run 4, PR CI run 2, round 2, latest decision run now 3. Next step`,
+        `recorded ${base}..${head}, decision run 4, PR CI run 2, round 2. Next step`,
       );
+      expect(text).not.toContain('latest decision run now');
       expect(text).not.toContain('newer');
     }
   });
 
-  it('never reports a different run with an older number as a newer decision', () => {
+  it.each([
+    ['another actor', { actor: { login: 'someone-else' } }],
+    ['another number', { run_number: 5 }],
+    ['another main commit', { head_sha: 'e'.repeat(40) }],
+  ])(
+    'keeps the decision unconfirmed when the history lists the same run again with %s',
+    (_case, change) => {
+      const { observe, publish, api, history, recordRun, base, head } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      api(history + '.next', { total_count: 1, workflow_runs: [recordRun(3, base, change)] });
+      const result = observe('handoff');
+      expectNotReady(result, unreadableNext('decision run 3'));
+      for (const text of [result.summary, result.stdout]) {
+        expect(text).toContain(
+          'The review history could not be confirmed again during the check (it lists decision run 3 again with different details), so decision run 3 is no longer confirmed as the latest record.',
+        );
+        expect(text).toContain(
+          `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+        );
+        expect(text).not.toContain('latest decision run now');
+      }
+    },
+  );
+
+  it('never reports a different run with an older number as a newer or changed decision', () => {
     const { observe, publish, api, history, recordRun, base, head } = fixture();
     expect(observe('record', fresh).status).toBe(0);
     publish();
@@ -997,19 +1145,36 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       workflow_runs: [recordRun(9, base, { run_number: 2 })],
     });
     const result = observe('handoff');
+    expectNotReady(result, unreadableNext('decision run 3'));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review history could not be confirmed again during the check (it lists run 9 in place of decision run 3, and run 9 was not recorded after it), so decision run 3 is no longer confirmed as the latest record.',
+      );
+      expect(text).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+      expect(text).not.toContain('latest decision run now');
+      expect(text).not.toContain('newer');
+    }
+  });
+
+  it('still reports a decision recorded after the one it read as changed', () => {
+    const { observe, publishRuns, recordRun, api, history, base, head } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publishRuns(recordRun(3, base));
+    api(history + '.next', {
+      total_count: 2,
+      workflow_runs: [recordRun(4, base), recordRun(3, base)],
+    });
+    const result = observe('handoff');
     expectNotReady(
       result,
       'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
     );
-    for (const text of [result.summary, result.stdout]) {
+    for (const text of [result.summary, result.stdout])
       expect(text).toContain(
-        'The review decision changed during the check: the latest decision for PR 7 is now decision run 9, not decision run 3 that was read.',
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1, latest decision run now 4. Next step`,
       );
-      expect(text).toContain(
-        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1, latest decision run now 9. Next step`,
-      );
-      expect(text).not.toContain('newer');
-    }
   });
 
   it('does not call a decision missing when the history has more runs than it read', () => {
@@ -1082,21 +1247,21 @@ describe('review handoff check', { timeout: 60_000 }, () => {
 
   it.each([
     [
-      'first read stops short of when the PR opened',
+      'first read lists fewer runs than GitHub counts',
       'history',
-      'The review history for PR 7 could not be read or confirmed (Review history could not be read back to when the PR opened), so it is unknown whether PR 7 has a current decision.',
+      'The review history for PR 7 could not be read or confirmed (Review history could not be confirmed: page 1 lists 5 of the 9 runs GitHub counts for it), so it is unknown whether PR 7 has a current decision.',
       'the decision run',
     ],
     [
-      'final recheck stops short of when the PR opened',
+      'final recheck lists fewer runs than GitHub counts',
       'recheck',
-      'The review history could not be confirmed again during the check (Review history could not be read back to when the PR opened), so decision run 3 is no longer confirmed as the latest record.',
+      'The review history could not be confirmed again during the check (Review history could not be confirmed: page 1 lists 5 of the 9 runs GitHub counts for it), so decision run 3 is no longer confirmed as the latest record.',
       'decision run 3',
     ],
     [
       'final recheck finds no decision',
       'empty',
-      'The review history could not be confirmed again during the check (No recent review decision from main), so decision run 3 is no longer confirmed as the latest record.',
+      'The review history could not be confirmed again during the check (it lists no decision where it listed decision run 3), so decision run 3 is no longer confirmed as the latest record.',
       'decision run 3',
     ],
   ])('gives only the neutral unconfirmed step when the %s', (_case, when, explanation, run) => {
@@ -1125,6 +1290,117 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       ])
         expect(text).not.toContain(replacement);
     }
+  });
+
+  it('gives only the neutral unconfirmed step when ten full pages never reach when the PR opened', () => {
+    const { observe, api, history, recordRun, base } = fixture();
+    for (let page = 1; page <= 10; page += 1)
+      api(history + (page === 1 ? '' : '&page=' + page), {
+        total_count: 1500,
+        workflow_runs: Array.from({ length: 100 }, (_, index) =>
+          recordRun(2000 - (page - 1) * 100 - index, base, {
+            display_title: 'Review coverage for PR 8',
+            created_at: '2026-02-01T00:00:00Z',
+          }),
+        ),
+      });
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext('the decision run'));
+    expect(result.summary).toContain(
+      'The review history for PR 7 could not be read or confirmed (Review history could not be read back to when the PR opened), so it is unknown whether PR 7 has a current decision.',
+    );
+    expect(result.summary).not.toContain('No recent review decision');
+  });
+
+  describe('never selects an older pass or reports a missing decision from history it cannot confirm', () => {
+    it.each([
+      [
+        'a newer row has a blank title',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [{ ...newer, display_title: '  ' }, older],
+        }),
+        'Review history could not be confirmed: a run on page 1 has no valid id, number or title',
+      ],
+      [
+        'a newer row has no title',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [{ ...newer, display_title: undefined }, older],
+        }),
+        'Review history could not be confirmed: a run on page 1 has no valid id, number or title',
+      ],
+      [
+        'the page lists fewer runs than GitHub counts',
+        (older: Record<string, unknown>) => ({ total_count: 2, workflow_runs: [older] }),
+        'Review history could not be confirmed: page 1 lists 1 of the 2 runs GitHub counts for it',
+      ],
+      [
+        'a newer row has no branch',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [{ ...newer, head_branch: null }, older],
+        }),
+        'Review history could not be confirmed: run 4 is listed without main as its branch',
+      ],
+      [
+        'a newer row says it is unfinished yet succeeded',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [{ ...newer, status: 'in_progress' }, older],
+        }),
+        'Review history could not be confirmed: run 4 is listed with a state it cannot confirm (in_progress, success)',
+      ],
+      [
+        'a newer row has a state GitHub does not use',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [{ ...newer, status: 'done' }, older],
+        }),
+        'Review history could not be confirmed: run 4 is listed with a state it cannot confirm (done, success)',
+      ],
+      [
+        'the runs are listed oldest first',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [older, newer],
+        }),
+        'Review history could not be confirmed: its runs are not in a single newest-first order',
+      ],
+      [
+        'an older row for this PR has a state GitHub does not use',
+        (older: Record<string, unknown>, newer: Record<string, unknown>) => ({
+          total_count: 2,
+          workflow_runs: [newer, { ...older, status: 'paused', conclusion: null }],
+        }),
+        'Review history could not be confirmed: run 3 is listed with a state it cannot confirm (paused, null)',
+      ],
+    ])('when %s', (_case, listing, reason) => {
+      const { observe, api, history, recordRun, base } = fixture();
+      expect(observe('record', fresh).status).toBe(0);
+      api(history, listing(recordRun(3, base), recordRun(4, base)));
+      const result = observe('handoff');
+      expectNotReady(result, unreadableNext('the decision run'));
+      for (const text of [result.summary, result.stdout]) {
+        expect(text).toContain(
+          `The review history for PR 7 could not be read or confirmed (${reason}), so it is unknown whether PR 7 has a current decision.`,
+        );
+        expect(text).not.toContain('No recent review decision');
+        expect(text).not.toContain('decision run 3');
+      }
+    });
+  });
+
+  it('names a history listing that is not valid JSON as the history, not the decision file', () => {
+    const { observe, answerText, history } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    answerText(history, '{"total_count": 1, "workflow_runs": [');
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext('the decision run'));
+    expect(result.summary).toContain(
+      'The review history for PR 7 could not be read or confirmed (Review history could not be confirmed: GitHub returned page 1 as text that is not valid JSON), so it is unknown whether PR 7 has a current decision.',
+    );
+    expect(result.summary).not.toContain('review-decision.json');
   });
 
   it('refuses a primary pass when the plan requires a second reviewer', () => {

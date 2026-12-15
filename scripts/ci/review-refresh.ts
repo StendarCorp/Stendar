@@ -1,33 +1,25 @@
 import { reviewedHead } from './review-coverage-plans.ts';
 import type { ReviewDecision } from './review-decision.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
-import { readDecision, recordRuns } from './review-record.ts';
-import { latestRecord } from './review-run.ts';
-import { fieldOf } from './unknown-fields.ts';
+import { earlierDecisionRun, readDecision } from './review-record.ts';
 
 const counts = 'so this round counts toward the limit. Record it with the next round number';
 
 function earlierRecord(repo: string, pullRequest: number, running: number) {
-  const earlier = recordRuns(repo, pullRequest, undefined).filter(
-    (run: unknown) => fieldOf(run, 'id') !== running,
-  );
-  const [newest] = earlier.toSorted(
-    (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
-  );
-  if (!newest)
+  const earlier = earlierDecisionRun(repo, pullRequest, running);
+  if (earlier.kind === 'none')
     throw new Error(
       `No earlier decision for PR ${pullRequest} in the recent review history, ${counts}`,
     );
-  const conclusion = fieldOf(newest, 'conclusion') ?? null;
-  if (conclusion === null)
+  if (earlier.kind === 'unfinished')
     throw new Error(
       `An earlier decision for PR ${pullRequest} is still being recorded. Wait for it to finish before recording a refresh-only round`,
     );
-  if (conclusion !== 'success')
+  if (earlier.kind === 'unsuccessful')
     throw new Error(
       `The newest earlier decision run for PR ${pullRequest} did not succeed, so no ready decision is confirmed, ${counts}`,
     );
-  return latestRecord({ workflow_runs: earlier }, repo, pullRequest);
+  return earlier.record;
 }
 
 function checkLatest(
