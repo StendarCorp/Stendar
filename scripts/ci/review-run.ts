@@ -18,7 +18,7 @@ export function queueCandidate(ref: string, base: string, head: string, run: num
   return { pullRequest: Number(match[1]), base, head, run };
 }
 
-function runIdentity(run: unknown, repo: string, event: string, path: string) {
+export function runIdentity(run: unknown, repo: string, event: string, path: string) {
   const id = fieldOf(run, 'id');
   const actor = fieldOf(fieldOf(run, 'actor'), 'login');
   if (
