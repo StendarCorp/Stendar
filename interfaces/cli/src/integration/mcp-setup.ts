@@ -447,13 +447,13 @@ const configLocations = {
 const claudeDesktopConfigFile = 'claude_desktop_config.json';
 
 const claudeDesktopWindowsFolders = [
-  'Claude Desktop on Windows reads claude_desktop_config.json from one folder, and which folder depends on its build. Find that folder before you add the entry:',
-  '1. While Claude Desktop runs, this PowerShell command shows its command line. When the line has --user-data-dir followed by a folder, Claude Desktop reads that folder:',
+  'Claude Desktop on Windows reads claude_desktop_config.json from one folder that depends on its build, and the folder alone does not prove which file it reads. Confirm the file before you add the entry:',
+  "1. List the candidate folders that exist: the folder after --user-data-dir in the running app's command line, if it has one, %LOCALAPPDATA%\\Claude-Data\\claude_<id> on Microsoft Store builds that moved their data, %APPDATA%\\Claude, and %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude on older Microsoft Store builds. While Claude Desktop runs, this PowerShell command shows its command line:",
   'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'" | Select-Object -ExpandProperty CommandLine',
-  '2. Otherwise treat each of these folders that exists as a candidate: %LOCALAPPDATA%\\Claude-Data\\claude_<id> on Microsoft Store builds that moved their data, %APPDATA%\\Claude, and %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude on older Microsoft Store builds.',
-  '3. Rule out a folder that holds a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>. Claude Desktop leaves that file in a folder it no longer reads.',
-  '4. Confirm the folder before you edit. Claude Desktop keeps its logs, such as mcp.log, in a logs folder inside the folder it reads, so those logs change while it runs. If no candidate or more than one fits, add nothing yet: start Claude Desktop, quit it, and check which logs changed.',
-  '5. Quit Claude Desktop from its icon in the system tray, because it can rewrite the file as it quits. Add the entry, start Claude Desktop again, and check that Settings > Developer lists stendar.',
+  '2. Rule out a folder that holds a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>. Claude Desktop leaves that file in a folder it no longer reads.',
+  '3. Open the local MCP servers that Claude Desktop lists: Connectors from the + button in the chat box, or Settings > Desktop app > Extensions. The file is confirmed when exactly one candidate claude_desktop_config.json names, under mcpServers, a server that the list shows.',
+  '4. If the list shows no server, or no candidate or more than one names one, the file is not confirmed: add the entry to no candidate on a guess. Try one candidate at a time instead: add the entry to that file only, start Claude Desktop, and check the list; if stendar is missing, take the entry out of that file before you try the next.',
+  '5. Quit Claude Desktop from its icon in the system tray before each edit, because it can rewrite the file as it quits. After you add the entry and start it again, stendar shows in Connectors.',
 ];
 
 const formEntries = (
