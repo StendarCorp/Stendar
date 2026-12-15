@@ -5278,7 +5278,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       told: 'No recovery-code set is active.',
     },
   ])(
-    'recovery-codes invalidate reports a lost answer with the set it pinned; after $gap, the status check it names shows the active set without a write, and the pinned follow-up invalidates nothing, says the pinned set is already invalid, and exits 2',
+    'recovery-codes invalidate, run through the source command parser over the TLS fixture, reports a lost answer with the set it pinned; after $gap, the status check it names shows the active set without a write, and the pinned follow-up invalidates nothing, says the pinned set is already invalid, and exits 2',
     async ({ after, told }) => {
       const { argv } = registryRow('recovery-codes invalidate');
       const pinned = { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 };
