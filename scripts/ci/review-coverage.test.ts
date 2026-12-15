@@ -73,7 +73,9 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     { mode: 0o700 },
   );
   function upload(id: number, name: string) {
-    const archive = execFileSync('zip', ['-q', '-', name + '.json'], { cwd: root });
+    const archive = execFileSync('zip', ['-q', '-', name + '.json'], {
+      cwd: root,
+    });
     const digest = 'sha256:' + createHash('sha256').update(archive).digest('hex');
     write(join(root, `actions/artifacts/${id}/zip.response`), archive);
     api(`actions/runs/${id}/artifacts?name=${name}`, {
@@ -130,7 +132,10 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   }
   pullRequestAt(head);
   api('rules/branches/main?per_page=100&page=1', [
-    { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci' }] } },
+    {
+      type: 'required_status_checks',
+      parameters: { required_status_checks: [{ context: 'ci' }] },
+    },
   ]);
   function checksPass(sha: string) {
     api(`commits/${sha}/status?per_page=100&page=1`, {
@@ -180,6 +185,9 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       ...outcome,
     };
   }
+  function running() {
+    return recordRun(9, base, { status: 'in_progress', conclusion: null });
+  }
   function publishRuns(...runs: ReturnType<typeof recordRun>[]) {
     api(history, { total_count: runs.length, workflow_runs: runs });
     const [latest] = runs;
@@ -197,6 +205,19 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     checksPass(refreshed);
     return { base: next, head: refreshed };
   }
+  function publishEarlier(
+    decision: Record<string, unknown>,
+    newer: unknown[] = [],
+    recordedAt = original,
+  ) {
+    write(join(root, 'review-decision.json'), JSON.stringify(decision));
+    const listed = [running(), ...newer, recordRun(3, recordedAt)] as { run_number: number }[];
+    api(history, {
+      total_count: listed.length,
+      workflow_runs: listed.toSorted((a, b) => b.run_number - a.run_number),
+    });
+    upload(3, 'review-decision');
+  }
   function queue(targetPath = 'docs/src/content/docs/reference/other.md') {
     git('switch', '--detach', base);
     const next = commit(targetPath, 'other');
@@ -206,7 +227,10 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       sha: candidate,
       parents: [{ sha: next }],
       committer: { login: 'web-flow' },
-      commit: { verification: { verified: true }, tree: { sha: git('rev-parse', 'HEAD^{tree}') } },
+      commit: {
+        verification: { verified: true },
+        tree: { sha: git('rev-parse', 'HEAD^{tree}') },
+      },
     });
     plan(5, next, candidate);
     return {
@@ -232,6 +256,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
         GITHUB_REPOSITORY: 'org/app',
         GITHUB_ACTOR: 'operator',
         GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_RUN_ID: '9',
         GITHUB_REF: 'refs/heads/main',
         GITHUB_SHA: base,
         RUNNER_TEMP: root,
@@ -284,12 +309,17 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     );
   }
   return {
+    git,
+    commit,
+    ci,
+    publishEarlier,
     observe,
     refuse,
     recorded: () => parseDecision(JSON.parse(readFileSync(decisionFile, 'utf8'))),
     decisionFile,
     writeDecision,
     recordRun,
+    running,
     publishRuns,
     advance,
     original,
@@ -335,7 +365,10 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     const { observe, refuse, publish, recorded } = fixture();
     const goAhead = 'A maintainer gave the go-ahead for this extra round';
     expect(refuse('record', { REVIEW_ROUND: '7' })).toContain('Invalid review decision');
-    const result = observe('record', { REVIEW_ROUND: '7', REVIEW_GO_AHEAD: goAhead });
+    const result = observe('record', {
+      REVIEW_ROUND: '7',
+      REVIEW_GO_AHEAD: goAhead,
+    });
     expect(result.status, result.stderr).toBe(0);
     expect(result.summary).toContain(`round 7 (${goAhead})`);
     expect(recorded()).toMatchObject({ round: 7, goAhead });
@@ -376,7 +409,10 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     ciRun(1, reviewed, 2);
     expect(refuse('record')).toContain('first attempt');
     ciRun(1, reviewed);
-    api('actions/runs/1/artifacts?name=stendar-review-plan', { total_count: 0, artifacts: [] });
+    api('actions/runs/1/artifacts?name=stendar-review-plan', {
+      total_count: 0,
+      artifacts: [],
+    });
     expect(refuse('record')).toContain('artifact');
   });
 
@@ -505,7 +541,10 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       sha: group.GROUP_HEAD,
       parents: [{ sha: group.GROUP_BASE }],
       committer: { login: 'web-flow' },
-      commit: { verification: { verified: true }, tree: { sha: 'f'.repeat(40) } },
+      commit: {
+        verification: { verified: true },
+        tree: { sha: 'f'.repeat(40) },
+      },
     });
     expect(refuse('candidate', group)).toContain(
       `The latest review decision for PR 7 covers head ${head}, but the queued PR is at ${moved}`,
@@ -531,6 +570,214 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     expect(recorded.status, recorded.stderr).toBe(0);
     publish();
     expect(refuse('candidate', { ...queue(), REVIEW_EXCEPTION })).toContain('different base');
+  });
+  describe('refresh-only rounds', () => {
+    const last = {
+      pullRequest: 7,
+      prRun: 1,
+      round: 3,
+      verdict: 'primary-ready',
+    };
+    const refresh = (refreshOf: string, fields: Record<string, string> = {}) => ({
+      REVIEW_REVIEWED_RUN: '',
+      REVIEW_ROUND: '3',
+      REVIEW_REFRESH_OF: refreshOf,
+      ...fields,
+    });
+
+    it('records a ready review of a clean merge of main at the same round, with no go-ahead', () => {
+      const { observe, publishEarlier, publish, recorded, original, reviewed, base, head } =
+        fixture();
+      publishEarlier({ ...last, base: original, head: reviewed });
+      const result = observe('record', refresh(reviewed));
+      expect(result.status, result.stderr).toBe(0);
+      const round = `round 3 (refresh-only review of ${reviewed} merged with main, not counted)`;
+      expect(result.summary).toContain(round);
+      expect(result.summary).toContain(`reviewed ${base}..${head}`);
+      expect(recorded()).toMatchObject({ round: 3, refreshOf: reviewed });
+      expect(recorded()).not.toHaveProperty('goAhead');
+      publish();
+      const admission = observe('admission');
+      expect(admission.status, admission.stderr).toBe(0);
+      expect(admission.summary).toContain(round);
+    });
+
+    it('keeps an approved extra round and its note without asking for another', () => {
+      const { observe, refuse, publishEarlier, reviewed, original } = fixture();
+      const goAhead = 'A maintainer gave the go-ahead for this extra round';
+      publishEarlier({
+        ...last,
+        round: 4,
+        goAhead,
+        base: original,
+        head: reviewed,
+      });
+      expect(
+        refuse('record', refresh(reviewed, { REVIEW_ROUND: '5', REVIEW_GO_AHEAD: goAhead })),
+      ).toContain('keeps round 4 and its go-ahead note');
+      const result = observe(
+        'record',
+        refresh(reviewed, { REVIEW_ROUND: '4', REVIEW_GO_AHEAD: goAhead }),
+      );
+      expect(result.status, result.stderr).toBe(0);
+    });
+
+    function mergeMainAgain(context: ReturnType<typeof fixture>) {
+      const { git, commit, ci, api, pullRequestAt, base, head } = context;
+      git('switch', '--detach', base);
+      const next = commit('docs/src/content/docs/reference/later.md', 'later');
+      git('switch', '--detach', head);
+      git('merge', '--no-ff', '-m', 'refresh again', next);
+      const again = git('rev-parse', 'HEAD');
+      ci(6, next, again);
+      api('commits/main', { sha: next });
+      pullRequestAt(again);
+      api(`commits/${again}/status?per_page=100&page=1`, {
+        total_count: 1,
+        statuses: [{ context: 'ci', state: 'success' }],
+      });
+      api(`commits/${again}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
+        total_count: 0,
+        check_runs: [],
+      });
+      return { GITHUB_SHA: next, REVIEW_BASE: next, REVIEW_HEAD: again, REVIEW_PR_RUN: '6' };
+    }
+
+    it('accepts several clean merges of main since the last reviewed head', () => {
+      const context = fixture();
+      const { observe, publishEarlier, original, reviewed } = context;
+      const current = mergeMainAgain(context);
+      publishEarlier({ ...last, base: original, head: reviewed });
+      const result = observe('record', refresh(reviewed, current));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.summary).toContain('not counted');
+    });
+
+    it('refreshes from the review a carried decision rests on, not from the carried head', () => {
+      const context = fixture();
+      const { observe, refuse, publishEarlier, reviewed, base, head } = context;
+      const current = mergeMainAgain(context);
+      const carry = { ...last, base, head, prRun: 2, reviewedRun: 1 };
+      publishEarlier(carry, [], base);
+      const stderr = refuse('record', refresh(head, current));
+      expect(stderr).toContain(`carries a review of head ${reviewed}, not ${head}`);
+      expect(stderr).toContain('so this round counts toward the limit');
+      const result = observe('record', refresh(reviewed, current));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.summary).toContain(`refresh-only review of ${reviewed}`);
+    });
+
+    it.each([
+      ['a commit after the merge', 'not a merge of main'],
+      ['an edit inside the merge', 'differs from a clean automatic merge'],
+      ['a merge of a commit outside main', 'not a merge of main'],
+      ['a merge of an older main only', 'does not merge the current main'],
+    ] as const)('counts a round whose head adds %s', (change, reason) => {
+      const { refuse, publishEarlier, git, commit, original, reviewed, base, head } = fixture();
+      publishEarlier({ ...last, base: original, head: reviewed });
+      let env = refresh(reviewed);
+      if (change === 'a merge of an older main only') {
+        git('switch', '--detach', base);
+        const next = commit('docs/src/content/docs/reference/later.md', 'later');
+        env = refresh(reviewed, { GITHUB_SHA: next, REVIEW_BASE: next });
+      } else {
+        git('switch', '--detach', head);
+        if (change === 'a commit after the merge')
+          commit('docs/src/content/docs/reference/demo.md', 'changed');
+        if (change === 'an edit inside the merge') {
+          writeFileSync(
+            join(git('rev-parse', '--show-toplevel'), 'docs/src/content/docs/reference/demo.md'),
+            'edited',
+          );
+          git('commit', '-qa', '--amend', '--no-edit');
+        }
+        if (change === 'a merge of a commit outside main') {
+          git('switch', '--detach', original);
+          const side = commit('docs/src/content/docs/reference/side.md', 'side');
+          git('switch', '--detach', head);
+          git('merge', '--no-ff', '-m', 'side', side);
+        }
+        env = refresh(reviewed, { REVIEW_HEAD: git('rev-parse', 'HEAD') });
+      }
+      const stderr = refuse('record', env);
+      expect(stderr).toContain(reason);
+      expect(stderr).toContain('so this round counts toward the limit');
+    });
+
+    it.each([
+      ['a hold', { verdict: 'hold' }, 'is hold, not ready'],
+      ['a different head', { head: 'c'.repeat(40) }, 'covers head ' + 'c'.repeat(40)],
+      ['a different round', { round: 2 }, 'keeps round 2'],
+    ] as const)('counts a round when the latest decision is %s', (_, change, reason) => {
+      const { refuse, publishEarlier, original, reviewed } = fixture();
+      publishEarlier({ ...last, base: original, head: reviewed, ...change });
+      expect(refuse('record', refresh(reviewed))).toContain(reason);
+    });
+
+    it('confirms only the newest earlier decision and waits for one still being recorded', () => {
+      const { observe, refuse, publishEarlier, recordRun, original, reviewed, base } = fixture();
+      const ready = { ...last, base: original, head: reviewed };
+      publishEarlier(ready, [recordRun(6, base, { status: 'in_progress', conclusion: null })]);
+      expect(refuse('record', refresh(reviewed))).toContain('still being recorded');
+      publishEarlier(ready, [recordRun(5, base, { conclusion: 'failure' })]);
+      const stderr = refuse('record', refresh(reviewed));
+      expect(stderr).toContain('newest earlier decision run for PR 7 did not succeed');
+      expect(stderr).toContain('so this round counts toward the limit');
+      publishEarlier(ready, [recordRun(2, base, { conclusion: 'failure' })]);
+      const result = observe('record', refresh(reviewed));
+      expect(result.status, result.stderr).toBe(0);
+    });
+
+    it.each([
+      ['a newer row has a blank title', 'has no valid id, number or title'],
+      ['an older row for this PR has a state GitHub does not use', 'state it cannot confirm'],
+      ['the page lists fewer runs than GitHub counts', 'of the 4 runs GitHub counts'],
+      ['the runs are listed oldest first', 'not in a single newest-first order'],
+    ] as const)(
+      'never treats a round as refresh-only from history it cannot confirm when %s',
+      (change, fact) => {
+        const { refuse, api, publishEarlier, recordRun, running, original, reviewed, base } =
+          fixture();
+        publishEarlier({ ...last, base: original, head: reviewed });
+        const decision = recordRun(3, original);
+        const listings = {
+          'a newer row has a blank title': [
+            running(),
+            { ...decision, id: 5, run_number: 5, display_title: ' ' },
+            decision,
+          ],
+          'an older row for this PR has a state GitHub does not use': [
+            running(),
+            decision,
+            recordRun(2, base, { conclusion: 'mystery' }),
+          ],
+          'the page lists fewer runs than GitHub counts': [running(), decision],
+          'the runs are listed oldest first': [decision, running()],
+        };
+        const runs = listings[change];
+        api(
+          'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100',
+          {
+            total_count:
+              change === 'the page lists fewer runs than GitHub counts' ? 4 : runs.length,
+            workflow_runs: runs,
+          },
+        );
+        const stderr = refuse('record', refresh(reviewed));
+        expect(stderr).toContain('Review history could not be confirmed');
+        expect(stderr).toContain(fact);
+        expect(stderr).not.toContain('not counted');
+      },
+    );
+
+    it('needs an earlier decision before a round can be refresh-only', () => {
+      const { refuse, api, running, reviewed } = fixture();
+      api(
+        'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100',
+        { total_count: 1, workflow_runs: [running()] },
+      );
+      expect(refuse('record', refresh(reviewed))).toContain('No earlier decision for PR 7');
+    });
   });
 });
 

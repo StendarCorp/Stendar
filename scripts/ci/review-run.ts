@@ -106,6 +106,7 @@ function newestRun(
   readPage: (page: number) => unknown,
   pullRequest: number,
   openedAt?: string,
+  skipped?: number,
 ): HistoryRun | undefined {
   const opened = openedAt === undefined ? undefined : timeOf(openedAt);
   if (openedAt !== undefined && opened === undefined)
@@ -144,8 +145,8 @@ function newestRun(
       previous = sequence;
     }
     const matching = (rows as unknown[]).filter((row) => fieldOf(row, 'display_title') === title);
-    const match = matching.at(0);
-    for (const row of matching.slice(1)) {
+    const match = matching.find((row) => fieldOf(row, 'id') !== skipped);
+    for (const row of matching.filter((row) => row !== match)) {
       const state = stateOf(row);
       if (!state.known)
         throw unconfirmed(
@@ -184,7 +185,7 @@ export type ReviewRecord = {
   readonly base: string;
 };
 
-function confirmRecord(newest: HistoryRun, repo: string): ReviewRecord {
+function confirmRow(newest: HistoryRun, repo: string) {
   const { id, sequence, row } = newest;
   const identity = runIdentity(row, repo, 'workflow_dispatch', 'review-coverage.yml');
   if (!identity || identity.id !== id) throw new Error(notSuccessful);
@@ -196,8 +197,36 @@ function confirmRecord(newest: HistoryRun, repo: string): ReviewRecord {
   const state = stateOf(row);
   if (!state.known)
     throw unconfirmed(`run ${id} is listed with a state it cannot confirm (${state.fact})`);
-  if (state.conclusion !== 'success') throw new Error(notSuccessful);
-  return { id, sequence, actor: identity.actor, base };
+  const record: ReviewRecord = { id, sequence, actor: identity.actor, base };
+  return { record, conclusion: state.conclusion };
+}
+
+function confirmRecord(newest: HistoryRun, repo: string): ReviewRecord {
+  const { record, conclusion } = confirmRow(newest, repo);
+  if (conclusion !== 'success') throw new Error(notSuccessful);
+  return record;
+}
+
+export type EarlierRun =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unfinished'; readonly id: number }
+  | { readonly kind: 'unsuccessful'; readonly id: number }
+  | { readonly kind: 'record'; readonly record: ReviewRecord };
+
+export function earlierRun(
+  readPage: (page: number) => unknown,
+  repo: string,
+  pullRequest: number,
+  running: number,
+): EarlierRun {
+  const newest = newestRun(readPage, pullRequest, undefined, running);
+  if (newest === undefined) return { kind: 'none' };
+  const { record, conclusion } = confirmRow(newest, repo);
+  if (conclusion === 'success') return { kind: 'record', record };
+  return {
+    kind: typeof conclusion === 'string' ? 'unsuccessful' : 'unfinished',
+    id: record.id,
+  };
 }
 
 export function observeRecord(

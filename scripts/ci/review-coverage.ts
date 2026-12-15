@@ -6,11 +6,13 @@ import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { githubJson } from './review-artifacts.ts';
 import {
   assessDecision,
+  describeRound,
   simulateEmergency,
   parseDecision,
   type ReviewDecision,
 } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
+import { checkRefresh } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
 import {
@@ -215,6 +217,7 @@ function dispatch() {
   if (reviewedRun && !/^[1-9]\d*$/.test(reviewedRun))
     throw new Error('Expected the original PR CI run ID');
   const goAhead = process.env.REVIEW_GO_AHEAD;
+  const refreshOf = process.env.REVIEW_REFRESH_OF;
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
@@ -227,6 +230,7 @@ function dispatch() {
       ...(reviewedRun ? { reviewedRun: Number(reviewedRun) } : {}),
       round: Number(required('REVIEW_ROUND')),
       ...(goAhead ? { goAhead } : {}),
+      ...(refreshOf ? { refreshOf } : {}),
       verdict: required('REVIEW_VERDICT'),
     }),
   };
@@ -298,6 +302,14 @@ async function observe(facts: HandoffFacts) {
   if (live) confirmComparison(facts, pullRequest, expected, live, 'when the check started');
   if (verdict === 'emergency' && candidate && candidate.base !== base)
     throw new Error('Emergency approval cannot carry to a different base');
+  if (phase === 'record' && decision.refreshOf)
+    checkRefresh(
+      process.cwd(),
+      repo,
+      decision,
+      decision.refreshOf,
+      Number(required('GITHUB_RUN_ID')),
+    );
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
@@ -347,7 +359,7 @@ async function observe(facts: HandoffFacts) {
         (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
   const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
   const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
-  return `${message}. PR ${pullRequest}, ${comparison}${queue}, round ${decision.round}${decision.goAhead ? ` (${decision.goAhead})` : ''}, required reviewers ${count}.${proof}`;
+  return `${message}. PR ${pullRequest}, ${comparison}${queue}, ${describeRound(decision)}, required reviewers ${count}.${proof}`;
 }
 
 const pair = (value: Comparison | undefined) =>

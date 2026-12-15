@@ -1,6 +1,7 @@
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { parseDecision } from './review-decision.ts';
 import {
+  earlierRun,
   latestRecord,
   observeRecord,
   UnconfirmedHistory,
@@ -23,6 +24,10 @@ const historyPage = (repo: string) => (page: number) => {
     throw error;
   }
 };
+
+export function earlierDecisionRun(repo: string, pullRequest: number, running: number) {
+  return earlierRun(historyPage(repo), repo, pullRequest, running);
+}
 
 export function currentRecord(repo: string, pullRequest: number, openedAt?: string) {
   return latestRecord(historyPage(repo), repo, pullRequest, openedAt);
