@@ -1,4 +1,5 @@
 import { githubJson, readArtifact } from './review-artifacts.ts';
+import { reviewedHead } from './review-coverage-plans.ts';
 import { parseDecision, type ReviewDecision } from './review-decision.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
 import { latestRecord } from './review-run.ts';
@@ -14,27 +15,41 @@ function earlierRecord(listing: unknown, repo: string, pullRequest: number, runn
       fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest &&
       fieldOf(run, 'id') !== running,
   );
-  if (earlier.some((run) => (fieldOf(run, 'conclusion') ?? null) === null))
-    throw new Error(
-      `An earlier decision for PR ${pullRequest} is still being recorded. Wait for it to finish before recording a refresh-only round`,
-    );
-  const recorded = earlier.filter((run) => fieldOf(run, 'conclusion') === 'success');
-  if (recorded.length === 0)
+  const [newest] = earlier.toSorted(
+    (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
+  );
+  if (!newest)
     throw new Error(
       `No earlier decision for PR ${pullRequest} in the recent review history, ${counts}`,
     );
-  return latestRecord({ workflow_runs: recorded }, repo, pullRequest);
+  const conclusion = fieldOf(newest, 'conclusion') ?? null;
+  if (conclusion === null)
+    throw new Error(
+      `An earlier decision for PR ${pullRequest} is still being recorded. Wait for it to finish before recording a refresh-only round`,
+    );
+  if (conclusion !== 'success')
+    throw new Error(
+      `The newest earlier decision run for PR ${pullRequest} did not succeed, so no ready decision is confirmed, ${counts}`,
+    );
+  return latestRecord({ workflow_runs: earlier }, repo, pullRequest);
 }
 
-function checkLatest(previous: ReviewDecision, decision: ReviewDecision, refreshOf: string) {
+function checkLatest(
+  previous: ReviewDecision,
+  reviewed: string,
+  decision: ReviewDecision,
+  refreshOf: string,
+) {
   const { pullRequest } = decision;
   if (previous.verdict !== 'primary-ready' && previous.verdict !== 'both-ready')
     throw new Error(
       `The latest decision for PR ${pullRequest} is ${previous.verdict}, not ready, ${counts}`,
     );
-  if (previous.head !== refreshOf)
+  if (reviewed !== refreshOf)
     throw new Error(
-      `The latest decision for PR ${pullRequest} covers head ${previous.head}, not ${refreshOf}, ${counts}`,
+      previous.reviewedRun === undefined
+        ? `The latest decision for PR ${pullRequest} covers head ${previous.head}, not ${refreshOf}, ${counts}`
+        : `The latest decision for PR ${pullRequest} carries a review of head ${reviewed}, not ${refreshOf}, ${counts}`,
     );
   if (previous.round !== decision.round || previous.goAhead !== decision.goAhead)
     throw new Error(
@@ -96,6 +111,8 @@ export function checkRefresh(
   const previous = parseDecision(JSON.parse(raw.toString('utf8')));
   if (previous.base !== record.base || previous.pullRequest !== pullRequest)
     throw new Error('Decision does not match the recording workflow');
-  checkLatest(previous, decision, refreshOf);
+  const reviewed =
+    previous.reviewedRun === undefined ? previous.head : reviewedHead(repo, previous.reviewedRun);
+  checkLatest(previous, reviewed, decision, refreshOf);
   checkMerges(cwd, base, head, refreshOf);
 }

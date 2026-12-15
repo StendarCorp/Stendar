@@ -1747,6 +1747,24 @@ describe('nightly and stable release contracts', () => {
     }
   });
 
+  it('passes every operator input of the review coverage observer to the recorder', () => {
+    const { on } = readYaml(
+      workflow(reviewCoverageWorkflow),
+      Schema.Struct({
+        on: Schema.Struct({ workflow_dispatch: Schema.Struct({ inputs: mapping }) }),
+      }),
+    );
+    const env = parsedWorkflow(reviewCoverageWorkflow).jobs.observe?.steps?.find(
+      (step) => step.run === 'node scripts/ci/review-coverage.ts',
+    )?.env;
+    const inputs = Object.keys(on.workflow_dispatch.inputs);
+    expect(inputs).toContain('refresh-of');
+    for (const input of inputs) {
+      const name = input === 'pull-request' ? 'PR' : input.toUpperCase().replaceAll('-', '_');
+      expect(env?.['REVIEW_' + name], input).toBe(`\${{ inputs.${input} }}`);
+    }
+  });
+
   it('stops the observer with a clear reason when the protected base lacks a script it runs', () => {
     const steps = parsedWorkflow(reviewCoverageWorkflow).jobs.observe?.steps;
     assert(steps);

@@ -160,10 +160,14 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     });
     upload(id, 'review-decision');
   }
-  function publishEarlier(decision: Record<string, unknown>, newer: unknown[] = []) {
+  function publishEarlier(
+    decision: Record<string, unknown>,
+    newer: unknown[] = [],
+    recordedAt = original,
+  ) {
     write(join(root, 'review-decision.json'), JSON.stringify(decision));
     api(history, {
-      workflow_runs: [...newer, recordRun(9, base, { conclusion: null }), recordRun(3, original)],
+      workflow_runs: [...newer, recordRun(9, base, { conclusion: null }), recordRun(3, recordedAt)],
     });
     upload(3, 'review-decision');
   }
@@ -483,20 +487,8 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       expect(result.status, result.stderr).toBe(0);
     });
 
-    it('accepts several clean merges of main since the last reviewed head', () => {
-      const {
-        observe,
-        publishEarlier,
-        git,
-        commit,
-        ci,
-        api,
-        pullRequestAt,
-        original,
-        reviewed,
-        base,
-        head,
-      } = fixture();
+    function mergeMainAgain(context: ReturnType<typeof fixture>) {
+      const { git, commit, ci, api, pullRequestAt, base, head } = context;
       git('switch', '--detach', base);
       const next = commit('docs/src/content/docs/reference/later.md', 'later');
       git('switch', '--detach', head);
@@ -513,18 +505,31 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
         total_count: 0,
         check_runs: [],
       });
+      return { GITHUB_SHA: next, REVIEW_BASE: next, REVIEW_HEAD: again, REVIEW_PR_RUN: '6' };
+    }
+
+    it('accepts several clean merges of main since the last reviewed head', () => {
+      const context = fixture();
+      const { observe, publishEarlier, original, reviewed } = context;
+      const current = mergeMainAgain(context);
       publishEarlier({ ...last, base: original, head: reviewed });
-      const result = observe(
-        'record',
-        refresh(reviewed, {
-          GITHUB_SHA: next,
-          REVIEW_BASE: next,
-          REVIEW_HEAD: again,
-          REVIEW_PR_RUN: '6',
-        }),
-      );
+      const result = observe('record', refresh(reviewed, current));
       expect(result.status, result.stderr).toBe(0);
       expect(result.summary).toContain('not counted');
+    });
+
+    it('refreshes from the review a carried decision rests on, not from the carried head', () => {
+      const context = fixture();
+      const { observe, refuse, publishEarlier, reviewed, base, head } = context;
+      const current = mergeMainAgain(context);
+      const carry = { ...last, base, head, prRun: 2, reviewedRun: 1 };
+      publishEarlier(carry, [], base);
+      const stderr = refuse('record', refresh(head, current));
+      expect(stderr).toContain(`carries a review of head ${reviewed}, not ${head}`);
+      expect(stderr).toContain('so this round counts toward the limit');
+      const result = observe('record', refresh(reviewed, current));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.summary).toContain(`refresh-only review of ${reviewed}`);
     });
 
     it.each([
@@ -574,15 +579,16 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       expect(refuse('record', refresh(reviewed))).toContain(reason);
     });
 
-    it('reads the latest finished decision and waits for one still being recorded', () => {
+    it('confirms only the newest earlier decision and waits for one still being recorded', () => {
       const { observe, refuse, publishEarlier, recordRun, original, reviewed, base } = fixture();
-      const failed = recordRun(5, base, { conclusion: 'failure' });
-      publishEarlier({ ...last, base: original, head: reviewed }, [
-        recordRun(6, base, { conclusion: null }),
-        failed,
-      ]);
+      const ready = { ...last, base: original, head: reviewed };
+      publishEarlier(ready, [recordRun(6, base, { conclusion: null })]);
       expect(refuse('record', refresh(reviewed))).toContain('still being recorded');
-      publishEarlier({ ...last, base: original, head: reviewed }, [failed]);
+      publishEarlier(ready, [recordRun(5, base, { conclusion: 'failure' })]);
+      const stderr = refuse('record', refresh(reviewed));
+      expect(stderr).toContain('newest earlier decision run for PR 7 did not succeed');
+      expect(stderr).toContain('so this round counts toward the limit');
+      publishEarlier(ready, [recordRun(2, base, { conclusion: 'failure' })]);
       const result = observe('record', refresh(reviewed));
       expect(result.status, result.stderr).toBe(0);
     });
