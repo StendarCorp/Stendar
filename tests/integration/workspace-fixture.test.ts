@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   lintAsWorkspaceFile,
+  lintWorkspaceCases,
   lintWorkspaceFixture,
   withWorkspaceFixture,
 } from '../workspace-fixture.js';
@@ -25,6 +26,27 @@ describe('integration: a lint fixture runs in a workspace copy outside the worki
     expect(control.status, control.output).toBe(1);
     expect(control.output).toContain('stored-json(one-owner)');
     expect(tests.status, tests.output).toBe(0);
+  });
+
+  it('keeps errors with their own file when linting cases with the same filename', () => {
+    const result = lintWorkspaceCases('tests', 'contract.test.ts', [
+      "it.todo('future contract');",
+      "it('checks', () => { expect(work()).toBe(1); });",
+    ]);
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.errors[0]).toContain('warn-todo');
+    expect(result.errors[1]).toBe('');
+  });
+
+  it('refuses an ignored batch and removes every case directory', () => {
+    const parent = withWorkspaceFixture({ parent: 'tests', files: {} }, dirname);
+    const before = readdirSync(parent);
+
+    expect(() => lintWorkspaceCases('tests', 'ignored.astro', [parse, parse])).toThrow(
+      'No files found to lint',
+    );
+    expect(readdirSync(parent)).toStrictEqual(before);
   });
 
   it('lints a source as the workspace file at the repository path it names, and leaves the repository file alone', () => {

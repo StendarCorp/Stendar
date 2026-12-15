@@ -15,7 +15,7 @@ import { Schema } from 'effect';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts';
-import { lintWorkspaceFixture } from '../workspace-fixture.js';
+import { lintWorkspaceCases, lintWorkspaceFixture } from '../workspace-fixture.js';
 import { matching } from '../matchers.js';
 
 const REPO_ROOT = resolve(process.cwd());
@@ -153,13 +153,28 @@ function lintRuntimeFixture(source: string) {
   return lintWorkspaceFixture({ parent: 'tests', files: { 'contract.test.ts': source } });
 }
 
-function lintCompilerFixture(body: string) {
+function runtimeCases<Fields extends unknown[]>(cases: [string, ...Fields][]) {
+  return (title: string, fixture: (...fields: Fields) => [source: string, rule: string | null]) => {
+    const rows = cases.map(([name, ...fields], index) => {
+      const [source, rule] = fixture(...fields);
+      return [name, { index, source, rule }] as const;
+    });
+    const sources = rows.map(([, row]) => row.source);
+    let batch: ReturnType<typeof lintWorkspaceCases> | undefined;
+    it.each(rows)(title, (_name, { index, rule }) => {
+      batch ??= lintWorkspaceCases('tests', 'contract.test.ts', sources);
+      expect(batch.status, batch.output).toBe(rule === null ? 0 : 1);
+      if (rule === null) expect(batch.errors[index]).toBe('');
+      else expect(batch.errors[index]).toContain(rule);
+    });
+  };
+}
+
+function compilerSource(body: string) {
   const vitestNames = ['beforeAll', 'describe']
     .filter((name) => body.includes(`${name}(`))
     .concat('it', 'expect');
-  return lintRuntimeFixture(
-    `import { ${vitestNames.join(', ')} } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nconst build = () => ts.createProgram(roots, {});\n${body}\n`,
-  );
+  return `import { ${vitestNames.join(', ')} } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\nconst build = () => ts.createProgram(roots, {});\n${body}\n`;
 }
 
 function lintTypeAwareFixture(source: string) {
@@ -171,7 +186,7 @@ function lintTypeAwareFixture(source: string) {
 }
 
 describe('integration: runtime test syntax through root lint', () => {
-  it.each([
+  runtimeCases([
     [
       'focused alias',
       `import { it as check } from 'vitest'; check.only('contract', () => { expect(work()).toBe(1); });`,
@@ -199,26 +214,6 @@ describe('integration: runtime test syntax through root lint', () => {
       'raw condition',
       `if (process.env.CI) { it('contract', () => { expect(work()).toBe(1); }); }`,
       'runtime-contract',
-    ],
-    [
-      'runtime suppression',
-      `// @ts-expect-error invalid input\nit('contract', () => { expect(work()).toBe(1); });`,
-      'suppression-policy/no-suppression',
-    ],
-    [
-      'formatter suppression',
-      `/* prettier-ignore */\nit('contract', () => { expect(work()).toBe(1); });`,
-      'suppression-policy/no-suppression',
-    ],
-    [
-      'lint suppression',
-      `// eslint-disable-next-line no-console\nit('contract', () => { expect(work()).toBe(1); });`,
-      'suppression-policy/no-suppression',
-    ],
-    [
-      'self suppression',
-      `/* oxlint-disable suppression-policy/no-suppression */\nit('contract', () => { expect(work()).toBe(1); });`,
-      'suppression in a runtime test',
     ],
     [
       'aliased options',
@@ -391,13 +386,36 @@ describe('integration: runtime test syntax through root lint', () => {
       `import { it, expect } from 'vitest';\nimport { runTool } from '../src/contract.ts';\nit('runs the tool', () => { expect(runTool({ env: { ...process.env, TOOL: 'on' } })).toBe(0); });`,
       'child-home',
     ],
+  ])('rejects %s syntax', (source, rule) => [source, rule]);
+
+  it.each([
+    [
+      'runtime suppression',
+      `// @ts-expect-error invalid input\nit('contract', () => { expect(work()).toBe(1); });`,
+      'suppression-policy/no-suppression',
+    ],
+    [
+      'formatter suppression',
+      `/* prettier-ignore */\nit('contract', () => { expect(work()).toBe(1); });`,
+      'suppression-policy/no-suppression',
+    ],
+    [
+      'lint suppression',
+      `// eslint-disable-next-line no-console\nit('contract', () => { expect(work()).toBe(1); });`,
+      'suppression-policy/no-suppression',
+    ],
+    [
+      'self suppression',
+      `/* oxlint-disable suppression-policy/no-suppression */\nit('contract', () => { expect(work()).toBe(1); });`,
+      'suppression in a runtime test',
+    ],
   ])('rejects %s syntax', (_name, source, rule) => {
     const result = lintRuntimeFixture(source);
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain(rule);
   });
 
-  it.each([
+  runtimeCases([
     [
       'a mock of a boundary the subject depends on',
       `import { it, expect, vi } from 'vitest';\nimport { work } from '../src/contract.ts';\nvi.mock('../src/clock.ts');\nit('checks contract', () => { expect(work()).toBe(1); });`,
@@ -446,10 +464,7 @@ describe('integration: runtime test syntax through root lint', () => {
       'a negated comparison between two calls',
       `import { it, expect } from 'vitest';\nimport { createToken } from '../src/contract.ts';\nit('issues a fresh token each time', () => { const first = createToken(); expect(first).not.toBe(createToken()); });`,
     ],
-  ])('accepts %s', (_name, source) => {
-    const result = lintRuntimeFixture(source);
-    expect(result.status, result.output).toBe(0);
-  });
+  ])('accepts %s', (source) => [source, null]);
 
   it('accepts matchers built through tests/matchers', () => {
     const result = lintRuntimeFixture(
@@ -535,7 +550,7 @@ describe('integration: runtime test syntax through root lint', () => {
     );
     expect(result.status, result.output).toBe(0);
   });
-  it.each([
+  runtimeCases([
     ['snapshot', `expect(value).toMatchSnapshot()`, 'no-restricted-matchers'],
     ['inline snapshot', `expect(value).toMatchInlineSnapshot()`, 'no-restricted-matchers'],
     [
@@ -548,15 +563,12 @@ describe('integration: runtime test syntax through root lint', () => {
       `await expect(value).resolves.toMatchInlineSnapshot()`,
       'no-restricted-matchers',
     ],
-  ])('rejects %s assertions', (_name, assertion, rule) => {
-    const result = lintRuntimeFixture(
-      `import { it, expect } from 'vitest';\nconst value = JSON.parse('1');\nit('checks contract', async () => { ${assertion}; });\n`,
-    );
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain(rule);
-  });
+  ])('rejects %s assertions', (assertion, rule) => [
+    `import { it, expect } from 'vitest';\nconst value = JSON.parse('1');\nit('checks contract', async () => { ${assertion}; });\n`,
+    rule,
+  ]);
 
-  it.each([
+  runtimeCases([
     [
       'a loop body',
       `import { createCli } from ${CLI_SOURCE};`,
@@ -637,15 +649,12 @@ describe('integration: runtime test syntax through root lint', () => {
       `import { createCli } from ${CLI_SOURCE};\nfunction rowMatches(name) { return createCli().name() === name; }`,
       `expect(Array.from(names, rowMatches)).toEqual([]);`,
     ],
-  ])('rejects the same CLI tree rebuilt for every row in %s', (_name, imports, body) => {
-    const result = lintRuntimeFixture(
-      `import { it, expect } from 'vitest';\n${imports}\nconst names = JSON.parse('["a","b"]');\nit('reads every row from the command tree', () => { ${body} });\n`,
-    );
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain('cli-tree-once');
-  });
+  ])('rejects the same CLI tree rebuilt for every row in %s', (imports, body) => [
+    `import { it, expect } from 'vitest';\n${imports}\nconst names = JSON.parse('["a","b"]');\nit('reads every row from the command tree', () => { ${body} });\n`,
+    'cli-tree-once',
+  ]);
 
-  it.each([
+  runtimeCases([
     [
       'a tree built once before the loop',
       `const cli = createCli(); for (const name of names) { expect(cli.name()).not.toBe(name); }`,
@@ -670,12 +679,10 @@ describe('integration: runtime test syntax through root lint', () => {
       'a tree built with dependencies that change per row',
       `for (const name of names) { expect(createCli({ releaseStamp: name }).name()).not.toBe(name); }`,
     ],
-  ])('does not flag %s', (_name, body) => {
-    const result = lintRuntimeFixture(
-      `import { it, expect } from 'vitest';\nimport { createCli } from ${CLI_SOURCE};\nconst names = JSON.parse('["a","b"]');\nit('reads rows from a command tree', () => { ${body} });\n`,
-    );
-    expect(result.status, result.output).toBe(0);
-  });
+  ])('does not flag %s', (body) => [
+    `import { it, expect } from 'vitest';\nimport { createCli } from ${CLI_SOURCE};\nconst names = JSON.parse('["a","b"]');\nit('reads rows from a command tree', () => { ${body} });\n`,
+    null,
+  ]);
 
   it('does not flag a CLI tree built inside its own it.each row', () => {
     const result = lintRuntimeFixture(
@@ -684,7 +691,7 @@ describe('integration: runtime test syntax through root lint', () => {
     expect(result.status, result.output).toBe(0);
   });
 
-  it.each([
+  runtimeCases([
     ['a default import', `import ts from 'typescript';`, `ts.createProgram(roots, {})`],
     ['a namespace import', `import * as ts from 'typescript';`, `ts.createProgram(roots, {})`],
     ['a named import', `import { createProgram } from 'typescript';`, `createProgram(roots, {})`],
@@ -713,13 +720,10 @@ describe('integration: runtime test syntax through root lint', () => {
       `import ts from 'typescript';\nconst built = ts.createProgram(roots, {});`,
       `ts.getPreEmitDiagnostics(built)`,
     ],
-  ])('rejects TypeScript compiler work inside a test through %s', (_name, imports, build) => {
-    const result = lintRuntimeFixture(
-      `import { it, expect } from 'vitest';\n${imports}\nconst roots = JSON.parse('["a.ts"]');\nit('reads the program', () => { expect(${build}).toBeTruthy(); });\n`,
-    );
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain('compiler-at-module-scope');
-  });
+  ])('rejects TypeScript compiler work inside a test through %s', (imports, build) => [
+    `import { it, expect } from 'vitest';\n${imports}\nconst roots = JSON.parse('["a.ts"]');\nit('reads the program', () => { expect(${build}).toBeTruthy(); });\n`,
+    'compiler-at-module-scope',
+  ]);
 
   it.each(['beforeAll', 'beforeEach', 'afterAll', 'afterEach'])(
     'rejects a TypeScript program built in a %s hook',
@@ -792,20 +796,19 @@ describe('integration: runtime test syntax through root lint', () => {
     expect(result.output).toContain('compiler-at-module-scope');
   });
 
-  it.each([
+  runtimeCases([
     ['a type checker', `built.getTypeChecker()`],
     ['semantic diagnostics', `built.getSemanticDiagnostics()`],
     ['declaration diagnostics', `built.getDeclarationDiagnostics()`],
     ['global diagnostics', `built.getGlobalDiagnostics()`],
-  ])('rejects %s read inside a test from a program built at module scope', (_name, read) => {
-    const result = lintCompilerFixture(
+  ])('rejects %s read inside a test from a program built at module scope', (read) => [
+    compilerSource(
       `const built = build();\nit('reads the program', () => { expect(${read}).toBeTruthy(); });`,
-    );
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain('compiler-at-module-scope');
-  });
+    ),
+    'compiler-at-module-scope',
+  ]);
 
-  it.each([
+  runtimeCases([
     [
       'an options timeout on the test',
       `it('reads the program', { timeout: 30_000 }, () => { expect(build()).toBeTruthy(); });`,
@@ -826,12 +829,12 @@ describe('integration: runtime test syntax through root lint', () => {
       'a timeout argument on the hook',
       `let built;\nbeforeAll(() => { built = build(); }, 30_000);\nit('reads the program', () => { expect(built).toBeTruthy(); });`,
     ],
-  ])('does not flag compiler work inside a test given %s of at least 30 s', (_name, body) => {
-    const result = lintCompilerFixture(body);
-    expect(result.status, result.output).toBe(0);
-  });
+  ])('does not flag compiler work inside a test given %s of at least 30 s', (body) => [
+    compilerSource(body),
+    null,
+  ]);
 
-  it.each([
+  runtimeCases([
     [
       'a test timeout under 30 s',
       `describe('the program', { timeout: 60_000 }, () => { it('reads it', { timeout: 10_000 }, () => { expect(build()).toBeTruthy(); }); });`,
@@ -848,13 +851,12 @@ describe('integration: runtime test syntax through root lint', () => {
       'a describe timeout around a hook with none',
       `describe('the program', { timeout: 60_000 }, () => { let built;\nbeforeAll(() => { built = build(); });\nit('reads it', () => { expect(built).toBeTruthy(); }); });`,
     ],
-  ])('rejects compiler work inside a test given %s', (_name, body) => {
-    const result = lintCompilerFixture(body);
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain('compiler-at-module-scope');
-  });
+  ])('rejects compiler work inside a test given %s', (body) => [
+    compilerSource(body),
+    'compiler-at-module-scope',
+  ]);
 
-  it.each([
+  runtimeCases([
     [
       'a program built at module scope',
       `const built = ts.createProgram(roots, {});\ndescribe('the program', () => { it('reads it', () => { expect(built.getRootFileNames()).toEqual(roots); }); });`,
@@ -871,12 +873,10 @@ describe('integration: runtime test syntax through root lint', () => {
       'a createProgram method of another object',
       `const compiler = { version: ts.version, createProgram: (names) => names };\ndescribe('the compiler', () => { it('reads the names', () => { expect(compiler.createProgram(roots)).toEqual(roots); }); });`,
     ],
-  ])('does not flag %s', (_name, body) => {
-    const result = lintRuntimeFixture(
-      `import { describe, it, expect } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\n${body}\n`,
-    );
-    expect(result.status, result.output).toBe(0);
-  });
+  ])('does not flag %s', (body) => [
+    `import { describe, it, expect } from 'vitest';\nimport ts from 'typescript';\nconst roots = JSON.parse('["a.ts"]');\n${body}\n`,
+    null,
+  ]);
 });
 
 describe('integration: control imports through root lint', () => {
