@@ -103,6 +103,7 @@ const fixtureReadDefinition = defineOperation({
     sharedEnvelopeRevisions: ['operation-reference.v1'],
     compatibility: { kind: 'exact' },
     execution: { kind: 'immediate' },
+    resultOutcomes: {},
     stateEffect: { kind: 'read' },
     authorityEffect: { kind: 'neither' },
     access: {
@@ -145,6 +146,7 @@ const fixtureDurableDefinition = defineOperation({
       idempotencyKey: 'required',
       callerRequestId: 'required',
     },
+    resultOutcomes: {},
     stateEffect: { kind: 'inert-create' },
     authorityEffect: { kind: 'neither' },
     access: {
@@ -589,6 +591,7 @@ export const createFixtureProtocolDispatcher = () => {
       operation: OperationReference,
       principal: VerifiedPrincipalContext = fixturePrincipal,
     ) => dispatcher.invocationExecutionShape(operation, principal),
+    invocationOutcome: dispatcher.invocationOutcome,
     invoke,
     query,
     recover,

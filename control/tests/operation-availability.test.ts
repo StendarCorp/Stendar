@@ -61,6 +61,7 @@ const contractFor = (capabilityFamily?: string) =>
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
+      resultOutcomes: {},
       stateEffect: { kind: 'read' },
       authorityEffect: { kind: 'neither' },
       access: {

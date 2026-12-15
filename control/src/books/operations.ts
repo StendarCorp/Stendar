@@ -73,6 +73,10 @@ const listContract = <Item extends z.ZodType>(
   sharedEnvelopeRevisions: ['operation-reference.v1', 'pagination.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {
+    'invalid-request': 'refused' as const,
+    listed: 'succeeded' as const,
+  },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

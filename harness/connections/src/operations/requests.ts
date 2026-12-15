@@ -142,6 +142,10 @@ export const enrollmentRequestCreateContract = {
     [...durableEnvelopes, FIELD_ISSUE_ENVELOPE_REVISION],
   ),
   execution: durableExecution,
+  resultOutcomes: {
+    accepted: 'succeeded' as const,
+    rejected: 'refused' as const,
+  },
   stateEffect: { kind: 'inert-create' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(ENROLLMENT_REQUEST_CREATE_OPERATION, 'any', 'verified', [
@@ -162,6 +166,10 @@ export const enrollmentRequestReadContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {
+    visible: 'succeeded' as const,
+    unknown: 'refused' as const,
+  },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(ENROLLMENT_REQUEST_READ_OPERATION, 'any', 'verified', [
@@ -198,6 +206,10 @@ export const enrollmentRequestListContract = {
     ['operation-reference.v1', 'pagination.v1'],
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {
+    listed: 'succeeded' as const,
+    'invalid-request': 'refused' as const,
+  },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(ENROLLMENT_REQUEST_LIST_OPERATION, 'any', 'verified', [
@@ -222,6 +234,10 @@ export const enrollmentRequestWithdrawContract = {
     durableEnvelopes,
   ),
   execution: durableExecution,
+  resultOutcomes: {
+    accepted: 'succeeded' as const,
+    rejected: 'refused' as const,
+  },
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(ENROLLMENT_REQUEST_WITHDRAW_OPERATION, 'any', 'verified', [
@@ -239,6 +255,10 @@ export const enrollmentRequestClaimContract = {
     durableEnvelopes,
   ),
   execution: durableExecution,
+  resultOutcomes: {
+    accepted: 'succeeded' as const,
+    rejected: 'refused' as const,
+  },
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(ENROLLMENT_REQUEST_DECLINE_OPERATION)),
   access: accessFor(ENROLLMENT_REQUEST_CLAIM_OPERATION, 'human', 'human-session', []),
@@ -254,6 +274,10 @@ export const enrollmentRequestDeclineContract = {
     durableEnvelopes,
   ),
   execution: durableExecution,
+  resultOutcomes: {
+    accepted: 'succeeded' as const,
+    rejected: 'refused' as const,
+  },
   stateEffect: { kind: 'human-decision' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(ENROLLMENT_REQUEST_DECLINE_OPERATION, 'human', 'human-session', []),

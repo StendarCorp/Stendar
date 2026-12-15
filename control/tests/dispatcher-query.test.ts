@@ -73,6 +73,7 @@ const contractFor = (input: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {},
   stateEffect: { kind: input.stateEffect ?? ('read' as const) },
   authorityEffect: { kind: 'neither' as const },
   access: {

@@ -45,6 +45,7 @@ const secretInputContract = (overrides: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {},
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

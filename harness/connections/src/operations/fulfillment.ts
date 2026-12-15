@@ -97,6 +97,11 @@ export const enrollmentRequestFulfillContract = {
     ['operation-reference.v1', 'durable-record-reference.v1', 'record-version.v1'],
   ),
   execution: durableExecution,
+  resultOutcomes: {
+    accepted: 'succeeded' as const,
+    failed: 'refused' as const,
+    rejected: 'refused' as const,
+  },
   stateEffect: { kind: 'authority-change' as const },
   authorityEffect: grantsReversedBy(reversedBy(CONNECTIONS_DISCONNECT_OPERATION)),
   access: {

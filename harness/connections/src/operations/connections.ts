@@ -132,6 +132,10 @@ const connectionReadContract = {
   ),
   capabilityFamily,
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {
+    visible: 'succeeded' as const,
+    unknown: 'refused' as const,
+  },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CONNECTIONS_READ_OPERATION, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
@@ -167,6 +171,10 @@ const connectionListContract = {
   ),
   capabilityFamily,
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {
+    listed: 'succeeded' as const,
+    'invalid-request': 'refused' as const,
+  },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CONNECTIONS_LIST_OPERATION, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
@@ -190,6 +198,10 @@ const connectionObserveContract = {
   ),
   capabilityFamily,
   execution: durableExecution,
+  resultOutcomes: {
+    accepted: 'succeeded' as const,
+    rejected: 'refused' as const,
+  },
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CONNECTIONS_OBSERVE_OPERATION, 'human', 'human-session', []),
@@ -213,6 +225,10 @@ const connectionDisconnectContract = {
   ),
   capabilityFamily,
   execution: durableExecution,
+  resultOutcomes: {
+    accepted: 'succeeded' as const,
+    rejected: 'refused' as const,
+  },
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(CONNECTIONS_DISCONNECT_OPERATION, 'human', 'human-session', []),

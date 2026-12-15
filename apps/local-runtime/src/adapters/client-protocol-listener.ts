@@ -50,6 +50,7 @@ import {
   type TraceCorrelation,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
+import type { InvocationOutcome } from '@stendar/control/contracts';
 import {
   AUTHENTICATION_BEGIN_METHOD,
   AUTHENTICATION_COMPLETE_METHOD,
@@ -151,6 +152,7 @@ export interface ClientProtocolListenerOptions {
     operation: OperationReference,
     principal: VerifiedPrincipalContext,
   ) => InvocationExecutionShape | undefined;
+  readonly invocationOutcome: (operationId: string, output: unknown) => InvocationOutcome;
   readonly invoke: (
     request: InvocationRequest,
     principal: VerifiedPrincipalContext,
@@ -1028,16 +1030,23 @@ const listenerRejection = (
       );
 };
 
+const resultOutcome = (
+  result: InvocationResult,
+  success: 'ok' | 'accepted',
+  outcomeOf: (output: unknown) => InvocationOutcome,
+): CallOutcome => {
+  if (result.kind !== 'normalized-result') return refused(result.code);
+  const outcome = outcomeOf(result.output);
+  return outcome.kind === 'succeeded' ? answered(success) : refused(outcome.code);
+};
+
 const invocationAnswer = (
   response: ServerResponse,
   result: InvocationResult,
-  success: 'ok' | 'accepted',
+  outcome: CallOutcome,
   responseBytes: number,
 ): AnsweredCall => ({
-  ...sentAnswer(
-    sendJson(response, 200, result, responseBytes),
-    result.kind === 'normalized-result' ? answered(success) : refused(result.code),
-  ),
+  ...sentAnswer(sendJson(response, 200, result, responseBytes), outcome),
   trace: result.trace,
 });
 
@@ -1122,17 +1131,23 @@ const answerFacilityRequest = async (
       return invocationAnswer(
         response,
         result,
-        executionShape === 'durable' ? 'accepted' : 'ok',
+        resultOutcome(result, executionShape === 'durable' ? 'accepted' : 'ok', (output) =>
+          options.invocationOutcome(parsed.request.operation.operationId, output),
+        ),
         options.responseBytes,
       );
     }
-    case 'query':
+    case 'query': {
+      const result = InvocationResultSchema.parse(await options.query(parsed.request, principal));
       return invocationAnswer(
         response,
-        InvocationResultSchema.parse(await options.query(parsed.request, principal)),
-        'ok',
+        result,
+        resultOutcome(result, 'ok', (output) =>
+          options.invocationOutcome(parsed.request.queryKind, output),
+        ),
         options.responseBytes,
       );
+    }
     case 'recover': {
       const result = RecoveryResultSchema.parse(await options.recover(parsed.request, principal));
       return {

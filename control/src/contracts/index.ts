@@ -55,9 +55,14 @@ export {
   OperationScopeSchema,
   OperationStateEffectSchema,
   POST_HANDLER_INVOCATION_REJECTION_CODES,
+  RESULT_OUTCOMES,
+  ResultKindSchema,
+  ResultOutcomeSchema,
+  ResultOutcomesSchema,
   SharedEnvelopeRevisionSchema,
   defineOperation,
   grantsReversedBy,
+  invocationOutcome,
   isPostHandlerInvocationRejectionCode,
   operationOrigin,
   recoversByIdempotencyKey,
@@ -65,6 +70,7 @@ export {
   reversedBySelf,
 } from './operation-contract.js';
 export type {
+  InvocationOutcome,
   KeyRecoveryLifecycle,
   OperationContract,
   OperationDefinition,
@@ -72,6 +78,8 @@ export type {
   OperationLifecycle,
   OperationReversal,
   PostHandlerInvocationRejectionCode,
+  ResultOutcome,
+  ResultOutcomes,
 } from './operation-contract.js';
 export {
   STABLECOIN_PARITY_WARNING_CODE,

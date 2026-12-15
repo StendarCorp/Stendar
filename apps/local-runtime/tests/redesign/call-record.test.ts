@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
 import { OperationReferenceSchema } from '@stendar/control/contracts/domain-envelopes';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
-import { issueAgent } from './exchange-lifecycle-flow.js';
+import { coinbaseConnectorId, humanInvoke, plan, sellInput } from './coinbase-exchange-fixture.js';
+import { issueAgent, M3_AGENT_SCOPES } from './exchange-lifecycle-flow.js';
 import {
   authedClient,
   authenticateHuman,
@@ -138,6 +139,51 @@ describe('the daemon call record', () => {
         ...traceOf(refused),
       },
     ]);
+  }, 180_000);
+
+  it('writes a result in which the operation refused under the code it gave, and an accepted result as accepted', async () => {
+    const daemon = await start();
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'planner', M3_AGENT_SCOPES);
+    const unknownBinding = `con_${'b'.repeat(32)}`;
+
+    const blocked = await plan(daemon, agent.credentialSecret, {
+      ...sellInput(unknownBinding),
+      executionPosture: 'live_rail',
+    });
+    const refusedRequest = await humanInvoke(
+      daemon,
+      human,
+      'connections.enrollment-request.create',
+      { kind: 'new_connection', connectorId: coinbaseConnectorId, rail: 'verification_fixture' },
+      'durable',
+    );
+    const acceptedRequest = await humanInvoke(
+      daemon,
+      human,
+      'connections.enrollment-request.create',
+      { kind: 'new_connection', connectorId: coinbaseConnectorId, rail: 'live_rail' },
+      'durable',
+    );
+
+    expect(blocked).toMatchObject({
+      kind: 'blocked',
+      blocker: { code: 'EXECUTION_BINDING_UNKNOWN' },
+    });
+    expect(refusedRequest).toMatchObject({
+      kind: 'rejected',
+      reason: 'rail_not_allowed_in_lineage',
+    });
+    expect(acceptedRequest).toMatchObject({ kind: 'accepted' });
+    await expect
+      .poll(() => invocationsOf(daemon, 'connections.enrollment-request.create'))
+      .toHaveLength(2);
+    expect(invocationsOf(daemon, 'exchange.plan').map((call) => call.outcome)).toEqual([
+      'EXECUTION_BINDING_UNKNOWN',
+    ]);
+    expect(
+      invocationsOf(daemon, 'connections.enrollment-request.create').map((call) => call.outcome),
+    ).toEqual(['rail_not_allowed_in_lineage', 'accepted']);
   }, 180_000);
 
   it('writes one line with OPERATION_UNAVAILABLE for a human session the listener refuses an unregistered operation', async () => {

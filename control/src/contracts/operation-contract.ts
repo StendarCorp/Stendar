@@ -219,6 +219,20 @@ export const recoversByIdempotencyKey = <Lifecycle extends Pick<OperationLifecyc
 ): lifecycle is Lifecycle & KeyRecoveryLifecycle =>
   lifecycle.recovery.kind === 'idempotency-binding';
 
+export const RESULT_OUTCOMES = ['succeeded', 'refused'] as const;
+export const ResultOutcomeSchema = z.enum(RESULT_OUTCOMES);
+export type ResultOutcome = z.infer<typeof ResultOutcomeSchema>;
+export const ResultKindSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9_-]*$/)
+  .max(64);
+export const ResultOutcomesSchema = z.record(ResultKindSchema, ResultOutcomeSchema);
+export type ResultOutcomes<Output = unknown> = Output extends {
+  readonly kind: infer Kind;
+}
+  ? Readonly<Record<Kind & string, ResultOutcome>>
+  : Readonly<Record<string, ResultOutcome>>;
+
 export const OperationContractBoundarySchema = z
   .object({
     operationId: OperationIdSchema,
@@ -234,6 +248,7 @@ export const OperationContractBoundarySchema = z
     authorityEffect: OperationAuthorityEffectSchema,
     access: OperationAccessSchema,
     lifecycle: OperationLifecycleSchema,
+    resultOutcomes: ResultOutcomesSchema,
     capabilityFamily: CapabilityFamilySchema.optional(),
     aliases: z.array(OperationIdSchema).optional(),
   })
@@ -308,4 +323,38 @@ export const kindsWithShape = <Kind extends string, Shape extends string>(
     throw new TypeError(`no result kind answers with the shape ${shape}`);
   }
   return [first, ...matching.slice(1)];
+};
+
+export type InvocationOutcome =
+  | { readonly kind: 'succeeded' }
+  | { readonly kind: 'refused'; readonly code: string };
+
+const RefusalCodeSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/);
+const RefusalDetailSchema = z
+  .object({
+    kind: z.string(),
+    reason: z.unknown().optional(),
+    blocker: z.object({ code: z.unknown() }).loose().optional(),
+  })
+  .loose();
+
+const refusalCode = (detail: z.infer<typeof RefusalDetailSchema>): string => {
+  const reason = RefusalCodeSchema.safeParse(detail.reason);
+  if (reason.success) return reason.data;
+  const blocker = RefusalCodeSchema.safeParse(detail.blocker?.code);
+  if (blocker.success) return blocker.data;
+  return RefusalCodeSchema.safeParse(detail.kind).success ? detail.kind : 'refused';
+};
+
+export const invocationOutcome = (
+  resultOutcomes: Readonly<Record<string, ResultOutcome>>,
+  output: unknown,
+): InvocationOutcome => {
+  if (Object.keys(resultOutcomes).length === 0) return { kind: 'succeeded' };
+  const detail = RefusalDetailSchema.safeParse(output);
+  if (!detail.success) return { kind: 'refused', code: 'OUTPUT_INVALID' };
+  return Object.hasOwn(resultOutcomes, detail.data.kind) &&
+    resultOutcomes[detail.data.kind] === 'succeeded'
+    ? { kind: 'succeeded' }
+    : { kind: 'refused', code: refusalCode(detail.data) };
 };

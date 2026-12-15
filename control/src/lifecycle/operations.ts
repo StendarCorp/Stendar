@@ -5,6 +5,7 @@ import {
   CapabilityFamilySchema,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  type ResultOutcomes,
 } from '../contracts/operation-contract.js';
 import {
   GOVERNANCE_REVIEW_OPERATION,
@@ -25,6 +26,7 @@ const readContract = <Output extends z.ZodType>(
   disclosureProfile: string,
   capabilityFamily: string,
   output: Output,
+  resultOutcomes: ResultOutcomes<z.infer<Output>>,
 ) => ({
   operationId: OperationIdSchema.parse(operationId),
   owner: 'control.lifecycle',
@@ -35,6 +37,7 @@ const readContract = <Output extends z.ZodType>(
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes,
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {
@@ -74,6 +77,7 @@ const placeholder = (
       'capability.placeholder',
       capabilityFamily,
       unavailableOutput,
+      { 'capability-unavailable': 'refused' },
     ),
     handler: () => Promise.resolve({ kind: 'capability-unavailable' as const }),
   });
@@ -136,6 +140,7 @@ export const lifecycleStatusContract = readContract(
   'lifecycle.status.summary',
   'lifecycle',
   statusOutput,
+  {},
 );
 
 export const makeLifecycleStatusOperation = (dependencies: LifecycleStatusDependencies) =>

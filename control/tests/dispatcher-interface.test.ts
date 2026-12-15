@@ -107,6 +107,7 @@ const contractFor = (input: {
   readonly output: z.ZodType;
   readonly inputBytes?: number;
   readonly outputBytes?: number;
+  readonly resultOutcomes?: Readonly<Record<string, 'succeeded' | 'refused'>>;
 }) => ({
   operationId: OperationIdSchema.parse(input.operationId),
   owner: 'control.fixture',
@@ -116,6 +117,7 @@ const contractFor = (input: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: input.resultOutcomes ?? {},
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {
@@ -736,6 +738,7 @@ describe('trusted-principal dispatcher seam', () => {
               note: z.string().optional(),
             })
             .strict(),
+          resultOutcomes: { 'recovery-codes-replaced': 'succeeded' },
         }),
         handler: async (input) => ({
           kind: 'recovery-codes-replaced' as const,
@@ -779,6 +782,7 @@ describe('trusted-principal dispatcher seam', () => {
           principalClass: 'verified',
           scopes: ['fixture.read'],
           output: z.object({ kind: z.literal('record'), value: z.string() }).strict(),
+          resultOutcomes: { record: 'succeeded' },
         }),
         handler: async () => ({ kind: 'record' as const, value: revealed }),
       }),
@@ -1478,6 +1482,7 @@ describe('trusted-principal dispatcher seam', () => {
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' as const },
       execution: { kind: 'immediate' as const },
+      resultOutcomes: { revealed: 'succeeded' as const },
       stateEffect: { kind: 'mutation' as const },
       authorityEffect: { kind: 'neither' as const },
       access: {
@@ -1589,6 +1594,7 @@ describe('trusted-principal dispatcher seam', () => {
         principalClass: 'human-session' as const,
         scopes: [],
         output,
+        resultOutcomes: { revealed: 'succeeded' },
       }),
       stateEffect: { kind: 'mutation' as const },
       access: {
@@ -1652,6 +1658,7 @@ describe('trusted-principal dispatcher seam', () => {
           principalClass: 'human-session',
           scopes: ['fixture.human'],
           output,
+          resultOutcomes: { revealed: 'succeeded' },
         }),
         handler: async () => ({ kind: 'revealed' as const, credentialId, secret }),
       }),
@@ -1691,6 +1698,7 @@ describe('trusted-principal dispatcher seam', () => {
             principalClass: 'human-session',
             scopes: [],
             output,
+            resultOutcomes: { revealed: 'succeeded' },
           }),
           stateEffect: { kind: 'mutation' as const },
           access: {

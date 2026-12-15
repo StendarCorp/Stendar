@@ -4,6 +4,7 @@ import { assert, describe, expect, it } from 'vitest';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  invocationOutcome,
   operationOrigin,
   type OperationDefinition,
 } from '@stendar/control/contracts';
@@ -60,6 +61,7 @@ const immediateRead = () =>
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
+      resultOutcomes: {},
       stateEffect: { kind: 'read' },
       authorityEffect: { kind: 'neither' },
       access: {
@@ -99,6 +101,7 @@ const durableCreate = () =>
         idempotencyKey: 'required',
         callerRequestId: 'required',
       },
+      resultOutcomes: {},
       stateEffect: { kind: 'inert-create' },
       authorityEffect: { kind: 'neither' },
       access: {
@@ -135,6 +138,21 @@ const durableCreate = () =>
     },
     handler: async (_input, _context: undefined) => ({ recordId: 'record-1' }),
   });
+
+const kindedRead = (resultOutcomes: Readonly<Record<string, 'succeeded' | 'refused'>>) => {
+  const operation = immediateRead();
+  return defineOperation({
+    contract: {
+      ...operation.contract,
+      output: z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('found'), balance: z.number() }).strict(),
+        z.object({ kind: z.literal('blocked'), reason: z.string() }).strict(),
+      ]),
+      resultOutcomes,
+    },
+    handler: async () => ({ kind: 'found' as const, balance: 1 }),
+  });
+};
 
 const expectRule = (
   operationId: string,
@@ -560,6 +578,48 @@ describe('operation registry', () => {
     ]);
   });
 
+  it('rejects an output kind that the result outcomes leave unclassified', () => {
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([kindedRead({ found: 'succeeded' })]),
+    );
+    expect(error.message).toContain('unclassified: blocked');
+  });
+
+  it('rejects a result outcome for a kind that the output never has', () => {
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([
+        kindedRead({ found: 'succeeded', blocked: 'refused', gone: 'refused' }),
+      ]),
+    );
+    expect(error.message).toContain('not an output kind: gone');
+  });
+
+  it('rejects an output whose kind is not a literal, so every result can be classified', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([
+        defineOperation({
+          contract: {
+            ...operation.contract,
+            output: z.object({ kind: z.string() }).strict(),
+          },
+          handler: async () => ({ kind: 'found' }),
+        }),
+      ]),
+    );
+    expect(error.message).toContain('must be a literal');
+  });
+
+  it('accepts result outcomes that classify exactly the output kinds', () => {
+    const registry = makeOperationRegistry([
+      kindedRead({ found: 'succeeded', blocked: 'refused' }),
+    ]);
+    expect(registry.resolve('fixture.account.read')?.contract.resultOutcomes).toEqual({
+      found: 'succeeded',
+      blocked: 'refused',
+    });
+  });
+
   it('rejects a durable operation with a bounded record wait without idempotency-binding recovery', () => {
     const operation = durableCreate();
     const error = expectRule(
@@ -695,5 +755,51 @@ describe('operation registry', () => {
     );
 
     expect(error.rule).toBe('unsupported-input-schema');
+  });
+});
+
+describe('invocation outcome', () => {
+  const outcomes = { planned: 'succeeded', blocked: 'refused', rejected: 'refused' } as const;
+
+  it('treats a result whose kind is classified as succeeded as a success', () => {
+    expect(invocationOutcome(outcomes, { kind: 'planned', planId: 'plan-1' })).toEqual({
+      kind: 'succeeded',
+    });
+  });
+
+  it('names a refusal by the reason the operation gave', () => {
+    expect(
+      invocationOutcome(outcomes, { kind: 'rejected', reason: 'rail_not_allowed_in_lineage' }),
+    ).toEqual({ kind: 'refused', code: 'rail_not_allowed_in_lineage' });
+  });
+
+  it('names a refusal by its blocker code when it gives no reason', () => {
+    expect(
+      invocationOutcome(outcomes, {
+        kind: 'blocked',
+        blocker: { code: 'EXECUTION_BINDING_UNKNOWN', message: 'unknown connection' },
+      }),
+    ).toEqual({ kind: 'refused', code: 'EXECUTION_BINDING_UNKNOWN' });
+  });
+
+  it('names a refusal by its kind when its reason is not a code', () => {
+    expect(
+      invocationOutcome(outcomes, { kind: 'rejected', reason: 'a sentence, not a code' }),
+    ).toEqual({ kind: 'refused', code: 'rejected' });
+  });
+
+  it('refuses a result whose kind no outcome classifies', () => {
+    expect(invocationOutcome(outcomes, { kind: 'surprise' })).toEqual({
+      kind: 'refused',
+      code: 'surprise',
+    });
+    expect(invocationOutcome(outcomes, { balance: 1 })).toEqual({
+      kind: 'refused',
+      code: 'OUTPUT_INVALID',
+    });
+  });
+
+  it('treats every result of an operation without result kinds as a success', () => {
+    expect(invocationOutcome({}, { balance: 1 })).toEqual({ kind: 'succeeded' });
   });
 });

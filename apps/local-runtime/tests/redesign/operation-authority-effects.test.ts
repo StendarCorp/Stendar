@@ -183,6 +183,7 @@ const constructedContract = (input: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' },
   execution: { kind: 'immediate' },
+  resultOutcomes: { done: 'succeeded' },
   stateEffect: { kind: 'mutation' },
   authorityEffect: input.authorityEffect,
   access: {

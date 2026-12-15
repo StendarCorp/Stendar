@@ -101,6 +101,11 @@ export const exchangePlanContract = {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: {
+    planned: 'succeeded' as const,
+    blocked: 'refused' as const,
+    clock_uncertain: 'refused' as const,
+  },
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {
@@ -145,6 +150,7 @@ export const exchangeQuoteReadContract = {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: { quote: 'succeeded' as const, blocked: 'refused' as const },
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

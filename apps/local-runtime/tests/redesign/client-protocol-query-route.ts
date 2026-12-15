@@ -51,7 +51,7 @@ const unserved = async (): Promise<never> => {
 
 export const withQueryRoute = async <A>(
   input: {
-    readonly dispatcher: Pick<OperationDispatcher, 'describe' | 'query'>;
+    readonly dispatcher: Pick<OperationDispatcher, 'describe' | 'invocationOutcome' | 'query'>;
     readonly credentials: ReadonlyMap<string, VerifiedPrincipalContext>;
   },
   run: (query: QueryThroughRoute) => Promise<A>,
@@ -69,6 +69,7 @@ export const withQueryRoute = async <A>(
     ceremony: unserved,
     describe: () => undefined,
     invocationExecutionShape: () => undefined,
+    invocationOutcome: input.dispatcher.invocationOutcome,
     invoke: unserved,
     ...daemonQueryFacility({ dispatcher: input.dispatcher, run: Effect.runPromise }),
     recover: unserved,
