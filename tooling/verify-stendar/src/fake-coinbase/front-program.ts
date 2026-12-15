@@ -5,7 +5,11 @@ import {
 } from '@stendar/verification-venue/coinbase';
 import { Effect } from 'effect';
 
-import { FakeCoinbaseFrontConfigurationSchema, readConfigurationFile } from './configuration.js';
+import {
+  clockDisagreement,
+  FakeCoinbaseFrontConfigurationSchema,
+  readConfigurationFile,
+} from './configuration.js';
 import { dropPrivileges } from './privilege.js';
 import { bindFakeCoinbase } from './server.js';
 
@@ -20,6 +24,12 @@ const configuration = readConfigurationFile({
   text: readFileSync(configurationPath, 'utf8'),
   path: configurationPath,
 });
+
+const disagreement = clockDisagreement({ plannedAt: configuration.plannedAt, now: Date.now() });
+if (disagreement !== undefined) {
+  process.stderr.write(`the fake Coinbase front will not start: ${disagreement}\n`);
+  process.exit(74);
+}
 
 const bound = await bindFakeCoinbase({
   bindAddress: configuration.bindAddress,

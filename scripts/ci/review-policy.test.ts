@@ -1,0 +1,463 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
+import {
+  heldReadMarginSeconds,
+  judgeWorkflow,
+  passed,
+  refused,
+  reviewPolicyFixture,
+} from './review-policy-fixture.ts';
+import type { EvidenceTime } from './emergency-evidence.ts';
+import { confirmJudged, type JudgedState } from './review-policy.ts';
+
+const hour = 60 * 60 * 1000;
+const issued = Date.parse('2026-03-02T10:00:00Z');
+const sha = (digit: string) => digit.repeat(40);
+
+const authorization = parseAuthorization({
+  version: 1,
+  repository: 'org/app',
+  workflow: emergencyWorkflow,
+  ref: 'refs/heads/main',
+  run: 40,
+  pullRequest: 7,
+  base: sha('a'),
+  head: sha('b'),
+  prRun: 2,
+  declaredActor: 'maintainer',
+  githubActor: 'operator',
+  reason: 'security',
+  reviewOutage: false,
+  incidentRecordedFirst: true,
+  issuedAt: new Date(issued).toISOString(),
+  expiresAt: new Date(issued + 4 * hour).toISOString(),
+});
+
+const judged: JudgedState = {
+  head: sha('b'),
+  merged: false,
+  main: sha('a'),
+  record: undefined,
+  emergency: 40,
+};
+
+const recorded = (id: number, sequence: number, actor = 'Stendar-Support') => ({
+  id,
+  sequence,
+  actor,
+  base: sha('a'),
+});
+
+function response(fixture: ReturnType<typeof reviewPolicyFixture>, path: string): unknown {
+  return JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
+}
+
+describe('protected review policy judge', { timeout: 120_000 }, () => {
+  it('names where the workflow definition and the judge scripts came from', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.decide('primary-ready');
+    expect(passed(fixture.admission())).toContain(
+      `Workflow .github/workflows/merge-queue.yml at ${fixture.base} defines the judge as at ${fixture.base}, and the judge scripts come from ${fixture.base}`,
+    );
+    const group = fixture.queue();
+    expect(passed(fixture.candidate(group))).toContain(
+      `Workflow ${judgeWorkflow} at ${group.candidate} defines the judge as at ${group.next}, and the judge scripts come from ${group.next}`,
+    );
+    const pinned = {
+      GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@${fixture.original}`,
+      GITHUB_WORKFLOW_SHA: fixture.original,
+    };
+    expect(passed(fixture.candidate(group, pinned))).toContain(
+      `Workflow ${judgeWorkflow} at ${fixture.original} defines the judge as at ${group.next}`,
+    );
+    const opened = fixture.spawn('scripts/ci/review-policy.ts', {
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_BASE_REF: 'main',
+      GITHUB_REF: 'refs/pull/7/merge',
+      GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/pull/7/merge`,
+      REVIEW_POLICY_SHA: fixture.base,
+    });
+    expect(passed(opened)).toContain('the judge scripts come from');
+  });
+
+  it('refuses a judge run from a proposed workflow definition', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.decide('primary-ready');
+    fixture.git('switch', '--detach', fixture.base);
+    const proposed = fixture.commit(judgeWorkflow, 'proposed judge without the policy step\n');
+    fixture.git('switch', '--detach', fixture.base);
+    const group = fixture.queue();
+    for (const [env, reason] of [
+      [
+        {
+          GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/heads/proposal`,
+          GITHUB_WORKFLOW_SHA: proposed,
+        },
+        `The workflow definition at ${proposed} differs from the protected review policy workflow`,
+      ],
+      [
+        { GITHUB_WORKFLOW_SHA: 'f'.repeat(40) },
+        'differs from the protected review policy workflow',
+      ],
+      [{ GITHUB_WORKFLOW_SHA: 'main' }, 'differs from the protected review policy workflow'],
+      [
+        { GITHUB_WORKFLOW_REF: `other/app/${judgeWorkflow}@refs/heads/main` },
+        'not from the review policy or queue workflow of org/app',
+      ],
+      [
+        { GITHUB_WORKFLOW_REF: 'org/app/.github/workflows/ci.yml@refs/heads/main' },
+        'not from the review policy or queue workflow of org/app',
+      ],
+      [{ GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}` }, 'not from the review policy'],
+    ] as const) {
+      expect(refused(fixture.admission(env))).toContain(reason);
+      expect(refused(fixture.candidate(group, env))).toContain(reason);
+    }
+    const opened = fixture.spawn('scripts/ci/review-policy.ts', {
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_BASE_REF: 'main',
+      GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/pull/7/merge`,
+      GITHUB_WORKFLOW_SHA: proposed,
+      REVIEW_POLICY_SHA: fixture.base,
+    });
+    expect(refused(opened)).toContain('A proposed definition cannot judge its own change');
+  });
+
+  it('binds coverage to the evidence it judged', () => {
+    const changed = (fixture: ReturnType<typeof reviewPolicyFixture>, reason: string) => {
+      expect(refused(fixture.admission())).toContain(reason);
+    };
+
+    const held = reviewPolicyFixture();
+    held.emergency();
+    held.decide('hold');
+    const hold = response(held, held.pilotHistory);
+    held.api(held.pilotHistory, { total_count: 0, workflow_runs: [] });
+    held.later(held.pilotHistory, hold);
+    changed(held, 'Review decision changed during comparison. A new decision, including a hold');
+
+    const replaced = reviewPolicyFixture();
+    replaced.decide('primary-ready');
+    const first = response(replaced, replaced.pilotHistory);
+    replaced.decide('hold', replaced.head, 4);
+    const holdLater = response(replaced, replaced.pilotHistory);
+    replaced.api(replaced.pilotHistory, first);
+    replaced.later(replaced.pilotHistory, holdLater);
+    changed(replaced, 'Review decision changed during comparison');
+
+    const relisted = reviewPolicyFixture();
+    relisted.decide('primary-ready');
+    const judgedListing = response(relisted, relisted.pilotHistory) as {
+      workflow_runs: Record<string, unknown>[];
+    };
+    relisted.later(relisted.pilotHistory, {
+      ...judgedListing,
+      workflow_runs: judgedListing.workflow_runs.map((run) =>
+        run.display_title === 'Review coverage for PR 7'
+          ? { ...run, actor: { login: 'someone-else' } }
+          : run,
+      ),
+    });
+    const relistedOutcome = refused(relisted.admission());
+    expect(relistedOutcome).toContain(
+      'Review history could not be confirmed again during the review policy checks: it lists decision run 3 again with different details',
+    );
+    expect(relistedOutcome).not.toContain('Review decision changed');
+
+    const vanished = reviewPolicyFixture();
+    vanished.decide('primary-ready');
+    vanished.later(vanished.pilotHistory, { total_count: 0, workflow_runs: [] });
+    const vanishedOutcome = refused(vanished.admission());
+    expect(vanishedOutcome).toContain(
+      'Review history could not be confirmed again during the review policy checks: it lists no decision where it listed decision run 3',
+    );
+    expect(vanishedOutcome).not.toContain('Emergency exception for PR 7');
+
+    const renewed = reviewPolicyFixture();
+    renewed.emergency();
+    const runs = response(renewed, renewed.emergencyHistory);
+    const [run] = Array.isArray((runs as { workflow_runs?: unknown }).workflow_runs)
+      ? (runs as { workflow_runs: Record<string, unknown>[] }).workflow_runs
+      : [];
+    renewed.later(renewed.emergencyHistory, {
+      workflow_runs: [run, { ...run, id: 41, run_number: 41 }],
+    });
+    changed(renewed, 'Emergency exception changed during comparison');
+
+    for (const [ineligible, reason] of [
+      [{ run_attempt: 2 }, 'Emergency run 40 was rerun'],
+      [{ conclusion: 'failure' }, 'Emergency run 40 did not complete successfully'],
+      [{ head_branch: 'copy-of-main' }, 'Emergency run 40 ran from copy-of-main'],
+    ] as const) {
+      const lapsed = reviewPolicyFixture();
+      lapsed.emergency();
+      const listed = response(lapsed, lapsed.emergencyHistory) as {
+        workflow_runs: Record<string, unknown>[];
+      };
+      lapsed.later(lapsed.emergencyHistory, {
+        workflow_runs: listed.workflow_runs.map((run) => ({ ...run, ...ineligible })),
+      });
+      const outcome = refused(lapsed.admission());
+      expect(outcome).toContain(reason);
+      expect(outcome).not.toContain('Emergency exception for PR 7');
+    }
+
+    const expired = reviewPolicyFixture();
+    expired.decide('primary-ready');
+    const artifacts = 'actions/runs/3/artifacts?name=review-decision';
+    const listing = response(expired, artifacts) as { artifacts: Record<string, unknown>[] };
+    expired.later(artifacts, {
+      ...listing,
+      artifacts: listing.artifacts.map((artifact) => ({ ...artifact, expired: true })),
+    });
+    const lapsedRecord = refused(expired.admission());
+    expect(lapsedRecord).toContain('Invalid or expired review-decision artifact for run 3');
+    expect(lapsedRecord).not.toContain('Primary review reported ready');
+
+    for (const path of ['emergency', 'reviewed'] as const) {
+      const moved = reviewPolicyFixture();
+      if (path === 'emergency') moved.emergency();
+      else moved.decide('primary-ready');
+      const pull = response(moved, 'pulls/7');
+      moved.later('pulls/7', pull, {
+        ...(pull as Record<string, unknown>),
+        head: { sha: moved.reviewed, repo: { id: 1, full_name: 'org/app' } },
+      });
+      changed(moved, `The PR moved from ${moved.head} to ${moved.reviewed}`);
+
+      const merged = reviewPolicyFixture();
+      if (path === 'emergency') merged.emergency();
+      else merged.decide('primary-ready');
+      const open = response(merged, 'pulls/7');
+      merged.later('pulls/7', open, { ...(open as Record<string, unknown>), merged: true });
+      changed(merged, 'The PR merged during the review policy checks');
+
+      const advanced = reviewPolicyFixture();
+      if (path === 'emergency') advanced.emergency();
+      else advanced.decide('primary-ready');
+      advanced.later('commits/main', { sha: advanced.original });
+      changed(advanced, 'Main moved during review policy checks');
+    }
+  });
+
+  it('classifies the final evaluation from the same history read it confirmed', () => {
+    for (const path of ['reviewed', 'emergency'] as const) {
+      const fixture = reviewPolicyFixture();
+      if (path === 'emergency') fixture.emergency();
+      fixture.decide('primary-ready');
+      const listing = response(fixture, fixture.pilotHistory);
+      fixture.later(fixture.pilotHistory, listing, { total_count: 0, workflow_runs: [] });
+      const outcome = passed(fixture.admission());
+      expect(outcome).toContain('Primary review reported ready');
+      expect(outcome).not.toContain('No review decision is recorded');
+      expect(outcome).not.toContain('Emergency exception for PR 7');
+    }
+  });
+
+  it('reads review history back to when the PR opened before it trusts an exception', () => {
+    const opened = '2026-03-01T00:00:00Z';
+    const others = (page: number, createdAt?: string) => ({
+      total_count: 1500,
+      workflow_runs: Array.from({ length: 100 }, (_, index) => ({
+        id: 5000 - (page - 1) * 100 - index,
+        run_number: 2000 - (page - 1) * 100 - index,
+        display_title: 'Review coverage for PR 8',
+        ...(createdAt === undefined ? {} : { created_at: createdAt }),
+      })),
+    });
+    const listing = (fixture: ReturnType<typeof reviewPolicyFixture>) => {
+      const pull = response(fixture, 'pulls/7');
+      fixture.api('pulls/7', { ...(pull as Record<string, unknown>), created_at: opened });
+    };
+
+    const held = reviewPolicyFixture();
+    held.emergency();
+    held.decide('hold');
+    listing(held);
+    const [hold] = (response(held, held.pilotHistory) as { workflow_runs: unknown[] })
+      .workflow_runs as Record<string, unknown>[];
+    held.api(held.pilotHistory, others(1, '2026-03-02T00:00:00Z'));
+    const secondPage = others(2, '2026-03-02T00:00:00Z');
+    held.api(held.pilotHistory + '&page=2', {
+      ...secondPage,
+      workflow_runs: [{ ...hold, run_number: 1900 }, ...secondPage.workflow_runs.slice(1)],
+    });
+    expect(refused(held.admission())).toContain(
+      'Review of PR 7 is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it',
+    );
+
+    const older = reviewPolicyFixture();
+    older.emergency();
+    listing(older);
+    older.api(older.pilotHistory, others(1, '2026-02-28T00:00:00Z'));
+    expect(passed(older.admission())).toContain('Emergency exception for PR 7');
+
+    const endless = reviewPolicyFixture();
+    endless.emergency();
+    listing(endless);
+    for (let page = 1; page <= 10; page += 1)
+      endless.api(endless.pilotHistory + (page === 1 ? '' : '&page=' + page), others(page));
+    expect(refused(endless.admission())).toContain(
+      'Review history could not be read back to when PR 7 opened',
+    );
+
+    const capped = reviewPolicyFixture();
+    capped.emergency();
+    listing(capped);
+    capped.api(capped.pilotHistory, others(1));
+    capped.api(capped.pilotHistory + '&page=2', { total_count: 1500, workflow_runs: [] });
+    expect(refused(capped.admission())).toContain(
+      'Review history could not be confirmed: page 2 lists 0 of the 100 runs GitHub counts for it',
+    );
+
+    const uncounted = reviewPolicyFixture();
+    uncounted.emergency();
+    listing(uncounted);
+    uncounted.api(uncounted.pilotHistory, others(1));
+    uncounted.api(uncounted.pilotHistory + '&page=2', { workflow_runs: [] });
+    expect(refused(uncounted.admission())).toContain(
+      'Review history could not be confirmed: GitHub returned page 2 without its runs and their count',
+    );
+  });
+
+  it.each([
+    [
+      'a newer row has a blank title',
+      { display_title: ' ' },
+      'a run on page 1 has no valid id, number or title',
+    ],
+    ['a newer row has no branch', { head_branch: null }, 'is listed without main as its branch'],
+    [
+      'a newer row says it is unfinished yet succeeded',
+      { status: 'in_progress', conclusion: 'success' },
+      'is listed with a state it cannot confirm (in_progress, success)',
+    ],
+  ])(
+    'never falls back to an emergency exception or an older pass when %s',
+    (_case, change, reason) => {
+      const fixture = reviewPolicyFixture();
+      fixture.emergency();
+      fixture.decide('primary-ready');
+      const listed = response(fixture, fixture.pilotHistory) as {
+        workflow_runs: Record<string, unknown>[];
+      };
+      const [pass] = listed.workflow_runs as [Record<string, unknown>];
+      fixture.api(fixture.pilotHistory, {
+        total_count: 2,
+        workflow_runs: [
+          {
+            ...pass,
+            ...change,
+            id: Number(pass.id) + 1,
+            run_number: Number(pass.run_number) + 1,
+          },
+          pass,
+        ],
+      });
+      const result = refused(fixture.admission());
+      expect(result).toContain('Review history could not be confirmed: ');
+      expect(result).toContain(reason);
+      expect(result).not.toContain('Emergency exception for PR 7');
+    },
+  );
+
+  it('checks the deadline and identity again before it reports coverage', () => {
+    const readAt = (time: number) => time as EvidenceTime;
+    expect(() =>
+      confirmJudged(judged, judged, authorization, readAt(issued + 4 * hour - 1)),
+    ).not.toThrow();
+    expect(() => confirmJudged(judged, judged, authorization, readAt(issued + 4 * hour))).toThrow(
+      'four hours after it was issued',
+    );
+    expect(() => confirmJudged(judged, judged, authorization, readAt(issued - 1))).toThrow(
+      'expired',
+    );
+    for (const [current, reason] of [
+      [{ ...judged, emergency: 41 }, 'Emergency exception changed'],
+      [{ ...judged, emergency: undefined }, 'Emergency exception changed'],
+      [{ ...judged, record: recorded(3, 3) }, 'Review decision changed'],
+      [{ ...judged, head: sha('c') }, 'The PR moved'],
+      [{ ...judged, merged: true }, 'The PR merged'],
+      [{ ...judged, main: sha('c') }, 'Main moved'],
+    ] as const)
+      expect(() => confirmJudged(judged, current, authorization, readAt(issued + hour))).toThrow(
+        reason,
+      );
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
+    expect(() =>
+      confirmJudged(queued, { ...queued, main: sha('c'), emergency: 41 }, undefined, readAt(0)),
+    ).not.toThrow();
+  });
+
+  it.each([
+    [
+      'the decision it judged disappears',
+      undefined,
+      'it lists no decision where it listed decision run 3',
+    ],
+    [
+      'the decision it judged comes back with another actor',
+      recorded(3, 3, 'someone-else'),
+      'it lists decision run 3 again with different details',
+    ],
+    [
+      'the decision it judged comes back with another number',
+      recorded(3, 4),
+      'it lists decision run 3 again with different details',
+    ],
+    [
+      'an older run takes the place of the decision it judged',
+      recorded(2, 2),
+      'it lists run 2 in place of decision run 3, and run 2 was not recorded after it',
+    ],
+  ])('stops as unconfirmed, not as a new decision, when %s', (_case, record, fact) => {
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
+    const stop = () => confirmJudged(queued, { ...queued, record }, undefined, 0 as EvidenceTime);
+    expect(stop).toThrow(
+      `Review history could not be confirmed again during the review policy checks: ${fact}`,
+    );
+    expect(stop).not.toThrow('Review decision changed');
+  });
+
+  it('still reports a decision recorded after the one it judged as a new decision', () => {
+    const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
+    expect(() =>
+      confirmJudged(queued, { ...queued, record: recorded(9, 4) }, undefined, 0 as EvidenceTime),
+    ).toThrow('Review decision changed during comparison');
+  });
+
+  it('refuses an exception that expires while the last evidence is read', () => {
+    const lapsing = reviewPolicyFixture();
+    const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + heldReadMarginSeconds;
+    lapsing.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
+    const lastRead = lapsing.waitBefore(
+      'actions/artifacts/40/zip',
+      0,
+      issuedSeconds + 4 * 60 * 60 + 1,
+    );
+    const outcome = refused(lapsing.admission());
+    expect(lastRead()).toBe(true);
+    expect(lastRead.startedAt()).toHaveLength(1);
+    const [stalled] = lastRead.startedAt();
+    expect(stalled).toBeLessThan(issuedSeconds + 4 * 60 * 60);
+    expect(outcome).toContain('four hours after it was issued');
+    expect(outcome).not.toContain('Emergency exception for PR 7');
+  });
+
+  it('carries a review to a later queue base but never an emergency', () => {
+    const reviewed = reviewPolicyFixture();
+    reviewed.decide('primary-ready');
+    const carried = reviewed.queue({ advance: true });
+    expect(passed(reviewed.candidate(carried))).toContain(
+      `Primary review reported ready. PR 7, current ${carried.next}..${reviewed.head}`,
+    );
+    const exact = reviewPolicyFixture();
+    exact.emergency();
+    expect(refused(exact.candidate(exact.queue({ advance: true })))).toContain(
+      'A changed base ends the exception',
+    );
+    expect(passed(exact.candidate(exact.queue()))).toContain('Emergency exception for PR 7');
+  });
+});

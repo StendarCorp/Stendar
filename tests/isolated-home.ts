@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
+import { anchorTestClock } from './test-clock-option.ts';
 
 export const isolatedHomeSetup = fileURLToPath(import.meta.url);
 
@@ -141,7 +142,26 @@ export const isolateHome = (
   };
 };
 
-export default async function setup(project: Pick<TestProject, 'provide'>): Promise<() => void> {
+export const testClockProjectProblem = (config: {
+  readonly pool: string;
+  readonly env?: Readonly<Record<string, unknown>> | undefined;
+}): string | undefined => {
+  if (config.pool !== 'forks') {
+    return `This Vitest project runs its tests in the ${config.pool} pool, which starts no process of its own for them, so they would read the real clock instead of the test clock. Use the forks pool.`;
+  }
+  if (config.env !== undefined && Object.hasOwn(config.env, 'NODE_OPTIONS')) {
+    return 'This Vitest project sets NODE_OPTIONS in test.env, which replaces the Node options that start each test process on the test clock. Pass Node flags through test.execArgv instead.';
+  }
+  return undefined;
+};
+
+export default async function setup(
+  project: Pick<TestProject, 'provide' | 'config'>,
+): Promise<() => void> {
+  const problem = testClockProjectProblem(project.config);
+  if (problem !== undefined) {
+    throw new Error(problem);
+  }
   const { SYSTEM_INSTALLATION } = await import('../control/src/lifecycle/system-installation.ts');
   const { home, restore } = isolateHome(process.env, {
     platform: process.platform,
@@ -154,6 +174,10 @@ export default async function setup(project: Pick<TestProject, 'provide'>): Prom
       }
     },
   });
+  const restoreClock = anchorTestClock(process.env);
   project.provide('isolatedHome', home);
-  return restore;
+  return () => {
+    restoreClock();
+    restore();
+  };
 }

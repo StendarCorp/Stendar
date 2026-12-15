@@ -66,7 +66,6 @@ export const createIssuance = (
         principalKind: 'agent',
         displayName: label,
         scopes: [...scopes],
-        expiresAt: '2027-01-01T00:00:00.000Z',
       },
     },
     `create-${label}`,

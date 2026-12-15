@@ -207,10 +207,13 @@ See [Financial controls](/guides/financial-controls/) for each command and what 
 ## Manage recovery codes
 
 ```bash
+stendar recovery-codes show
 stendar recovery-codes replace
-stendar recovery-codes invalidate
+stendar recovery-codes invalidate --set <set-id>
 stendar recover
 ```
+
+`stendar recovery-codes show` prints the active set's ID, version and remaining code count, and changes nothing. With no active set, it prints `active: null`. `stendar recovery-codes invalidate` invalidates whichever set is active when it runs. With `--set <set-id>`, it invalidates that set only if it is still the active set. When it is not, or no set is active, the command changes nothing, prints `not-active` with the active set's ID or `null`, says that the named set is already invalid, and exits `2`.
 
 Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
 
@@ -420,13 +423,13 @@ Some commands name their own check or carry an ID:
 - `stendar exchange propose` names `stendar actions list` the same way, and `stendar connections add coinbase` names `stendar connections requests`. A plan makes at most one action, so for `stendar exchange propose` stderr warns instead against storing a new plan for the same trade while the proposal may still complete.
 - `stendar requests decide`, `stendar connections fulfill` and `stendar connections decline` carry the request ID they acted on in `requestId`, and stderr names it.
 - `stendar recover` carries its attempt ID and names `stendar recover --receipt` as the check when it kept the client key.
+- `stendar recovery-codes invalidate` names the set ID and version it asked to invalidate and `stendar recovery-codes show` as the check. If that shows the same set, invalidate it with `stendar recovery-codes invalidate --set <set-id>`, which acts only on that set. If it shows no set or another set, the named set is already invalid. Do not run `stendar recovery-codes invalidate` without `--set` to find out, because after a replace it invalidates the new set.
 - `stendar connections add coinbase` carries the enrollment request ID it created in `requestId` when a later step loses its answer, and stderr names `stendar connections fulfill <request-id>` to finish it.
 
 Stderr says to run the command again only when a second run cannot make the change twice. A second run of each of these commands does this:
 
 - `stendar audit export` writes another export file and changes no authority.
 - `stendar recovery-codes replace` replaces the set again, so you end with a set you have seen.
-- `stendar recovery-codes invalidate` leaves the set invalid.
 - `stendar emergency self-stop` enables or disables self-stop for the same principal again, so the setting ends as you asked.
 - `stendar emergency revoke-authority` changes nothing once the grant is revoked and answers `none_active`.
 - `stendar recover` with the same recovery code cannot recover twice, because the first recovery used up the code.

@@ -34,6 +34,7 @@ import {
   type ResolvedProviderAddress,
 } from '../../src/adapters/provider-http-transport.js';
 import { matching } from '../../../../tests/matchers.js';
+import { systemNow } from '../../../../tests/test-clock.js';
 
 const CREDENTIAL_HOST = 'stendar.localhost';
 const MARKET_HOST = 'market.stendar.localhost';
@@ -77,7 +78,7 @@ const tlsIdentity = async (): Promise<TlsIdentity> => {
     await encodeInstallationCertificate({
       installationId: 'provider-transport-test',
       publicKeyPem: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-      notBefore: new Date(Date.now() - DAY_MILLISECONDS),
+      notBefore: new Date(systemNow() - DAY_MILLISECONDS),
       serial: Uint8Array.from([5, 9, 7]),
       sign: async (payload) => new Uint8Array(sign('sha256', payload, pair.privateKey)),
     }),
@@ -1615,8 +1616,8 @@ const selfSignedIdentity = (dnsName: string): TlsIdentity => {
     name,
     der(
       0x30,
-      derUtcTime(new Date(Date.now() - DAY_MILLISECONDS)),
-      derUtcTime(new Date(Date.now() + DAY_MILLISECONDS)),
+      derUtcTime(new Date(systemNow() - DAY_MILLISECONDS)),
+      derUtcTime(new Date(systemNow() + DAY_MILLISECONDS)),
     ),
     name,
     pair.publicKey.export({ type: 'spki', format: 'der' }),

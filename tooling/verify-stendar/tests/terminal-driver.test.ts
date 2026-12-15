@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { requireLane } from '../../../tests/applicability.js';
+import { systemNow } from '../../../tests/test-clock.js';
 import {
   sampledProcess,
   sleepingProcessReads,
@@ -507,7 +508,7 @@ process.stdin.on('data', () => setInterval(() => undefined, 1_000));
         exitTimeoutMs: 500,
       }),
     ).rejects.toThrow('terminal command did not exit within 500 ms of its last step');
-    expect(Date.now() - statSync(prompting).mtimeMs).toBeLessThan(5_000);
+    expect(systemNow() - statSync(prompting).mtimeMs).toBeLessThan(5_000);
   });
 
   it('refuses typed input that contains a control character before it starts the command', async () => {
@@ -582,7 +583,7 @@ process.stdin.on('data', () => setInterval(() => undefined, 1_000));
         exitTimeoutMs: 300,
       }),
     ).rejects.toThrow('terminal command did not exit within 300 ms of its last step');
-    expect(Date.now() - statSync(pidFile).mtimeMs).toBeLessThan(300 + terminationGraceMs + 3_000);
+    expect(systemNow() - statSync(pidFile).mtimeMs).toBeLessThan(300 + terminationGraceMs + 3_000);
     expect(await exitedWithin(pidFile, 1_000)).toBe(true);
   });
 
@@ -626,7 +627,7 @@ process.stdin.on('data', () => setInterval(() => undefined, 1_000));
         exitTimeoutMs: 300,
       }),
     ).rejects.toThrow('terminal command did not exit within 300 ms of its last step');
-    expect(Date.now() - statSync(pidFile).mtimeMs).toBeLessThan(
+    expect(systemNow() - statSync(pidFile).mtimeMs).toBeLessThan(
       300 + 2 * terminationGraceMs + 3_000,
     );
     expect(processRunning(Number(readFileSync(pidFile, 'utf8')))).toBe(true);

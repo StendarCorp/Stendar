@@ -35,12 +35,14 @@ import type {
   WaitResult,
 } from '@stendar/client-protocol';
 
+const fixtureExpiry = new Date(Date.now() + 365 * 86_400_000).toISOString();
+
 export const fixturePrincipal = NonHumanCredentialPrincipalContextSchema.parse({
   kind: 'non-human-credential',
   principalId: 'fixture-principal',
   principalKind: 'agent',
   credentialId: 'fixture-credential',
-  expiresAt: '2027-09-20T00:00:00.000Z',
+  expiresAt: fixtureExpiry,
   revocationVersion: 1,
   workspaceId: 'fixture-workspace',
   scopes: ['fixture.read', 'fixture.create'],
@@ -51,7 +53,7 @@ export const otherFixturePrincipal = NonHumanCredentialPrincipalContextSchema.pa
   principalId: 'other-principal',
   principalKind: 'agent',
   credentialId: 'other-credential',
-  expiresAt: '2027-09-20T00:00:00.000Z',
+  expiresAt: fixtureExpiry,
   revocationVersion: 1,
   workspaceId: 'fixture-workspace',
   scopes: ['fixture.read', 'fixture.create'],

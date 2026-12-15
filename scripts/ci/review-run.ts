@@ -18,7 +18,7 @@ export function queueCandidate(ref: string, base: string, head: string, run: num
   return { pullRequest: Number(match[1]), base, head, run };
 }
 
-export function requireRun(run: unknown, repo: string, event: string, path: string) {
+function runIdentity(run: unknown, repo: string, event: string, path: string) {
   const id = fieldOf(run, 'id');
   const actor = fieldOf(fieldOf(run, 'actor'), 'login');
   if (
@@ -26,42 +26,256 @@ export function requireRun(run: unknown, repo: string, event: string, path: stri
     !Number.isSafeInteger(id) ||
     id < 1 ||
     typeof actor !== 'string' ||
-    !actor ||
+    !actor.trim() ||
     fieldOf(run, 'path') !== '.github/workflows/' + path ||
     fieldOf(run, 'event') !== event ||
     fieldOf(run, 'run_attempt') !== 1 ||
     fieldOf(fieldOf(run, 'repository'), 'full_name') !== repo ||
-    fieldOf(fieldOf(run, 'head_repository'), 'full_name') !== repo ||
-    fieldOf(run, 'conclusion') !== 'success'
+    fieldOf(fieldOf(run, 'head_repository'), 'full_name') !== repo
   )
-    throw new Error('Expected a successful first attempt of the selected GitHub workflow');
+    return undefined;
   return { id, actor };
 }
 
-export function latestRecord(listing: unknown, repo: string, pullRequest: number) {
-  const runs = fieldOf(listing, 'workflow_runs');
-  if (!Array.isArray(runs)) throw new Error('Could not read review history');
-  const matching: unknown[] = runs.filter(
-    (run: unknown) => fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest,
-  );
-  const numbers = matching.map((run) => fieldOf(run, 'run_number'));
-  if (
-    !numbers.every(
-      (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0,
-    ) ||
-    new Set(numbers).size !== numbers.length
-  )
-    throw new Error('Ambiguous review history');
-  const [run] = matching.toSorted(
-    (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
-  );
-  if (!run || fieldOf(run, 'head_branch') !== 'main')
-    throw new Error(
+const notSuccessful = 'Expected a successful first attempt of the selected GitHub workflow';
+
+export function requireRun(run: unknown, repo: string, event: string, path: string) {
+  const identity = runIdentity(run, repo, event, path);
+  if (!identity || fieldOf(run, 'conclusion') !== 'success') throw new Error(notSuccessful);
+  return identity;
+}
+
+export class UnconfirmedHistory extends Error {}
+
+const unconfirmed = (fact: string) =>
+  new UnconfirmedHistory('Review history could not be confirmed: ' + fact);
+
+export class NoReviewDecision extends Error {
+  constructor(pullRequest: number) {
+    super(
       `No recent review decision from main for PR ${pullRequest}. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand.`,
     );
+  }
+}
+
+const historyPageSize = 100;
+const historyPages = 10;
+
+const positive = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
+const filled = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim() !== '';
+
+const unfinished = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+const unsuccessful = new Set([
+  'failure',
+  'cancelled',
+  'timed_out',
+  'action_required',
+  'neutral',
+  'skipped',
+  'stale',
+  'startup_failure',
+]);
+
+function stateOf(row: unknown) {
+  const status = fieldOf(row, 'status');
+  const conclusion = fieldOf(row, 'conclusion');
+  const known =
+    status === 'completed'
+      ? typeof conclusion === 'string' && (conclusion === 'success' || unsuccessful.has(conclusion))
+      : typeof status === 'string' &&
+        unfinished.has(status) &&
+        (conclusion === null || conclusion === undefined);
+  return { known, conclusion, fact: `${String(status)}, ${String(conclusion)}` };
+}
+
+const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+function timeOf(value: unknown) {
+  if (typeof value !== 'string' || !isoTime.test(value)) return undefined;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return undefined;
+  return new Date(time).toISOString().slice(0, 19) === value.slice(0, 19) ? time : undefined;
+}
+
+type HistoryRun = { readonly id: number; readonly sequence: number; readonly row: unknown };
+
+function newestRun(
+  readPage: (page: number) => unknown,
+  pullRequest: number,
+  openedAt?: string,
+  skipped?: number,
+): HistoryRun | undefined {
+  const opened = openedAt === undefined ? undefined : timeOf(openedAt);
+  if (openedAt !== undefined && opened === undefined)
+    throw unconfirmed(`the opening time of PR ${pullRequest} is not a time`);
+  const title = 'Review coverage for PR ' + pullRequest;
+  const pages = opened === undefined ? 1 : historyPages;
+  const ids = new Set<number>();
+  let previous = Number.POSITIVE_INFINITY;
+  let total: number | undefined;
+  let read = 0;
+  for (let page = 1; page <= pages; page += 1) {
+    const listing = readPage(page);
+    const rows = fieldOf(listing, 'workflow_runs');
+    const counted = fieldOf(listing, 'total_count');
+    if (!Array.isArray(rows) || !(positive(counted) || counted === 0))
+      throw unconfirmed(`GitHub returned page ${page} without its runs and their count`);
+    if (total !== undefined && counted !== total)
+      throw unconfirmed(
+        `GitHub counted ${total} runs and then ${counted} while the history was read`,
+      );
+    total = counted;
+    const expected = Math.min(historyPageSize, total - read);
+    if (rows.length !== expected)
+      throw unconfirmed(
+        `page ${page} lists ${rows.length} of the ${expected} runs GitHub counts for it`,
+      );
+    for (const row of rows as unknown[]) {
+      const id = fieldOf(row, 'id');
+      const sequence = fieldOf(row, 'run_number');
+      const name = fieldOf(row, 'display_title');
+      if (!positive(id) || !positive(sequence) || !filled(name))
+        throw unconfirmed(`a run on page ${page} has no valid id, number or title`);
+      if (ids.has(id) || sequence >= previous)
+        throw unconfirmed('its runs are not in a single newest-first order');
+      ids.add(id);
+      previous = sequence;
+    }
+    const matching = (rows as unknown[]).filter((row) => fieldOf(row, 'display_title') === title);
+    const match = matching.find((row) => fieldOf(row, 'id') !== skipped);
+    for (const row of matching.filter((row) => row !== match)) {
+      const state = stateOf(row);
+      if (!state.known)
+        throw unconfirmed(
+          `run ${String(fieldOf(row, 'id'))} is listed with a state it cannot confirm (${state.fact})`,
+        );
+    }
+    if (match !== undefined)
+      return {
+        id: Number(fieldOf(match, 'id')),
+        sequence: Number(fieldOf(match, 'run_number')),
+        row: match,
+      };
+    read += rows.length;
+    if (read === total) return undefined;
+    if (opened === undefined) continue;
+    const created = fieldOf(rows.at(-1), 'created_at');
+    if (created === undefined) continue;
+    const oldest = timeOf(created);
+    if (oldest === undefined)
+      throw unconfirmed(
+        `run ${String(fieldOf(rows.at(-1), 'id'))} on page ${page} is listed with a creation time that is not a time`,
+      );
+    if (oldest < opened) return undefined;
+  }
+  if (opened === undefined)
+    throw unconfirmed(`none of the newest ${read} of ${total} runs is for PR ${pullRequest}`);
+  throw new UnconfirmedHistory(
+    `Review history could not be read back to when PR ${pullRequest} opened`,
+  );
+}
+
+export type ReviewRecord = {
+  readonly id: number;
+  readonly sequence: number;
+  readonly actor: string;
+  readonly base: string;
+};
+
+function confirmRow(newest: HistoryRun, repo: string) {
+  const { id, sequence, row } = newest;
+  const identity = runIdentity(row, repo, 'workflow_dispatch', 'review-coverage.yml');
+  if (!identity || identity.id !== id) throw new Error(notSuccessful);
+  if (fieldOf(row, 'head_branch') !== 'main')
+    throw unconfirmed(`run ${id} is listed without main as its branch`);
+  const base = fieldOf(row, 'head_sha');
+  if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
+    throw unconfirmed(`run ${id} is listed without a full main commit`);
+  const state = stateOf(row);
+  if (!state.known)
+    throw unconfirmed(`run ${id} is listed with a state it cannot confirm (${state.fact})`);
+  const record: ReviewRecord = { id, sequence, actor: identity.actor, base };
+  return { record, conclusion: state.conclusion };
+}
+
+function confirmRecord(newest: HistoryRun, repo: string): ReviewRecord {
+  const { record, conclusion } = confirmRow(newest, repo);
+  if (conclusion !== 'success') throw new Error(notSuccessful);
+  return record;
+}
+
+export type EarlierRun =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unfinished'; readonly id: number }
+  | { readonly kind: 'unsuccessful'; readonly id: number }
+  | { readonly kind: 'record'; readonly record: ReviewRecord };
+
+export function earlierRun(
+  readPage: (page: number) => unknown,
+  repo: string,
+  pullRequest: number,
+  running: number,
+): EarlierRun {
+  const newest = newestRun(readPage, pullRequest, undefined, running);
+  if (newest === undefined) return { kind: 'none' };
+  const { record, conclusion } = confirmRow(newest, repo);
+  if (conclusion === 'success') return { kind: 'record', record };
   return {
-    ...requireRun(run, repo, 'workflow_dispatch', 'review-coverage.yml'),
-    base: fieldOf(run, 'head_sha'),
+    kind: typeof conclusion === 'string' ? 'unsuccessful' : 'unfinished',
+    id: record.id,
+  };
+}
+
+export function observeRecord(
+  readPage: (page: number) => unknown,
+  repo: string,
+  pullRequest: number,
+  openedAt?: string,
+): ReviewRecord | undefined {
+  const newest = newestRun(readPage, pullRequest, openedAt);
+  return newest === undefined ? undefined : confirmRecord(newest, repo);
+}
+
+export function latestRecord(
+  readPage: (page: number) => unknown,
+  repo: string,
+  pullRequest: number,
+  openedAt?: string,
+): ReviewRecord {
+  const record = observeRecord(readPage, repo, pullRequest, openedAt);
+  if (record === undefined) throw new NoReviewDecision(pullRequest);
+  return record;
+}
+
+export type RecordChange =
+  | { readonly kind: 'unchanged' }
+  | { readonly kind: 'later'; readonly now: ReviewRecord }
+  | { readonly kind: 'unconfirmed'; readonly fact: string };
+
+export function compareRecords(
+  read: ReviewRecord | undefined,
+  now: ReviewRecord | undefined,
+): RecordChange {
+  if (read === undefined) return now === undefined ? { kind: 'unchanged' } : { kind: 'later', now };
+  if (now === undefined)
+    return {
+      kind: 'unconfirmed',
+      fact: `it lists no decision where it listed decision run ${read.id}`,
+    };
+  if (now.id === read.id)
+    return now.sequence === read.sequence && now.actor === read.actor && now.base === read.base
+      ? { kind: 'unchanged' }
+      : {
+          kind: 'unconfirmed',
+          fact: `it lists decision run ${read.id} again with different details`,
+        };
+  if (now.sequence > read.sequence) return { kind: 'later', now };
+  return {
+    kind: 'unconfirmed',
+    fact: `it lists run ${now.id} in place of decision run ${read.id}, and run ${now.id} was not recorded after it`,
   };
 }
 

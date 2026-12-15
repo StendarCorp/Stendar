@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { systemNow } from '../test-clock.ts';
 
 const HOOK = resolve(process.cwd(), '.claude/hooks/session-start.sh');
 const dirs: string[] = [];
@@ -145,7 +146,7 @@ describe('Claude Code SessionStart hook', () => {
     const lockfile = join(project, 'pnpm-lock.yaml');
     writeFileSync(lockfile, 'lockfileVersion: 9.0\n');
     expect(runHook({ PATH: bin, CLAUDE_CODE_REMOTE: 'true' }, project).status).toBe(0);
-    const later = new Date(Date.now() + 60_000);
+    const later = new Date(systemNow() + 60_000);
     utimesSync(lockfile, later, later);
     expect(runHook({ PATH: bin, CLAUDE_CODE_REMOTE: 'true' }, project).status).toBe(0);
     expect(recordedCalls(log).filter((line) => line.startsWith('pnpm '))).toEqual([

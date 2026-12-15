@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
 
@@ -99,5 +99,19 @@ jobs:
     uses: ./.github/workflows/review-coverage.yml
     with:
       phase: admission
+      pull-request: ${{ fromJSON(inputs.pull-request) }}
+      head: ${{ inputs.head }}
+
+  judge-review:
+    if: github.ref == 'refs/heads/main'
+    needs: admit
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    uses: ./.github/workflows/review-policy.yml
+    with:
       pull-request: ${{ fromJSON(inputs.pull-request) }}
       head: ${{ inputs.head }}
