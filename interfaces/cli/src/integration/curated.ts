@@ -53,6 +53,7 @@ import {
   authenticatorRecoveryCompletionSigningBytes,
   authenticatorRecoverySigningBytes,
   canonicalRecoveryCode,
+  isRecoveryCodeSetId,
   recoveryCodeSetInvalidationMaterial,
   recoveryReceiptSigningBytes,
 } from '@stendar/control/identity/recovery/assembly';
@@ -377,8 +378,9 @@ export type CuratedCommand =
   | { readonly kind: 'routes-list' }
   | { readonly kind: 'routes-set-global-self' }
   | { readonly kind: 'routes-history'; readonly selector: string }
+  | { readonly kind: 'recovery-codes-show' }
   | { readonly kind: 'recovery-codes-replace' }
-  | { readonly kind: 'recovery-codes-invalidate' }
+  | { readonly kind: 'recovery-codes-invalidate'; readonly setId: string | undefined }
   | {
       readonly kind: 'audit-read';
       readonly limit: number | undefined;
@@ -1125,14 +1127,30 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     secretFd: descriptor(text(record(options)?.secretFd)),
   }));
   const recoveryCodes = program.command('recovery-codes').description('Manage recovery codes');
+  bind(recoveryCodes.command('show').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'recovery-codes-show' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
   bind(recoveryCodes.command('replace').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'recovery-codes-replace' },
     secretFd: descriptor(text(record(options)?.secretFd)),
   }));
-  bind(recoveryCodes.command('invalidate').option('--secret-fd <fd>'), (options) => ({
-    command: { kind: 'recovery-codes-invalidate' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
-  }));
+  bind(
+    recoveryCodes.command('invalidate').option('--set <set-id>').option('--secret-fd <fd>'),
+    (options) => {
+      const source = record(options) ?? {};
+      const setId = text(source.set);
+      if (setId !== undefined && !isRecoveryCodeSetId(setId)) {
+        throw new Error(
+          '--set must be a recovery-code set ID, as stendar recovery-codes show prints it.',
+        );
+      }
+      return {
+        command: { kind: 'recovery-codes-invalidate', setId },
+        secretFd: descriptor(text(source.secretFd)),
+      };
+    },
+  );
   program
     .command('recover')
     .description('Recover an authenticator with a recovery code')
@@ -2166,55 +2184,67 @@ const setGlobalRoute = (
     );
   });
 
-const recoveryCodeChange = (
-  runtime: CuratedRuntime,
+interface ActiveRecoveryCodeSet {
+  readonly setId: string;
+  readonly version: number;
+  readonly remainingCodeCount: number;
+}
+
+const readActiveRecoveryCodeSet = (
   connection: CuratedConnection,
-  kind: 'replace' | 'invalidate',
-): Effect.Effect<number, unknown> =>
+): Effect.Effect<ActiveRecoveryCodeSet | null | undefined, unknown> =>
   Effect.gen(function* () {
     const self = record(
       yield* changeState(connection, succeededOrReported, IDENTITY_SELF_READ_OPERATION, {}),
     );
-    const active = self?.recoveryCodeSet === null ? null : record(self?.recoveryCodeSet);
-    const expectedVersion = active === null ? 0 : integer(active?.version);
-    if (expectedVersion === undefined) return malformed(runtime);
-    const operation =
-      kind === 'replace'
-        ? RECOVERY_CODE_SET_REPLACE_OPERATION
-        : RECOVERY_CODE_SET_INVALIDATE_OPERATION;
-    const material: Readonly<Record<string, number>> =
-      kind === 'replace'
-        ? { expectedVersion }
-        : recoveryCodeSetInvalidationMaterial({
-            setId: text(active?.setId) ?? '',
-            version: expectedVersion,
-          });
-    if (kind === 'invalidate' && active === null) {
-      output(runtime, { kind: 'rejected', reason: 'missing' });
-      return 2;
-    }
-    const challenge = yield* freshChallenge(connection, operation, material);
-    const operationId =
-      kind === 'replace'
-        ? IDENTITY_RECOVERY_CODES_REPLACE_OPERATION
-        : IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION;
-    const input =
-      kind === 'replace'
-        ? {
-            expectedVersion,
-            challengeId: challenge.challengeId,
-            signature: challenge.signature,
-          }
-        : {
-            setId: text(active?.setId),
-            version: expectedVersion,
-            challengeId: challenge.challengeId,
-            signature: challenge.signature,
-          };
-    const result = yield* changeState(connection, succeededOrReported, operationId, input);
-    const response = record(result);
+    if (self?.kind !== 'self') return undefined;
+    if (self.recoveryCodeSet === null) return null;
+    const active = record(self.recoveryCodeSet);
+    const setId = text(active?.setId);
+    const version = integer(active?.version);
+    const remainingCodeCount = integer(active?.remainingCodeCount);
+    return setId === undefined || version === undefined || remainingCodeCount === undefined
+      ? undefined
+      : { setId, version, remainingCodeCount };
+  });
+
+const showRecoveryCodes = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const active = yield* readActiveRecoveryCodeSet(connection);
+    if (active === undefined) return malformed(runtime);
+    output(runtime, { kind: 'recovery-code-set', active });
+    if (active === null) runtime.stderr.write('No recovery-code set is active.\n');
+    return 0;
+  });
+
+const replaceRecoveryCodes = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const active = yield* readActiveRecoveryCodeSet(connection);
+    if (active === undefined) return malformed(runtime);
+    const expectedVersion = active === null ? 0 : active.version;
+    const challenge = yield* freshChallenge(connection, RECOVERY_CODE_SET_REPLACE_OPERATION, {
+      expectedVersion,
+    });
+    const response = record(
+      yield* changeState(
+        connection,
+        succeededOrReported,
+        IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
+        {
+          expectedVersion,
+          challengeId: challenge.challengeId,
+          signature: challenge.signature,
+        },
+      ),
+    );
     if (response === undefined) return malformed(runtime);
-    if (kind === 'replace' && response.kind === 'recovery-codes-replaced') {
+    if (response.kind === 'recovery-codes-replaced') {
       if (
         !Array.isArray(response.codes) ||
         !response.codes.every((code) => typeof code === 'string')
@@ -2231,6 +2261,67 @@ const recoveryCodeChange = (
       return 0;
     }
     if (containsSecretField(response)) return malformed(runtime);
+    output(runtime, response);
+    return resultExitCode(response, successfulResultKinds);
+  });
+
+const notActiveText = (named: string | undefined, active: ActiveRecoveryCodeSet | null): string => {
+  if (named === undefined) {
+    return 'No recovery-code set is active, so there is nothing to invalidate and nothing changed.\n';
+  }
+  const activeNow =
+    active === null ? 'No recovery-code set is active.' : `Set ${active.setId} is active.`;
+  return `Recovery-code set ${named} is not active, so it is already invalid and nothing changed. ${activeNow}\n`;
+};
+
+const invalidateRecoveryCodes = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+  named: string | undefined,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const active = yield* readActiveRecoveryCodeSet(connection);
+    if (active === undefined) return malformed(runtime);
+    if (active === null || (named !== undefined && named !== active.setId)) {
+      output(runtime, {
+        kind: 'not-active',
+        setId: named ?? null,
+        activeSetId: active?.setId ?? null,
+      });
+      runtime.stderr.write(notActiveText(named, active));
+      return 2;
+    }
+    const pinned = { setId: active.setId, version: active.version };
+    const challenge = yield* freshChallenge(
+      connection,
+      RECOVERY_CODE_SET_INVALIDATE_OPERATION,
+      recoveryCodeSetInvalidationMaterial(pinned),
+    );
+    const answered = yield* changeState(
+      connection,
+      succeededOrReported,
+      IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
+      {
+        ...pinned,
+        challengeId: challenge.challengeId,
+        signature: challenge.signature,
+      },
+    ).pipe(
+      Effect.map((value) => ({ kind: 'answered', value }) as const),
+      Effect.catchIf(
+        (cause): cause is InvocationOutcomeUnknown => cause instanceof InvocationOutcomeUnknown,
+        (unknown) =>
+          Effect.sync(
+            () => ({ kind: 'outcome-unknown', unknown, lost: lostAnswerReport(unknown) }) as const,
+          ),
+      ),
+      advising({ advise: () => ({ kind: 'pinned-recovery-code-set', ...pinned }) }),
+    );
+    if (answered.kind === 'outcome-unknown') {
+      return reportOutcomeUnknown(runtime, answered.unknown, answered.lost);
+    }
+    const response = record(answered.value);
+    if (response === undefined || containsSecretField(response)) return malformed(runtime);
     output(runtime, response);
     return resultExitCode(response, successfulResultKinds);
   });
@@ -2305,10 +2396,12 @@ const run = (
       );
     case 'routes-set-global-self':
       return setGlobalRoute(runtime, connection);
+    case 'recovery-codes-show':
+      return showRecoveryCodes(runtime, connection);
     case 'recovery-codes-replace':
-      return recoveryCodeChange(runtime, connection, 'replace');
+      return replaceRecoveryCodes(runtime, connection);
     case 'recovery-codes-invalidate':
-      return recoveryCodeChange(runtime, connection, 'invalidate');
+      return invalidateRecoveryCodes(runtime, connection, command.setId);
     case 'audit-read':
       return simple(
         runtime,
@@ -2348,7 +2441,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'recovery-codes-replace':
       return { kind: 'repeat', command: 'recovery-codes-replace' };
     case 'recovery-codes-invalidate':
-      return { kind: 'repeat', command: 'recovery-codes-invalidate' };
+      return checkState(['stendar', 'recovery-codes', 'show']);
     case 'audit-export':
       return { kind: 'repeat', command: 'audit-export' };
     case 'actions-cancel':
@@ -2404,6 +2497,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'actions-show':
     case 'approval-settings-show':
     case 'card-cap-show':
+    case 'recovery-codes-show':
     case 'audit-read':
     case 'audit-verify':
     case 'books-balances':

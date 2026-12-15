@@ -4048,9 +4048,10 @@ describe('every CLI command in the command registry, classified by what a lost a
       rerunByDesign:
         'A set that this replace stored cannot be shown again, so run stendar recovery-codes replace again to get a set you have seen.',
     },
+    'recovery-codes show': read,
     'recovery-codes invalidate': {
       ...fixed('recovery-codes', 'invalidate'),
-      rerunByDesign: 'Run stendar recovery-codes invalidate again to make sure the set is invalid.',
+      told: `stendar recovery-codes invalidate --set ${pinnedRecoveryCodeSet}`,
     },
     recover: {
       kind: 'change',
@@ -4607,7 +4608,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       reads: {
         'identity.self.read': {
           kind: 'self',
-          recoveryCodeSet: { setId: `rcs_${'c'.repeat(32)}`, version: 2 },
+          recoveryCodeSet: { setId: pinnedRecoveryCodeSet, version: 2, remainingCodeCount: 8 },
         },
       },
     },
