@@ -123,7 +123,15 @@ export const openWorkMeter = (
     busy = true;
     try {
       await child.ready;
-      const [response] = await Promise.all([nextMessage(child), sendTo(child, { text, budget })]);
+      if (closing !== undefined) throw new Error('the work meter is closed');
+      const [response] = await Promise.all([
+        nextMessage(child),
+        sendTo(child, { text, budget }).catch(async (error: unknown) => {
+          child.process.kill();
+          await child.stopped;
+          throw new Error(child.stopReason() ?? String(error));
+        }),
+      ]);
       const answer = response as WorkResponse;
       if ('failure' in answer) throw new Error(answer.failure);
       return answer.measures;

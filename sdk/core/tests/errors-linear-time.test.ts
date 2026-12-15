@@ -160,6 +160,22 @@ const growsNoFasterThanText = (extraPerDoubling: readonly number[]): boolean => 
   return extraPerDoubling.every((extra) => extra <= ceiling);
 };
 
+interface LengthAllowance {
+  readonly scale: number;
+  readonly slack: number;
+}
+
+const rungsMeasured = (
+  sizes: readonly number[],
+  lengths: readonly number[],
+  { scale, slack }: LengthAllowance,
+): readonly (number | string)[] =>
+  lengths.map(
+    (length) =>
+      sizes.find((size) => size <= length && length <= scale * size + slack) ??
+      `${length} characters, outside every rung`,
+  );
+
 interface SizeLadder {
   readonly length: number;
   readonly doublings: number;
@@ -170,6 +186,7 @@ interface HostileFamilies {
   readonly texts: readonly GrowingText[];
   readonly ladders: Readonly<Record<MeterKind, SizeLadder>>;
   readonly coveredSizes: Readonly<Record<MeterKind, readonly number[]>>;
+  readonly textLength: LengthAllowance;
 }
 
 const hostileFamilies: readonly HostileFamilies[] = [
@@ -181,6 +198,7 @@ const hostileFamilies: readonly HostileFamilies[] = [
       source: [1024, 2048, 4096, 8192, 16_384],
       matcher: [256, 512, 1024, 2048],
     },
+    textLength: { scale: 1, slack: 16 },
   },
   {
     title: 'a repeated key, header or token start',
@@ -190,6 +208,7 @@ const hostileFamilies: readonly HostileFamilies[] = [
       source: [1024, 2048, 4096, 8192, 16_384],
       matcher: [1024, 2048, 4096, 8192, 16_384],
     },
+    textLength: { scale: 1.5, slack: 128 },
   },
   {
     title: 'quotes that each open with one more backslash',
@@ -202,6 +221,7 @@ const hostileFamilies: readonly HostileFamilies[] = [
       source: [131_072, 262_144, 524_288, 1_048_576, 2_097_152],
       matcher: [8192, 16_384, 32_768, 65_536, 131_072],
     },
+    textLength: { scale: 1.25, slack: 256 },
   },
 ];
 
@@ -211,7 +231,7 @@ const percent = (fraction: number): string =>
   Number.isFinite(fraction) ? `${(fraction * 100).toFixed(2)}%` : 'over its budget';
 
 interface LadderResult {
-  readonly sizes: readonly number[];
+  readonly lengths: readonly number[];
   readonly failures: Readonly<Record<string, string>>;
 }
 
@@ -249,11 +269,7 @@ const superlinearWork = async (
         `${kind} ${measure}, extra work per character on each doubling from ${length} characters`
       ] = extra.map(percent).join(', ');
   }
-  const measured = sizes.slice(0, works.length).filter((size, index) => {
-    const measuredText = texts[index];
-    return measuredText !== undefined && measuredText.length >= size;
-  });
-  return { sizes: measured, failures };
+  return { lengths: texts.slice(0, works.length).map(({ length }) => length), failures };
 };
 
 describe('the growth rule for sanitizer work', () => {
@@ -283,6 +299,52 @@ describe('the growth rule for sanitizer work', () => {
   });
 });
 
+describe('the sizes a ladder measured', () => {
+  const sizes = [1024, 2048, 4096];
+  const allowance = { scale: 1.5, slack: 128 };
+  it.for([
+    { name: 'a full ladder at its sizes', lengths: [1024, 2048, 4096], rungs: [1024, 2048, 4096] },
+    {
+      name: 'a full ladder with room for formatting',
+      lengths: [1664, 3200, 6272],
+      rungs: [1024, 2048, 4096],
+    },
+    {
+      name: 'a ladder whose texts stopped growing',
+      lengths: [1030, 1030, 1030],
+      rungs: [1024, 1024, 1024],
+    },
+    {
+      name: 'a ladder that repeats a rung',
+      lengths: [1030, 2100, 2100],
+      rungs: [1024, 2048, 2048],
+    },
+    {
+      name: 'a text shorter than its rung',
+      lengths: [1023, 2048, 4096],
+      rungs: ['1023 characters, outside every rung', 2048, 4096],
+    },
+    {
+      name: 'a text past the formatting allowance',
+      lengths: [1024, 3201, 4096],
+      rungs: [1024, '3201 characters, outside every rung', 4096],
+    },
+    { name: 'a ladder cut short', lengths: [1024, 2048], rungs: [1024, 2048] },
+  ])('reads $name', ({ lengths, rungs }) => {
+    expect(rungsMeasured(sizes, lengths, allowance)).toEqual(rungs);
+  });
+
+  it.for(hostileFamilies)('keeps the rungs of $title apart', ({ coveredSizes, textLength }) => {
+    for (const kind of METER_KINDS) {
+      const sizes = coveredSizes[kind];
+      const largest = sizes.map((size) => textLength.scale * size + textLength.slack);
+      expect(largest.slice(0, -1).every((length, index) => length < (sizes[index + 1] ?? 0))).toBe(
+        true,
+      );
+    }
+  });
+});
+
 describe('sanitizeErrorText work on large hostile text', () => {
   beforeAll(async () => {
     for (const kind of METER_KINDS) meters.set(kind, openSanitizerWorkMeter(kind));
@@ -294,7 +356,7 @@ describe('sanitizeErrorText work on large hostile text', () => {
     meters.clear();
   });
 
-  describe.each(hostileFamilies)('on $title', ({ texts, ladders, coveredSizes }) => {
+  describe.each(hostileFamilies)('on $title', ({ texts, ladders, coveredSizes, textLength }) => {
     it.for(texts)('grows its work no faster than the text on $name', async ({ text }) => {
       const [source, matcher] = await Promise.all([
         superlinearWork('source', text, ladders.source),
@@ -302,7 +364,10 @@ describe('sanitizeErrorText work on large hostile text', () => {
       ]);
       expect({
         failures: { ...source.failures, ...matcher.failures },
-        sizes: { source: source.sizes, matcher: matcher.sizes },
+        sizes: {
+          source: rungsMeasured(coveredSizes.source, source.lengths, textLength),
+          matcher: rungsMeasured(coveredSizes.matcher, matcher.lengths, textLength),
+        },
       }).toEqual({ failures: {}, sizes: coveredSizes });
     });
   });
