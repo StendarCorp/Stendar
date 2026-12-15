@@ -143,25 +143,26 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   checksPass(head);
   const history =
     'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+  function listed(id: number) {
+    return {
+      ...run,
+      id,
+      run_number: id,
+      status: 'completed',
+      display_title: 'Review coverage for PR 7',
+      event: 'workflow_dispatch',
+      path: '.github/workflows/review-coverage.yml',
+      head_branch: 'main',
+      head_sha: base,
+    };
+  }
   function publish(when: 'now' | 'afterRead' = 'now') {
-    const id = when === 'now' ? 3 : 4;
+    const ids = when === 'now' ? [3] : [4, 3];
     api(when === 'now' ? history : history + '.next', {
-      total_count: 1,
-      workflow_runs: [
-        {
-          ...run,
-          id,
-          run_number: id,
-          status: 'completed',
-          display_title: 'Review coverage for PR 7',
-          event: 'workflow_dispatch',
-          path: '.github/workflows/review-coverage.yml',
-          head_branch: 'main',
-          head_sha: base,
-        },
-      ],
+      total_count: ids.length,
+      workflow_runs: ids.map(listed),
     });
-    upload(id, 'review-decision');
+    upload(ids[0] ?? 3, 'review-decision');
   }
   function recordRun(id: number, recordedBase: string, outcome: Record<string, unknown> = {}) {
     return {
@@ -468,7 +469,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
   const recordNext =
     'Resolve the reason, verify the review of the current comparison of PR 7, record its actual decision with Observe review coverage, then run this check again.';
   const unreadableNext = (run: string) =>
-    `do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision. Run this check again, and if the evidence still cannot be read, check ${run} and the review history by hand before recording anything.`;
+    `do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision. Run this check again, and if the evidence still cannot be confirmed, check ${run} and the review history by hand before recording anything.`;
   function expectNotReady(
     result: ReturnType<ReturnType<typeof fixture>['observe']>,
     next = `do not hand off or queue PR 7. ${recordNext}`,
@@ -690,13 +691,28 @@ describe('review handoff check', { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ['a newer run without a title', { display_title: undefined }, 'has a run without a title'],
-    ['a newer run with a blank title', { display_title: ' ' }, 'has a run without a title'],
-    ['a newer run without its branch', { head_branch: undefined }, 'is incomplete or ambiguous'],
-    ['a newer run without its status', { status: undefined }, 'is incomplete or ambiguous'],
+    [
+      'a newer run without a title',
+      { display_title: undefined },
+      'has a run without its id, number or title',
+      undefined,
+    ],
+    [
+      'a newer run with a blank title',
+      { display_title: ' ' },
+      'has a run without its id, number or title',
+      undefined,
+    ],
+    [
+      'a newer run without its branch',
+      { head_branch: undefined },
+      'does not fully describe run 4',
+      4,
+    ],
+    ['a newer run without its status', { status: undefined }, 'does not fully describe run 4', 4],
   ])(
-    'reports history with %s as unreadable, never as missing or as the older pass',
-    (_what, change, why) => {
+    'reports history with %s as unconfirmed, never as missing or as the older pass',
+    (_what, change, why, blocking) => {
       const { observe, publish, api, history, recordRun, base } = fixture();
       expect(observe('record', fresh).status).toBe(0);
       publish();
@@ -704,12 +720,20 @@ describe('review handoff check', { timeout: 60_000 }, () => {
         total_count: 2,
         workflow_runs: [recordRun(4, base, change), recordRun(3, base)],
       });
-      const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
+      const result = expectNotReady(
+        observe('handoff'),
+        unreadableNext(blocking ? `decision run ${blocking}` : 'the decision run'),
+      );
       expect(result).toContain(
         `The review history ${why}, so it is unknown whether PR 7 has a current decision.`,
       );
-      expect(result).toContain(', recorded unknown. Next step');
+      expect(result).toContain(
+        blocking
+          ? `, recorded unverified in decision run ${blocking}. Next step`
+          : ', recorded unknown. Next step',
+      );
       expect(result).not.toContain('No recent review decision');
+      expect(result).not.toContain('decision run 3');
     },
   );
 
@@ -763,12 +787,46 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     expectNotReady(result, unreadableNext('decision run 4'));
     for (const text of [result.summary, result.stdout]) {
       expect(text).toContain(
-        'The review history changed during the check without a newer run, and decision run 4 is no longer the latest record for PR 7, so its decision cannot be confirmed.',
+        'The review history changed during the check without a newer run, and decision run 4 is no longer confirmed as the latest record, so it is unknown whether PR 7 has a current decision.',
       );
       expect(text).toContain(
         `recorded ${base}..${head}, decision run 4, PR CI run 2, round 2. Next step`,
       );
       expect(text).not.toContain('newer decision run');
+    }
+  });
+
+  it('reports history that is not newest first as unconfirmed, never picking either run', () => {
+    const { observe, publish, api, history, recordRun, base } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    api(history, { total_count: 2, workflow_runs: [recordRun(3, base), recordRun(4, base)] });
+    const result = expectNotReady(observe('handoff'), unreadableNext('the decision run'));
+    expect(result).toContain(
+      'The review history is not in a single newest-first order, so it is unknown whether PR 7 has a current decision.',
+    );
+    expect(result).toContain(', recorded unknown. Next step');
+  });
+
+  it('never reports a different run with an older number as a newer decision', () => {
+    const { observe, publish, api, history, recordRun, base, head } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publish();
+    api(history + '.next', {
+      total_count: 1,
+      workflow_runs: [recordRun(9, base, { run_number: 2 })],
+    });
+    const result = observe('handoff');
+    expectNotReady(result, unreadableNext('decision run 3'));
+    for (const text of [result.summary, result.stdout]) {
+      expect(text).toContain(
+        'The review history changed during the check without a newer run, and decision run 3 is no longer confirmed as the latest record, so it is unknown whether PR 7 has a current decision.',
+      );
+      expect(text).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+      expect(text).not.toContain('newer decision run');
+      expect(text).not.toContain('decision run 9');
     }
   });
 

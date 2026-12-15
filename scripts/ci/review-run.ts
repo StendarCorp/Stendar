@@ -42,7 +42,7 @@ export type CoverageStopKind =
   | 'missing'
   | 'pending'
   | 'failed'
-  | 'unreadable'
+  | 'unconfirmed'
   | 'old-request'
   | 'stale'
   | 'mismatch'
@@ -51,114 +51,191 @@ export type CoverageStopKind =
 export class CoverageStop extends Error {
   readonly kind: CoverageStopKind;
   readonly run: number | undefined;
-  readonly sequence: number | undefined;
 
-  constructor(kind: CoverageStopKind, message: string, run?: number, sequence?: number) {
+  constructor(kind: CoverageStopKind, message: string, run?: number) {
     super(message);
     this.kind = kind;
     this.run = run;
-    this.sequence = sequence;
   }
 }
 
 export const historyPageSize = 100;
 
+const sha = /^[a-f0-9]{40}$/;
+
 const positive = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
-export function latestRecord(listing: unknown, repo: string, pullRequest: number) {
-  const unreadable = (why: string, run?: number, sequence?: number) =>
-    new CoverageStop(
-      'unreadable',
-      `${why}, so it is unknown whether PR ${pullRequest} has a current decision`,
-      run,
-      sequence,
-    );
-  const runs = fieldOf(listing, 'workflow_runs');
+const filled = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
+
+export type HistoryRun = {
+  readonly id: number;
+  readonly sequence: number;
+  readonly status: string;
+  readonly conclusion: string | undefined;
+  readonly branch: string;
+  readonly row: unknown;
+};
+
+export type ReviewHistory = {
+  readonly pullRequest: number;
+  readonly runs: readonly HistoryRun[];
+  readonly listed: number;
+  readonly total: number;
+};
+
+const unconfirmed = (pullRequest: number, why: string, run?: number) =>
+  new CoverageStop(
+    'unconfirmed',
+    `${why}, so it is unknown whether PR ${pullRequest} has a current decision`,
+    run,
+  );
+
+export function parseHistory(listing: unknown, pullRequest: number): ReviewHistory {
+  const rows = fieldOf(listing, 'workflow_runs');
   const total = fieldOf(listing, 'total_count');
   if (
-    !Array.isArray(runs) ||
+    !Array.isArray(rows) ||
     typeof total !== 'number' ||
     !Number.isSafeInteger(total) ||
-    total < runs.length
+    total < 0
   )
-    throw unreadable('GitHub returned review history that could not be read');
-  const listed = Math.min(total, historyPageSize);
-  if (runs.length !== listed)
-    throw unreadable(
-      `GitHub returned ${runs.length} of the ${listed} review runs it should have listed`,
+    throw unconfirmed(pullRequest, 'GitHub returned review history that could not be read');
+  const expected = Math.min(total, historyPageSize);
+  if (rows.length !== expected)
+    throw unconfirmed(
+      pullRequest,
+      `GitHub returned ${rows.length} of the ${expected} review runs it should have listed`,
     );
-  if (
-    runs.some((run: unknown) => {
-      const title = fieldOf(run, 'display_title');
-      return typeof title !== 'string' || !title.trim();
-    })
-  )
-    throw unreadable('The review history has a run without a title');
-  const matching: unknown[] = runs.filter(
-    (run: unknown) => fieldOf(run, 'display_title') === 'Review coverage for PR ' + pullRequest,
-  );
-  const numbers = matching.map((run) => fieldOf(run, 'run_number'));
-  if (
-    !matching.every(
-      (run) =>
-        positive(fieldOf(run, 'id')) &&
-        positive(fieldOf(run, 'run_number')) &&
-        typeof fieldOf(run, 'status') === 'string' &&
-        typeof fieldOf(run, 'head_branch') === 'string' &&
-        (fieldOf(run, 'conclusion') === null || typeof fieldOf(run, 'conclusion') === 'string'),
-    ) ||
-    new Set(numbers).size !== numbers.length
-  )
-    throw unreadable('The review history is incomplete or ambiguous');
-  const [run] = matching.toSorted(
-    (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
-  );
-  if (!run) {
-    if (total > runs.length)
-      throw unreadable(
-        `None of the newest ${runs.length} of ${total} review runs is for PR ${pullRequest}`,
+  const title = 'Review coverage for PR ' + pullRequest;
+  const runs: HistoryRun[] = [];
+  const ids = new Set<number>();
+  let previous = Number.POSITIVE_INFINITY;
+  for (const row of rows as unknown[]) {
+    const id = fieldOf(row, 'id');
+    const sequence = fieldOf(row, 'run_number');
+    const name = fieldOf(row, 'display_title');
+    if (!positive(id) || !positive(sequence) || !filled(name))
+      throw unconfirmed(
+        pullRequest,
+        'The review history has a run without its id, number or title',
       );
-    throw new CoverageStop(
-      'missing',
-      `No recent review decision from main for PR ${pullRequest}. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand.`,
-    );
+    if (ids.has(id) || sequence >= previous)
+      throw unconfirmed(pullRequest, 'The review history is not in a single newest-first order');
+    ids.add(id);
+    previous = sequence;
+    if (name !== title) continue;
+    const status = fieldOf(row, 'status');
+    const conclusion = fieldOf(row, 'conclusion');
+    const branch = fieldOf(row, 'head_branch');
+    if (
+      !filled(status) ||
+      !filled(branch) ||
+      (status === 'completed'
+        ? !filled(conclusion)
+        : conclusion !== null && conclusion !== undefined)
+    )
+      throw unconfirmed(pullRequest, `The review history does not fully describe run ${id}`, id);
+    runs.push({
+      id,
+      sequence,
+      status,
+      conclusion: typeof conclusion === 'string' ? conclusion : undefined,
+      branch,
+      row,
+    });
   }
-  const id = Number(fieldOf(run, 'id'));
-  const sequence = Number(fieldOf(run, 'run_number'));
-  if (fieldOf(run, 'head_branch') !== 'main')
-    throw unreadable(`The review history lists run ${id} outside main`, id, sequence);
-  const conclusion = fieldOf(run, 'conclusion');
-  if (fieldOf(run, 'status') !== 'completed')
+  return { pullRequest, runs, listed: rows.length, total };
+}
+
+export type ReviewRecord = {
+  readonly id: number;
+  readonly sequence: number;
+  readonly actor: string;
+  readonly base: string;
+};
+
+export function classifyRun(run: HistoryRun, repo: string, pullRequest: number): ReviewRecord {
+  const { id, sequence } = run;
+  if (run.branch !== 'main')
+    throw unconfirmed(pullRequest, `The review history lists run ${id} outside main`, id);
+  if (run.status !== 'completed')
     throw new CoverageStop(
       'pending',
       `The latest review decision run ${id} for PR ${pullRequest} has not finished. Wait for it to finish, then check again. An earlier decision never covers the PR in its place.`,
       id,
-      sequence,
     );
-  if (typeof conclusion !== 'string')
-    throw unreadable(`The review history gives no conclusion for finished run ${id}`, id, sequence);
-  if (conclusion !== 'success')
+  if (run.conclusion !== 'success')
     throw new CoverageStop(
       'failed',
-      `The latest review decision run ${id} for PR ${pullRequest} ended ${conclusion}. Record a fresh decision with Observe review coverage at its current head. An earlier decision never covers the PR in its place.`,
+      `The latest review decision run ${id} for PR ${pullRequest} ended ${String(run.conclusion)}. Record a fresh decision with Observe review coverage at its current head. An earlier decision never covers the PR in its place.`,
       id,
-      sequence,
     );
   let selected: { id: number; actor: string };
   try {
-    selected = requireRun(run, repo, 'workflow_dispatch', 'review-coverage.yml');
+    selected = requireRun(run.row, repo, 'workflow_dispatch', 'review-coverage.yml');
   } catch {
-    throw unreadable(
+    throw unconfirmed(
+      pullRequest,
       `The review history does not confirm how run ${id} was recorded`,
       id,
-      sequence,
     );
   }
-  const base = fieldOf(run, 'head_sha');
-  if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
-    throw unreadable(`The review history does not give the main commit of run ${id}`, id, sequence);
-  return { ...selected, base, sequence };
+  const base = fieldOf(run.row, 'head_sha');
+  if (typeof base !== 'string' || !sha.test(base))
+    throw unconfirmed(
+      pullRequest,
+      `The review history does not give the main commit of run ${id}`,
+      id,
+    );
+  return { ...selected, sequence, base };
+}
+
+export function selectRecord(history: ReviewHistory, repo: string): ReviewRecord {
+  const { pullRequest, runs, listed, total } = history;
+  const [newest] = runs;
+  if (newest) return classifyRun(newest, repo, pullRequest);
+  if (total > listed)
+    throw unconfirmed(
+      pullRequest,
+      `None of the newest ${listed} of ${total} review runs is for PR ${pullRequest}`,
+    );
+  throw new CoverageStop(
+    'missing',
+    `No recent review decision from main for PR ${pullRequest}. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand.`,
+  );
+}
+
+export function confirmRecord(history: ReviewHistory, repo: string, selected: ReviewRecord): void {
+  const { pullRequest, runs } = history;
+  const kept = runs.find((run) => run.id === selected.id);
+  const regressed = unconfirmed(
+    pullRequest,
+    `The review history changed during the check without a newer run, and decision run ${selected.id} is no longer confirmed as the latest record`,
+  );
+  if (!kept || kept.sequence !== selected.sequence) throw regressed;
+  const [newest] = runs;
+  if (newest === kept) {
+    let again: ReviewRecord;
+    try {
+      again = classifyRun(kept, repo, pullRequest);
+    } catch {
+      throw regressed;
+    }
+    if (again.base !== selected.base || again.actor !== selected.actor) throw regressed;
+    return;
+  }
+  if (!newest || newest.sequence <= selected.sequence) throw regressed;
+  classifyRun(newest, repo, pullRequest);
+  throw new CoverageStop(
+    'changed',
+    `The review decision changed during the check: decision run ${newest.id} for PR ${pullRequest} was recorded after decision run ${selected.id} was read`,
+    newest.id,
+  );
+}
+
+export function latestRecord(listing: unknown, repo: string, pullRequest: number) {
+  return selectRecord(parseHistory(listing, pullRequest), repo);
 }
 
 export function checkCandidate(commit: unknown, candidate: Candidate, expectedTree: string) {

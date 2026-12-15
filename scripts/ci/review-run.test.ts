@@ -30,8 +30,8 @@ describe('review history', () => {
     const newer = { ...record, run_number: 4, id: 57 };
     expect(
       lookup(
-        newer,
         { ...newer, display_title: 'Review coverage for PR 270', run_number: 5, id: 58 },
+        newer,
         record,
       ),
     ).toEqual({ id: 57, base, actor: 'maintainer', sequence: 4 });
