@@ -98,7 +98,7 @@ export function checkRefresh(
 ) {
   const { pullRequest, base, head } = decision;
   const record = earlierRecord(repo, pullRequest, running);
-  const previous = readDecision(repo, record, pullRequest);
+  const { decision: previous } = readDecision(repo, pullRequest, record);
   const reviewed =
     previous.reviewedRun === undefined ? previous.head : reviewedHead(repo, previous.reviewedRun);
   checkLatest(previous, reviewed, decision, refreshOf);

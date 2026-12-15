@@ -45,25 +45,20 @@ export function currentRecord(repo: string, pullRequest: number, openedAt?: stri
   );
 }
 
+export function loadRecord(repo: string, pullRequest: number, openedAt?: string) {
+  return readDecision(repo, pullRequest, currentRecord(repo, pullRequest, openedAt));
+}
+
 export function readDecision(
   repo: string,
-  record: ReturnType<typeof latestRecord>,
   pullRequest: number,
+  record: ReturnType<typeof currentRecord>,
 ) {
   const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
   const decision = parseDecision(JSON.parse(raw.toString('utf8')));
   if (decision.base !== record.base || decision.pullRequest !== pullRequest)
     throw new Error('Decision does not match the recording workflow');
-  return decision;
-}
-
-export function loadRecord(repo: string, pullRequest: number, openedAt?: string) {
-  const record = currentRecord(repo, pullRequest, openedAt);
-  return {
-    decision: readDecision(repo, record, pullRequest),
-    actor: record.actor,
-    recordId: record.id,
-  };
+  return { decision, actor: record.actor, recordId: record.id };
 }
 
 export function hasRecord(repo: string, pullRequest: number, openedAt?: string) {
