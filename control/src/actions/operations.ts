@@ -20,6 +20,7 @@ import {
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   grantsReversedBy,
@@ -277,6 +278,10 @@ export const actionProposeContract = {
     ['operation-reference.v1', 'durable-record-reference.v1', 'record-version.v1'],
   ),
   execution: durableExecution,
+  resultOutcomes: outcomesByKind({
+    accepted: 'succeeded' as const,
+    rejected: 'refused' as const,
+  }),
   stateEffect: { kind: 'inert-create' as const },
   authorityEffect: { kind: 'uses' as const },
   access: accessFor(ACTION_PROPOSE_OPERATION, 'any', 'verified', [ACTIONS_PROPOSE_SCOPE]),
@@ -295,6 +300,10 @@ export const actionReadContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({
+    visible: 'succeeded' as const,
+    unknown: 'refused' as const,
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(ACTION_READ_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
@@ -325,6 +334,10 @@ export const actionListContract = {
     ['operation-reference.v1', 'pagination.v1'],
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({
+    listed: 'succeeded' as const,
+    'invalid-request': 'refused' as const,
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(ACTION_LIST_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
@@ -363,6 +376,14 @@ export const actionCancelContract = {
     ['operation-reference.v1'],
   ),
   execution: durableExecution,
+  resultOutcomes: outcomesByKind({
+    stopped: 'succeeded' as const,
+    requested: 'succeeded' as const,
+    already_open: 'succeeded' as const,
+    terminal: 'refused' as const,
+    unknown: 'refused' as const,
+    rejected: 'refused' as const,
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(ACTION_CANCEL_OPERATION, 'any', 'verified', [ACTIONS_CANCEL_SCOPE]),
@@ -389,6 +410,12 @@ export const actionWithdrawContract = {
     ['operation-reference.v1'],
   ),
   execution: durableExecution,
+  resultOutcomes: outcomesByKind({
+    withdrawn: 'succeeded' as const,
+    not_withdrawable: 'refused' as const,
+    unknown: 'refused' as const,
+    rejected: 'refused' as const,
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(ACTION_WITHDRAW_OPERATION, 'any', 'verified', [ACTIONS_CANCEL_SCOPE]),
@@ -412,6 +439,7 @@ export const actionRestartHoldReadContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({ hold: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(ACTION_RESTART_HOLD_READ_OPERATION, 'human', 'human-session', []),
@@ -432,6 +460,10 @@ export const actionRestartHoldSetContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({
+    set: 'succeeded' as const,
+    version_conflict: 'refused' as const,
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(ACTION_RESTART_HOLD_SET_OPERATION, 'human', 'human-session', []),
@@ -447,6 +479,10 @@ export const actionRestartHoldClearContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({
+    set: 'succeeded' as const,
+    version_conflict: 'refused' as const,
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(ACTION_RESTART_HOLD_SET_OPERATION)),
   access: accessFor(ACTION_RESTART_HOLD_CLEAR_OPERATION, 'human', 'human-session', []),

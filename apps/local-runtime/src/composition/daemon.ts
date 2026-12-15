@@ -1954,6 +1954,7 @@ export const productionDaemon = (
           if (resolved.contract.execution.kind === 'immediate') return 'immediate';
           return 'contract-mismatch';
         },
+        invocationOutcome: dispatcher.invocationOutcome,
         invoke: async (request, principal) => {
           return runWithDaemonLogging(
             dispatcher.dispatch({

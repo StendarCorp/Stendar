@@ -7,6 +7,7 @@ import {
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  outcomesAlwaysSucceeded,
 } from '../contracts/operation-contract.js';
 import {
   DOCTOR_AGENT_FINAL_LINE,
@@ -120,6 +121,7 @@ const doctorReadContract = <Output extends z.ZodType>(output: Output) => ({
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesAlwaysSucceeded(),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

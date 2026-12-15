@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Effect, Logger } from 'effect';
 import { z } from 'zod';
-import { DISPATCHER_INVOCATION_REJECTION_CODES, defineOperation } from '@stendar/control/contracts';
+import {
+  outcomesAlwaysSucceeded,
+  DISPATCHER_INVOCATION_REJECTION_CODES,
+  defineOperation,
+} from '@stendar/control/contracts';
 import {
   disclosureDiagnosticLogger,
   makeOperationDispatcher,
@@ -73,6 +77,7 @@ const contractFor = (input: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesAlwaysSucceeded(),
   stateEffect: { kind: input.stateEffect ?? ('read' as const) },
   authorityEffect: { kind: 'neither' as const },
   access: {

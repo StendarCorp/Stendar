@@ -40,10 +40,12 @@ import {
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
 import {
+  invocationOutcome,
   isPostHandlerInvocationRejectionCode,
   OperationLifecycleSchema,
   recoversByIdempotencyKey,
   type KeyRecoveryLifecycle,
+  type OperationContract as ControlOperationContract,
   type OperationLifecycle,
 } from '@stendar/control/contracts';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
@@ -509,51 +511,10 @@ type Outcome = 'succeeded' | 'refused';
 interface OperationContract<Output> {
   readonly operationId: OperationReference['operationId'];
   readonly output: z.ZodType<Output>;
+  readonly resultOutcomes: ControlOperationContract['resultOutcomes'];
 }
 
 type KindedOutput = { readonly kind: string };
-type Outcomes<Output extends KindedOutput> = Readonly<Record<Output['kind'], Outcome>>;
-type ContractOutput<Contract> = Contract extends OperationContract<infer Output> ? Output : never;
-
-const EXCHANGE_PLAN_OUTCOMES = {
-  planned: 'succeeded',
-  blocked: 'refused',
-  clock_uncertain: 'refused',
-} as const satisfies Outcomes<ContractOutput<typeof exchangePlanContract>>;
-
-const PLAN_PROPOSE_OUTCOMES = {
-  accepted: 'succeeded',
-  rejected: 'refused',
-} as const satisfies Outcomes<ContractOutput<typeof actionProposeContract>>;
-
-const CONTROL_REQUEST_OUTCOMES = {
-  accepted: 'succeeded',
-  rejected: 'refused',
-} as const satisfies Outcomes<ContractOutput<typeof controlChangeCreateContract>>;
-
-const CONNECTION_REQUEST_OUTCOMES = {
-  accepted: 'succeeded',
-  rejected: 'refused',
-} as const satisfies Outcomes<ContractOutput<typeof enrollmentRequestCreateContract>>;
-
-const ACTION_CANCEL_OUTCOMES = {
-  stopped: 'succeeded',
-  requested: 'succeeded',
-  already_open: 'succeeded',
-  terminal: 'refused',
-  unknown: 'refused',
-  rejected: 'refused',
-} as const satisfies Outcomes<ContractOutput<typeof actionCancelContract>>;
-
-const EMERGENCY_STOP_OUTCOMES = {
-  stopped: 'succeeded',
-  forbidden: 'refused',
-  unknown: 'refused',
-  rejected: 'refused',
-} as const satisfies Outcomes<ContractOutput<typeof emergencyStopContract>>;
-
-const operationOutcome = (outcomes: Readonly<Record<string, Outcome>>, kind: string): Outcome =>
-  outcomes[kind] === 'succeeded' ? 'succeeded' : 'refused';
 
 const optionKinds = (option: unknown): readonly unknown[] => {
   if (!(option instanceof z.ZodObject)) return [];
@@ -565,14 +526,13 @@ const optionKinds = (option: unknown): readonly unknown[] => {
 
 const outcomeResult = <Output extends KindedOutput>(
   contract: OperationContract<Output>,
-  outcomes: Outcomes<Output>,
   outcome: Outcome,
 ) => {
-  const { operationId, output } = contract;
-  if (!(output instanceof z.ZodUnion)) {
+  const { operationId, output, resultOutcomes } = contract;
+  if (!(output instanceof z.ZodUnion) || resultOutcomes.kind !== 'by-result-kind') {
     throw new TypeError(`${operationId} output must be a union of result kinds`);
   }
-  const table = new Map<unknown, Outcome>(Object.entries<Outcome>(outcomes));
+  const table = new Map<unknown, Outcome>(Object.entries<Outcome>(resultOutcomes.outcomes));
   const kept = output.options.filter((option) => {
     const classes = new Set(optionKinds(option).map((kind) => table.get(kind)));
     const [only] = classes;
@@ -587,13 +547,12 @@ const outcomeResult = <Output extends KindedOutput>(
 const operationVariants = <Identity extends z.ZodRawShape, Output extends KindedOutput>(
   identity: Identity,
   contract: OperationContract<Output>,
-  outcomes: Outcomes<Output>,
 ) =>
   [
     z
       .object({
         outcome: z.literal('succeeded'),
-        result: outcomeResult(contract, outcomes, 'succeeded'),
+        result: outcomeResult(contract, 'succeeded'),
         next: NextStepSchema.nullable(),
       })
       .strict()
@@ -601,7 +560,7 @@ const operationVariants = <Identity extends z.ZodRawShape, Output extends Kinded
     z
       .object({
         outcome: z.literal('refused'),
-        result: outcomeResult(contract, outcomes, 'refused'),
+        result: outcomeResult(contract, 'refused'),
         next: z.null(),
       })
       .strict()
@@ -617,7 +576,7 @@ const exchangePlanIdentity = operationIdentity(
 );
 
 const ExchangePlanEnvelopeSchema = z.discriminatedUnion('outcome', [
-  ...operationVariants(exchangePlanIdentity, exchangePlanContract, EXCHANGE_PLAN_OUTCOMES),
+  ...operationVariants(exchangePlanIdentity, exchangePlanContract),
   UnkeyedLostSchema.extend(exchangePlanIdentity),
 ]);
 
@@ -626,7 +585,6 @@ const planProposeIdentity = operationIdentity(PLAN_PROPOSE_TOOL, actionProposeCo
 const [planProposeSucceeded, ...planProposeOtherVariants] = operationVariants(
   planProposeIdentity,
   actionProposeContract,
-  PLAN_PROPOSE_OUTCOMES,
 );
 
 const PlanProposeEnvelopeSchema = z.discriminatedUnion('outcome', [
@@ -641,11 +599,7 @@ const controlRequestIdentity = operationIdentity(
 );
 
 const ControlRequestEnvelopeSchema = z.discriminatedUnion('outcome', [
-  ...operationVariants(
-    controlRequestIdentity,
-    controlChangeCreateContract,
-    CONTROL_REQUEST_OUTCOMES,
-  ),
+  ...operationVariants(controlRequestIdentity, controlChangeCreateContract),
   keyedLostSchema(KEYED_CALLS[CONTROL_REQUEST_TOOL]).extend(controlRequestIdentity),
 ]);
 
@@ -655,11 +609,7 @@ const connectionRequestIdentity = operationIdentity(
 );
 
 const ConnectionRequestEnvelopeSchema = z.discriminatedUnion('outcome', [
-  ...operationVariants(
-    connectionRequestIdentity,
-    enrollmentRequestCreateContract,
-    CONNECTION_REQUEST_OUTCOMES,
-  ),
+  ...operationVariants(connectionRequestIdentity, enrollmentRequestCreateContract),
   keyedLostSchema(KEYED_CALLS[CONNECTION_REQUEST_TOOL]).extend(connectionRequestIdentity),
 ]);
 
@@ -669,7 +619,7 @@ const actionCancelIdentity = operationIdentity(
 );
 
 const ActionCancelEnvelopeSchema = z.discriminatedUnion('outcome', [
-  ...operationVariants(actionCancelIdentity, actionCancelContract, ACTION_CANCEL_OUTCOMES),
+  ...operationVariants(actionCancelIdentity, actionCancelContract),
   keyedLostSchema(KEYED_CALLS[ACTION_CANCEL_TOOL]).extend(actionCancelIdentity),
 ]);
 
@@ -679,7 +629,7 @@ const emergencyStopIdentity = operationIdentity(
 );
 
 const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
-  ...operationVariants(emergencyStopIdentity, emergencyStopContract, EMERGENCY_STOP_OUTCOMES),
+  ...operationVariants(emergencyStopIdentity, emergencyStopContract),
   keyedLostSchema(KEYED_CALLS[EMERGENCY_STOP_TOOL]).extend(emergencyStopIdentity),
 ]);
 
@@ -1550,7 +1500,6 @@ const runOperation = async <Output extends KindedOutput>(request: {
   readonly described: DescribedContracts;
   readonly contract: OperationContract<Output>;
   readonly invocation: (requestId: string) => Invocation;
-  readonly outcomes: NoInfer<Outcomes<Output>>;
   readonly next: (output: Output) => NextStep | null;
 }): Promise<OperationRun<Output>> => {
   const { capabilities, session } = await openSession(
@@ -1594,7 +1543,7 @@ const runOperation = async <Output extends KindedOutput>(request: {
           : invocationFailure(session, operationId, answered.result);
       }
       const { output } = answered;
-      return operationOutcome(request.outcomes, output.kind) === 'succeeded'
+      return invocationOutcome(request.contract.resultOutcomes, output).kind === 'succeeded'
         ? { outcome: 'succeeded' as const, result: output, next: request.next(output) }
         : { outcome: 'refused' as const, result: output, next: null };
     },
@@ -1887,7 +1836,6 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           described,
           contract: exchangePlanContract,
           invocation: () => ({ kind: 'unkeyed', input }),
-          outcomes: EXCHANGE_PLAN_OUTCOMES,
           next: () => null,
         }),
       );
@@ -1931,7 +1879,6 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           described,
           contract: actionProposeContract,
           invocation: durableInvocation(KEYED_CALLS[PLAN_PROPOSE_TOOL], input),
-          outcomes: PLAN_PROPOSE_OUTCOMES,
           next: proposalNext,
         });
         if (shown === null || proposed.outcome !== 'succeeded') return proposed;
@@ -1988,7 +1935,6 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           described,
           contract: controlChangeCreateContract,
           invocation: durableInvocation(KEYED_CALLS[CONTROL_REQUEST_TOOL], input),
-          outcomes: CONTROL_REQUEST_OUTCOMES,
           next: controlRequestNext,
         }),
       );
@@ -2021,7 +1967,6 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           described,
           contract: enrollmentRequestCreateContract,
           invocation: durableInvocation(KEYED_CALLS[CONNECTION_REQUEST_TOOL], input),
-          outcomes: CONNECTION_REQUEST_OUTCOMES,
           next: connectionRequestNext,
         }),
       );
@@ -2054,7 +1999,6 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           described,
           contract: actionCancelContract,
           invocation: durableInvocation(KEYED_CALLS[ACTION_CANCEL_TOOL], input),
-          outcomes: ACTION_CANCEL_OUTCOMES,
           next: () => null,
         }),
       );
@@ -2087,7 +2031,6 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           described,
           contract: emergencyStopContract,
           invocation: durableInvocation(KEYED_CALLS[EMERGENCY_STOP_TOOL], input),
-          outcomes: EMERGENCY_STOP_OUTCOMES,
           next: emergencyStopNext,
         }),
       );
