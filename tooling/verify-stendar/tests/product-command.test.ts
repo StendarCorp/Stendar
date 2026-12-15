@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { addAbortListener } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { requireLane } from '../../../tests/applicability.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
@@ -20,7 +21,7 @@ afterEach(() => {
 
 const socketPairReason = 'an unread close of a Linux socket-pair stdio channel resets the writer';
 
-function run(
+async function run(
   source: string,
   options: {
     readonly input?: string;
@@ -28,23 +29,53 @@ function run(
     readonly timeoutMs?: number;
   } = {},
 ) {
-  return runProductCommand({
-    command: process.execPath,
-    args: ['-e', source],
-    cwd: process.cwd(),
-    env: inheritedProcessEnvironment(),
-    ...(options.input === undefined ? {} : { input: options.input }),
-    ...(options.descriptorInput === undefined
-      ? {}
-      : { descriptor: { kind: 'input' as const, content: options.descriptorInput } }),
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    onStdout: (text) => {
-      const announced = /^pid (\d+)$/m.exec(text);
-      const owned = announced === null ? undefined : recordProcess(Number(announced[1]));
-      if (owned !== undefined) startedProcesses.push(owned);
-    },
-    signal: new AbortController().signal,
-  });
+  const watchdog =
+    options.timeoutMs === undefined ? new AbortController().signal : AbortSignal.timeout(10_000);
+  let resumeOnAbort: Disposable | undefined;
+  let output = '';
+  let readyAt: number | undefined;
+  const startClock = () => {
+    vi.setTimerTickMode('interval');
+  };
+  if (options.timeoutMs !== undefined) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    resumeOnAbort = addAbortListener(watchdog, startClock);
+  }
+  try {
+    const result = await runProductCommand({
+      command: process.execPath,
+      args: ['-e', source],
+      cwd: process.cwd(),
+      env: inheritedProcessEnvironment(),
+      ...(options.input === undefined ? {} : { input: options.input }),
+      ...(options.descriptorInput === undefined
+        ? {}
+        : { descriptor: { kind: 'input' as const, content: options.descriptorInput } }),
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      onStdout: (text) => {
+        if (options.timeoutMs === undefined || readyAt !== undefined) return;
+        output += text;
+        const announced = /^pid (\d+)\n/m.exec(output);
+        if (!announced) return;
+        const owned = recordProcess(Number(announced[1]));
+        if (owned === undefined) return;
+        startedProcesses.push(owned);
+        readyAt = performance.now();
+        startClock();
+      },
+      signal: watchdog,
+    });
+    watchdog.throwIfAborted();
+    return {
+      ...result,
+      elapsedSinceReady: readyAt === undefined ? undefined : performance.now() - readyAt,
+    };
+  } finally {
+    if (resumeOnAbort) {
+      resumeOnAbort[Symbol.dispose]();
+      vi.useRealTimers();
+    }
+  }
 }
 
 async function withUncaughtExceptions<T>(
@@ -108,8 +139,8 @@ describe('runProductCommand input channels', () => {
       run(
         [
           "const fs = require('node:fs');",
-          "fs.writeSync(1, 'pid ' + process.pid + '\\n');",
           'fs.closeSync(3);',
+          "fs.writeSync(1, 'pid ' + process.pid + '\\n');",
           'setInterval(() => {}, 1000);',
         ].join(' '),
         { descriptorInput: 'descriptor input the command never reads\n', timeoutMs: 1_000 },
@@ -132,10 +163,9 @@ describe('runProductCommand input channels', () => {
   });
 
   it('escalates to SIGKILL within the termination grace when a command ignores SIGTERM after its timeout', async () => {
-    const started = Date.now();
     const result = await run(
       [
-        "process.on('SIGTERM', () => undefined);",
+        "process.on('SIGTERM', () => require('node:fs').writeSync(2, 'ignored SIGTERM'));",
         "require('node:fs').writeSync(1, 'pid ' + process.pid + '\\n');",
         'setInterval(() => {}, 1000);',
       ].join(' '),
@@ -143,16 +173,25 @@ describe('runProductCommand input channels', () => {
     );
 
     expect(result.status).toBeNull();
-    expect(Date.now() - started).toBeLessThan(300 + terminationGraceMs + 3_000);
+    expect(result.stderr).toContain('ignored SIGTERM');
+    expect(result.elapsedSinceReady).toBeLessThan(300 + terminationGraceMs + 3_000);
     expect(startedProcesses).toHaveLength(1);
     expect(processRunning(startedProcesses[0]!)).toBe(false);
   });
 
-  it('stops a background process that still holds the output after the command exits, once the time bound ends', async () => {
+  it('stops a background process holding stdout after a slow command starts and exits', async () => {
+    const background = `
+      function announceAfterExit() {
+        if (process.ppid === Number(process.argv[1])) return setTimeout(announceAfterExit, 10);
+        console.log('pid', process.pid);
+      }
+      announceAfterExit();
+      setInterval(() => {}, 1000);
+    `;
     const result = await run(
       [
-        "const kept = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'ignore'] });",
-        "require('node:fs').writeSync(1, 'pid ' + kept.pid + '\\n');",
+        'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 450);',
+        `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(background)}, String(process.pid)], { stdio: ['ignore', 'inherit', 'ignore'] });`,
         'process.exit(0);',
       ].join(' '),
       { timeoutMs: 300 },
