@@ -395,6 +395,15 @@ const outputKinds = (outputJsonSchema: unknown): OutputKinds => {
   return { kind: 'kinds', kinds: new Set(literals.flat()) };
 };
 
+const AcceptedFlagPropertySchema = z.object({ type: z.literal('boolean') }).loose();
+
+const requiresAcceptedFlag = (outputJsonSchema: unknown): boolean =>
+  outputLeaves(outputJsonSchema).every(
+    (branch) =>
+      branch.required.includes('accepted') &&
+      AcceptedFlagPropertySchema.safeParse(branch.properties.accepted).success,
+  );
+
 const validateResultOutcomes = (
   contract: OperationContract,
   outputJsonSchema: Readonly<Record<string, unknown>>,
@@ -404,7 +413,33 @@ const validateResultOutcomes = (
     registryError(contract.operationId, 'result-outcomes-mismatch', output.reason);
     return;
   }
-  const classified = Object.keys(contract.resultOutcomes);
+  const declared = contract.resultOutcomes;
+  if (output.kinds.size === 0) {
+    if (declared.kind === 'by-result-kind') {
+      registryError(
+        contract.operationId,
+        'result-outcomes-mismatch',
+        'an output without a kind must be classified as always succeeded or by its accepted flag',
+      );
+    }
+    if (declared.kind === 'by-accepted-flag' && !requiresAcceptedFlag(outputJsonSchema)) {
+      registryError(
+        contract.operationId,
+        'result-outcomes-mismatch',
+        'an output classified by its accepted flag must require a boolean accepted field',
+      );
+    }
+    return;
+  }
+  if (declared.kind !== 'by-result-kind') {
+    registryError(
+      contract.operationId,
+      'result-outcomes-mismatch',
+      'an output with kinds must be classified by its result kind',
+    );
+    return;
+  }
+  const classified = Object.keys(declared.outcomes);
   const unclassified = [...output.kinds].filter((kind) => !classified.includes(kind));
   const extra = classified.filter((kind) => !output.kinds.has(kind));
   if (unclassified.length > 0 || extra.length > 0) {

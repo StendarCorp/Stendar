@@ -43,6 +43,7 @@ import {
   OperationLifecycleSchema,
   recoversByIdempotencyKey,
   type KeyRecoveryLifecycle,
+  type OperationContract as ControlOperationContract,
   type OperationLifecycle,
 } from '@stendar/control/contracts';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
@@ -508,7 +509,7 @@ type Outcome = 'succeeded' | 'refused';
 interface OperationContract<Output> {
   readonly operationId: OperationReference['operationId'];
   readonly output: z.ZodType<Output>;
-  readonly resultOutcomes: Readonly<Record<string, Outcome>>;
+  readonly resultOutcomes: ControlOperationContract['resultOutcomes'];
 }
 
 type KindedOutput = { readonly kind: string };
@@ -526,10 +527,10 @@ const outcomeResult = <Output extends KindedOutput>(
   outcome: Outcome,
 ) => {
   const { operationId, output, resultOutcomes } = contract;
-  if (!(output instanceof z.ZodUnion)) {
+  if (!(output instanceof z.ZodUnion) || resultOutcomes.kind !== 'by-result-kind') {
     throw new TypeError(`${operationId} output must be a union of result kinds`);
   }
-  const table = new Map<unknown, Outcome>(Object.entries<Outcome>(resultOutcomes));
+  const table = new Map<unknown, Outcome>(Object.entries<Outcome>(resultOutcomes.outcomes));
   const kept = output.options.filter((option) => {
     const classes = new Set(optionKinds(option).map((kind) => table.get(kind)));
     const [only] = classes;

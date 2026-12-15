@@ -5,11 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { Data, Effect, Logger } from 'effect';
 import { z } from 'zod';
 import {
+  outcomesAlwaysSucceeded,
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
   POST_HANDLER_INVOCATION_REJECTION_CODES,
   defineOperation,
   isPostHandlerInvocationRejectionCode,
+  type OperationContract,
   type OperationDefinition,
 } from '@stendar/control/contracts';
 import {
@@ -107,7 +110,7 @@ const contractFor = (input: {
   readonly output: z.ZodType;
   readonly inputBytes?: number;
   readonly outputBytes?: number;
-  readonly resultOutcomes?: Readonly<Record<string, 'succeeded' | 'refused'>>;
+  readonly resultOutcomes?: OperationContract['resultOutcomes'];
 }) => ({
   operationId: OperationIdSchema.parse(input.operationId),
   owner: 'control.fixture',
@@ -117,7 +120,7 @@ const contractFor = (input: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
-  resultOutcomes: input.resultOutcomes ?? {},
+  resultOutcomes: input.resultOutcomes ?? outcomesAlwaysSucceeded(),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {
@@ -738,7 +741,7 @@ describe('trusted-principal dispatcher seam', () => {
               note: z.string().optional(),
             })
             .strict(),
-          resultOutcomes: { 'recovery-codes-replaced': 'succeeded' },
+          resultOutcomes: outcomesByKind({ 'recovery-codes-replaced': 'succeeded' }),
         }),
         handler: async (input) => ({
           kind: 'recovery-codes-replaced' as const,
@@ -782,7 +785,7 @@ describe('trusted-principal dispatcher seam', () => {
           principalClass: 'verified',
           scopes: ['fixture.read'],
           output: z.object({ kind: z.literal('record'), value: z.string() }).strict(),
-          resultOutcomes: { record: 'succeeded' },
+          resultOutcomes: outcomesByKind({ record: 'succeeded' }),
         }),
         handler: async () => ({ kind: 'record' as const, value: revealed }),
       }),
@@ -1482,7 +1485,7 @@ describe('trusted-principal dispatcher seam', () => {
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' as const },
       execution: { kind: 'immediate' as const },
-      resultOutcomes: { revealed: 'succeeded' as const },
+      resultOutcomes: outcomesByKind({ revealed: 'succeeded' as const }),
       stateEffect: { kind: 'mutation' as const },
       authorityEffect: { kind: 'neither' as const },
       access: {
@@ -1594,7 +1597,7 @@ describe('trusted-principal dispatcher seam', () => {
         principalClass: 'human-session' as const,
         scopes: [],
         output,
-        resultOutcomes: { revealed: 'succeeded' },
+        resultOutcomes: outcomesByKind({ revealed: 'succeeded' }),
       }),
       stateEffect: { kind: 'mutation' as const },
       access: {
@@ -1658,7 +1661,7 @@ describe('trusted-principal dispatcher seam', () => {
           principalClass: 'human-session',
           scopes: ['fixture.human'],
           output,
-          resultOutcomes: { revealed: 'succeeded' },
+          resultOutcomes: outcomesByKind({ revealed: 'succeeded' }),
         }),
         handler: async () => ({ kind: 'revealed' as const, credentialId, secret }),
       }),
@@ -1698,7 +1701,7 @@ describe('trusted-principal dispatcher seam', () => {
             principalClass: 'human-session',
             scopes: [],
             output,
-            resultOutcomes: { revealed: 'succeeded' },
+            resultOutcomes: outcomesByKind({ revealed: 'succeeded' }),
           }),
           stateEffect: { kind: 'mutation' as const },
           access: {

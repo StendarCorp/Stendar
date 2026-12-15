@@ -189,6 +189,43 @@ describe('the daemon call record', () => {
     ).toEqual(['rail_not_allowed_in_lineage', 'accepted']);
   }, 180_000);
 
+  it('writes an audit read the operation refused under its declared code, apart from an accepted page', async () => {
+    const { daemon, credentialSecret } = await startWithAgent(['audit:read']);
+
+    const page = await invokeSecret(daemon, credentialSecret, 'audit.read', { limit: 7 });
+    const refused = await invokeSecret(daemon, credentialSecret, 'audit.read', {
+      limit: 7,
+      cursor: 'not-a-cursor-this-daemon-sealed',
+    });
+
+    expect(recordOf(recordOf(page)?.output)?.accepted).toBe(true);
+    expect(recordOf(refused)?.output).toEqual({ accepted: false, records: [], nextCursor: null });
+    await expect.poll(() => invocationsOf(daemon, 'audit.read')).toHaveLength(2);
+    expect(invocationsOf(daemon, 'audit.read').map((call) => call.outcome)).toEqual([
+      'ok',
+      'rejected',
+    ]);
+  }, 180_000);
+
+  it('writes an emergency resume refused for a human without resume authority under its code', async () => {
+    const daemon = await start();
+    const human = await authenticateHuman(daemon, 'global');
+
+    const resumed = await humanInvoke(
+      daemon,
+      human,
+      'authority.emergency.resume',
+      { scope: { kind: 'global' } },
+      'durable',
+    );
+
+    expect(resumed).toEqual({ kind: 'forbidden' });
+    await expect.poll(() => invocationsOf(daemon, 'authority.emergency.resume')).toHaveLength(1);
+    expect(invocationsOf(daemon, 'authority.emergency.resume').map((call) => call.outcome)).toEqual(
+      ['forbidden'],
+    );
+  }, 180_000);
+
   it('writes a query the operation answered as ok and a query it refused under the code it gave', async () => {
     const daemon = await start();
     const human = await authenticateHuman(daemon, 'global');

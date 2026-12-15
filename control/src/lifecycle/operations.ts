@@ -5,6 +5,8 @@ import {
   CapabilityFamilySchema,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  outcomesAlwaysSucceeded,
+  outcomesByKind,
   type ResultOutcomes,
 } from '../contracts/operation-contract.js';
 import {
@@ -77,7 +79,7 @@ const placeholder = (
       'capability.placeholder',
       capabilityFamily,
       unavailableOutput,
-      { 'capability-unavailable': 'refused' },
+      outcomesByKind({ 'capability-unavailable': 'refused' }),
     ),
     handler: () => Promise.resolve({ kind: 'capability-unavailable' as const }),
   });
@@ -140,7 +142,7 @@ export const lifecycleStatusContract = readContract(
   'lifecycle.status.summary',
   'lifecycle',
   statusOutput,
-  {},
+  outcomesAlwaysSucceeded(),
 );
 
 export const makeLifecycleStatusOperation = (dependencies: LifecycleStatusDependencies) =>

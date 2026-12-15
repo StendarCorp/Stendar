@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { ActionRecordSchema, TERMINAL_ACTION_STATES } from '@stendar/control/actions';
-import { defineOperation } from '@stendar/control/contracts';
+import { outcomesByKind, defineOperation } from '@stendar/control/contracts';
 import type { DisconnectResult, makeDisconnection } from '../disconnection-programs.js';
 import {
   CONNECTION_RECORD_TYPE,
@@ -132,10 +132,10 @@ const connectionReadContract = {
   ),
   capabilityFamily,
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     visible: 'succeeded' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CONNECTIONS_READ_OPERATION, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
@@ -171,10 +171,10 @@ const connectionListContract = {
   ),
   capabilityFamily,
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     listed: 'succeeded' as const,
     'invalid-request': 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CONNECTIONS_LIST_OPERATION, 'any', 'verified', [CONNECTIONS_READ_SCOPE]),
@@ -198,10 +198,10 @@ const connectionObserveContract = {
   ),
   capabilityFamily,
   execution: durableExecution,
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     accepted: 'succeeded' as const,
     rejected: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CONNECTIONS_OBSERVE_OPERATION, 'human', 'human-session', []),
@@ -225,10 +225,10 @@ const connectionDisconnectContract = {
   ),
   capabilityFamily,
   execution: durableExecution,
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     accepted: 'succeeded' as const,
     rejected: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(CONNECTIONS_DISCONNECT_OPERATION, 'human', 'human-session', []),

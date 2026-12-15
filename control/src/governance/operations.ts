@@ -1,6 +1,7 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
 } from '../contracts/operation-contract.js';
@@ -38,7 +39,7 @@ export const governanceAcknowledgmentsListContract = {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
-  resultOutcomes: { acknowledgments: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ acknowledgments: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

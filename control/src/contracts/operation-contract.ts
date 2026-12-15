@@ -219,18 +219,46 @@ export const recoversByIdempotencyKey = <Lifecycle extends Pick<OperationLifecyc
 ): lifecycle is Lifecycle & KeyRecoveryLifecycle =>
   lifecycle.recovery.kind === 'idempotency-binding';
 
-export const RESULT_OUTCOMES = ['succeeded', 'refused'] as const;
-export const ResultOutcomeSchema = z.enum(RESULT_OUTCOMES);
+const RESULT_OUTCOMES = ['succeeded', 'refused'] as const;
+const ResultOutcomeSchema = z.enum(RESULT_OUTCOMES);
 export type ResultOutcome = z.infer<typeof ResultOutcomeSchema>;
-export const ResultKindSchema = z
+const ResultKindSchema = z
   .string()
   .regex(/^[a-z][a-z0-9_-]*$/)
   .max(64);
-export const ResultOutcomesSchema = z.record(ResultKindSchema, ResultOutcomeSchema);
+const DiagnosticCodeSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,127}$/);
+const ResultOutcomesSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('by-result-kind'),
+      outcomes: z.record(ResultKindSchema, ResultOutcomeSchema),
+    })
+    .strict(),
+  z.object({ kind: z.literal('by-accepted-flag'), refusedCode: DiagnosticCodeSchema }).strict(),
+  z.object({ kind: z.literal('always-succeeded') }).strict(),
+]);
+type DeclaredResultOutcomes = z.infer<typeof ResultOutcomesSchema>;
 type KindedOutput<Output> = Extract<Output, { readonly kind: string }>;
+export type KindOutcomes<Output> = Readonly<Record<KindedOutput<Output>['kind'], ResultOutcome>>;
+type KindlessResultOutcomes<Output> =
+  | { readonly kind: 'always-succeeded' }
+  | ([Output] extends [{ readonly accepted: boolean }]
+      ? { readonly kind: 'by-accepted-flag'; readonly refusedCode: string }
+      : never);
 export type ResultOutcomes<Output = unknown> = [KindedOutput<Output>] extends [never]
-  ? Readonly<Record<string, ResultOutcome>>
-  : Readonly<Record<KindedOutput<Output>['kind'], ResultOutcome>>;
+  ? KindlessResultOutcomes<Output>
+  : { readonly kind: 'by-result-kind'; readonly outcomes: KindOutcomes<Output> };
+
+export const outcomesByKind = <const Outcomes extends Readonly<Record<string, ResultOutcome>>>(
+  outcomes: Outcomes,
+) => ({ kind: 'by-result-kind' as const, outcomes });
+
+export const outcomesByAcceptedFlag = (refusedCode: string) => ({
+  kind: 'by-accepted-flag' as const,
+  refusedCode,
+});
+
+export const outcomesAlwaysSucceeded = () => ({ kind: 'always-succeeded' as const });
 
 export const OperationContractBoundarySchema = z
   .object({
@@ -328,32 +356,50 @@ export type InvocationOutcome =
   | { readonly kind: 'succeeded' }
   | { readonly kind: 'refused'; readonly code: string };
 
-const RefusalCodeSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/);
-const RefusalDetailSchema = z
+const KindedResultSchema = z
   .object({
     kind: z.string(),
     reason: z.unknown().optional(),
-    blocker: z.object({ code: z.unknown() }).loose().optional(),
+    blocker: z.unknown().optional(),
   })
   .loose();
+const BlockerCodeSchema = z.object({ code: z.unknown() }).loose();
+const AcceptedFlagSchema = z.object({ accepted: z.boolean() }).loose();
 
-const refusalCode = (detail: z.infer<typeof RefusalDetailSchema>): string => {
-  const reason = RefusalCodeSchema.safeParse(detail.reason);
+const refusalCode = (result: z.infer<typeof KindedResultSchema>): string => {
+  const reason = DiagnosticCodeSchema.safeParse(result.reason);
   if (reason.success) return reason.data;
-  const blocker = RefusalCodeSchema.safeParse(detail.blocker?.code);
-  if (blocker.success) return blocker.data;
-  return RefusalCodeSchema.safeParse(detail.kind).success ? detail.kind : 'refused';
+  const blocker = BlockerCodeSchema.safeParse(result.blocker);
+  if (blocker.success) {
+    const code = DiagnosticCodeSchema.safeParse(blocker.data.code);
+    if (code.success) return code.data;
+  }
+  return DiagnosticCodeSchema.safeParse(result.kind).success ? result.kind : 'refused';
 };
 
+const outputInvalid: InvocationOutcome = { kind: 'refused', code: 'OUTPUT_INVALID' };
+
 export const invocationOutcome = (
-  resultOutcomes: Readonly<Record<string, ResultOutcome>>,
+  resultOutcomes: DeclaredResultOutcomes,
   output: unknown,
 ): InvocationOutcome => {
-  if (Object.keys(resultOutcomes).length === 0) return { kind: 'succeeded' };
-  const detail = RefusalDetailSchema.safeParse(output);
-  if (!detail.success) return { kind: 'refused', code: 'OUTPUT_INVALID' };
-  return Object.hasOwn(resultOutcomes, detail.data.kind) &&
-    resultOutcomes[detail.data.kind] === 'succeeded'
-    ? { kind: 'succeeded' }
-    : { kind: 'refused', code: refusalCode(detail.data) };
+  switch (resultOutcomes.kind) {
+    case 'always-succeeded':
+      return { kind: 'succeeded' };
+    case 'by-accepted-flag': {
+      const flagged = AcceptedFlagSchema.safeParse(output);
+      if (!flagged.success) return outputInvalid;
+      return flagged.data.accepted
+        ? { kind: 'succeeded' }
+        : { kind: 'refused', code: resultOutcomes.refusedCode };
+    }
+    case 'by-result-kind': {
+      const result = KindedResultSchema.safeParse(output);
+      if (!result.success) return outputInvalid;
+      return Object.hasOwn(resultOutcomes.outcomes, result.data.kind) &&
+        resultOutcomes.outcomes[result.data.kind] === 'succeeded'
+        ? { kind: 'succeeded' }
+        : { kind: 'refused', code: refusalCode(result.data) };
+    }
+  }
 };

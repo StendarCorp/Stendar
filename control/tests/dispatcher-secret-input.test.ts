@@ -3,6 +3,7 @@ import { Effect, Logger } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  outcomesAlwaysSucceeded,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   type OperationDefinition,
@@ -45,7 +46,7 @@ const secretInputContract = (overrides: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {},
+  resultOutcomes: outcomesAlwaysSucceeded(),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

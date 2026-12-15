@@ -6,8 +6,11 @@ import {
   defineOperation,
   invocationOutcome,
   operationOrigin,
+  outcomesAlwaysSucceeded,
+  outcomesByAcceptedFlag,
+  outcomesByKind,
+  type OperationContract,
   type OperationDefinition,
-  type ResultOutcome,
   type ResultOutcomes,
 } from '@stendar/control/contracts';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
@@ -63,7 +66,7 @@ const immediateRead = () =>
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
-      resultOutcomes: {},
+      resultOutcomes: outcomesAlwaysSucceeded(),
       stateEffect: { kind: 'read' },
       authorityEffect: { kind: 'neither' },
       access: {
@@ -103,7 +106,7 @@ const durableCreate = () =>
         idempotencyKey: 'required',
         callerRequestId: 'required',
       },
-      resultOutcomes: {},
+      resultOutcomes: outcomesAlwaysSucceeded(),
       stateEffect: { kind: 'inert-create' },
       authorityEffect: { kind: 'neither' },
       access: {
@@ -141,6 +144,14 @@ const durableCreate = () =>
     handler: async (_input, _context: undefined) => ({ recordId: 'record-1' }),
   });
 
+const declaring = <Input, Output, Context>(
+  definition: OperationDefinition<Input, Output, Context>,
+  resultOutcomes: OperationContract['resultOutcomes'],
+): OperationDefinition<Input, Output, Context> => ({
+  ...definition,
+  contract: { ...definition.contract, resultOutcomes },
+});
+
 const kindedRead = (resultOutcomes: Readonly<Record<string, 'succeeded' | 'refused'>>) => {
   const operation = immediateRead();
   return defineOperation({
@@ -150,7 +161,7 @@ const kindedRead = (resultOutcomes: Readonly<Record<string, 'succeeded' | 'refus
         z.object({ kind: z.literal('found'), balance: z.number() }).strict(),
         z.object({ kind: z.literal('blocked'), reason: z.string() }).strict(),
       ]),
-      resultOutcomes,
+      resultOutcomes: outcomesByKind(resultOutcomes),
     },
     handler: async () => ({ kind: 'found' as const, balance: 1 }),
   });
@@ -617,13 +628,17 @@ describe('operation registry', () => {
     const operation = immediateRead();
     const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
       makeOperationRegistry([
-        defineOperation({
-          contract: {
-            ...operation.contract,
-            output: z.object({ kind: z.string() }).strict(),
-          },
-          handler: async () => ({ kind: 'found' }),
-        }),
+        declaring(
+          defineOperation({
+            contract: {
+              ...operation.contract,
+              output: z.object({ kind: z.string() }).strict(),
+              resultOutcomes: outcomesByKind({ found: 'succeeded' }),
+            },
+            handler: async () => ({ kind: 'found' }),
+          }),
+          outcomesByKind({}),
+        ),
       ]),
     );
     expect(error.message).toContain('must be a literal');
@@ -635,10 +650,13 @@ describe('operation registry', () => {
       const operation = immediateRead();
       const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
         makeOperationRegistry([
-          defineOperation({
-            contract: { ...operation.contract, output, resultOutcomes: { found: 'succeeded' } },
-            handler: async () => ({ kind: 'found' as const, balance: 1 }),
-          }),
+          declaring(
+            defineOperation({
+              contract: { ...operation.contract, output },
+              handler: async () => ({ kind: 'found' as const, balance: 1 }),
+            }),
+            outcomesByKind({ found: 'succeeded' }),
+          ),
         ]),
       );
       expect(error.message).toContain('must have a kind');
@@ -649,27 +667,63 @@ describe('operation registry', () => {
     const operation = immediateRead();
     const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
       makeOperationRegistry([
-        defineOperation({
-          contract: {
-            ...operation.contract,
-            output: z.object({ kind: z.literal('found').optional() }).strict(),
-            resultOutcomes: { found: 'succeeded' },
-          },
-          handler: async () => ({ kind: 'found' as const }),
-        }),
+        declaring(
+          defineOperation({
+            contract: {
+              ...operation.contract,
+              output: z.object({ kind: z.literal('found').optional() }).strict(),
+            },
+            handler: async () => ({ kind: 'found' as const }),
+          }),
+          outcomesByKind({ found: 'succeeded' }),
+        ),
       ]),
     );
     expect(error.message).toContain('must be required');
   });
 
-  it('accepts result outcomes that classify exactly the output kinds', () => {
+  it('admits an operation whose result outcomes classify exactly its output kinds', () => {
     const registry = makeOperationRegistry([
       kindedRead({ found: 'succeeded', blocked: 'refused' }),
     ]);
-    expect(registry.resolve('fixture.account.read')?.contract.resultOutcomes).toEqual({
-      found: 'succeeded',
-      blocked: 'refused',
-    });
+    expect(registry.resolve('fixture.account.read')?.contract.operationId).toBe(
+      'fixture.account.read',
+    );
+  });
+
+  it('rejects an output without kinds classified by result kind, so a refusal cannot read as success', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([declaring(operation, outcomesByKind({}))]),
+    );
+    expect(error.message).toContain('always succeeded or by its accepted flag');
+  });
+
+  it('rejects an output with kinds declared to always succeed', () => {
+    const operation = kindedRead({ found: 'succeeded', blocked: 'refused' });
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([declaring(operation, outcomesAlwaysSucceeded())]),
+    );
+    expect(error.message).toContain('must be classified by its result kind');
+  });
+
+  it('rejects an accepted-flag classification for an output that does not require a boolean accepted field', () => {
+    const operation = immediateRead();
+    const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([
+        declaring(
+          defineOperation({
+            contract: {
+              ...operation.contract,
+              output: z.object({ accepted: z.boolean().optional() }).strict(),
+            },
+            handler: async () => ({ accepted: true }),
+          }),
+          outcomesByAcceptedFlag('rejected'),
+        ),
+      ]),
+    );
+    expect(error.message).toContain('must require a boolean accepted field');
   });
 
   it('rejects a durable operation with a bounded record wait without idempotency-binding recovery', () => {
@@ -811,17 +865,26 @@ describe('operation registry', () => {
 });
 
 describe('invocation outcome', () => {
-  const outcomes = { planned: 'succeeded', blocked: 'refused', rejected: 'refused' } as const;
+  const outcomes = outcomesByKind({
+    planned: 'succeeded',
+    blocked: 'refused',
+    rejected: 'refused',
+  });
 
-  it('types the result outcomes of a union output as a table that names every one of its kinds', () => {
+  it('accepts only a classification that names every kind of a union output, and a flag classification only for an output that has the flag', () => {
     type Output =
       | { readonly kind: 'planned' }
       | { readonly kind: 'blocked'; readonly code: string };
-    expectTypeOf<ResultOutcomes<Output>>().toEqualTypeOf<
-      Readonly<Record<'planned' | 'blocked', ResultOutcome>>
+    expectTypeOf(outcomesByKind({ planned: 'succeeded', blocked: 'refused' })).toExtend<
+      ResultOutcomes<Output>
     >();
-    expectTypeOf<ResultOutcomes<{ readonly balance: number }>>().toEqualTypeOf<
-      Readonly<Record<string, ResultOutcome>>
+    expectTypeOf(outcomesByKind({ planned: 'succeeded' })).not.toExtend<ResultOutcomes<Output>>();
+    expectTypeOf(outcomesAlwaysSucceeded()).not.toExtend<ResultOutcomes<Output>>();
+    expectTypeOf(outcomesByAcceptedFlag('rejected')).toExtend<
+      ResultOutcomes<{ readonly accepted: boolean }>
+    >();
+    expectTypeOf(outcomesByAcceptedFlag('rejected')).not.toExtend<
+      ResultOutcomes<{ readonly balance: number }>
     >();
   });
 
@@ -830,6 +893,15 @@ describe('invocation outcome', () => {
       kind: 'succeeded',
     });
   });
+
+  it.each([null, 'blocked', {}, { code: 42 }])(
+    'keeps a succeeded kind a success whatever its diagnostic detail holds (blocker %j)',
+    (blocker) => {
+      expect(invocationOutcome(outcomes, { kind: 'planned', blocker, reason: null })).toEqual({
+        kind: 'succeeded',
+      });
+    },
+  );
 
   it('names a refusal by the reason the operation gave', () => {
     expect(
@@ -846,10 +918,25 @@ describe('invocation outcome', () => {
     ).toEqual({ kind: 'refused', code: 'EXECUTION_BINDING_UNKNOWN' });
   });
 
-  it('names a refusal by its kind when its reason is not a code', () => {
+  it('names a refusal by any blocker code an operation may give, up to 128 characters, and by its kind past that', () => {
+    const longest = `B${'_'.repeat(127)}`;
+    expect(invocationOutcome(outcomes, { kind: 'blocked', blocker: { code: longest } })).toEqual({
+      kind: 'refused',
+      code: longest,
+    });
+    expect(
+      invocationOutcome(outcomes, { kind: 'blocked', blocker: { code: `${longest}X` } }),
+    ).toEqual({ kind: 'refused', code: 'blocked' });
+  });
+
+  it('names a refusal by its kind when its reason is not a code, or its blocker is malformed', () => {
     expect(
       invocationOutcome(outcomes, { kind: 'rejected', reason: 'a sentence, not a code' }),
     ).toEqual({ kind: 'refused', code: 'rejected' });
+    expect(invocationOutcome(outcomes, { kind: 'blocked', blocker: null })).toEqual({
+      kind: 'refused',
+      code: 'blocked',
+    });
   });
 
   it('refuses a result whose kind no outcome classifies', () => {
@@ -863,7 +950,24 @@ describe('invocation outcome', () => {
     });
   });
 
-  it('treats every result of an operation without result kinds as a success', () => {
-    expect(invocationOutcome({}, { balance: 1 })).toEqual({ kind: 'succeeded' });
+  it('refuses a result under the declared code when its accepted flag is false, and treats it as a success when true', () => {
+    const flagged = outcomesByAcceptedFlag('rejected');
+    expect(invocationOutcome(flagged, { accepted: false, records: [] })).toEqual({
+      kind: 'refused',
+      code: 'rejected',
+    });
+    expect(invocationOutcome(flagged, { accepted: true, records: [] })).toEqual({
+      kind: 'succeeded',
+    });
+    expect(invocationOutcome(flagged, { records: [] })).toEqual({
+      kind: 'refused',
+      code: 'OUTPUT_INVALID',
+    });
+  });
+
+  it('treats every result of an operation declared to always succeed as a success', () => {
+    expect(invocationOutcome(outcomesAlwaysSucceeded(), { balance: 1 })).toEqual({
+      kind: 'succeeded',
+    });
   });
 });

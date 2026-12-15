@@ -16,6 +16,7 @@ import {
 import { providerAuthorityOperationScopeSources } from '@stendar/control/authority/provider-operations';
 import { booksBalanceOperationScopeSources } from '@stendar/control/books/operations';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   OperationContractBoundarySchema,
   defineOperation,
@@ -183,7 +184,7 @@ const constructedContract = (input: {
   sharedEnvelopeRevisions: ['operation-reference.v1'],
   compatibility: { kind: 'exact' },
   execution: { kind: 'immediate' },
-  resultOutcomes: { done: 'succeeded' },
+  resultOutcomes: outcomesByKind({ done: 'succeeded' }),
   stateEffect: { kind: 'mutation' },
   authorityEffect: input.authorityEffect,
   access: {

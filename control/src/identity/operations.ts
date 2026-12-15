@@ -14,9 +14,10 @@ import {
   defineOperation,
   grantsReversedBy,
   reversedBy,
+  outcomesByKind,
   reversedBySelf,
+  type KindOutcomes,
   type OperationContract,
-  type ResultOutcomes,
 } from '../contracts/operation-contract.js';
 import type { TransactionContext } from '../resources/index.js';
 import {
@@ -86,7 +87,7 @@ const contractFor = <Input, Output>(
   authorityEffect: OperationContract['authorityEffect'],
   access: ReturnType<typeof accessFor>,
   sharedEnvelopeRevisions: readonly string[],
-  resultOutcomes: ResultOutcomes<Output>,
+  outcomes: KindOutcomes<Output>,
 ) => ({
   operationId: OperationIdSchema.parse(operationId),
   owner: 'control.identity',
@@ -97,7 +98,7 @@ const contractFor = <Input, Output>(
   sharedEnvelopeRevisions: [...sharedEnvelopeRevisions],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
-  resultOutcomes,
+  resultOutcomes: outcomesByKind(outcomes),
   stateEffect: { kind: stateEffect },
   authorityEffect,
   access,

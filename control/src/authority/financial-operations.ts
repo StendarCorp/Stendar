@@ -11,6 +11,7 @@ import {
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   grantsReversedBy,
@@ -284,7 +285,7 @@ export const proposalDecisionBeginContract = {
     ]),
     ['operation-reference.v1', 'proposal-decision-prompt.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     begun: 'succeeded' as const,
     unknown: 'refused' as const,
     forbidden: 'refused' as const,
@@ -295,7 +296,7 @@ export const proposalDecisionBeginContract = {
     material_changed: 'refused' as const,
     assignment_stale: 'refused' as const,
     action_stale: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(PROPOSAL_DECISION_BEGIN_OPERATION, 'fresh-human-presence'),
@@ -357,7 +358,7 @@ export const proposalDecisionApproveContract = {
     proposalDecisionOutput,
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
     unknown: 'refused' as const,
     forbidden: 'refused' as const,
@@ -368,7 +369,7 @@ export const proposalDecisionApproveContract = {
     action_stale: 'refused' as const,
     policy_denied: 'refused' as const,
     emergency_stop: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'human-decision' as const },
   authorityEffect: { kind: 'uses' as const },
   access: accessFor(PROPOSAL_DECISION_APPROVE_OPERATION, 'fresh-human-presence'),
@@ -395,7 +396,7 @@ export const proposalDecisionDeclineContract = {
     proposalDecisionOutput,
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
     unknown: 'refused' as const,
     forbidden: 'refused' as const,
@@ -406,7 +407,7 @@ export const proposalDecisionDeclineContract = {
     action_stale: 'refused' as const,
     policy_denied: 'refused' as const,
     emergency_stop: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'human-decision' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(PROPOSAL_DECISION_DECLINE_OPERATION, 'fresh-human-presence'),
@@ -444,14 +445,14 @@ export const proposalRoutingRetryContract = {
     ]),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     assigned: 'succeeded' as const,
     'assignment-exists': 'succeeded' as const,
     pending: 'refused' as const,
     action_stale: 'refused' as const,
     unknown: 'refused' as const,
     clock_uncertain: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(PROPOSAL_ROUTING_RETRY_OPERATION, 'none'),
@@ -491,10 +492,10 @@ export const proposalAssignmentsListContract = {
     ]),
     ['operation-reference.v1', 'pagination.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     listed: 'succeeded' as const,
     'invalid-request': 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(PROPOSAL_ASSIGNMENTS_LIST_OPERATION, 'none'),
@@ -595,12 +596,12 @@ export const emergencyStopContract = {
     ['operation-reference.v1'],
   ),
   execution: durableExecution,
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     stopped: 'succeeded' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: verifiedAccessFor(EMERGENCY_STOP_OPERATION),
@@ -616,13 +617,13 @@ export const emergencyResumeContract = {
     ['operation-reference.v1'],
   ),
   execution: durableExecution,
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     resumed: 'succeeded' as const,
     not_stopped: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_STOP_OPERATION)),
   access: accessFor(EMERGENCY_RESUME_OPERATION, 'none'),
@@ -661,7 +662,7 @@ export const emergencyListContract = {
       .strict(),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: { emergency: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ emergency: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: verifiedAccessFor(EMERGENCY_LIST_OPERATION),
@@ -682,11 +683,11 @@ export const emergencySelfStopEnableContract = {
     EmergencySelfStopOutputSchema,
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     set: 'succeeded' as const,
     version_conflict: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_SELF_STOP_DISABLE_OPERATION)),
   access: accessFor(EMERGENCY_SELF_STOP_ENABLE_OPERATION, 'none'),
@@ -707,11 +708,11 @@ export const emergencySelfStopDisableContract = {
     EmergencySelfStopOutputSchema,
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     set: 'succeeded' as const,
     version_conflict: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(EMERGENCY_SELF_STOP_DISABLE_OPERATION, 'none'),
@@ -732,10 +733,10 @@ export const emergencyGrantRevokeContract = {
     EmergencyGrantRevokeOutputSchema,
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     revoked: 'succeeded' as const,
     none_active: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(EMERGENCY_GRANT_REVOKE_OPERATION, 'none'),
@@ -756,7 +757,7 @@ export const approvalSettingsReadContract = {
       .strict(),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: { settings: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ settings: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(APPROVAL_SETTINGS_READ_OPERATION, 'none'),
@@ -785,11 +786,11 @@ export const approvalSettingsSetContract = {
     ]),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     set: 'succeeded' as const,
     version_conflict: 'refused' as const,
     invalid_key: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(APPROVAL_SETTINGS_SET_OPERATION, 'none'),
@@ -815,7 +816,7 @@ export const policyReadContract = {
     ['operation-reference.v1'],
   ),
   capabilityFamily: 'policy',
-  resultOutcomes: { policy: 'succeeded' as const, unknown: 'refused' as const },
+  resultOutcomes: outcomesByKind({ policy: 'succeeded' as const, unknown: 'refused' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: verifiedAccessFor(POLICY_READ_OPERATION),
@@ -843,11 +844,11 @@ export const standingAuthorizationListContract = {
     ['operation-reference.v1', 'pagination.v1'],
   ),
   capabilityFamily: 'standing-authorizations',
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     listed: 'succeeded' as const,
     clock_uncertain: 'refused' as const,
     'invalid-request': 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: verifiedAccessFor(STANDING_AUTHORIZATION_LIST_OPERATION, [
@@ -875,12 +876,12 @@ export const standingAuthorizationRevokeContract = {
     ['operation-reference.v1'],
   ),
   capabilityFamily: 'standing-authorizations',
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     revoked: 'succeeded' as const,
     already_revoked: 'succeeded' as const,
     version_conflict: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(STANDING_AUTHORIZATION_REVOKE_OPERATION, 'none'),
@@ -922,11 +923,11 @@ export const proposalCardReadContract = {
     ]),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     asking: 'succeeded' as const,
     not_asking: 'succeeded' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: agentAccessFor(PROPOSAL_CARD_READ_OPERATION, [ACTIONS_APPROVE_ON_CARD_SCOPE]),
@@ -968,7 +969,7 @@ export const proposalCardAnswerContract = {
     ]),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
     above_cap: 'refused' as const,
     not_asking: 'refused' as const,
@@ -977,7 +978,7 @@ export const proposalCardAnswerContract = {
     policy_denied: 'refused' as const,
     clock_uncertain: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'uses' as const },
   access: agentAccessFor(PROPOSAL_CARD_ANSWER_OPERATION, [ACTIONS_APPROVE_ON_CARD_SCOPE]),
@@ -992,7 +993,7 @@ export const cardApprovalCapReadContract = {
     z.object({ kind: z.literal('cap'), setting: CardApprovalCapSettingSchema }).strict(),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: { cap: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ cap: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(CARD_APPROVAL_CAP_READ_OPERATION, 'none'),
@@ -1012,10 +1013,10 @@ export const cardApprovalCapSetContract = {
       .strict(),
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     set: 'succeeded' as const,
     version_conflict: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(CARD_APPROVAL_CAP_SET_OPERATION, 'none'),
@@ -1030,7 +1031,7 @@ export const agentCardApprovalsListContract = {
     AgentCardApprovalsListedSchema,
     ['operation-reference.v1'],
   ),
-  resultOutcomes: { listed: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ listed: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(AGENT_CARD_APPROVALS_LIST_OPERATION, 'none'),
@@ -1045,7 +1046,7 @@ export const agentCardApprovalsSetContract = {
     AgentCardApprovalsSetResultSchema,
     ['operation-reference.v1'],
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     set: 'succeeded' as const,
     version_conflict: 'refused' as const,
     unknown_credential: 'refused' as const,
@@ -1053,7 +1054,7 @@ export const agentCardApprovalsSetContract = {
     end_time_out_of_range: 'refused' as const,
     replaced_changed: 'refused' as const,
     clock_uncertain: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(AGENT_CARD_APPROVALS_SET_OPERATION, 'none'),

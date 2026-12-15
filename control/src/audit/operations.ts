@@ -7,6 +7,8 @@ import {
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
 import {
+  outcomesByAcceptedFlag,
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
 } from '../contracts/operation-contract.js';
@@ -161,7 +163,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
       sharedEnvelopeRevisions: ['operation-reference.v1', 'pagination.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
-      resultOutcomes: {},
+      resultOutcomes: outcomesByAcceptedFlag('rejected'),
       stateEffect: { kind: 'read' },
       authorityEffect: { kind: 'neither' },
       access: readAccess('any', 'verified', 'audit.read.scoped', [AUDIT_READ_SCOPE]),
@@ -264,11 +266,11 @@ export const makeAuditVerifyOperation = (dependencies: { readonly service: Audit
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
-      resultOutcomes: {
+      resultOutcomes: outcomesByKind({
         verified: 'succeeded' as const,
         broken: 'succeeded' as const,
         'verification-unavailable': 'refused' as const,
-      },
+      }),
       stateEffect: { kind: 'read' },
       authorityEffect: { kind: 'neither' },
       access: readAccess('any', 'verified', 'audit.verify.result', [AUDIT_VERIFY_SCOPE]),
@@ -337,10 +339,10 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
       sharedEnvelopeRevisions: ['operation-reference.v1'],
       compatibility: { kind: 'exact' },
       execution: { kind: 'immediate' },
-      resultOutcomes: {
+      resultOutcomes: outcomesByKind({
         exported: 'succeeded' as const,
         'export-failed': 'refused' as const,
-      },
+      }),
       stateEffect: { kind: 'mutation' },
       authorityEffect: { kind: 'neither' },
       access: readAccess('human', 'human-session', 'audit.export.reference'),

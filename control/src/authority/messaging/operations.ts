@@ -17,6 +17,7 @@ import {
   type NonHumanCredentialPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   grantsReversedBy,
@@ -163,7 +164,7 @@ export const messagingChannelConnectContract = {
       ]),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     started: 'succeeded' as const,
     channel_exists: 'refused' as const,
     token_rejected: 'refused' as const,
@@ -172,7 +173,7 @@ export const messagingChannelConnectContract = {
     custody_unavailable: 'refused' as const,
     start_code_unavailable: 'refused' as const,
     clock_uncertain: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(
     reversedBy(MESSAGING_CHANNEL_CANCEL_OPERATION),
@@ -191,12 +192,12 @@ export const messagingChannelConfirmContract = {
       bareKinds(['account_mismatch', 'not_awaiting_confirmation', 'unknown']),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     confirmed: 'succeeded' as const,
     account_mismatch: 'refused' as const,
     not_awaiting_confirmation: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(MESSAGING_CHANNEL_DISCONNECT_OPERATION)),
   access: accessFor(MESSAGING_CHANNEL_CONFIRM_OPERATION),
@@ -212,11 +213,11 @@ export const messagingChannelCancelContract = {
       bareKinds(['not_pending', 'unknown']),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     cancelled: 'succeeded' as const,
     not_pending: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(MESSAGING_CHANNEL_CANCEL_OPERATION),
@@ -253,7 +254,7 @@ export const messagingChannelCredentialReplaceContract = {
       ]),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     replaced: 'succeeded' as const,
     unknown: 'refused' as const,
     not_active: 'refused' as const,
@@ -262,7 +263,7 @@ export const messagingChannelCredentialReplaceContract = {
     webhook_set: 'refused' as const,
     telegram_unavailable: 'refused' as const,
     custody_unavailable: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(MESSAGING_CHANNEL_DISCONNECT_OPERATION)),
   access: accessFor(MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION, {
@@ -280,11 +281,11 @@ export const messagingChannelDisconnectContract = {
       bareKinds(['not_active', 'unknown']),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     disconnected: 'succeeded' as const,
     not_active: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(MESSAGING_CHANNEL_DISCONNECT_OPERATION),
@@ -389,7 +390,7 @@ export const messagingChannelsReadContract = {
       })
       .strict(),
   ),
-  resultOutcomes: { channels: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ channels: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: statusReadAccess(MESSAGING_CHANNELS_READ_OPERATION),
@@ -428,7 +429,7 @@ export const messagingDecisionSettingsChangeContract = {
     decisionSettingsInput,
     decisionSettingsOutput,
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     changed: 'succeeded' as const,
     unknown: 'refused' as const,
     not_active: 'refused' as const,
@@ -437,7 +438,7 @@ export const messagingDecisionSettingsChangeContract = {
     not_a_reduction: 'refused' as const,
     authentication_required: 'refused' as const,
     clock_uncertain: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'authority-change' as const },
   authorityEffect: grantsReversedBy(reversedBy(MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION)),
   access: accessFor(MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION, {
@@ -452,7 +453,7 @@ export const messagingDecisionSettingsReduceContract = {
     decisionSettingsInput,
     decisionSettingsOutput,
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     changed: 'succeeded' as const,
     unknown: 'refused' as const,
     not_active: 'refused' as const,
@@ -461,7 +462,7 @@ export const messagingDecisionSettingsReduceContract = {
     not_a_reduction: 'refused' as const,
     authentication_required: 'refused' as const,
     clock_uncertain: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION, {
@@ -492,11 +493,11 @@ export const relayEnableContract = {
       bareKinds(['custody_unavailable', 'relay_url_invalid']),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     enabled: 'succeeded' as const,
     custody_unavailable: 'refused' as const,
     relay_url_invalid: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(RELAY_DISABLE_OPERATION)),
   access: accessFor(RELAY_ENABLE_OPERATION, { secretInputFields: ['admission'] }),
@@ -509,10 +510,10 @@ export const relayDisableContract = {
     z.object({}).strict(),
     bareKinds(['disabled', 'already_disabled']),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     disabled: 'succeeded' as const,
     already_disabled: 'succeeded' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(RELAY_DISABLE_OPERATION),
@@ -525,7 +526,7 @@ export const relayStatusReadContract = {
     z.object({}).strict(),
     RelayStatusViewSchema,
   ),
-  resultOutcomes: { status: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ status: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: statusReadAccess(RELAY_STATUS_READ_OPERATION),
@@ -553,12 +554,12 @@ export const relayPairingStartContract = {
       bareKinds(['relay_disabled', 'too_many_phones', 'custody_unavailable']),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     started: 'succeeded' as const,
     relay_disabled: 'refused' as const,
     too_many_phones: 'refused' as const,
     custody_unavailable: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(
     reversedBy(RELAY_PAIRING_CANCEL_OPERATION),
@@ -591,14 +592,14 @@ export const relayPairingReadContract = {
       z.object({ kind: z.literal('unknown') }).strict(),
     ]),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     waiting: 'succeeded' as const,
     finishing: 'succeeded' as const,
     awaiting_code: 'succeeded' as const,
     paired: 'succeeded' as const,
     ended: 'succeeded' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(RELAY_PAIRING_READ_OPERATION),
@@ -611,11 +612,11 @@ export const relayPairingCancelContract = {
     z.object({ pairingId }).strict(),
     bareKinds(['cancelled', 'not_open', 'unknown']),
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     cancelled: 'succeeded' as const,
     not_open: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(RELAY_PAIRING_CANCEL_OPERATION),
@@ -633,11 +634,11 @@ export const relayDeviceRenameContract = {
     z.object({ channelId, name: PairedPhoneNameSchema }).strict(),
     deviceChangeOutput,
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     changed: 'succeeded' as const,
     not_active: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(RELAY_DEVICE_RENAME_OPERATION),
@@ -650,11 +651,11 @@ export const relayDeviceRevokeContract = {
     z.object({ channelId }).strict(),
     deviceChangeOutput,
   ),
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     changed: 'succeeded' as const,
     not_active: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'reduces' as const },
   access: accessFor(RELAY_DEVICE_REVOKE_OPERATION),

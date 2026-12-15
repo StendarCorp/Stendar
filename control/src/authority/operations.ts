@@ -36,6 +36,7 @@ import {
 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   grantsReversedBy,
@@ -473,7 +474,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
   ) => ({
     ...contractBase(operationId, description, input, decisionOutput, ['operation-reference.v1']),
     execution: { kind: 'immediate' as const },
-    resultOutcomes: {
+    resultOutcomes: outcomesByKind({
       decided: 'succeeded' as const,
       unknown: 'refused' as const,
       forbidden: 'refused' as const,
@@ -486,7 +487,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       action_stale: 'refused' as const,
       assignment_stale: 'refused' as const,
       challenge_expired: 'refused' as const,
-    },
+    }),
     stateEffect: { kind: 'human-decision' as const },
     authorityEffect,
     access: accessFor('human', 'human-session', `${operationId}.result`, 'fresh-human-presence'),
@@ -514,10 +515,10 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
         2,
       ),
       execution: { kind: 'immediate' as const },
-      resultOutcomes: {
+      resultOutcomes: outcomesByKind({
         unknown: 'refused' as const,
         visible: 'succeeded' as const,
-      },
+      }),
       stateEffect: { kind: 'read' as const },
       authorityEffect: { kind: 'neither' as const },
       access: accessFor('any', 'verified', 'authority.control-change.read.result', 'none'),
@@ -545,10 +546,10 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
         ['operation-reference.v1', 'pagination.v1'],
       ),
       execution: { kind: 'immediate' as const },
-      resultOutcomes: {
+      resultOutcomes: outcomesByKind({
         'invalid-request': 'refused' as const,
         listed: 'succeeded' as const,
-      },
+      }),
       stateEffect: { kind: 'read' as const },
       authorityEffect: { kind: 'neither' as const },
       access: accessFor('any', 'verified', 'authority.control-change.list.result', 'none'),
@@ -583,13 +584,13 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
         ['operation-reference.v1'],
       ),
       execution: { kind: 'immediate' as const },
-      resultOutcomes: {
+      resultOutcomes: outcomesByKind({
         unknown: 'refused' as const,
         forbidden: 'refused' as const,
         already_decided: 'refused' as const,
         approval_expired: 'refused' as const,
         requester_withdrawn: 'succeeded' as const,
-      },
+      }),
       stateEffect: { kind: 'mutation' as const },
       authorityEffect: { kind: 'neither' as const },
       access: accessFor('any', 'verified', 'authority.control-change.withdraw.result', 'none'),
@@ -627,7 +628,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
         ['operation-reference.v1', DECISION_PROMPT_ENVELOPE_REVISION],
       ),
       execution: { kind: 'immediate' as const },
-      resultOutcomes: {
+      resultOutcomes: outcomesByKind({
         begun: 'succeeded' as const,
         unknown: 'refused' as const,
         authentication_required: 'refused' as const,
@@ -639,7 +640,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
         requester_withdrawn: 'refused' as const,
         already_decided: 'refused' as const,
         assignment_stale: 'refused' as const,
-      },
+      }),
       stateEffect: { kind: 'mutation' as const },
       authorityEffect: { kind: 'neither' as const },
       access: accessFor(
@@ -698,7 +699,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
         ['operation-reference.v1'],
       ),
       execution: { kind: 'immediate' as const },
-      resultOutcomes: {
+      resultOutcomes: outcomesByKind({
         unknown: 'refused' as const,
         forbidden: 'refused' as const,
         'invalid-request': 'refused' as const,
@@ -709,7 +710,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
         stale: 'refused' as const,
         unavailable: 'refused' as const,
         assigned: 'succeeded' as const,
-      },
+      }),
       stateEffect: { kind: 'mutation' as const },
       authorityEffect: { kind: 'neither' as const },
       access: accessFor('human', 'human-session', 'authority.routing.retry.result', 'none'),
@@ -761,11 +762,11 @@ export const routesHistoryContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     history: 'succeeded' as const,
     'unsupported-selector': 'refused' as const,
     'invalid-selector': 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor('human', 'human-session', 'authority.routes.history.result', 'none'),
@@ -798,7 +799,7 @@ export const grantsReadContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
-  resultOutcomes: { read: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ read: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor('human', 'human-session', 'authority.grants.read.result', 'none'),
@@ -835,12 +836,12 @@ export const issuanceSecretRevealContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     revealed: 'succeeded' as const,
     already_revealed: 'refused' as const,
     expired: 'refused' as const,
     unknown: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor('human', 'human-session', ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE, 'none'),
@@ -871,12 +872,12 @@ export const controlChangeCredentialReceiptContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     unknown: 'refused' as const,
     pending: 'succeeded' as const,
     issued: 'succeeded' as const,
     'not-issued': 'succeeded' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor(
@@ -915,7 +916,7 @@ export const routesListContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
-  resultOutcomes: { listed: 'succeeded' as const },
+  resultOutcomes: outcomesByKind({ listed: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor('human', 'human-session', 'authority.routes.list.result', 'none'),
@@ -974,7 +975,7 @@ export const routesReplaceContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     replaced: 'succeeded' as const,
     forbidden: 'refused' as const,
     authentication_required: 'refused' as const,
@@ -982,7 +983,7 @@ export const routesReplaceContract = {
     'unsupported-selector': 'refused' as const,
     'invalid-selector': 'refused' as const,
     rejected: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'authority-change' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
   access: accessFor(
@@ -1048,10 +1049,10 @@ export const controlChangeCreateContract = {
     idempotencyKey: 'required' as const,
     callerRequestId: 'required' as const,
   },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     accepted: 'succeeded' as const,
     rejected: 'refused' as const,
-  },
+  }),
   stateEffect: { kind: 'inert-create' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor('any', 'verified', 'authority.control-change.create.result', 'none'),
@@ -1090,10 +1091,10 @@ export const controlChangeSameTermsContract = {
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
-  resultOutcomes: {
+  resultOutcomes: outcomesByKind({
     'invalid-request': 'refused' as const,
     previewed: 'succeeded' as const,
-  },
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: accessFor('any', 'verified', 'authority.control-change.same-terms.result', 'none'),
