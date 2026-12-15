@@ -433,17 +433,36 @@ describe('a test run warms each browser up and starts it in a test group no othe
       'tests/nested/first.test.ts': 'export const busy = true;\n',
       'tests/nested/second.test.ts': 'export const busy = true;\n',
     };
+    const declaredFirst = ['main', 'browser'];
+    const browserFirst = ['browser', 'main'];
+    const ordered =
+      (projects: readonly string[], fileDirection: 1 | -1) => (specs: DiscoveredRun['specs']) =>
+        specs.toSorted(
+          (left, right) =>
+            projects.indexOf(left.project) - projects.indexOf(right.project) ||
+            fileDirection * left.file.localeCompare(right.file),
+        );
     const arrangements = [
       (specs: DiscoveredRun['specs']) => specs,
       (specs: DiscoveredRun['specs']) => specs.toReversed(),
+      ordered(declaredFirst, 1),
+      ordered(browserFirst, 1),
+      ordered(declaredFirst, -1),
+      ordered(browserFirst, -1),
     ];
+    const repository = fixture(files);
+    let snapshot: DiscoveredRun | undefined;
+    let discoveries = 0;
 
     for (const arrange of arrangements) {
       const { issues } = await browserTestTimeoutIssues({
-        ...fixture(files),
+        ...repository,
         discover: async (...where) => {
-          const discovered = await discoverRun(...where);
-          return { ...discovered, specs: arrange(discovered.specs) };
+          if (snapshot === undefined) {
+            discoveries += 1;
+            snapshot = await discoverRun(...where);
+          }
+          return { ...snapshot, specs: arrange(snapshot.specs) };
         },
       });
 
@@ -453,6 +472,17 @@ describe('a test run warms each browser up and starts it in a test group no othe
         'tests/integration/vitest.config.ts project main runs tests/browser.test.ts, which launches a browser, in the same test group as 2 test files that do not, such as tests/nested/first.test.ts; move the browser tests into their own Vitest project with a sequence.groupOrder no other project shares, so the browser starts on a runner no other test is loading.',
       ]);
     }
+
+    expect(discoveries).toBe(1);
+    expect(snapshot?.projects).toEqual(declaredFirst);
+    expect(
+      snapshot?.specs.map(({ project, file }) => `${project} ${posix.basename(file)}`).toSorted(),
+    ).toEqual([
+      'browser browser.test.ts',
+      'main browser.test.ts',
+      'main first.test.ts',
+      'main second.test.ts',
+    ]);
   });
 
   it('plans the run with only the variables the planner needs, not every variable of the process that checks', async () => {
