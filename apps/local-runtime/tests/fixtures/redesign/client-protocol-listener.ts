@@ -39,6 +39,7 @@ export const listenerTestOptions = (
         }
       : undefined,
   invocationExecutionShape: protocolDispatcher.invocationExecutionShape,
+  invocationOutcome: protocolDispatcher.invocationOutcome,
   invoke: protocolDispatcher.invoke,
   query: protocolDispatcher.query,
   recover: protocolDispatcher.recover,
