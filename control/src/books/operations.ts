@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
 import {
+  outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
 } from '../contracts/operation-contract.js';
@@ -73,6 +74,10 @@ const listContract = <Item extends z.ZodType>(
   sharedEnvelopeRevisions: ['operation-reference.v1', 'pagination.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
+  resultOutcomes: outcomesByKind({
+    'invalid-request': 'refused' as const,
+    listed: 'succeeded' as const,
+  }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
   access: {

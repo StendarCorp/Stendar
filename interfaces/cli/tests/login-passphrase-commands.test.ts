@@ -574,6 +574,7 @@ beforeAll(async () => {
     }),
     describe: unreachableNow,
     invocationExecutionShape: () => 'immediate',
+    invocationOutcome: () => ({ kind: 'succeeded' as const }),
     invoke: unreachable,
     query: unreachable,
     recover: unreachable,
