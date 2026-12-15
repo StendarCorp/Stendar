@@ -97,6 +97,7 @@ export type JudgedState = {
   readonly merged: boolean;
   readonly main: string | undefined;
   readonly record: number | undefined;
+  readonly recordNumber?: number | undefined;
   readonly emergency: number | undefined;
 };
 
@@ -141,20 +142,35 @@ export function confirmJudged(
     );
   if (judged.main !== undefined && current.main !== judged.main)
     throw new Error('Main moved during review policy checks');
-  if (current.record !== judged.record)
+  if (
+    current.record !== judged.record ||
+    (judged.record !== undefined && current.recordNumber !== judged.recordNumber)
+  ) {
+    const recordedLater =
+      current.record !== undefined &&
+      (judged.record === undefined ||
+        (current.recordNumber !== undefined &&
+          judged.recordNumber !== undefined &&
+          current.recordNumber > judged.recordNumber));
+    if (!recordedLater)
+      throw new Error(
+        `Review history could not be confirmed again during the review policy checks: it no longer lists decision run ${String(judged.record)} as it was judged, and nothing recorded after it replaced it`,
+      );
     throw new Error(
       'Review decision changed during comparison. A new decision, including a hold, needs a new judgment',
     );
+  }
   if (authorization === undefined) return;
   if (current.emergency !== authorization.run)
     throw new Error('Emergency exception changed during comparison');
   requireUnexpired(authorization, now);
 }
 
-function latestRecordId(repo: string, pullRequest: number, openedAt: string) {
-  return hasRecord(repo, pullRequest, openedAt)
-    ? currentRecord(repo, pullRequest, openedAt).id
-    : undefined;
+function latestRecordSeen(repo: string, pullRequest: number, openedAt: string) {
+  if (!hasRecord(repo, pullRequest, openedAt))
+    return { record: undefined, recordNumber: undefined };
+  const { id, sequence } = currentRecord(repo, pullRequest, openedAt);
+  return { record: id, recordNumber: sequence };
 }
 
 function latestEmergencyId(repo: string, pullRequest: number) {
@@ -172,10 +188,12 @@ function reviewed(context: Context) {
     return {
       kind: 'missing',
       recordId: undefined,
+      recordNumber: undefined,
       reason: `No review decision is recorded for PR ${pullRequest}`,
     } as const;
   const record = loadRecord(repo, pullRequest, openedAt);
   const { decision, recordId } = record;
+  const recordNumber = record.record.sequence;
   if (decision.verdict === 'hold')
     throw new Error(
       `Review of PR ${pullRequest} is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it`,
@@ -184,25 +202,29 @@ function reviewed(context: Context) {
     return {
       kind: 'missing',
       recordId,
+      recordNumber,
       reason: `The latest review decision for PR ${pullRequest} is an emergency simulation, which never authorizes a merge`,
     } as const;
   if (decision.head !== head)
     return {
       kind: 'missing',
       recordId,
+      recordNumber,
       reason: `The latest review decision for PR ${pullRequest} covers head ${decision.head}, but the PR is at ${head}`,
     } as const;
   if (!candidate && decision.base !== base)
     return {
       kind: 'missing',
       recordId,
+      recordNumber,
       reason: `The latest review decision for PR ${pullRequest} covers base ${decision.base}, but main is at ${base}`,
     } as const;
-  return { kind: 'reviewed', recordId, record } as const;
+  return { kind: 'reviewed', recordId, recordNumber, record } as const;
 }
 
 type Evaluation = {
   readonly recordId: number | undefined;
+  readonly recordNumber: number | undefined;
   readonly decision: ReviewDecision;
   readonly actor: string;
   readonly coverage: string;
@@ -216,6 +238,7 @@ function evaluate(context: Context, live: LiveComparison): Evaluation {
     const { decision, actor } = review.record;
     return {
       recordId: review.recordId,
+      recordNumber: review.recordNumber,
       decision,
       actor,
       coverage:
@@ -237,6 +260,7 @@ function evaluate(context: Context, live: LiveComparison): Evaluation {
   }
   return {
     recordId: review.recordId,
+    recordNumber: review.recordNumber,
     decision: {
       pullRequest,
       base: authorization.base,
@@ -316,7 +340,7 @@ async function judge(): Promise<string> {
       head: now.head,
       merged: now.merged,
       main: now.main,
-      record: latestRecordId(repo, pullRequest, openedAt),
+      ...latestRecordSeen(repo, pullRequest, openedAt),
       emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
     };
     try {
@@ -331,6 +355,7 @@ async function judge(): Promise<string> {
       merged: live.merged,
       main: candidate ? undefined : base,
       record: judged.recordId,
+      recordNumber: judged.recordNumber,
       emergency: authorization?.run,
     },
     last.evidence.current,

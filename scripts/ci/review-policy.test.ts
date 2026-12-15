@@ -209,11 +209,11 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
 
   it('reads review history back to when the PR opened before it trusts an exception', () => {
     const opened = '2026-03-01T00:00:00Z';
-    const others = (createdAt?: string) => ({
+    const others = (page: number, createdAt?: string) => ({
       total_count: 1500,
       workflow_runs: Array.from({ length: 100 }, (_, index) => ({
-        id: 500 + index,
-        run_number: 500 + index,
+        id: 5000 - (page - 1) * 100 - index,
+        run_number: 2000 - (page - 1) * 100 - index,
         display_title: 'Review coverage for PR 8',
         ...(createdAt === undefined ? {} : { created_at: createdAt }),
       })),
@@ -227,9 +227,14 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     held.emergency();
     held.decide('hold');
     listing(held);
-    const hold = response(held, held.pilotHistory);
-    held.api(held.pilotHistory, others('2026-03-02T00:00:00Z'));
-    held.api(held.pilotHistory + '&page=2', hold);
+    const [hold] = (response(held, held.pilotHistory) as { workflow_runs: unknown[] })
+      .workflow_runs as Record<string, unknown>[];
+    held.api(held.pilotHistory, others(1, '2026-03-02T00:00:00Z'));
+    const secondPage = others(2, '2026-03-02T00:00:00Z');
+    held.api(held.pilotHistory + '&page=2', {
+      ...secondPage,
+      workflow_runs: [{ ...hold, run_number: 1900 }, ...secondPage.workflow_runs.slice(1)],
+    });
     expect(refused(held.admission())).toContain(
       'Review of PR 7 is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it',
     );
@@ -237,14 +242,14 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     const older = reviewPolicyFixture();
     older.emergency();
     listing(older);
-    older.api(older.pilotHistory, others('2026-02-28T00:00:00Z'));
+    older.api(older.pilotHistory, others(1, '2026-02-28T00:00:00Z'));
     expect(passed(older.admission())).toContain('Emergency exception for PR 7');
 
     const endless = reviewPolicyFixture();
     endless.emergency();
     listing(endless);
     for (let page = 1; page <= 10; page += 1)
-      endless.api(endless.pilotHistory + (page === 1 ? '' : '&page=' + page), others());
+      endless.api(endless.pilotHistory + (page === 1 ? '' : '&page=' + page), others(page));
     expect(refused(endless.admission())).toContain(
       'Review history could not be read back to when PR 7 opened',
     );
@@ -252,21 +257,62 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     const capped = reviewPolicyFixture();
     capped.emergency();
     listing(capped);
-    capped.api(capped.pilotHistory, others());
+    capped.api(capped.pilotHistory, others(1));
     capped.api(capped.pilotHistory + '&page=2', { total_count: 1500, workflow_runs: [] });
     expect(refused(capped.admission())).toContain(
-      'Review history could not be read back to when PR 7 opened',
+      'Review history could not be confirmed: page 2 lists 0 of the 100 runs GitHub counts for it',
     );
 
     const uncounted = reviewPolicyFixture();
     uncounted.emergency();
     listing(uncounted);
-    uncounted.api(uncounted.pilotHistory, others());
+    uncounted.api(uncounted.pilotHistory, others(1));
     uncounted.api(uncounted.pilotHistory + '&page=2', { workflow_runs: [] });
     expect(refused(uncounted.admission())).toContain(
-      'Review history could not be read back to when PR 7 opened',
+      'Review history could not be confirmed: GitHub returned page 2 without its runs and their count',
     );
   });
+
+  it.each([
+    [
+      'a newer row has a blank title',
+      { display_title: ' ' },
+      'a run on page 1 has no valid id, number or title',
+    ],
+    ['a newer row has no branch', { head_branch: null }, 'is listed without main as its branch'],
+    [
+      'a newer row says it is unfinished yet succeeded',
+      { status: 'in_progress', conclusion: 'success' },
+      'is listed with a state it cannot confirm (in_progress, success)',
+    ],
+  ])(
+    'never falls back to an emergency exception or an older pass when %s',
+    (_case, change, reason) => {
+      const fixture = reviewPolicyFixture();
+      fixture.emergency();
+      fixture.decide('primary-ready');
+      const listed = response(fixture, fixture.pilotHistory) as {
+        workflow_runs: Record<string, unknown>[];
+      };
+      const [pass] = listed.workflow_runs as [Record<string, unknown>];
+      fixture.api(fixture.pilotHistory, {
+        total_count: 2,
+        workflow_runs: [
+          {
+            ...pass,
+            ...change,
+            id: Number(pass.id) + 1,
+            run_number: Number(pass.run_number) + 1,
+          },
+          pass,
+        ],
+      });
+      const result = refused(fixture.admission());
+      expect(result).toContain('Review history could not be confirmed: ');
+      expect(result).toContain(reason);
+      expect(result).not.toContain('Emergency exception for PR 7');
+    },
+  );
 
   it('checks the deadline and identity again before it reports coverage', () => {
     const readAt = (time: number) => time as EvidenceTime;
