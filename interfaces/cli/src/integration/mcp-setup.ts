@@ -442,12 +442,20 @@ const configLocations = {
     windows: `%USERPROFILE%\\${cursorConfigInHome.join('\\')}`,
     ssh: `~/${cursorConfigInHome.join('/')}`,
   },
-  'claude-desktop': {
-    linux: 'claude_desktop_config.json',
-    windows: '%APPDATA%\\Claude\\claude_desktop_config.json',
-    ssh: 'claude_desktop_config.json',
-  },
 } as const;
+
+const claudeDesktopConfigFile = 'claude_desktop_config.json';
+
+const claudeDesktopWindowsFolders = [
+  'Claude Desktop on Windows reads claude_desktop_config.json from one folder that depends on its build, and the folder alone does not prove which file it reads. Confirm the file before you add the entry:',
+  "1. List the candidate folders that exist: the folder after --user-data-dir in the running app's command line, if it has one, %LOCALAPPDATA%\\Claude-Data\\claude_<id> on Microsoft Store builds that moved their data, %APPDATA%\\Claude, and %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude on older Microsoft Store builds. While Claude Desktop runs, this PowerShell command shows its command line:",
+  'Get-CimInstance Win32_Process -Filter "Name = \'Claude.exe\'" | Select-Object -ExpandProperty CommandLine',
+  '2. Rule out a folder that holds a file whose name starts with .user-data-left, such as .user-data-left or .user-data-left.<package family name>. Claude Desktop leaves that file in a folder it no longer reads.',
+  '3. Open the local MCP servers that Claude Desktop lists: Connectors from the + button in the chat box, or Settings > Desktop app > Extensions. The file is confirmed when exactly one candidate claude_desktop_config.json names, under mcpServers, a server that the list shows.',
+  '4. If the list shows no server, or no candidate or more than one names one, the file is not confirmed: add the entry to no candidate on a guess. When the file is not confirmed and stendar is already in the list, or a candidate already names stendar under mcpServers, change no file, because an entry that was already there proves nothing about a file you edit.',
+  '5. Otherwise, try one candidate at a time. Save a copy of its claude_desktop_config.json, or note that it has none, add the entry to that file only, start Claude Desktop, and check the list. The file is confirmed only if stendar shows now and did not before. If stendar is still missing, put the saved copy back, or delete the file if it had none, before you try the next.',
+  '6. Quit Claude Desktop from its icon in the system tray before each edit and before you put a copy back, because it can rewrite the file as it quits. After you add the entry and start it again, stendar shows in Connectors.',
+];
 
 const formEntries = (
   client: McpClient,
@@ -479,7 +487,7 @@ const formEntries = (
         {
           form,
           format: 'json',
-          target: configLocations['claude-desktop'][form],
+          target: claudeDesktopConfigFile,
           text: mcpServersJson(server),
         },
       ];
@@ -638,7 +646,15 @@ const clientConfigLines = (
   entries: readonly ClientEntry[],
 ): readonly string[] => {
   const summary = clientConfigSummary(command.client, outcome);
-  if (outcome.kind !== 'written') return [...summary, ...entryLines(entries)];
+  if (outcome.kind !== 'written') {
+    const offLinux =
+      command.client === 'claude-desktop' && entries.some((entry) => entry.form !== 'linux');
+    return [
+      ...summary,
+      ...entryLines(entries),
+      ...(offLinux ? ['', ...claudeDesktopWindowsFolders] : []),
+    ];
+  }
   const windows = entries.filter((entry) => entry.form === 'windows');
   return windows.length === 0
     ? summary
