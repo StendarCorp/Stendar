@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { verifyChange } from '../../scripts/ci/verify-change.ts';
 import { privateClassifiedPaths } from '../../scripts/open-source/check-readiness-classifications.ts';
@@ -74,9 +74,14 @@ describe('the squashed public tree', () => {
     for (const directory of packageDependencyDirectories()) {
       execFileSync('cp', ['-a', join(root, directory), join(copy, directory)]);
     }
+    const publicBuild = privatePaths.length === 0 && privateClassifiedPaths(root).length === 0;
+    vi.stubEnv('TURBO_CACHE_DIR', join(publicBuild ? root : copy, '.turbo', 'cache'));
+    vi.stubEnv('TURBO_CACHE', 'local:r');
+    vi.stubEnv('NODE_COMPILE_CACHE', join(evidenceParent, 'node-compile-cache'));
   }, checkTimeout);
 
   afterAll(() => {
+    vi.unstubAllEnvs();
     if (copy) rmSync(copy, { recursive: true, force: true });
     if (evidenceParent) rmSync(evidenceParent, { recursive: true, force: true });
   });

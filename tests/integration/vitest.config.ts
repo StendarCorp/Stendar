@@ -1,9 +1,11 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { projectsWithBrowserTestsApart } from '../browser-test-group.js';
+import { IntegrationSequencer } from './shard-sequencer.js';
 
 export default defineConfig({
   test: {
+    sequence: { sequencer: IntegrationSequencer },
     projects: projectsWithBrowserTestsApart(
       'integration',
       {
