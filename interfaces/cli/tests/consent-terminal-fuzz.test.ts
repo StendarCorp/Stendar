@@ -46,7 +46,7 @@ const pageEnds = 'or type no to stop: ';
 const refusedExitCode = 2;
 
 type Acceptance =
-  | { readonly kind: 'phrase'; readonly phrase: string }
+  | { readonly kind: 'phrase'; readonly phrase: string; readonly room: number }
   | { readonly kind: 'yes-no' };
 
 interface FuzzSite {
@@ -64,6 +64,13 @@ const yesNoAnswers = new Set(['y', 'Y', 'yes', 'yeS', 'yEs', 'yES', 'Yes', 'YeS'
 const skippingRows = new Set(['proposal-review']);
 const nothingDecided = 'Nothing was decided.';
 
+const reviewAnswers = ['yes', 'reject', 'changes'];
+
+const answerRoom = (site: string, answer: string): number =>
+  skippingRows.has(site)
+    ? Math.max(...reviewAnswers.map((choice) => choice.length))
+    : answer.length;
+
 const fuzzSites: readonly FuzzSite[] = consentTerminalSites
   .filter((row) => !choicePromptSites.has(row.site))
   .map((row) => {
@@ -76,7 +83,9 @@ const fuzzSites: readonly FuzzSite[] = consentTerminalSites
       earlier: row.answers.slice(0, -1),
       prompt: final.after,
       answer,
-      acceptance: finalIsYesNo ? { kind: 'yes-no' } : { kind: 'phrase', phrase: answer },
+      acceptance: finalIsYesNo
+        ? { kind: 'yes-no' }
+        : { kind: 'phrase', phrase: answer, room: answerRoom(row.site, answer) },
     };
   });
 
@@ -162,7 +171,8 @@ const answerLine = (bytes: string): string | undefined => {
 const accepted = (acceptance: Acceptance, typed: string): boolean => {
   const line = answerLine(typed);
   if (line === undefined) return false;
-  return acceptance.kind === 'phrase' ? line === acceptance.phrase : yesNoAnswers.has(line);
+  if (acceptance.kind === 'yes-no') return yesNoAnswers.has(line);
+  return line.length <= acceptance.room && line.trim() === acceptance.phrase;
 };
 
 const keysTheCookedTerminalActsOn = /[\u0003\u0011\u0013\u001a\u001c]/gu;
@@ -240,6 +250,12 @@ const quietCase = (siteIndex: number, shape: AnswerShape): FuzzCase => ({
   answerDelayMilliseconds: 0,
 });
 
+const fuzzSiteIndex = (site: string): number => {
+  const index = fuzzSites.findIndex(({ row }) => row.site === site);
+  if (index === -1) throw new Error(`no fuzz site ${site}`);
+  return index;
+};
+
 const phraseSiteIndexes = fuzzSites.flatMap((site, index) =>
   site.acceptance.kind === 'phrase' ? [index] : [],
 );
@@ -253,6 +269,7 @@ const phraseSiteAt = (index: number): number => {
 const everyShapeAtAQuietTerminal: [FuzzCase][] = [
   ...answerShapes.map((shape, index): [FuzzCase] => [quietCase(phraseSiteAt(index), shape)]),
   [{ ...quietCase(0, 'empty'), typedAhead: 'yes\r' }],
+  [quietCase(fuzzSiteIndex('proposal-review'), 'padded')],
 ];
 
 const promptEndingsAtTheTerminal: [FuzzCase][] = [
@@ -411,7 +428,7 @@ const endingMilliseconds = Number(ceilingFor(endingCounts));
 
 describe('the consent prompts under generated terminal conditions', () => {
   it('reads an answer line as a raw terminal prompt does, so only the exact phrase is the answer', () => {
-    const phrase = { kind: 'phrase', phrase: 'yes' } as const;
+    const phrase = { kind: 'phrase', phrase: 'yes', room: 'yes'.length } as const;
     expect(accepted(phrase, answerBytes('yes', 'exact'))).toBe(true);
     expect(accepted(phrase, answerBytes('yes', 'erased-typo'))).toBe(true);
     for (const shape of answerShapes.filter(
@@ -421,6 +438,14 @@ describe('the consent prompts under generated terminal conditions', () => {
     }
     expect(accepted({ kind: 'yes-no' }, answerBytes('y', 'upper'))).toBe(true);
     expect(accepted({ kind: 'yes-no' }, answerBytes('y', 'extra'))).toBe(false);
+  });
+
+  it('takes a padded phrase only where the prompt shows the whole line and trims it', () => {
+    const roomy = { kind: 'phrase', phrase: 'yes', room: 'changes'.length } as const;
+    expect(accepted(roomy, answerBytes('yes', 'padded'))).toBe(true);
+    expect(accepted(roomy, `   yes  \r`)).toBe(false);
+    expect(accepted(roomy, answerBytes('yes', 'extra'))).toBe(false);
+    expect(accepted(roomy, answerBytes('yes', 'prefix'))).toBe(false);
   });
 
   it(
