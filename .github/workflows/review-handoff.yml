@@ -1,5 +1,5 @@
 name: Check review coverage before handoff
-run-name: Review handoff check for PR ${{ inputs.pull-request }}
+run-name: Review ${{ inputs.purpose }} PR ${{ inputs.pull-request }} ${{ inputs.head }} decision ${{ inputs.decision }}
 
 on:
   workflow_dispatch:
@@ -12,6 +12,15 @@ on:
         description: Full PR head SHA to hand off for the queue
         required: true
         type: string
+      decision:
+        description: Expected latest decision run ID (omit for a diagnostic)
+        required: false
+        type: string
+      purpose:
+        description: Delivery step
+        type: choice
+        default: diagnostic
+        options: [diagnostic, handoff, prequeue]
 
 permissions:
   contents: read
@@ -31,3 +40,4 @@ jobs:
       phase: handoff
       pull-request: ${{ fromJSON(inputs.pull-request) }}
       head: ${{ inputs.head }}
+      decision: ${{ inputs.decision }}

@@ -20,7 +20,7 @@ function hasFields(value: unknown, fields: string[]): value is Record<string, un
   );
 }
 
-function positiveId(value: unknown): value is number {
+export function positiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 

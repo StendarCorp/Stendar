@@ -811,6 +811,18 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     return result.summary;
   }
 
+  it('rejects a superseded decision even when the latest decision passes at identical commits', () => {
+    const { observe, publishRuns, recordRun, base } = fixture();
+    expect(observe('record', fresh).status).toBe(0);
+    publishRuns(recordRun(3, base));
+    const stopped = expectNotReady(
+      observe('handoff', { REVIEW_EXPECTED_DECISION: '2' }),
+      'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
+    );
+    expect(stopped).toContain('Expected decision run 2 for PR 7, but the latest decision is run 3');
+    expectReady(observe('handoff', { REVIEW_EXPECTED_DECISION: '3' }));
+  });
+
   it('flags a decision left at the old comparison after a refresh and clears once the final decision is recorded', () => {
     const { observe, publishRuns, recordRun, advance, base, head, decisionFile } = fixture();
     const first = observe('record', { ...fresh, REVIEW_ROUND: '2' });

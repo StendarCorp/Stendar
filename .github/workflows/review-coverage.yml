@@ -50,6 +50,8 @@ on:
         type: number
       head:
         type: string
+      decision:
+        type: string
 
 permissions:
   id-token: none
@@ -109,6 +111,7 @@ jobs:
           REVIEW_PR: ${{ inputs.pull-request }}
           REVIEW_BASE: ${{ inputs.base }}
           REVIEW_HEAD: ${{ inputs.head }}
+          REVIEW_EXPECTED_DECISION: ${{ inputs.decision }}
           REVIEW_PR_RUN: ${{ inputs.pr-run }}
           REVIEW_REVIEWED_RUN: ${{ inputs.reviewed-run }}
           REVIEW_ROUND: ${{ inputs.round }}

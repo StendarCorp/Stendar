@@ -1795,6 +1795,25 @@ describe('nightly and stable release contracts', () => {
   it('checks the latest decision before handoff only by dispatch on main, read-only, without saving a decision or tolerating a failure', () => {
     const { on, jobs } = parsedWorkflow(reviewHandoffWorkflow);
     expect(Object.keys(on)).toEqual(['workflow_dispatch']);
+    const handoff = readYaml(
+      workflow(reviewHandoffWorkflow),
+      Schema.Struct({
+        'run-name': Schema.String,
+        on: Schema.Struct({ workflow_dispatch: Schema.Struct({ inputs: mapping }) }),
+      }),
+    );
+    expect(handoff['run-name']).toBe(
+      'Review ${{ inputs.purpose }} PR ${{ inputs.pull-request }} ${{ inputs.head }} decision ${{ inputs.decision }}',
+    );
+    expect(handoff.on.workflow_dispatch.inputs.decision).toMatchObject({
+      type: 'string',
+      required: false,
+    });
+    expect(handoff.on.workflow_dispatch.inputs.purpose).toMatchObject({
+      type: 'choice',
+      default: 'diagnostic',
+      options: ['diagnostic', 'handoff', 'prequeue'],
+    });
     expect(jobs).toEqual({
       check: {
         if: "github.ref == 'refs/heads/main'",
@@ -1810,10 +1829,15 @@ describe('nightly and stable release contracts', () => {
           phase: 'handoff',
           'pull-request': '${{ fromJSON(inputs.pull-request) }}',
           head: '${{ inputs.head }}',
+          decision: '${{ inputs.decision }}',
         },
       },
     });
     const observer = parsedWorkflow(reviewCoverageWorkflow).jobs.observe;
+    expect(
+      observer?.steps?.find((step) => step.run === 'node scripts/ci/review-coverage.ts')?.env
+        ?.REVIEW_EXPECTED_DECISION,
+    ).toBe('${{ inputs.decision }}');
     expect(observer?.['continue-on-error']).not.toContain('handoff');
     expect(
       observer?.steps?.find((step) => step.uses?.startsWith('actions/upload-artifact@'))?.if,
