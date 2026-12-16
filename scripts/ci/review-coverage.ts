@@ -265,6 +265,14 @@ async function observe(facts: HandoffFacts) {
         : handoffRecord(facts, repo, pullRequest, openedAt);
   facts.decision = decision;
   if (recordId !== undefined) facts.decisionRun = recordId;
+  const expectedDecision = process.env.REVIEW_EXPECTED_DECISION;
+  if (handoff && expectedDecision && !/^[1-9]\d{0,15}$/.test(expectedDecision))
+    throw new CoverageStop('unconfirmed', 'Expected a decision run ID');
+  if (handoff && expectedDecision && expectedDecision !== String(recordId))
+    throw new CoverageStop(
+      'changed',
+      `Expected decision run ${expectedDecision} for PR ${pullRequest}, but the latest decision is run ${recordId}`,
+    );
   const live = handoff ? comparisonOf(repo, pullRequest, pull) : undefined;
   const { base, head, verdict } = decision;
   if (candidate) {
