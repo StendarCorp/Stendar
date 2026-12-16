@@ -7,6 +7,7 @@ import {
 } from '../../../sdk/core/tests/support/property-runs.js';
 import { requireLane } from '../../../tests/applicability.js';
 import {
+  choicePromptSites,
   consentTerminalSites,
   tooSmall,
   type ConsentSiteCase,
@@ -57,7 +58,6 @@ interface FuzzSite {
 }
 
 const yesNoRows = new Set(['telegram-connect', 'telegram-decisions']);
-const choiceRows = new Set(['setup-route', 'setup-recovery-codes', 'mcp-setup-attendance']);
 
 const yesNoAnswers = new Set(['y', 'Y', 'yes', 'yeS', 'yEs', 'yES', 'Yes', 'YeS', 'YEs', 'YES']);
 
@@ -65,7 +65,7 @@ const skippingRows = new Set(['proposal-review']);
 const nothingDecided = 'Nothing was decided.';
 
 const fuzzSites: readonly FuzzSite[] = consentTerminalSites
-  .filter((row) => !choiceRows.has(row.site))
+  .filter((row) => !choicePromptSites.has(row.site))
   .map((row) => {
     const final = row.answers.at(-1);
     if (final === undefined) throw new Error(`${row.site} has no answer`);
