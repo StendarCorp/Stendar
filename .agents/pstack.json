@@ -106,6 +106,16 @@
         "skip adding a new test",
         "first land the focused regression path"
       ]
+    },
+    {
+      "paths": ["skills/poteto-mode"],
+      "phrases": [
+        "skip-with-reason escape",
+        "Delegate implementation",
+        "Delegate code-writing",
+        "Delegate the attempts",
+        "Fresh subagents by default"
+      ]
     }
   ],
   "unvendored": [
