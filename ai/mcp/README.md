@@ -173,6 +173,7 @@ When the connection fails, `runtime_unreachable` adds `runState`, the daemon's r
 | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `never_started`                                                                 | `human-steps` naming `stendar setup` and `stendar daemon start`, with the guidance that setup comes before enrollment and start after it |
 | `not_started_since_restart`, `stopped`                                          | `stendar daemon start`                                                                                                                   |
+| `locked`                                                                        | `stendar daemon unlock`                                                                                                                  |
 | `exited_unexpectedly`, `failed_to_start`, `not_responding`, `record_unreadable` | `stendar doctor`                                                                                                                         |
 
 Under WSL, the next step is always `stendar doctor`, so that the human also sees the WSL keep-alive check. When no trust record was ever published, `runtime_unreachable` has no `runState` and the next step is `stendar doctor`. `runtime_trust_invalid` never has a `runState`. The blocker never carries the reason a start failed.
