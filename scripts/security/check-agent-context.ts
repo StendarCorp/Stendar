@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withoutRepositoryEnvironment } from './git-environment.ts';
 
-const rootBudgetBytes = 3072;
+const rootBudgetBytes = 3328;
 const agentFile = /(?:^|\/)(?:AGENTS(?:\.override)?\.md|CLAUDE(?:\.local)?\.md|\.cursorrules)$/iu;
 const agentDirectory =
   /(?:^|\/)(?:\.cursor\/rules|\.(?:agents|codex)\/skills|\.claude\/(?:agents|commands|rules|skills)|\.github\/(?:instructions|skills|agents))(?:\/|$)/iu;

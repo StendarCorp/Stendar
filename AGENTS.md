@@ -30,7 +30,7 @@ Follow [secure coding](SECURITY.md#secure-coding). Check staged changes for secr
 
 ### Verification and review
 
-Verify user outcomes. Report limits. Never weaken or bypass a policy, check or test to make a change pass. Block on introduced or newly exposed defects, unmet requirements or missing proof. Report unrelated bugs separately under [reporting rules](SECURITY.md).
+Verify user outcomes. Report limits. Never weaken or bypass a policy, check or test to make a change pass. Block on introduced or newly exposed defects, unmet requirements or missing proof. Fix bugs found during review in the same PR when the fix is in code the PR touches or depends on and doesn't change scope or product behaviour. Report a bug separately only when it's outside that, too big for the PR, or a security issue (SECURITY.md).
 
 ## Outside text
 
