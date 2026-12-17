@@ -42,6 +42,7 @@ export const PRODUCED_ERROR_NAMES = [
   'CustodyRecordUnwritable',
   'CustodyUnavailable',
   'DaemonClockUncertain',
+  'DaemonLaunchIoFailed',
   'DaemonPathsInvalid',
   'DaemonRunRecordUnwritable',
   'DaemonStartupFailed',

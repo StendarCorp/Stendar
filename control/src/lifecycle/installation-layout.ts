@@ -189,6 +189,12 @@ const runtimeSocketPath = (input: {
   return input.pathApi.join(shortSocketRoot, `stendar-${String(uid)}`, `${digest}.sock`);
 };
 
+export const runtimeLockMarkerPath = (socketPath: string): string =>
+  path.join(
+    path.dirname(socketPath),
+    `${path.basename(socketPath, path.extname(socketPath))}-locked`,
+  );
+
 export type InstallationLayout =
   | {
       readonly kind: 'located';

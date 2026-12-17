@@ -198,7 +198,7 @@ export interface ClientProtocolAuthenticationRequest {
   readonly peer?: PeerAccount;
 }
 
-type LocalIpcSocketAccess = 'owner' | 'owner-and-group';
+export type LocalIpcSocketAccess = 'owner' | 'owner-and-group';
 
 export interface TlsLocalIpcClientProtocolListenerOptions extends Omit<
   ClientProtocolListenerOptions,
@@ -486,6 +486,14 @@ const requireOwnerOnly = async (
     }
     throw new InsecureLocalIpcSocket({ path, mode });
   }
+};
+
+export const prepareLocalIpcDirectory = async (
+  socketDirectory: string,
+  access: LocalIpcSocketAccess,
+): Promise<void> => {
+  await mkdir(socketDirectory, { recursive: true, mode: access === 'owner' ? 0o700 : 0o750 });
+  await requireOwnerOnly(socketDirectory, 'directory', access);
 };
 
 const prepareSocketPath = async (path: string, access: LocalIpcSocketAccess): Promise<void> => {
@@ -1555,9 +1563,7 @@ export const createTlsLocalIpcClientProtocolListener = async (
 ): Promise<TlsLocalIpcClientProtocolListener> => {
   validateListenerLimits(options);
   const access = options.socketAccess ?? 'owner';
-  const socketDirectory = dirname(options.socketPath);
-  await mkdir(socketDirectory, { recursive: true, mode: access === 'owner' ? 0o700 : 0o750 });
-  await requireOwnerOnly(socketDirectory, 'directory', access);
+  await prepareLocalIpcDirectory(dirname(options.socketPath), access);
   const startupLease = await acquireSocketStartupLease(options.socketPath);
   const runtimeInstanceId = `instance_${randomBytes(16).toString('hex')}`;
   const limiters = createRequestLimiters(options);
