@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { consentSites, type ConsentRouteStep } from './consent-inventory.js';
+import { choicePromptSites, consentTerminalSites } from './consent-terminal-sites.js';
 
 const sourceRoot = fileURLToPath(new URL('../src/', import.meta.url));
 
@@ -235,6 +236,27 @@ describe('every consent and accept prompt in the CLI reads its answer through th
     );
 
     expect(missing).toEqual([]);
+  });
+
+  it('names as choice prompts exactly the real-terminal sites whose route ends in askProtectedChoice, so the generated-terminal test holds no choice prompt to one exact phrase', () => {
+    const onTheTerminal = new Set(consentTerminalSites.map(({ site }) => site));
+    const endingInAChoice = consentSites
+      .filter(({ site, route }) => {
+        const last = route.at(-1);
+        return (
+          onTheTerminal.has(site) &&
+          last !== undefined &&
+          sites.some(
+            (call) =>
+              call.file === last.file &&
+              call.scope === last.scope &&
+              call.called === 'askProtectedChoice',
+          )
+        );
+      })
+      .map(({ site }) => site);
+
+    expect([...choicePromptSites].toSorted()).toEqual(endingInAChoice.toSorted());
   });
 
   it('reads no answer outside the helper on any step of an inventory route', () => {
