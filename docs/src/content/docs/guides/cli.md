@@ -282,6 +282,26 @@ Otherwise it asks for the unlock passphrase without echo at the `Unlock passphra
 
 The command watches the daemon it starts. A daemon that exits before it becomes reachable is reported at once. A wrong unlock passphrase reports `unlock passphrase rejected` and exits `2`. Any other failed start exits `3` and names a typed reason, such as `custody_unavailable`, `installation_occupied`, or `readiness_timeout`. Run `stendar doctor` to see the reason's next step.
 
+### Start locked and unlock later
+
+When no terminal is available, such as in a command that runs after a reboot, start the daemon locked:
+
+```sh
+stendar daemon start --locked
+```
+
+The command reads no passphrase and refuses `--unlock-secret-fd` and `--automation`. The locked daemon opens no secret, starts no socket, and sends nothing. The command reports `locked`, or `already-locked` when a locked daemon already runs. When the daemon already runs unlocked, it exits `2` with `running_unlocked`, reads no input and leaves the daemon as it is; run `stendar daemon stop` first to run it locked. `stendar daemon status` and `stendar doctor` report the run state `locked`, and AI clients get `runtime_locked`. While the daemon is locked, `stendar daemon start` without `--locked` exits `2` with `runtime_locked`.
+
+To unlock it, run this command at a terminal and type the unlock passphrase:
+
+```sh
+stendar daemon unlock
+```
+
+The command reads the passphrase from the terminal only and has no `--automation`. It stops the locked daemon and starts it unlocked, and reports `unlocked`. When the daemon answers unlocked, it reports `already-unlocked` and reads no passphrase. That answer wins over the run record, and the result names the daemon's `pid` only when the run record names that same running process. When no daemon runs, it exits `2` with `not_running`. When the recorded daemon runs but neither answers nor holds the lock, it exits `3` with `not_responding`, and when the run record cannot be read, it exits `3` with `record_unreadable`. Either way it reads no passphrase and changes nothing; run `stendar doctor` for the next step. If the locked daemon exits on its own after you type the passphrase, the command starts the daemon unlocked and reports `unlocked`.
+
+When the new daemon does not start, such as after a wrong passphrase, the command exits `2` with `unlock-failed` and starts the daemon locked again. The result gives the `reason` the daemon did not start and its `detail`, and `relocked` says whether the daemon is locked again. When it is not, `relockReason` and `relockDetail` say why, and `runState` gives the run state checked after that failure. When that check itself fails, `runState` is `unknown` and `runStateDetail` gives the error. `nothingRuns` is `true` only when the check succeeds, no daemon answers or holds the lock marker, the run record is readable and names no process that still runs, and each start the command made either created no process or saw the process it created exit. A missing run record does not count as proof that nothing runs. Only then does the message say that nothing runs. Otherwise it says that no process could be confirmed gone and points to `stendar doctor`. A file or process error while starting it locked again is reported this way too, so the first failure is never lost. Read the reason from this result: the locked start replaces the run record, so `stendar doctor` may not show why the unlock failed.
+
 ### The start lock
 
 When the start lock in the state directory cannot be taken, `stendar daemon start` and `stendar daemon stop` exit `3` with `start_lock_unavailable`, start nothing, and send no signal. The message names the lock file or the error code, such as `(EPERM)`. Doctor records nothing for it. Keep the state directory on a Linux file system that supports hard links, and remove a lock file that holds no valid process ID only after you confirm that no daemon start is running.

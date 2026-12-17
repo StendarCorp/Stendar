@@ -6,7 +6,9 @@ import {
   daemonLogPath,
   readDaemonRunRecord,
   readInstallationProfileRecord,
+  ownRuntimeLockMarker,
   reportDaemonRun,
+  runtimeLockMarkerPath,
   type ReadDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
@@ -318,6 +320,12 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     step: plainStep('Run `sudo stendar doctor` to check the remote tokens of the agent accounts.'),
   }),
   hostRow({ partKind: 'run_state', cause: 'running', needsAction: false, step: null }),
+  hostRow({
+    partKind: 'run_state',
+    cause: 'locked',
+    needsAction: true,
+    step: secretStep('Run `stendar daemon unlock` and type the unlock passphrase.'),
+  }),
   hostRow({
     partKind: 'run_state',
     cause: 'never_started',
@@ -682,7 +690,13 @@ const runStateCheck: HostCheck = async (context) => {
   }
   if (context.layout.kind !== 'located') return [];
   const record: ReadDaemonRunRecord = readDaemonRunRecord(context.layout.stateDirectory);
-  const { runState } = reportDaemonRun({ record, live: context.live, host: context.host });
+  const { socketPath } = context.layout;
+  const { runState } = reportDaemonRun({
+    record,
+    live: context.live,
+    host: context.host,
+    runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(socketPath)),
+  });
   const runStatePart = { cause: runState, state: runState };
   return runState === 'failed_to_start' &&
     record.kind === 'present' &&
