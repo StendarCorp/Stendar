@@ -7,4 +7,6 @@ const terminated = new Promise<void>((resolve) => {
 const markerPath = process.argv[2];
 if (markerPath === undefined) throw new Error('the lock marker path is required');
 const stop = Effect.promise(() => terminated);
-await Effect.runPromise(Effect.scoped(holdLockedRuntime(markerPath).pipe(Effect.raceFirst(stop))));
+await Effect.runPromise(
+  Effect.scoped(holdLockedRuntime(markerPath, 'system').pipe(Effect.raceFirst(stop))),
+);

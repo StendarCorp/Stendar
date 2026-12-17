@@ -15,6 +15,7 @@ describe('composed daemon child environment', () => {
       STENDAR_ENROLLMENT_ADMISSION_FD: '9',
       STENDAR_LOCAL_RUNTIME_SECRET_STORE_PASSPHRASE: 'old-custody-passphrase',
       STENDAR_UNLOCK_PASSPHRASE_FD: '8',
+      STENDAR_START_LOCKED: '1',
       AWS_SECRET_ACCESS_KEY: 'unrelated-secret',
     });
 
@@ -48,5 +49,17 @@ describe('composed daemon child environment', () => {
       STENDAR_ENROLLMENT_ADMISSION_FD: '3',
       STENDAR_UNLOCK_PASSPHRASE_FD: '4',
     });
+  });
+
+  it('asks the daemon to start locked only when the launcher starts it locked, with no unlock descriptor', () => {
+    expect(
+      buildComposedDaemonChildEnv(
+        { STENDAR_START_LOCKED: '1' },
+        { locked: true, startupFailure: '5' },
+      ),
+    ).toEqual({ STENDAR_START_LOCKED: '1', STENDAR_STARTUP_FAILURE_FD: '5' });
+    expect(
+      buildComposedDaemonChildEnv({ STENDAR_START_LOCKED: '1' }, { unlockPassphrase: '4' }),
+    ).toEqual({ STENDAR_UNLOCK_PASSPHRASE_FD: '4' });
   });
 });

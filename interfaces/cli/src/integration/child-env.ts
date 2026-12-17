@@ -32,13 +32,22 @@ const strippedStendarKeys = new Set([
   'STENDAR_ENROLLMENT_ADMISSION_FD',
   'STENDAR_UNLOCK_PASSPHRASE_FD',
   'STENDAR_STARTUP_FAILURE_FD',
+  'STENDAR_START_LOCKED',
 ]);
 
-export interface ComposedDaemonDescriptors {
-  readonly admission?: string;
-  readonly unlockPassphrase?: string;
-  readonly startupFailure?: string;
-}
+export type ComposedDaemonDescriptors =
+  | {
+      readonly admission?: string;
+      readonly unlockPassphrase?: string;
+      readonly startupFailure?: string;
+      readonly locked?: never;
+    }
+  | {
+      readonly locked: true;
+      readonly startupFailure?: string;
+      readonly admission?: never;
+      readonly unlockPassphrase?: never;
+    };
 
 export const buildComposedDaemonChildEnv = (
   source: NodeJS.ProcessEnv,
@@ -64,6 +73,7 @@ export const buildComposedDaemonChildEnv = (
   if (descriptors.startupFailure !== undefined) {
     result.STENDAR_STARTUP_FAILURE_FD = descriptors.startupFailure;
   }
+  if (descriptors.locked === true) result.STENDAR_START_LOCKED = '1';
   return result;
 };
 

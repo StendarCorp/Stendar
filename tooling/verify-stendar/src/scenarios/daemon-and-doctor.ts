@@ -227,6 +227,14 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
     const refused = await run(['daemon', 'start', '--automation']);
     const afterRefusal = await run(['daemon', 'status']);
     context.writeEvidence('07-restart-refused.json', refused.stdout);
+    const locked = await run(['daemon', 'start', '--locked']);
+    const whileLocked = await run(['daemon', 'status']);
+    context.writeEvidence('11-locked-start.json', locked.stdout);
+    const pipedUnlock = await run(['daemon', 'unlock'], { input: `${unlockPassphrase}\n` });
+    const afterPipedUnlock = await run(['daemon', 'status']);
+    context.writeEvidence('12-unlock-piped.json', pipedUnlock.stdout);
+    const stoppedLocked = await run(['daemon', 'stop']);
+    const afterLockedStop = await run(['daemon', 'status']);
     const wrongStartedAt = Date.now();
     const wrong = await run(['daemon', 'start', '--unlock-secret-fd', '3', '--automation'], {
       inputDescriptor: `${wrongUnlockPassphrase}\n`,
@@ -258,6 +266,23 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
         : failed(
             'daemon-restart-requires-unlock',
             `a start without the unlock passphrase exited ${String(refused.status)}`,
+          ),
+      locked.status === 0 &&
+      resultKind(locked.stdout) === 'locked' &&
+      daemonRunState(whileLocked.stdout) === 'locked'
+        ? passed('daemon-locked-start-without-passphrase')
+        : failed(
+            'daemon-locked-start-without-passphrase',
+            `a locked start exited ${String(locked.status)} and left ${String(daemonRunState(whileLocked.stdout))}`,
+          ),
+      pipedUnlock.status === rejectionExitCode &&
+      daemonRunState(afterPipedUnlock.stdout) === 'locked' &&
+      stoppedLocked.status === 0 &&
+      daemonRunState(afterLockedStop.stdout) === 'stopped'
+        ? passed('daemon-unlock-refuses-piped-passphrase')
+        : failed(
+            'daemon-unlock-refuses-piped-passphrase',
+            `a piped unlock exited ${String(pipedUnlock.status)} and left ${String(daemonRunState(afterPipedUnlock.stdout))}`,
           ),
       wrong.status === rejectionExitCode &&
       wrong.stderr.includes(rejectedUnlockMessage) &&
@@ -302,6 +327,8 @@ export const daemonAndDoctorScenario: ScenarioModule = {
     'daemon-doctor-trust-match',
     'daemon-custody-setup-descriptor',
     'daemon-restart-requires-unlock',
+    'daemon-locked-start-without-passphrase',
+    'daemon-unlock-refuses-piped-passphrase',
     'daemon-wrong-unlock-rejected',
     'daemon-restart-through-descriptor',
     'daemon-unlock-passphrase-unprinted',
@@ -325,6 +352,8 @@ export const daemonAndDoctorScenario: ScenarioModule = {
     '08-restart.json',
     '09-restart-wrong-unlock.json',
     '10-start-before-setup.json',
+    '11-locked-start.json',
+    '12-unlock-piped.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'production-entry' },
@@ -343,6 +372,8 @@ export const daemonAndDoctorScenario: ScenarioModule = {
           failed('daemon-doctor-trust-match', 'not reached'),
           failed('daemon-custody-setup-descriptor', 'not reached'),
           failed('daemon-restart-requires-unlock', 'not reached'),
+          failed('daemon-locked-start-without-passphrase', 'not reached'),
+          failed('daemon-unlock-refuses-piped-passphrase', 'not reached'),
           failed('daemon-wrong-unlock-rejected', 'not reached'),
           failed('daemon-restart-through-descriptor', 'not reached'),
           failed('daemon-unlock-passphrase-unprinted', 'not reached'),

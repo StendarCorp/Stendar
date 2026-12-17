@@ -2333,6 +2333,62 @@ describe('stendar_capabilities adapter blockers', () => {
   });
 });
 
+describe('stendar_capabilities on a locked user installation', () => {
+  it.each(['same-user', 'agent-computer'] as const)(
+    'reports runtime_locked naming stendar daemon unlock on the %s profile without reaching the runtime',
+    async (profile) => {
+      const ready = readyServer({
+        host: hostFacts({
+          processStartTime: (pid: number) =>
+            pid === RECORDED_PID ? RECORDED_START_TICKS : undefined,
+        }),
+      });
+      if (profile === 'agent-computer') {
+        writeFileSync(
+          join(ready.world.config, 'install-profile.json'),
+          `${JSON.stringify({
+            version: 'install-profile.v1',
+            profile,
+            stateDirectory: ready.world.state,
+          })}\n`,
+        );
+      }
+      writeRunRecord(ready.world.state, { end: { kind: 'started' } });
+      mkdirSync(join(ready.world.state, 'ipc'), { mode: 0o700 });
+      writeFileSync(join(ready.world.state, 'ipc', 'runtime-locked'), '{}\n', { mode: 0o600 });
+      const { client } = await connect(ready.config);
+
+      const result = await callCapabilities(client);
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual(
+        blocked(
+          { code: 'runtime_locked', retryable: false },
+          {
+            kind: 'human-command',
+            command: 'stendar daemon unlock',
+            secretGuidance: SECRET_GUIDANCE,
+          },
+        ),
+      );
+      expect(ready.daemon.requests).toEqual([]);
+    },
+  );
+
+  it('reaches the runtime when the lock marker outlived a daemon that no longer runs', async () => {
+    const ready = readyServer();
+    writeRunRecord(ready.world.state, { end: { kind: 'started' } });
+    mkdirSync(join(ready.world.state, 'ipc'), { mode: 0o700 });
+    writeFileSync(join(ready.world.state, 'ipc', 'runtime-locked'), '{}\n', { mode: 0o600 });
+    const { client } = await connect(ready.config);
+
+    const result = await callCapabilities(client);
+
+    expect(result.isError).not.toBe(true);
+    expect(ready.daemon.requests).not.toEqual([]);
+  });
+});
+
 describe('stendar_capabilities runtime_unreachable run state', () => {
   it.each([
     {
