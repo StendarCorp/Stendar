@@ -74,6 +74,11 @@ export const ACTION_STATES = [
   'plan_stale',
 ] as const;
 
+export const RECONCILING_ACTION_STATES = [
+  'executing',
+  'reconciliation_required',
+] as const satisfies readonly ActionState[];
+
 export const TERMINAL_ACTION_STATES = [
   'succeeded',
   'partially_succeeded',

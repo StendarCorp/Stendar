@@ -31,7 +31,11 @@ import type {
   ControlChangeRequest,
 } from '@stendar/control/authority/control-changes';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
-import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
+import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
+import {
+  HumanSessionPrincipalContextSchema,
+  NonHumanCredentialPrincipalContextSchema,
+} from '@stendar/control/contracts/domain-envelopes';
 import { humanId } from '@stendar/control/identity';
 import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
@@ -63,6 +67,8 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
+import { makeDoctorClockPart } from '../../src/composition/doctor-clock-part.js';
+import { makeDoctorAuthorityParts } from '../../src/composition/doctor-authority-parts.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
 
@@ -114,6 +120,7 @@ const proofFor = (input: {
 
 interface Harness {
   readonly databasePath: string;
+  readonly clock: TrustedClockResource;
   readonly owner: ReturnType<typeof createControlChangeOwner>;
   readonly installRoute: (selector: RouteSelector) => Promise<void>;
 }
@@ -343,7 +350,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
             throw new Error(`route was not replaced ${JSON.stringify(replaced)}`);
           }
         };
-        return yield* Effect.promise(() => run({ databasePath, owner, installRoute }));
+        return yield* Effect.promise(() => run({ databasePath, clock, owner, installRoute }));
       }),
     ),
   );
@@ -413,6 +420,65 @@ afterEach(() => {
 });
 
 describe('authority decisions', () => {
+  it('keeps the Doctor clock and waiting count consistent when trust changes during a report', async () => {
+    await withDecisions(async (harness) => {
+      const request = await prepared(harness, issueBody('idem-doctor'));
+      const expiry = Date.parse(request.expiresAt);
+      const principal = HumanSessionPrincipalContextSchema.parse({
+        kind: 'human-session',
+        humanId: enrolledHuman,
+        authenticator: { methodClass: 'secret-knowledge', strength: 'single-factor' },
+        runtimeInstanceId: runtime,
+        sessionId: 'session-doctor',
+        authenticatedAt: new Date(start).toISOString(),
+        authorityEpoch: 1,
+        workspaceId: 'default',
+        scopes: [],
+      });
+      const monotonicReadings = [start + 1_000];
+      const clock: TrustedClockResource = {
+        ...harness.clock,
+        wallClockNow: () => Effect.succeed(expiry),
+        monotonicNow: () => Effect.succeed(monotonicReadings.shift() ?? expiry),
+      };
+      const doctor = makeDoctorReadOperation({
+        clock,
+        sources: [
+          makeDoctorClockPart(),
+          makeDoctorAuthorityParts({
+            readRoutes: () => Effect.succeed([]),
+            countWaitingForHuman: harness.owner.countWaitingForHuman,
+          }),
+        ],
+      });
+      const snapshot = async () => ({
+        requests: await inspect(
+          harness.databasePath,
+          'SELECT * FROM stendar_authority_control_change_requests_v2',
+        ),
+        assignments: await inspect(
+          harness.databasePath,
+          'SELECT * FROM stendar_authority_control_change_assignments_v2',
+        ),
+        audits: await inspect(
+          harness.databasePath,
+          'SELECT * FROM stendar_audit_records ORDER BY ordinal',
+        ),
+      });
+      const before = await snapshot();
+      const report = async () => {
+        const { parts } = await doctor.handler({}, principal);
+        return {
+          clock: parts.find((part) => part.kind === 'clock')?.state,
+          waiting: parts.find((part) => part.cause === 'control_changes_waiting')?.count,
+        };
+      };
+      expect(await report()).toEqual({ clock: 'clock_uncertain', waiting: 1 });
+      expect(await report()).toEqual({ clock: 'trusted', waiting: undefined });
+      expect(await snapshot()).toEqual(before);
+    });
+  });
+
   it('discards an uncommitted decision when the writing process is killed', async () => {
     const databasePath = await withDecisions(async (harness) => {
       await prepared(harness, issueBody('idem-crash'));
