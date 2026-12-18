@@ -22,7 +22,12 @@ import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/rep
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
-import { passed, refused, reviewPolicyFixture } from '../../scripts/ci/review-policy-fixture.ts';
+import {
+  passed,
+  refused,
+  reviewPolicyFixture,
+  type Outcome,
+} from '../../scripts/ci/review-policy-fixture.ts';
 import { matching } from '../matchers.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
 
@@ -1916,7 +1921,13 @@ describe('nightly and stable release contracts', () => {
     const mainOnly = "github.ref == 'refs/heads/main'";
 
     expect(Object.keys(on)).toEqual(['workflow_dispatch']);
-    expect(Object.keys(jobs)).toEqual(['admit', 'enqueue', 'observe-review', 'judge-review']);
+    expect(Object.keys(jobs)).toEqual([
+      'admit',
+      'observe-review',
+      'judge-review',
+      'gate',
+      'enqueue',
+    ]);
     expect(jobs.admit?.if).toBe(mainOnly);
     expect(jobs.admit?.environment).toBeUndefined();
     expect(admission?.run).toBe('node scripts/ci/queue-admission.ts');
@@ -1925,10 +1936,10 @@ describe('nightly and stable release contracts', () => {
       QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
       QUEUE_HEAD: '${{ inputs.head }}',
     });
-    expect(jobs.enqueue?.needs).toBe('admit');
+    expect(jobs.enqueue?.needs).toEqual(['admit', 'gate']);
     expect(jobs.admit?.outputs?.['run-attempt']).toBe('${{ github.run_attempt }}');
     expect(jobs.enqueue?.if).toBe(
-      `${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt`,
+      `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`,
     );
     expect(jobs.enqueue?.environment).toBe('merge-queue');
     expect(jobs.enqueue?.steps?.at(-1)?.env?.QUEUE_PULL_REQUEST_ID).toBe(
@@ -1978,7 +1989,7 @@ describe('nightly and stable release contracts', () => {
       'pull-request': '${{ fromJSON(inputs.pull-request) }}',
       head: '${{ inputs.head }}',
     });
-    expect(parsedWorkflow(mergeQueueWorkflow).jobs.enqueue?.needs).toBe('admit');
+    expect(parsedWorkflow(mergeQueueWorkflow).jobs.enqueue?.needs).toEqual(['admit', 'gate']);
     const policy = parsedWorkflow(reviewPolicyWorkflow);
     expect(Object.keys(policy.on)).toContain('merge_group');
     expect(Object.keys(policy.jobs)).toEqual(['judge']);
@@ -2015,6 +2026,228 @@ describe('nightly and stable release contracts', () => {
     });
     expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
   });
+
+  it(
+    'hands off, checks before queueing and admits on the same trusted decision when enforcement is simulated',
+    { timeout: 240_000 },
+    () => {
+      const ready = (outcome: Outcome) => {
+        if (outcome.status !== 0 || !outcome.summary.includes('Ready to hand off'))
+          throw new Error(`Expected a ready handoff:\n${outcome.summary}\n${outcome.stderr}`);
+        return outcome.summary;
+      };
+      const notReady = (outcome: Outcome) => {
+        if (outcome.status !== 1 || !outcome.summary.includes('Not ready to hand off'))
+          throw new Error(`Expected a refused handoff:\n${outcome.summary}\n${outcome.stderr}`);
+        return outcome.summary;
+      };
+      const enforced = (options: { dual?: boolean } = {}) => {
+        const fixture = reviewPolicyFixture(options);
+        fixture.enforce('enforced');
+        return fixture;
+      };
+      const exception = 'Emergency exception for PR 7';
+
+      const excepted = enforced();
+      excepted.emergency();
+      for (const outcome of [
+        excepted.handoff(),
+        excepted.handoff({ REVIEW_EXPECTED_DECISION: '40' }),
+        excepted.admission(),
+      ])
+        expect(outcome.status === 0 ? outcome.summary : notReady(outcome)).toContain(exception);
+      expect(ready(excepted.handoff())).toContain('exception run 40');
+      expect(notReady(excepted.handoff({ REVIEW_EXPECTED_DECISION: '3' }))).toContain(
+        'Expected decision run 3 for PR 7',
+      );
+
+      const single = enforced();
+      single.decide('primary-ready');
+      for (const outcome of [
+        single.handoff(),
+        single.handoff({ REVIEW_EXPECTED_DECISION: '3' }),
+        single.admission(),
+      ])
+        expect(outcome.status === 0 ? outcome.summary : notReady(outcome)).toContain(
+          'Primary review reported ready',
+        );
+      expect(ready(single.handoff())).toContain('decision run 3');
+
+      const dual = enforced({ dual: true });
+      dual.decide('primary-ready');
+      expect(notReady(dual.handoff())).toContain('The second reviewer is still required');
+      expect(refused(dual.admission())).toContain('The second reviewer is still required');
+      dual.decide('both-ready');
+      expect(ready(dual.handoff())).toContain('Both reviewers reported ready');
+      expect(passed(dual.admission())).toContain('Both reviewers reported ready');
+
+      const held = enforced();
+      held.emergency();
+      held.decide('hold');
+      expect(notReady(held.handoff())).toContain('Review of PR 7 is on hold');
+      expect(refused(held.admission())).toContain('Review of PR 7 is on hold');
+
+      const expired = enforced();
+      expired.emergency(
+        {},
+        new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      );
+      for (const outcome of [notReady(expired.handoff()), refused(expired.admission())])
+        expect(outcome).not.toContain(exception);
+
+      const moved = enforced();
+      moved.emergency();
+      moved.pullRequestAt(moved.reviewed);
+      for (const outcome of [notReady(moved.handoff()), refused(moved.admission())])
+        expect(outcome).not.toContain(exception);
+      const advanced = enforced();
+      advanced.emergency();
+      advanced.api('commits/main', { sha: advanced.original });
+      for (const outcome of [notReady(advanced.handoff()), refused(advanced.admission())])
+        expect(outcome).not.toContain(exception);
+
+      const disabled = reviewPolicyFixture();
+      disabled.emergency();
+      expect(notReady(disabled.handoff())).toContain(
+        'No recent review decision from main for PR 7',
+      );
+      disabled.decide('primary-ready');
+      expect(ready(disabled.handoff())).toContain('Primary review reported ready');
+
+      const unknown = reviewPolicyFixture();
+      unknown.enforce('on');
+      unknown.decide('primary-ready');
+      expect(notReady(unknown.handoff())).toContain('review-enforcement.json');
+    },
+  );
+
+  it(
+    'requests queue entry once, only after a successful judgment of the current comparison',
+    { timeout: 240_000 },
+    () => {
+      const mainOnly = "github.ref == 'refs/heads/main'";
+      const readOnly = {
+        contents: 'read',
+        actions: 'read',
+        'pull-requests': 'read',
+        checks: 'read',
+        statuses: 'read',
+      };
+      const { jobs } = parsedWorkflow(mergeQueueWorkflow);
+      expect(Object.keys(jobs)).toEqual([
+        'admit',
+        'observe-review',
+        'judge-review',
+        'gate',
+        'enqueue',
+      ]);
+      const gateJob = jobs.gate;
+      expect(gateJob?.needs).toEqual(['admit', 'judge-review']);
+      expect(gateJob?.if).toBe(`!cancelled() && ${mainOnly} && needs.admit.result == 'success'`);
+      expect(gateJob?.environment).toBeUndefined();
+      expect(gateJob?.permissions).toEqual(readOnly);
+      expect(gateJob?.outputs?.enqueue).toBe('${{ steps.gate.outputs.enqueue }}');
+      const gateStep = gateJob?.steps?.find((step) => step.id === 'gate');
+      expect(gateStep?.run).toBe('node scripts/ci/queue-gate.ts');
+      expect(gateStep?.env).toEqual({
+        GH_TOKEN: '${{ github.token }}',
+        QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+        QUEUE_HEAD: '${{ inputs.head }}',
+        QUEUE_JUDGMENT: '${{ needs.judge-review.outputs.judgment }}',
+      });
+      expect(jobs.enqueue?.needs).toEqual(['admit', 'gate']);
+      expect(jobs.enqueue?.if).toBe(
+        `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`,
+      );
+      expect(jobs.enqueue?.permissions).toEqual({});
+      const policy = readYaml(
+        workflow(reviewPolicyWorkflow),
+        Schema.Struct({
+          on: Schema.Struct({
+            workflow_call: Schema.Struct({
+              outputs: Schema.Record(Schema.String, Schema.Struct({ value: Schema.String })),
+            }),
+          }),
+          jobs: Schema.Struct({ judge: Schema.Struct({ outputs: mapping }) }),
+        }),
+      );
+      expect(policy.on.workflow_call.outputs.judgment?.value).toBe(
+        '${{ jobs.judge.outputs.judgment }}',
+      );
+      expect(policy.jobs.judge.outputs.judgment).toBe('${{ steps.judge.outputs.judgment }}');
+
+      const enqueue = jobs.enqueue?.steps?.at(-1)?.run;
+      assert(typeof enqueue === 'string');
+      function requests(fixture: ReturnType<typeof reviewPolicyFixture>, judgment: string) {
+        const outcome = fixture.gate(judgment);
+        if (!/^enqueue=true$/m.test(outcome.output)) return 0;
+        const bin = join(fixture.root, 'enqueue-bin');
+        mkdirSync(bin, { recursive: true });
+        const log = join(fixture.root, 'enqueue.log');
+        writeFileSync(log, '');
+        writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, {
+          mode: 0o700,
+        });
+        const result = spawnSync('bash', ['-c', enqueue], {
+          encoding: 'utf8',
+          env: {
+            ...isolatedChildEnvironment(),
+            PATH: `${bin}:${process.env.PATH}`,
+            GH_TOKEN: '<REDACTED>',
+            QUEUE_PULL_REQUEST_ID: 'PR_7',
+            QUEUE_HEAD: fixture.head,
+          },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((line) => line.startsWith('api graphql') && line.includes(fixture.head)).length;
+      }
+      const judgmentOf = (outcome: Outcome) => /^judgment=(.*)$/m.exec(outcome.output)?.[1] ?? '';
+
+      const fixture = reviewPolicyFixture();
+      fixture.enforce('enforced');
+      const failed = fixture.admission();
+      refused(failed);
+      expect(judgmentOf(failed)).toBe('');
+      expect(requests(fixture, judgmentOf(failed))).toBe(0);
+      fixture.decide('primary-ready');
+      const judged = fixture.admission();
+      passed(judged);
+      const judgment = judgmentOf(judged);
+      expect(JSON.parse(judgment)).toEqual({
+        pullRequest: 7,
+        base: fixture.base,
+        head: fixture.head,
+        runAttempt: 1,
+      });
+      for (const [unjudged, label] of [
+        ['', 'pending'],
+        ['not json', 'unreadable'],
+        [JSON.stringify({ pullRequest: 7, head: fixture.head }), 'incomplete'],
+        [JSON.stringify({ ...JSON.parse(judgment), pullRequest: 8 }), 'another pull request'],
+        [JSON.stringify({ ...JSON.parse(judgment), runAttempt: 2 }), 'another attempt'],
+      ])
+        expect(requests(fixture, unjudged), label).toBe(0);
+      expect(requests(fixture, judgment)).toBe(1);
+
+      fixture.api('commits/main', { sha: fixture.original });
+      expect(requests(fixture, judgment), 'main moved').toBe(0);
+      fixture.api('commits/main', { sha: fixture.base });
+      fixture.pullRequestAt(fixture.reviewed);
+      expect(requests(fixture, judgment), 'head moved').toBe(0);
+      fixture.pullRequestAt(fixture.head);
+      fixture.api('commits/main', 'not a commit');
+      expect(requests(fixture, judgment), 'unreadable main').toBe(0);
+      fixture.api('commits/main', { sha: fixture.base });
+      expect(requests(fixture, judgment)).toBe(1);
+      fixture.enforce('on');
+      expect(requests(fixture, judgment), 'unknown mode').toBe(0);
+
+      const disabled = reviewPolicyFixture();
+      expect(requests(disabled, '')).toBe(1);
+    },
+  );
 
   it('proposed policy cannot replace protected policy', () => {
     const { jobs } = parsedWorkflow(reviewPolicyWorkflow);
