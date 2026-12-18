@@ -47,6 +47,7 @@ import { askProtectedChoice, type PromptRefusals } from './consent-prompt.js';
 import {
   changeState,
   containsSecretField,
+  contractResponse,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -1086,18 +1087,20 @@ const reportDurableCall = (
 ): Effect.Effect<number, unknown> =>
   durableCall(connection, call).pipe(Effect.map((answer) => reportDurableAnswer(runtime, answer)));
 
-const reportDecline = (runtime: CuratedRuntime, answer: unknown): number => {
-  if (record(answer)?.kind === 'rejected') return printUnaccepted(runtime, answer);
-  const parsed = enrollmentRequestDeclineContract.output.safeParse(answer);
+const reportDecline = (runtime: CommandRuntime, requestId: string, answer: unknown): number => {
+  const response = contractResponse(runtime, answer, enrollmentRequestDeclineContract);
+  if (response.kind === 'reported') return response.exitCode;
+  const result = response.output;
+  if (result.kind === 'rejected') return refused(runtime, result);
+  const { record: reference, version, request, replayed } = result;
   if (
-    !parsed.success ||
-    parsed.data.kind !== 'accepted' ||
-    parsed.data.request.state !== 'declined' ||
-    containsSecretField(answer)
+    request.state !== 'declined' ||
+    request.requestId !== requestId ||
+    reference.recordId !== requestId ||
+    version.value !== request.version
   ) {
     return malformed(runtime);
   }
-  const { record: reference, version, request, replayed } = parsed.data;
   output(runtime, { kind: 'declined', record: reference, version, request, replayed });
   return 0;
 };
@@ -1183,7 +1186,7 @@ const connectionsCommandProgram = (
         operationId: operations.decline,
         prefix: 'connections-decline',
         fields: { requestId: command.requestId },
-      }).pipe(Effect.map((answer) => reportDecline(runtime, answer)));
+      }).pipe(Effect.map((answer) => reportDecline(runtime, command.requestId, answer)));
     case 'connections-list':
       return simple(
         runtime,
