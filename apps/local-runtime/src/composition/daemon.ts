@@ -134,6 +134,7 @@ import {
   LIFECYCLE_STATUS_OPERATION,
   OccupancyHeld,
   readTrustedTime,
+  runtimeLockMarkerPath,
   SYSTEM_INSTALLATION,
   trustedTimeAfterFailedCheckpointRead,
   type EnrollmentState,
@@ -183,7 +184,9 @@ import {
   InsecureLocalIpcDirectory,
   InsecureLocalIpcSocket,
   LocalIpcStartupOccupied,
+  prepareLocalIpcDirectory,
   type ClientProtocolListenerOptions,
+  type LocalIpcSocketAccess,
 } from '../adapters/client-protocol-listener.js';
 import { loadPeerUidReader } from '../adapters/peer-uid.js';
 import { createCallRecorder } from '../adapters/call-record.js';
@@ -412,10 +415,7 @@ export const resolveDaemonLayout = (input: {
     productDatabasePath: pathApi.join(located.stateDirectory, productDatabaseFile),
     ipcDirectory: pathApi.dirname(located.socketPath),
     auditCursorPath: pathApi.join(located.stateDirectory, 'audit-cursor.key'),
-    lockMarkerPath: pathApi.join(
-      pathApi.dirname(located.socketPath),
-      path.posix.basename(SYSTEM_INSTALLATION.lockMarkerPath),
-    ),
+    lockMarkerPath: runtimeLockMarkerPath(located.socketPath),
   };
 };
 
@@ -1072,12 +1072,22 @@ const serviceCredentialPresent = (env: NodeJS.ProcessEnv, name: string): boolean
 };
 
 export const startsLocked = (env: NodeJS.ProcessEnv, profile: InstallationProfile): boolean =>
-  profile === 'system' &&
-  inheritedDescriptor(env.STENDAR_UNLOCK_PASSPHRASE_FD) === undefined &&
-  !serviceCredentialPresent(env, SYSTEM_INSTALLATION.unlockKeyCredential) &&
-  !serviceCredentialPresent(env, SYSTEM_INSTALLATION.unlockCredential);
+  profile === 'system'
+    ? inheritedDescriptor(env.STENDAR_UNLOCK_PASSPHRASE_FD) === undefined &&
+      !serviceCredentialPresent(env, SYSTEM_INSTALLATION.unlockKeyCredential) &&
+      !serviceCredentialPresent(env, SYSTEM_INSTALLATION.unlockCredential)
+    : env.STENDAR_START_LOCKED === '1';
 
-const lockMarkerMode = 0o640;
+const socketAccessOf = (profile: InstallationProfile): LocalIpcSocketAccess =>
+  profile === 'system' ? 'owner-and-group' : 'owner';
+
+const lockMarkerModes = {
+  owner: 0o600,
+  'owner-and-group': 0o640,
+} as const satisfies Record<LocalIpcSocketAccess, number>;
+
+const unlockCommandOf = (profile: InstallationProfile): string =>
+  profile === 'system' ? 'sudo stendar daemon unlock' : 'stendar daemon unlock';
 const longestTimerMs = 2_147_483_647;
 
 const keepProcessAlive: Effect.Effect<void, never, Scope> = Effect.asVoid(
@@ -1087,20 +1097,29 @@ const keepProcessAlive: Effect.Effect<void, never, Scope> = Effect.asVoid(
   ),
 );
 
-export const holdLockedRuntime = (markerPath: string): Effect.Effect<never, unknown, Scope> =>
+export const holdLockedRuntime = (
+  markerPath: string,
+  profile: InstallationProfile,
+): Effect.Effect<never, unknown, Scope> =>
   Effect.acquireRelease(
-    Effect.try(() => {
-      requireReplaced(
-        replaceStateFileSync({
-          path: markerPath,
-          contents: `${JSON.stringify({ version: 'runtime-lock.v1' })}\n`,
-          mode: lockMarkerMode,
+    Effect.tryPromise(() =>
+      prepareLocalIpcDirectory(path.dirname(markerPath), socketAccessOf(profile)),
+    ).pipe(
+      Effect.andThen(
+        Effect.try(() => {
+          requireReplaced(
+            replaceStateFileSync({
+              path: markerPath,
+              contents: `${JSON.stringify({ version: 'runtime-lock.v1' })}\n`,
+              mode: lockMarkerModes[socketAccessOf(profile)],
+            }),
+          );
         }),
-      );
-    }),
+      ),
+    ),
     () => Effect.sync(() => rmSync(markerPath, { force: true })),
   ).pipe(
-    Effect.tap(() => Effect.log('runtime locked until sudo stendar daemon unlock')),
+    Effect.tap(() => Effect.log(`runtime locked until ${unlockCommandOf(profile)}`)),
     Effect.andThen(keepProcessAlive),
     Effect.andThen(Effect.never),
   );
@@ -1353,11 +1372,9 @@ export const productionDaemon = (
       return yield* Effect.fail(new DaemonPathsInvalid({ reason: layout.kind, cause: null }));
     }
     if (startsLocked(input.env ?? process.env, layout.profile)) {
-      return yield* holdLockedRuntime(layout.lockMarkerPath);
+      return yield* holdLockedRuntime(layout.lockMarkerPath, layout.profile);
     }
-    if (layout.profile === 'system') {
-      yield* Effect.try(() => rmSync(layout.lockMarkerPath, { force: true }));
-    }
+    yield* Effect.try(() => rmSync(layout.lockMarkerPath, { force: true }));
     const inventory = yield* loadRegistrationInventory(input.registrationInventory);
     yield* Effect.try({
       try: () => {
@@ -1971,7 +1988,7 @@ export const productionDaemon = (
         shutdownBoundMs: input.shutdownBoundMs ?? PRODUCTION_SHUTDOWN_BOUND_MS,
         ...(daemonStartupNonce === undefined ? {} : { startupNonce: daemonStartupNonce }),
         socketPath: layout.socketPath,
-        socketAccess: layout.profile === 'system' ? 'owner-and-group' : 'owner',
+        socketAccess: socketAccessOf(layout.profile),
         secureContext: listenerSecureContext,
         ...(peerUidReader === undefined ? {} : { peerUidReader }),
       });

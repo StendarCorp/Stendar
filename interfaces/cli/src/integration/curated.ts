@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
+import { daemonLogPath } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
   IDENTITY_CREDENTIALS_LIST_OPERATION,
@@ -120,7 +121,9 @@ import {
   startLockUnavailableCode,
   startRecordedDaemon,
   stopRecordedDaemon,
+  unlockRecordedDaemon,
   type StartLockReleaseFailed,
+  type RunStateAfterRelock,
   type StartLockUnavailable,
 } from './daemon-launch.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
@@ -224,6 +227,7 @@ import {
   secretOutputFor,
   deliverSecret,
   type SecretOutput,
+  type ShownSecret,
   simple,
   succeededOrReported,
   text,
@@ -278,6 +282,7 @@ import {
   type NoLimitField,
 } from './no-limit-confirmation.js';
 import { standingAuthorizationDocument } from './standing-authorization-interrupt.js';
+import { requesterOf } from './request-requester.js';
 import {
   askConsent,
   consentOutcomeOf,
@@ -298,7 +303,7 @@ import {
   refuseRequestAcceptance,
   unavailableTerminal,
 } from './terms-confirmation.js';
-import { isTerminalOutput, literal, screenOf } from './terminal-terms.js';
+import { isTerminalOutput, joined, literal, screenOf, token } from './terminal-terms.js';
 import {
   isPolicyCommand,
   registerPolicyCommands,
@@ -870,6 +875,56 @@ const reportStartLockFailure = (
   });
 };
 
+const userUnlockStep = 'Run `stendar daemon unlock` at a terminal and type the unlock passphrase.';
+
+const lockedStartTakesNoSecret =
+  'A locked start reads no unlock passphrase. Run `stendar daemon start --locked` on its own, then `stendar daemon unlock` at a terminal.';
+
+const systemStartsLocked =
+  'The system service starts locked without a stored unlock key. Run `sudo stendar daemon start`, then `sudo stendar daemon unlock` at a terminal.';
+
+const startLockedWithoutTerminal =
+  'To start the daemon without a terminal, run `stendar daemon start --locked`, then `stendar daemon unlock` at a terminal.';
+
+const unlockWithoutDaemon =
+  'The daemon is not running. Run `stendar daemon start`, or `stendar daemon start --locked` and then `stendar daemon unlock`.';
+
+const runningUnlocked =
+  'The daemon already runs unlocked, and `--locked` does not lock a running daemon. To run it locked, run `stendar daemon stop`, then `stendar daemon start --locked`.';
+
+const unlockFailedRelocked =
+  'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
+
+const unlockFailedStopped = (
+  failed: {
+    readonly relockDetail: string;
+    readonly nothingRuns: boolean;
+  } & RunStateAfterRelock,
+): string => {
+  const failure = `The daemon did not unlock, and it did not start locked again: ${failed.relockDetail}`;
+  if (failed.nothingRuns) {
+    return `${failure}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`;
+  }
+  const checked =
+    failed.runState === 'unknown'
+      ? `checking for one failed: ${failed.runStateDetail}`
+      : `run state: ${failed.runState}`;
+  return `${failure}\nStendar could not confirm that no daemon process runs (${checked}). Run \`stendar doctor\` for the next step.`;
+};
+
+const unlockNotResponding =
+  'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
+
+const unlockRecordUnreadable =
+  'The daemon run record cannot be read, so nothing was unlocked. Run `stendar doctor` for the next step.';
+
+const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
+  const layout = installationLayoutOf(runtime);
+  return layout.kind === 'located'
+    ? `The daemon log ${daemonLogPath(layout.stateDirectory)} gives the reason.`
+    : '';
+};
+
 const cardScopeWarning = (scopes: readonly string[]): string | undefined =>
   holdsCardScope(scopes) ? agentComputerCardScopeWarning : undefined;
 
@@ -1053,7 +1108,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             ? source.scope.filter((entry): entry is string => typeof entry === 'string')
             : [],
           expiresIn: text(source.expiresIn),
-          secretOutput: secretOutputFor(source.outputFd, runtime.stderr),
+          secretOutput: secretOutputFor(source.outputFd, runtime.stderr, {
+            kind: 'apart-from-standard-streams',
+          }),
         },
         secretFd: descriptor(text(source.secretFd)),
       };
@@ -1103,7 +1160,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           kind: 'requests-decide',
           requestId: text(id) ?? '',
           outcome: reject ? 'rejected' : 'accepted',
-          secretOutput: secretOutputFor(source.outputFd, runtime.stderr),
+          secretOutput: secretOutputFor(source.outputFd, runtime.stderr, {
+            kind: 'apart-from-standard-streams',
+          }),
           confirmedNoLimit: confirmedNoLimitFields(source),
         },
         secretFd: descriptor(text(source.secretFd)),
@@ -1440,9 +1499,18 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   daemon
     .command('start')
     .option('--unlock-secret-fd <fd>', 'Read the unlock passphrase from a file descriptor')
+    .option(
+      '--locked',
+      'Start the daemon locked without the unlock passphrase, then unlock it with stendar daemon unlock',
+    )
     .addOption(automationOption())
     .action(async (options) => {
       const named = text(record(options)?.unlockSecretFd);
+      const locked = record(options)?.locked === true;
+      if (locked && (named !== undefined || automationRequested(options))) {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, lockedStartTakesNoSecret);
+        return;
+      }
       const unlockSecretFd = descriptor(named);
       if (named !== undefined && unlockSecretFd === undefined) {
         reportCommandFailure(
@@ -1453,24 +1521,37 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         return;
       }
       if (installationProfileOf(runtime) === 'system') {
+        if (locked) {
+          reportCommandFailure(runtime, integrationExitCodes.rejection, systemStartsLocked);
+          return;
+        }
         await startSystemDaemon(runtime, unlockSecretFd);
         return;
       }
+      const base = { platform: runtime.platform, env: runtime.env, host: hostFactsOf(runtime) };
       const result = await Effect.runPromise(
-        startRecordedDaemon({
-          platform: runtime.platform,
-          env: runtime.env,
-          readUnlockPassphrase: readUnlockPassphrase({
-            source: runtime,
-            unlockSecretFd,
-            confirm: false,
-            automation: automationRequested(options),
-          }),
-          host: hostFactsOf(runtime),
-        }),
+        startRecordedDaemon(
+          locked
+            ? { ...base, locked: true }
+            : {
+                ...base,
+                readUnlockPassphrase: readUnlockPassphrase({
+                  source: runtime,
+                  unlockSecretFd,
+                  confirm: false,
+                  automation: automationRequested(options),
+                }),
+              },
+        ),
       );
       if (result.kind === 'rejected') {
-        reportCommandFailure(runtime, integrationExitCodes.rejection, result.message);
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          result.message === loginPassphraseRefusals.terminalRequired
+            ? `${result.message}\n${startLockedWithoutTerminal}`
+            : result.message,
+        );
         return;
       }
       if (result.kind === 'not-set-up') {
@@ -1499,6 +1580,21 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         runtime.stderr.write(`${describeMountRefusal(result.refusal).message}\n`);
         return;
       }
+      if (result.kind === 'running-unlocked') {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, runningUnlocked, {
+          failureCode: 'running_unlocked',
+        });
+        return;
+      }
+      if (result.kind === 'running-locked') {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          `The daemon is running locked. ${userUnlockStep}`,
+          { failureCode: 'runtime_locked' },
+        );
+        return;
+      }
       reportResult(
         runtime,
         result.kind === 'unavailable'
@@ -1506,20 +1602,79 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           : integrationExitCodes.success,
         result,
       );
+      if (result.kind === 'locked' || result.kind === 'already-locked') {
+        runtime.stderr.write(
+          `The daemon is running locked and runs nothing yet. ${userUnlockStep}\n`,
+        );
+      }
     });
   daemon
     .command('unlock')
-    .description('Type the unlock passphrase at the terminal to unlock the system service')
+    .description('Type the unlock passphrase at the terminal to unlock a daemon that runs locked')
     .action(async () => {
-      if (installationProfileOf(runtime) !== 'system') {
-        reportCommandFailure(
-          runtime,
-          integrationExitCodes.rejection,
-          'stendar daemon unlock unlocks the system service. Run stendar daemon start instead.',
-        );
+      if (installationProfileOf(runtime) === 'system') {
+        await unlockSystemDaemon(runtime);
         return;
       }
-      await unlockSystemDaemon(runtime);
+      const result = await Effect.runPromise(
+        unlockRecordedDaemon({
+          platform: runtime.platform,
+          env: runtime.env,
+          host: hostFactsOf(runtime),
+          readUnlockPassphrase: readUnlockPassphrase({
+            source: runtime,
+            unlockSecretFd: undefined,
+            confirm: false,
+            automation: false,
+          }),
+        }),
+      );
+      switch (result.kind) {
+        case 'unlocked':
+        case 'already-unlocked':
+          reportResult(runtime, integrationExitCodes.success, result);
+          return;
+        case 'not-running':
+          reportCommandFailure(runtime, integrationExitCodes.rejection, unlockWithoutDaemon, {
+            failureCode: 'not_running',
+          });
+          return;
+        case 'rejected':
+          reportResult(runtime, integrationExitCodes.rejection, {
+            kind: 'command-failed',
+            code: 'UNLOCK_PASSPHRASE_REFUSED',
+          });
+          runtime.stderr.write(`${result.message}\n`);
+          return;
+        case 'not-responding':
+          reportCommandFailure(runtime, integrationExitCodes.protocolError, unlockNotResponding, {
+            failureCode: 'not_responding',
+          });
+          return;
+        case 'record-unreadable':
+          reportCommandFailure(
+            runtime,
+            integrationExitCodes.protocolError,
+            unlockRecordUnreadable,
+            { failureCode: 'record_unreadable' },
+          );
+          return;
+        case 'unlock-failed':
+          reportResult(runtime, integrationExitCodes.rejection, result);
+          runtime.stderr.write(
+            `${result.detail}\n${result.relocked ? unlockFailedRelocked : unlockFailedStopped(result)} ${daemonLogAdvice(runtime)}\n`,
+          );
+          return;
+        case 'start-lock-unavailable':
+        case 'start-lock-release-failed':
+          reportStartLockFailure(runtime, result);
+          return;
+        case 'unavailable':
+          reportResult(runtime, integrationExitCodes.protocolError, result);
+          return;
+        default:
+          return result satisfies never;
+      }
     });
   daemon.command('stop').action(async () => {
     const layout = installationLayoutOf(runtime);
@@ -1575,6 +1730,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         : integrationExitCodes.success,
       { kind: 'daemon-status', ...report },
     );
+    if (report.runState === 'locked') {
+      runtime.stderr.write(`The daemon is running locked and runs nothing. ${userUnlockStep}\n`);
+    }
     if (endpoint.kind === 'unreadable-profile-record') {
       runtime.stderr.write(`${unreadableProfileRecordText(endpoint.path)}\n`);
     }
@@ -1718,6 +1876,14 @@ const secretOutputUnavailable = (runtime: CuratedRuntime): number => {
   return integrationExitCodes.rejection;
 };
 
+const credentialSecret = (credentialId: string, secret: string): ShownSecret => ({
+  subject: joined(literal('The secret for credential '), token(credentialId)),
+  keeping: literal(
+    'Stendar shows it this once and keeps only its SHA-256 digest, so store it now.',
+  ),
+  secret,
+});
+
 const issuanceSecretShown = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,
@@ -1725,7 +1891,11 @@ const issuanceSecretShown = (
   secretOutput: SecretOutput,
 ): Effect.Effect<boolean> =>
   revealIssuanceSecret(connection, credentialId).pipe(
-    Effect.map((secret) => secret !== undefined && deliverSecret(runtime, secret, secretOutput)),
+    Effect.map(
+      (secret) =>
+        secret !== undefined &&
+        deliverSecret(runtime, credentialSecret(credentialId, secret), secretOutput),
+    ),
   );
 
 const issuanceSecretLost = (runtime: CuratedRuntime, credentialId: string): number => {
@@ -1855,6 +2025,7 @@ const confirmAcceptanceTerms = (
   runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
   input: {
     readonly requestId: string;
+    readonly request: RecordValue;
     readonly proposal: RecordValue | undefined;
     readonly readPrompt: unknown;
     readonly confirmedNoLimit: ReadonlySet<NoLimitField>;
@@ -1876,12 +2047,21 @@ const confirmAcceptanceTerms = (
   const parsed = ControlChangeProposalV2WireSchema.safeParse(input.proposal);
   if (!parsed.success) return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
   const proposal = parsed.data;
+  const reading = requesterOf(input.request, {
+    requestId: input.requestId,
+    prompt: input.readPrompt,
+  });
+  if (reading.kind === 'invalid') {
+    return Effect.succeed({ kind: 'refused', exitCode: malformed(runtime) });
+  }
+  const { requester } = reading;
   switch (proposal.kind) {
     case 'create_standing_authorization':
       return Effect.map(
         confirmStandingAuthorizationAcceptance({
           requestId: input.requestId,
           proposal: input.proposal,
+          requester,
           document: proposal.document,
           stderr: runtime.stderr,
           terminal: runtime.input,
@@ -1909,9 +2089,14 @@ const confirmAcceptanceTerms = (
         requestId: input.requestId,
         proposal,
         readPrompt: input.readPrompt,
+        requester,
       });
     case 'change_valuation_settings':
-      return confirmValuationAcceptance(runtime, { requestId: input.requestId, proposal });
+      return confirmValuationAcceptance(runtime, {
+        requestId: input.requestId,
+        proposal,
+        requester,
+      });
     case 'issue_credential':
     case 'change_credential_scopes':
     case 'change_route_management_grant':
@@ -1921,6 +2106,7 @@ const confirmAcceptanceTerms = (
         requestId: input.requestId,
         proposal,
         readPrompt: input.readPrompt,
+        requester,
         disclosures: sameTermsDisclosures(input.sameTerms),
       });
   }
@@ -2079,6 +2265,7 @@ const requestsDecide = (
       }
       const confirmation = yield* confirmAcceptanceTerms(runtime, {
         requestId: command.requestId,
+        request: refreshedRequest,
         proposal,
         readPrompt: record(refreshed)?.prompt,
         confirmedNoLimit: command.confirmedNoLimit,

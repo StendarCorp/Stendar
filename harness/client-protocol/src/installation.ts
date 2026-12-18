@@ -27,6 +27,7 @@ import {
   installationProfileRecordText,
   parseInstallationProfileRecord,
   resolveInstallationLayout,
+  runtimeLockMarkerPath,
   type InstallationBuild,
   type InstallationLayout,
   type InstallationLayoutRefusal,
@@ -313,8 +314,11 @@ export type ReadDaemonRunRecord =
   | { readonly kind: 'present'; readonly record: DaemonRunRecord }
   | { readonly kind: 'unreadable' };
 
+export { runtimeLockMarkerPath };
+
 export const daemonRunStates = [
   'running',
+  'locked',
   'never_started',
   'not_started_since_restart',
   'stopped',
@@ -652,20 +656,23 @@ const recordedRunState = (input: {
   readonly record: DaemonRunRecord;
   readonly currentBoot: HostBootIdentity;
   readonly host: DaemonRunHost;
+  readonly runtimeLocked: () => boolean;
 }): DaemonRunState => {
   const { record, currentBoot } = input;
   if (record.end.kind === 'stopped') return 'stopped';
   if (bootChanged(record.boot, currentBoot)) return 'not_started_since_restart';
   if (record.end.kind === 'failed_to_start' || !('pid' in record)) return 'failed_to_start';
-  return input.host.processStartTime(record.pid) === record.startTimeTicks
-    ? 'not_responding'
-    : 'exited_unexpectedly';
+  if (input.host.processStartTime(record.pid) !== record.startTimeTicks) {
+    return 'exited_unexpectedly';
+  }
+  return input.runtimeLocked() ? 'locked' : 'not_responding';
 };
 
 export const reportDaemonRun = (input: {
   readonly record: ReadDaemonRunRecord;
   readonly live: boolean;
   readonly host: DaemonRunHost;
+  readonly runtimeLocked: () => boolean;
 }): DaemonRunReport => {
   const currentBoot = input.host.bootIdentity();
   const bootIdentity =
@@ -677,7 +684,12 @@ export const reportDaemonRun = (input: {
   if (input.record.kind === 'absent') return { runState: 'never_started', bootIdentity };
   if (input.record.kind === 'unreadable') return { runState: 'record_unreadable', bootIdentity };
   return {
-    runState: recordedRunState({ record: input.record.record, currentBoot, host: input.host }),
+    runState: recordedRunState({
+      record: input.record.record,
+      currentBoot,
+      host: input.host,
+      runtimeLocked: input.runtimeLocked,
+    }),
     bootIdentity,
   };
 };
@@ -734,6 +746,28 @@ export const systemInstallationPresent = (): boolean => {
     return true;
   } catch (cause) {
     return !(cause instanceof Error && 'code' in cause && absentEntryCodes.has(cause.code));
+  }
+};
+
+const groupOrOtherWritable = 0o022;
+
+export const ownRuntimeLockMarker = (markerPath: string): boolean => {
+  try {
+    const marker = lstatSync(markerPath);
+    return (
+      marker.isFile() &&
+      marker.uid === process.getuid?.() &&
+      (marker.mode & groupOrOtherWritable) === 0
+    );
+  } catch (cause) {
+    if (
+      cause instanceof Error &&
+      'code' in cause &&
+      (absentEntryCodes.has(cause.code) || cause.code === 'EACCES')
+    ) {
+      return false;
+    }
+    throw cause;
   }
 };
 

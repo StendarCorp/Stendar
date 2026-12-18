@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { Command } from 'commander';
 import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { onceTheCommandReads } from './passphrase-terminal-harness.js';
+import { descriptorSharesAny } from '../src/integration/secret-input.js';
 import {
   executeCuratedCommand,
   registerAuditCommands,
@@ -39,6 +40,15 @@ import {
 import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import {
+  requestedByAgent,
+  requestedByAgentRows,
+  requestedByHuman,
+  promptedBy,
+  requestedByAgentRow,
+  secretHeading,
+  secretWrittenHeading,
+} from './request-requester-fixture.js';
 
 const requestIds = {
   first: `ccr_${'1'.repeat(32)}`,
@@ -181,6 +191,7 @@ const assignedIssuanceInvoke = (
           recordVersion: 3,
           revisionDigest: digest,
           decisionEpoch: 1,
+          requester: requestedByAgent,
           proposal: {
             kind: 'issue_credential',
             principalKind: 'agent',
@@ -376,6 +387,7 @@ describe('curated command presentation', () => {
             recordVersion: 1,
             revisionDigest: 'a'.repeat(64),
             decisionEpoch: 1,
+            requester: requestedByAgent,
             assignment: {
               version: 1,
               assignedHumanId: 'human-1',
@@ -444,6 +456,7 @@ describe('curated command presentation', () => {
             recordVersion: 1,
             revisionDigest: 'a'.repeat(64),
             decisionEpoch: 1,
+            requester: requestedByAgent,
             assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
           },
         };
@@ -582,6 +595,7 @@ describe('curated command presentation', () => {
             recordVersion: 1,
             revisionDigest: 'b'.repeat(64),
             decisionEpoch: 1,
+            requester: requestedByAgent,
             assignment: {
               version: 1,
               assignedHumanId: 'human-1',
@@ -627,6 +641,93 @@ describe('curated command presentation', () => {
     expect(result.stderr.value()).not.toContain(secret);
   });
 
+  const issuedThroughDescriptor = (reveal: unknown) =>
+    connection(async (operationId) => {
+      if (operationId === 'authority.control-change.create') {
+        return {
+          kind: 'accepted',
+          sameTerms: null,
+          request: {
+            id: requestIds.second,
+            recordVersion: 1,
+            revisionDigest: 'b'.repeat(64),
+            decisionEpoch: 1,
+            requester: requestedByAgent,
+            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 1 },
+          },
+        };
+      }
+      if (operationId === 'authority.decision.begin') {
+        return {
+          kind: 'begun',
+          challengeId: 'challenge-2',
+          challenge: 'Y2hhbGxlbmdl',
+          materialVersions: { recordVersion: 1, assignmentVersion: 1 },
+          prompt: {
+            requestVersion: 1,
+            revisionDigest: 'b'.repeat(64),
+            route: { assignmentVersion: 1 },
+          },
+        };
+      }
+      if (operationId === 'authority.decision.accept') {
+        return { kind: 'decided', outcome: 'accepted', credentialId: 'cred_2' };
+      }
+      return reveal;
+    });
+
+  const issueThroughDescriptor = {
+    kind: 'credential-issue',
+    principalKind: 'automation',
+    name: 'nightly',
+    scopes: ['audit:read'],
+    expiresIn: undefined,
+    secretOutput: { kind: 'descriptor', fd: 7 },
+  } as const;
+
+  it('credential issue shows no secret and tells the human to revoke when the reveal answer names another credential', async () => {
+    const secret = 'stendar_secret_other_credential';
+    const result = runtime(
+      issuedThroughDescriptor({ kind: 'revealed', credentialId: 'cred_other', secret }),
+    );
+
+    const code = await executeCuratedCommand(issueThroughDescriptor, result.value);
+
+    expect(code).toBe(3);
+    expect(result.descriptors.size).toBe(0);
+    expect(JSON.parse(result.stdout.value())).toEqual({
+      requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
+      result: { kind: 'credential-reveal-failed', credentialId: 'cred_2' },
+    });
+    expect(result.stderr.value()).toBe(
+      'The credential secret could not be shown. Revoke the credential with: stendar credential revoke cred_2\n',
+    );
+    expect(result.stdout.value()).not.toContain(secret);
+  });
+
+  it('credential issue prints no secret heading when the descriptor write fails', async () => {
+    const secret = 'stendar_secret_unwritten';
+    const result = runtime(
+      issuedThroughDescriptor({ kind: 'revealed', credentialId: 'cred_2', secret }),
+    );
+
+    const code = await executeCuratedCommand(issueThroughDescriptor, {
+      ...result.value,
+      writeDescriptor: () => {
+        throw new Error('EBADF');
+      },
+    });
+
+    expect(code).toBe(3);
+    expect(JSON.parse(result.stdout.value())).toEqual({
+      requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
+      result: { kind: 'credential-reveal-failed', credentialId: 'cred_2' },
+    });
+    expect(result.stderr.value()).toBe(
+      'The credential secret could not be shown. Revoke the credential with: stendar credential revoke cred_2\n',
+    );
+  });
+
   it('credential issue reports pending with the exact route command when unassigned', async () => {
     const result = runtime(
       connection(async () => ({
@@ -666,6 +767,7 @@ describe('curated command presentation', () => {
             recordVersion: 9,
             revisionDigest: 'c'.repeat(64),
             decisionEpoch: 1,
+            requester: requestedByAgent,
             assignment: {
               version: 1,
               assignedHumanId: 'human-1',
@@ -743,6 +845,7 @@ describe('curated command presentation', () => {
             recordVersion: 9,
             revisionDigest: 'c'.repeat(64),
             decisionEpoch: 1,
+            requester: requestedByAgent,
             assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 1 },
             proposal: {
               kind: 'change_credential_scopes',
@@ -800,6 +903,7 @@ describe('curated command presentation', () => {
             recordVersion,
             revisionDigest: digest,
             decisionEpoch: 1,
+            requester: requestedByAgent,
             state: 'pending',
             proposal: {
               kind: 'issue_credential',
@@ -826,6 +930,7 @@ describe('curated command presentation', () => {
             recordVersion,
             revisionDigest: digest,
             decisionEpoch: 1,
+            requester: requestedByAgent,
             state: 'pending',
             proposal: {
               kind: 'issue_credential',
@@ -854,6 +959,7 @@ describe('curated command presentation', () => {
             recordVersion,
             revisionDigest: digest,
             decisionEpoch: 1,
+            requester: requestedByAgent,
             proposal: {
               kind: 'issue_credential',
               principalKind: 'agent',
@@ -949,7 +1055,10 @@ describe('curated command presentation', () => {
         'Scope: "account:read"',
         'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
         '',
+        ...requestedByAgentRows,
+        '',
         `${acceptPrompt}yes`,
+        secretHeading('cred_pending'),
         secret,
         '',
       ].join('\n'),
@@ -976,6 +1085,7 @@ describe('curated command presentation', () => {
             recordVersion: 3,
             revisionDigest: digest,
             decisionEpoch: 1,
+            requester: requestedByAgent,
             proposal: {
               kind: 'issue_credential',
               principalKind: 'agent',
@@ -1046,7 +1156,10 @@ describe('curated command presentation', () => {
         'Scope: "audit:read"',
         'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
         '',
+        ...requestedByAgentRows,
+        '',
         `${acceptPrompt}yes`,
+        secretHeading('cred_assigned'),
         secret,
         '',
       ].join('\n'),
@@ -1057,6 +1170,304 @@ describe('curated command presentation', () => {
       outcome: 'accepted',
       credentialId: 'cred_assigned',
     });
+  });
+
+  const assignedIssuanceRead = (requester: unknown) => ({
+    kind: 'visible',
+    request: {
+      id: requestIds.assigned,
+      recordVersion: 3,
+      revisionDigest: 'e'.repeat(64),
+      decisionEpoch: 1,
+      requester,
+      proposal: {
+        kind: 'issue_credential',
+        principalKind: 'agent',
+        displayName: 'worker',
+        scopes: ['audit:read'],
+        expiresAt: '2026-12-16T14:00:00.000Z',
+      },
+      assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
+    },
+    prompt: null,
+    sameTerms: null,
+  });
+
+  const assignedIssuanceAccepting = (
+    requester: unknown,
+    invoked: string[],
+    credentialId = 'cred_assigned',
+  ) =>
+    vi.fn(async (operationId: string) => {
+      invoked.push(operationId);
+      if (operationId === 'authority.control-change.read') return assignedIssuanceRead(requester);
+      if (operationId === 'authority.decision.begin') {
+        return {
+          kind: 'begun',
+          challengeId: 'challenge-assigned',
+          challenge: 'Y2hhbGxlbmdl',
+          materialVersions: { recordVersion: 3, assignmentVersion: 1 },
+          prompt: {
+            requestVersion: 3,
+            revisionDigest: 'e'.repeat(64),
+            route: { assignmentVersion: 1 },
+          },
+        };
+      }
+      if (operationId === 'authority.decision.accept') {
+        return { kind: 'decided', outcome: 'accepted', credentialId };
+      }
+      if (operationId === 'authority.issuance-secret.reveal') {
+        return { kind: 'revealed', credentialId, secret: 'stendar_secret_named' };
+      }
+      return { kind: 'unknown' };
+    });
+
+  const agentIdRow = `Requester ID: ${requestedByAgent.principalId}`;
+  const humanRequesterId = 'hum_9d2b7e4a1c6f30855e7a2b9c4d1f6e03';
+
+  it.each([
+    [
+      'an agent with no registered name by its kind and ID',
+      { ...requestedByAgent, displayName: undefined },
+      ['Requested by: agent', agentIdRow],
+    ],
+    [
+      'a human requester as a human',
+      { ...requestedByHuman(humanRequesterId), displayName: 'Pat Doe' },
+      ['Requested by: human "Pat Doe"', `Requester ID: ${humanRequesterId}`],
+    ],
+    [
+      'a long name shortened on its row with the ID kept whole on the next',
+      { ...requestedByAgent, displayName: `${'a'.repeat(100)}${'z'.repeat(100)}` },
+      [`Requested by: agent "${'a'.repeat(26)}"..."${'z'.repeat(26)}"`, agentIdRow],
+    ],
+  ])('requests decide --accept names %s before asking', async (_case, requester, rows) => {
+    const invoked: string[] = [];
+    const result = acceptingRuntime(connection(assignedIssuanceAccepting(requester, invoked)));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'terminal' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(0);
+    for (const row of rows) expect(row.length).toBeLessThanOrEqual(80);
+    expect(result.stderr.value()).toBe(
+      [
+        'Proposed credential',
+        'Principal: agent',
+        'Name: "worker"',
+        'Scope: "audit:read"',
+        'Expiry: ends Wednesday, December 16, 2026 at 2:00:00 PM UTC (2026-12-16T14:00:00.000Z)',
+        '',
+        ...rows,
+        '',
+        `${acceptPrompt}yes`,
+        secretHeading('cred_assigned'),
+        'stendar_secret_named',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it.each([
+    ['is missing', undefined],
+    ['has an unknown kind', { ...requestedByAgent, principalKind: 'robot' }],
+    ['is a device', { ...requestedByAgent, principalKind: 'device' }],
+    ['is a daemon', { ...requestedByAgent, principalKind: 'daemon' }],
+    ['has a name of only spaces', { ...requestedByAgent, displayName: '   ' }],
+    ['has no ID', { ...requestedByAgent, principalId: '' }],
+    ['has a blank name', { ...requestedByAgent, displayName: '' }],
+  ])(
+    'requests decide --accept reports a malformed answer and decides nothing when the requester %s',
+    async (_case, requester) => {
+      const invoked: string[] = [];
+      const result = acceptingRuntime(connection(assignedIssuanceAccepting(requester, invoked)));
+
+      const code = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.assigned,
+          outcome: 'accepted',
+          secretOutput: { kind: 'terminal' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
+
+      expect(code).toBe(3);
+      expect(JSON.parse(result.stdout.value())).toEqual(
+        failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      );
+      expect(invoked).not.toContain('authority.decision.begin');
+      expect(invoked).not.toContain('authority.decision.accept');
+      expect(result.stderr.value()).not.toContain(acceptPrompt);
+      expect(result.stderr.value()).not.toContain('stendar_secret_named');
+    },
+  );
+
+  const promptedIssuanceAccepting = (
+    read: { readonly prompt: unknown; readonly requestId?: string },
+    invoked: string[],
+  ) => {
+    const accepting = assignedIssuanceAccepting(requestedByAgent, invoked);
+    return vi.fn(async (operationId: string) => {
+      if (operationId !== 'authority.control-change.read') return accepting(operationId);
+      invoked.push(operationId);
+      const visible = assignedIssuanceRead(requestedByAgent);
+      return {
+        ...visible,
+        request: { ...visible.request, id: read.requestId ?? requestIds.assigned },
+        prompt: read.prompt,
+      };
+    });
+  };
+
+  const decideAssignedAccept: Extract<CuratedCommand, { readonly kind: 'requests-decide' }> = {
+    kind: 'requests-decide',
+    requestId: requestIds.assigned,
+    outcome: 'accepted',
+    secretOutput: { kind: 'terminal' },
+    confirmedNoLimit: new Set(),
+  };
+
+  it('requests decide --accept shows the requester when the decision prompt names the same requester and request', async () => {
+    const invoked: string[] = [];
+    const result = acceptingRuntime(
+      connection(promptedIssuanceAccepting({ prompt: promptedBy(requestIds.assigned) }, invoked)),
+    );
+
+    const code = await executeCuratedCommand(decideAssignedAccept, result.value);
+
+    expect(code).toBe(0);
+    expect(result.stderr.value()).toContain(`${requestedByAgentRow}\n\n${acceptPrompt}yes\n`);
+    expect(invoked).toContain('authority.decision.accept');
+  });
+
+  it.each([
+    [
+      'names another agent as the requester',
+      { prompt: { requestId: requestIds.assigned, actor: { kind: 'agent', id: 'nhp_0000' } } },
+    ],
+    [
+      'names the requester ID under another kind',
+      {
+        prompt: {
+          requestId: requestIds.assigned,
+          actor: { kind: 'automation', id: requestedByAgent.principalId },
+        },
+      },
+    ],
+    ['is for another request', { prompt: promptedBy(requestIds.pending) }],
+    ['names no requester', { prompt: { requestId: requestIds.assigned } }],
+    ['is not an object', { prompt: 'decision-prompt' }],
+    [
+      'is shown with a request whose ID is not the one asked for',
+      { prompt: null, requestId: requestIds.pending },
+    ],
+  ])(
+    'requests decide --accept reports a malformed answer and decides nothing when the decision prompt %s',
+    async (_case, read) => {
+      const invoked: string[] = [];
+      const result = acceptingRuntime(connection(promptedIssuanceAccepting(read, invoked)));
+
+      const code = await executeCuratedCommand(decideAssignedAccept, result.value);
+
+      expect(code).toBe(3);
+      expect(JSON.parse(result.stdout.value())).toEqual(
+        failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      );
+      expect(invoked).toEqual(['authority.control-change.read', 'authority.control-change.read']);
+      expect(result.stderr.value()).not.toContain('Requested by:');
+      expect(result.stderr.value()).not.toContain(acceptPrompt);
+    },
+  );
+
+  it('requests decide --accept shows no secret and tells the human to revoke when the reveal answer names another credential', async () => {
+    const invoked: string[] = [];
+    const accepting = assignedIssuanceAccepting(requestedByAgent, invoked);
+    const result = acceptingRuntime(
+      connection(async (operationId: string) =>
+        operationId === 'authority.issuance-secret.reveal'
+          ? { kind: 'revealed', credentialId: 'cred_other', secret: 'stendar_secret_named' }
+          : accepting(operationId),
+      ),
+    );
+
+    const code = await executeCuratedCommand(
+      { ...decideAssignedAccept, secretOutput: { kind: 'descriptor', fd: 7 } },
+      result.value,
+    );
+
+    expect(code).toBe(3);
+    expect(result.descriptors.size).toBe(0);
+    expect(JSON.parse(result.stdout.value())).toEqual({
+      requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
+      result: { kind: 'credential-reveal-failed', credentialId: 'cred_assigned' },
+    });
+    expect(result.stderr.value()).toContain(
+      `${acceptPrompt}yes\nThe credential secret could not be shown. Revoke the credential with: stendar credential revoke cred_assigned\n`,
+    );
+    expect(result.stderr.value()).not.toContain('stendar_secret_named');
+    expect(result.stdout.value()).not.toContain('stendar_secret_named');
+  });
+
+  it('requests decide --accept --output-fd labels the secret on stderr and writes only the secret to the descriptor', async () => {
+    const invoked: string[] = [];
+    const result = acceptingRuntime(
+      connection(assignedIssuanceAccepting(requestedByAgent, invoked)),
+    );
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'descriptor', fd: 7 },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(0);
+    expect(result.descriptors.get(7)).toBe('stendar_secret_named\n');
+    expect(result.stderr.value()).toContain(
+      `${acceptPrompt}yes\n${secretWrittenHeading('cred_assigned', 7)}\n`,
+    );
+    expect(result.stderr.value()).not.toContain('stendar_secret_named');
+    expect(result.stdout.value()).not.toContain('stendar_secret_named');
+  });
+
+  it('requests decide --accept escapes terminal control characters in the credential ID of the secret heading', async () => {
+    const invoked: string[] = [];
+    const result = acceptingRuntime(
+      connection(assignedIssuanceAccepting(requestedByAgent, invoked, 'cred_\u001b[2J')),
+    );
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'descriptor', fd: 7 },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(0);
+    expect(result.descriptors.get(7)).toBe('stendar_secret_named\n');
+    expect(result.stderr.value()).not.toContain('\u001b');
+    expect(result.stderr.value()).toContain(
+      `${acceptPrompt}yes\n${secretWrittenHeading('cred_\\u001b[2J', 7)}\n`,
+    );
   });
 
   it('credential issue refuses before creating the request when the secret has no terminal or output descriptor', async () => {
@@ -1091,6 +1502,7 @@ describe('curated command presentation', () => {
           recordVersion: 1,
           revisionDigest: 'd'.repeat(64),
           decisionEpoch: 1,
+          requester: requestedByAgent,
           proposal: { kind: 'issue_credential', principalKind: 'agent', scopes: ['audit:read'] },
           assignment: null,
         },
@@ -1212,6 +1624,7 @@ describe('curated command presentation', () => {
             recordVersion: 1,
             revisionDigest: 'a'.repeat(64),
             decisionEpoch: 1,
+            requester: requestedByAgent,
             assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
           },
         };
@@ -1325,6 +1738,7 @@ describe('curated command presentation', () => {
             recordVersion: 4,
             revisionDigest: digest,
             decisionEpoch: 1,
+            requester: requestedByAgent,
             proposal: {
               kind: 'change_credential_scopes',
               credentialId: 'cred_assigned',
@@ -1386,6 +1800,8 @@ describe('curated command presentation', () => {
         'Scope: "audit:read"',
         'Scope: "audit:verify"',
         'The credential keeps only these scopes.',
+        '',
+        ...requestedByAgentRows,
         '',
         `${acceptPrompt}yes`,
         '',
@@ -1703,6 +2119,46 @@ describe('curated command presentation', () => {
       expect(parsed.connected).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ['credential issue', '1'],
+    ['credential issue', '2'],
+    ['requests decide', '1'],
+    ['requests decide', '2'],
+  ])(
+    '%s refuses --output-fd %s, which Stendar also prints to, with exit 2 before connecting',
+    async (command, fd) => {
+      const argv =
+        command === 'credential issue'
+          ? ['credential', 'issue', '--kind', 'agent', '--name', 'worker', '--scope', 'audit:read']
+          : ['requests', 'decide', requestIds.pending, '--accept'];
+      const parsed = await parseCurated([...argv, '--output-fd', fd]);
+
+      expect(parsed.exitCode).toBe(2);
+      expect(parsed.stderr).toBe(
+        `--output-fd ${fd} writes to stdout or stderr, where Stendar prints its result and messages. Give a descriptor of its own, such as 3 with 3>secret-file. Nothing was changed.\n`,
+      );
+      expect(JSON.parse(parsed.stdout)).toMatchObject(
+        failureEnvelope({ kind: 'command-failed', code: 'REJECTED' }),
+      );
+      expect(parsed.connected).not.toHaveBeenCalled();
+    },
+  );
+
+  it('treats an output descriptor as sharing a stream when it opens the same file as one of them, and not otherwise', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stendar-shared-descriptor-'));
+    const first = openSync(join(root, 'shared'), 'w', 0o600);
+    const again = openSync(join(root, 'shared'), 'a');
+    const other = openSync(join(root, 'other'), 'w', 0o600);
+    try {
+      expect(descriptorSharesAny(again, [first])).toBe(true);
+      expect(descriptorSharesAny(first, [first])).toBe(true);
+      expect(descriptorSharesAny(other, [first])).toBe(false);
+    } finally {
+      for (const fd of [first, again, other]) closeSync(fd);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('shows replacement recovery codes once without placing them in JSON output', async () => {
     const codes = Array.from({ length: 8 }, (_, index) => `ABCD-EFGH-JKMN-PQRS-TV${index}X`);
@@ -2089,6 +2545,7 @@ const assignedIssuanceRequest = {
     recordVersion: 3,
     revisionDigest: 'e'.repeat(64),
     decisionEpoch: 1,
+    requester: requestedByAgent,
     proposal: {
       kind: 'issue_credential',
       principalKind: 'agent',
@@ -2123,6 +2580,7 @@ const acceptedIssuance = {
     recordVersion: 1,
     revisionDigest: 'a'.repeat(64),
     decisionEpoch: 1,
+    requester: requestedByAgent,
     proposal: assignedIssuanceRequest.request.proposal,
     assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 2 },
   },

@@ -538,6 +538,7 @@ const resumeEverything = (harness: Harness): Promise<void> =>
       request: {
         id: controlChangeRequestId(`ccr_${'3'.repeat(32)}`),
         requester: { kind: 'human', id: enrolledHuman },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'execution_controls',
         proposal: {

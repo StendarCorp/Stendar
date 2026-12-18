@@ -20,6 +20,8 @@ import {
   MAX_FIELD_ISSUES,
   OperationIdSchema,
   RecordVersionSchema,
+  SAFE_PRINCIPAL_SUMMARY_ENVELOPE_REVISION,
+  SafePrincipalSummaryWireSchema,
   VerifiedPrincipalContextSchema,
   decisionPromptV2WireSchema,
   decisionPromptWireSchema,
@@ -164,6 +166,7 @@ const requestViewSchemaFor = <Proposal>(proposal: z.ZodType<Proposal>) =>
   z
     .object({
       id: token,
+      requester: SafePrincipalSummaryWireSchema,
       state: requestStateSchema,
       recordVersion: z.number().int().positive(),
       revisionDigest: digest,
@@ -272,6 +275,13 @@ const versionEnvelope = (value: number) => ({
 
 const requestViewOf = <Proposal>(request: ControlChangeRequestV2, proposal: Proposal) => ({
   id: request.id,
+  requester: {
+    revision: SAFE_PRINCIPAL_SUMMARY_ENVELOPE_REVISION,
+    kind: 'safe-principal-summary' as const,
+    principalId: request.requester.id,
+    principalKind: request.requester.kind,
+    ...(request.requesterDisplayName === null ? {} : { displayName: request.requesterDisplayName }),
+  },
   state: request.state,
   recordVersion: request.recordVersion,
   revisionDigest: request.revisionDigest,
@@ -296,7 +306,8 @@ const requestViewV2 = (request: ControlChangeRequestV2) => requestViewOf(request
 
 const maximumListedRequestView = requestViewV2({
   id: controlChangeRequestId(`ccr_${'a'.repeat(32)}`),
-  requester: { kind: 'agent', id: 'a'.repeat(128) },
+  requester: { kind: 'agent', id: 'a'.repeat(256) },
+  requesterDisplayName: 'n'.repeat(256),
   workspaceId: 'w'.repeat(128),
   category: 'financial_authority',
   proposal: ControlChangeProposalV2Schema.parse({
@@ -428,6 +439,22 @@ const CONTROL_CHANGE_REVERSALS = {
 const requestOperationContracts = <View, Prompt, ReadPrompt>(
   contract: RequestContract<View, Prompt, ReadPrompt>,
 ) => {
+  const requestViewContractBase = <Input, Output>(
+    operationId: string,
+    description: string,
+    input: z.ZodType<Input>,
+    output: z.ZodType<Output>,
+    sharedEnvelopeRevisions: readonly string[],
+    contractVersion = 2,
+  ) =>
+    contractBase(
+      operationId,
+      description,
+      input,
+      output,
+      [...sharedEnvelopeRevisions, SAFE_PRINCIPAL_SUMMARY_ENVELOPE_REVISION],
+      contractVersion,
+    );
   const decisionInput = {
     requestId: token,
     expectedRecordVersion: z.number().int().positive(),
@@ -472,7 +499,9 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     input: z.ZodType<Input>,
     authorityEffect: OperationContract['authorityEffect'],
   ) => ({
-    ...contractBase(operationId, description, input, decisionOutput, ['operation-reference.v1']),
+    ...requestViewContractBase(operationId, description, input, decisionOutput, [
+      'operation-reference.v1',
+    ]),
     execution: { kind: 'immediate' as const },
     resultOutcomes: outcomesByKind({
       decided: 'succeeded' as const,
@@ -496,7 +525,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
   const acceptInput = z.object(decisionInput).strict();
   return {
     read: {
-      ...contractBase(
+      ...requestViewContractBase(
         CONTROL_CHANGE_READ_OPERATION,
         'Read a control-change request visible to the requester or assignee. The assignee prompt carries no decision challenge, so its challenge expiry is null. For a pending standing authorization, emergency grant or credential, the assignee also gets sameTerms: the active grants and the other pending requests with the same terms, and whether Stendar refuses to accept the request while one of those grants is active.',
         requestIdSchema,
@@ -512,7 +541,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
             .strict(),
         ]),
         ['operation-reference.v1', DECISION_PROMPT_V2_ENVELOPE_REVISION],
-        2,
+        3,
       ),
       execution: { kind: 'immediate' as const },
       resultOutcomes: outcomesByKind({
@@ -525,7 +554,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       lifecycle: immediateLifecycle('observed-at'),
     },
     list: {
-      ...contractBase(
+      ...requestViewContractBase(
         CONTROL_CHANGE_LIST_OPERATION,
         'List control-change requests visible to the requester or assignee',
         z
@@ -567,7 +596,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       },
     },
     withdraw: {
-      ...contractBase(
+      ...requestViewContractBase(
         CONTROL_CHANGE_WITHDRAW_OPERATION,
         'Withdraw a pending control-change request for its requester',
         requestIdSchema,
@@ -597,7 +626,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       lifecycle: immediateLifecycle('not-applicable'),
     },
     begin: {
-      ...contractBase(
+      ...requestViewContractBase(
         DECISION_BEGIN_OPERATION,
         'Begin a human decision challenge for the assigned control-change request',
         z
@@ -667,7 +696,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       { kind: 'reduces' },
     ),
     retry: {
-      ...contractBase(
+      ...requestViewContractBase(
         ROUTING_RETRY_OPERATION,
         'Retry routing for an unassigned control-change request',
         z
@@ -1041,8 +1070,9 @@ export const controlChangeCreateContract = {
       'durable-record-reference.v1',
       'record-version.v1',
       FIELD_ISSUE_ENVELOPE_REVISION,
+      SAFE_PRINCIPAL_SUMMARY_ENVELOPE_REVISION,
     ],
-    3,
+    4,
   ),
   execution: {
     kind: 'durable' as const,

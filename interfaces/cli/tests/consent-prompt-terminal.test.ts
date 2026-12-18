@@ -1021,3 +1021,84 @@ describe('the A2 policy consent prompt on a real terminal, across its pages', ()
     testBoundMilliseconds,
   );
 });
+
+describe('the A15 settlement asset prompt (coinbase-settlement) after a blank answer at a terminal resized to 8x40', () => {
+  const settlementConfirmation =
+    'Confirm or correct the settlement asset (type USD, USDC, or detect): ';
+  const notConfirmed =
+    'The settlement asset was not confirmed. Run the command again and type USD, USDC, or detect.';
+  const blankConfirmations: readonly TypedAnswer[] = Array.from({ length: 3 }, () => ({
+    after: settlementConfirmation,
+    type: '\r',
+  }));
+
+  const blankAfterResizeThen = (
+    site: ConsentSiteCase,
+    confirmations: readonly TypedAnswer[],
+  ): ((transcript: string, type: TypeAtTerminal) => void) => {
+    const blankAtTheResizedPrompt = typeAfterResize({
+      waitsAt: (transcript) => transcript.includes(lastAnswerPrompt(site)),
+      size: { rows: 8, columns: 40 },
+      typed: '\r',
+    });
+    const confirm = answerInOrder(confirmations);
+    return (transcript, type) => {
+      blankAtTheResizedPrompt(transcript, type);
+      confirm(transcript, type);
+    };
+  };
+
+  const settlementSite = (): ConsentSiteCase => {
+    const site = sites.find((candidate) => candidate.site === 'coinbase-settlement');
+    if (site === undefined) throw new Error('the matrix lists no coinbase-settlement site');
+    return site;
+  };
+
+  it(
+    'asks for confirmation, then refuses with exit 2 and exits by itself in cooked mode once each confirmation is left blank',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      const site = settlementSite();
+
+      const run = await consentAtTerminal(site, {
+        exitsByItself: true,
+        onTranscript: blankAfterResizeThen(site, blankConfirmations),
+      });
+
+      declinedThenExitedByItself(site, run);
+      expect(run.transcript).toContain(settlementConfirmation);
+      expect(run.transcript).toContain(notConfirmed);
+    },
+    testBoundMilliseconds,
+  );
+
+  it(
+    'asks for confirmation, then consents with exit 0 and exits by itself in cooked mode once USDC is typed at it',
+    async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform === 'linux' && scriptAvailable(),
+        reason: realTerminalReason,
+      });
+      const site = settlementSite();
+
+      const run = await consentAtTerminal(site, {
+        exitsByItself: true,
+        onTranscript: blankAfterResizeThen(site, [
+          { after: settlementConfirmation, type: 'USDC\r' },
+        ]),
+      });
+
+      const report = reportOf(run);
+      expect(report.exitCode, run.transcript).toBe(0);
+      for (const call of site.consented) expect(report.changeCalls, run.transcript).toContain(call);
+      expect(inCookedMode(run.terminalModeAfterExit), run.terminalModeAfterExit).toBe(true);
+      expect(run.transcript).toContain(settlementConfirmation);
+    },
+    testBoundMilliseconds,
+  );
+});

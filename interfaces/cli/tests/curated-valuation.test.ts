@@ -23,6 +23,7 @@ import {
   lostRequest,
   outcomeUnknownCases,
 } from './outcome-unknown.js';
+import { requestedByAgent, requestedByAgentRow } from './request-requester-fixture.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -177,6 +178,7 @@ const createdRequest = (assignment: unknown) => ({
     recordVersion: 1,
     revisionDigest,
     decisionEpoch: 1,
+    requester: requestedByAgent,
     assignment,
   },
 });
@@ -812,7 +814,7 @@ const valuationTerms = [
   '',
 ].join('\n');
 
-const termsAndPrompt = `${valuationTerms}\n${acceptancePrompt}`;
+const termsAndPrompt = `${valuationTerms}\n${requestedByAgentRow}\n\n${acceptancePrompt}`;
 
 const notAtTerminal =
   'The request was not accepted. A person must accept it at a terminal. Run the command at a terminal and type yes.\n';
