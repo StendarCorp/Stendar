@@ -120,13 +120,13 @@ Approve before the plan expires. An approval never extends the plan.
 
 ## 6) Follow the order
 
-The daemon checks the capability controls again and reserves the worst-case notional against your limits. It then asks Coinbase for the price. If the price Coinbase asks is above your worst price, the daemon does not send the order. Otherwise it moves the action from `scheduled` to `executing` and sends one market order to Coinbase. If Coinbase does not answer the price request, the action stays `scheduled` and the daemon asks again. Read the action:
+The daemon checks the capability controls again and reserves the worst-case notional against your limits. It then asks Coinbase for the price. If the price Coinbase asks is above your worst price, the daemon does not send the order. Otherwise it records a submission attempt, moves the action from `scheduled` to `executing`, and then sends one market order to Coinbase. If Coinbase does not answer the price request, the action stays `scheduled` and the daemon asks again. Read the action:
 
 ```bash
 stendar actions show <action-id>
 ```
 
-The result shows the action's `state`, its `terminalCause`, and its `attempts`. Stendar records a submission attempt before it sends an order, so an empty `attempts` list means Stendar sent nothing to Coinbase.
+The result shows the action's `state`, its `terminalCause`, and its `attempts`. Stendar records a submission attempt before it sends an order, so an empty `attempts` list means Stendar sent nothing to Coinbase. A recorded attempt means only that Stendar may have sent the order. [What an order's record proves](/guides/live-controls/#what-an-orders-record-proves) says what each state shows.
 
 An action that never reached `executing` sent no order. It ends in one of these states:
 
@@ -134,14 +134,14 @@ An action that never reached `executing` sent no order. It ends in one of these 
 - `denied`: your policy or an emergency stop refused the proposal, you rejected it or asked for changes, or your policy denied the action when the order started.
 - `cancelled`: an emergency stop, an expired approval, the agent's withdrawal, or a cancellation such as `stendar actions cancel` ended the action before Stendar sent the order.
 
-An action in `executing` sent one order to Coinbase. It ends in one of these states:
+An action that reached `executing` has a recorded attempt, so Stendar may have sent one order to Coinbase. It ends in one of these states:
 
 - `succeeded`: the order filled.
 - `partially_succeeded`: part of the order filled.
-- `failed`: the order ended before any fill. It moved no money, and its reserved amount is free again.
+- `failed`: the order ended before any fill. Coinbase refused it, or Stendar knows the request never reached Coinbase. It moved no money, and its reserved amount is free again.
 - `cancelled`: the order was cancelled before any fill, with the cause `cancellation_requested`.
 
-An action can also wait as `reconciliation_required`. Coinbase's answer was lost, so Stendar does not know yet whether the order exists. Stendar never sends an order a second time. If the action shows `reconciliation_required`, do not ask the agent for the same order again. [Weak recovery](/guides/live-controls/#weak-recovery) says how Stendar finds the outcome.
+An action can also wait as `reconciliation_required`. Stendar recorded the attempt but has no answer from Coinbase, because the answer was lost or the daemon stopped after it recorded the attempt. Stendar does not know yet whether the order exists, and the order may have executed. Stendar never sends an order a second time. If the action shows `reconciliation_required`, do not ask the agent for the same order again. [Weak recovery](/guides/live-controls/#weak-recovery) says how Stendar finds the outcome.
 
 The agent can follow the same action with `stendar_query`, using the `action.read` kind and the action ID.
 

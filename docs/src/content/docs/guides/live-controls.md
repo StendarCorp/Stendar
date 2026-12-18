@@ -174,7 +174,7 @@ A live order runs only when all of these checks pass. If any check fails, Stenda
 | Your policy allows it, you approved it, or a standing authorization covers it | approval required, naming `standing_authorization`                                        | `stendar proposals decide`, `stendar standing-authorizations request`, `stendar policy request` |
 | Your policy does not deny it                                                  | denial naming `policy_rule` or `default_decision`                                         | `stendar policy request`                                                                        |
 
-Stendar checks the capability controls when it plans, when it accepts the proposal, when execution starts, and again just before it sends the order. When you plan and propose, a rolling limit denies only when it is unset. Room in the window is checked when the scheduled order starts: an order with no room waits with `CAPABILITY_CONTROL_WITHDRAWN` and the message `<field> has no room for this order`. [Capability controls](#capability-controls) explains how the rolling limits count orders.
+Stendar checks the capability controls when it plans, when it accepts the proposal, when execution starts, and again just before it records the submission attempt. When you plan and propose, a rolling limit denies only when it is unset. Room in the window is checked when the scheduled order starts: an order with no room waits with `CAPABILITY_CONTROL_WITHDRAWN` and the message `<field> has no room for this order`. [Capability controls](#capability-controls) explains how the rolling limits count orders.
 
 A plan shows each check under `Readiness:` as `pass`, `fail`, or `informative`. The standing authorization and policy checks stay `informative` until you propose. A failed capability control other than `weakRecovery` still produces a plan, and proposing it is denied with `CAPABILITY_CONTROL_DENIED`. A failed `weakRecovery` blocks the plan.
 
@@ -212,11 +212,35 @@ An agent can also create this request. When you accept one with `stendar request
 
 Stderr must be a terminal. When it is piped or redirected, as with `2>&1 | tee accept.log` or `2>/dev/null`, the command shows no terms. It says that the terms are shown only on a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided. Stdin must be a terminal too. When it comes from a pipe or a file, as with `echo yes |` or `< /dev/null`, the command shows no terms. It says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided.
 
+## What an order's record proves
+
+`stendar actions show <action-id>` shows an action's `state` and its `attempts`. Stendar sends a live order in four steps, and the record shows the last step the order reached. A recorded attempt alone does not prove that Coinbase has the order.
+
+1. **The quote.** When a scheduled order starts, Stendar reads the price from Coinbase with read-only access. A quote places no order. If the price is past the plan's worst price, the action ends as `plan_stale`. If Coinbase gives no price, the action stays `scheduled`.
+2. **The recorded attempt.** Stendar checks the capability controls again. It then records a submission attempt and moves the action to `executing` in one write to its database. It sends the order to Coinbase only after that write. So a recorded attempt means that Stendar may have sent one order. It does not prove that the request left your computer or that Coinbase received it.
+3. **Provider evidence.** Coinbase's answer to the order, or the order that a later search finds, is provider evidence. Stendar records the outcome from that evidence once, with any fills and fees. Only provider evidence shows that the order exists at Coinbase.
+4. **An unknown outcome.** When Stendar gets no usable answer to a recorded attempt, the action waits as `reconciliation_required`. That happens when Coinbase's answer is lost, or when Stendar cannot match the answer to the order. It also happens when the daemon stops after it records the attempt, whether or not it sent the order. The order may or may not exist, and it may have executed. [Weak recovery](#weak-recovery) says how Stendar looks for it.
+
+Each action state tells you whether a submission attempt can stand behind it:
+
+| State                     | Attempt recorded | What the state shows                                                                                                                                   |
+| ------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `awaiting_approval`       | No               | The proposal waits for a decision.                                                                                                                     |
+| `scheduled`               | No               | The order waits to start, or waits for a price from Coinbase.                                                                                          |
+| `denied`                  | No               | Your policy, an emergency stop, or a person refused the order. Stendar sent nothing.                                                                   |
+| `plan_stale`              | No               | The plan expired, or the price was past the worst price. Stendar sent nothing.                                                                         |
+| `cancelled`               | Either           | With no attempt, the action ended before Stendar sent anything. With an attempt, provider evidence shows that the order was cancelled before any fill. |
+| `executing`               | Yes              | Stendar may have sent the order and has no final outcome yet.                                                                                          |
+| `reconciliation_required` | Yes              | Stendar has no answer from Coinbase. The order may or may not exist, and it may have executed.                                                         |
+| `succeeded`               | Yes              | Provider evidence shows that the order filled.                                                                                                         |
+| `partially_succeeded`     | Yes              | Provider evidence shows that part of the order filled.                                                                                                 |
+| `failed`                  | Yes              | The order ended before any fill. Coinbase refused it, or Stendar knows the request never reached Coinbase. It moved no money.                          |
+
 ## Weak recovery
 
 Coinbase returns the existing order when Stendar repeats a client order ID. Coinbase publishes no retention window for that behavior, and its order list has no client order ID filter, so a client order ID does not make a retry safe. Stendar treats Coinbase as offering no idempotency and no lookup.
 
-Stendar never retries or resubmits a Coinbase order. When Coinbase's response to an order is lost, the action becomes `reconciliation_required` and keeps its exposure reserved. Stendar then searches recent orders for the order's client order ID, at most once every 30 seconds for each action:
+Stendar never retries or resubmits a Coinbase order. When Stendar gets no usable answer to a recorded attempt, the action becomes `reconciliation_required` and keeps its exposure reserved. [What an order's record proves](#what-an-orders-record-proves) says when that happens. Stendar then searches recent orders for the order's client order ID, at most once every 30 seconds for each action:
 
 - If a search finds the order, Stendar records its outcome once, with its fills and fees. A found order with adjusted fills, or with more than 1,000 fills, is recorded as uncertain.
 - If no search finds it, the order may or may not exist. The request may never have reached Coinbase, or Coinbase may have the order but not yet return it. The action stays `reconciliation_required` and its exposure stays reserved.
