@@ -66,8 +66,9 @@ export const composeExchangeLifecycleOperations = (input: {
   readonly resolveBinding: ExchangeOperationsDependencies['resolveBinding'];
 }) => {
   const now = () => Effect.runSync(input.clock.wallClockNow());
+  const owner = createActionsOwner({ resource: input.resource, access: input.access });
   const actions = makeActionsOperationComposition({
-    owner: createActionsOwner({ resource: input.resource, access: input.access }),
+    owner,
     acceptProposal: input.coordination.acceptProposal,
     requestCancellation: input.coordination.requestCancellation,
     withdrawProposal: input.coordination.withdrawProposal,
@@ -153,6 +154,7 @@ export const composeExchangeLifecycleOperations = (input: {
       }),
       ...providerAuthority,
     ],
+    countAwaitingReconciliation: owner.countAwaitingReconciliation,
     recover: actions.recover,
     wait: actions.wait,
   };

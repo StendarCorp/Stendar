@@ -1,4 +1,7 @@
+import { Effect } from 'effect';
 import { z } from 'zod';
+import { readTrustedTime } from '../lifecycle/index.js';
+import type { TrustedClockResource } from '../resources/index.js';
 import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
@@ -351,6 +354,7 @@ const budgetedReport = (
 };
 
 export const makeDoctorReadOperation = (input: {
+  readonly clock: TrustedClockResource;
   readonly sources: readonly DoctorPartSource[];
 }) => {
   const rows = [...doctorRowsByCause(input.sources.flatMap((source) => source.rows)).values()];
@@ -361,11 +365,12 @@ export const makeDoctorReadOperation = (input: {
     handler: async (_input, context): Promise<DoctorReport> => {
       const principal = VerifiedPrincipalContextSchema.parse(context);
       const view = principal.kind === 'human-session' ? 'human' : 'agent';
+      const time = await Effect.runPromise(readTrustedTime(input.clock));
       const sources: SourceParts[] = [];
       for (const source of input.sources) {
         const sourceRows = new Map(source.rows.map((row) => [row.cause, row]));
         const parts: DoctorPart[] = [];
-        for (const observation of await source.read(principal)) {
+        for (const observation of await source.read(principal, time)) {
           const row = sourceRows.get(observation.cause);
           if (row === undefined) {
             throw new TypeError('a doctor part source reported a cause it does not declare');

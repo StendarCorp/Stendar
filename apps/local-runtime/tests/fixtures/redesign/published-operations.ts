@@ -48,16 +48,16 @@ const unanswered = (): Promise<never> =>
 const unread = (part: string) => () => Effect.die(`a published operation fixture reads no ${part}`);
 
 const doctorContract = makeDoctorReadOperation({
+  clock: {
+    monotonicEpoch: unread('clock'),
+    monotonicNow: unread('clock'),
+    wallClockNow: unread('clock'),
+    withCheckpoint: unread('clock'),
+    readCheckpoint: unread('clock'),
+  },
   sources: makeDoctorPartSources({
     systemInstall: false,
     readAgentCardApprovals: unread('agent card approvals'),
-    clock: {
-      monotonicEpoch: unread('clock'),
-      monotonicNow: unread('clock'),
-      wallClockNow: unread('clock'),
-      withCheckpoint: unread('clock'),
-      readCheckpoint: unread('clock'),
-    },
     readEnrollmentState: unread('enrollment'),
     activations: [],
     readCurrentConnections: unread('connection'),
@@ -65,6 +65,9 @@ const doctorContract = makeDoctorReadOperation({
     readMessagingChannels: unread('channel'),
     readRelayStatus: unread('relay'),
     readEmergencyStops: unread('emergency stops'),
+    countAwaitingReconciliation: unread('actions'),
+    countWaitingForHuman: unread('control changes'),
+    readRoutes: unread('approval routes'),
     readRestartHold: unread('restart hold'),
   }),
 }).contract;
