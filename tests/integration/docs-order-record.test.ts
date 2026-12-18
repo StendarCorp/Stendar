@@ -5,7 +5,7 @@ import {
   INITIAL_ACTION_STATES,
   isAllowedActionMove,
   type ActionState,
-} from '@stendar/control/actions';
+} from '../../control/src/actions/index.ts';
 import { readDocsPage } from './docs-pages.ts';
 
 const ownerPage = 'guides/live-controls.md';
