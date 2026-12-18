@@ -78,6 +78,7 @@ import {
   RecordedOutcomeEvidenceSchema,
   RestartHoldSchema,
   StoredPlanSchema,
+  RECONCILING_ACTION_STATES,
   TERMINAL_ACTION_STATES,
   actionId,
   cancellationRequestId,
@@ -2622,6 +2623,15 @@ export const createActionsOwner = (input: {
           ? { kind: 'visible', action: snapshot.action }
           : { kind: 'unknown' },
       ),
+    countAwaitingReconciliation: (principal: VerifiedPrincipalContext) =>
+      readOnce((context) => {
+        const [row] = input.access.queryRows(
+          context,
+          `SELECT COUNT(*) AS count FROM ${recordsTable} WHERE ${visibleActionsClause} AND state IN (${sqlList(RECONCILING_ACTION_STATES)})`,
+          visibleActionsParameters(actionCaller(principal)),
+        );
+        return z.int().nonnegative().parse(row?.count);
+      }),
     readSnapshot,
     list: (
       principal: unknown,

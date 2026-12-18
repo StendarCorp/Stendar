@@ -23,7 +23,10 @@ import {
   createEarlierBuildLineage,
   createM2Lineage,
 } from '../fixtures/redesign/m2-lineage.js';
-import { EARLIER_BUILD_MIGRATION_UNITS } from '../fixtures/redesign/released-migration-sequence.js';
+import {
+  EARLIER_BUILD_MIGRATION_UNITS,
+  FROZEN_MIGRATION_UNITS,
+} from '../fixtures/redesign/released-migration-sequence.js';
 import {
   authedClient,
   authenticateHuman,
@@ -94,28 +97,6 @@ const readyDaemonChild = async (
   });
   return { child, stdout: () => stdout, exited };
 };
-
-const M2_MIGRATION_COUNT = 35;
-
-const M3_MIGRATION_COUNT = 40;
-
-const INSTALLATION_IDENTITY_STAGING_MIGRATION_COUNT = 1;
-
-const MESSAGING_MIGRATION_COUNT = 8;
-
-const CONNECTION_LIFECYCLE_MIGRATION_COUNT = 10;
-
-const COINBASE_EXCHANGE_MIGRATION_COUNT = 2;
-const CREDENTIAL_OS_ACCOUNT_MIGRATION_COUNT = 1;
-
-const CARD_APPROVAL_MIGRATION_COUNT = 2;
-
-const RELAY_SETTINGS_MIGRATION_COUNT = 1;
-
-const PAIRED_PHONE_CHALLENGE_MIGRATION_COUNT = 2;
-const SAME_TERMS_MIGRATION_COUNT = 3;
-const AGENT_CARD_APPROVALS_MIGRATION_COUNT = 1;
-const EMERGENCY_RESUME_INDEX_MIGRATION_COUNT = 1;
 
 const M2_BUILD_MIGRATION_COUNT = 39;
 
@@ -265,9 +246,6 @@ const logMessages = (daemon: InProcessDaemon): readonly string[] =>
     return typeof message === 'string' ? [message] : [];
   });
 
-const productionMigrationIds = (count: number): string[] =>
-  Array.from({ length: count }, (_, index) => `production-composition-${String(index + 1)}`);
-
 const productDatabasePath = (layout: CompositionLayout): string =>
   path.join(layout.stateDirectory, 'product.sqlite');
 
@@ -402,23 +380,7 @@ describe('exchange lifecycle composition', () => {
     expect(
       EXCHANGE_LIFECYCLE_PERSISTENCE_DEFINITIONS.map((definition) => definition.factId),
     ).toEqual(M3_FACT_IDS);
-    expect(migrationIds(layout)).toEqual(
-      productionMigrationIds(
-        M2_MIGRATION_COUNT +
-          M3_MIGRATION_COUNT +
-          INSTALLATION_IDENTITY_STAGING_MIGRATION_COUNT +
-          MESSAGING_MIGRATION_COUNT +
-          CONNECTION_LIFECYCLE_MIGRATION_COUNT +
-          COINBASE_EXCHANGE_MIGRATION_COUNT +
-          CARD_APPROVAL_MIGRATION_COUNT +
-          CREDENTIAL_OS_ACCOUNT_MIGRATION_COUNT +
-          RELAY_SETTINGS_MIGRATION_COUNT +
-          PAIRED_PHONE_CHALLENGE_MIGRATION_COUNT +
-          SAME_TERMS_MIGRATION_COUNT +
-          AGENT_CARD_APPROVALS_MIGRATION_COUNT +
-          EMERGENCY_RESUME_INDEX_MIGRATION_COUNT,
-      ),
-    );
+    expect(migrationIds(layout)).toEqual(FROZEN_MIGRATION_UNITS.map((unit) => unit.unitId));
     expect(tableNames(layout)).toEqual(matching.arrayContaining(M3_TABLES));
     expect(lineagePostures(layout)).toEqual([{ posture: 'ordinary' }]);
     expect(executionGenerations(layout)).toEqual([{ generation: 1, epoch: 1 }]);

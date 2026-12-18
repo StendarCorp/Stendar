@@ -9,8 +9,6 @@ import type {
   DoctorPartSource,
 } from '@stendar/control/doctor';
 import { humanId } from '@stendar/control/identity';
-import { readTrustedTime } from '@stendar/control/lifecycle';
-import type { TrustedClockResource } from '@stendar/control/resources';
 import { Effect } from 'effect';
 
 const secretStep = (text: string): DoctorCauseRow['step'] => ({
@@ -95,7 +93,6 @@ const phoneObservation = (
 };
 
 export const makeDoctorRelayPart = (input: {
-  readonly clock: TrustedClockResource;
   readonly readRelayStatus: RelayOperationPrograms['status'];
 }): DoctorPartSource => ({
   rows,
@@ -107,12 +104,11 @@ export const makeDoctorRelayPart = (input: {
       reverses: false,
     },
   },
-  read: async (principal) => {
+  read: async (principal, time) => {
     if (principal.kind !== 'human-session') return [];
     const status = await Effect.runPromise(
       input.readRelayStatus({ humanId: humanId(principal.humanId) }),
     );
-    const time = await Effect.runPromise(readTrustedTime(input.clock));
     const nowMilliseconds =
       time.uncertainty === null ? time.checkpoint.wallClockMilliseconds : null;
     return [
