@@ -51,7 +51,7 @@ On WSL, any Windows process can become root in the distribution, so WSL adds no 
 
 The CLI checks the daemon's TLS identity against the installation trust record before it sends the login passphrase. Code running as you can rewrite that record, point the CLI at another config directory, or replace the CLI, so the check does not keep the login passphrase from reaching an unexpected endpoint. It also does not stop a compromised CLI, input capture, or a compromised local-runtime process.
 
-Login passphrase verification proves knowledge of the login passphrase. Stendar does not claim NIST conformance or guaranteed memory erasure. Login passphrase and unlock passphrase buffers, recovery codes, and one-time credential material receive best-effort cleanup.
+Login passphrase verification proves knowledge of the login passphrase. Stendar does not claim NIST conformance or guaranteed memory erasure. Stendar makes a best-effort attempt to zero the copies its own code holds of the login and unlock passphrases, recovery codes, one-time credential material, venue API keys, the Telegram bot token, and the agent credential. A secret held as a JavaScript string can't be zeroed, and copies that the operating system, the terminal, the JavaScript runtime, or a third-party library keep are not covered.
 
 ## Terminal prompt limits
 
