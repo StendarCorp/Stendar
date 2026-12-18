@@ -4,8 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
 import { githubJson } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
-import { reviewGitText } from './review-git.ts';
-import { judgeCoverage, reason } from './review-judgment.ts';
+import { reason, reviewGitText } from './review-git.ts';
+import { judgeCoverage } from './review-judgment.ts';
 import { checkCandidate, queueCandidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 

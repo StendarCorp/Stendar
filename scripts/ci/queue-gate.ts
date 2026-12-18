@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { readLiveComparison } from './emergency-evidence.ts';
 import { fullSha, positiveId } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
-import { reason } from './review-judgment.ts';
+import { reason } from './review-git.ts';
 
 export type Judgment = {
   readonly pullRequest: number;

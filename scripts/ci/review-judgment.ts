@@ -15,14 +15,10 @@ import type { EmergencyAuthorization } from './emergency-review.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import type { ReviewDecision } from './review-decision.ts';
+import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import { compareRecords, type Candidate, type ReviewRecord } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
-
-export function reason(error: unknown) {
-  if (error instanceof Error && 'stderr' in error) return 'Unable to read Git or GitHub evidence';
-  return error instanceof Error ? error.message : String(error);
-}
 
 export type Context = {
   readonly cwd: string;
