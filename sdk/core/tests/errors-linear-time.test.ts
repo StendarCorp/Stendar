@@ -231,6 +231,7 @@ const percent = (fraction: number): string =>
   Number.isFinite(fraction) ? `${(fraction * 100).toFixed(2)}%` : 'over its budget';
 
 interface LadderResult {
+  readonly sizes: readonly number[];
   readonly lengths: readonly number[];
   readonly failures: Readonly<Record<string, string>>;
 }
@@ -269,7 +270,11 @@ const superlinearWork = async (
         `${kind} ${measure}, extra work per character on each doubling from ${length} characters`
       ] = extra.map(percent).join(', ');
   }
-  return { lengths: texts.slice(0, works.length).map(({ length }) => length), failures };
+  return {
+    sizes: sizes.slice(0, works.length),
+    lengths: texts.slice(0, works.length).map(({ length }) => length),
+    failures,
+  };
 };
 
 describe('the growth rule for sanitizer work', () => {
@@ -364,11 +369,12 @@ describe('sanitizeErrorText work on large hostile text', () => {
       ]);
       expect({
         failures: { ...source.failures, ...matcher.failures },
-        sizes: {
+        sizes: { source: source.sizes, matcher: matcher.sizes },
+        rungs: {
           source: rungsMeasured(coveredSizes.source, source.lengths, textLength),
           matcher: rungsMeasured(coveredSizes.matcher, matcher.lengths, textLength),
         },
-      }).toEqual({ failures: {}, sizes: coveredSizes });
+      }).toEqual({ failures: {}, sizes: coveredSizes, rungs: coveredSizes });
     });
   });
 });
