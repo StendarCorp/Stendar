@@ -5,6 +5,7 @@ import {
   type VerifiedPrincipalContext,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
+import { fixedDoctorClock } from '../../../../tests/fixtures/doctor-clock.js';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { makeDoctorAgentCardApprovalsPart } from '../../src/composition/doctor-agent-card-approvals-part.js';
 
@@ -83,6 +84,7 @@ const reportFor = async (
   principal: VerifiedPrincipalContext = human,
 ) =>
   makeDoctorReadOperation({
+    clock: fixedDoctorClock,
     sources: [makeDoctorAgentCardApprovalsPart({ readAgentCardApprovals: read })],
   }).handler({}, principal);
 

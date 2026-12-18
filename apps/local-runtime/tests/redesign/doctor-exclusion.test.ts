@@ -1,4 +1,6 @@
 import { hostname, tmpdir, userInfo } from 'node:os';
+import { Effect } from 'effect';
+import { ExecutionUncertain } from '@stendar/control/actions';
 import { LIFECYCLE_CAPABILITY_ACTIVATION } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -9,6 +11,7 @@ import {
   invokeSecret,
   recordOf,
   secret,
+  startInProcessDaemon,
   temporaryLayout,
   textField,
   type DaemonEndpoints,
@@ -17,10 +20,18 @@ import {
   connectFixture,
   fixtureCoinbase,
   portfolioFor,
-  startFixtureDaemon,
+  coinbaseConnectorId,
   waitFor,
 } from './doctor-connection-fixture.js';
-import { issueAgent, M3_AGENT_SCOPES, type Human } from './exchange-lifecycle-flow.js';
+import { recordingVenue } from './exchange-lifecycle-venue.js';
+import {
+  approveProposal,
+  createIssuance,
+  planAndPropose,
+  issueAgent,
+  M3_AGENT_SCOPES,
+  type Human,
+} from './exchange-lifecycle-flow.js';
 import { matching } from '../../../../tests/matchers.js';
 
 afterEach(() => cleanupCompositionHarness());
@@ -37,13 +48,18 @@ const seeds = {
   connectionLabel: 'numbat-seed-connection-3307',
   keyName: 'organizations/org-numbat-seed/apiKeys/key-numbat-6402',
   balance: '58213.0937',
+  waitingLabel: 'pending-armadillo-8940',
 };
 
 const capabilityFamilies: ReadonlySet<string> = new Set(
   LIFECYCLE_CAPABILITY_ACTIVATION.map(({ family }) => family),
 );
 
-const hostIdentityLocations = (input: { readonly output: unknown; readonly identity: string }) => {
+const hostIdentityLocations = (input: {
+  readonly output: unknown;
+  readonly identity: string;
+  readonly knownSelfStop?: string;
+}) => {
   const locations: string[] = [];
   const visit = (value: unknown, path: string): void => {
     if (typeof value === 'string') {
@@ -67,6 +83,18 @@ const hostIdentityLocations = (input: { readonly output: unknown; readonly ident
       ) {
         continue;
       }
+      if (
+        fields?.kind === 'emergency_stop' &&
+        input.knownSelfStop !== undefined &&
+        fields.subjectId === input.knownSelfStop &&
+        fields.cause === 'stop_by_agent' &&
+        (field === 'subjectId' ||
+          field === 'cause' ||
+          (field === 'step' &&
+            entry ===
+              `Run \`stendar emergency resume --scope ${input.knownSelfStop}\` when you want work to continue.`))
+      )
+        continue;
       visit(entry, location);
     }
   };
@@ -220,7 +248,13 @@ describe('doctor exclusion list', () => {
 
   it('keeps seeded user, credential, agent, connection, and key names, labels, account and portfolio identifiers, amounts and balances, the host name, secrets, filesystem paths, and who placed an emergency stop out of both views, and keeps the self-stop of another agent out of the agent view', async () => {
     const layout = temporaryLayout();
-    const daemon = await startFixtureDaemon({ layout, coinbase: fixtureCoinbase(seeds.balance) });
+    const daemon = await startInProcessDaemon({
+      layout,
+      ...recordingVenue([], {
+        submit: () => Effect.fail(new ExecutionUncertain({ reason: 'response lost' })),
+      }),
+      verificationTransports: new Map([[coinbaseConnectorId, fixtureCoinbase(seeds.balance)]]),
+    });
     const human = await authenticateHuman(daemon, 'global');
     const { agent, user } = await seedInstallation(daemon, human);
     const connectionId = await connectFixture({
@@ -248,6 +282,18 @@ describe('doctor exclusion list', () => {
         Array.isArray(parts) && parts.some((part) => recordOf(part)?.cause === 'connection_healthy')
       );
     }, 'the seeded connection was never observed');
+    const action = await planAndPropose(daemon, agent.credentialSecret, 'seed-action');
+    await approveProposal(daemon, human, action.actionId);
+    await waitFor(async () => {
+      const result = await invokeSecret(daemon, agent.credentialSecret, 'action.read', {
+        actionId: action.actionId,
+      });
+      return (
+        recordOf(recordOf(recordOf(result)?.output)?.action)?.state === 'reconciliation_required'
+      );
+    }, 'the seeded action never reached reconciliation');
+    const waiting = await createIssuance(daemon, human, seeds.waitingLabel, ['audit:read']);
+    const requestId = textField(recordOf(recordOf(waiting)?.output)?.request, 'id');
     const userPrincipalId = await seedEmergencyStops(daemon, human, user.credentialSecret);
 
     const humanView = await invokeOperation(
@@ -262,6 +308,13 @@ describe('doctor exclusion list', () => {
 
     const excluded = [
       ...Object.values(seeds),
+      action.actionId,
+      action.idempotencyKey,
+      'acct_1',
+      '1.05',
+      requestId,
+      agent.credentialId,
+      await principalIdOf(daemon, agent.credentialSecret),
       hostname(),
       secret,
       agent.credentialSecret,
@@ -290,6 +343,11 @@ describe('doctor exclusion list', () => {
         }),
       );
       expect(text, view).toContain(connectionId);
+      expect(recordOf(recordOf(result)?.output)?.parts).toContainEqual(
+        matching.objectContaining({ cause: 'actions_awaiting_reconciliation', count: 1 }),
+      );
+      expect(text.includes('control_changes_waiting')).toBe(view === 'human');
+      expect(text.includes('route_set')).toBe(view === 'human');
       for (const value of excludedFromView[view]) {
         expect(text.includes(value), `${view}: ${value}`).toBe(false);
       }
@@ -303,7 +361,11 @@ describe('doctor exclusion list', () => {
         view,
       ).toEqual(stopCauses[view]);
       expect(
-        hostIdentityLocations({ output: recordOf(result)?.output, identity: userInfo().username }),
+        hostIdentityLocations({
+          output: recordOf(result)?.output,
+          identity: userInfo().username,
+          knownSelfStop: `self:agent:${userPrincipalId}`,
+        }),
         `${view}: host identity`,
       ).toEqual([]);
     }

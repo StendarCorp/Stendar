@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   authenticateHuman,
   cleanupCompositionHarness,
@@ -11,7 +12,16 @@ import {
   textField,
   type DaemonEndpoints,
 } from './composition-harness.js';
-import type { Human } from './exchange-lifecycle-flow.js';
+import { Effect } from 'effect';
+import { ExecutionUncertain } from '@stendar/control/actions';
+import { fullFill, workingOrder, recordingVenue } from './exchange-lifecycle-venue.js';
+import {
+  M3_AGENT_SCOPES,
+  issueAgent,
+  approveProposal,
+  planAndPropose,
+  type Human,
+} from './exchange-lifecycle-flow.js';
 
 afterEach(() => cleanupCompositionHarness());
 
@@ -164,6 +174,86 @@ const listedScopeKeys = async (daemon: DaemonEndpoints, credentialSecret: string
 };
 
 describe('doctor.read emergency stop and restart hold parts on the composed daemon', () => {
+  it('counts only the outstanding actions across a stop and settlement and scopes each agent to its own actions', async () => {
+    let settle = false;
+    let workingId = '';
+    const daemon = await startInProcessDaemon({
+      layout: temporaryLayout(),
+      ...recordingVenue([], {
+        submit: ({ actionId }) =>
+          actionId === workingId
+            ? Effect.succeed(workingOrder(actionId))
+            : Effect.fail(new ExecutionUncertain({ reason: 'lost response' })),
+        lookup: (id) =>
+          settle ? { kind: 'found', evidence: fullFill(id) } : { kind: 'unavailable' },
+      }),
+    });
+    const human = await authenticateHuman(daemon, 'global');
+    const workingAgent = await issueAgent(daemon, human, 'working', M3_AGENT_SCOPES);
+    const uncertainAgent = await issueAgent(daemon, human, 'lost', M3_AGENT_SCOPES);
+    const unscopedAgent = await issueAgent(
+      daemon,
+      human,
+      'no-read',
+      M3_AGENT_SCOPES.filter((scope) => scope !== 'actions:read'),
+    );
+    const working = await planAndPropose(daemon, workingAgent.credentialSecret, 'working-order');
+    workingId = working.actionId;
+    const lost = await planAndPropose(daemon, uncertainAgent.credentialSecret, 'lost-order');
+    const hidden = await planAndPropose(daemon, unscopedAgent.credentialSecret, 'unscoped-order');
+    const actions = (parts: ReturnType<typeof partsOf>) => ofKind(parts, 'actions');
+    expect(actions(await humanDoctor(daemon, human, 'approvals-only'))).toEqual([]);
+    for (const proposal of [working, lost, hidden]) {
+      await approveProposal(daemon, human, proposal.actionId);
+    }
+    const states = async () => {
+      const output = outputOf(
+        await invokeOperation(
+          daemon,
+          human.privateKey,
+          human.session,
+          'action.list',
+          {},
+          randomUUID(),
+        ),
+      );
+      if (!Array.isArray(output.actions)) throw new Error('missing actions');
+      return output.actions.map((item) => recordOf(item)?.state).toSorted();
+    };
+    await vi.waitFor(
+      async () =>
+        expect(await states()).toEqual([
+          'executing',
+          'reconciliation_required',
+          'reconciliation_required',
+        ]),
+      { timeout: 30_000, interval: 200 },
+    );
+    const pending = (count: number) => [
+      {
+        kind: 'actions',
+        state: 'awaiting_reconciliation',
+        cause: 'actions_awaiting_reconciliation',
+        count,
+        needsAction: true,
+        step: 'Run `stendar actions list`.',
+      },
+    ];
+    expect(actions(await humanDoctor(daemon, human, 'before-stop'))).toEqual(pending(3));
+    await humanEmergency(daemon, human, 'stop', 'pending-stop', { kind: 'global' });
+    expect(actions(await humanDoctor(daemon, human, 'after-stop'))).toEqual(pending(3));
+    for (const viewer of [workingAgent, uncertainAgent]) {
+      expect(actions(await agentDoctor(daemon, viewer.credentialSecret))).toEqual(pending(1));
+    }
+    expect(actions(await agentDoctor(daemon, unscopedAgent.credentialSecret))).toEqual([]);
+    settle = true;
+    await vi.waitFor(
+      async () => expect(await states()).toEqual(['succeeded', 'succeeded', 'succeeded']),
+      { timeout: 30_000, interval: 200 },
+    );
+    expect(actions(await humanDoctor(daemon, human, 'after-fill'))).toEqual([]);
+  }, 180_000);
+
   it('reports a stop a human placed as stop_by_human with no action needed and the resume step for its scope, until the human resumes it', async () => {
     const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
     const human = await authenticateHuman(daemon, 'global');

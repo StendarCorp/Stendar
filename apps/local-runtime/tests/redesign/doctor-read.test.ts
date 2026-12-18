@@ -52,13 +52,14 @@ import { makeDoctorPartSources } from '../../src/composition/daemon.js';
 import {
   authenticateHuman,
   cleanupCompositionHarness,
+  decideControlChange,
   invokeOperation,
   invokeSecret,
   recordOf,
   startInProcessDaemon,
   temporaryLayout,
 } from './composition-harness.js';
-import { agentClient, issueAgent } from './exchange-lifecycle-flow.js';
+import { agentClient, createIssuance, issueAgent } from './exchange-lifecycle-flow.js';
 
 const humanPrincipal = VerifiedPrincipalContextSchema.parse({
   kind: 'human-session',
@@ -137,6 +138,77 @@ describe('doctor.read on the composed daemon', () => {
     const output = outputOf(await invokeSecret(daemon, agent.credentialSecret, 'doctor.read', {}));
     expect(output.view).toBe('agent');
     expect(output.finalLine).toBe(finalLine);
+  }, 120_000);
+
+  it('reports a missing global route and leaves an unrouted request out of my decisions', async () => {
+    const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
+    const human = await authenticateHuman(daemon, 'decline');
+    const created = await createIssuance(daemon, human, 'no-route', ['audit:read']);
+    expect(created).toMatchObject({ output: { request: { assignment: null, state: 'pending' } } });
+    const parts = partsOf(
+      await invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'doctor.read',
+        {},
+        'doctor-missing',
+      ),
+    );
+    expect(parts.filter((part) => part.kind === 'approval_route')).toEqual([
+      {
+        kind: 'approval_route',
+        state: 'missing',
+        cause: 'route_missing',
+        needsAction: true,
+        step: 'Run `stendar routes set global --primary self`. ' + secretText,
+      },
+    ]);
+    expect(parts.some((part) => part.cause === 'control_changes_waiting')).toBe(false);
+  }, 120_000);
+
+  it('counts assigned changes until decided and hides the count and route from an agent', async () => {
+    const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'waiting-reader', ['actions:read']);
+    const report = async (label: string) =>
+      partsOf(
+        await invokeOperation(daemon, human.privateKey, human.session, 'doctor.read', {}, label),
+      );
+    const first = await createIssuance(daemon, human, 'request-one', ['audit:read']);
+    const second = await createIssuance(daemon, human, 'request-two', ['audit:read']);
+    const waiting = (count: number) => ({
+      kind: 'pending_requests',
+      state: 'waiting',
+      cause: 'control_changes_waiting',
+      needsAction: false,
+      count,
+      step: 'Run `stendar requests list`.',
+    });
+    const before = await report('doctor-two');
+    expect(before).toContainEqual(waiting(2));
+    expect(before.filter((part) => part.kind === 'approval_route')).toEqual([
+      {
+        kind: 'approval_route',
+        state: 'set',
+        cause: 'route_set',
+        needsAction: false,
+      },
+    ]);
+    const agentParts = partsOf(
+      await invokeSecret(daemon, agent.credentialSecret, 'doctor.read', {}),
+    );
+    expect(
+      agentParts.filter(
+        (part) => part.kind === 'approval_route' || part.kind === 'pending_requests',
+      ),
+    ).toEqual([]);
+    await decideControlChange(daemon, human, first, 'accepted', 'request-one');
+    expect(await report('doctor-one')).toContainEqual(waiting(1));
+    await decideControlChange(daemon, human, second, 'rejected', 'request-two');
+    expect(
+      (await report('doctor-none')).some((part) => part.cause === 'control_changes_waiting'),
+    ).toBe(false);
   }, 120_000);
 
   it("gives the enrolled human's session the human view with trusted clock, enrolled, and each capability family's state", async () => {
@@ -375,10 +447,10 @@ const withEnrollmentOwner = async (
         yield* Effect.promise(() => arrange({ service, write, access }));
         const registry = makeOperationRegistry([
           makeDoctorReadOperation({
+            clock,
             sources: makeDoctorPartSources({
               systemInstall: false,
               readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
-              clock,
               readEnrollmentState: () => service.readState(),
               activations: [],
               readCurrentConnections: () => Effect.succeed([]),
@@ -387,6 +459,9 @@ const withEnrollmentOwner = async (
               readRelayStatus: () =>
                 Effect.succeed({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
               readEmergencyStops: () => Effect.succeed({ restrictions: [] }),
+              countAwaitingReconciliation: () => Effect.succeed(0),
+              countWaitingForHuman: () => Effect.succeed(0),
+              readRoutes: () => Effect.succeed([]),
               readRestartHold: () => Effect.succeed({ held: false }),
             }),
           }),

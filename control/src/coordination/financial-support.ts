@@ -32,7 +32,11 @@ import type { StandingAuthorizationPersistenceAccess } from '../authority/standi
 import type { BooksPersistenceAccess } from '../books/assembly.js';
 import type { EffectFacts, ExecutionPosture } from '../contracts/index.js';
 import { readTrustedTimeOnContext } from '../lifecycle/assembly.js';
-import { clockUncertaintyReport, type ClockUncertaintyReport } from '../lifecycle/index.js';
+import {
+  clockUncertaintyReport,
+  type ClockUncertaintyReport,
+  type TrustedTimeObservation,
+} from '../lifecycle/index.js';
 import type {
   ProductDatabaseResource,
   TransactionContext,
@@ -70,6 +74,19 @@ export type FinancialNow =
 
 export type TrustedFinancialNow = Extract<FinancialNow, { readonly kind: 'trusted' }>;
 
+export const financialTimeOf = (observation: TrustedTimeObservation): FinancialNow => {
+  const wallClockMilliseconds = observation.checkpoint.wallClockMilliseconds;
+  const recordedAt = new Date(wallClockMilliseconds).toISOString();
+  return observation.status === 'trusted' && observation.timeDrivenAuthorityTransitionsAllowed
+    ? {
+        kind: 'trusted',
+        nowMilliseconds: wallClockMilliseconds,
+        recordedAt,
+        hostResumed: observation.hostResumed,
+      }
+    : { kind: 'clock_uncertain', clock: clockUncertaintyReport(observation), recordedAt };
+};
+
 export const financialNow = (
   context: TransactionContext,
   input: {
@@ -79,18 +96,7 @@ export const financialNow = (
 ): Effect.Effect<FinancialNow> =>
   Effect.map(
     readTrustedTimeOnContext(context, { clock: input.clock, access: input.access }),
-    (observation): FinancialNow => {
-      const wallClockMilliseconds = observation.checkpoint.wallClockMilliseconds;
-      const recordedAt = new Date(wallClockMilliseconds).toISOString();
-      return observation.status === 'trusted' && observation.timeDrivenAuthorityTransitionsAllowed
-        ? {
-            kind: 'trusted',
-            nowMilliseconds: wallClockMilliseconds,
-            recordedAt,
-            hostResumed: observation.hostResumed,
-          }
-        : { kind: 'clock_uncertain', clock: clockUncertaintyReport(observation), recordedAt };
-    },
+    financialTimeOf,
   );
 
 export const FINANCIAL_AUDIT_EVENTS = {
