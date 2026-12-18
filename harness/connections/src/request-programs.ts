@@ -121,6 +121,7 @@ export interface EnrollmentRequests {
   ) => Effect.Effect<EnrollmentRequestPage, StorageTransactionError>;
   readonly countWaiting: (input: {
     readonly workspaceId: string;
+    readonly nowMilliseconds: number | null;
   }) => Effect.Effect<number, StorageTransactionError>;
   readonly withdraw: (
     input: RequestDecisionInput,
@@ -538,11 +539,11 @@ export const makeEnrollmentRequests = (dependencies: {
 
   const countWaiting: EnrollmentRequests['countWaiting'] = (input) =>
     resource.read((context) =>
-      Effect.map(trustedTime(context), (now) =>
+      Effect.sync(() =>
         countWaitingEnrollmentRequests(context, {
           access,
           workspaceId: input.workspaceId,
-          nowMilliseconds: now.kind === 'trusted' ? now.nowMilliseconds : null,
+          nowMilliseconds: input.nowMilliseconds,
         }),
       ),
     );

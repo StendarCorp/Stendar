@@ -607,6 +607,31 @@ describe('actions records scoped reads', () => {
     });
   });
 
+  it('counts reconciliation targets beyond a page within the workspace and principal kind', async () => {
+    await withDatabase(async (database) => {
+      const automation = NonHumanCredentialPrincipalContextSchema.parse({
+        ...agentA,
+        principalKind: 'automation',
+      });
+      const start = async (principal: VerifiedPrincipalContext) => {
+        const { record } = await propose(database, { principal });
+        await transition(database, record.id, 1, scheduled);
+        await transition(database, record.id, 2, executing);
+      };
+      for (let i = 0; i < 101; i += 1) await start(agentA);
+      await start(automation);
+      await start(agentPrincipal('1', 'other'));
+      const owner = ownerFor(database);
+      const count = (principal: VerifiedPrincipalContext) =>
+        Effect.runPromise(owner.countAwaitingReconciliation(principal));
+      expect(await count(agentA)).toBe(101);
+      expect(await count(agentB)).toBe(0);
+      expect(await count(automation)).toBe(1);
+      expect(await count(human)).toBe(102);
+      expect(await count(otherWorkspaceHuman)).toBe(1);
+    });
+  });
+
   it('listing pages newest first with a default page of fifty and a continuation cursor', async () => {
     await withDatabase(async (database) => {
       const created: ActionId[] = [];

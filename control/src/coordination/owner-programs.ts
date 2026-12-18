@@ -42,13 +42,14 @@ import {
 import type { StandingAuthorizationId } from '../authority/standing-authorizations/index.js';
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import { humanId, type HumanId } from '../identity/index.js';
-import type { ClockUncertaintyReport } from '../lifecycle/index.js';
+import type { ClockUncertaintyReport, TrustedTimeObservation } from '../lifecycle/index.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
 import { emergencyPrincipal } from './emergency-stop.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   financialAuditAppender,
   financialNow,
+  financialTimeOf,
   type FinancialCoordinationDependencies,
   type FinancialNow,
   type TrustedFinancialNow,
@@ -177,6 +178,19 @@ const visibleToNonHuman = (
 export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinationDependencies) => {
   const { resource, access, clock } = dependencies;
   const runSingleOwnerWrite = makeSingleOwnerWrite(dependencies);
+  const readCards = (
+    context: TransactionContext,
+    now: FinancialNow,
+    input: AgentCardApprovalsListInput,
+  ) => ({
+    kind: 'listed' as const,
+    ...listAgentCardApprovals(context, {
+      ...input,
+      access,
+      recordedAt: now.recordedAt,
+      clock: now,
+    }),
+  });
   return {
     ...makeProposalCards(dependencies),
     readCardApprovalCap: () =>
@@ -193,16 +207,12 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       }),
     listAgentCardApprovals: (input: AgentCardApprovalsListInput = {}) =>
       resource.read((context) =>
-        Effect.map(financialNow(context, { clock, access }), (now) => ({
-          kind: 'listed' as const,
-          ...listAgentCardApprovals(context, {
-            ...input,
-            access,
-            recordedAt: now.recordedAt,
-            clock: now,
-          }),
-        })),
+        Effect.map(financialNow(context, { clock, access }), (now) =>
+          readCards(context, now, input),
+        ),
       ),
+    listAgentCardApprovalsAt: (time: TrustedTimeObservation) =>
+      resource.read((context) => Effect.sync(() => readCards(context, financialTimeOf(time), {}))),
     setAgentCardApprovals: (input: {
       readonly humanId: HumanId;
       readonly credentialId: string;

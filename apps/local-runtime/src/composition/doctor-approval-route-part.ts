@@ -33,12 +33,12 @@ export const makeDoctorApprovalRoutePart = (input: {
 }): DoctorPartSource => ({
   rows,
   notShown: { approval_route: null },
-  read: async (principal) => {
+  read: async (principal, time) => {
     if (!input.systemInstall || principal.kind !== 'human-session') return [];
     const channels = await Effect.runPromise(
       input.readMessagingChannels({ humanId: humanId(principal.humanId) }),
     );
-    const agentCards = await Effect.runPromise(input.readAgentCardApprovals());
+    const agentCards = await Effect.runPromise(input.readAgentCardApprovals(time));
     const relay = await Effect.runPromise(
       input.readRelayStatus({ humanId: humanId(principal.humanId) }),
     );
