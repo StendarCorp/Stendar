@@ -2254,6 +2254,125 @@ describe('nightly and stable release contracts', () => {
       expect(renewal).toContain('Emergency exception changed during comparison');
       expect(renewal).toContain('Do not record another decision');
       expect(renewal).not.toContain('by hand before recording anything');
+
+      const excepted40 = () => {
+        const fixture = enforced();
+        fixture.emergency();
+        return fixture;
+      };
+      const exceptionArtifacts = 'actions/runs/40/artifacts?name=emergency-review-authorization';
+      const planArtifacts = 'actions/runs/2/artifacts?name=stendar-review-plan';
+      const unavailable: readonly (readonly [string, () => Fixture])[] = [
+        [
+          'an exception run without its artifact',
+          () => {
+            const f = excepted40();
+            f.api(exceptionArtifacts, { total_count: 0, artifacts: [] });
+            return f;
+          },
+        ],
+        [
+          'an exception artifact whose digest does not match',
+          () => {
+            const f = excepted40();
+            const listing = listed(f, exceptionArtifacts) as {
+              artifacts: Record<string, unknown>[];
+            };
+            f.api(exceptionArtifacts, {
+              ...listing,
+              artifacts: listing.artifacts.map((artifact) => ({
+                ...artifact,
+                digest: 'sha256:' + '0'.repeat(64),
+              })),
+            });
+            return f;
+          },
+        ],
+        [
+          'an exception run that has not finished',
+          () => {
+            const f = excepted40();
+            f.api(
+              f.emergencyHistory,
+              relist(f, f.emergencyHistory, { status: 'in_progress', conclusion: null }),
+            );
+            return f;
+          },
+        ],
+        [
+          'an exception run listed without its actor',
+          () => {
+            const f = excepted40();
+            f.api(f.emergencyHistory, relist(f, f.emergencyHistory, { actor: null }));
+            return f;
+          },
+        ],
+        [
+          'a review plan that has no artifact',
+          () => {
+            const f = reviewed();
+            f.api(planArtifacts, { total_count: 0, artifacts: [] });
+            return f;
+          },
+        ],
+        [
+          'a review plan whose planning job is not listed',
+          () => {
+            const f = reviewed();
+            f.api('actions/runs/2/jobs?per_page=100', { jobs: [] });
+            return f;
+          },
+        ],
+        [
+          'an exception whose review plan has no artifact',
+          () => {
+            const f = excepted40();
+            f.api(planArtifacts, { total_count: 0, artifacts: [] });
+            return f;
+          },
+        ],
+      ];
+      for (const [label, make] of unavailable) unconfirmed(label, make());
+      for (const [label, change] of [
+        ['an exception run that failed', { conclusion: 'failure' }],
+        ['an exception run from another branch', { head_branch: 'copy-of-main' }],
+        ['an exception run that was rerun', { run_attempt: 2 }],
+      ] as const) {
+        const refusedException = excepted40();
+        refusedException.api(
+          refusedException.emergencyHistory,
+          relist(refusedException, refusedException.emergencyHistory, change),
+        );
+        const summary = notReady(refusedException.handoff());
+        expect(summary, label).toContain('record its actual decision');
+        expect(summary, label).not.toContain('by hand before recording anything');
+      }
+
+      const reordered = excepted40();
+      const [judgedRun] = (listed(reordered, reordered.emergencyHistory) as Listing).workflow_runs;
+      reordered.later(reordered.emergencyHistory, {
+        workflow_runs: [judgedRun, { ...judgedRun, id: 39, run_number: 41 }],
+      });
+      const laterSequence = notReady(reordered.handoff());
+      expect(laterSequence).toContain('Emergency exception changed during comparison');
+      expect(laterSequence).toContain('Do not record another decision');
+      const earlier = excepted40();
+      const [earlierRun] = (listed(earlier, earlier.emergencyHistory) as Listing).workflow_runs;
+      earlier.later(earlier.emergencyHistory, {
+        workflow_runs: [{ ...earlierRun, id: 41, run_number: 39 }],
+      });
+      const earlierSequence = notReady(earlier.handoff());
+      expect(earlierSequence).toContain('by hand before recording anything');
+      expect(earlierSequence).not.toContain('Do not record another decision');
+
+      const observed = excepted40();
+      const sameListing = listed(observed, observed.emergencyHistory);
+      observed.later(
+        observed.emergencyHistory,
+        sameListing,
+        relist(observed, observed.emergencyHistory, { conclusion: 'failure' }),
+      );
+      expect(ready(observed.handoff())).toContain('exception run 40');
     },
   );
 

@@ -49,7 +49,7 @@ const judged: JudgedState = {
   merged: false,
   main: sha('a'),
   record: undefined,
-  emergency: 40,
+  emergency: { id: 40, sequence: 40 },
 };
 
 const recorded = (id: number, sequence: number, actor = 'Stendar-Support') => ({
@@ -384,14 +384,17 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       'expired',
     );
     for (const [current, reason] of [
-      [{ ...judged, emergency: 41 }, 'Emergency exception changed during comparison'],
       [
-        { ...judged, emergency: undefined },
-        'Emergency exception history could not be confirmed again during the review policy checks: it lists no exception where it listed exception run 40',
+        { ...judged, emergency: { id: 41, sequence: 41 } },
+        'Emergency exception changed during comparison',
       ],
       [
-        { ...judged, emergency: 39 },
-        'Emergency exception history could not be confirmed again during the review policy checks: it lists exception run 39 where it listed exception run 40',
+        { ...judged, emergency: undefined },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists no exception where it listed exception run 40 (run number 40)',
+      ],
+      [
+        { ...judged, emergency: { id: 41, sequence: 39 } },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists exception run 41 (run number 39) where it listed exception run 40 (run number 40)',
       ],
       [{ ...judged, record: recorded(3, 3) }, 'Review decision changed'],
       [{ ...judged, head: sha('c') }, 'The PR moved'],
@@ -403,7 +406,12 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       );
     const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
     expect(() =>
-      confirmJudged(queued, { ...queued, main: sha('c'), emergency: 41 }, undefined, readAt(0)),
+      confirmJudged(
+        queued,
+        { ...queued, main: sha('c'), emergency: { id: 41, sequence: 41 } },
+        undefined,
+        readAt(0),
+      ),
     ).not.toThrow();
   });
 
@@ -446,8 +454,11 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(stopKind(stop)).toBe('changed');
     const atHour = (issued + hour) as EvidenceTime;
     for (const [emergency, kind] of [
-      [41, 'changed'],
-      [39, 'unconfirmed'],
+      [{ id: 41, sequence: 41 }, 'changed'],
+      [{ id: 39, sequence: 41 }, 'changed'],
+      [{ id: 41, sequence: 39 }, 'unconfirmed'],
+      [{ id: 41, sequence: 40 }, 'unconfirmed'],
+      [{ id: 39, sequence: 39 }, 'unconfirmed'],
       [undefined, 'unconfirmed'],
     ] as const)
       expect(
