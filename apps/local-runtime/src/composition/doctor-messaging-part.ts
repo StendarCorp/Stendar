@@ -13,8 +13,6 @@ import type {
   DoctorPartSource,
 } from '@stendar/control/doctor';
 import { humanId } from '@stendar/control/identity';
-import { readTrustedTime } from '@stendar/control/lifecycle';
-import type { TrustedClockResource } from '@stendar/control/resources';
 import { Effect } from 'effect';
 
 const messagingRow = (
@@ -128,7 +126,6 @@ const observationOf = (
 };
 
 export const makeDoctorMessagingPart = (input: {
-  readonly clock: TrustedClockResource;
   readonly readMessagingChannels: MessagingOperationPrograms['read'];
 }): DoctorPartSource => ({
   rows,
@@ -139,12 +136,11 @@ export const makeDoctorMessagingPart = (input: {
       reverses: false,
     },
   },
-  read: async (principal) => {
+  read: async (principal, time) => {
     if (principal.kind !== 'human-session') return [];
     const channels = await Effect.runPromise(
       input.readMessagingChannels({ humanId: humanId(principal.humanId) }),
     );
-    const time = await Effect.runPromise(readTrustedTime(input.clock));
     const nowMilliseconds =
       time.uncertainty === null ? time.checkpoint.wallClockMilliseconds : null;
     return channels.flatMap((channel) => {

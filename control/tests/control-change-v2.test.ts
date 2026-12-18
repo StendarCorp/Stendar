@@ -18,6 +18,7 @@ import {
   type AuthorityPersistenceAccess,
 } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
   CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
@@ -70,6 +71,7 @@ import {
   type ProductDatabaseResource,
   type TrustedClockResource,
 } from '@stendar/control/resources';
+import { observeTrustedTime } from '@stendar/control/lifecycle';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
@@ -193,6 +195,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
           for (const definition of [
             ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
             ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
+            CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
           ]) {
             await execute(definition.createStatement);
           }
@@ -337,13 +340,16 @@ const ownerClock = {
   readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
 };
 
-const m3Owner = (harness: Harness) =>
+const m3Owner = (
+  harness: Harness,
+  clock: Parameters<typeof createControlChangeOwner>[0]['clock'] = ownerClock,
+) =>
   createControlChangeOwner({
     activeGrants: noActiveGrants,
     proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
-    clock: ownerClock,
+    clock,
     runtimeInstanceId: runtime,
     appendAudit: harness.append,
   });
@@ -512,6 +518,26 @@ const decide = async (
     );
 };
 
+const observedTime = (
+  wallClockMilliseconds: number,
+  monotonicProgress: number,
+  previousStatus: 'trusted' | 'clock_uncertain' = 'trusted',
+) => {
+  const epoch = monotonicEpoch('waiting-requests');
+  return observeTrustedTime({
+    previous: {
+      wallClockMilliseconds: start,
+      monotonicMilliseconds: 0,
+      monotonicEpoch: epoch,
+      status: previousStatus,
+      lastTrustedWallClockMilliseconds: start,
+    },
+    monotonicMilliseconds: monotonicProgress,
+    monotonicEpoch: epoch,
+    wallClockMilliseconds,
+  });
+};
+
 const tableRows = (harness: Harness, table: string) =>
   harness.query(`SELECT * FROM ${table} ORDER BY rowid`);
 
@@ -534,6 +560,95 @@ afterEach(() => {
 });
 
 describe('control-change owner', () => {
+  it('looks up pending requests without scanning historical changes in either clock mode', async () => {
+    await withDatabase(async (harness) => {
+      await harness.installGlobalRoute();
+      const owner = m3Owner(harness);
+      for (let i = 0; i < 32; i += 1) {
+        const request = await createAccepted(
+          owner,
+          agent,
+          body(`history-${i}`, proposals.changePolicy),
+        );
+        expect((await Effect.runPromise(owner.withdraw(agent, request.id))).kind).toBe(
+          'requester_withdrawn',
+        );
+      }
+      await createAccepted(owner, agent, body('waiting', proposals.changePolicy));
+      for (const status of ['trusted', 'clock_uncertain'] as const) {
+        const plan: string[] = [];
+        const access: AuthorityPersistenceAccess = {
+          ...harness.access,
+          queryRows: (context, sql, parameters) => {
+            const steps = harness.access.queryRows(
+              context,
+              `EXPLAIN QUERY PLAN ${sql}`,
+              parameters,
+            );
+            plan.push(...steps.map((step) => String(step.detail)));
+            return harness.access.queryRows(context, sql, parameters);
+          },
+        };
+        const reader = m3Owner({ ...harness, access });
+        const time = observedTime(start, 0, status);
+        expect(await Effect.runPromise(reader.countWaitingForHuman(harness.principal, time))).toBe(
+          1,
+        );
+        expect(plan.length).toBeGreaterThan(0);
+        expect(
+          plan.filter((step) => step.startsWith('SCAN ')),
+          status,
+        ).toEqual([]);
+      }
+    });
+  });
+
+  it('counts only my assigned workspace requests without expiring or auditing them during a read', async () => {
+    await withDatabase(async (harness) => {
+      await harness.installGlobalRoute();
+      const request = await createAccepted(
+        m3Owner(harness),
+        agent,
+        body('pending-policy', proposals.changePolicy),
+      );
+      const before = await databaseRows(harness);
+      const atExpiry = Date.parse(request.expiresAt);
+      const reader = m3Owner(harness, {
+        ...ownerClock,
+        wallClockNow: () => Effect.succeed(atExpiry),
+      });
+      const countAt = (time: ReturnType<typeof observedTime>, principal = harness.principal) =>
+        Effect.runPromise(reader.countWaitingForHuman(principal, time));
+      const initial = observedTime(start, 0);
+      expect(
+        await countAt(
+          initial,
+          HumanSessionPrincipalContextSchema.parse({
+            ...harness.principal,
+            workspaceId: 'elsewhere',
+          }),
+        ),
+      ).toBe(0);
+      expect(
+        await countAt(
+          initial,
+          HumanSessionPrincipalContextSchema.parse({
+            ...harness.principal,
+            humanId: 'another-human',
+          }),
+        ),
+      ).toBe(0);
+      const elapsed = atExpiry - start;
+      const jumped = observedTime(atExpiry, 1_000);
+      expect(jumped.status).toBe('clock_uncertain');
+      expect(await countAt(jumped)).toBe(1);
+      expect(await countAt(observedTime(atExpiry - 1, elapsed - 1))).toBe(1);
+      expect(await countAt(observedTime(atExpiry, elapsed))).toBe(0);
+      expect(await countAt(observedTime(atExpiry, 0, 'clock_uncertain'))).toBe(1);
+      expect(await databaseRows(harness)).toStrictEqual(before);
+    });
+  });
+
   it('creates a request of each M3 kind in the _v2 tables under the category the kind pairs with', async () => {
     await withDatabase(async (harness) => {
       await harness.installGlobalRoute();

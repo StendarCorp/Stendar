@@ -17,6 +17,7 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import { humanId } from '@stendar/control/identity';
+import { readTrustedTime } from '@stendar/control/lifecycle';
 import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import {
   MESSAGING_AUDIT_EVENTS,
@@ -2586,7 +2587,6 @@ const messagingDoctorParts = async (
   const sources = makeDoctorPartSources({
     systemInstall: false,
     readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
-    clock,
     readEnrollmentState: () => Effect.die(new Error('the messaging part reads no enrollment')),
     activations: [],
     readCurrentConnections: () => Effect.die(new Error('the messaging part reads no connection')),
@@ -2595,10 +2595,14 @@ const messagingDoctorParts = async (
     readMessagingChannels: owner.programs.read,
     readRelayStatus: () => Effect.die(new Error('the messaging part reads no relay')),
     readEmergencyStops: () => Effect.die(new Error('the messaging part reads no emergency stop')),
+    countAwaitingReconciliation: () => Effect.die(new Error('unexpected read of actions')),
+    countWaitingForHuman: () => Effect.die(new Error('unexpected read of control changes')),
+    readRoutes: () => Effect.die(new Error('unexpected read of approval routes')),
     readRestartHold: () => Effect.die(new Error('the messaging part reads no restart hold')),
   }).filter((source) => source.rows.some((row) => row.partKind === 'messaging_channel'));
   const parts = [];
-  for (const source of sources) parts.push(...(await source.read(principal)));
+  const time = await Effect.runPromise(readTrustedTime(clock));
+  for (const source of sources) parts.push(...(await source.read(principal, time)));
   return parts;
 };
 

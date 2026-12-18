@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolveDaemonLayout } from '../../src/composition/daemon.js';
 import { createPostM4Lineage } from '../fixtures/redesign/m2-lineage.js';
+import { FROZEN_MIGRATION_UNITS } from '../fixtures/redesign/released-migration-sequence.js';
 import {
   cleanupCompositionHarness,
   recordOf,
@@ -36,19 +37,8 @@ const TABLES_AFTER_M4_IN_APPEND_ORDER = [
   'stendar_authority_agent_card_approvals',
 ];
 
-const PAIRED_PHONE_CHALLENGE_INDEX_MIGRATION_COUNT = 1;
-const SAME_TERMS_MIGRATION_COUNT = 3;
-const EMERGENCY_RESUME_INDEX_MIGRATION_COUNT = 1;
-
-const MIGRATION_UNIT_IDS_AFTER_M4 = Array.from(
-  {
-    length:
-      TABLES_AFTER_M4_IN_APPEND_ORDER.length +
-      PAIRED_PHONE_CHALLENGE_INDEX_MIGRATION_COUNT +
-      SAME_TERMS_MIGRATION_COUNT +
-      EMERGENCY_RESUME_INDEX_MIGRATION_COUNT,
-  },
-  (_, index) => `production-composition-${String(POST_M4_MIGRATION_COUNT + 1 + index)}`,
+const MIGRATION_UNIT_IDS_AFTER_M4 = FROZEN_MIGRATION_UNITS.slice(POST_M4_MIGRATION_COUNT).map(
+  (unit) => unit.unitId,
 );
 
 const readRows = (layout: CompositionLayout, sql: string): readonly unknown[] => {
@@ -91,7 +81,7 @@ const runOnce = async (layout: CompositionLayout): Promise<void> => {
 };
 
 describe('coinbase exchange composition', () => {
-  it('every daemon appends the M5 tables after the M4 migrations in the fixed order: capability controls in table order, then valuation settings, then the card approval cap and card decisions, then the credential OS accounts, then the relay settings, then the paired phone challenges and their index, then the same-terms request column and lookup indexes, then the agent card approvals, then the emergency stop lift index', async () => {
+  it('a fresh installation applies every frozen migration and creates the post-M4 tables in order', async () => {
     const layout = temporaryLayout();
     await runOnce(layout);
 
@@ -104,7 +94,7 @@ describe('coinbase exchange composition', () => {
     );
   }, 180_000);
 
-  it('an installation created by the post-M4 daemon keeps its migration history and applies the M5, card approval, credential OS account, relay settings, paired phone challenge, same-terms, agent card approval and emergency stop lift index migrations after the M4 ones on its next start, once across two starts', async () => {
+  it('a post-M4 installation preserves its history and applies every later migration once across two starts', async () => {
     const layout = temporaryLayout();
     const resolved = resolveDaemonLayout({ platform: process.platform, env: layout.env });
     if (resolved.kind !== 'located')
