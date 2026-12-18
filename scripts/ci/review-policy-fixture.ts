@@ -9,6 +9,7 @@ import { systemNow } from '../../tests/test-clock.ts';
 import { emergencyPolicyFiles } from './emergency-review.ts';
 import { githubReadTimeoutMs } from './review-artifacts.ts';
 import { reviewGitText } from './review-git.ts';
+import { enforcementFile } from './review-enforcement.ts';
 import { planChange } from './review-plan.ts';
 
 export const heldReadMarginSeconds = githubReadTimeoutMs / 1000 - 10;
@@ -24,7 +25,6 @@ export type Outcome = {
 const pilotHistory =
   'actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
 export const judgeWorkflow = '.github/workflows/review-policy.yml';
-export const enforcementFile = 'scripts/ci/review-enforcement.json';
 const emergencyHistory =
   'actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100';
 

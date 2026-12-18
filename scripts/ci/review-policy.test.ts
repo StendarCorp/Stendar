@@ -10,7 +10,7 @@ import {
   reviewPolicyFixture,
 } from './review-policy-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
-import { confirmJudged, type JudgedState } from './review-policy.ts';
+import { confirmJudged, type JudgedState } from './review-judgment.ts';
 
 const hour = 60 * 60 * 1000;
 const issued = Date.parse('2026-03-02T10:00:00Z');

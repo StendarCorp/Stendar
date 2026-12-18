@@ -1,34 +1,12 @@
 import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
-import { describeAuthorization } from './emergency-review.ts';
-import {
-  fileBlob,
-  newestEmergencyRun,
-  NoEmergency,
-  readLiveComparison,
-  requireExactComparison,
-  readEvidence,
-  requireUnexpired,
-  verifyEmergency,
-  type EvidenceTime,
-  type LiveComparison,
-} from './emergency-evidence.ts';
-import type { EmergencyAuthorization } from './emergency-review.ts';
-import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
+import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
 import { githubJson } from './review-artifacts.ts';
-import { checkPlans } from './review-coverage-plans.ts';
-import { fullSha, type ReviewDecision } from './review-decision.ts';
+import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
-import { observedRecord, readDecision } from './review-record.ts';
-import {
-  checkCandidate,
-  compareRecords,
-  queueCandidate,
-  type Candidate,
-  type ReviewRecord,
-} from './review-run.ts';
+import { judgeCoverage, reason } from './review-judgment.ts';
+import { checkCandidate, queueCandidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const planJob = 'Plan change verification and review';
@@ -82,29 +60,6 @@ async function queueRun(repo: string, ref: string, base: string, head: string) {
   }
 }
 
-function reason(error: unknown) {
-  if (error instanceof Error && 'stderr' in error) return 'Unable to read Git or GitHub evidence';
-  return error instanceof Error ? error.message : String(error);
-}
-
-type Context = {
-  readonly cwd: string;
-  readonly repo: string;
-  readonly policy: string;
-  readonly pullRequest: number;
-  readonly head: string;
-  readonly base: string;
-  readonly candidate: Candidate | undefined;
-};
-
-export type JudgedState = {
-  readonly head: string;
-  readonly merged: boolean;
-  readonly main: string | undefined;
-  readonly record: ReviewRecord | undefined;
-  readonly emergency: number | undefined;
-};
-
 export function requireDefinition(input: {
   readonly cwd: string;
   readonly repo: string;
@@ -132,134 +87,14 @@ export function requireDefinition(input: {
   return `Workflow ${path} at ${workflowSha} defines the judge as at ${policy}, and the judge scripts come from ${policy}`;
 }
 
-export function confirmJudged(
-  judged: JudgedState,
-  current: JudgedState,
-  authorization: EmergencyAuthorization | undefined,
-  now: EvidenceTime,
-) {
-  if (current.merged)
-    throw new Error('The PR merged during the review policy checks. Its coverage cannot be judged');
-  if (current.head !== judged.head)
-    throw new Error(
-      `The PR moved from ${judged.head} to ${current.head} during the review policy checks`,
-    );
-  if (judged.main !== undefined && current.main !== judged.main)
-    throw new Error('Main moved during review policy checks');
-  const change = compareRecords(judged.record, current.record);
-  if (change.kind === 'unconfirmed')
-    throw new Error(
-      `Review history could not be confirmed again during the review policy checks: ${change.fact}`,
-    );
-  if (change.kind === 'later')
-    throw new Error(
-      'Review decision changed during comparison. A new decision, including a hold, needs a new judgment',
-    );
-  if (authorization === undefined) return;
-  if (current.emergency !== authorization.run)
-    throw new Error('Emergency exception changed during comparison');
-  requireUnexpired(authorization, now);
-}
-
-function latestEmergencyId(repo: string, pullRequest: number) {
-  try {
-    return Number(fieldOf(newestEmergencyRun(repo, pullRequest), 'id'));
-  } catch (error) {
-    if (error instanceof NoEmergency) return undefined;
-    throw error;
-  }
-}
-
-function reviewed(context: Context, seen: ReviewRecord | undefined) {
-  const { repo, pullRequest, head, base, candidate } = context;
-  if (seen === undefined)
-    return {
-      kind: 'missing',
-      seen,
-      reason: `No review decision is recorded for PR ${pullRequest}`,
-    } as const;
-  const record = readDecision(repo, pullRequest, seen);
-  const { decision } = record;
-  if (decision.verdict === 'hold')
-    throw new Error(
-      `Review of PR ${pullRequest} is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it`,
-    );
-  if (decision.verdict === 'emergency')
-    return {
-      kind: 'missing',
-      seen,
-      reason: `The latest review decision for PR ${pullRequest} is an emergency simulation, which never authorizes a merge`,
-    } as const;
-  if (decision.head !== head)
-    return {
-      kind: 'missing',
-      seen,
-      reason: `The latest review decision for PR ${pullRequest} covers head ${decision.head}, but the PR is at ${head}`,
-    } as const;
-  if (!candidate && decision.base !== base)
-    return {
-      kind: 'missing',
-      seen,
-      reason: `The latest review decision for PR ${pullRequest} covers base ${decision.base}, but main is at ${base}`,
-    } as const;
-  return { kind: 'reviewed', seen, record } as const;
-}
-
-type Evaluation = {
-  readonly record: ReviewRecord | undefined;
-  readonly decision: ReviewDecision;
-  readonly actor: string;
-  readonly coverage: string;
-  readonly authorization: EmergencyAuthorization | undefined;
+type Judged = {
+  readonly summary: string;
+  readonly judgment:
+    | { pullRequest: number; base: string; head: string; runAttempt: number }
+    | undefined;
 };
 
-function evaluate(
-  context: Context,
-  live: LiveComparison,
-  seen: ReviewRecord | undefined,
-): Evaluation {
-  const { cwd, repo, policy, pullRequest, base, candidate } = context;
-  const review = reviewed(context, seen);
-  if (review.kind === 'reviewed') {
-    const { decision, actor } = review.record;
-    return {
-      record: review.seen,
-      decision,
-      actor,
-      coverage:
-        decision.verdict === 'both-ready'
-          ? 'Both reviewers reported ready'
-          : 'Primary review reported ready',
-      authorization: undefined,
-    };
-  }
-  let authorization: EmergencyAuthorization;
-  try {
-    authorization = verifyEmergency({ repo, pullRequest, policy, cwd });
-    requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
-  } catch (error) {
-    throw new Error(
-      `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`,
-      { cause: error },
-    );
-  }
-  return {
-    record: review.seen,
-    decision: {
-      pullRequest,
-      base: authorization.base,
-      head: authorization.head,
-      prRun: authorization.prRun,
-      round: 0,
-      verdict: 'emergency',
-    },
-    actor: authorization.githubActor,
-    coverage: describeAuthorization(authorization),
-    authorization,
-  };
-}
-
-async function judge(): Promise<string> {
+async function judge(): Promise<Judged> {
   const event = required('GITHUB_EVENT_NAME');
   const repo = required('GITHUB_REPOSITORY');
   const policy = required('REVIEW_POLICY_SHA');
@@ -275,7 +110,10 @@ async function judge(): Promise<string> {
   if (event === 'pull_request') {
     if (required('GITHUB_BASE_REF') !== 'main')
       throw new Error('The review policy judges only pull requests into main');
-    return `Protected review policy ${policy} loaded from main, outside this change. Review coverage is judged at queue admission and on every merge candidate, including manual queue entries. ${origins}.`;
+    return {
+      summary: `Protected review policy ${policy} loaded from main, outside this change. Review coverage is judged at queue admission and on every merge candidate, including manual queue entries. ${origins}.`,
+      judgment: undefined,
+    };
   }
   if (event !== 'merge_group' && event !== 'workflow_dispatch')
     throw new Error(`The review policy does not judge ${event} events`);
@@ -307,63 +145,25 @@ async function judge(): Promise<string> {
     checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
   }
   const context = { cwd, repo, policy, pullRequest, head, base, candidate };
-  const first = readEvidence(() =>
-    evaluate(context, live, observedRecord(repo, pullRequest, openedAt)),
-  );
-  const judged = first.evidence;
-  const { decision, actor, coverage, authorization } = judged;
-  if (authorization) requireUnexpired(authorization, first.at);
-  const { count, needsFixProof } = checkPlans(repo, decision, candidate);
-  if (decision.verdict === 'primary-ready' && count === 2)
-    throw new Error('The second reviewer is still required');
-  const request = { pullRequest, head, actor };
-  const result = admit(request, await readQueueFacts(ghReader(), repo, request));
-  if (result.kind !== 'admitted')
-    throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
-  const last = readEvidence(() => {
-    const now = readLiveComparison(repo, pullRequest);
-    const record = observedRecord(repo, pullRequest, openedAt);
-    const current: JudgedState = {
-      head: now.head,
-      merged: now.merged,
-      main: now.main,
-      record,
-      emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
-    };
-    try {
-      return { current, again: evaluate(context, now, record) };
-    } catch (error) {
-      return { current, failure: error };
-    }
-  });
-  confirmJudged(
-    {
-      head,
-      merged: live.merged,
-      main: candidate ? undefined : base,
-      record: judged.record,
-      emergency: authorization?.run,
-    },
-    last.evidence.current,
-    authorization,
-    last.at,
-  );
-  if ('failure' in last.evidence) throw last.evidence.failure;
-  if (!isDeepStrictEqual(last.evidence.again, judged))
-    throw new Error(
-      'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
-    );
+  const { evaluation, count, needsFixProof } = await judgeCoverage(context, live, openedAt);
   const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
   const proof = needsFixProof
     ? '\n\nPR fix proof is checked privately before queueing and cannot be supplied or waived here.'
     : '';
-  return `${coverage}. PR ${pullRequest}, current ${base}..${head}${queue}, required reviewers ${count}, policy ${policy}. ${origins}.${proof}`;
+  const summary = `${evaluation.coverage}. PR ${pullRequest}, current ${base}..${head}${queue}, required reviewers ${count}, policy ${policy}. ${origins}.${proof}`;
+  const judgment = candidate
+    ? undefined
+    : { pullRequest, base, head, runAttempt: Number(required('GITHUB_RUN_ATTEMPT')) };
+  return { summary, judgment };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const summary = required('GITHUB_STEP_SUMMARY');
   try {
-    appendFileSync(summary, (await judge()) + '\n');
+    const judged = await judge();
+    appendFileSync(summary, judged.summary + '\n');
+    if (judged.judgment)
+      appendFileSync(required('GITHUB_OUTPUT'), `judgment=${JSON.stringify(judged.judgment)}\n`);
   } catch (error) {
     appendFileSync(summary, 'Review coverage is not confirmed: ' + reason(error) + '\n');
     process.stderr.write(reason(error) + '\n');

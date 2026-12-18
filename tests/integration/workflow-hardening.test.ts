@@ -2176,8 +2176,9 @@ describe('nightly and stable release contracts', () => {
       );
       expect(policy.jobs.judge.outputs.judgment).toBe('${{ steps.judge.outputs.judgment }}');
 
-      const enqueue = jobs.enqueue?.steps?.at(-1)?.run;
-      assert(typeof enqueue === 'string');
+      const enqueueStep = jobs.enqueue?.steps?.at(-1)?.run;
+      assert(typeof enqueueStep === 'string');
+      const enqueue: string = enqueueStep;
       function requests(fixture: ReturnType<typeof reviewPolicyFixture>, judgment: string) {
         const outcome = fixture.gate(judgment);
         if (!/^enqueue=true$/m.test(outcome.output)) return 0;
@@ -2227,7 +2228,7 @@ describe('nightly and stable release contracts', () => {
         [JSON.stringify({ pullRequest: 7, head: fixture.head }), 'incomplete'],
         [JSON.stringify({ ...JSON.parse(judgment), pullRequest: 8 }), 'another pull request'],
         [JSON.stringify({ ...JSON.parse(judgment), runAttempt: 2 }), 'another attempt'],
-      ])
+      ] as const)
         expect(requests(fixture, unjudged), label).toBe(0);
       expect(requests(fixture, judgment)).toBe(1);
 
