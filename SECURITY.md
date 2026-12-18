@@ -241,7 +241,7 @@ The CLI checks the daemon's installation-authenticated TLS identity against the 
 
 Login passphrase verification proves knowledge of the login passphrase under the implemented profile. It is not a claim of user verification, NIST conformance, or resistance to a compromised host.
 
-Stendar uses best-effort cleanup for login passphrase and unlock passphrase buffers, recovery codes, and one-time credential material. JavaScript runtimes, operating systems, and native libraries can retain copies. Stendar does not claim guaranteed memory erasure.
+Stendar makes a best-effort attempt to zero the in-memory copies that its own code holds of these secrets: the login and unlock passphrases, recovery codes, one-time credential material, venue API keys such as the Coinbase private key, the Telegram bot token, and the agent credential. The attempt covers only buffers that Stendar's code allocates. A secret that Stendar's code turns into a JavaScript string cannot be zeroed, and the operating system, the terminal, the JavaScript runtime, and third-party and native libraries can keep copies of their own that Stendar does not zero. Stendar does not claim guaranteed memory erasure.
 
 The installation lineage and trusted-time records detect the state transitions they explicitly cover. They do not guarantee detection after total state erasure or arbitrary rollback of every installation file.
 
