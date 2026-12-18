@@ -93,9 +93,9 @@ const reportFor = async (
   clock: TrustedClockResource = trustedClock,
 ) => {
   const operation = makeDoctorReadOperation({
+    clock,
     sources: [
       makeDoctorRelayPart({
-        clock,
         readRelayStatus: () => Effect.succeed({ kind: 'status', ...status }),
       }),
     ],
