@@ -111,6 +111,22 @@
     {
       "paths": ["skills/statechart"],
       "phrases": ["./lean/", "STATECHART_LEAN_EXTRACT_CMD", "STATECHART_LEAN_REPLAY"]
+    },
+    {
+      "paths": ["skills/poteto-mode"],
+      "phrases": [
+        "skip-with-reason escape",
+        "Delegate implementation",
+        "Delegate code-writing",
+        "Delegate the attempts",
+        "Delegate investigation and the fix",
+        "Delegate the mechanical edits",
+        "Hand the change to a subagent",
+        "Supervise and review the diff rather than typing it",
+        "delegate via the **arena** skill instead",
+        "That owner fans out internally after the blocking phase",
+        "Fresh subagents by default"
+      ]
     }
   ],
   "unvendored": [

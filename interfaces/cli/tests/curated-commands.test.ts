@@ -2538,6 +2538,60 @@ describe('stendar audit read paging', () => {
   );
 });
 
+describe('stendar audit export', () => {
+  const exportFolder = '/home/person/.local/state/stendar/audit-exports';
+  const exportWith = async (answer: unknown, folder: string | undefined) => {
+    const invoke = vi.fn(async () => answer);
+    const result = runtime(connection(invoke));
+    const outcome: { exitCode?: number } = {};
+    const program = new Command();
+    program.exitOverride();
+    registerAuditCommands(
+      program,
+      (command, prepare) => {
+        command.action(async (...args: unknown[]) => {
+          outcome.exitCode = await executeCuratedCommand(prepare(...args).command, result.value);
+        });
+      },
+      () => folder,
+    );
+    await program.parseAsync(['audit', 'export'], { from: 'user' });
+    return {
+      ...outcome,
+      printed: JSON.parse(result.stdout.value()) as unknown,
+      inputs: invoke.mock.calls.map((call: unknown[]) => [call[0], call[1]]),
+    };
+  };
+  const exported = {
+    kind: 'exported',
+    exportFileReference: 'audit-export.jsonl',
+    digest: 'a'.repeat(64),
+    byteCount: 10,
+    manifestReference: 'audit-export.manifest.json',
+    publicKeyReference: 'audit-export.public-key.pem',
+    recordCount: 17,
+    withheldRecords: 4,
+  };
+
+  it('names the folder of the state directory it connected to beside the written files', async () => {
+    const result = await exportWith(exported, exportFolder);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.inputs).toEqual([['audit.export', {}]]);
+    expect(result.printed).toEqual({ ...exported, exportDirectory: exportFolder });
+  });
+
+  it('names no folder when the export failed', async () => {
+    const result = await exportWith({ kind: 'export-failed' }, exportFolder);
+
+    expect(result.exitCode).toBe(2);
+    expect(result.printed).toEqual({
+      requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
+      result: { kind: 'export-failed' },
+    });
+  });
+});
+
 const assignedIssuanceRequest = {
   kind: 'visible',
   request: {
@@ -2753,7 +2807,7 @@ const stateChangingCuratedCommands: readonly {
   },
   {
     command: 'audit export',
-    input: { kind: 'audit-export' },
+    input: { kind: 'audit-export', exportDirectory: undefined },
     write: 'audit.export',
     next: repeatedByDesign(
       'Run stendar audit export again. Another export writes another file and changes no authority.',

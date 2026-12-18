@@ -148,6 +148,8 @@ export const selectDisclosedAuditRecords = <Candidate extends AuditDisclosureRec
 
 export type AuditExportCaller = { readonly kind: 'human' } | { readonly kind: 'non-human' };
 
+export const AUDIT_EXPORT_DIRECTORY_NAME = 'audit-exports' as const;
+
 export interface AuditExportDirectory {
   readonly runExclusive: <A, E>(
     operation: Effect.Effect<A, E>,
@@ -160,6 +162,7 @@ export interface AuditExportDirectory {
 
 export interface SignedAuditExport {
   readonly manifest: AuditEvidenceManifest;
+  readonly recordCount: number;
   readonly exportFileName: string;
   readonly manifestFileName: string;
   readonly publicKeyFileName: string;
@@ -227,6 +230,10 @@ export interface AuditReadRequest {
 export interface AuditReadResult {
   readonly records: readonly AuditRecord[];
   readonly nextAfterOrdinal: number | null;
+}
+
+export interface DisclosedAuditReadResult extends AuditReadResult {
+  readonly withheldRecords: number | null;
 }
 
 export interface AuditChainPageRequest {
@@ -339,7 +346,10 @@ export interface AuditService {
   ) => Effect.Effect<AuditReadResult, StorageTransactionError | AuditInputError | AuditStateError>;
   readonly readDisclosed: (
     request: DisclosedAuditReadRequest,
-  ) => Effect.Effect<AuditReadResult, StorageTransactionError | AuditInputError | AuditStateError>;
+  ) => Effect.Effect<
+    DisclosedAuditReadResult,
+    StorageTransactionError | AuditInputError | AuditStateError
+  >;
   readonly verify: () => Effect.Effect<AuditVerificationResult, StorageTransactionError>;
   readonly deriveJsonl: <E>(
     sink: AuditExportSink<E>,

@@ -55,6 +55,8 @@ To answer an agent's request:
 
 `fulfill` takes the same key flags as `add coinbase`. The [Coinbase guide](/guides/coinbase/) lists them.
 
+`decline` prints the request with `kind: declined` and its `state: declined`. A request that is no longer pending is refused with `not_pending`, and the command exits `2`.
+
 ### Human enrollment
 
 To connect an account yourself, run `stendar connections add coinbase`. It creates a request, claims it, and fulfills it in one interaction.
