@@ -40,6 +40,7 @@ const readOutputSchema = z
   .object({
     accepted: z.boolean(),
     records: z.array(disclosedRecordSchema).max(50),
+    withheldRecords: z.number().int().nonnegative().optional(),
     nextCursor: z.string().min(1).max(2048).nullable(),
   })
   .strict();
@@ -151,7 +152,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
     contract: {
       operationId: OperationIdSchema.parse(AUDIT_READ_OPERATION),
       owner: 'control.audit',
-      contractVersion: 1,
+      contractVersion: 2,
       description: 'Read disclosed audit records for the verified principal',
       input: z
         .object({
@@ -212,6 +213,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
             scope: record.scope,
             subjectCredentialIds: [...(record.subjectCredentialIds ?? [])],
           })),
+          ...(page.withheldRecords === null ? {} : { withheldRecords: page.withheldRecords }),
           nextCursor:
             lastOrdinal === null
               ? null
@@ -320,7 +322,7 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
     contract: {
       operationId: OperationIdSchema.parse(AUDIT_EXPORT_OPERATION),
       owner: 'control.audit',
-      contractVersion: 1,
+      contractVersion: 2,
       description: 'Write a signed audit export and return file references',
       input: z.object({}).strict(),
       output: z.discriminatedUnion('kind', [
@@ -332,6 +334,8 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
             byteCount: z.number().int().nonnegative(),
             manifestReference: identifier,
             publicKeyReference: identifier,
+            recordCount: z.number().int().positive(),
+            withheldRecords: z.number().int().nonnegative(),
           })
           .strict(),
         z.object({ kind: z.literal('export-failed') }).strict(),
@@ -377,6 +381,8 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
           byteCount: exported.manifest.exportFile.byteCount,
           manifestReference: exported.manifestFileName,
           publicKeyReference: exported.publicKeyFileName,
+          recordCount: exported.recordCount,
+          withheldRecords: exported.manifest.auditHead.ordinal - exported.recordCount,
         };
       } catch {
         return { kind: 'export-failed' as const };
