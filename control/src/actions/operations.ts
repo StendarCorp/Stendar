@@ -446,17 +446,18 @@ export const actionRestartHoldReadContract = {
   lifecycle: immediateLifecycle('observed-at'),
 };
 
-const restartHoldChangeOutput = z.union([
-  z.object({ kind: z.literal('set'), hold: restartHoldSchema }).strict(),
-  z.object({ kind: z.literal('version_conflict'), hold: restartHoldSchema }).strict(),
-]);
+const restartHoldChangeOutput = <Changed extends 'set' | 'cleared'>(changed: Changed) =>
+  z.union([
+    z.object({ kind: z.literal(changed), hold: restartHoldSchema }).strict(),
+    z.object({ kind: z.literal('version_conflict'), hold: restartHoldSchema }).strict(),
+  ]);
 
 export const actionRestartHoldSetContract = {
   ...contractBase(
     ACTION_RESTART_HOLD_SET_OPERATION,
     'Set the global restart hold at the expected version',
     z.object({ expectedVersion: nonnegativeInteger }).strict(),
-    restartHoldChangeOutput,
+    restartHoldChangeOutput('set'),
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
@@ -475,12 +476,12 @@ export const actionRestartHoldClearContract = {
     ACTION_RESTART_HOLD_CLEAR_OPERATION,
     'Clear the global restart hold at the expected version',
     z.object({ expectedVersion: nonnegativeInteger }).strict(),
-    restartHoldChangeOutput,
+    restartHoldChangeOutput('cleared'),
     ['operation-reference.v1'],
   ),
   execution: { kind: 'immediate' as const },
   resultOutcomes: outcomesByKind({
-    set: 'succeeded' as const,
+    cleared: 'succeeded' as const,
     version_conflict: 'refused' as const,
   }),
   stateEffect: { kind: 'mutation' as const },
@@ -870,25 +871,33 @@ const actionsOperations = (
     },
   });
 
-  const changeRestartHold = async (context: unknown, held: boolean, expectedVersion: number) => {
+  const changeRestartHold = async <Changed extends 'set' | 'cleared'>(
+    context: unknown,
+    changed: Changed,
+    expectedVersion: number,
+  ) => {
     const human = humanSession(context);
     const result = await Effect.runPromise(
-      dependencies.restartHold.set({ humanId: String(human.humanId), held, expectedVersion }),
+      dependencies.restartHold.set({
+        humanId: String(human.humanId),
+        held: changed === 'set',
+        expectedVersion,
+      }),
     );
-    return {
-      kind: result.kind,
-      hold: { held: result.hold.held, version: result.hold.version },
-    };
+    const hold = { held: result.hold.held, version: result.hold.version };
+    return result.kind === 'version_conflict'
+      ? { kind: result.kind, hold }
+      : { kind: changed, hold };
   };
 
   const setRestartHold = defineOperation({
     contract: actionRestartHoldSetContract,
-    handler: async (input, context) => changeRestartHold(context, true, input.expectedVersion),
+    handler: async (input, context) => changeRestartHold(context, 'set', input.expectedVersion),
   });
 
   const clearRestartHold = defineOperation({
     contract: actionRestartHoldClearContract,
-    handler: async (input, context) => changeRestartHold(context, false, input.expectedVersion),
+    handler: async (input, context) => changeRestartHold(context, 'cleared', input.expectedVersion),
   });
 
   return [propose, read, list, cancel, withdraw, readRestartHold, setRestartHold, clearRestartHold];

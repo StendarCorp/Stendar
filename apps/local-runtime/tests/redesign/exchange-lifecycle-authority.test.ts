@@ -56,6 +56,11 @@ const RELEASED_M2_OPERATION_DIGESTS = {
     'e8dd668e893400986b5bf6b76419338811eef0edcdc6238500b765d544cb2a66',
 } as const;
 
+const DECISION_OPERATION_DIGESTS = {
+  'authority.decision.accept': 'e207aab9f7221c79d583ec840006e6c94d1636012790f2fe4a83c133a0f68f32',
+  'authority.decision.decline': '89d7b3dd2d46d600c19a16749cc560a96f951ba61b3bd7eba50a7534f9994c5d',
+} as const;
+
 type AuthorityOperationId = keyof typeof RELEASED_M2_OPERATION_DIGESTS;
 
 const ROUTE_OPERATIONS: readonly AuthorityOperationId[] = [
@@ -274,6 +279,10 @@ describe('exchange lifecycle authority composition', () => {
         expect(digests[operationId]).toBe(RELEASED_M2_OPERATION_DIGESTS[operationId]);
       }
     }
+    expect({
+      'authority.decision.accept': digests['authority.decision.accept'],
+      'authority.decision.decline': digests['authority.decision.decline'],
+    }).toStrictEqual(DECISION_OPERATION_DIGESTS);
   }, 120_000);
 
   it('creates one active standing authorization for the agent with the requested document when the human accepts the request', async () => {
