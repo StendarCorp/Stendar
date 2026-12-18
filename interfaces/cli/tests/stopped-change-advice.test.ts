@@ -19,6 +19,7 @@ import {
 } from './owned-human-harness.js';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import { requestedByAgent } from './request-requester-fixture.js';
 
 const policyRead = {
   kind: 'policy',
@@ -114,6 +115,7 @@ const answers: Readonly<Record<string, unknown>> = {
       recordVersion: 1,
       revisionDigest: digest,
       decisionEpoch: 1,
+      requester: requestedByAgent,
       proposal: { kind: 'issue_credential' },
       assignment: { version: 1, assignedHumanId: 'human_test', humanAuthorityEpoch: 1 },
     },

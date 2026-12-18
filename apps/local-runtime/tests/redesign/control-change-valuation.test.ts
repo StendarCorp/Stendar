@@ -696,14 +696,14 @@ describe('authority.control-change.create contract with change_valuation_setting
       appendIssuanceAudit: () => Promise.resolve(),
     });
 
-  it('keeps contract version 3 in place, publishes the kind in the create input schema, and accepts an agent request through the dispatcher', async () => {
+  it('keeps contract version 4 in place, publishes the kind in the create input schema, and accepts an agent request through the dispatcher', async () => {
     await withDatabase(async (harness) => {
       const target = composition(harness);
       const published = target.registry.describe(
         OperationIdSchema.parse('authority.control-change.create'),
       );
       if (published === undefined) throw new Error('missing create operation');
-      expect(published.contractVersion).toBe(3);
+      expect(published.contractVersion).toBe(4);
       expect(JSON.stringify(published.inputJsonSchema)).toContain(
         '"const":"change_valuation_settings"',
       );

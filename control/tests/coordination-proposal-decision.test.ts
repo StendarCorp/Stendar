@@ -498,6 +498,7 @@ const acceptPolicyDocument = (harness: DecisionHarness, document: unknown) =>
       request: {
         id: controlChangeRequestId(`ccr_${'c'.repeat(32)}`),
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'policy',
         proposal,
