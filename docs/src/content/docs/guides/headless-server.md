@@ -115,7 +115,7 @@ stendar messaging telegram decisions --mode approve-and-reject --cap <usd>
 
 [Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. To decide a proposal that is waiting for you, run `stendar proposals decide <action-id>` in an interactive SSH session.
 
-Setup and `stendar doctor` warn when you have no place to decide away from the terminal. You can still decide from the server's terminal over SSH. A proposal that still needs your decision waits until it expires. [The doctor's approval route part](/guides/troubleshooting/#approval-route) lists what counts as a place to decide away from the terminal.
+Setup and `stendar doctor` warn when you have no place to decide away from the terminal. You can still decide from the server's terminal over SSH. A proposal that still needs your decision waits until it expires. [Off-host approvals](/guides/troubleshooting/#off-host-approvals) lists what counts as a place to decide away from the terminal.
 
 ## Reboots, outages and a locked service
 

@@ -12,6 +12,7 @@ import {
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import type { DoctorCauseRow } from '@stendar/control/doctor';
+import { fixedDoctorClock } from '../fixtures/doctor-clock.js';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { doctorHostRows } from '../../interfaces/cli/src/integration/index.ts';
 import { makeDoctorPartSources } from '../../apps/local-runtime/src/composition/doctor-part-sources.js';
@@ -26,13 +27,6 @@ const unread = (owner: string) => () => Effect.die(new Error(`${owner} is not re
 const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
   systemInstall: false,
   readAgentCardApprovals: unread('agent card approvals'),
-  clock: {
-    monotonicEpoch: unread('clock'),
-    monotonicNow: unread('clock'),
-    wallClockNow: unread('clock'),
-    withCheckpoint: unread('clock'),
-    readCheckpoint: unread('clock'),
-  },
   readEnrollmentState: unread('enrollment'),
   activations: [],
   readCurrentConnections: unread('connections'),
@@ -40,6 +34,9 @@ const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
   readMessagingChannels: unread('messaging'),
   readRelayStatus: unread('relay'),
   readEmergencyStops: unread('emergency stops'),
+  countAwaitingReconciliation: unread('actions'),
+  countWaitingForHuman: unread('control changes'),
+  readRoutes: unread('approval routes'),
   readRestartHold: unread('restart hold'),
 }).flatMap((source) => source.rows);
 
@@ -81,6 +78,7 @@ const readDoctorResult = Schema.decodeUnknownSync(
 const renderedPart = async (row: DoctorCauseRow, principal: VerifiedPrincipalContext) => {
   const registry = makeOperationRegistry([
     makeDoctorReadOperation({
+      clock: fixedDoctorClock,
       sources: [
         {
           rows: [row],
