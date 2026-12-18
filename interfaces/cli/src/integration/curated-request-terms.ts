@@ -13,6 +13,7 @@ import {
   type ShownTerms,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
+import type { ShownRequester } from './request-requester.js';
 import {
   brokenRows,
   counted,
@@ -356,6 +357,7 @@ const pagedSummary = (layout: SummaryLayout): PagedSummary => {
 interface ShownRequest {
   readonly requestId: string;
   readonly readPrompt: unknown;
+  readonly requester: ShownRequester;
 }
 
 type EmergencyGrant = Extract<ShownProposal, { readonly kind: 'grant_emergency_authority' }>;
@@ -376,11 +378,14 @@ const emergencyScopeRow = (scope: EmergencyGrant['scope']): TermsText => {
   }
 };
 
-const grantRecipient = ({ requestId, readPrompt }: ShownRequest): string | undefined => {
+const grantRecipient = ({ requestId, readPrompt, requester }: ShownRequest): string | undefined => {
   const prompt = record(readPrompt);
   if (text(prompt?.requestId) !== requestId) return undefined;
-  const requester = record(prompt?.actor);
-  return requester?.kind === 'human' ? text(requester.id) : undefined;
+  const actor = record(prompt?.actor);
+  const recipient = actor?.kind === 'human' ? text(actor.id) : undefined;
+  return recipient !== undefined && requester.isPrincipal({ kind: 'human', id: recipient })
+    ? recipient
+    : undefined;
 };
 
 const emergencyTerms = (
@@ -511,6 +516,7 @@ export const confirmRequestTermsAcceptance = (
     readonly requestId: string;
     readonly proposal: ShownProposal;
     readonly readPrompt: unknown;
+    readonly requester: ShownRequester;
     readonly disclosures: readonly TermsText[];
   },
 ): Effect.Effect<AcceptanceConfirmation> =>
@@ -528,11 +534,13 @@ export const confirmRequestTermsAcceptance = (
     const shown = termRows(input.proposal, {
       requestId: input.requestId,
       readPrompt: input.readPrompt,
+      requester: input.requester,
     });
     if (shown === undefined) return { kind: 'refused', exitCode: malformed(runtime) };
     return yield* confirmRequestAcceptance(runtime, {
       requestId: input.requestId,
       proposal: input.proposal,
+      requester: input.requester,
       ...shown,
       disclosures: input.disclosures,
       prompt: acceptancePrompt,

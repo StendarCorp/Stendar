@@ -11,7 +11,7 @@ import {
   type VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import { sqlList } from '../../contracts/persistence-checks.js';
-import { readHumanAuthority } from '../../identity/assembly.js';
+import { readHumanAuthority, readPrincipalSummary } from '../../identity/assembly.js';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS, humanId } from '../../identity/index.js';
 import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
 import {
@@ -482,6 +482,10 @@ const toRequest = <Proposal extends ControlChangeProposalV2>(
 ): ControlChangeRequest<Proposal> => ({
   id: request.id,
   requester: { kind: request.requesterKind, id: request.requesterId },
+  requesterDisplayName: readPrincipalSummary(context, access, {
+    kind: request.requesterKind,
+    id: request.requesterId,
+  }).displayName,
   workspaceId: request.workspaceId,
   category: request.category,
   proposal: request.proposal,

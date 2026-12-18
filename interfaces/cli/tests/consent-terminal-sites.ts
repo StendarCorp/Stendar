@@ -53,26 +53,26 @@ const requestAccept = (
 
 export const consentTerminalSites: readonly ConsentSiteCase[] = [
   {
-    ...requestAccept('emergency', 'A1', { shortRows: 6, echoTerminal: { rows: 8, columns: 46 } }),
+    ...requestAccept('emergency', 'A1', { shortRows: 6, echoTerminal: { rows: 11, columns: 46 } }),
     provesThePromptReader: true,
   },
-  requestAccept('policy', 'A2', { shortRows: 6, echoTerminal: { rows: 14, columns: 46 } }),
+  requestAccept('policy', 'A2', { shortRows: 6, echoTerminal: { rows: 18, columns: 46 } }),
   requestAccept('credential-issue', 'A3', {
     shortRows: 6,
-    echoTerminal: { rows: 11, columns: 46 },
+    echoTerminal: { rows: 15, columns: 46 },
   }),
   requestAccept('credential-scopes', 'A4', {
     shortRows: 6,
-    echoTerminal: { rows: 9, columns: 46 },
+    echoTerminal: { rows: 13, columns: 46 },
   }),
-  requestAccept('route-management', 'A5', { shortRows: 4, echoTerminal: { rows: 5, columns: 46 } }),
+  requestAccept('route-management', 'A5', { shortRows: 4, echoTerminal: { rows: 9, columns: 46 } }),
   {
     site: 'capability-controls-accept',
     row: 'A6',
     answers: [{ after: typeEnable, type: 'enable\r' }],
     consented: decided,
     shortTerminal: { rows: 6, columns: 80 },
-    echoTerminal: { rows: 23, columns: 31 },
+    echoTerminal: { rows: 28, columns: 31 },
   },
   {
     site: 'capability-controls-enable-live',
@@ -82,7 +82,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     shortTerminal: { rows: 3, columns: 80 },
     echoTerminal: { rows: 10, columns: 31 },
   },
-  requestAccept('valuation', 'A8', { shortRows: 6, echoTerminal: { rows: 9, columns: 46 } }),
+  requestAccept('valuation', 'A8', { shortRows: 6, echoTerminal: { rows: 13, columns: 46 } }),
   {
     site: 'standing-authorization-accept',
     row: 'A9',
@@ -92,7 +92,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     ],
     consented: decided,
     shortTerminal: { rows: 10, columns: 80 },
-    echoTerminal: { rows: 18, columns: 61 },
+    echoTerminal: { rows: 20, columns: 61 },
   },
   {
     site: 'standing-authorization-request',
