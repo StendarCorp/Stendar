@@ -233,10 +233,11 @@ const contractBase = <Input, Output>(
   input: z.ZodType<Input>,
   output: z.ZodType<Output>,
   sharedEnvelopeRevisions: readonly string[],
+  contractVersion = 1,
 ) => ({
   operationId: OperationIdSchema.parse(operationId),
   owner: 'control.authority',
-  contractVersion: 1,
+  contractVersion,
   description,
   input,
   output,
@@ -363,6 +364,7 @@ export const proposalDecisionApproveContract = {
       .strict(),
     proposalDecisionOutputFor(PROPOSAL_DECISION_APPROVE_OUTCOMES),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
@@ -401,6 +403,7 @@ export const proposalDecisionDeclineContract = {
       .strict(),
     proposalDecisionOutputFor(PROPOSAL_DECISION_DECLINE_OUTCOMES),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,

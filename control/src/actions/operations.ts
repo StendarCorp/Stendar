@@ -183,10 +183,11 @@ const contractBase = <Input, Output>(
   input: z.ZodType<Input>,
   output: z.ZodType<Output>,
   sharedEnvelopeRevisions: readonly string[],
+  contractVersion = 1,
 ) => ({
   operationId: OperationIdSchema.parse(operationId),
   owner: 'control.actions',
-  contractVersion: 1,
+  contractVersion,
   description,
   input,
   output,
@@ -478,6 +479,7 @@ export const actionRestartHoldClearContract = {
     z.object({ expectedVersion: nonnegativeInteger }).strict(),
     restartHoldChangeOutput('cleared'),
     ['operation-reference.v1'],
+    2,
   ),
   execution: { kind: 'immediate' as const },
   resultOutcomes: outcomesByKind({

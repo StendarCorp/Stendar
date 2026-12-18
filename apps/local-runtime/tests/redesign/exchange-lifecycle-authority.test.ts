@@ -24,6 +24,7 @@ import {
   decideControlChange,
   invokeOperation,
   invokeSecret,
+  pinnedClient,
   recordOf,
   startInProcessDaemon,
   temporaryLayout,
@@ -57,8 +58,8 @@ const RELEASED_M2_OPERATION_DIGESTS = {
 } as const;
 
 const DECISION_OPERATION_DIGESTS = {
-  'authority.decision.accept': 'e207aab9f7221c79d583ec840006e6c94d1636012790f2fe4a83c133a0f68f32',
-  'authority.decision.decline': '89d7b3dd2d46d600c19a16749cc560a96f951ba61b3bd7eba50a7534f9994c5d',
+  'authority.decision.accept': 'd5e1a5fb7f1e1d0edbf1628122559f8f6f0b2c64069656ef88200ad76e568538',
+  'authority.decision.decline': '9377bd728ca070d5772bb12fd1af9be6e04173ae63fa009f1579ad7250d7f577',
 } as const;
 
 type AuthorityOperationId = keyof typeof RELEASED_M2_OPERATION_DIGESTS;
@@ -330,6 +331,82 @@ describe('exchange lifecycle authority composition', () => {
     expect(
       listed.grants.map((entry) => ({ status: entry.status, document: entry.document })),
     ).toEqual([{ status: 'active', document }]);
+  }, 120_000);
+
+  it('refuses an agent that invokes the human accept contract on its own pending standing authorization request, so the request stays pending and grants nothing', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout, ...ordinary });
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human);
+    const created = await createAsAgent(daemon, agent.credentialSecret, 'self-grant', {
+      kind: 'create_standing_authorization',
+      document: standingDocument(agent.principalId),
+    });
+    const request = recordOf(recordOf(recordOf(created)?.output)?.request);
+    const requestId = textField(request, 'id');
+    const begun = recordOf(
+      recordOf(await beginControlChangeDecision(daemon, human, created, 'self-grant'))?.output,
+    );
+    const humanAccept = await authedClient(
+      daemon,
+      human.privateKey,
+      human.session,
+      Buffer.from('{}'),
+      'describe-accept-for-agent',
+    ).describe(OperationIdSchema.parse('authority.decision.accept'));
+    if (humanAccept.kind !== 'operation-described') {
+      throw new Error(`accept was not described: ${JSON.stringify(humanAccept)}`);
+    }
+    const refused = await pinnedClient(daemon, {
+      kind: 'non-human-credential',
+      secret: agent.credentialSecret,
+    }).invoke({
+      operation: humanAccept.contract,
+      input: {
+        requestId,
+        expectedRecordVersion: recordOf(request)?.recordVersion,
+        expectedRevisionDigest: textField(request, 'revisionDigest'),
+        expectedAssignmentVersion: recordOf(recordOf(request)?.assignment)?.version,
+        sessionId: human.session.sessionId,
+        challengeId: textField(begun, 'challengeId'),
+        challenge: textField(begun, 'challenge'),
+        signature: Buffer.alloc(64).toString('base64url'),
+      },
+    });
+    expect(refused).toMatchObject({ kind: 'invocation-rejected', code: 'OPERATION_UNKNOWN' });
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.control-change.read',
+        { requestId },
+        'read-self-grant',
+      ),
+    ).resolves.toMatchObject({
+      kind: 'normalized-result',
+      output: { kind: 'visible', request: { id: requestId, state: 'pending' } },
+    });
+    await daemon.stop();
+    const listed = await readState(layout, (context, access) =>
+      listStandingAuthorizationsForPrincipal(context, {
+        access,
+        principal: NonHumanCredentialPrincipalContextSchema.parse({
+          kind: 'non-human-credential',
+          principalId: agent.principalId,
+          principalKind: 'agent',
+          credentialId: agent.credentialId,
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          revocationVersion: 1,
+          workspaceId: DEFAULT_WORKSPACE_ID,
+          scopes: ['standing-authorizations:read'],
+        }),
+        now: Date.now(),
+        beforeSequence: null,
+        limit: 100,
+      }),
+    );
+    expect(listed.grants).toStrictEqual([]);
   }, 120_000);
 
   it('revokes the standing authorization the enrolled human lists through the production session', async () => {

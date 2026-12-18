@@ -501,9 +501,14 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     outcome: Outcome,
     authorityEffect: OperationContract['authorityEffect'],
   ) => ({
-    ...requestViewContractBase(operationId, description, input, decisionOutputFor(outcome), [
-      'operation-reference.v1',
-    ]),
+    ...requestViewContractBase(
+      operationId,
+      description,
+      input,
+      decisionOutputFor(outcome),
+      ['operation-reference.v1'],
+      3,
+    ),
     execution: { kind: 'immediate' as const },
     resultOutcomes: outcomesByKind({
       decided: 'succeeded' as const,
