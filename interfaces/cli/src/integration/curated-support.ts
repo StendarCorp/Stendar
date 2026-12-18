@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import {
   matchStateChange,
+  ScopedOperationSchema,
   settleStateChange,
   type ClientProtocolError,
   type DescribeResult,
@@ -885,9 +886,30 @@ const runtimeRefusal = (result: RecordValue, operationId: string): RuntimeRefusa
       diagnosticReference: disclosure.data.diagnosticReference,
     };
   }
-  return result.kind === 'operation-unavailable' && result.operationId === operationId
-    ? { kind: 'unavailable', result }
-    : undefined;
+  return unavailableRefusal(result, operationId);
+};
+
+const unavailableRefusal = (
+  result: RecordValue,
+  operationId: string,
+): RuntimeRefusal | undefined => {
+  const bare: UnavailableDiscoveryResult = { kind: 'operation-unavailable', operationId };
+  if (isDeepStrictEqual(result, bare)) return { kind: 'unavailable', result };
+  const scoped = ScopedOperationSchema.safeParse({
+    operationId,
+    availability: 'unavailable',
+    restoringUnit: result.restoringUnit,
+    blocker: result.blocker,
+  });
+  if (scoped.success) {
+    const blocked: UnavailableDiscoveryResult = {
+      ...bare,
+      restoringUnit: scoped.data.restoringUnit,
+      blocker: scoped.data.blocker,
+    };
+    if (isDeepStrictEqual(result, blocked)) return { kind: 'unavailable', result };
+  }
+  return undefined;
 };
 
 const refusalLines = (refusal: RuntimeRefusal): string[] => {
