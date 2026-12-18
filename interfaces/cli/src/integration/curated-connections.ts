@@ -10,7 +10,10 @@ import {
   ENROLLMENT_REQUEST_LIST_OPERATION,
   ENROLLMENT_REQUEST_READ_OPERATION,
 } from '@stendar/connections';
-import { connectionOperationScopeSources } from '@stendar/connections/assembly';
+import {
+  connectionOperationScopeSources,
+  enrollmentRequestDeclineContract,
+} from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
 import {
@@ -1083,6 +1086,22 @@ const reportDurableCall = (
 ): Effect.Effect<number, unknown> =>
   durableCall(connection, call).pipe(Effect.map((answer) => reportDurableAnswer(runtime, answer)));
 
+const reportDecline = (runtime: CuratedRuntime, answer: unknown): number => {
+  if (record(answer)?.kind === 'rejected') return printUnaccepted(runtime, answer);
+  const parsed = enrollmentRequestDeclineContract.output.safeParse(answer);
+  if (
+    !parsed.success ||
+    parsed.data.kind !== 'accepted' ||
+    parsed.data.request.state !== 'declined' ||
+    containsSecretField(answer)
+  ) {
+    return malformed(runtime);
+  }
+  const { record: reference, version, request, replayed } = parsed.data;
+  output(runtime, { kind: 'declined', record: reference, version, request, replayed });
+  return 0;
+};
+
 const unlistedActionsLines = (unlisted: number): ReadonlyArray<string> =>
   unlisted > 0
     ? [`  and ${String(unlisted)} more open ${unlisted === 1 ? 'action' : 'actions'} not shown`]
@@ -1160,11 +1179,11 @@ const connectionsCommandProgram = (
         listedKinds,
       );
     case 'connections-decline':
-      return reportDurableCall(runtime, connection, {
+      return durableCall(connection, {
         operationId: operations.decline,
         prefix: 'connections-decline',
         fields: { requestId: command.requestId },
-      });
+      }).pipe(Effect.map((answer) => reportDecline(runtime, answer)));
     case 'connections-list':
       return simple(
         runtime,
