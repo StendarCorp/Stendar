@@ -29,6 +29,7 @@ import {
   EvidenceSigningLineageMissing,
   EvidenceSigningRotationUnsupported,
   selectDisclosedAuditRecords,
+  AUDIT_EXPORT_DIRECTORY_NAME,
 } from './index.js';
 import type {
   AuditEvidenceManifest,
@@ -593,7 +594,7 @@ const removePartialExportFiles = async (root: string): Promise<void> => {
 export const createFilesystemAuditExportDirectory = (
   stateDirectory: string,
 ): AuditExportDirectory => {
-  const root = path.resolve(stateDirectory, 'audit-exports');
+  const root = path.resolve(stateDirectory, AUDIT_EXPORT_DIRECTORY_NAME);
   const permit = Semaphore.makeUnsafe(1);
   const acquireDirectory = async (): Promise<void> => {
     const existing = await lstat(root).catch((error: unknown) => {
@@ -613,7 +614,6 @@ export const createFilesystemAuditExportDirectory = (
     await removePartialExportFiles(root);
   };
   return {
-    location: root,
     acquire: () =>
       Effect.tryPromise({
         try: acquireDirectory,
@@ -1180,18 +1180,35 @@ const readDisclosedPage = (
     return Effect.succeed(pageEnd);
   };
   return Effect.suspend(() => {
-    const passedOver: number[] = [];
-    const passOver = (page: readonly AuditRecord[]): readonly ChainRecord[] => {
-      const disclosed = selectDisclosedAuditRecords(
+    const accountsForChain =
+      request.profile === 'human-workspace' && request.principal.kind === 'human';
+    let withheldBeforeLastShown = 0;
+    let withheldSinceLastShown = 0;
+    const disclose = (page: readonly AuditRecord[]): readonly ChainRecord[] =>
+      selectDisclosedAuditRecords(
         request.profile,
         request.principal,
         page.map(disclosedChainRecord),
       );
-      const shown = new Set(disclosed.map((record) => record.ordinal));
-      passedOver.push(
-        ...page.filter((record) => !shown.has(record.ordinal)).map((record) => record.ordinal),
-      );
-      return disclosed;
+    const tallyCollected = (
+      page: readonly AuditRecord[],
+      taken: readonly ChainRecord[],
+      spanEnd: number,
+    ): void => {
+      if (!accountsForChain) return;
+      const takenOrdinals = new Set(taken.map((record) => record.ordinal));
+      for (const record of page) {
+        if (record.ordinal > spanEnd) return;
+        if (takenOrdinals.has(record.ordinal)) {
+          withheldBeforeLastShown += withheldSinceLastShown;
+          withheldSinceLastShown = 0;
+        } else {
+          withheldSinceLastShown += 1;
+        }
+      }
+    };
+    const tallyPassedOver = (page: readonly AuditRecord[]): void => {
+      if (accountsForChain) withheldSinceLastShown += page.length;
     };
     const findFollowing = (
       afterOrdinal: number,
@@ -1205,10 +1222,10 @@ const readDisclosedPage = (
             return Effect.succeed({ records, nextAfterOrdinal: null });
           }
           return Effect.flatMap(advance(afterOrdinal, page), (pageEnd) => {
-            const disclosed = passOver(page);
-            if (disclosed.length > 0) {
+            if (disclose(page).length > 0) {
               return Effect.succeed({ records, nextAfterOrdinal: lastReturned });
             }
+            tallyPassedOver(page);
             if (page.length < disclosureChainPageLimit) {
               return Effect.succeed({ records, nextAfterOrdinal: null });
             }
@@ -1227,16 +1244,19 @@ const readDisclosedPage = (
             return Effect.succeed({ records: collected, nextAfterOrdinal: null });
           }
           return Effect.flatMap(advance(afterOrdinal, page), (pageEnd) => {
-            const disclosed = passOver(page);
+            const disclosed = disclose(page);
             const room = request.limit - collected.length;
             const taken = disclosed.slice(0, room);
             const records = [...collected, ...taken];
+            const lastTaken = taken.at(-1)?.ordinal;
             if (taken.length < disclosed.length) {
+              tallyCollected(page, taken, lastTaken ?? afterOrdinal);
               return Effect.succeed({
                 records,
-                nextAfterOrdinal: taken.at(-1)?.ordinal ?? null,
+                nextAfterOrdinal: lastTaken ?? null,
               });
             }
+            tallyCollected(page, taken, pageEnd);
             if (page.length < disclosureChainPageLimit) {
               return Effect.succeed({ records, nextAfterOrdinal: null });
             }
@@ -1248,16 +1268,12 @@ const readDisclosedPage = (
           });
         },
       );
-    return Effect.map(collect(request.afterOrdinal, []), (page) => {
-      const spanEnd = page.nextAfterOrdinal ?? Number.POSITIVE_INFINITY;
-      return {
-        ...page,
-        withheldRecords:
-          request.profile === 'human-workspace'
-            ? passedOver.filter((ordinal) => ordinal <= spanEnd).length
-            : null,
-      };
-    });
+    return Effect.map(collect(request.afterOrdinal, []), (page) => ({
+      ...page,
+      withheldRecords: accountsForChain
+        ? withheldBeforeLastShown + (page.nextAfterOrdinal === null ? withheldSinceLastShown : 0)
+        : null,
+    }));
   });
 };
 
@@ -1464,7 +1480,6 @@ export const makeAuditService = ({
             );
           return {
             manifest,
-            exportDirectory: directory.location,
             recordCount: collected.recordCount,
             exportFileName,
             manifestFileName,

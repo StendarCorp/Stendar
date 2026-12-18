@@ -676,8 +676,9 @@ describe('audit operation contracts', () => {
     expect(readFileSync(exportFile, 'utf8')).toContain(evidenceMarker);
   });
 
-  it('names the export folder and counts the earlier records it leaves out', async () => {
-    const stateDirectory = temporaryDirectory();
+  it('reports a finished export through the dispatcher when the state folder name has the shape of a recovery code, and counts the earlier records it leaves out', async () => {
+    const stateDirectory = path.join(temporaryDirectory(), 'ABCD1234EFGH5678JKMN');
+    mkdirSync(stateDirectory);
     const now = Date.parse('2026-09-24T01:00:00.000Z');
     const { dispatcher, registry } = await preparedExport({
       activations: true,
@@ -700,16 +701,21 @@ describe('audit operation contracts', () => {
       humanPrincipal,
       {},
     );
-    const exportDirectory = path.join(stateDirectory, 'audit-exports');
     expect(exported).toMatchObject({
-      output: { exportDirectory, kind: 'exported', recordCount: 2, withheldRecords: 2 },
+      kind: 'normalized-result',
+      output: { kind: 'exported', recordCount: 2, withheldRecords: 2 },
     });
-    const output = (exported as { output: { exportFileReference: string } }).output;
+    const output = (exported as { output: Record<string, unknown> }).output;
+    expect(output).not.toHaveProperty('exportDirectory');
+    const exportDirectory = path.join(stateDirectory, 'audit-exports');
     expect(
-      readFileSync(path.join(exportDirectory, output.exportFileReference), 'utf8')
+      readFileSync(path.join(exportDirectory, String(output.exportFileReference)), 'utf8')
         .trimEnd()
         .split('\n'),
     ).toHaveLength(2);
+    expect(readdirSync(exportDirectory).sort()).toEqual(
+      [output.exportFileReference, output.manifestReference, output.publicKeyReference].sort(),
+    );
   });
 
   it('rejects an undeclared export scope field', async () => {

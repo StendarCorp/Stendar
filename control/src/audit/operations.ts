@@ -329,7 +329,6 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
         z
           .object({
             kind: z.literal('exported'),
-            exportDirectory: z.string().min(1).max(4096),
             exportFileReference: identifier,
             digest,
             byteCount: z.number().int().nonnegative(),
@@ -377,7 +376,6 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
         );
         return {
           kind: 'exported' as const,
-          exportDirectory: exported.exportDirectory,
           exportFileReference: exported.exportFileName,
           digest: exported.manifest.exportFile.sha256,
           byteCount: exported.manifest.exportFile.byteCount,

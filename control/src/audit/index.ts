@@ -148,8 +148,9 @@ export const selectDisclosedAuditRecords = <Candidate extends AuditDisclosureRec
 
 export type AuditExportCaller = { readonly kind: 'human' } | { readonly kind: 'non-human' };
 
+export const AUDIT_EXPORT_DIRECTORY_NAME = 'audit-exports' as const;
+
 export interface AuditExportDirectory {
-  readonly location: string;
   readonly runExclusive: <A, E>(
     operation: Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | AuditExportError>;
@@ -161,7 +162,6 @@ export interface AuditExportDirectory {
 
 export interface SignedAuditExport {
   readonly manifest: AuditEvidenceManifest;
-  readonly exportDirectory: string;
   readonly recordCount: number;
   readonly exportFileName: string;
   readonly manifestFileName: string;

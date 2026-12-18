@@ -527,7 +527,6 @@ const memoryExportDirectory = (): AuditExportDirectory & {
   return {
     acquire: () => Effect.succeed(undefined),
     files,
-    location: 'memory',
     readBytes: (name) => {
       const bytes = files.get(name);
       return bytes === undefined
@@ -645,6 +644,161 @@ const signedBytes = (body: object): Buffer => signedBytesUnder(SIGNED_MANIFEST_D
 
 const verifiesUnderSigningKey = (bytes: Uint8Array, signature: Uint8Array): boolean =>
   verify(null, bytes, signingKeys.publicKey, signature);
+
+const shownWorkspace = 'workspace-shown';
+
+const disclosureRuns = fc.array(
+  fc.record({ shown: fc.boolean(), length: fc.integer({ min: 1, max: 210 }) }),
+  { minLength: 1, maxLength: 3 },
+);
+
+type DisclosureRun = { readonly shown: boolean; readonly length: number };
+
+const appendRuns = (runs: readonly DisclosureRun[]) => {
+  const store = openChainStore();
+  const scopes = runs.flatMap((run) =>
+    Array.from({ length: run.length }, () => (run.shown ? shownWorkspace : 'authority')),
+  );
+  scopes.forEach((scope, index) => {
+    store.persistence.append(
+      context,
+      {
+        actorId: 'human-1',
+        eventType: 'disclosure.case',
+        evidence: {},
+        id: `record-${index + 1}`,
+        recordedAt: '2026-09-24T00:00:00.000Z',
+        scope,
+        subjectCredentialIds: [],
+      },
+      'informational',
+    );
+  });
+  return {
+    service: makeAuditService({ persistence: store.persistence, resource }),
+    scopes,
+  };
+};
+
+const readEveryHumanPage = (service: ReturnType<typeof appendRuns>['service'], limit: number) => {
+  const pages: {
+    readonly afterOrdinal: number;
+    readonly ordinals: readonly number[];
+    readonly withheldRecords: number | null;
+    readonly nextAfterOrdinal: number | null;
+  }[] = [];
+  let afterOrdinal = 0;
+  for (let read = 0; read < 2_000; read += 1) {
+    const page = Effect.runSync(
+      service.readDisclosed({
+        profile: 'human-workspace',
+        principal: { kind: 'human', workspaceId: shownWorkspace },
+        afterOrdinal,
+        limit,
+      }),
+    );
+    pages.push({
+      afterOrdinal,
+      ordinals: page.records.map((record) => record.ordinal),
+      withheldRecords: page.withheldRecords,
+      nextAfterOrdinal: page.nextAfterOrdinal,
+    });
+    if (page.nextAfterOrdinal === null) return pages;
+    afterOrdinal = page.nextAfterOrdinal;
+  }
+  throw new Error('human audit pages did not reach the end of the chain');
+};
+
+const pageAccounts = (pages: ReturnType<typeof readEveryHumanPage>) =>
+  pages.map((page) => ({ ordinals: page.ordinals, withheldRecords: page.withheldRecords }));
+
+const chainAccounts = (scopes: readonly string[], pages: ReturnType<typeof readEveryHumanPage>) =>
+  pages.map((page) => {
+    const spanEnd = page.nextAfterOrdinal ?? scopes.length;
+    const span = scopes
+      .map((scope, index) => ({ scope, ordinal: index + 1 }))
+      .filter((entry) => entry.ordinal > page.afterOrdinal && entry.ordinal <= spanEnd);
+    return {
+      ordinals: span
+        .filter((entry) => entry.scope === shownWorkspace)
+        .map((entry) => entry.ordinal),
+      withheldRecords: span.filter((entry) => entry.scope !== shownWorkspace).length,
+    };
+  });
+
+const accountedRecords = (pages: ReturnType<typeof readEveryHumanPage>) =>
+  pages.reduce((total, page) => total + page.ordinals.length + (page.withheldRecords ?? 0), 0);
+
+describe('audit disclosure accounting', () => {
+  it('counts exactly the records each human page passes over, across storage pages of any mix', () => {
+    assertProperty(
+      fc.property(disclosureRuns, fc.integer({ min: 1, max: 50 }), (runs, limit) => {
+        const { service, scopes } = appendRuns(runs);
+        const pages = readEveryHumanPage(service, limit);
+        expect(pageAccounts(pages)).toEqual(chainAccounts(scopes, pages));
+        expect(accountedRecords(pages)).toBe(scopes.length);
+      }),
+    );
+  });
+
+  it('counts a fully withheld storage page between shown records and a withheld tail after the last one', () => {
+    const { service, scopes } = appendRuns([
+      { shown: true, length: 3 },
+      { shown: false, length: 450 },
+      { shown: true, length: 2 },
+      { shown: false, length: 250 },
+    ]);
+    expect(readEveryHumanPage(service, 1).map((page) => page.withheldRecords)).toEqual([
+      0, 0, 0, 450, 250,
+    ]);
+    expect(readEveryHumanPage(service, 3).map((page) => page.withheldRecords)).toEqual([0, 700]);
+    expect(readEveryHumanPage(service, 50).map((page) => page.withheldRecords)).toEqual([700]);
+    for (const limit of [1, 2, 4, 50]) {
+      const pages = readEveryHumanPage(service, limit);
+      expect(pageAccounts(pages)).toEqual(chainAccounts(scopes, pages));
+      expect(accountedRecords(pages)).toBe(scopes.length);
+    }
+  });
+
+  it('gives no count to an agent or to a caller whose principal does not match the profile', () => {
+    const { service } = appendRuns([
+      { shown: true, length: 2 },
+      { shown: false, length: 3 },
+    ]);
+    const agent = {
+      kind: 'non-human',
+      principalId: 'human-1',
+      credentialIds: [],
+    } as const;
+    const human = { kind: 'human', workspaceId: shownWorkspace } as const;
+    const read = (
+      profile: 'human-workspace' | 'non-human-self',
+      principal: typeof agent | typeof human,
+    ) =>
+      Effect.runSync(
+        service.readDisclosed({
+          profile,
+          principal,
+          afterOrdinal: 0,
+          limit: 50,
+        }),
+      );
+    expect(read('non-human-self', agent)).toMatchObject({
+      withheldRecords: null,
+    });
+    expect(read('non-human-self', agent).records).toHaveLength(5);
+    expect(read('human-workspace', agent)).toEqual({
+      records: [],
+      nextAfterOrdinal: null,
+      withheldRecords: null,
+    });
+    expect(read('non-human-self', human)).toEqual({
+      records: [],
+      nextAfterOrdinal: null,
+      withheldRecords: null,
+    });
+  });
+});
 
 describe('signed audit evidence properties', () => {
   it('signs the domain line followed by the canonical manifest body that names the export digest', () => {
