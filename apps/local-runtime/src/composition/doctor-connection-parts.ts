@@ -136,10 +136,11 @@ const notShown = {
 const waitingRequestsOf = async (
   input: { readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'] },
   principal: VerifiedPrincipalContext,
+  nowMilliseconds: number | null,
 ): Promise<readonly DoctorPartObservation[]> => {
   if (principal.kind !== 'human-session') return [];
   const count = await Effect.runPromise(
-    input.countWaitingConnectionRequests({ workspaceId: principal.workspaceId }),
+    input.countWaitingConnectionRequests({ workspaceId: principal.workspaceId, nowMilliseconds }),
   );
   return count === 0 ? [] : [{ cause: 'connection_requests_waiting', state: 'waiting', count }];
 };
@@ -288,7 +289,7 @@ export const makeDoctorConnectionParts = (input: {
       ...connections.map((connection) => observationOf(connection, nowMilliseconds)),
       ...keyPermissionsOf(connections, principal),
       ...transferOverridesOf(connections, principal),
-      ...(await waitingRequestsOf(input, principal)),
+      ...(await waitingRequestsOf(input, principal, nowMilliseconds)),
     ];
   },
 });

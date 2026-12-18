@@ -9,12 +9,12 @@ import {
   type DoctorPartObservation,
   type DoctorPartSource,
 } from '@stendar/control/doctor';
+import type { TrustedTimeObservation } from '@stendar/control/lifecycle';
 import { Effect } from 'effect';
 
-export type AgentCardApprovalsReader = () => Effect.Effect<
-  Pick<AgentCardApprovalsListed, 'kind' | 'agents'>,
-  unknown
->;
+export type AgentCardApprovalsReader = (
+  time: TrustedTimeObservation,
+) => Effect.Effect<Pick<AgentCardApprovalsListed, 'kind' | 'agents'>, unknown>;
 
 const causes = {
   on: 'agent_card_approvals_on',
@@ -48,9 +48,9 @@ export const makeDoctorAgentCardApprovalsPart = (input: {
       reverses: false,
     },
   },
-  read: async (principal) => {
+  read: async (principal, time) => {
     if (principal.kind !== 'human-session') return [];
-    const listed = await Effect.runPromise(input.readAgentCardApprovals());
+    const listed = await Effect.runPromise(input.readAgentCardApprovals(time));
     return listed.agents.map(
       (agent): DoctorPartObservation => ({
         cause: causes[agent.state],

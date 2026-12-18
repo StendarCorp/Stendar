@@ -1,6 +1,13 @@
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
+import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
+import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
+import {
+  createCredentialOwner,
+  decisionReference,
+} from '@stendar/control/identity/credentials/assembly';
 import type { ObservationBatch } from '@stendar/control/books';
 import {
   BOOKS_BALANCE_PERSISTENCE_DEFINITIONS,
@@ -57,6 +64,9 @@ import {
 } from '../../src/connections/assembly.js';
 import { recordOf } from './composition-harness.js';
 import {
+  enrolledHuman,
+  financialEpoch,
+  recordTrustedCheckpoint,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -176,6 +186,7 @@ const unusedCustody: ProtectedSecretHandleCustody = {
 };
 
 interface ConnectionOwner {
+  readonly countWaiting: ReturnType<typeof makeEnrollmentRequests>['countWaiting'];
   readonly harness: FinancialHarness;
   readonly connect: (options?: {
     readonly workspaceId?: string;
@@ -287,6 +298,7 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
     const recordedAt = () => new Date(harness.readings.wallClockMilliseconds).toISOString();
     await run({
       harness,
+      countWaiting: requests.countWaiting,
       connect: async (options = {}) => {
         const connectionId = generateConnectionId();
         await harness.write((context) => {
@@ -856,6 +868,116 @@ describe('doctor connection parts in the agent view', () => {
 describe('doctor connection requests that wait on the human', () => {
   const waitingParts = (parts: readonly Readonly<Record<string, unknown>>[]) =>
     parts.filter((part) => part.cause === 'connection_requests_waiting');
+
+  it('uses one clock observation for waiting connections, card settings and off-host guidance', async () => {
+    await withConnectionOwner(async ({ harness, request, countWaiting }) => {
+      const { access, resource } = harness;
+      const start = harness.readings.wallClockMilliseconds;
+      const duration = 60_000;
+      const expiry = start + duration;
+      await request({
+        requester: { kind: 'human', id: enrolledHuman },
+        expiresInMilliseconds: duration,
+      });
+      const credentialId = await harness.write((context) => {
+        for (const definition of AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS) {
+          for (const statement of definition.statements) access.execute(context, statement);
+        }
+        const scopes = [ACTIONS_APPROVE_ON_CARD_SCOPE];
+        const issued = createCredentialOwner({ access, scopes }).issueCredential(context, {
+          kind: 'agent',
+          displayName: 'Card agent',
+          decidingHumanId: enrolledHuman,
+          decisionReference: decisionReference('doctor-card'),
+          scopes,
+          issuedAt: new Date(start).toISOString(),
+        });
+        if (issued.kind !== 'issued') throw new Error('expected an issued credential');
+        return issued.credential.id;
+      });
+      await recordTrustedCheckpoint(harness);
+      const authority = makeFinancialAuthorityPrograms({ resource, access, clock: harness.clock });
+      const setting = await Effect.runPromise(
+        authority.setAgentCardApprovals({
+          humanId: enrolledHuman,
+          credentialId,
+          expectedVersion: 0,
+          request: {
+            kind: 'on',
+            cap: { kind: 'none' },
+            duration: { kind: 'milliseconds', milliseconds: duration },
+          },
+        }),
+      );
+      expect(setting.kind).toBe('set');
+      let observations = 0;
+      const clock: TrustedClockResource = {
+        ...harness.clock,
+        readCheckpoint: () =>
+          Effect.succeed({
+            status: 'trusted',
+            wallClockMilliseconds: start,
+            monotonicMilliseconds: start,
+            lastTrustedWallClockMilliseconds: start,
+            monotonicEpoch: monotonicEpoch(financialEpoch),
+          }),
+        wallClockNow: () => Effect.succeed(expiry),
+        monotonicNow: () => Effect.sync(() => (++observations === 1 ? start + 1_000 : expiry)),
+      };
+      harness.readings.wallClockMilliseconds = expiry;
+      harness.readings.monotonicMilliseconds = expiry;
+      const cards = makeFinancialAuthorityPrograms({ resource, access, clock });
+      const doctor = makeDoctorReadOperation({
+        clock,
+        sources: makeDoctorPartSources({
+          systemInstall: true,
+          readAgentCardApprovals: cards.listAgentCardApprovalsAt,
+          readEnrollmentState: () => Effect.succeed({ kind: 'initialized' }),
+          activations: [],
+          readCurrentConnections: () => Effect.succeed([]),
+          countWaitingConnectionRequests: countWaiting,
+          readMessagingChannels: () => Effect.succeed([]),
+          readRelayStatus: () =>
+            Effect.succeed({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
+          readEmergencyStops: () => Effect.succeed({ restrictions: [] }),
+          countAwaitingReconciliation: () => Effect.succeed(0),
+          countWaitingForHuman: () => Effect.succeed(0),
+          readRoutes: () => Effect.succeed([]),
+          readRestartHold: () => Effect.succeed({ held: false }),
+        }),
+      });
+      const snapshot = async () => ({
+        requests: await harness.query('SELECT * FROM stendar_connections_enrollment_requests'),
+        cards: await harness.query('SELECT * FROM stendar_authority_agent_card_approvals'),
+        audits: await harness.query('SELECT * FROM stendar_audit_records ORDER BY ordinal'),
+      });
+      const report = async () => {
+        const { parts } = await doctor.handler({}, humanPrincipal);
+        return {
+          clock: parts.find((part) => part.kind === 'clock')?.state,
+          waiting: parts.find((part) => part.cause === 'connection_requests_waiting')?.count,
+          card: parts.find((part) => part.kind === 'agent_card_approvals')?.state,
+          noRoute: parts.some((part) => part.cause === 'no_off_host_approval_route'),
+        };
+      };
+      const before = await snapshot();
+      expect(await report()).toEqual({
+        clock: 'clock_uncertain',
+        waiting: 1,
+        card: 'unknown',
+        noRoute: false,
+      });
+      expect(observations).toBe(1);
+      expect(await report()).toEqual({
+        clock: 'trusted',
+        waiting: undefined,
+        card: 'ended',
+        noRoute: true,
+      });
+      expect(observations).toBe(2);
+      expect(await snapshot()).toEqual(before);
+    });
+  });
 
   it('counts the pending connection requests of every requester in the workspace for the human, leaving out declined, lapsed, and other-workspace requests, with the requests step and no action needed', async () => {
     await withConnectionOwner(async (owner) => {

@@ -1784,7 +1784,7 @@ export const productionDaemon = (
         readMessagingChannels: messagingPrograms.read,
         readRelayStatus: relayLinks.status,
         systemInstall: layout.profile === 'system',
-        readAgentCardApprovals: coordination.financialAuthority.listAgentCardApprovals,
+        readAgentCardApprovals: coordination.financialAuthority.listAgentCardApprovalsAt,
         readEmergencyStops: coordination.financialAuthority.listEmergency,
         readRestartHold: coordination.restartHold.read,
         countAwaitingReconciliation: exchangeOperations.countAwaitingReconciliation,
