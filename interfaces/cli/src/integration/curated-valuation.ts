@@ -34,6 +34,7 @@ import {
   refuseRequestAcceptance,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
+import type { ShownRequester } from './request-requester.js';
 
 type ReadOutput = ReturnType<typeof valuationSettingsReadContract.output.parse>;
 
@@ -67,7 +68,11 @@ export type ValuationProposal = Extract<
 
 export const confirmValuationAcceptance = (
   runtime: TermsConfirmationRuntime,
-  input: { readonly requestId: string; readonly proposal: ValuationProposal },
+  input: {
+    readonly requestId: string;
+    readonly proposal: ValuationProposal;
+    readonly requester: ShownRequester;
+  },
 ): Effect.Effect<AcceptanceConfirmation> => {
   if (!isTerminalOutput(runtime.stderr)) {
     return Effect.succeed({
@@ -83,6 +88,7 @@ export const confirmValuationAcceptance = (
   return confirmRequestAcceptance(runtime, {
     requestId: input.requestId,
     proposal: input.proposal,
+    requester: input.requester,
     kind: 'one-screen',
     terms: [
       literal('Proposed valuation setting'),

@@ -17,6 +17,7 @@ import type {
 } from '../src/integration/curated-connections.js';
 import { registerStandingAuthorizationsCommands } from '../src/integration/curated-standing-authorizations.js';
 import { confirmStandingAuthorizationAcceptance } from '../src/integration/terms-confirmation.js';
+import { requesterOf } from '../src/integration/request-requester.js';
 import { literal } from '../src/integration/terminal-terms.js';
 import type { NoLimitField } from '../src/integration/no-limit-confirmation.js';
 import { record } from '../src/integration/curated-support.js';
@@ -35,6 +36,11 @@ import { PromptedTerminal } from './passphrase-terminal-harness.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import {
+  requestedByAgent,
+  requestedByAgentRow,
+  requestedByAgentRows,
+} from './request-requester-fixture.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -173,6 +179,7 @@ const createdRequest = (assignment: unknown) => ({
     recordVersion: 1,
     revisionDigest,
     decisionEpoch: 1,
+    requester: requestedByAgent,
     assignment,
   },
 });
@@ -817,6 +824,7 @@ const decideWorld = (document: unknown, sameTerms: unknown = null) =>
           recordVersion: 1,
           revisionDigest,
           decisionEpoch: 1,
+          requester: requestedByAgent,
           proposal: { kind: 'create_standing_authorization', document },
           assignment: assignedTo('human-1'),
         },
@@ -996,6 +1004,20 @@ describe('stendar requests decide refuses a standing authorization when no termi
 });
 
 describe('the standing authorization acceptance at a terminal', () => {
+  const reading = requesterOf(
+    {
+      id: 'request-1',
+      requester: {
+        revision: 'safe-principal-summary.v1',
+        kind: 'safe-principal-summary',
+        principalId: 'principal-1',
+        principalKind: 'agent',
+      },
+    },
+    { requestId: 'request-1', prompt: null },
+  );
+  if (reading.kind === 'invalid') throw new Error('the requester summary is valid');
+  const shownRequester = reading.requester;
   const accepting = async (input: {
     readonly terminal: ConnectionsInput | undefined;
     readonly stderrIsTTY: boolean;
@@ -1014,6 +1036,7 @@ describe('the standing authorization acceptance at a terminal', () => {
       confirmStandingAuthorizationAcceptance({
         requestId,
         proposal: { kind: 'create_standing_authorization', document: grantDocument },
+        requester: shownRequester,
         document: StandingAuthorizationDocumentWireSchema.parse(grantDocument),
         stderr,
         terminal: input.terminal,
@@ -1207,11 +1230,12 @@ describe('stendar requests decide permission interrupt for a standing authorizat
     expect(agentWrittenLines).toHaveLength(4);
     expect(agentWrittenLines.every((line) => line.length <= 80)).toBe(true);
     expect(lines).toContainEqual(matching.stringMatching(/^Account: "x+"\.\.\."x+"$/u));
-    expect(lines.slice(-6)).toEqual([
+    expect(lines.slice(-8)).toEqual([
       'Effect: "transfer"',
       'Subject: agent "agent-7"',
       'Workspace: "ws-main"',
       'Any agent with a shell on this OS account can use this standing authorization.',
+      ...requestedByAgentRows,
       'Accept this standing authorization? Type yes to continue: yes',
       '',
     ]);
@@ -1469,7 +1493,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain(
-      `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
+      `${agentShellLine}${requestedByAgentRow}\nAlso pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
     );
     expect(decided.calls.at(-1)?.operationId).toBe('authority.decision.accept');
   });
@@ -1509,7 +1533,7 @@ describe('stendar requests decide permission interrupt for a standing authorizat
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain(
-      `${agentShellLine}Also pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
+      `${agentShellLine}${requestedByAgentRow}\nAlso pending with the same terms: request "${pendingRequest}"\nStendar accepts only one of these requests while its grant stays active.\nAccept this standing authorization? Type yes to continue: `,
     );
     expect(decided.calls.map((call) => call.operationId)).toEqual([
       'authority.control-change.read',

@@ -317,6 +317,7 @@ code = proc.returncode if proc.returncode is not None else 1
 sys.stdout.buffer.write(b'CODE %d\\n' % (code if code >= 0 else 1))
 sys.stdout.buffer.write(base64.b64encode(b''.join(chunks)))
 `;
+import { requestedByAgent } from './request-requester-fixture.js';
 
 const capturePtyPassphrase = async (input: {
   readonly argv: readonly string[];
@@ -3507,6 +3508,7 @@ describe('a create-and-accept command whose accept answer is lost while the acce
         recordVersion: committed.includes(id) ? 2 : 1,
         revisionDigest: digest,
         decisionEpoch: 1,
+        requester: requestedByAgent,
         proposal: proposals.get(id),
         assignment: { version: 1, assignedHumanId: 'human_test', humanAuthorityEpoch: 1 },
       });
@@ -3701,6 +3703,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
             recordVersion: 1,
             revisionDigest: digest,
             decisionEpoch: 1,
+            requester: requestedByAgent,
             proposal: {
               kind: 'issue_credential',
               principalKind: 'agent',
@@ -4506,6 +4509,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       recordVersion: 3,
       revisionDigest: 'e'.repeat(64),
       decisionEpoch: 1,
+      requester: requestedByAgent,
       proposal: {
         kind: 'issue_credential',
         principalKind: 'agent',

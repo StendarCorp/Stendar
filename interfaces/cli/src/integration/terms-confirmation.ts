@@ -17,6 +17,7 @@ import {
   type CuratedRuntime,
   type RecordValue,
 } from './curated-support.js';
+import type { ShownRequester } from './request-requester.js';
 import {
   standingAuthorizationPermissionInterrupt,
   type PermissionInterruptRefusal,
@@ -26,6 +27,7 @@ import {
   joined,
   lines,
   literal,
+  screenBelow,
   type TermsText,
   type TerminalScreen,
 } from './terminal-terms.js';
@@ -179,14 +181,15 @@ const consentView = (
     case 'emergency-one-screen':
       return {
         tooSmall: 'emergency-terminal-too-small',
-        screensFor: (screen) => oneScreen([answerStep(shown.termsFor(screen))]),
+        screensFor: (screen) =>
+          oneScreen([answerStep(shown.termsFor(screenBelow(shown.disclosures, screen)))]),
       };
     case 'summary':
     case 'paged':
       return {
         tooSmall: shown.kind === 'summary' ? 'terminal-too-small' : 'page-terminal-too-small',
         screensFor: (screen) => {
-          const summary = shown.screensFor(screen);
+          const summary = shown.screensFor(screenBelow(shown.disclosures, screen));
           return summary === 'terminal-too-small' ? summary : summaryScreens(summary, answerStep);
         },
       };
@@ -279,10 +282,17 @@ export const refuseRequestAcceptance = (
 
 export const confirmRequestAcceptance = (
   runtime: TermsConfirmationRuntime,
-  shown: ShownConfirmation & { readonly requestId: string; readonly proposal: unknown },
+  shown: ShownConfirmation & {
+    readonly requestId: string;
+    readonly proposal: unknown;
+    readonly requester: ShownRequester;
+  },
 ): Effect.Effect<AcceptanceConfirmation> =>
   Effect.gen(function* () {
-    const confirmation = yield* confirmTerms(runtime, shown);
+    const confirmation = yield* confirmTerms(runtime, {
+      ...shown,
+      disclosures: [shown.requester.row, ...shown.disclosures],
+    });
     if (confirmation === 'confirmed') {
       return {
         kind: 'proceed',
@@ -316,6 +326,7 @@ export const confirmStandingAuthorizationAcceptance = (
   input: Omit<Parameters<typeof standingAuthorizationPermissionInterrupt>[0], 'expiryFilled'> & {
     readonly requestId: string;
     readonly proposal: unknown;
+    readonly requester: ShownRequester;
   },
 ): Effect.Effect<StandingAuthorizationAcceptance> => {
   const unavailable = unavailableTerminal(input.terminal, input.stderr);
@@ -323,7 +334,11 @@ export const confirmStandingAuthorizationAcceptance = (
     return Effect.succeed({ kind: 'unavailable', confirmation: unavailable });
   }
   return Effect.map(
-    standingAuthorizationPermissionInterrupt({ ...input, expiryFilled: false }),
+    standingAuthorizationPermissionInterrupt({
+      ...input,
+      notices: [input.requester.row, ...input.notices],
+      expiryFilled: false,
+    }),
     (interrupted): StandingAuthorizationAcceptance => {
       if (interrupted.kind === 'confirmed') {
         return {

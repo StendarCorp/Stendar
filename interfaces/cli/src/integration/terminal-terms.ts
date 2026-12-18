@@ -130,8 +130,23 @@ export const screenOf = (output: object): TerminalScreen => {
 const rowsOnScreen = (row: string, screen: TerminalScreen): number =>
   Math.floor(row.length / screen.columns) + 1;
 
+const rowsTaken = (rows: readonly string[], screen: TerminalScreen): number =>
+  rows.reduce((used, row) => used + rowsOnScreen(row, screen), 0);
+
 const fitsOnScreen = (rows: readonly string[], screen: TerminalScreen): boolean =>
-  rows.reduce((used, row) => used + rowsOnScreen(row, screen), 0) <= screen.rows;
+  rowsTaken(rows, screen) <= screen.rows;
+
+export const screenBelow = (
+  shownBelow: readonly TermsText[],
+  screen: TerminalScreen,
+): TerminalScreen => ({
+  rows: Math.max(
+    screen.rows -
+      shownBelow.reduce((used, text) => used + rowsTaken(text.split('\n'), screen) + 1, 0),
+    0,
+  ),
+  columns: screen.columns,
+});
 
 export const shownRow = (
   label: TermsText,

@@ -1121,7 +1121,7 @@ describe('change_capability_controls through the authority operations', () => {
       const published = target.registry.describe(
         OperationIdSchema.parse('authority.control-change.create'),
       );
-      expect(published?.contractVersion).toBe(3);
+      expect(published?.contractVersion).toBe(4);
       expect(JSON.stringify(published?.inputJsonSchema)).toContain(
         '"const":"change_capability_controls"',
       );
