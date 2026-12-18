@@ -176,7 +176,7 @@ The audit log on the agent's computer is only as safe as that computer. Export i
 stendar audit export
 ```
 
-The export lands in `~/stendar/state/audit-exports`, as a JSONL file and a signed evidence manifest. Copy both off the agent's computer. The copy records the log as it was when you exported it. A hostile agent could have changed the log, the export or the signing key before then, so the copy proves only that nothing changed after it left.
+The export lands in `~/stendar/state/audit-exports`, as a JSONL file and a signed evidence manifest. The result names that folder in `exportDirectory`. Copy both off the agent's computer. The copy records the log as it was when you exported it. A hostile agent could have changed the log, the export or the signing key before then, so the copy proves only that nothing changed after it left.
 
 ## Worked example: Grok Bot
 

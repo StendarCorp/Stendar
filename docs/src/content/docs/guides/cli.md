@@ -228,11 +228,13 @@ stendar audit export
 
 `stendar audit read` reads one page of audit records. A control-change record's `actorId` names the human, agent or automation that created, routed, withdrew or decided the request, and is `null` when the request expired. `--limit` accepts 1 to 50 and defaults to 50. Any other limit exits `2` before the command connects. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it and expires after ten minutes.
 
+The local audit chain also holds records outside your workspace, such as the daemon's route changes and the authority copy of each control-change step. A page for a person carries `withheldRecords`, the number of those records it passed over. Across every page, the records shown plus each page's `withheldRecords` add up to the `checkedRecords` that `stendar audit verify` reports, unless new records arrived in between. A page for an agent credential shows only that agent's records and carries no count, because a count would tell the agent how much other callers did.
+
 `stendar audit export` writes a derived JSONL file, a signed JSON manifest, and an Ed25519 public key in PEM format. The local audit chain remains authoritative.
 
 ### Verify an export offline
 
-The export result lists the filenames in `manifestReference`, `publicKeyReference`, and `exportFileReference`. Find those files in `audit-exports` under your [state directory](/getting-started/installation/#what-the-install-writes).
+The export result names the folder it wrote to in `exportDirectory`, which is `audit-exports` under your [state directory](/getting-started/installation/#what-the-install-writes), and the files in `manifestReference`, `publicKeyReference`, and `exportFileReference`. `recordCount` is the number of records in the export file. `withheldRecords` is the number of chain records outside your workspace that the export left out. The two add up to the ordinal of the manifest's `auditHead`.
 
 On a [system install](/getting-started/installation/#a-headless-linux-server), the `stendar` service account owns `/var/lib/stendar/audit-exports`. Ask the system administrator for copies of your three export files that you can read.
 
