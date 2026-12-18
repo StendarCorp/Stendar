@@ -17,7 +17,12 @@ import { checkPlans } from './review-coverage-plans.ts';
 import type { ReviewDecision } from './review-decision.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
-import { compareRecords, type Candidate, type ReviewRecord } from './review-run.ts';
+import {
+  compareRecords,
+  UnconfirmedHistory,
+  type Candidate,
+  type ReviewRecord,
+} from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export type Context = {
@@ -29,6 +34,14 @@ export type Context = {
   readonly base: string;
   readonly candidate: Candidate | undefined;
 };
+
+export class JudgmentStop extends Error {
+  readonly kind: 'changed' | 'mismatch';
+  constructor(kind: 'changed' | 'mismatch', message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
 
 export type JudgedState = {
   readonly head: string;
@@ -47,23 +60,25 @@ export function confirmJudged(
   if (current.merged)
     throw new Error('The PR merged during the review policy checks. Its coverage cannot be judged');
   if (current.head !== judged.head)
-    throw new Error(
+    throw new JudgmentStop(
+      'mismatch',
       `The PR moved from ${judged.head} to ${current.head} during the review policy checks`,
     );
   if (judged.main !== undefined && current.main !== judged.main)
-    throw new Error('Main moved during review policy checks');
+    throw new JudgmentStop('mismatch', 'Main moved during review policy checks');
   const change = compareRecords(judged.record, current.record);
   if (change.kind === 'unconfirmed')
-    throw new Error(
+    throw new UnconfirmedHistory(
       `Review history could not be confirmed again during the review policy checks: ${change.fact}`,
     );
   if (change.kind === 'later')
-    throw new Error(
+    throw new JudgmentStop(
+      'changed',
       'Review decision changed during comparison. A new decision, including a hold, needs a new judgment',
     );
   if (authorization === undefined) return;
   if (current.emergency !== authorization.run)
-    throw new Error('Emergency exception changed during comparison');
+    throw new JudgmentStop('changed', 'Emergency exception changed during comparison');
   requireUnexpired(authorization, now);
 }
 
@@ -144,10 +159,13 @@ function evaluate(
     authorization = verifyEmergency({ repo, pullRequest, policy, cwd });
     requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
   } catch (error) {
-    throw new Error(
-      `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`,
-      { cause: error },
-    );
+    const message = `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`;
+    const unread =
+      error instanceof UnconfirmedHistory ||
+      error instanceof SyntaxError ||
+      (error instanceof Error && 'stderr' in error);
+    if (unread) throw new UnconfirmedHistory(message, { cause: error });
+    throw new Error(message, { cause: error });
   }
   return {
     record: review.seen,
@@ -210,7 +228,8 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   );
   if ('failure' in last.evidence) throw last.evidence.failure;
   if (!isDeepStrictEqual(last.evidence.again, judged))
-    throw new Error(
+    throw new JudgmentStop(
+      'changed',
       'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
     );
   return { evaluation: judged, count, needsFixProof };

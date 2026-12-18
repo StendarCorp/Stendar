@@ -12,6 +12,7 @@ import {
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
+import { UnconfirmedHistory } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const history = (repo: string) =>
@@ -21,7 +22,8 @@ export class NoEmergency extends Error {}
 
 export function newestEmergencyRun(repo: string, pullRequest: number): unknown {
   const runs = fieldOf(githubJson(history(repo)), 'workflow_runs');
-  if (!Array.isArray(runs)) throw new Error('Could not read emergency exception history');
+  if (!Array.isArray(runs))
+    throw new UnconfirmedHistory('Could not read emergency exception history');
   const matching: unknown[] = runs.filter(
     (run: unknown) => fieldOf(run, 'display_title') === emergencyTitle(pullRequest),
   );
@@ -32,7 +34,7 @@ export function newestEmergencyRun(repo: string, pullRequest: number): unknown {
     ) ||
     new Set(numbers).size !== numbers.length
   )
-    throw new Error('Ambiguous emergency exception history');
+    throw new UnconfirmedHistory('Ambiguous emergency exception history');
   const [run] = matching.toSorted(
     (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
   );

@@ -130,7 +130,7 @@ jobs:
 
   enqueue:
     needs: [admit, gate]
-    if: "!cancelled() && github.ref == 'refs/heads/main' && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'"
+    if: "!cancelled() && github.ref == 'refs/heads/main' && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'"
     name: Queue the reviewed head
     runs-on: ubuntu-24.04
     environment: merge-queue
