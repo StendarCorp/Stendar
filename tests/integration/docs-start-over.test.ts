@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encryptedCustodyFilePath } from '../../control/src/lifecycle/installation-layout.ts';
+import { encryptedCustodyFilePath } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { readDocsPage } from './docs-pages.ts';

@@ -18,6 +18,7 @@
       "tests/integration/built-process-lifecycle.test.ts",
       "tests/integration/decision-material-renderers.test.ts",
       "tests/integration/docs-mcp-tools.test.ts",
+      "tests/integration/docs-start-over.test.ts",
       "tests/integration/doctor-cause-rows.test.ts",
       "tests/integration/log-redaction-secret-shapes.test.ts",
       "tests/integration/mcp-setup-default-scopes.test.ts",
