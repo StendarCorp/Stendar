@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -25,6 +26,10 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const runnerSourcePath = '/etc/apt/sources.list.d/ubuntu.sources';
 const packages = ['libsecret-1-0', 'libsecret-1-dev', 'pkg-config'];
 const index = '/dists/fixture/main/binary-amd64/Packages';
+const firstPackage = `/pool/main/${packages[0] ?? ''}_`;
+const devPackage = `/pool/main/${packages[1] ?? ''}_`;
+const pacedGapMs = 3000;
+const trickleGapMs = 2000;
 const failure =
   'Could not acquire verifier native dependencies from the runner mirror or the Ubuntu archive.';
 
@@ -34,24 +39,31 @@ const toolsPresent =
   process.platform === 'linux' && ['apt-get', 'gpg', 'gpgconf', 'timeout'].every(available);
 
 const fakeSudo = `#!/usr/bin/env node
-const { appendFileSync, rmSync } = require('node:fs');
-const { dirname } = require('node:path');
+const { appendFileSync, readFileSync, readdirSync, rmSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const { dirname, join } = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
 if (args[0] === '-n') args.shift();
 const apt = args.indexOf('apt-get');
 const command = apt === -1 ? args : args.slice(apt + 1).filter((arg, i, all) => arg !== '-o' && all[i - 1] !== '-o');
+const seen = readFileSync(process.env.REQUEST_LOG, 'utf8').split('\\n').filter(Boolean).length;
+const archivesOption = args.find((arg) => arg.startsWith('Dir::Cache::Archives='));
+const archivesAt = (directory) => readdirSync(directory).filter((name) => name.endsWith('.deb')).sort()
+  .map((name) => [name, createHash('sha256').update(readFileSync(join(directory, name))).digest('hex')]);
 if (args[0] === 'rm' && args[1] === '-rf' && args[2] === '--' && dirname(args[3]) === process.env.TMPDIR) {
   rmSync(args[3], { recursive: true, force: true });
 } else {
-  appendFileSync(process.env.SUDO_CALLS, JSON.stringify({ deadline: apt === -1 ? null : args.slice(0, apt), command }) + '\\n');
+  const offline = args.includes('--no-download');
+  const archives = offline && archivesOption ? archivesAt(archivesOption.slice('Dir::Cache::Archives='.length)) : null;
+  appendFileSync(process.env.SUDO_CALLS, JSON.stringify({ deadline: apt === -1 ? null : args.slice(0, apt), command, seen, archives }) + '\\n');
   if (apt === -1) process.exitCode = 1;
-  else if (!args.includes('--no-download')) process.exitCode = spawnSync(args[0], args.slice(1), { stdio: 'inherit' }).status ?? 1;
+  else if (!offline) process.exitCode = spawnSync(args[0], args.slice(1), { stdio: 'inherit' }).status ?? 1;
 }
 `;
 
-type Outcome = 'ok' | 'mismatch' | 'unavailable';
+type Outcome = 'ok' | 'mismatch' | 'unavailable' | 'paced' | 'trickle';
 type Behaviour = (path: string, attempt: number) => Outcome;
 interface Mirror {
   readonly uri: string;
@@ -64,7 +76,20 @@ interface Request {
   readonly outcome: Outcome;
 }
 
-const fixture = { directory: '', keyring: '', aptConfig: '' };
+interface Call {
+  readonly deadline: string[] | null;
+  readonly command: string[];
+  readonly seen: number;
+  readonly archives: [string, string][] | null;
+}
+
+const fixture = {
+  directory: '',
+  keyring: '',
+  aptConfig: '',
+  requestLog: '',
+  archives: [] as [string, string][],
+};
 const requests: Request[] = [];
 const mirrors: Mirror[] = [];
 const servers: ReturnType<typeof createServer>[] = [];
@@ -87,6 +112,10 @@ function buildSignedRepository(directory: string) {
     const filename = `pool/main/${name}_1.0_amd64.deb`;
     const body = Buffer.from(`fixture archive for ${name}\n`);
     writeFileSync(join(repository, filename), body);
+    fixture.archives.push([
+      `${name}_1.0_amd64.deb`,
+      createHash('sha256').update(body).digest('hex'),
+    ]);
     return [
       `Package: ${name}`,
       'Version: 1.0',
@@ -152,8 +181,13 @@ function serveMirror(repository: string): Promise<Mirror> {
     }
     const outcome = mirror.behaviour(path, attempt);
     requests.push({ mirror: mirror.uri, path, outcome });
+    appendFileSync(fixture.requestLog, `${path}\n`);
     if (outcome === 'unavailable') {
       response.writeHead(503).end();
+      return;
+    }
+    if (outcome === 'paced' || outcome === 'trickle') {
+      servePaced(response, body, outcome);
       return;
     }
     const served = outcome === 'mismatch' ? Buffer.concat([body, Buffer.from('\n')]) : body;
@@ -166,6 +200,35 @@ function serveMirror(repository: string): Promise<Mirror> {
       resolve(mirror);
     });
   });
+}
+
+function servePaced(response: ServerResponse, body: Buffer, outcome: 'paced' | 'trickle') {
+  const third = Math.ceil(body.length / 3);
+  const pieces =
+    outcome === 'paced'
+      ? [body.subarray(0, third), body.subarray(third, 2 * third), body.subarray(2 * third)]
+      : [...body.subarray(0, body.length - 1)].map((byte) => Buffer.from([byte]));
+  response.writeHead(200, { 'Content-Length': String(body.length) });
+  let next = 0;
+  const send = () => {
+    const piece = pieces[next];
+    next += 1;
+    if (piece === undefined) {
+      clearInterval(timer);
+      return;
+    }
+    if (outcome === 'paced' && next === pieces.length) {
+      clearInterval(timer);
+      response.end(piece);
+      return;
+    }
+    response.write(piece);
+  };
+  const timer = setInterval(send, outcome === 'paced' ? pacedGapMs : trickleGapMs);
+  response.on('close', () => {
+    clearInterval(timer);
+  });
+  send();
 }
 
 function nativeSetup(): string {
@@ -197,6 +260,8 @@ async function runNativeSetup(behaviours: readonly [Behaviour, Behaviour], uri?:
   requests.length = 0;
   const run = mkdtempSync(join(fixture.directory, 'run-'));
   chmodSync(run, 0o755);
+  fixture.requestLog = join(run, 'requests.log');
+  writeFileSync(fixture.requestLog, '');
   const scratch = join(run, 'scratch');
   const bin = join(run, 'bin');
   mkdirSync(scratch);
@@ -220,6 +285,7 @@ async function runNativeSetup(behaviours: readonly [Behaviour, Behaviour], uri?:
         TMPDIR: scratch,
         TEST_UBUNTU_SOURCES: sourcesPath,
         SUDO_CALLS: calls,
+        REQUEST_LOG: fixture.requestLog,
         APT_CONFIG: fixture.aptConfig,
       },
     },
@@ -232,17 +298,22 @@ async function runNativeSetup(behaviours: readonly [Behaviour, Behaviour], uri?:
   const status = await new Promise<number | null>((resolve) => {
     child.on('close', resolve);
   });
+  const recorded = readFileSync(calls, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Call);
+  const observed = [...requests];
   return {
     status,
     stderr,
     preferred: preferred.uri,
     other: other.uri,
-    calls: readFileSync(calls, 'utf8')
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { deadline: string[] | null; command: string[] }),
-    requests: [...requests],
+    calls: recorded.map(({ deadline, command }) => ({ deadline, command })),
+    during: (call: number) =>
+      observed.slice(recorded[call]?.seen ?? 0, recorded[call + 1]?.seen ?? observed.length),
+    archivesAtInstall: recorded.find((call) => call.archives !== null)?.archives ?? null,
+    requests: observed,
     sourcesUnchanged: readFileSync(sourcesPath, 'utf8') === sources,
     scratch: readdirSync(scratch),
   };
@@ -267,6 +338,8 @@ const firstTime =
     requested.startsWith(path) && attempt === 1 ? outcome : 'ok';
 const served = (run: { requests: readonly Request[] }, path: string) =>
   run.requests.filter((request) => request.path.startsWith(path));
+const pool = (requests: readonly Request[]) =>
+  requests.filter((request) => request.path.startsWith('/pool/'));
 
 describe('source verifier native dependencies', () => {
   beforeAll(async () => {
@@ -342,6 +415,7 @@ describe('source verifier native dependencies', () => {
       [run.other, 'ok'],
     ]);
     expect(run.calls).toEqual([update, update, download, install]);
+    expect(served({ requests: run.during(1) }, index)[0]?.mirror).toBe(run.other);
   });
 
   it('downloads again with the next mirror first without refetching indexes', async (context) => {
@@ -357,15 +431,73 @@ describe('source verifier native dependencies', () => {
     expect(run.status, run.stderr).toBe(0);
     expect(run.stderr).toContain(`Retrying with ${run.other} first.`);
     expect(served(run, '/dists/fixture/InRelease')).toHaveLength(1);
-    expect(served(run, '/pool/').filter((request) => request.outcome === 'ok')).toHaveLength(
-      packages.length,
-    );
-    expect(
-      served(run, '/pool/').every(
-        (request) => request.mirror === run.other || request.outcome !== 'ok',
-      ),
-    ).toBe(true);
     expect(run.calls).toEqual([update, download, download, install]);
+    const retried = pool(run.during(2));
+    expect(retried[0]?.mirror).toBe(run.other);
+    expect(retried.map((request) => [request.mirror, request.outcome])).toEqual(
+      packages.map(() => [run.other, 'ok']),
+    );
+    expect(run.archivesAtInstall).toEqual(fixture.archives);
+  });
+
+  it('waits for a slow mirror that keeps delivering within its deadline', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: toolsPresent,
+      reason: 'the prerequisite step runs APT on the Linux runner',
+    });
+    const run = await runNativeSetup([always('paced', firstPackage), always('ok')]);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).not.toContain('Retrying');
+    expect(run.calls).toEqual([update, download, install]);
+    expect(pool(run.requests).map((request) => [request.mirror, request.outcome])).toEqual([
+      [run.preferred, 'paced'],
+      [run.preferred, 'ok'],
+      [run.preferred, 'ok'],
+    ]);
+    expect(run.archivesAtInstall).toEqual(fixture.archives);
+  });
+
+  it('moves to the next mirror when a download outruns its deadline', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: toolsPresent,
+      reason: 'the prerequisite step runs APT on the Linux runner',
+    });
+    const run = await runNativeSetup([always('trickle', firstPackage), always('ok')]);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain(`Retrying with ${run.other} first.`);
+    expect(run.calls).toEqual([update, download, download, install]);
+    const first = pool(run.during(1))[0];
+    expect([first?.mirror, first?.outcome]).toEqual([run.preferred, 'trickle']);
+    expect(first?.path.startsWith(firstPackage)).toBe(true);
+    const retried = pool(run.during(2));
+    expect(retried[0]?.mirror).toBe(run.other);
+    expect(retried.every((request) => request.mirror === run.other)).toBe(true);
+    expect(run.archivesAtInstall).toEqual(fixture.archives);
+    expect(run.scratch).toEqual([]);
+  }, 60000);
+
+  it('fails without installing when one package stays unavailable on every mirror', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: toolsPresent,
+      reason: 'the prerequisite step runs APT on the Linux runner',
+    });
+    const run = await runNativeSetup([
+      always('unavailable', devPackage),
+      always('unavailable', devPackage),
+    ]);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(failure);
+    expect(run.calls).toEqual([update, download, download]);
+    expect(pool(run.requests).filter((request) => request.outcome === 'ok')).not.toEqual([]);
+    expect(served(run, devPackage).every((request) => request.outcome === 'unavailable')).toBe(
+      true,
+    );
+    expect(run.archivesAtInstall).toBeNull();
+    expect(run.sourcesUnchanged).toBe(true);
+    expect(run.scratch).toEqual([]);
   });
 
   it('fails without installing when every mirror stays unavailable', async (context) => {
