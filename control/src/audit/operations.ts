@@ -152,7 +152,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
     contract: {
       operationId: OperationIdSchema.parse(AUDIT_READ_OPERATION),
       owner: 'control.audit',
-      contractVersion: 1,
+      contractVersion: 2,
       description: 'Read disclosed audit records for the verified principal',
       input: z
         .object({
@@ -322,7 +322,7 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
     contract: {
       operationId: OperationIdSchema.parse(AUDIT_EXPORT_OPERATION),
       owner: 'control.audit',
-      contractVersion: 1,
+      contractVersion: 2,
       description: 'Write a signed audit export and return file references',
       input: z.object({}).strict(),
       output: z.discriminatedUnion('kind', [
