@@ -644,9 +644,9 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       QUEUE_HEAD: '${{ inputs.head }}',
     };
     const enqueueStep = (run = enqueueRun): Step => ({ name: 'Enqueue', env: queueEnv, run });
-    const sameAttempt = `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`;
+    const sameAttempt = `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`;
     const differs = (path: string) =>
-      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate asks for entry, on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
+      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
     const admitDiffers = (path: string) =>
       `merge-queue.yml jobs.admit${path} differs from the one admit job this check allows; the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget`;
     const gateDiffers = (path: string) =>
@@ -803,6 +803,13 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
         'no check of the gate',
         {
           if: `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt`,
+        },
+        '.if',
+      ],
+      [
+        'an entry request from a gate that did not succeed',
+        {
+          if: `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`,
         },
         '.if',
       ],

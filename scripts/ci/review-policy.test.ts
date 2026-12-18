@@ -11,6 +11,7 @@ import {
 } from './review-policy-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
 import { confirmJudged, type JudgedState } from './review-judgment.ts';
+import { UnconfirmedHistory } from './review-run.ts';
 
 const hour = 60 * 60 * 1000;
 const issued = Date.parse('2026-03-02T10:00:00Z');
@@ -419,6 +420,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       `Review history could not be confirmed again during the review policy checks: ${fact}`,
     );
     expect(stop).not.toThrow('Review decision changed');
+    expect(stop).toThrow(UnconfirmedHistory);
   });
 
   it('still reports a decision recorded after the one it judged as a new decision', () => {

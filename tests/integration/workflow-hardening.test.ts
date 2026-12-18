@@ -1939,7 +1939,7 @@ describe('nightly and stable release contracts', () => {
     expect(jobs.enqueue?.needs).toEqual(['admit', 'gate']);
     expect(jobs.admit?.outputs?.['run-attempt']).toBe('${{ github.run_attempt }}');
     expect(jobs.enqueue?.if).toBe(
-      `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`,
+      `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
     );
     expect(jobs.enqueue?.environment).toBe('merge-queue');
     expect(jobs.enqueue?.steps?.at(-1)?.env?.QUEUE_PULL_REQUEST_ID).toBe(
@@ -2118,6 +2118,28 @@ describe('nightly and stable release contracts', () => {
       unknown.enforce('on');
       unknown.decide('primary-ready');
       expect(notReady(unknown.handoff())).toContain('review-enforcement.json');
+
+      for (const [label, history] of [
+        ['unreadable exception history', 'not json'],
+        ['exception history without runs', { total_count: 1 }],
+        [
+          'ambiguous exception history',
+          {
+            workflow_runs: [1, 2].map(() => ({
+              display_title: 'Emergency review for PR 7',
+              run_number: 9,
+            })),
+          },
+        ],
+      ] as const) {
+        const unread = enforced();
+        unread.api(unread.emergencyHistory, history);
+        const summary = notReady(unread.handoff());
+        expect(summary, label).toContain('by hand before recording anything');
+        expect(summary, label).not.toContain('record its actual decision');
+        expect(summary, label).not.toContain('Do not record another decision');
+        expect(refused(unread.admission()), label).not.toContain(exception);
+      }
     },
   );
 
@@ -2157,9 +2179,47 @@ describe('nightly and stable release contracts', () => {
       });
       expect(jobs.enqueue?.needs).toEqual(['admit', 'gate']);
       expect(jobs.enqueue?.if).toBe(
-        `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`,
+        `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
       );
       expect(jobs.enqueue?.permissions).toEqual({});
+      function runs(condition: unknown, context: Record<string, string>) {
+        assert(typeof condition === 'string');
+        return condition.split(' && ').every((term) => {
+          if (term === '!cancelled()') return context['cancelled'] !== 'true';
+          const sides = term.split(' == ');
+          assert(sides.length === 2, term);
+          const [left, right] = sides.map((side) => {
+            const literal = /^'(.*)'$/.exec(side);
+            if (literal) return literal[1];
+            const value = context[side];
+            assert(value !== undefined, side);
+            return value;
+          });
+          return left === right;
+        });
+      }
+      const settled = {
+        cancelled: 'false',
+        'github.ref': 'refs/heads/main',
+        'github.run_attempt': '1',
+        'needs.admit.result': 'success',
+        'needs.admit.outputs.run-attempt': '1',
+      };
+      for (const judge of ['success', 'failure', 'cancelled', 'skipped'])
+        expect(
+          runs(gateJob?.if, { ...settled, 'needs.judge-review.result': judge }),
+          `gate after a judge that ended ${judge}`,
+        ).toBe(true);
+      for (const gate of ['success', 'failure', 'cancelled', 'skipped'])
+        for (const entry of ['true', 'false', ''])
+          expect(
+            runs(jobs.enqueue?.if, {
+              ...settled,
+              'needs.gate.result': gate,
+              'needs.gate.outputs.enqueue': entry,
+            }),
+            `enqueue after a gate that ended ${gate} with entry '${entry}'`,
+          ).toBe(gate === 'success' && entry === 'true');
       const policy = readYaml(
         workflow(reviewPolicyWorkflow),
         Schema.Struct({
