@@ -36,12 +36,25 @@ export type Context = {
 };
 
 export class JudgmentStop extends Error {
-  readonly kind: 'changed' | 'mismatch';
-  constructor(kind: 'changed' | 'mismatch', message: string) {
-    super(message);
+  readonly kind: 'unconfirmed' | 'changed' | 'mismatch';
+  constructor(kind: JudgmentStop['kind'], message: string, options?: ErrorOptions) {
+    super(message, options);
     this.kind = kind;
   }
 }
+
+const unread = (error: unknown) => error instanceof Error && 'stderr' in error;
+
+function confirmed<Evidence>(read: () => Evidence): Evidence {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof JudgmentStop || unread(error) || !(error instanceof Error)) throw error;
+    throw new JudgmentStop('unconfirmed', error.message, { cause: error });
+  }
+}
+
+const again = 'could not be confirmed again during the review policy checks';
 
 export type JudgedState = {
   readonly head: string;
@@ -68,23 +81,30 @@ export function confirmJudged(
     throw new JudgmentStop('mismatch', 'Main moved during review policy checks');
   const change = compareRecords(judged.record, current.record);
   if (change.kind === 'unconfirmed')
-    throw new UnconfirmedHistory(
-      `Review history could not be confirmed again during the review policy checks: ${change.fact}`,
-    );
+    throw new JudgmentStop('unconfirmed', `Review history ${again}: ${change.fact}`);
   if (change.kind === 'later')
     throw new JudgmentStop(
       'changed',
       'Review decision changed during comparison. A new decision, including a hold, needs a new judgment',
     );
   if (authorization === undefined) return;
-  if (current.emergency !== authorization.run)
+  const { emergency } = current;
+  if (emergency !== undefined && emergency > authorization.run)
     throw new JudgmentStop('changed', 'Emergency exception changed during comparison');
+  if (emergency !== authorization.run)
+    throw new JudgmentStop(
+      'unconfirmed',
+      `Emergency exception history ${again}: it lists ${emergency === undefined ? 'no exception' : `exception run ${emergency}`} where it listed exception run ${authorization.run}`,
+    );
   requireUnexpired(authorization, now);
 }
 
 function latestEmergencyId(repo: string, pullRequest: number) {
   try {
-    return Number(fieldOf(newestEmergencyRun(repo, pullRequest), 'id'));
+    const id = fieldOf(newestEmergencyRun(repo, pullRequest), 'id');
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)
+      throw new UnconfirmedHistory('Emergency exception history lists a run without a valid id');
+    return id;
   } catch (error) {
     if (error instanceof NoEmergency) return undefined;
     throw error;
@@ -99,7 +119,7 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
       seen,
       reason: `No review decision is recorded for PR ${pullRequest}`,
     } as const;
-  const record = readDecision(repo, pullRequest, seen);
+  const record = confirmed(() => readDecision(repo, pullRequest, seen));
   const { decision } = record;
   if (decision.verdict === 'hold')
     throw new Error(
@@ -160,11 +180,9 @@ function evaluate(
     requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
   } catch (error) {
     const message = `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`;
-    const unread =
-      error instanceof UnconfirmedHistory ||
-      error instanceof SyntaxError ||
-      (error instanceof Error && 'stderr' in error);
-    if (unread) throw new UnconfirmedHistory(message, { cause: error });
+    const unconfirmed =
+      error instanceof UnconfirmedHistory || error instanceof SyntaxError || unread(error);
+    if (unconfirmed) throw new JudgmentStop('unconfirmed', message, { cause: error });
     throw new Error(message, { cause: error });
   }
   return {
@@ -186,7 +204,11 @@ function evaluate(
 export async function judgeCoverage(context: Context, live: LiveComparison, openedAt: string) {
   const { repo, pullRequest, head, base, candidate } = context;
   const first = readEvidence(() =>
-    evaluate(context, live, observedRecord(repo, pullRequest, openedAt)),
+    evaluate(
+      context,
+      live,
+      confirmed(() => observedRecord(repo, pullRequest, openedAt)),
+    ),
   );
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
@@ -199,14 +221,14 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
   const last = readEvidence(() => {
-    const now = readLiveComparison(repo, pullRequest);
-    const record = observedRecord(repo, pullRequest, openedAt);
+    const now = confirmed(() => readLiveComparison(repo, pullRequest));
+    const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const current: JudgedState = {
       head: now.head,
       merged: now.merged,
       main: now.main,
       record,
-      emergency: authorization ? latestEmergencyId(repo, pullRequest) : undefined,
+      emergency: authorization ? confirmed(() => latestEmergencyId(repo, pullRequest)) : undefined,
     };
     try {
       return { current, again: evaluate(context, now, record) };
@@ -226,10 +248,17 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
     authorization,
     last.at,
   );
-  if ('failure' in last.evidence) throw last.evidence.failure;
+  if ('failure' in last.evidence) {
+    const { failure } = last.evidence;
+    const confirmedStop = failure instanceof JudgmentStop && failure.kind !== 'unconfirmed';
+    if (confirmedStop || unread(failure) || !(failure instanceof Error)) throw failure;
+    throw new JudgmentStop('unconfirmed', `Review evidence ${again}: ${failure.message}`, {
+      cause: failure,
+    });
+  }
   if (!isDeepStrictEqual(last.evidence.again, judged))
     throw new JudgmentStop(
-      'changed',
+      'unconfirmed',
       'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
     );
   return { evaluation: judged, count, needsFixProof };
