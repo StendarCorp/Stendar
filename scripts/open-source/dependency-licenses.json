@@ -204,10 +204,6 @@
   "@ctrl/tinycolor@4.2.0": {
     "license": "MIT"
   },
-  "@emnapi/runtime@1.11.3": {
-    "license": "MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
   "@esbuild/aix-ppc64@0.28.1": {
     "license": "MIT",
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
@@ -334,10 +330,6 @@
     "license": "Apache-2.0",
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
   },
-  "@img/sharp-freebsd-wasm32@0.35.5": {
-    "license": "Apache-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
   "@img/sharp-libvips-darwin-arm64@1.3.4": {
     "license": "LGPL-3.0-or-later",
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
@@ -405,14 +397,6 @@
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
   },
   "@img/sharp-linuxmusl-x64@0.35.5": {
-    "license": "Apache-2.0",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@img/sharp-wasm32@0.35.5": {
-    "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
-    "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
-  },
-  "@img/sharp-webcontainers-wasm32@0.35.5": {
     "license": "Apache-2.0",
     "note": "Not installed on linux-x64; licence read from the npm registry manifest for this version"
   },
@@ -1798,9 +1782,6 @@
   },
   "trough@2.2.0": {
     "license": "MIT"
-  },
-  "tslib@2.8.1": {
-    "license": "0BSD"
   },
   "tsx@4.22.4": {
     "license": "MIT"
