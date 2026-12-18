@@ -4,6 +4,7 @@ import {
   type VerifiedPrincipalContext,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
+import { fixedDoctorClock } from '../../../../tests/fixtures/doctor-clock.js';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { RelayUrlSchema, type RelayStatusView } from '@stendar/control/authority/messaging';
 import {
@@ -55,6 +56,7 @@ const reportFor = async (
   principal: VerifiedPrincipalContext = human,
 ) => {
   const operation = makeDoctorReadOperation({
+    clock: fixedDoctorClock,
     sources: [
       makeDoctorApprovalRoutePart({
         systemInstall: setting.systemInstall ?? true,
