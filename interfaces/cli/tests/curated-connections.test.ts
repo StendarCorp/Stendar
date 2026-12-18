@@ -2054,6 +2054,14 @@ describe('stendar connections requests and decline', () => {
     kind: 'operation-unavailable',
     operationId: 'connections.enrollment-request.decline',
   };
+  const declineBlocker = {
+    revision: 'blocker.v1',
+    kind: 'blocker',
+    code: 'CAPABILITY_UNAVAILABLE',
+    retryable: false,
+    message: 'capability family connections is unavailable until M3',
+  };
+  const declineBlocked = { ...declineUnavailable, restoringUnit: 'M3', blocker: declineBlocker };
 
   it.each(['idempotency_conflict', 'clock_uncertain', 'unknown', 'not_pending'])(
     'prints a %s refusal of the decline as a failure and exits 2',
@@ -2071,6 +2079,16 @@ describe('stendar connections requests and decline', () => {
 
   it.each([
     { name: 'an unavailable decline operation', response: declineUnavailable, stderr: '' },
+    {
+      name: 'an unavailable decline operation with its restoring unit and blocker',
+      response: declineBlocked,
+      stderr: '',
+    },
+    {
+      name: 'an unavailable decline operation with no restoring unit or blocker',
+      response: { ...declineUnavailable, restoringUnit: null, blocker: null },
+      stderr: '',
+    },
     {
       name: 'an invocation rejection',
       response: declineInvocationRejected,
@@ -2139,6 +2157,30 @@ describe('stendar connections requests and decline', () => {
     {
       name: 'an unavailable result for another operation',
       response: { ...declineUnavailable, operationId: 'connections.enrollment-request.claim' },
+    },
+    {
+      name: 'an unavailable result with a restoring unit and no blocker',
+      response: { ...declineUnavailable, restoringUnit: 'M3' },
+    },
+    {
+      name: 'an unavailable result with a blocker and no restoring unit',
+      response: { ...declineUnavailable, blocker: declineBlocker },
+    },
+    {
+      name: 'an unavailable result with an invalid restoring unit',
+      response: { ...declineBlocked, restoringUnit: 'soon' },
+    },
+    {
+      name: 'an unavailable result with an incomplete blocker',
+      response: { ...declineBlocked, blocker: { ...declineBlocker, message: undefined } },
+    },
+    {
+      name: 'an unavailable result with an unexpected blocker field',
+      response: { ...declineBlocked, blocker: { ...declineBlocker, note: 'extra' } },
+    },
+    {
+      name: 'an unavailable result with an unexpected field',
+      response: { ...declineBlocked, note: 'extra' },
     },
     {
       name: 'an invocation rejection that breaks the envelope',
