@@ -1117,6 +1117,10 @@
                 "reason": "writes an unlock descriptor in timed pieces and bounds the child"
               },
               {
+                "path": "scripts/ci/verifier-native-dependencies.test.ts",
+                "reason": "serves a fixture mirror slowly and trickles a download past the native setup's real APT deadline"
+              },
+              {
                 "path": "scripts/security/forbidden-paths.test.ts",
                 "reason": "writes stdin after the checker starts reading an empty pipe"
               },
