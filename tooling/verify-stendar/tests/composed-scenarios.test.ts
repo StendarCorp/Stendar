@@ -22,6 +22,7 @@ import {
   applyRejectionFailures,
   checkCredentialReceipt,
   rejectedDecisionFailures,
+  requesterShownBeforeAccept,
   termsShownBeforeAccept,
   waitThroughHumanDecision,
 } from '../src/scenarios/request-decision.js';
@@ -446,6 +447,7 @@ describe('verify-stendar composed scenarios', () => {
         addedScopeWorks: false,
         acceptExitCode: 1,
         termsShown: false,
+        requesterShown: false,
       }),
     ).toEqual([
       'human request list did not contain the pending request',
@@ -456,6 +458,7 @@ describe('verify-stendar composed scenarios', () => {
       'accepted scope was not available to the credential',
       'requests decide --accept exited 1',
       'the scope terms were not shown before the accept prompt',
+      'the requesting agent was not named before the accept prompt',
     ]);
   });
 
@@ -473,6 +476,7 @@ describe('verify-stendar composed scenarios', () => {
         addedScopeWorks: true,
         acceptExitCode: 0,
         termsShown: true,
+        requesterShown: true,
       }),
     ).toEqual([]);
   });
@@ -491,6 +495,7 @@ describe('verify-stendar composed scenarios', () => {
         addedScopeWorks: true,
         acceptExitCode: 0,
         termsShown: true,
+        requesterShown: true,
       }),
     ).toEqual([]);
   });
@@ -509,6 +514,7 @@ describe('verify-stendar composed scenarios', () => {
         addedScopeWorks: true,
         acceptExitCode: 0,
         termsShown: true,
+        requesterShown: true,
       }),
     ).toEqual(['wait did not advance the request version']);
   });
@@ -797,6 +803,45 @@ describe('verify-stendar request-decision human acceptance at a terminal', () =>
   ])('counts the terms as shown only when %s', (_case, transcript, shown) => {
     expect(termsShownBeforeAccept(transcript, ['audit:read', 'audit:verify'])).toBe(shown);
   });
+
+  const requester = {
+    kind: 'agent',
+    id: 'nhp_4f0c2a9e7b13d58c6e21a0f9b7d4c3e2',
+    name: 'Verifier scope requester',
+  };
+  const requesterRows =
+    'Requested by: agent "Verifier scope requester"\r\nRequester ID: nhp_4f0c2a9e7b13d58c6e21a0f9b7d4c3e2\r\n';
+
+  it.each([
+    [
+      'both requester rows appear before the accept prompt',
+      `${requesterRows}${terms}\r\n${prompt}yes`,
+      true,
+    ],
+    [
+      'the agent is named without its registered name',
+      `Requested by: agent\r\nRequester ID: nhp_4f0c2a9e7b13d58c6e21a0f9b7d4c3e2\r\n${prompt}yes`,
+      false,
+    ],
+    [
+      'another principal is named',
+      `Requested by: agent "Verifier scope requester"\r\nRequester ID: nhp_0000\r\n${prompt}yes`,
+      false,
+    ],
+    [
+      'the ID shown is longer than the requester ID and only starts with it',
+      `Requested by: agent "Verifier scope requester"\r\nRequester ID: nhp_4f0c2a9e7b13d58c6e21a0f9b7d4c3e2ff\r\n${prompt}yes`,
+      false,
+    ],
+    [
+      'the requester rows appear only after the accept prompt',
+      `${prompt}yes\r\n${requesterRows}`,
+      false,
+    ],
+    ['the transcript has no accept prompt', requesterRows, false],
+  ])('counts the requester as named only when %s', (_case, transcript, shown) => {
+    expect(requesterShownBeforeAccept(transcript, requester)).toBe(shown);
+  });
 });
 
 describe('verify-stendar request-decision wait through a passphrase-gated decide', () => {
@@ -959,6 +1004,7 @@ describe('verify-stendar request-decision wait through a passphrase-gated decide
 
   const pendingRequest = {
     id: 'request-1',
+    requester: { principalKind: 'agent', principalId: 'nhp_4f0c2a9e7b13d58c6e21a0f9b7d4c3e2' },
     state: 'pending',
     recordVersion: creationVersion,
     revisionDigest: 'd'.repeat(64),

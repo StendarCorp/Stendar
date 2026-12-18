@@ -239,15 +239,20 @@ export const DisclosureDiagnosticSchema = z.discriminatedUnion('phase', [
     .strict(),
 ]);
 
-export const SafePrincipalSummarySchema = z
+export const SafePrincipalSummaryWireSchema = z
   .object({
     revision: z.literal(SAFE_PRINCIPAL_SUMMARY_ENVELOPE_REVISION),
     kind: z.literal('safe-principal-summary'),
-    principalId: safeIdentifier.brand<'PrincipalId'>(),
+    principalId: safeIdentifier,
     principalKind: z.enum(['human', 'agent', 'automation', 'device', 'daemon']),
-    displayName: z.string().trim().min(1).max(256).optional(),
+    displayName: z.string().min(1).max(256).optional(),
   })
   .strict();
+
+export const SafePrincipalSummarySchema = SafePrincipalSummaryWireSchema.extend({
+  principalId: safeIdentifier.brand<'PrincipalId'>(),
+  displayName: z.string().trim().min(1).max(256).optional(),
+}).strict();
 
 export const SESSION_METHOD_CLASSES = [
   'secret-knowledge',

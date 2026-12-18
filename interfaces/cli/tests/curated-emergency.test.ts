@@ -22,6 +22,7 @@ import {
 } from './outcome-unknown.js';
 import { matching } from '../../../tests/matchers.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import { requestedByAgent } from './request-requester-fixture.js';
 
 const requestId = `ccr_${'e'.repeat(32)}`;
 const revisionDigest = 'e'.repeat(64);
@@ -109,6 +110,7 @@ const createdRequest = (assignment: unknown) => ({
     recordVersion: 1,
     revisionDigest,
     decisionEpoch: 1,
+    requester: requestedByAgent,
     assignment,
   },
 });
