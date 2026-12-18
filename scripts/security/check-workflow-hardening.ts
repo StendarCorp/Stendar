@@ -50,6 +50,7 @@ type MergeQueueJob = {
   readonly kind: 'merge-queue';
   readonly job: string;
   readonly admission: string;
+  readonly gate: string;
   readonly environment: string;
 };
 type PrivilegedJob = ReleasePublishJob | MergeQueueJob;
@@ -59,7 +60,13 @@ const privilegedJobs = new Map<string, PrivilegedJob>([
   ['release.yml', { kind: 'release-publish', job: 'publish', environment: 'stable-release' }],
   [
     'merge-queue.yml',
-    { kind: 'merge-queue', job: 'enqueue', admission: 'admit', environment: 'merge-queue' },
+    {
+      kind: 'merge-queue',
+      job: 'enqueue',
+      admission: 'admit',
+      gate: 'gate',
+      environment: 'merge-queue',
+    },
   ],
 ]);
 const releaseWriteScopes = new Set(['contents', 'id-token', 'attestations']);
@@ -102,7 +109,7 @@ const enqueueRun = `set -euo pipefail
 gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"`;
 const queueLabels = new Set(['name', 'timeout-minutes']);
 const queueShapeFix =
-  'the enqueue job needs admit, runs on main in the same run attempt on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD';
+  'the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate asks for entry, on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD';
 const admitShapeFix =
   'the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget';
 
@@ -133,10 +140,45 @@ function admitJob(): YamlMapping {
   };
 }
 
+const gateShapeFix =
+  'the gate job needs admit and judge-review, runs on main unless cancelled and only after admit succeeds, on ubuntu-24.04 with no environment and read access to contents, actions, pull requests, checks and statuses, outputs only enqueue from its gate step, and runs only the job clock, checkout and setup-node at their manifest SHAs, the queue gate script with GH_TOKEN, QUEUE_PULL_REQUEST, QUEUE_HEAD and QUEUE_JUDGMENT, and the time budget';
+
+function gateJob(): YamlMapping {
+  return {
+    needs: ['admit', 'judge-review'],
+    if: `!cancelled() && ${mainBranchCondition} && needs.admit.result == 'success'`,
+    'runs-on': 'ubuntu-24.04',
+    permissions: {
+      contents: 'read',
+      actions: 'read',
+      'pull-requests': 'read',
+      checks: 'read',
+      statuses: 'read',
+    },
+    outputs: { enqueue: '${{ steps.gate.outputs.enqueue }}' },
+    steps: [
+      { run: 'echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"' },
+      { uses: pinnedAction('actions/checkout'), with: { 'persist-credentials': false } },
+      { uses: pinnedAction('actions/setup-node'), with: { 'node-version-file': '.nvmrc' } },
+      {
+        id: 'gate',
+        env: {
+          GH_TOKEN: '${{ github.token }}',
+          QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+          QUEUE_HEAD: '${{ inputs.head }}',
+          QUEUE_JUDGMENT: '${{ needs.judge-review.outputs.judgment }}',
+        },
+        run: 'node scripts/ci/queue-gate.ts',
+      },
+      { run: 'node scripts/ci/job-time-budget.ts 5' },
+    ],
+  };
+}
+
 function enqueueJob(environment: string): YamlMapping {
   return {
-    needs: 'admit',
-    if: `${mainBranchCondition} && needs.admit.outputs.run-attempt == github.run_attempt`,
+    needs: ['admit', 'gate'],
+    if: `!cancelled() && ${mainBranchCondition} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`,
     'runs-on': 'ubuntu-24.04',
     environment,
     permissions: {},
@@ -578,6 +620,7 @@ function mergeQueueViolations(
   for (const [name, expected, fix] of [
     [id, enqueueJob(exception.environment), queueShapeFix],
     [exception.admission, admitJob(), admitShapeFix],
+    [exception.gate, gateJob(), gateShapeFix],
   ] as const) {
     const found = firstDifference(comparableJob(jobs[name]), expected, `${file} jobs.${name}`);
     if (found !== undefined) {

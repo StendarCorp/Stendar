@@ -644,11 +644,31 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       QUEUE_HEAD: '${{ inputs.head }}',
     };
     const enqueueStep = (run = enqueueRun): Step => ({ name: 'Enqueue', env: queueEnv, run });
-    const sameAttempt = `${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt`;
+    const sameAttempt = `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.outputs.enqueue == 'true'`;
     const differs = (path: string) =>
-      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit, runs on main in the same run attempt on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
+      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate asks for entry, on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
     const admitDiffers = (path: string) =>
       `merge-queue.yml jobs.admit${path} differs from the one admit job this check allows; the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget`;
+    const gateDiffers = (path: string) =>
+      `merge-queue.yml jobs.gate${path} differs from the one gate job this check allows; the gate job needs admit and judge-review, runs on main unless cancelled and only after admit succeeds, on ubuntu-24.04 with no environment and read access to contents, actions, pull requests, checks and statuses, outputs only enqueue from its gate step, and runs only the job clock, checkout and setup-node at their manifest SHAs, the queue gate script with GH_TOKEN, QUEUE_PULL_REQUEST, QUEUE_HEAD and QUEUE_JUDGMENT, and the time budget`;
+    const gateStep: Step = {
+      name: 'Gate',
+      id: 'gate',
+      env: {
+        GH_TOKEN: '${{ github.token }}',
+        QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+        QUEUE_HEAD: '${{ inputs.head }}',
+        QUEUE_JUDGMENT: '${{ needs.judge-review.outputs.judgment }}',
+      },
+      run: 'node scripts/ci/queue-gate.ts',
+    };
+    const gateSteps: Step[] = [
+      { name: 'Clock', run: 'echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"' },
+      { uses: pinned('actions/checkout'), with: { 'persist-credentials': false } },
+      { uses: pinned('actions/setup-node'), with: { 'node-version-file': '.nvmrc' } },
+      gateStep,
+      { run: 'node scripts/ci/job-time-budget.ts 5' },
+    ];
     const admitStep: Step = {
       name: 'Admit',
       id: 'admit',
@@ -673,6 +693,7 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       defaults?: unknown;
       enqueue?: Job;
       admit?: Job;
+      gate?: Job;
       jobs?: Record<string, Job>;
     }
 
@@ -705,9 +726,26 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
               steps: admitSteps,
               ...overrides.admit,
             },
+            gate: {
+              name: 'Check the trusted review judgment',
+              needs: ['admit', 'judge-review'],
+              if: `!cancelled() && ${mainOnly} && needs.admit.result == 'success'`,
+              'runs-on': 'ubuntu-24.04',
+              permissions: {
+                contents: 'read',
+                actions: 'read',
+                'pull-requests': 'read',
+                checks: 'read',
+                statuses: 'read',
+              },
+              'timeout-minutes': 5,
+              outputs: { enqueue: '${{ steps.gate.outputs.enqueue }}' },
+              steps: gateSteps,
+              ...overrides.gate,
+            },
             enqueue: {
               name: 'Queue the reviewed head',
-              needs: 'admit',
+              needs: ['admit', 'gate'],
               if: sameAttempt,
               'runs-on': 'ubuntu-24.04',
               environment: 'merge-queue',
@@ -736,7 +774,7 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       expect(findWorkflowViolations('ci.yml', queue().replaceAll('secrets.', 'SECRETS.'))).toEqual([
         `ci.yml jobs.enqueue reads the secrets context; ${noSecretsFix}`,
       ]);
-      expect(queueViolations(queue().replace('  enqueue:', '  queue:'))).toEqual([
+      expect(queueViolations(queue().replace(/^ {2}enqueue:/m, '  queue:'))).toEqual([
         `merge-queue.yml jobs.queue reads the secrets context; ${noSecretsFix}`,
       ]);
     });
@@ -760,6 +798,14 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       ['a negated condition', { if: `!(${sameAttempt})` }, '.if'],
       ['a condition that always runs', { if: `always() && ${sameAttempt}` }, '.if'],
       ['no admission job before it', { needs: [] }, '.needs'],
+      ['no wait for the gate', { needs: 'admit' }, '.needs'],
+      [
+        'no check of the gate',
+        {
+          if: `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt`,
+        },
+        '.if',
+      ],
       [
         'GITHUB_TOKEN access',
         { permissions: { 'pull-requests': 'read' } },
@@ -918,9 +964,75 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       (_case, admit, path) => {
         const content =
           path === ''
-            ? queue().replace(/ {2}admit:[\s\S]*?(?= {2}enqueue:)/, '')
+            ? queue().replace(/^ {2}admit:[\s\S]*?(?=^ {2}gate:)/m, '')
             : queue({ admit });
         expect(queueViolations(content)).toEqual([admitDiffers(path)]);
+      },
+    );
+
+    it.each([
+      ['no gate job', { gate: undefined }, ''],
+      ['no wait for the judge', { needs: 'admit' }, '.needs'],
+      ['a run after a failed admission', { if: `!cancelled() && ${mainOnly}` }, '.if'],
+      ['the queue environment', { environment: 'merge-queue' }, '.environment'],
+      [
+        'actions access left out',
+        {
+          permissions: {
+            contents: 'read',
+            'pull-requests': 'read',
+            checks: 'read',
+            statuses: 'read',
+          },
+        },
+        '.permissions.actions',
+      ],
+      [
+        'an output that always asks for entry',
+        { outputs: { enqueue: 'true' } },
+        '.outputs.enqueue',
+      ],
+      [
+        'a step that keeps going after a failure',
+        { 'continue-on-error': true },
+        '.continue-on-error',
+      ],
+      [
+        'a judgment from another job',
+        {
+          steps: gateSteps.map((step) =>
+            step === gateStep
+              ? {
+                  ...gateStep,
+                  env: {
+                    ...(gateStep.env as Step),
+                    QUEUE_JUDGMENT: '${{ needs.admit.outputs.run-attempt }}',
+                  },
+                }
+              : step,
+          ),
+        },
+        '.steps[3].env.QUEUE_JUDGMENT',
+      ],
+      [
+        'another gate script',
+        {
+          steps: gateSteps.map((step) =>
+            step === gateStep
+              ? { ...gateStep, run: 'echo enqueue=true >> "$GITHUB_OUTPUT"' }
+              : step,
+          ),
+        },
+        '.steps[3].run',
+      ],
+    ])(
+      'refuses a gate job with %s, because the enqueue job trusts what it passes',
+      (_case, gate, path) => {
+        const content =
+          path === ''
+            ? queue().replace(/^ {2}gate:[\s\S]*?(?=^ {2}enqueue:)/m, '')
+            : queue({ gate });
+        expect(queueViolations(content)).toEqual([gateDiffers(path)]);
       },
     );
 
