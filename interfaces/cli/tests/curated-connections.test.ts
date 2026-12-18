@@ -2028,15 +2028,91 @@ describe('stendar connections requests and decline', () => {
     },
   );
 
-  it('prints a refused decline as a failure and exits 2', async () => {
-    const refusal = { kind: 'rejected', reason: 'not_pending' };
-    const scene = world(() => refusal);
+  const declineTrace = {
+    revision: 'trace-correlation.v1',
+    kind: 'trace-correlation',
+    traceId: 'trace-1',
+    requestId: 'request-1',
+  };
+  const declineDisclosureFailure = {
+    revision: 'disclosure-failure.v1',
+    kind: 'disclosure-failure',
+    code: 'DISCLOSURE_FAILED',
+    diagnosticReference: 'diagnostic-1',
+    trace: declineTrace,
+  };
+  const declineInvocationRejected = {
+    revision: 'invocation-rejected.v1',
+    kind: 'invocation-rejected',
+    code: 'OPERATION_UNKNOWN',
+    retryable: false,
+    fieldIssues: [],
+    nextActions: [],
+    trace: declineTrace,
+  };
+  const declineUnavailable = {
+    kind: 'operation-unavailable',
+    operationId: 'connections.enrollment-request.decline',
+  };
+
+  it.each(['idempotency_conflict', 'clock_uncertain', 'unknown', 'not_pending'])(
+    'prints a %s refusal of the decline as a failure and exits 2',
+    async (reason) => {
+      const refusal = { kind: 'rejected', reason };
+      const scene = world(() => refusal);
+
+      const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(result.stderr).toBe('');
+    },
+  );
+
+  it.each([
+    { name: 'an unavailable decline operation', response: declineUnavailable, stderr: '' },
+    {
+      name: 'an invocation rejection',
+      response: declineInvocationRejected,
+      stderr: 'Rejected OPERATION_UNKNOWN.\n',
+    },
+    {
+      name: 'a disclosure failure',
+      response: declineDisclosureFailure,
+      stderr: 'Disclosure failed. Run: stendar diagnostics show diagnostic-1\n',
+    },
+  ])('keeps $name as the answer and exits 2', async ({ response, stderr }) => {
+    const scene = world(() => response);
 
     const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(response));
+    expect(result.stderr).toBe(stderr);
   });
+
+  const otherRequestId = `cer_${'d'.repeat(32)}`;
+  const declineMismatches = (replayed: boolean) => [
+    {
+      name: `a request other than the one declined, replayed ${String(replayed)}`,
+      response: {
+        ...declineAnswer(replayed),
+        record: { ...requestReference, recordId: otherRequestId },
+        request: { ...declinedRequest, requestId: otherRequestId },
+      },
+    },
+    {
+      name: `a record for another request, replayed ${String(replayed)}`,
+      response: {
+        ...declineAnswer(replayed),
+        record: { ...requestReference, recordId: otherRequestId },
+      },
+    },
+    {
+      name: `a version other than the request's, replayed ${String(replayed)}`,
+      response: { ...declineAnswer(replayed), version: { ...created.version, value: 3 } },
+    },
+  ];
 
   it.each([
     {
@@ -2048,6 +2124,29 @@ describe('stendar connections requests and decline', () => {
     {
       name: 'a secret-shaped field',
       response: { ...declineAnswer(false), clientSecret: 'leaked-value' },
+    },
+    ...declineMismatches(false),
+    ...declineMismatches(true),
+    { name: 'a refusal without a reason', response: { kind: 'rejected' } },
+    {
+      name: 'a refusal with a reason decline never gives',
+      response: { kind: 'rejected', reason: 'already_claimed' },
+    },
+    {
+      name: 'a refusal with an unexpected field',
+      response: { kind: 'rejected', reason: 'not_pending', note: 'extra' },
+    },
+    {
+      name: 'an unavailable result for another operation',
+      response: { ...declineUnavailable, operationId: 'connections.enrollment-request.claim' },
+    },
+    {
+      name: 'an invocation rejection that breaks the envelope',
+      response: { kind: 'invocation-rejected', code: 'OPERATION_UNKNOWN' },
+    },
+    {
+      name: 'a disclosure failure without a diagnostic reference',
+      response: { ...declineDisclosureFailure, diagnosticReference: undefined },
     },
   ])('never reports $name as declined, and exits 3', async ({ response }) => {
     const scene = world(() => response);
