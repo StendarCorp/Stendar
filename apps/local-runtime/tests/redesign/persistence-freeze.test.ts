@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -14,6 +13,7 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
+import { reviewGitText } from '../../../../scripts/ci/review-git.js';
 import { matching } from '../../../../tests/matchers.js';
 import { activateBuild } from '../fixtures/redesign/m2-lineage.js';
 import {
@@ -288,10 +288,7 @@ describe('frozen persistence schema', () => {
   });
 });
 
-const repositoryRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-  cwd: import.meta.dirname,
-  encoding: 'utf8',
-}).trim();
+const repositoryRoot = reviewGitText(import.meta.dirname, 'rev-parse', '--show-toplevel').trim();
 
 const ledgerSource = (units: readonly FrozenMigrationUnit[]) =>
   `export const FROZEN_MIGRATION_UNITS = ${JSON.stringify(units, null, 2)};\n`;
@@ -300,20 +297,15 @@ const ledgerRepository = (released: readonly FrozenMigrationUnit[]) => {
   const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-ledger-repo-'));
   temporaryDirectories.push(repository);
   const git = (...args: readonly string[]) =>
-    execFileSync(
-      'git',
-      [
-        '-C',
-        repository,
-        '-c',
-        'user.name=Ledger Test',
-        '-c',
-        'user.email=ledger@example.invalid',
-        '-c',
-        'commit.gpgsign=false',
-        ...args,
-      ],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    reviewGitText(
+      repository,
+      '-c',
+      'user.name=Ledger Test',
+      '-c',
+      'user.email=ledger@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      ...args,
     ).trim();
   const commitLedger = (units: readonly FrozenMigrationUnit[], message: string) => {
     const ledgerPath = path.join(repository, FROZEN_LEDGER_PATH);
@@ -379,6 +371,64 @@ describe('released migration ledger on protected main', () => {
     expect(trustedLedgerDrift({ trusted, candidate: [...releasedRows, appended] })).toStrictEqual(
       [],
     );
+  });
+
+  it('a branch is held to the ledger at its merge base with protected main, not at the tip of main', async () => {
+    const { repository, mainCommit, git, commitLedger } = ledgerRepository(releasedRows);
+    const appendedOnMain = FROZEN_MIGRATION_UNITS[releasedRows.length];
+    const appendedOnBranch = FROZEN_MIGRATION_UNITS[releasedRows.length + 1];
+    if (appendedOnMain === undefined || appendedOnBranch === undefined) {
+      throw new Error('expected two rows to append');
+    }
+    const mainTip = commitLedger([...releasedRows, appendedOnMain], 'main appends a row');
+    git('update-ref', PROTECTED_MAIN_REF, mainTip);
+    git('checkout', '-q', '-b', 'branch-from-older-main', mainCommit);
+    const candidate = [...releasedRows, appendedOnBranch];
+    commitLedger(candidate, 'branch appends a different row');
+
+    const trusted = await readTrustedLedger({ repository, mainRef: PROTECTED_MAIN_REF });
+
+    expect(trusted).toStrictEqual({ base: mainCommit, units: releasedRows });
+    expect(trustedLedgerDrift({ trusted, candidate })).toStrictEqual([]);
+  });
+
+  it('git reads and writes only the repository it is given, whatever repository the environment selects', async () => {
+    const decoy = ledgerRepository(releasedRows.slice(0, 1));
+    const decoyState = () =>
+      [
+        decoy.git('for-each-ref', '--format=%(refname) %(objectname)'),
+        decoy.git('rev-parse', 'HEAD'),
+        decoy.git('ls-files', '--stage'),
+      ].join('\n');
+    const before = decoyState();
+    const selection = {
+      GIT_DIR: path.join(decoy.repository, '.git'),
+      GIT_WORK_TREE: decoy.repository,
+      GIT_INDEX_FILE: path.join(decoy.repository, '.git', 'index'),
+    };
+    const inherited = Object.keys(selection).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, selection);
+    try {
+      const { repository, mainCommit, commitLedger } = ledgerRepository(releasedRows);
+      const [first, second, third] = releasedRows;
+      if (first === undefined || second === undefined || third === undefined) {
+        throw new Error('expected three released rows');
+      }
+      commitLedger([first, withChecksum(second, 'f'.repeat(64)), third], 'edit a released row');
+
+      const trusted = await readTrustedLedger({ repository, mainRef: PROTECTED_MAIN_REF });
+
+      expect(trusted).toStrictEqual({ base: mainCommit, units: releasedRows });
+    } finally {
+      for (const [name, value] of inherited) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
+    expect(decoyState()).toBe(before);
   });
 
   it('the trusted ledger cannot be read when protected main is missing or shares no history with the branch', async () => {

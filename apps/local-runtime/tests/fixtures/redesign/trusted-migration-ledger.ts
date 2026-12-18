@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { reviewGitText } from '../../../../../scripts/ci/review-git.js';
 import type { FrozenMigrationUnit } from './released-migration-sequence.js';
 
 export const FROZEN_LEDGER_PATH =
@@ -14,12 +14,6 @@ export interface TrustedLedger {
   readonly base: string;
   readonly units: readonly FrozenMigrationUnit[];
 }
-
-const git = (repository: string, args: readonly string[]): string =>
-  execFileSync('git', ['-C', repository, ...args], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
 
 const isFrozenMigrationUnit = (value: unknown): value is FrozenMigrationUnit =>
   typeof value === 'object' &&
@@ -33,11 +27,11 @@ export const readTrustedLedger = async (input: {
   readonly repository: string;
   readonly mainRef: string;
 }): Promise<TrustedLedger> => {
-  const base = git(input.repository, ['merge-base', 'HEAD', input.mainRef]).trim();
+  const base = reviewGitText(input.repository, 'merge-base', 'HEAD', input.mainRef).trim();
   if (!/^[0-9a-f]{40}$/u.test(base)) {
     throw new Error(`git merge-base returned ${JSON.stringify(base)}, not a commit`);
   }
-  const source = git(input.repository, ['show', `${base}:${FROZEN_LEDGER_PATH}`]);
+  const source = reviewGitText(input.repository, 'show', `${base}:${FROZEN_LEDGER_PATH}`);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-trusted-ledger-'));
   try {
     const modulePath = path.join(directory, 'released-migration-sequence.ts');
