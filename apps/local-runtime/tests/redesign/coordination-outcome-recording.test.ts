@@ -183,6 +183,7 @@ const createGrant = async (harness: FinancialHarness, amount: string, requestDig
       request: {
         id: requestId,
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'financial_authority',
         proposal: {

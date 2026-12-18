@@ -418,6 +418,7 @@ export interface ControlChangeRequest<
     readonly kind: 'human' | 'agent' | 'automation';
     readonly id: string;
   };
+  readonly requesterDisplayName: string | null;
   readonly workspaceId: string;
   readonly category: ControlChangeCategory;
   readonly proposal: Proposal;
