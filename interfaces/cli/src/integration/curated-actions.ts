@@ -58,6 +58,7 @@ const actionsSuccessKinds: ReadonlySet<string> = new Set([
   'already_open',
   'hold',
   'set',
+  'cleared',
 ]);
 
 export const registerActionsCommands = (
