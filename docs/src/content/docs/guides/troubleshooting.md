@@ -81,7 +81,7 @@ Doctor reads this machine and the local daemon. When the relay is on, doctor als
 
 Doctor checks the host first. These checks need no daemon: the install profile, the Node version, the platform, the installation trust record, the state and config directory layout, and the daemon's run state. Under WSL, doctor also reports the distribution, the Linux user, and the WSL keep-alive setting.
 
-When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection requests, an open messaging channel, each emergency stop, and the restart hold. When there are too many parts to fit, doctor counts the rest, as [Parts not shown](#parts-not-shown) describes. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
+When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection and control-change requests, outstanding actions, the global approval route, an open messaging channel, each emergency stop, and the restart hold. When there are too many parts to fit, doctor counts the rest, as [Parts not shown](#parts-not-shown) describes. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
 
 Doctor changes no product state, apart from what every login writes, such as the login throttle. It deletes no file and never applies a fix.
 
@@ -346,13 +346,33 @@ Each paired phone gets its own part, with its channel ID in `subjectId` and its 
 
 While the relay is on, doctor reads the phone page files from the relay and compares their SHA-256 with the hash this release records, the same check that `stendar relay check-page` runs. The part's `subjectLabel` holds the relay kind. A build that records no hash, such as one you built yourself, gets `phone_page_not_recorded`. While the relay is off, doctor sends no request and shows no phone page part.
 
+### Work that can still settle
+
+| Cause                             | Needs action | Next step                    | Needs a secret |
+| --------------------------------- | ------------ | ---------------------------- | -------------- |
+| `actions_awaiting_reconciliation` | Yes          | Run `stendar actions list`.  | No             |
+| `control_changes_waiting`         | No           | Run `stendar requests list`. | No             |
+
+An emergency stop can leave orders at the venue. The `actions` count includes each action in your workspace that is still `executing` or has an unknown outcome recorded as `reconciliation_required`. Either can still settle. Doctor exits `5` while this count is positive, even for a working order and even without a stop. Check the action before placing another order.
+
+The `control_changes_waiting` count covers pending requests assigned to you. Doctor excludes expired requests when it trusts the clock. Otherwise it counts requests still recorded as pending. Reading the report leaves requests and assignments unchanged. Both counts disappear at zero.
+
 ### Approval route
+
+| Cause           | Needs action | Next step                                       | Needs a secret |
+| --------------- | ------------ | ----------------------------------------------- | -------------- |
+| `route_set`     | No           | None                                            | No             |
+| `route_missing` | Yes          | Run `stendar routes set global --primary self`. | Yes            |
+
+Doctor checks whether the global route sends proposals to you. A route for one category of control changes cannot deliver financial proposals. You can have a global route and still need to decide proposals at the terminal.
+
+### Off-host approvals
 
 | Cause                        | Needs action | Next step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Needs a secret |
 | ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
 | `no_off_host_approval_route` | Yes          | No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`. | Yes            |
 
-On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). The part's name keeps the word route, though it checks where you decide, not who decides. An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it shows no approval route part. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
+On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it omits the off-host warning. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
 
 ### Agent card approvals
 
@@ -389,7 +409,9 @@ While the [restart hold](/guides/financial-controls/#hold-work-across-restarts) 
 | ---------------------------------------------------- | -------------------------------------------------------------------- | -------------- |
 | `emergency_stop`                                     | Run `stendar emergency list` to see every emergency stop.            | No             |
 | `connection`, `key_permissions`, `transfer_override` | Run `stendar connections list` to see every connection.              | No             |
-| `pending_requests`                                   | Run `stendar connections requests`.                                  | No             |
+| `actions`                                            | Run `stendar actions list`.                                          | No             |
+| `pending_requests` for control changes               | Run `stendar requests list`.                                         | No             |
+| `pending_requests` for connections                   | Run `stendar connections requests`.                                  | No             |
 | `agent_card_approvals`                               | Run `stendar credential list` to see card approvals for every agent. | No             |
 | `messaging_channel`                                  | Run `stendar messaging status` to see every messaging channel.       | No             |
 | `relay`                                              | Run `stendar relay status` to see the relay.                         | No             |
@@ -400,7 +422,7 @@ The daemon's part of the report holds at most 256 parts and 64 KiB. When its par
 
 ## What your agent sees
 
-An agent reads its own doctor view with `stendar_query` of `doctor.read`. It needs no extra grant. The view has only the daemon parts that the agent's scopes allow. An agent without `connections:read` sees no connection parts. The agent view never includes host checks, messaging channels, waiting requests, the transfer override part, or the restart hold. An agent sees only the emergency stops that `authority.emergency.list` shows it, without the step that resumes them. It always ends with the same line: "Some parts are visible only to a human. A human runs `stendar doctor` to see them."
+An agent reads its own doctor view with `stendar_query` of `doctor.read`. It needs no extra grant. The view has only the daemon parts that the agent's scopes allow. An agent with `actions:read` sees only its own outstanding actions. Without that scope, the count is absent. An agent without `connections:read` sees no connection parts. The agent view never includes host checks, messaging channels, approval routes, waiting requests, the transfer override part, or the restart hold. An agent sees only the emergency stops that `authority.emergency.list` shows it, without the step that resumes them. It always ends with the same line: "Some parts are visible only to a human. A human runs `stendar doctor` to see them."
 
 When your agent's MCP server cannot reach the daemon, it returns the `runtime_unreachable` blocker with one next step for you. The blocker carries the daemon's run state, except when the daemon never published a trust record. The blocker never says why a start failed. Run `stendar doctor` yourself to see that reason. [Fix an adapter blocker](/guides/mcp/#fix-an-adapter-blocker) lists every blocker and its next step.
 

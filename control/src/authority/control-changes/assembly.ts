@@ -8,11 +8,13 @@ import {
 import {
   SESSION_METHOD_CLASSES,
   VerifiedPrincipalContextSchema,
+  type HumanSessionPrincipalContext,
   type VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import { sqlList } from '../../contracts/persistence-checks.js';
 import { readHumanAuthority } from '../../identity/assembly.js';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS, humanId } from '../../identity/index.js';
+import type { TrustedTimeObservation } from '../../lifecycle/index.js';
 import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
 import {
   holdsApprovalRoutingGrant,
@@ -127,6 +129,14 @@ export const CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS = [
       'CREATE INDEX IF NOT EXISTS stendar_authority_control_change_requests_v2_terms ON stendar_authority_control_change_requests_v2 (kind, state, terms_digest)',
   },
 ] as const;
+
+const pendingRequestsIndex = 'stendar_authority_control_change_requests_v2_pending';
+
+export const CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION = {
+  factId: CONTROL_CHANGE_FACT_IDS.requests,
+  tableName: pendingRequestsIndex,
+  createStatement: `CREATE INDEX IF NOT EXISTS ${pendingRequestsIndex} ON ${CONTROL_CHANGE_V2_TABLES.requests} (workspace_id, expires_at, id) WHERE state = 'pending'`,
+} as const;
 
 type ParsedCreateProposal =
   | { readonly kind: 'parsed'; readonly proposal: ControlChangeCreateProposalV2 }
@@ -1402,6 +1412,27 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
           }
           return { kind: 'issued', credentialId };
         },
+      ),
+    countWaitingForHuman: (principal: HumanSessionPrincipalContext, time: TrustedTimeObservation) =>
+      input.resource.read((context) =>
+        Effect.sync(() => {
+          const trusted = time.status === 'trusted';
+          return countValue(
+            context,
+            input.access,
+            `SELECT COUNT(*) AS count FROM ${tables.requests} AS requests
+             WHERE requests.workspace_id = ? AND requests.state = 'pending'
+               AND EXISTS (SELECT 1 FROM ${tables.assignments} AS assignments
+                 WHERE assignments.request_id = requests.id
+                   AND assignments.assigned_human_id = ? AND assignments.status = 'active')
+               ${trusted ? 'AND requests.expires_at > ?' : ''}`,
+            [
+              principal.workspaceId,
+              principal.humanId,
+              ...(trusted ? [new Date(time.checkpoint.wallClockMilliseconds).toISOString()] : []),
+            ],
+          );
+        }),
       ),
     listOwn: (principal: unknown): Effect.Effect<ControlChangeListResult<Proposal>, Error> =>
       Effect.gen(function* () {

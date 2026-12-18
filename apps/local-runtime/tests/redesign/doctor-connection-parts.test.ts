@@ -390,10 +390,10 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
       doctor: async (principal, options = {}) => {
         const registry = makeOperationRegistry([
           makeDoctorReadOperation({
+            clock: doctorClock(options.clock ?? 'trusted'),
             sources: makeDoctorPartSources({
               systemInstall: false,
               readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
-              clock: doctorClock(options.clock ?? 'trusted'),
               readEnrollmentState: () =>
                 Effect.die(new Error('the connection parts read no enrollment')),
               activations: [],
@@ -404,13 +404,14 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
               readRelayStatus: () => Effect.die(new Error('the connection parts read no relay')),
               readEmergencyStops: () =>
                 Effect.die(new Error('the connection parts read no emergency stop')),
+              countAwaitingReconciliation: () =>
+                Effect.die(new Error('unexpected read of actions')),
+              countWaitingForHuman: () =>
+                Effect.die(new Error('unexpected read of control changes')),
+              readRoutes: () => Effect.die(new Error('unexpected read of approval routes')),
               readRestartHold: () =>
                 Effect.die(new Error('the connection parts read no restart hold')),
-            }).filter((source) =>
-              source.rows.some(
-                (row) => row.partKind === 'connection' || row.partKind === 'pending_requests',
-              ),
-            ),
+            }).filter((source) => source.rows.some((row) => row.partKind === 'connection')),
           }),
         ] as readonly OperationDefinition[]);
         const operation = registry.snapshot.operations[0];

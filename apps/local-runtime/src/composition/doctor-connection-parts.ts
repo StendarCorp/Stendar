@@ -5,9 +5,7 @@ import type {
   DoctorPartSource,
   DoctorStep,
 } from '@stendar/control/doctor';
-import { readTrustedTime } from '@stendar/control/lifecycle';
 import type { VerifiedPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
-import type { TrustedClockResource } from '@stendar/control/resources';
 import {
   CONNECTIONS_READ_SCOPE,
   type ConnectionReads,
@@ -275,17 +273,15 @@ const observationOf = (
 });
 
 export const makeDoctorConnectionParts = (input: {
-  readonly clock: TrustedClockResource;
   readonly readCurrentConnections: ConnectionReads['listCurrent'];
   readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'];
 }): DoctorPartSource => ({
   rows,
   notShown,
-  read: async (principal) => {
+  read: async (principal, time) => {
     const connections = await Effect.runPromise(
       input.readCurrentConnections({ workspaceId: principal.workspaceId }),
     );
-    const time = await Effect.runPromise(readTrustedTime(input.clock));
     const nowMilliseconds =
       time.uncertainty === null ? time.checkpoint.wallClockMilliseconds : null;
     return [

@@ -81,6 +81,7 @@ import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/a
 import { createAuthorityOwner } from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
+  CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
   CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
@@ -502,6 +503,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
   ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
   ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
 ];
 
 type PersistenceDefinition =
@@ -1756,8 +1758,8 @@ export const productionDaemon = (
       );
     }
     const doctor = makeDoctorReadOperation({
+      clock: clocks.stored,
       sources: makeDoctorPartSources({
-        clock: clocks.stored,
         readEnrollmentState: () => sessionsForAuthority.enrollment.readState(),
         activations: capabilityActivations,
         readCurrentConnections: connectionPrograms.reads.listCurrent,
@@ -1768,6 +1770,9 @@ export const productionDaemon = (
         readAgentCardApprovals: coordination.financialAuthority.listAgentCardApprovals,
         readEmergencyStops: coordination.financialAuthority.listEmergency,
         readRestartHold: coordination.restartHold.read,
+        countAwaitingReconciliation: exchangeOperations.countAwaitingReconciliation,
+        countWaitingForHuman: controlChanges.countWaitingForHuman,
+        readRoutes: authority.listRoutes,
       }),
     });
     if (!isOperationDefinition(doctor)) {
