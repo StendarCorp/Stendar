@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { compareReviewPlans } from './compare-review-plans.ts';
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha, type ReviewDecision } from './review-decision.ts';
-import { requireRun, type Candidate } from './review-run.ts';
+import { requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 function planArtifact(repo: string, id: number) {
@@ -15,7 +15,7 @@ function prPlan(repo: string, id: number, directory: string) {
   const path = `repos/${repo}/actions/runs/${id}`;
   const run = githubJson(path);
   if (requireRun(run, repo, 'pull_request', 'ci.yml').id !== id)
-    throw new Error('The CI run does not match the requested run');
+    throw new UnavailableEvidence('The CI run does not match the requested run');
   const entries = fieldOf(githubJson(path + '/jobs?per_page=100'), 'jobs');
   if (
     !Array.isArray(entries) ||
@@ -25,16 +25,17 @@ function prPlan(repo: string, id: number, directory: string) {
         fieldOf(job, 'conclusion') === 'success',
     )
   )
-    throw new Error('Missing successful PR planning job');
+    throw new UnavailableEvidence('Missing successful PR planning job');
   const artifact = planArtifact(repo, id);
   const plan: unknown = JSON.parse(artifact.toString('utf8'));
   const base = fieldOf(plan, 'base');
   const head = fieldOf(plan, 'head');
   const count = fieldOf(plan, 'reviewerCount');
-  if (!fullSha(base) || !fullSha(head)) throw new Error('Expected full plan base and head SHAs');
+  if (!fullSha(base) || !fullSha(head))
+    throw new UnavailableEvidence('Expected full plan base and head SHAs');
   if (fieldOf(run, 'head_sha') !== head)
     throw new Error('The CI run does not cover the reviewed head');
-  if (count !== 1 && count !== 2) throw new Error('Unknown reviewer count');
+  if (count !== 1 && count !== 2) throw new UnavailableEvidence('Unknown reviewer count');
   const file = join(directory, `${id}.json`);
   writeFileSync(file, artifact);
   return { file, base, head, count } as const;

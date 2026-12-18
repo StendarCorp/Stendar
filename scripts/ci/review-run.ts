@@ -45,7 +45,9 @@ export function requireRun(run: unknown, repo: string, event: string, path: stri
   return identity;
 }
 
-export class UnconfirmedHistory extends Error {}
+export class UnavailableEvidence extends Error {}
+
+export class UnconfirmedHistory extends UnavailableEvidence {}
 
 const unconfirmed = (fact: string) =>
   new UnconfirmedHistory('Review history could not be confirmed: ' + fact);

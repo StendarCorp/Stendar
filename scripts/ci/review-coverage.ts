@@ -14,7 +14,7 @@ import {
 } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
-import { judgeCoverage, JudgmentStop } from './review-judgment.ts';
+import { judgeCoverage, JudgmentStop, unavailable } from './review-judgment.ts';
 import { checkRefresh } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
@@ -286,8 +286,6 @@ async function trustedHandoff(facts: HandoffFacts, repo: string, pullRequest: nu
     judged = await judgeCoverage({ ...context, candidate: undefined }, live, openedAt);
   } catch (error) {
     if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
-    if (error instanceof UnconfirmedHistory || error instanceof SyntaxError)
-      throw new CoverageStop('unconfirmed', error.message);
     throw error;
   }
   const { evaluation, count, needsFixProof } = judged;
@@ -536,7 +534,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         facts,
         (evidence ? 'Unable to read Git or GitHub evidence' : error.message.replace(/\.$/, '')) +
           '.',
-        error instanceof CoverageStop ? error.kind : evidence ? 'unconfirmed' : 'other',
+        error instanceof CoverageStop
+          ? error.kind
+          : evidence || unavailable(error)
+            ? 'unconfirmed'
+            : 'other',
       );
       appendFileSync(
         summary,
