@@ -29,6 +29,7 @@ import {
 } from '../src/integration/secret-input.js';
 import { adviceWords } from './advised-commands.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { renderResult } from '../src/integration/result-view.js';
 import {
   connectionLostAnswer,
   expectOutcomeUnknown,
@@ -1994,20 +1995,70 @@ describe('stendar connections requests and decline', () => {
     });
   });
 
-  it('declines the request with a fresh durable identity and prints the declined request', async () => {
-    const declined = {
-      ...created,
-      request: { ...requestRecord('new_connection'), state: 'declined', version: 2 },
-    };
-    const scene = world(() => declined);
+  const declinedRequest = { ...requestRecord('new_connection'), state: 'declined', version: 2 };
+  const declineAnswer = (replayed: boolean) => ({
+    ...created,
+    version: { ...created.version, value: 2 },
+    request: declinedRequest,
+    replayed,
+  });
+
+  it.each([false, true])(
+    'declines the request with a fresh durable identity and leads with declined, replayed %s',
+    async (replayed) => {
+      const scene = world(() => declineAnswer(replayed));
+
+      const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+      expect(result.exitCode).toBe(0);
+      expect(scene.calls).toHaveLength(1);
+      expect(scene.calls[0]?.operationId).toBe('connections.enrollment-request.decline');
+      expect(scene.calls[0]?.input).toEqual({ ...identityOf(scene.calls[0]), requestId });
+      expect(JSON.parse(result.stdout)).toEqual({
+        kind: 'declined',
+        record: requestReference,
+        version: { revision: 'record-version.v1', kind: 'record-version', value: 2 },
+        request: declinedRequest,
+        replayed,
+      });
+      expect(renderResult(jsonRecord(JSON.parse(result.stdout))).split('\n')[0]).toBe(
+        'kind:     declined',
+      );
+      expect(result.stderr).toBe('');
+    },
+  );
+
+  it('prints a refused decline as a failure and exits 2', async () => {
+    const refusal = { kind: 'rejected', reason: 'not_pending' };
+    const scene = world(() => refusal);
 
     const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
-    expect(result.exitCode).toBe(0);
-    expect(scene.calls).toHaveLength(1);
-    expect(scene.calls[0]?.operationId).toBe('connections.enrollment-request.decline');
-    expect(scene.calls[0]?.input).toEqual({ ...identityOf(scene.calls[0]), requestId });
-    expect(printedField(result.stdout, 'request', 'state')).toBe('declined');
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+  });
+
+  it.each([
+    {
+      name: 'a request that is not declined',
+      response: { ...declineAnswer(false), request: requestRecord('new_connection') },
+    },
+    { name: 'no request', response: { ...created, request: undefined } },
+    { name: 'an unknown kind', response: { ...declineAnswer(false), kind: 'declined' } },
+    {
+      name: 'a secret-shaped field',
+      response: { ...declineAnswer(false), clientSecret: 'leaked-value' },
+    },
+  ])('never reports $name as declined, and exits 3', async ({ response }) => {
+    const scene = world(() => response);
+
+    const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+    expect(result.stderr).toBe('malformed runtime response\n');
   });
 });
 
