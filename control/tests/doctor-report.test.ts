@@ -20,6 +20,7 @@ import type {
   DoctorPartObservation,
   DoctorPartSource,
 } from '@stendar/control/doctor';
+import { fixedDoctorClock } from '../../tests/fixtures/doctor-clock.js';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 
 const exampleActivations = [
@@ -92,7 +93,7 @@ const readDoctor = async (
     diagnostics.push(diagnostic);
   });
   const registry = makeOperationRegistry([
-    makeDoctorReadOperation({ sources }),
+    makeDoctorReadOperation({ clock: fixedDoctorClock, sources }),
   ] as readonly OperationDefinition[]);
   const result = await Effect.runPromise(
     makeOperationDispatcher({
@@ -178,6 +179,7 @@ describe('doctor part-source port', () => {
   it('refuses to build doctor.read from part sources that declare the same cause twice', () => {
     expect(() =>
       makeDoctorReadOperation({
+        clock: fixedDoctorClock,
         sources: [
           healthySource,
           {
@@ -213,6 +215,7 @@ describe('a daemon doctor part that the report schema would refuse', () => {
     'fails the handler with %s, naming its cause, so a source test fails where the dispatched read would',
     async (_case, observation, message) => {
       const operation = makeDoctorReadOperation({
+        clock: fixedDoctorClock,
         sources: [
           { rows: [steadyRow], notShown: { gauge: null }, read: async () => [observation] },
         ],
@@ -539,6 +542,7 @@ describe('doctor report limits', () => {
   it('refuses to build doctor.read from a source that leaves out the not-shown step of one of its part kinds', () => {
     expect(() =>
       makeDoctorReadOperation({
+        clock: fixedDoctorClock,
         sources: [{ rows: latchRows, notShown: { latch: listStep }, read: async () => [] }],
       }),
     ).toThrow(/missing latch_owner/);
@@ -547,6 +551,7 @@ describe('doctor report limits', () => {
   it('refuses to build doctor.read from a source that declares the not-shown cause as its own', () => {
     expect(() =>
       makeDoctorReadOperation({
+        clock: fixedDoctorClock,
         sources: [
           {
             rows: [{ ...steadyRow, cause: 'not_shown' }],

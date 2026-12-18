@@ -14,6 +14,7 @@ import {
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import type { DoctorCauseRow, DoctorPartObservation } from '@stendar/control/doctor';
+import { fixedDoctorClock } from '../../tests/fixtures/doctor-clock.js';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 
 const secretText =
@@ -149,7 +150,7 @@ const readDoctor = async (
   >[0]['capabilityActivations'] = exampleActivations,
 ) => {
   const registry = makeOperationRegistry([
-    makeDoctorReadOperation({ sources }),
+    makeDoctorReadOperation({ clock: fixedDoctorClock, sources }),
   ] as readonly OperationDefinition[]);
   return Effect.runPromise(
     makeOperationDispatcher({
@@ -384,7 +385,10 @@ describe('doctor.read views', () => {
   });
 
   it('publishes an output schema that rejects an agent view carrying a part kind the agent column excludes or a changed final line', () => {
-    const { contract } = makeDoctorReadOperation({ sources: exampleSources() });
+    const { contract } = makeDoctorReadOperation({
+      clock: fixedDoctorClock,
+      sources: exampleSources(),
+    });
     const agentPart = {
       kind: 'gauge',
       state: 'steady',
@@ -407,7 +411,10 @@ describe('doctor.read views', () => {
   });
 
   it("publishes an output schema that accepts a cause only with its own row's part kind, and in the agent view only when that row is open to agents", () => {
-    const { contract } = makeDoctorReadOperation({ sources: exampleSources() });
+    const { contract } = makeDoctorReadOperation({
+      clock: fixedDoctorClock,
+      sources: exampleSources(),
+    });
     const part = (kind: string, cause: string) => ({
       kind,
       state: 'observed',
@@ -438,7 +445,7 @@ describe('doctor.read views', () => {
 describe('doctor.read access', () => {
   it('requires no scope, so an agent holding no scope can list and call it', async () => {
     const registry = makeOperationRegistry([
-      makeDoctorReadOperation({ sources: exampleSources() }),
+      makeDoctorReadOperation({ clock: fixedDoctorClock, sources: exampleSources() }),
     ] as readonly OperationDefinition[]);
     expect(
       listScopedOperations(registry, agentPrincipal([]), exampleActivations).map((operation) => [
@@ -456,7 +463,7 @@ describe('doctor.read access', () => {
       restoringUnit: 'M2',
     }));
     const registry = makeOperationRegistry([
-      makeDoctorReadOperation({ sources: exampleSources() }),
+      makeDoctorReadOperation({ clock: fixedDoctorClock, sources: exampleSources() }),
     ] as readonly OperationDefinition[]);
     for (const principal of [humanPrincipal, agentPrincipal([])]) {
       expect(

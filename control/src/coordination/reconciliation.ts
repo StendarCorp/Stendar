@@ -21,6 +21,7 @@ import {
 } from '../actions/assembly.js';
 import {
   ActionsStoredFactError,
+  RECONCILING_ACTION_STATES,
   type ActionAttempt,
   type ActionId,
   type CancellationRequest,
@@ -286,12 +287,9 @@ const boundedLookup = (call: Effect.Effect<LookupResult>): Effect.Effect<LookupR
     }),
   );
 
-const reconcilingStateList = ['executing', 'reconciliation_required'] as const satisfies readonly [
-  ActionRow['record']['state'],
-  ...ActionRow['record']['state'][],
-];
-
-const reconcilingStates: ReadonlySet<ActionRow['record']['state']> = new Set(reconcilingStateList);
+const reconcilingStates: ReadonlySet<ActionRow['record']['state']> = new Set(
+  RECONCILING_ACTION_STATES,
+);
 
 export const makeReconciliation = (dependencies: ReconciliationDependencies): Reconciliation => {
   const { resource, access, clock, ports, portCatalog, inFlight, commitOutcome, providerRequests } =
@@ -307,7 +305,7 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
         const unreadable: UnreadableTarget[] = [];
         for (const action of listActionsInStates(context, {
           access,
-          states: reconcilingStateList,
+          states: RECONCILING_ACTION_STATES,
         })) {
           const actionId = action.record.id;
           try {

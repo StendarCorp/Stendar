@@ -1,7 +1,5 @@
 import type { DoctorCauseRow, DoctorPartSource } from '@stendar/control/doctor';
-import { readTrustedTime } from '@stendar/control/lifecycle';
-import type { TrustedClockResource } from '@stendar/control/resources';
-import { Effect } from 'effect';
+import type { TrustedTimeUncertainty } from '@stendar/control/lifecycle';
 
 const clockRow = (
   fields: Pick<DoctorCauseRow, 'cause' | 'needsAction' | 'step'>,
@@ -25,7 +23,7 @@ const rows = [
   }),
 ];
 
-const causeOf = (uncertainty: 'stabilizing' | 'behind-last-trusted' | null) => {
+const causeOf = (uncertainty: TrustedTimeUncertainty | null) => {
   switch (uncertainty) {
     case null:
       return 'clock_trusted';
@@ -36,13 +34,9 @@ const causeOf = (uncertainty: 'stabilizing' | 'behind-last-trusted' | null) => {
   }
 };
 
-export const makeDoctorClockPart = (input: {
-  readonly clock: TrustedClockResource;
-}): DoctorPartSource => ({
+export const makeDoctorClockPart = (): DoctorPartSource => ({
   rows,
   notShown: { clock: null },
-  read: async () => {
-    const observation = await Effect.runPromise(readTrustedTime(input.clock));
-    return [{ cause: causeOf(observation.uncertainty), state: observation.status }];
-  },
+  read: (_principal, time) =>
+    Promise.resolve([{ cause: causeOf(time.uncertainty), state: time.status }]),
 });
