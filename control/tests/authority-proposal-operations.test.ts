@@ -41,7 +41,7 @@ const decidedAs = (outcome: string) => ({
   outcome,
   actionId: `act_${'0'.repeat(32)}`,
   version: 2,
-  state: 'approved',
+  state: outcome === 'approved_once' ? 'scheduled' : 'denied',
 });
 
 const publishedDecidedOutcomes = (operationId: string): unknown => {
