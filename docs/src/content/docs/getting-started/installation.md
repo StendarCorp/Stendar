@@ -208,6 +208,8 @@ To move to a new beta build:
    ./stendar-<version>/bin/stendar install --set-aside-old-data
    ```
 
+   Do not run that command when you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`. It moves only the two directories, and it looks for the secret file after it has moved the state directory, so its note about that file can name the wrong path for a relative setting. Move the data by hand instead, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe, then run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`.
+
    It moves the state directory and the config directory to siblings whose names end in `-old`, such as `~/.config/stendar-old`, or `-old-2` when that name is taken. It keeps every file and reports each move on stderr as it makes it. It lists the moves under `setAside`, each with its `directory`, `from` and `to`, and then installs as a fresh install. When the state holds no database, it moves the config directory aside even when this build set it up. When state that this build set up is there, it moves nothing and repairs the install as plain `stendar install` does.
 
    It refuses, and moves nothing, while the old daemon runs or starts, with the refusals that [Uninstall](#uninstall) lists for `stendar install`. It moves the config directory first and the state directory last. When it cannot move the state directory, it moves the config directory back, changes no program file, and fails with `INSTALL_FAILED`.
@@ -218,7 +220,7 @@ To move to a new beta build:
 
 4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory, and `stendar install` says so. Run `stendar mcp setup` again for each AI client. For each remote agent, run `stendar mcp remote add <name>` again with the flags you first gave it, run the start commands it prints, and give the new token to the agent's host, as [Remote agents](/guides/remote-agents/) describes. The new install issues new credentials, so the old ones stop working. If you used Telegram or paired phones, connect Telegram again as [Telegram decisions](/guides/telegram-decisions/) describes, and turn the relay on and pair your phones again as [Approve from your phone](/guides/paired-phones/) describes, because the new state holds no messaging channel and no paired phone.
 
-The old directories hold the encrypted secret file and the agent credential files. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a path outside both directories, the secret file does not move, and `stendar install` says to move it aside too before setup. Its note names the file that Stendar reads, with a relative path already resolved. Pick a suffix and define the move as the first block of step 3 in [Start over on the same version](#start-over-on-the-same-version) shows, then, in the same shell, run the move with the path from the note in single quotes, such as `stendar_set_aside '/path/from/the/note'`, so that it never replaces an earlier backup. When you no longer need the old files, delete them. Revoke the old Coinbase API key at Coinbase at that point too, unless you connected the same key to the new install. The beta has no in-place upgrade or command to erase all local data.
+The old directories hold the encrypted secret file and the agent credential files. When you no longer need the old files, delete them. Revoke the old Coinbase API key at Coinbase at that point too, unless you connected the same key to the new install. The beta has no in-place upgrade or command to erase all local data.
 
 ### Start over on the same version
 
@@ -231,65 +233,79 @@ The old directories hold the encrypted secret file and the agent credential file
    state="${STENDAR_LOCAL_RUNTIME_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/stendar}"
    config="${STENDAR_LOCAL_RUNTIME_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/stendar}"
    state="${state%/}" config="${config%/}"
-   echo "$state" "$config"
+   printf '%s\n' "$state" "$config"
    ```
 
    When the config directory holds `install-profile.json` and you did not set `STENDAR_LOCAL_RUNTIME_STATE_DIR`, set `state` to its `stateDirectory` field, without a trailing slash. The agent's own computer profile records one, and a fresh install on that profile uses `~/stendar/state`.
 
-   Then, in the same shell, find the encrypted secret file and where each path really is. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a relative path, Stendar reads it from the real state directory, after following its links, and not from the directory you run commands in. This block finds the same file. It also replaces the folders above each path with their real locations, so that step 3 can tell when one path is inside another. It keeps the last part of each path as it is, because moving a link renames the link and not the folder it points to:
+   Then, in the same shell, find the encrypted secret file and where each path really is. When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE` to a relative path, Stendar reads it from the real state directory, after following its links, and not from the directory you run commands in. This block finds the same file. It also replaces the folders above each path with their real locations, so that step 3 can tell when one path is inside another. It keeps the last part of each path as it is, because moving a link renames the link and not the folder it points to. It passes every path along as written, backslashes and line breaks included:
 
    ```sh
    stendar_where() {
-     _dir=${1%/*} _base=${1##*/}
-     if _real=$(cd -P -- "${_dir:-/}" 2>/dev/null && pwd -P); then
-       echo "${_real%/}/$_base"
-     else
-       echo "$1"
+     stendar_where=$1 _dir=${1%/*} _base=${1##*/}
+     if _real=$(cd -P -- "${_dir:-/}" 2>/dev/null && pwd -P && echo x); then
+       _real=${_real%?x}
+       stendar_where=${_real%/}/$_base
      fi
    }
-   secret=${STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE:-}
-   while :; do
-     case $secret in
-       [[:space:]]*) secret=${secret#?} ;;
-       *[[:space:]]) secret=${secret%?} ;;
-       *) break ;;
+   _why= secret=${STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE-}
+   for _p in "$state" "$config"; do
+     case $_p in
+       /*) ;;
+       *) printf 'not resolved: %s is not an absolute path\n' "$_p" >&2 && _why=1 ;;
      esac
    done
    case $secret in
-     '' | /*) ;;
+     '') ;;
+     [!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-]* | \
+       *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-])
+       printf 'not resolved: %s starts or ends with an unsupported character\n' "$secret" >&2
+       _why=1
+       ;;
+     /*) ;;
      *)
-       if _real=$(cd -P -- "$state" 2>/dev/null && pwd -P); then
-         secret=$_real/$secret
+       if _real=$(cd -P -- "$state" 2>/dev/null && pwd -P && echo x); then
+         secret=${_real%?x}/$secret
        else
-         echo "not resolved: $secret, because $state is not there" >&2
-         secret=
+         printf 'not resolved: %s, because %s is not there\n' "$secret" "$state" >&2
+         _why=1
        fi
        ;;
    esac
-   if [ -n "$secret" ]; then
-     _rest=$secret/ secret=
-     while [ -n "$_rest" ]; do
-       _part=${_rest%%/*} _rest=${_rest#*/}
-       case $_part in
-         '' | .) ;;
-         ..) secret=${secret%/*} ;;
-         *) secret=$secret/$_part ;;
-       esac
-     done
-     secret=$(stendar_where "${secret:-/}")
+   if [ -n "$_why" ]; then
+     state= config= secret=
+   else
+     if [ -n "$secret" ]; then
+       _rest=$secret/ secret=
+       while [ -n "$_rest" ]; do
+         _part=${_rest%%/*} _rest=${_rest#*/}
+         case $_part in
+           '' | .) ;;
+           ..) secret=${secret%/*} ;;
+           *) secret=$secret/$_part ;;
+         esac
+       done
+       stendar_where "${secret:-/}"
+       secret=$stendar_where
+     fi
+     stendar_where "$state"
+     state=$stendar_where
+     stendar_where "$config"
+     config=$stendar_where
+     printf '%s\n' "$state" "$config" ${secret:+"$secret"}
    fi
-   state=$(stendar_where "$state") config=$(stendar_where "$config")
-   echo "$state" "$config" "$secret"
    ```
 
-   It prints the state directory, the config directory and the secret file. It prints no secret file when you did not set the variable, because the file then sits in the config directory and moves with it. When it says `not resolved`, the state directory is not there, so check the path that the first block printed.
+   It prints the state directory, the config directory and the secret file. It prints no secret file when you did not set the variable, because the file then sits in the config directory and moves with it.
+
+   When it says `not resolved`, it clears the paths, so the move in step 3 refuses and moves nothing. It says so when the state or config path is not absolute, when the state directory is not there for a relative secret file setting, and when the setting starts or ends with anything other than a letter, a digit, `/`, `.`, `_` or `-`, such as a space. Stendar ignores spaces around the setting, so remove them from it. Fix the path or the setting, then run both blocks of this step again.
 
 3. Check the paths that step 2 printed. Do not move a directory that is or holds your home directory, `~/.local/bin`, the program files in `${XDG_DATA_HOME:-$HOME/.local/share}/stendar`, or the unpacked release, because the move would take those files too. Stendar could not run without the first three, and you could not run the install command from the unpacked release. Move only the Stendar files out of such a directory instead. Otherwise, in the same shell, pick one suffix with the current time for this start-over, and define the move:
 
    ```sh
    old=old-$(date -u +%Y%m%dT%H%M%SZ)
    stendar_outer() {
-     _n=$1 _k=0 stendar_outer=
+     _n=$1 _k=0 stendar_outer= stendar_outer_i=
      shift
      for _p; do
        _k=$((_k + 1))
@@ -304,45 +320,62 @@ The old directories hold the encrypted secret file and the agent credential file
          *) continue ;;
        esac
        case $stendar_outer in
-         '' | "$_p"/*) stendar_outer=$_p ;;
+         '' | "$_p"/*) stendar_outer=$_p stendar_outer_i=$_k ;;
        esac
      done
      [ -n "$stendar_outer" ]
    }
+   stendar_there() { [ -e "$1" ] || [ -L "$1" ]; }
    stendar_set_aside() {
-     _taken= _i=0
+     : "${old:?}"
+     _stop= _i=0
+     for from; do
+       _i=$((_i + 1))
+       if stendar_outer "$_i" "$@"; then
+         _in=$from
+         stendar_there "$stendar_outer" ||
+           _in=$stendar_outer-$old${from#"$stendar_outer"}
+         stendar_there "$_in" && continue
+         printf 'not there: %s\n' "$from" >&2
+       elif stendar_there "$from"; then
+         stendar_there "$from-$old" || continue
+         printf 'taken: %s already exists\n' "$from-$old" >&2
+       elif ! stendar_there "$from-$old"; then
+         printf 'not there: %s\n' "$from" >&2
+       else
+         continue
+       fi
+       _stop=1
+     done
+     if [ -n "$_stop" ]; then
+       echo 'nothing moved' >&2
+       return 1
+     fi
+     _left= _done= _i=0
      for from; do
        _i=$((_i + 1))
        stendar_outer "$_i" "$@" && continue
-       if { [ -e "$from" ] || [ -L "$from" ]; } &&
-         { [ -e "$from-${old:?}" ] || [ -L "$from-$old" ]; }; then
-         echo "taken: $from-$old already exists" >&2
-         _taken=1
+       if [ -n "$_left" ]; then
+         printf 'left: %s did not move\n' "$from" >&2
+       elif ! stendar_there "$from"; then
+         printf 'already moved: %s -> %s\n' "$from" "$from-$old"
+         _done="$_done $_i "
+       elif mv "$from" "$from-$old"; then
+         printf 'moved: %s -> %s\n' "$from" "$from-$old"
+         _done="$_done $_i "
+       else
+         printf 'stopped: %s did not move\n' "$from" >&2
+         _left=1
        fi
      done
-     if [ -n "$_taken" ]; then
-       echo "nothing moved" >&2
-       return 1
-     fi
-     _left= _i=0
+     _i=0
      for from; do
        _i=$((_i + 1))
-       if [ -n "$_left" ]; then
-         echo "left: $from did not move" >&2
-       elif stendar_outer "$_i" "$@"; then
-         echo "with: $from goes with $stendar_outer"
-       elif [ -e "$from" ] || [ -L "$from" ]; then
-         if mv "$from" "$from-$old"; then
-           echo "moved: $from -> $from-$old"
-         else
-           echo "stopped: $from did not move" >&2
-           _left=1
-         fi
-       elif [ -e "$from-$old" ] || [ -L "$from-$old" ]; then
-         echo "already moved: $from -> $from-$old"
-       else
-         echo "not there: $from"
-       fi
+       stendar_outer "$_i" "$@" || continue
+       case $_done in
+         *" $stendar_outer_i "*) printf 'with: %s moved with %s\n' "$from" "$stendar_outer" ;;
+         *) printf 'left: %s did not move\n' "$from" >&2 && _left=1 ;;
+       esac
      done
      [ -z "$_left" ]
    }
@@ -351,18 +384,20 @@ The old directories hold the encrypted secret file and the agent credential file
    Then, in the same shell, move the state directory, the config directory and the secret file aside, in that order:
 
    ```sh
-   stendar_set_aside "${state:?}" "${config:?}" ${secret:+"$secret"}
+   stendar_set_aside "${state:?run step 2 again}" "${config:?}" ${secret:+"$secret"}
    ```
 
-   Before it moves anything, it checks every path it would move to, and moves nothing when one is taken, so it never moves a directory into an earlier backup or replaces one. It prints one line for each path:
+   Before it moves anything, it checks every path and every path it would move to. It moves nothing when one is missing or taken, so it never moves a directory into an earlier backup or replaces one. It prints one line for each path:
    - `moved` means it moved the path beside itself, with the suffix.
-   - `with` means the path is the same as an earlier one or lies inside another one, so it does not move on its own and goes wherever that path goes. When the config directory is inside the state directory, it ends up inside the moved state directory, such as `~/stendar/state-old-<time>/config`, and the same holds the other way round and for a secret file inside either directory.
    - `already moved` means the path is gone and its backup with this suffix is there, as after an earlier run in this shell.
-   - `not there` means both the path and its backup are missing. When the state directory is not there, the state that blocked the daemon is somewhere else, so check the paths from step 2.
+   - `with` means the path is the same as an earlier one or lies inside another one, and that other path moved or had already moved, so this path moved with it. When the config directory is inside the state directory, it ends up inside the moved state directory, such as `~/stendar/state-old-<time>/config`, and the same holds the other way round and for a secret file inside either directory.
+   - `not there` means the path is missing and no backup with this suffix holds it. It lists every such path, then says `nothing moved`. Check the paths from step 2, fix them, then run both blocks of step 2 and both blocks of this step again.
    - `taken` means a path it would move to already exists. It lists every such path, then says `nothing moved`. Run the two blocks of this step again, so that they pick a new suffix.
-   - `stopped` means a move failed, and `left` names each later path that it did not try. The paths before it moved. Fix the cause, then run only the second block again in the same shell. It reuses `$old` and the paths from step 2, reports the moved paths as already moved and moves the rest beside them.
+   - `stopped` means a move failed, and `left` names each path that did not move after that, including a path inside one that did not move. The paths before it moved. Fix the cause, then run only the second block again in the same shell. It reuses `$old` and the paths from step 2, reports the moved paths as already moved and moves the rest beside them.
 
-   Go on to step 4 only when no line says `taken`, `stopped` or `left`. Keep the old directories, because they hold the audit log and the encrypted secret file.
+   When it stops with `state: run step 2 again` instead, step 2 said `not resolved` and cleared the paths, and it moved nothing.
+
+   Go on to step 4 only when no line says `not there`, `taken`, `stopped` or `left`. Keep the old directories, because they hold the audit log and the encrypted secret file.
 
 4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory. Run `stendar mcp setup` again for each AI client. For each remote agent, run `stendar mcp remote add <name>` again with the flags you first gave it, run the start commands it prints, and give the new token to the agent's host, as [Remote agents](/guides/remote-agents/) describes. The new install issues new credentials, so the old ones stop working. If you used Telegram or paired phones, connect Telegram again as [Telegram decisions](/guides/telegram-decisions/) describes, and turn the relay on and pair your phones again as [Approve from your phone](/guides/paired-phones/) describes, because the new state holds no messaging channel and no paired phone.
 

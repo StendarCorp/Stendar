@@ -81,7 +81,10 @@ const scratch = (root: string, layout: Layout = {}) => {
   const state = layout.state ?? join(home, 'state');
   const config = layout.config ?? join(home, 'config');
   const secretSetting = layout.secretSetting ?? join(home, 'secrets.enc');
-  const run = (script: string, options: { readonly failMove?: string } = {}): RunResult => {
+  const run = (
+    script: string,
+    options: { readonly failMove?: string; readonly env?: Readonly<Record<string, string>> } = {},
+  ): RunResult => {
     const refusedOnce = join(bin, 'refused-once');
     writeFileSync(
       join(bin, 'mv'),
@@ -99,13 +102,14 @@ const scratch = (root: string, layout: Layout = {}) => {
         STENDAR_LOCAL_RUNTIME_STATE_DIR: state,
         STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
         STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: secretSetting,
+        ...options.env,
       },
     });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
-  const stendarSecretFile = () =>
+  const stendarSecretFile = (setting = secretSetting) =>
     encryptedCustodyFilePath({
-      env: { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: secretSetting },
+      env: { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: setting },
       configDirectory: config,
       realStateDirectory: realpathSync(state),
     });
@@ -136,7 +140,7 @@ const runs = (stdout: string): readonly string[] => stdout.split(/^run ended: .*
 describe('the documented same-version start-over', () => {
   it('names the paths, resolve, suffix and helper, and move blocks', () => {
     expect(pathsBlock).toMatch(/^state=/m);
-    expect(resolveBlock).toMatch(/^secret=/m);
+    expect(resolveBlock).toMatch(/^_why= secret=/m);
     expect(prepareBlock).toMatch(/^stendar_set_aside\(\)/m);
     expect(moveBlock).not.toMatch(/^old=/m);
   });
@@ -226,7 +230,7 @@ describe('the documented same-version start-over', () => {
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(`moved: ${state} -> ${state}-${suffix}`);
-    expect(result.stdout).toContain(`with: ${home.config} goes with ${state}`);
+    expect(result.stdout).toContain(`with: ${home.config} moved with ${state}`);
     expect(tree(home.home)).toEqual({
       [`state-${suffix}`]: '<dir>',
       [`state-${suffix}/marker`]: 'live state',
@@ -253,15 +257,16 @@ describe('the documented same-version start-over', () => {
 
     const [first = '', second = '', third = ''] = runs(result.stdout);
     expect(result.stdout).toMatch(/^run ended: [1-9]/m);
-    expect(first).toContain(`with: ${state} goes with ${config}`);
+    expect(first).not.toContain('with:');
     expect(result.stderr).toContain(`stopped: ${config} did not move`);
+    expect(result.stderr).toContain(`left: ${state} did not move`);
     expect(result.stderr).toContain(`left: ${secret} did not move`);
-    expect(second).toContain(`with: ${state} goes with ${config}`);
+    expect(second).toContain(`with: ${state} moved with ${config}`);
     expect(second).toContain(`moved: ${config} -> ${config}-${suffix}`);
-    expect(second).toContain(`with: ${secret} goes with ${config}`);
-    expect(third).toContain(`with: ${state} goes with ${config}`);
+    expect(second).toContain(`with: ${secret} moved with ${config}`);
+    expect(third).toContain(`with: ${state} moved with ${config}`);
     expect(third).toContain(`already moved: ${config} -> ${config}-${suffix}`);
-    expect(third).toContain(`with: ${secret} goes with ${config}`);
+    expect(third).toContain(`with: ${secret} moved with ${config}`);
     expect(result.status).toBe(0);
     expect(tree(home.home)).toEqual({
       [`config-${suffix}`]: '<dir>',
@@ -283,11 +288,11 @@ describe('the documented same-version start-over', () => {
 
     const [first = '', second = ''] = runs(result.stdout);
     expect(first).toContain(`moved: ${both} -> ${both}-${suffix}`);
-    expect(first).toContain(`with: ${both} goes with ${both}`);
+    expect(first).toContain(`with: ${both} moved with ${both}`);
     expect(first).not.toContain('already moved');
     expect(result.stdout).toMatch(/^run ended: 0$/m);
     expect(second).toContain(`already moved: ${both} -> ${both}-${suffix}`);
-    expect(second).toContain(`with: ${both} goes with ${both}`);
+    expect(second).toContain(`with: ${both} moved with ${both}`);
     expect(result.status).toBe(0);
     expect(tree(home.home)).toEqual({
       [`stendar-${suffix}`]: '<dir>',
@@ -296,7 +301,7 @@ describe('the documented same-version start-over', () => {
     });
   });
 
-  it.each([' ../secrets.enc ', 'through/../../secrets.enc'])(
+  it.each(['../secrets.enc', 'through/../../secrets.enc'])(
     'moves the secret file that Stendar reads for the relative setting %j, not a look-alike',
     (secretSetting) => {
       const root = scratchRoot();
@@ -329,4 +334,157 @@ describe('the documented same-version start-over', () => {
       expect(readFileSync(join(realState, 'marker'), 'utf8')).toBe('live state');
     },
   );
+  it.each([
+    [' ../secrets.enc', 'C'],
+    ['../secrets.enc\t', 'C'],
+    ['\u00a0../secrets.enc', 'C'],
+    ['../secrets.enc\u3000', 'C'],
+    ['\u00a0../secrets.enc', 'C.UTF-8'],
+    ['\ufeff../secrets.enc', 'C.UTF-8'],
+  ])(
+    'refuses the secret file setting %j in the %s locale and moves the right file once it is corrected',
+    (secretSetting, locale) => {
+      const root = scratchRoot();
+      const home = scratch(root, { secretSetting });
+      plantLive(home);
+      const corrected = secretSetting.trim();
+      const secret = home.stendarSecretFile();
+      expect(home.stendarSecretFile(corrected)).toBe(secret);
+      writeFileSync(secret, 'live secret');
+      const before = tree(home.home);
+
+      const refused = home.run(startOver, { env: { LC_ALL: locale } });
+
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain('not resolved:');
+      expect(refused.stderr).toContain('state: run step 2 again');
+      expect(refused.stdout).not.toContain('moved');
+      expect(tree(home.home)).toEqual(before);
+
+      const retried = home.run(startOver, {
+        env: { LC_ALL: locale, STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: corrected },
+      });
+
+      expect(retried.status).toBe(0);
+      expect(retried.stdout).toContain(`moved: ${secret} -> ${secret}-${suffix}`);
+      expect(tree(home.home)).toEqual({
+        [`state-${suffix}`]: '<dir>',
+        [`state-${suffix}/marker`]: 'live state',
+        [`config-${suffix}`]: '<dir>',
+        [`config-${suffix}/marker`]: 'live config',
+        [`secrets.enc-${suffix}`]: 'live secret',
+      });
+    },
+  );
+
+  it('refuses a relative secret file setting when the state directory is not there, then moves it once the state path is right', () => {
+    const root = scratchRoot();
+    const state = join(root, 'home', 'state');
+    const home = scratch(root, { secretSetting: '../secrets.enc' });
+    plantLive(home);
+    const secret = home.stendarSecretFile();
+    writeFileSync(secret, 'live secret');
+    const before = tree(home.home);
+
+    const refused = home.run(startOver, {
+      env: { STENDAR_LOCAL_RUNTIME_STATE_DIR: join(root, 'home', 'stat') },
+    });
+
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('not resolved: ../secrets.enc, because');
+    expect(refused.stderr).toContain('state: run step 2 again');
+    expect(tree(home.home)).toEqual(before);
+
+    const retried = home.run(startOver);
+
+    expect(retried.status).toBe(0);
+    expect(retried.stdout).toContain(`moved: ${state} -> ${state}-${suffix}`);
+    expect(retried.stdout).toContain(`moved: ${secret} -> ${secret}-${suffix}`);
+    expect(readFileSync(`${secret}-${suffix}`, 'utf8')).toBe('live secret');
+  });
+
+  it.each(['secret file', 'config directory inside the state directory'])(
+    'moves nothing when the %s is missing, and moves everything once the path is right',
+    (missing) => {
+      const root = scratchRoot();
+      const state = join(root, 'home', 'state');
+      const nested = missing !== 'secret file';
+      const home = scratch(root, {
+        ...(nested ? { config: join(state, 'config') } : {}),
+        secretSetting: join(root, 'home', 'secret.enc'),
+      });
+      plant(state, 'live state');
+      const config = nested ? join(state, 'conf') : home.config;
+      plant(config, 'live config');
+      const secret = join(root, 'home', 'secrets.enc');
+      writeFileSync(secret, 'live secret');
+      const before = tree(home.home);
+
+      const refused = home.run(startOver);
+
+      const absent = nested ? home.config : home.stendarSecretFile();
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain(`not there: ${absent}`);
+      expect(refused.stderr).toContain('nothing moved');
+      expect(refused.stdout).not.toContain('moved');
+      expect(tree(home.home)).toEqual(before);
+
+      const retried = home.run(startOver, {
+        env: {
+          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+          STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: secret,
+        },
+      });
+
+      expect(retried.status).toBe(0);
+      expect(retried.stdout).toContain(`moved: ${state} -> ${state}-${suffix}`);
+      expect(retried.stdout).toContain(`moved: ${secret} -> ${secret}-${suffix}`);
+      if (nested) expect(retried.stdout).toContain(`with: ${config} moved with ${state}`);
+      else expect(retried.stdout).toContain(`moved: ${config} -> ${config}-${suffix}`);
+      expect(readFileSync(`${secret}-${suffix}`, 'utf8')).toBe('live secret');
+    },
+  );
+
+  it('keeps backslashes and line breaks in the paths and leaves look-alike folders alone', () => {
+    const root = scratchRoot();
+    const homeDirectory = join(root, 'home');
+    const state = join(homeDirectory, 'st\\ate\n');
+    const config = join(homeDirectory, 'con\\fig');
+    const secret = join(homeDirectory, 'se\\cret.enc');
+    const home = scratch(root, { state, config, secretSetting: secret });
+    plantLive(home);
+    writeFileSync(secret, 'live secret');
+    const lookAlikes = ['st\\ate', 'st\u0007te', 'con\u000cig', 'se\\cret.enc\n'];
+    for (const name of lookAlikes) plant(join(homeDirectory, name), 'look-alike');
+
+    const result = home.run(startOver);
+
+    expect(result.status).toBe(0);
+    expect(tree(home.home)).toEqual({
+      ...Object.fromEntries(
+        lookAlikes.flatMap((name) => [
+          [name, '<dir>'],
+          [`${name}/marker`, 'look-alike'],
+        ]),
+      ),
+      [`st\\ate\n-${suffix}`]: '<dir>',
+      [`st\\ate\n-${suffix}/marker`]: 'live state',
+      [`con\\fig-${suffix}`]: '<dir>',
+      [`con\\fig-${suffix}/marker`]: 'live config',
+      [`se\\cret.enc-${suffix}`]: 'live secret',
+    });
+  });
+});
+
+describe('the documented move to a new beta build', () => {
+  it('sends a secret file setting through the hand-run start-over blocks', () => {
+    const page = readDocsPage('getting-started/installation.md');
+    const start = page.indexOf('## Move to a new beta build');
+    const section = page.slice(start, page.indexOf('### Start over on the same version', start));
+
+    expect(section).toMatch(
+      /Do not run that command when you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`\..*steps 2 and 3 of \[Start over on the same version\]\(#start-over-on-the-same-version\).*without `--set-aside-old-data`\./,
+    );
+    expect(section).not.toMatch(/path from the note/);
+  });
 });
