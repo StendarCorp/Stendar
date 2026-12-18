@@ -15,6 +15,7 @@ export {
   productDatabaseFile,
   recordedInstallationProfiles,
   resolveInstallationLayout,
+  runtimeLockMarkerPath,
   setupReleaseRecordMaximumBytes,
   setupReleaseRecordPath,
   setupReleaseRecordText,

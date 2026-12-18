@@ -22,8 +22,12 @@ import type { TerminalResult } from '../terminal-driver.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { parseDescribedOperation, parseInvocationOutput } from './credential-revocation.js';
 
+const requesterSchema = z
+  .object({ principalKind: z.string().min(1), principalId: z.string().min(1) })
+  .loose();
 const requestSchema = z.object({
   id: z.string().min(1),
+  requester: requesterSchema,
   state: z.enum(['pending', 'requester_withdrawn', 'approval_expired', 'accepted', 'rejected']),
   recordVersion: z.number().int().positive(),
   revisionDigest: z.string().regex(/^[0-9a-f]{64}$/u),
@@ -74,6 +78,7 @@ export function acceptedDecisionFailures(input: {
   readonly addedScopeWorks: boolean;
   readonly acceptExitCode: number | null;
   readonly termsShown: boolean;
+  readonly requesterShown: boolean;
 }): string[] {
   const failures: string[] = [];
   if (!input.listed) failures.push('human request list did not contain the pending request');
@@ -97,6 +102,9 @@ export function acceptedDecisionFailures(input: {
     failures.push(`requests decide --accept exited ${String(input.acceptExitCode)}`);
   }
   if (!input.termsShown) failures.push('the scope terms were not shown before the accept prompt');
+  if (!input.requesterShown) {
+    failures.push('the requesting agent was not named before the accept prompt');
+  }
   return failures;
 }
 
@@ -327,6 +335,7 @@ const decideFlags = { accepted: '--accept', rejected: '--reject' } as const;
 
 const acceptPrompt = 'Accept this request? Type yes to continue: ';
 const acceptedScopes = ['audit:read', 'audit:verify'] as const;
+const requesterName = 'Verifier scope requester';
 
 type HumanDecisionContext = Pick<
   ScenarioContext,
@@ -344,6 +353,19 @@ export const termsShownBeforeAccept = (transcript: string, scopes: readonly stri
     prompt >= 0 &&
     shown.includes('Proposed credential scopes') &&
     scopes.every((scope) => shown.includes(`Scope: "${scope}"`))
+  );
+};
+
+export const requesterShownBeforeAccept = (
+  transcript: string,
+  requester: { readonly kind: string; readonly id: string; readonly name: string },
+): boolean => {
+  const prompt = transcript.indexOf(acceptPrompt);
+  const shownRows = transcript.slice(0, Math.max(prompt, 0)).split(/\r?\n/u);
+  return (
+    prompt >= 0 &&
+    shownRows.includes(`Requested by: ${requester.kind} "${requester.name}"`) &&
+    shownRows.includes(`Requester ID: ${requester.id}`)
   );
 };
 
@@ -469,7 +491,7 @@ export const requestDecisionScenario: ScenarioModule = {
           '--kind',
           'agent',
           '--name',
-          'Verifier scope requester',
+          requesterName,
           '--scope',
           'audit:read',
           '--expires-in',
@@ -578,6 +600,13 @@ export const requestDecisionScenario: ScenarioModule = {
       const acceptedTermsShown =
         humanAccepted.kind === 'terminal' &&
         termsShownBeforeAccept(humanAccepted.transcript, acceptedScopes);
+      const acceptedRequesterShown =
+        humanAccepted.kind === 'terminal' &&
+        requesterShownBeforeAccept(humanAccepted.transcript, {
+          kind: 'agent',
+          id: acceptedCreation.created.request.requester.principalId,
+          name: requesterName,
+        });
       const acceptedFailures = acceptedDecisionFailures({
         listed,
         unknownBeforeDecision: unknownBefore.unknown,
@@ -590,6 +619,7 @@ export const requestDecisionScenario: ScenarioModule = {
         addedScopeWorks: auditVerificationSucceeded(acceptedVerify),
         acceptExitCode: humanAccepted.status,
         termsShown: acceptedTermsShown,
+        requesterShown: acceptedRequesterShown,
       });
       results.push(
         unknownBefore.unknown && unknownAfter.unknown
@@ -603,6 +633,7 @@ export const requestDecisionScenario: ScenarioModule = {
         listed &&
           humanAccepted.status === 0 &&
           acceptedTermsShown &&
+          acceptedRequesterShown &&
           acceptedTerminal.request.state === 'accepted'
           ? passed('human-decides')
           : failed('human-decides', acceptedFailures.join(', ') || 'human acceptance failed'),

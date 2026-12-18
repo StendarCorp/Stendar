@@ -403,6 +403,7 @@ const acceptedRequest = (
   return {
     id: controlChangeRequestId(`ccr_${requestCounter.toString(16).padStart(32, '0')}`),
     requester: { kind: 'agent', id: standing.subject.principalId },
+    requesterDisplayName: null,
     workspaceId: standing.workspaceId,
     category: 'financial_authority',
     proposal: { kind: 'create_standing_authorization', document: standing },

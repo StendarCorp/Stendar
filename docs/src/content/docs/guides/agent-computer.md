@@ -24,7 +24,7 @@ Setup's agent-computer profile sets defaults for a computer that an agent contro
 - `stendar mcp setup` also grants `messaging:read`, so the agent can read relay and messaging status, as [Let the agent read status](#let-the-agent-read-status) describes.
 - `stendar proposals decide --approve` and `stendar proposals review` warn you before they read the login passphrase.
 - `stendar connections add coinbase` advises you not to sign in to Coinbase in the computer's browser.
-- Setup offers no stored unlock, so you type the unlock passphrase at each daemon start.
+- Setup offers no stored unlock, so you type the unlock passphrase each time the daemon unlocks. `stendar daemon start --locked` starts the daemon without the passphrase, and the daemon stays locked until you run `stendar daemon unlock`.
 - `stendar doctor` reports the profile first.
 
 [The agent's own computer](/getting-started/installation/#the-agents-own-computer) lists every default the profile changes and how to switch profiles.
@@ -96,11 +96,11 @@ A credential without `messaging:read` gets `The agent credential <name> lacks th
 
 Type the unlock passphrase and the login passphrase only while you control the computer, such as during Grok Bot's Take control. Stendar does not stop the agent from taking a screenshot or recording what you type. Ask the agent for a sensitive handoff first, so it knows not to watch. Stendar cannot tell whether it watches anyway.
 
-- Enter the unlock passphrase when `stendar daemon start` asks for it.
+- Enter the unlock passphrase when `stendar daemon start` or `stendar daemon unlock` asks for it.
 - To approve one proposal, use `stendar proposals decide <actionId> --approve`.
 - To review waiting proposals, use `stendar proposals review`.
 
-Both proposal commands ask for the login passphrase after they warn that an agent on the account could have replaced the launcher. All three commands require `--automation` for a piped passphrase.
+Both proposal commands ask for the login passphrase after they warn that an agent on the account could have replaced the launcher. `stendar daemon start` and both proposal commands require `--automation` for a piped passphrase. `stendar daemon unlock` reads the passphrase only from a terminal.
 
 ## Approve in Telegram
 
@@ -136,6 +136,14 @@ Check the install and start the daemon while you control the computer:
 stendar doctor
 stendar daemon start
 ```
+
+If you are not at the computer, the agent can start the daemon locked:
+
+```sh
+stendar daemon start --locked
+```
+
+The command reads no passphrase. The locked daemon opens no secret, accepts no AI client and sends nothing to Coinbase or Telegram. `stendar daemon status` and `stendar doctor` report `locked`, and AI clients get `runtime_locked` with the step `stendar daemon unlock`. When you next control the computer, run `stendar daemon unlock` and type the unlock passphrase. A boot command, cron entry or service unit can run `stendar daemon start --locked`, but Stendar does not set one up.
 
 Compare the open orders and fills at Coinbase with `stendar books orders` and `stendar books fills` before you let the agent trade again. A rolled-back database can forget an order, and the standing authorization use that came with it.
 
@@ -212,6 +220,7 @@ Grok Bot receives no keystrokes during Take control, but it can take a screensho
 
 - A Stendar daemon across a pause of an agent's computer. Run `stendar daemon status` when you come back.
 - A Stendar install across Grok Bot's Update Bot's Computer.
+- `stendar daemon start --locked` run from a command that starts after a reboot, an update or a reset.
 - Which paths Grok Bot's Reset Bot's Computer keeps.
 - A Stendar tool call through a Grok Bot connector. The installed server lists its tools on Grok Bot's computer, but nobody has added it as a connector in Grok Bot and called a tool through it.
 - Hosted agent computers other than Grok Bot's.

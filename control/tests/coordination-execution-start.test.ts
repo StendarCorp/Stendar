@@ -322,6 +322,7 @@ const acceptPolicyDocument = (
       request: {
         id: controlChangeRequestId(`ccr_${String(input.expectedRevision).repeat(32)}`),
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'policy',
         proposal,
@@ -395,6 +396,7 @@ const createGrant = async (
       request: {
         id: requestId,
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'financial_authority',
         proposal: { kind: 'create_standing_authorization', document },
@@ -1466,6 +1468,7 @@ const restoreControls = (
       request: {
         id: controlChangeRequestId(`ccr_${'7'.repeat(32)}`),
         requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
         workspaceId: 'default',
         category: 'execution_controls',
         proposal,
