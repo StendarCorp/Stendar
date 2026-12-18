@@ -5,7 +5,8 @@ Stendar verifies the local audit chain through the curated CLI, exports signed e
 ## Sub-features
 
 - Initial chain verification after earlier mutations
-- Signed audit export
+- Paged `stendar audit read` that accounts for every chain record
+- Signed audit export that names its folder and record counts
 - Offline `stendar evidence verify`
 - Final chain verification
 
@@ -15,19 +16,28 @@ Run:
 
 ```bash
 stendar audit verify
+stendar audit read --limit 50
 stendar audit export
 stendar evidence verify <manifest> --public-key <key> --export <export>
 ```
 
 ## Driving it with the verification helper
 
-After credential revocation and unavailable-capability checks, the helper runs `stendar audit verify`, then `stendar audit export`. It feeds the exported manifest, public key, and export file under the scratch audit-export directory to `stendar evidence verify`. It verifies the chain again at the end.
+After credential revocation and unavailable-capability checks, the helper runs `stendar audit verify`, then reads every `stendar audit read` page as the person, then runs `stendar audit export`. It feeds the exported manifest, public key, and export file from the folder that the export result names to `stendar evidence verify`. It verifies the chain again at the end.
 
-The feature passes when initial verification reports `kind: "verified"` and `ok: true`, export exits 0, the offline verifier exits 0, and final verification reports `ok: true` with at least one checked record.
+The feature passes when all of these hold:
+
+- Initial verification reports `kind: "verified"` and `ok: true`.
+- The records shown across the read pages plus each page's `withheldRecords` equal the initial `checkedRecords`.
+- The export result's `exportDirectory` is the scratch state's `audit-exports` folder.
+- The export result's `recordCount` equals the export file's line count, and `recordCount` plus `withheldRecords` equals the manifest's `auditHead` ordinal.
+- The offline verifier exits 0.
+- Final verification reports `ok: true` with at least one checked record.
 
 Evidence:
 
 - `30-audit-verify-initial.json`
+- `30a-audit-read-pages.json`
 - `31-audit-export.json`
 - `32-audit-offline-verify.json`
 - `33-audit-verify-final.json`

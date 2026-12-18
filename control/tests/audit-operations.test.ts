@@ -318,8 +318,11 @@ const preparedExport = async (input: {
   readonly custodyResource: ProtectedSecretCustodyResource;
   readonly now: () => number;
   readonly stateDirectory: string;
+  readonly records?: readonly AuditRecord[];
 }) => {
-  const persistence = persistenceFor([chainRecord(1, 'workspace_01', 'human_01', [])]);
+  const persistence = persistenceFor(
+    input.records ?? [chainRecord(1, 'workspace_01', 'human_01', [])],
+  );
   const service = makeAuditService({
     custody: input.custodyResource,
     exportDirectory: createFilesystemAuditExportDirectory(input.stateDirectory),
@@ -423,6 +426,32 @@ describe('audit operation contracts', () => {
       },
     });
     expect(JSON.stringify(second)).not.toContain(evidenceMarker);
+    expect((first as { output: object }).output).not.toHaveProperty('withheldRecords');
+    expect((second as { output: object }).output).not.toHaveProperty('withheldRecords');
+  });
+
+  it('counts the records each human page passes over, so the pages account for every chain record', async () => {
+    const now = Date.parse('2026-09-24T00:00:00.000Z');
+    const { dispatcher, registry } = humanReadDispatcher(() => now);
+    const first = await dispatchOperation(registry, dispatcher, 'audit.read', humanPrincipal, {
+      limit: 1,
+    });
+    expect(first).toMatchObject({
+      output: { accepted: true, records: [{ ordinal: 3 }], withheldRecords: 2 },
+    });
+    const second = await dispatchOperation(registry, dispatcher, 'audit.read', humanPrincipal, {
+      cursor: (first as { output: { nextCursor: string } }).output.nextCursor,
+      limit: 1,
+    });
+    expect(second).toMatchObject({
+      output: { accepted: true, nextCursor: null, records: [{ ordinal: 4 }], withheldRecords: 1 },
+    });
+    const whole = await dispatchOperation(registry, dispatcher, 'audit.read', humanPrincipal, {
+      limit: 50,
+    });
+    expect(whole).toMatchObject({
+      output: { nextCursor: null, records: [{ ordinal: 3 }, { ordinal: 4 }], withheldRecords: 3 },
+    });
   });
 
   it('returns only the human session workspace', async () => {
@@ -645,6 +674,48 @@ describe('audit operation contracts', () => {
     expect(lstatSync(path.join(exportRoot, output.manifestReference)).mode & 0o777).toBe(0o600);
     expect(lstatSync(path.join(exportRoot, output.publicKeyReference)).mode & 0o777).toBe(0o600);
     expect(readFileSync(exportFile, 'utf8')).toContain(evidenceMarker);
+  });
+
+  it('reports a finished export through the dispatcher when the state folder name has the shape of a recovery code, and counts the earlier records it leaves out', async () => {
+    const stateDirectory = path.join(temporaryDirectory(), 'ABCD1234EFGH5678JKMN');
+    mkdirSync(stateDirectory);
+    const now = Date.parse('2026-09-24T01:00:00.000Z');
+    const { dispatcher, registry } = await preparedExport({
+      activations: true,
+      createdAt: '2026-09-24T01:00:00.000Z',
+      custodyResource: custody(),
+      now: () => now,
+      records: [
+        chainRecord(1, 'authority', 'human_01', []),
+        chainRecord(2, 'workspace_01', 'human_01', []),
+        chainRecord(3, 'authority', 'human_01', []),
+        chainRecord(4, 'workspace_01', 'human_01', []),
+        chainRecord(5, 'authority', 'human_01', []),
+      ],
+      stateDirectory,
+    });
+    const exported = await dispatchOperation(
+      registry,
+      dispatcher,
+      'audit.export',
+      humanPrincipal,
+      {},
+    );
+    expect(exported).toMatchObject({
+      kind: 'normalized-result',
+      output: { kind: 'exported', recordCount: 2, withheldRecords: 2 },
+    });
+    const output = (exported as { output: Record<string, unknown> }).output;
+    expect(output).not.toHaveProperty('exportDirectory');
+    const exportDirectory = path.join(stateDirectory, 'audit-exports');
+    expect(
+      readFileSync(path.join(exportDirectory, String(output.exportFileReference)), 'utf8')
+        .trimEnd()
+        .split('\n'),
+    ).toHaveLength(2);
+    expect(readdirSync(exportDirectory).sort()).toEqual(
+      [output.exportFileReference, output.manifestReference, output.publicKeyReference].sort(),
+    );
   });
 
   it('rejects an undeclared export scope field', async () => {

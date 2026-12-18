@@ -5,9 +5,7 @@ import type {
   DoctorPartSource,
   DoctorStep,
 } from '@stendar/control/doctor';
-import { readTrustedTime } from '@stendar/control/lifecycle';
 import type { VerifiedPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
-import type { TrustedClockResource } from '@stendar/control/resources';
 import {
   CONNECTIONS_READ_SCOPE,
   type ConnectionReads,
@@ -138,10 +136,11 @@ const notShown = {
 const waitingRequestsOf = async (
   input: { readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'] },
   principal: VerifiedPrincipalContext,
+  nowMilliseconds: number | null,
 ): Promise<readonly DoctorPartObservation[]> => {
   if (principal.kind !== 'human-session') return [];
   const count = await Effect.runPromise(
-    input.countWaitingConnectionRequests({ workspaceId: principal.workspaceId }),
+    input.countWaitingConnectionRequests({ workspaceId: principal.workspaceId, nowMilliseconds }),
   );
   return count === 0 ? [] : [{ cause: 'connection_requests_waiting', state: 'waiting', count }];
 };
@@ -275,24 +274,22 @@ const observationOf = (
 });
 
 export const makeDoctorConnectionParts = (input: {
-  readonly clock: TrustedClockResource;
   readonly readCurrentConnections: ConnectionReads['listCurrent'];
   readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'];
 }): DoctorPartSource => ({
   rows,
   notShown,
-  read: async (principal) => {
+  read: async (principal, time) => {
     const connections = await Effect.runPromise(
       input.readCurrentConnections({ workspaceId: principal.workspaceId }),
     );
-    const time = await Effect.runPromise(readTrustedTime(input.clock));
     const nowMilliseconds =
       time.uncertainty === null ? time.checkpoint.wallClockMilliseconds : null;
     return [
       ...connections.map((connection) => observationOf(connection, nowMilliseconds)),
       ...keyPermissionsOf(connections, principal),
       ...transferOverridesOf(connections, principal),
-      ...(await waitingRequestsOf(input, principal)),
+      ...(await waitingRequestsOf(input, principal, nowMilliseconds)),
     ];
   },
 });
