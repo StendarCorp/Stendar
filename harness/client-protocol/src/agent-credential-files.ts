@@ -82,16 +82,17 @@ const readOwnerOnlyFile = async ({
     if (NOT_OWNER_ONLY_OPEN_CODES.includes(code)) return invalid('not_owner_only');
     throw unreadable(error);
   }
+  const buffer = Buffer.alloc(maximumBytes + 1);
   try {
     const fileStats = await handle.stat();
     if (!fileStats.isFile() || !isOwnerOnly(fileStats, ownerUid)) return invalid('not_owner_only');
-    const buffer = Buffer.alloc(maximumBytes + 1);
     const { bytesRead } = await handle.read({ buffer, position: 0 });
     if (bytesRead > maximumBytes) return invalid('malformed');
     return { kind: 'read', contents: buffer.subarray(0, bytesRead).toString('utf8') };
   } catch (error) {
     throw unreadable(error);
   } finally {
+    buffer.fill(0);
     await handle.close();
   }
 };
