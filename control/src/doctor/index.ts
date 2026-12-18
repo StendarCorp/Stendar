@@ -1,4 +1,5 @@
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
+import type { TrustedTimeObservation } from '../lifecycle/index.js';
 
 export const DOCTOR_READ_OPERATION = 'doctor.read' as const;
 
@@ -57,7 +58,10 @@ export interface DoctorCauseRow {
 export interface DoctorPartSource {
   readonly rows: readonly DoctorCauseRow[];
   readonly notShown: Readonly<Record<string, DoctorStep | null>>;
-  readonly read: (principal: VerifiedPrincipalContext) => Promise<readonly DoctorPartObservation[]>;
+  readonly read: (
+    principal: VerifiedPrincipalContext,
+    time: TrustedTimeObservation,
+  ) => Promise<readonly DoctorPartObservation[]>;
 }
 
 export type DoctorReport =
