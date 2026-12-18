@@ -350,6 +350,7 @@ describe('workflow security and required CI contracts', () => {
     }
     const ci = workflow('ci.yml');
     expect(job(ci, 'supply-chain-firewall')).toContain('sfw pnpm install --frozen-lockfile');
+    expect(job(ci, 'supply-chain-firewall')).toContain('shims: false');
     expect(job(ci, 'dependency-audit')).toContain('corepack pnpm audit --audit-level=high');
     const ioc = workflow('supply-chain-ioc.yml');
     expect(ioc).toContain('corepack pnpm install --frozen-lockfile --ignore-scripts');
