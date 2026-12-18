@@ -34,10 +34,12 @@ import {
   readInstallationProfileRecord,
   readSetupReleaseRecord,
   installationHoldsState,
+  ownRuntimeLockMarker,
   recordEncryptedFileCustody,
   requestAdmission,
   reportDaemonRun,
   requireSystemEndpointOwner,
+  runtimeLockMarkerPath,
   SystemEndpointUntrusted,
   startFailureReasons,
   systemRuntimeLocked,
@@ -45,6 +47,7 @@ import {
   writeInstallationProfileRecord,
   writeSetupReleaseRecord,
   type DaemonRunEnd,
+  type DaemonRunHost,
   type DaemonRunRecord,
   type RecordedStartFailureReason,
   type UnlaunchedDaemonRunRecord,
@@ -645,7 +648,9 @@ describe('daemon run state', () => {
     ];
 
     const states = records.map(
-      (record) => reportDaemonRun({ record, live: true, host: restartedHost }).runState,
+      (record) =>
+        reportDaemonRun({ record, live: true, host: restartedHost, runtimeLocked: () => true })
+          .runState,
     );
 
     expect(states).toEqual(['running', 'running', 'running', 'running', 'running']);
@@ -673,11 +678,62 @@ describe('daemon run state', () => {
       processStartTime: () => undefined,
     };
 
-    expect(reportDaemonRun({ record, live: false, host: sameBoot }).runState).toBe(
-      'failed_to_start',
-    );
-    expect(reportDaemonRun({ record, live: false, host: laterBoot }).runState).toBe(
-      'not_started_since_restart',
+    expect(
+      reportDaemonRun({ record, live: false, host: sameBoot, runtimeLocked: () => true }).runState,
+    ).toBe('failed_to_start');
+    expect(
+      reportDaemonRun({ record, live: false, host: laterBoot, runtimeLocked: () => true }).runState,
+    ).toBe('not_started_since_restart');
+  });
+
+  it('reports a recorded daemon that still runs as locked while it holds its lock marker, and as not responding without one', () => {
+    const recordedProcessRuns = {
+      bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }) as const,
+      processStartTime: (pid: number) => (pid === 4321 ? '100' : undefined),
+    };
+    const recordedProcessGone = { ...recordedProcessRuns, processStartTime: () => undefined };
+    const record: ReadDaemonRunRecord = {
+      kind: 'present',
+      record: recordedRun({ kind: 'started' }),
+    };
+    const stateOf = (host: DaemonRunHost, locked: boolean) =>
+      reportDaemonRun({ record, live: false, host, runtimeLocked: () => locked }).runState;
+
+    expect(stateOf(recordedProcessRuns, true)).toBe('locked');
+    expect(stateOf(recordedProcessRuns, false)).toBe('not_responding');
+    expect(stateOf(recordedProcessGone, true)).toBe('exited_unexpectedly');
+  });
+});
+
+describe('the runtime lock marker of a user installation', () => {
+  const inDirectory = async (run: (markerPath: string) => Promise<void>): Promise<void> => {
+    const root = await mkdtemp(path.join(tmpdir(), 'stendar-user-runtime-locked-'));
+    try {
+      await run(path.join(root, 'runtime-locked'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+
+  it('counts only a regular file that this account owns and nobody else can write', async () => {
+    await inDirectory(async (markerPath) => {
+      expect(ownRuntimeLockMarker(markerPath)).toBe(false);
+      await writeFile(markerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
+      expect(ownRuntimeLockMarker(markerPath)).toBe(true);
+      await chmod(markerPath, 0o620);
+      expect(ownRuntimeLockMarker(markerPath)).toBe(false);
+      await rm(markerPath);
+      const elsewhere = `${markerPath}-target`;
+      await writeFile(elsewhere, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
+      await symlink(elsewhere, markerPath);
+      expect(ownRuntimeLockMarker(markerPath)).toBe(false);
+    });
+  });
+
+  it('sits beside the socket and takes its name from the socket file', () => {
+    expect(runtimeLockMarkerPath('/run/stendar/runtime.sock')).toBe('/run/stendar/runtime-locked');
+    expect(runtimeLockMarkerPath('/tmp/stendar-1000/0123456789abcdef.sock')).toBe(
+      '/tmp/stendar-1000/0123456789abcdef-locked',
     );
   });
 });

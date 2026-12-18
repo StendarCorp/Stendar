@@ -111,6 +111,7 @@ import {
   type ListedAgents,
 } from './agent-card-approvals.js';
 import { onAgentComputer } from './agent-computer.js';
+import { joined, literal, token } from './terminal-terms.js';
 import {
   holdsControlCharacter,
   noRemoteServerOptions,
@@ -388,7 +389,9 @@ export const registerMcpRemoteCommands = (
           server: serverOptionsOf(source),
           service: servicePlatformOf(facts, source.service === true),
           serviceEnvironment: layoutEnvironment(facts),
-          secretOutput: secretOutputFor(source.outputFd, facts.stderr),
+          secretOutput: secretOutputFor(source.outputFd, facts.stderr, {
+            kind: 'standard-streams-allowed',
+          }),
         },
         secretFd: descriptor(text(source.secretFd)),
       };
@@ -411,7 +414,9 @@ export const registerMcpRemoteCommands = (
           holder: holderOf(facts, ['rotate', placeholder('name')], source),
           lifetimeMilliseconds: requestedTokenLifetime(source.expiresIn),
           launcher: httpLauncher(facts),
-          secretOutput: secretOutputFor(source.outputFd, facts.stderr),
+          secretOutput: secretOutputFor(source.outputFd, facts.stderr, {
+            kind: 'standard-streams-allowed',
+          }),
         },
         secretFd: descriptor(text(source.secretFd)),
       };
@@ -692,10 +697,14 @@ const showToken = (
   renewal: string,
   start: readonly string[],
 ): number => {
-  runtime.stderr.write(
-    `The remote token for ${command.name} follows. Stendar shows it this once and keeps only its SHA-256 digest. The app that connects sends it as: Authorization: Bearer <token>\n`,
-  );
-  if (!deliverSecret(runtime, written.token, command.secretOutput)) {
+  const shown = {
+    subject: joined(literal('The remote token for '), token(command.name)),
+    keeping: literal(
+      'Stendar shows it this once and keeps only its SHA-256 digest. The app that connects sends it as: Authorization: Bearer <token>',
+    ),
+    secret: written.token,
+  };
+  if (!deliverSecret(runtime, shown, command.secretOutput)) {
     runtime.stderr.write(
       `The token could not be written to the output descriptor, so nobody holds it. Make a new one with: ${rotateText(command)}\n`,
     );

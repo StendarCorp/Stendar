@@ -9,6 +9,7 @@ import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
 import { InvocationOutcomeUnknown } from '../src/integration/outcome-unknown.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import { requestedByAgent } from './request-requester-fixture.js';
 
 const listenerStatus = {
   MALFORMED_RESPONSE: 500,
@@ -115,6 +116,7 @@ export const createdRequestAnswers: Readonly<Record<string, unknown>> = {
       recordVersion: 1,
       revisionDigest: 'd'.repeat(64),
       decisionEpoch: 1,
+      requester: requestedByAgent,
       assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 1 },
     },
   },

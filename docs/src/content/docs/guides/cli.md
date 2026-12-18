@@ -93,12 +93,13 @@ stendar requests decide <request-id> --accept
 
 `stendar requests receipt <request-id>` prints the exact credential that an accepted credential request issued, as `{"kind": "issued", "credentialId"}`. It prints `{"kind": "pending"}` while the request can still be decided. It prints `{"kind": "not-issued", "state"}` for a decided request that issued no credential, such as one that was rejected, withdrawn or expired, or an accepted request of another kind. Only the human who made the request or the human it is assigned to gets an answer. Anyone else gets `{"kind": "unknown"}`, and the command exits `2`.
 
-The issued secret appears once, on stderr when stderr is a terminal or on the descriptor that `--output-fd <fd>` names. `credential issue` and `requests decide --accept` both accept `--output-fd`.
+The issued secret appears once, on stderr when stderr is a terminal or on the descriptor that `--output-fd <fd>` names. `credential issue` and `requests decide --accept` both accept `--output-fd`. Stderr names the credential ID and says that Stendar shows the secret only this once and keeps only its SHA-256 digest. On a terminal that line comes just before the secret. With `--output-fd`, the descriptor receives the secret alone, and the line on stderr, written once the descriptor has it, names the descriptor.
 
 - When stderr is not a terminal and no `--output-fd` is given, both commands exit `2` before the request is created or decided.
 - An `--output-fd` that is not open for writing also exits `2` before anything changes.
+- An `--output-fd` of `1` or `2`, or a descriptor open on the same file, pipe, or terminal as stdout or stderr, exits `2` before anything changes, because the command prints its result and messages there.
 - `requests decide --accept` also needs stderr on a terminal to show the terms, so `--output-fd` does not let it accept with stderr redirected.
-- If the secret cannot be shown after acceptance, the command exits `3` and prints the credential ID and `stendar credential revoke <credential-id>`. Revoke it and issue a new credential.
+- If the secret cannot be shown after acceptance, or the daemon's answer names another credential, the command exits `3` and prints the credential ID and `stendar credential revoke <credential-id>`. Revoke it and issue a new credential.
 
 Command results and audit records contain the credential ID, not the secret.
 
@@ -116,15 +117,15 @@ The command changes whether an approval card in the agent's app can decide for o
 
 ### Accept a request at the terminal
 
-An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. The terms depend on the kind of request:
+An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. Below the terms and above the prompt, a `Requested by:` row names who asked: `agent`, `human`, or `automation`, followed by the requester's registered name in quotes when it has one. A name too long for 80 columns is shortened in the middle. A `Requester ID:` row under it gives the requester's ID in full, without quotes, so that row can be wider than 80 columns. When the request's decision prompt names a different requester or request, the command reports a malformed runtime answer, exits `3`, and decides nothing. `stendar requests list` and `stendar requests show` carry the same requester as a `requester` object. The terms depend on the kind of request:
 
 - A credential issuance shows the principal kind, the name, each scope, and the expiry. The request keeps the scopes in sorted order and the expiry as a UTC time to the millisecond, whatever order and zone the requester sent. When an active credential has the same principal kind, name, OS account, and scopes, or another pending request asks for the same credential, the command names each of them above the prompt and says that accepting issues another credential.
 - A credential scope change shows the credential ID and every scope the credential keeps.
 - A route management change shows whether it grants or revokes route management, and for which human.
 - A policy change shows each rule with its result or limit and its match.
-- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. When that human already holds an active grant with the same capability and scope, the command refuses before it shows the terms, as [Financial controls](/guides/financial-controls/#emergency-stop-and-resume) describes.
+- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. When the human the grant goes to is not the human who asked, the command reports a malformed runtime answer, exits `3`, and decides nothing. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. When that human already holds an active grant with the same capability and scope, the command refuses before it shows the terms, as [Financial controls](/guides/financial-controls/#emergency-stop-and-resume) describes.
 
-Names and IDs from the request appear in quotes, with every character outside printable ASCII escaped, and each of those rows fits in 80 columns. A long account, instrument, or effect type list shows its first eight values and a count of the rest. When a list is shortened, it names the `stendar requests show` command that prints every value.
+Names and IDs from the request appear in quotes, with every character outside printable ASCII escaped, and each of those rows fits in 80 columns. The `Requester ID:` row is the exception described above. A long account, instrument, or effect type list shows its first eight values and a count of the rest. When a list is shortened, it names the `stendar requests show` command that prints every value.
 
 For a policy change, the command shows more:
 
@@ -281,6 +282,26 @@ stendar daemon stop
 Otherwise it asks for the unlock passphrase without echo at the `Unlock passphrase: ` prompt, or, with `--automation`, reads it from `--unlock-secret-fd <fd>`. Without a terminal and without that descriptor, it exits `2` with `terminal-required` and starts nothing. The CLI hands the unlock passphrase to the daemon on an inherited file descriptor. No argument, environment variable, or log line carries it.
 
 The command watches the daemon it starts. A daemon that exits before it becomes reachable is reported at once. A wrong unlock passphrase reports `unlock passphrase rejected` and exits `2`. Any other failed start exits `3` and names a typed reason, such as `custody_unavailable`, `installation_occupied`, or `readiness_timeout`. Run `stendar doctor` to see the reason's next step.
+
+### Start locked and unlock later
+
+When no terminal is available, such as in a command that runs after a reboot, start the daemon locked:
+
+```sh
+stendar daemon start --locked
+```
+
+The command reads no passphrase and refuses `--unlock-secret-fd` and `--automation`. The locked daemon opens no secret, starts no socket, and sends nothing. The command reports `locked`, or `already-locked` when a locked daemon already runs. When the daemon already runs unlocked, it exits `2` with `running_unlocked`, reads no input and leaves the daemon as it is; run `stendar daemon stop` first to run it locked. `stendar daemon status` and `stendar doctor` report the run state `locked`, and AI clients get `runtime_locked`. While the daemon is locked, `stendar daemon start` without `--locked` exits `2` with `runtime_locked`.
+
+To unlock it, run this command at a terminal and type the unlock passphrase:
+
+```sh
+stendar daemon unlock
+```
+
+The command reads the passphrase from the terminal only and has no `--automation`. It stops the locked daemon and starts it unlocked, and reports `unlocked`. When the daemon answers unlocked, it reports `already-unlocked` and reads no passphrase. That answer wins over the run record, and the result names the daemon's `pid` only when the run record names that same running process. When no daemon runs, it exits `2` with `not_running`. When the recorded daemon runs but neither answers nor holds the lock, it exits `3` with `not_responding`, and when the run record cannot be read, it exits `3` with `record_unreadable`. Either way it reads no passphrase and changes nothing; run `stendar doctor` for the next step. If the locked daemon exits on its own after you type the passphrase, the command starts the daemon unlocked and reports `unlocked`.
+
+When the new daemon does not start, such as after a wrong passphrase, the command exits `2` with `unlock-failed` and starts the daemon locked again. The result gives the `reason` the daemon did not start and its `detail`, and `relocked` says whether the daemon is locked again. When it is not, `relockReason` and `relockDetail` say why, and `runState` gives the run state checked after that failure. When that check itself fails, `runState` is `unknown` and `runStateDetail` gives the error. `nothingRuns` is `true` only when the check succeeds, no daemon answers or holds the lock marker, the run record is readable and names no process that still runs, and each start the command made either created no process or saw the process it created exit. A missing run record does not count as proof that nothing runs. Only then does the message say that nothing runs. Otherwise it says that no process could be confirmed gone and points to `stendar doctor`. A file or process error while starting it locked again is reported this way too, so the first failure is never lost. Read the reason from this result: the locked start replaces the run record, so `stendar doctor` may not show why the unlock failed.
 
 ### The start lock
 

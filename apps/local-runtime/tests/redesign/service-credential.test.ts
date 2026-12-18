@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -146,7 +147,7 @@ describe('locked system runtime', () => {
     const runtimeDirectory = temporaryDirectory();
     const marker = path.join(runtimeDirectory, 'runtime-locked');
 
-    const fiber = Effect.runFork(Effect.scoped(holdLockedRuntime(marker)));
+    const fiber = Effect.runFork(Effect.scoped(holdLockedRuntime(marker, 'system')));
     await vi.waitFor(() => {
       expect(existsSync(marker)).toBe(true);
     });
@@ -239,6 +240,111 @@ describe('locked system runtime', () => {
               SYSTEM_INSTALLATION.unlockKeyCredential,
             ),
           },
+          protectedSecretCustody: () => {
+            markerAtCustody = existsSync(layout.lockMarkerPath);
+            return Effect.die('the test stops at custody');
+          },
+        }),
+      ),
+    );
+
+    expect(exit._tag).toBe('Failure');
+    expect(markerAtCustody).toBe(false);
+  });
+});
+
+describe('locked user runtime', () => {
+  it('starts locked on a user profile only when the launcher asks for it', () => {
+    expect(startsLocked({ STENDAR_START_LOCKED: '1' }, 'same-user')).toBe(true);
+    expect(startsLocked({ STENDAR_START_LOCKED: '1' }, 'agent-computer')).toBe(true);
+    expect(startsLocked({ STENDAR_START_LOCKED: '0' }, 'same-user')).toBe(false);
+    expect(startsLocked({ STENDAR_UNLOCK_PASSPHRASE_FD: '4' }, 'agent-computer')).toBe(false);
+  });
+
+  const userLayout = (profile: 'same-user' | 'agent-computer'): DaemonLayout => {
+    const root = temporaryDirectory();
+    const stateDirectory = path.join(root, 'state');
+    const configDirectory = path.join(root, 'config');
+    for (const directory of [stateDirectory, configDirectory]) {
+      mkdirSync(directory, { mode: 0o700 });
+    }
+    const ipcDirectory = path.join(stateDirectory, 'ipc');
+    return {
+      kind: 'located',
+      profile,
+      trustRecordPath: path.join(configDirectory, 'installation-trust.json'),
+      publishedTrustRecordPath: path.join(configDirectory, 'installation-trust.json'),
+      socketPath: path.join(ipcDirectory, 'runtime.sock'),
+      stateDirectory,
+      configDirectory,
+      homeDirectory: root,
+      productDatabasePath: path.join(stateDirectory, 'product.sqlite'),
+      ipcDirectory,
+      auditCursorPath: path.join(stateDirectory, 'audit-cursor.key'),
+      lockMarkerPath: path.join(ipcDirectory, 'runtime-locked'),
+    };
+  };
+
+  it.each(['same-user', 'agent-computer'] as const)(
+    'on the %s profile, writes only an owner-only lock marker in an owner-only socket directory and opens nothing else',
+    async (profile) => {
+      const layout = userLayout(profile);
+      let custodyOpened = false;
+
+      const fiber = Effect.runFork(
+        Effect.scoped(
+          productionDaemon({
+            layout,
+            env: { STENDAR_START_LOCKED: '1' },
+            protectedSecretCustody: () => {
+              custodyOpened = true;
+              return Effect.die('custody must stay closed while locked');
+            },
+          }),
+        ),
+      );
+      await vi.waitFor(() => {
+        expect(existsSync(layout.lockMarkerPath)).toBe(true);
+      });
+
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      expect(custodyOpened).toBe(false);
+      expect(statSync(layout.ipcDirectory).mode & 0o777).toBe(0o700);
+      expect(statSync(layout.lockMarkerPath).mode & 0o777).toBe(0o600);
+      expect(readdirSync(layout.ipcDirectory)).toEqual(['runtime-locked']);
+      expect(readdirSync(layout.stateDirectory)).toEqual(['ipc']);
+      expect(readdirSync(layout.configDirectory)).toEqual([]);
+
+      await Effect.runPromise(Fiber.interrupt(fiber));
+
+      expect(readdirSync(layout.ipcDirectory)).toEqual([]);
+    },
+  );
+
+  it('refuses to write the lock marker in a socket directory that others can open', async () => {
+    const layout = userLayout('same-user');
+    mkdirSync(layout.ipcDirectory, { mode: 0o755 });
+    chmodSync(layout.ipcDirectory, 0o755);
+
+    const exit = await Effect.runPromiseExit(
+      Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
+    );
+
+    expect(exit._tag).toBe('Failure');
+    expect(existsSync(layout.lockMarkerPath)).toBe(false);
+  });
+
+  it('clears a stale lock marker before an unlocked user start opens custody', async () => {
+    const layout = userLayout('same-user');
+    mkdirSync(layout.ipcDirectory, { mode: 0o700 });
+    writeFileSync(layout.lockMarkerPath, '{"version":"runtime-lock.v1"}', { mode: 0o600 });
+    let markerAtCustody: boolean | undefined;
+
+    const exit = await Effect.runPromiseExit(
+      Effect.scoped(
+        productionDaemon({
+          layout,
+          env: { STENDAR_UNLOCK_PASSPHRASE_FD: '4' },
           protectedSecretCustody: () => {
             markerAtCustody = existsSync(layout.lockMarkerPath);
             return Effect.die('the test stops at custody');
