@@ -2140,6 +2140,120 @@ describe('nightly and stable release contracts', () => {
         expect(summary, label).not.toContain('Do not record another decision');
         expect(refused(unread.admission()), label).not.toContain(exception);
       }
+
+      type Fixture = ReturnType<typeof enforced>;
+      type Listing = { workflow_runs: Record<string, unknown>[] };
+      const listed = (fixture: Fixture, path: string): unknown =>
+        JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
+      const relist = (fixture: Fixture, path: string, change: Record<string, unknown>) => {
+        const listing = listed(fixture, path) as Listing;
+        return {
+          ...listing,
+          workflow_runs: listing.workflow_runs.map((run) => ({ ...run, ...change })),
+        };
+      };
+      const artifacts = 'actions/runs/3/artifacts?name=review-decision';
+      const unconfirmed = (label: string, fixture: Fixture) => {
+        const summary = notReady(fixture.handoff());
+        expect(summary, label).toContain('by hand before recording anything');
+        expect(summary, label).not.toContain('record its actual decision');
+        expect(summary, label).not.toContain('Do not record another decision');
+        expect(refused(fixture.admission()), label).not.toContain(exception);
+      };
+      const reviewed = () => {
+        const fixture = enforced();
+        fixture.decide('primary-ready');
+        return fixture;
+      };
+      const firstRead: readonly (readonly [string, (fixture: Fixture) => void])[] = [
+        [
+          'a decision run that failed',
+          (f) => f.api(f.pilotHistory, relist(f, f.pilotHistory, { conclusion: 'failure' })),
+        ],
+        [
+          'a decision run that has not finished',
+          (f) =>
+            f.api(
+              f.pilotHistory,
+              relist(f, f.pilotHistory, { status: 'in_progress', conclusion: null }),
+            ),
+        ],
+        [
+          'a decision run without its artifact',
+          (f) => f.api(artifacts, { total_count: 0, artifacts: [] }),
+        ],
+        [
+          'a decision that does not match its recording run',
+          (f) => f.api(f.pilotHistory, relist(f, f.pilotHistory, { head_sha: f.original })),
+        ],
+      ];
+      const secondRead: readonly (readonly [string, (fixture: Fixture) => void])[] = [
+        [
+          'a decision that disappears',
+          (f) => f.later(f.pilotHistory, { total_count: 0, workflow_runs: [] }),
+        ],
+        [
+          'a decision listed again with another actor',
+          (f) =>
+            f.later(
+              f.pilotHistory,
+              relist(f, f.pilotHistory, { actor: { login: 'someone-else' } }),
+            ),
+        ],
+        [
+          'a decision run listed again as failed',
+          (f) => f.later(f.pilotHistory, relist(f, f.pilotHistory, { conclusion: 'failure' })),
+        ],
+        [
+          'a decision artifact that expires',
+          (f) => {
+            const listing = listed(f, artifacts) as { artifacts: Record<string, unknown>[] };
+            f.later(artifacts, {
+              ...listing,
+              artifacts: listing.artifacts.map((artifact) => ({ ...artifact, expired: true })),
+            });
+          },
+        ],
+      ];
+      for (const [label, change] of [...firstRead, ...secondRead]) {
+        const fixture = reviewed();
+        change(fixture);
+        unconfirmed(`${label} on a review decision`, fixture);
+      }
+      for (const [label, change] of [
+        ['an exception that disappears', { workflow_runs: [] }],
+        ['an exception run listed again as failed', undefined],
+      ] as const) {
+        const fixture = enforced();
+        fixture.emergency();
+        fixture.later(
+          fixture.emergencyHistory,
+          change ?? relist(fixture, fixture.emergencyHistory, { conclusion: 'failure' }),
+        );
+        unconfirmed(label, fixture);
+      }
+
+      const replaced = reviewed();
+      const judgedListing = listed(replaced, replaced.pilotHistory);
+      replaced.decide('hold', replaced.head, 4);
+      const holdListing = listed(replaced, replaced.pilotHistory);
+      replaced.api(replaced.pilotHistory, judgedListing);
+      replaced.later(replaced.pilotHistory, holdListing);
+      const later = notReady(replaced.handoff());
+      expect(later).toContain('Review decision changed during comparison');
+      expect(later).toContain('Do not record another decision');
+      expect(later).not.toContain('by hand before recording anything');
+
+      const renewed = enforced();
+      renewed.emergency();
+      const [first] = (listed(renewed, renewed.emergencyHistory) as Listing).workflow_runs;
+      renewed.later(renewed.emergencyHistory, {
+        workflow_runs: [first, { ...first, id: 41, run_number: 41 }],
+      });
+      const renewal = notReady(renewed.handoff());
+      expect(renewal).toContain('Emergency exception changed during comparison');
+      expect(renewal).toContain('Do not record another decision');
+      expect(renewal).not.toContain('by hand before recording anything');
     },
   );
 

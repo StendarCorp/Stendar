@@ -10,10 +10,18 @@ import {
   reviewPolicyFixture,
 } from './review-policy-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
-import { confirmJudged, type JudgedState } from './review-judgment.ts';
-import { UnconfirmedHistory } from './review-run.ts';
+import { confirmJudged, JudgmentStop, type JudgedState } from './review-judgment.ts';
 
 const hour = 60 * 60 * 1000;
+const stopKind = (stop: () => unknown) => {
+  try {
+    stop();
+  } catch (error) {
+    if (error instanceof JudgmentStop) return error.kind;
+    return 'not a judgment stop';
+  }
+  return 'no stop';
+};
 const issued = Date.parse('2026-03-02T10:00:00Z');
 const sha = (digit: string) => digit.repeat(40);
 
@@ -376,8 +384,15 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       'expired',
     );
     for (const [current, reason] of [
-      [{ ...judged, emergency: 41 }, 'Emergency exception changed'],
-      [{ ...judged, emergency: undefined }, 'Emergency exception changed'],
+      [{ ...judged, emergency: 41 }, 'Emergency exception changed during comparison'],
+      [
+        { ...judged, emergency: undefined },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists no exception where it listed exception run 40',
+      ],
+      [
+        { ...judged, emergency: 39 },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists exception run 39 where it listed exception run 40',
+      ],
       [{ ...judged, record: recorded(3, 3) }, 'Review decision changed'],
       [{ ...judged, head: sha('c') }, 'The PR moved'],
       [{ ...judged, merged: true }, 'The PR merged'],
@@ -420,14 +435,24 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       `Review history could not be confirmed again during the review policy checks: ${fact}`,
     );
     expect(stop).not.toThrow('Review decision changed');
-    expect(stop).toThrow(UnconfirmedHistory);
+    expect(stopKind(stop)).toBe('unconfirmed');
   });
 
   it('still reports a decision recorded after the one it judged as a new decision', () => {
     const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
-    expect(() =>
-      confirmJudged(queued, { ...queued, record: recorded(9, 4) }, undefined, 0 as EvidenceTime),
-    ).toThrow('Review decision changed during comparison');
+    const stop = () =>
+      confirmJudged(queued, { ...queued, record: recorded(9, 4) }, undefined, 0 as EvidenceTime);
+    expect(stop).toThrow('Review decision changed during comparison');
+    expect(stopKind(stop)).toBe('changed');
+    const atHour = (issued + hour) as EvidenceTime;
+    for (const [emergency, kind] of [
+      [41, 'changed'],
+      [39, 'unconfirmed'],
+      [undefined, 'unconfirmed'],
+    ] as const)
+      expect(
+        stopKind(() => confirmJudged(judged, { ...judged, emergency }, authorization, atHour)),
+      ).toBe(kind);
   });
 
   it('refuses an exception that expires while the last evidence is read', () => {
