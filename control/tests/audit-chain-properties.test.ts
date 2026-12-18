@@ -527,6 +527,7 @@ const memoryExportDirectory = (): AuditExportDirectory & {
   return {
     acquire: () => Effect.succeed(undefined),
     files,
+    location: 'memory',
     readBytes: (name) => {
       const bytes = files.get(name);
       return bytes === undefined

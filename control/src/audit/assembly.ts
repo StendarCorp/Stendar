@@ -38,6 +38,7 @@ import type {
   AuditExportPageRequest,
   AuditReadRequest,
   AuditReadResult,
+  DisclosedAuditReadResult,
   AuditRecord,
   DisclosedAuditReadRequest,
   AuditRecordId,
@@ -612,6 +613,7 @@ export const createFilesystemAuditExportDirectory = (
     await removePartialExportFiles(root);
   };
   return {
+    location: root,
     acquire: () =>
       Effect.tryPromise({
         try: acquireDirectory,
@@ -1153,7 +1155,10 @@ const disclosedChainRecord = (record: AuditRecord): ChainRecord => ({
 const readDisclosedPage = (
   persistence: AuditPersistence,
   request: DisclosedAuditReadRequest,
-): Effect.Effect<AuditReadResult, StorageTransactionError | AuditInputError | AuditStateError> => {
+): Effect.Effect<
+  DisclosedAuditReadResult,
+  StorageTransactionError | AuditInputError | AuditStateError
+> => {
   if (
     (request.profile !== 'human-workspace' && request.profile !== 'non-human-self') ||
     !Number.isSafeInteger(request.limit) ||
@@ -1174,70 +1179,86 @@ const readDisclosedPage = (
     }
     return Effect.succeed(pageEnd);
   };
-  const findFollowing = (
-    afterOrdinal: number,
-    lastReturned: number,
-    records: readonly ChainRecord[],
-  ): Effect.Effect<AuditReadResult, StorageTransactionError | AuditStateError> =>
-    Effect.flatMap(
-      persistence.readChain({ afterOrdinal, limit: disclosureChainPageLimit }),
-      (page) => {
-        if (page.length === 0) {
-          return Effect.succeed({ records, nextAfterOrdinal: null });
-        }
-        return Effect.flatMap(advance(afterOrdinal, page), (pageEnd) => {
-          const disclosed = selectDisclosedAuditRecords(
-            request.profile,
-            request.principal,
-            page.map(disclosedChainRecord),
-          );
-          if (disclosed.length > 0) {
-            return Effect.succeed({ records, nextAfterOrdinal: lastReturned });
-          }
-          if (page.length < disclosureChainPageLimit) {
+  return Effect.suspend(() => {
+    const passedOver: number[] = [];
+    const passOver = (page: readonly AuditRecord[]): readonly ChainRecord[] => {
+      const disclosed = selectDisclosedAuditRecords(
+        request.profile,
+        request.principal,
+        page.map(disclosedChainRecord),
+      );
+      const shown = new Set(disclosed.map((record) => record.ordinal));
+      passedOver.push(
+        ...page.filter((record) => !shown.has(record.ordinal)).map((record) => record.ordinal),
+      );
+      return disclosed;
+    };
+    const findFollowing = (
+      afterOrdinal: number,
+      lastReturned: number,
+      records: readonly ChainRecord[],
+    ): Effect.Effect<AuditReadResult, StorageTransactionError | AuditStateError> =>
+      Effect.flatMap(
+        persistence.readChain({ afterOrdinal, limit: disclosureChainPageLimit }),
+        (page) => {
+          if (page.length === 0) {
             return Effect.succeed({ records, nextAfterOrdinal: null });
           }
-          return findFollowing(pageEnd, lastReturned, records);
-        });
-      },
-    );
-  const collect = (
-    afterOrdinal: number,
-    collected: readonly ChainRecord[],
-  ): Effect.Effect<AuditReadResult, StorageTransactionError | AuditStateError> =>
-    Effect.flatMap(
-      persistence.readChain({ afterOrdinal, limit: disclosureChainPageLimit }),
-      (page) => {
-        if (page.length === 0) {
-          return Effect.succeed({ records: collected, nextAfterOrdinal: null });
-        }
-        return Effect.flatMap(advance(afterOrdinal, page), (pageEnd) => {
-          const disclosed = selectDisclosedAuditRecords(
-            request.profile,
-            request.principal,
-            page.map(disclosedChainRecord),
-          );
-          const room = request.limit - collected.length;
-          const taken = disclosed.slice(0, room);
-          const records = [...collected, ...taken];
-          if (taken.length < disclosed.length) {
-            return Effect.succeed({
-              records,
-              nextAfterOrdinal: taken.at(-1)?.ordinal ?? null,
-            });
-          }
-          if (page.length < disclosureChainPageLimit) {
-            return Effect.succeed({ records, nextAfterOrdinal: null });
-          }
-          const lastReturned = records.at(-1)?.ordinal;
-          if (records.length === request.limit && lastReturned !== undefined) {
+          return Effect.flatMap(advance(afterOrdinal, page), (pageEnd) => {
+            const disclosed = passOver(page);
+            if (disclosed.length > 0) {
+              return Effect.succeed({ records, nextAfterOrdinal: lastReturned });
+            }
+            if (page.length < disclosureChainPageLimit) {
+              return Effect.succeed({ records, nextAfterOrdinal: null });
+            }
             return findFollowing(pageEnd, lastReturned, records);
+          });
+        },
+      );
+    const collect = (
+      afterOrdinal: number,
+      collected: readonly ChainRecord[],
+    ): Effect.Effect<AuditReadResult, StorageTransactionError | AuditStateError> =>
+      Effect.flatMap(
+        persistence.readChain({ afterOrdinal, limit: disclosureChainPageLimit }),
+        (page) => {
+          if (page.length === 0) {
+            return Effect.succeed({ records: collected, nextAfterOrdinal: null });
           }
-          return collect(pageEnd, records);
-        });
-      },
-    );
-  return collect(request.afterOrdinal, []);
+          return Effect.flatMap(advance(afterOrdinal, page), (pageEnd) => {
+            const disclosed = passOver(page);
+            const room = request.limit - collected.length;
+            const taken = disclosed.slice(0, room);
+            const records = [...collected, ...taken];
+            if (taken.length < disclosed.length) {
+              return Effect.succeed({
+                records,
+                nextAfterOrdinal: taken.at(-1)?.ordinal ?? null,
+              });
+            }
+            if (page.length < disclosureChainPageLimit) {
+              return Effect.succeed({ records, nextAfterOrdinal: null });
+            }
+            const lastReturned = records.at(-1)?.ordinal;
+            if (records.length === request.limit && lastReturned !== undefined) {
+              return findFollowing(pageEnd, lastReturned, records);
+            }
+            return collect(pageEnd, records);
+          });
+        },
+      );
+    return Effect.map(collect(request.afterOrdinal, []), (page) => {
+      const spanEnd = page.nextAfterOrdinal ?? Number.POSITIVE_INFINITY;
+      return {
+        ...page,
+        withheldRecords:
+          request.profile === 'human-workspace'
+            ? passedOver.filter((ordinal) => ordinal <= spanEnd).length
+            : null,
+      };
+    });
+  });
 };
 
 const requireExportDirectory = (
@@ -1443,6 +1464,8 @@ export const makeAuditService = ({
             );
           return {
             manifest,
+            exportDirectory: directory.location,
+            recordCount: collected.recordCount,
             exportFileName,
             manifestFileName,
             publicKeyFileName,

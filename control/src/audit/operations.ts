@@ -40,6 +40,7 @@ const readOutputSchema = z
   .object({
     accepted: z.boolean(),
     records: z.array(disclosedRecordSchema).max(50),
+    withheldRecords: z.number().int().nonnegative().optional(),
     nextCursor: z.string().min(1).max(2048).nullable(),
   })
   .strict();
@@ -212,6 +213,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
             scope: record.scope,
             subjectCredentialIds: [...(record.subjectCredentialIds ?? [])],
           })),
+          ...(page.withheldRecords === null ? {} : { withheldRecords: page.withheldRecords }),
           nextCursor:
             lastOrdinal === null
               ? null
@@ -327,11 +329,14 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
         z
           .object({
             kind: z.literal('exported'),
+            exportDirectory: z.string().min(1).max(4096),
             exportFileReference: identifier,
             digest,
             byteCount: z.number().int().nonnegative(),
             manifestReference: identifier,
             publicKeyReference: identifier,
+            recordCount: z.number().int().positive(),
+            withheldRecords: z.number().int().nonnegative(),
           })
           .strict(),
         z.object({ kind: z.literal('export-failed') }).strict(),
@@ -372,11 +377,14 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
         );
         return {
           kind: 'exported' as const,
+          exportDirectory: exported.exportDirectory,
           exportFileReference: exported.exportFileName,
           digest: exported.manifest.exportFile.sha256,
           byteCount: exported.manifest.exportFile.byteCount,
           manifestReference: exported.manifestFileName,
           publicKeyReference: exported.publicKeyFileName,
+          recordCount: exported.recordCount,
+          withheldRecords: exported.manifest.auditHead.ordinal - exported.recordCount,
         };
       } catch {
         return { kind: 'export-failed' as const };
