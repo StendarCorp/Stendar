@@ -120,7 +120,7 @@ Approve before the plan expires. An approval never extends the plan.
 
 ## 6) Follow the order
 
-The daemon checks the capability controls again and reserves the worst-case notional against your limits. It then asks Coinbase for the price. If the price Coinbase asks is above your worst price, the daemon does not send the order. Otherwise it records a submission attempt, moves the action from `scheduled` to `executing`, and then sends one market order to Coinbase. If Coinbase does not answer the price request, the action stays `scheduled` and the daemon asks again. Read the action:
+The daemon checks the capability controls again and reserves the worst-case notional against your limits. It then asks Coinbase for the price, and for the fee rate when the plan names one. If the order no longer fits a bound you approved, such as your worst price, the fee limit, or the worst-case total, the daemon does not send the order. Otherwise it records a submission attempt, moves the action from `scheduled` to `executing`, and then sends one market order to Coinbase. If Coinbase does not answer the price or fee request, the action stays `scheduled` and the daemon asks again. Read the action:
 
 ```bash
 stendar actions show <action-id>
@@ -130,7 +130,7 @@ The result shows the action's `state`, its `terminalCause`, and its `attempts`. 
 
 An action that never reached `executing` sent no order. It ends in one of these states:
 
-- `plan_stale`: the plan expired before the order started, with the cause `plan_expired`. Or the price Coinbase asked was above your worst price, or the plan no longer matched its connection, with the cause `plan_out_of_envelope`.
+- `plan_stale`: the plan expired before the order started, with the cause `plan_expired`. Or the order no longer fit a bound you approved, such as your worst price, the fee limit, the worst-case total, or the plan's connection, with the cause `plan_out_of_envelope`.
 - `denied`: your policy or an emergency stop refused the proposal, you rejected it or asked for changes, or your policy denied the action when the order started.
 - `cancelled`: an emergency stop, an expired approval, the agent's withdrawal, or a cancellation such as `stendar actions cancel` ended the action before Stendar sent the order.
 
@@ -139,9 +139,9 @@ An action that reached `executing` has a recorded attempt, so Stendar may have s
 - `succeeded`: the order filled.
 - `partially_succeeded`: part of the order filled.
 - `failed`: the order ended before any fill. Coinbase refused it, or Stendar knows the request never reached Coinbase. It moved no money, and its reserved amount is free again.
-- `cancelled`: the order was cancelled before any fill, with the cause `cancellation_requested`.
+- `cancelled`: the order ended with no fill, with the cause `cancellation_requested`. Coinbase reports a cancelled, expired, or failed order this way, so this state alone does not confirm that Coinbase cancelled it.
 
-An action can also wait as `reconciliation_required`. Stendar recorded the attempt but has no answer from Coinbase, because the answer was lost or the daemon stopped after it recorded the attempt. Stendar does not know yet whether the order exists, and the order may have executed. Stendar never sends an order a second time. If the action shows `reconciliation_required`, do not ask the agent for the same order again. [Weak recovery](/guides/live-controls/#weak-recovery) says how Stendar finds the outcome.
+An action can also wait as `reconciliation_required` when Stendar cannot settle the outcome of the attempt. Sometimes Stendar does not know whether the order exists, because Coinbase's answer was lost or the daemon stopped before any answer. Sometimes Coinbase accepted the order, but Stendar cannot settle what it executed, for example because the daemon stopped while the action was `executing`. Either way, the order may have executed. Stendar never sends an order a second time. If the action shows `reconciliation_required`, do not ask the agent for the same order again. [Weak recovery](/guides/live-controls/#weak-recovery) says how Stendar finds the outcome.
 
 The agent can follow the same action with `stendar_query`, using the `action.read` kind and the action ID.
 
