@@ -352,6 +352,7 @@ import {
   onAgentComputer,
 } from './agent-computer.js';
 import {
+  AUDIT_EXPORT_DIRECTORY_NAME,
   AUDIT_EXPORT_OPERATION,
   AUDIT_READ_OPERATION,
   AUDIT_VERIFY_OPERATION,
@@ -392,7 +393,7 @@ export type CuratedCommand =
       readonly cursor: string | undefined;
     }
   | { readonly kind: 'audit-verify' }
-  | { readonly kind: 'audit-export' }
+  | { readonly kind: 'audit-export'; readonly exportDirectory: string | undefined }
   | { readonly kind: 'daemon-start' }
   | { readonly kind: 'daemon-stop' }
   | { readonly kind: 'daemon-status' }
@@ -814,6 +815,7 @@ const curatedRuntime = (
 export const registerAuditCommands = (
   program: Command,
   bind: CuratedBinder<CuratedCommand>,
+  auditExportDirectory: () => string | undefined = () => undefined,
 ): void => {
   const audit = program.command('audit').description('Read and export audit evidence');
   bind(
@@ -834,13 +836,40 @@ export const registerAuditCommands = (
       };
     },
   );
-  for (const action of ['verify', 'export'] as const) {
-    bind(audit.command(action).option('--secret-fd <fd>'), (options) => ({
-      command: { kind: `audit-${action}` },
-      secretFd: descriptor(text(record(options)?.secretFd)),
-    }));
-  }
+  bind(audit.command('verify').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'audit-verify' },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
+  bind(audit.command('export').option('--secret-fd <fd>'), (options) => ({
+    command: { kind: 'audit-export', exportDirectory: auditExportDirectory() },
+    secretFd: descriptor(text(record(options)?.secretFd)),
+  }));
 };
+
+const auditExportDirectoryOf = (runtime: IntegrationRuntime): string | undefined => {
+  const layout = installationLayoutOf(runtime);
+  return layout.kind === 'located'
+    ? path.join(layout.stateDirectory, AUDIT_EXPORT_DIRECTORY_NAME)
+    : undefined;
+};
+
+const auditExport = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+  exportDirectory: string | undefined,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const result = yield* changeState(connection, succeededOrReported, AUDIT_EXPORT_OPERATION, {});
+    const exported = record(result);
+    if (exported === undefined || containsSecretField(result)) return malformed(runtime);
+    output(
+      runtime,
+      exported.kind === 'exported' && exportDirectory !== undefined
+        ? { ...exported, exportDirectory }
+        : exported,
+    );
+    return resultExitCode(result, successfulResultKinds);
+  });
 
 const reportCuratedFailure = (runtime: IntegrationRuntime, cause: Cause.Cause<unknown>): number => {
   const failure = Cause.squash(cause);
@@ -1477,7 +1506,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         ),
       );
     });
-  registerAuditCommands(program, bind);
+  registerAuditCommands(program, bind, () => auditExportDirectoryOf(runtime));
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
     connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, (key, secretFd, automation) =>
@@ -2605,7 +2634,7 @@ const run = (
     case 'audit-verify':
       return simple(runtime, connection, AUDIT_VERIFY_OPERATION, {}, successfulResultKinds);
     case 'audit-export':
-      return simple(runtime, connection, AUDIT_EXPORT_OPERATION, {}, successfulResultKinds);
+      return auditExport(runtime, connection, command.exportDirectory);
     case 'daemon-start':
     case 'daemon-stop':
     case 'daemon-status':

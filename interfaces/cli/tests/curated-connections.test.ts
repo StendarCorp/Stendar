@@ -29,6 +29,7 @@ import {
 } from '../src/integration/secret-input.js';
 import { adviceWords } from './advised-commands.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { renderResult } from '../src/integration/result-view.js';
 import {
   connectionLostAnswer,
   expectOutcomeUnknown,
@@ -1994,20 +1995,211 @@ describe('stendar connections requests and decline', () => {
     });
   });
 
-  it('declines the request with a fresh durable identity and prints the declined request', async () => {
-    const declined = {
-      ...created,
-      request: { ...requestRecord('new_connection'), state: 'declined', version: 2 },
-    };
-    const scene = world(() => declined);
+  const declinedRequest = { ...requestRecord('new_connection'), state: 'declined', version: 2 };
+  const declineAnswer = (replayed: boolean) => ({
+    ...created,
+    version: { ...created.version, value: 2 },
+    request: declinedRequest,
+    replayed,
+  });
+
+  it.each([false, true])(
+    'declines the request with a fresh durable identity and leads with declined, replayed %s',
+    async (replayed) => {
+      const scene = world(() => declineAnswer(replayed));
+
+      const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+      expect(result.exitCode).toBe(0);
+      expect(scene.calls).toHaveLength(1);
+      expect(scene.calls[0]?.operationId).toBe('connections.enrollment-request.decline');
+      expect(scene.calls[0]?.input).toEqual({ ...identityOf(scene.calls[0]), requestId });
+      expect(JSON.parse(result.stdout)).toEqual({
+        kind: 'declined',
+        record: requestReference,
+        version: { revision: 'record-version.v1', kind: 'record-version', value: 2 },
+        request: declinedRequest,
+        replayed,
+      });
+      expect(renderResult(jsonRecord(JSON.parse(result.stdout))).split('\n')[0]).toBe(
+        'kind:     declined',
+      );
+      expect(result.stderr).toBe('');
+    },
+  );
+
+  const declineTrace = {
+    revision: 'trace-correlation.v1',
+    kind: 'trace-correlation',
+    traceId: 'trace-1',
+    requestId: 'request-1',
+  };
+  const declineDisclosureFailure = {
+    revision: 'disclosure-failure.v1',
+    kind: 'disclosure-failure',
+    code: 'DISCLOSURE_FAILED',
+    diagnosticReference: 'diagnostic-1',
+    trace: declineTrace,
+  };
+  const declineInvocationRejected = {
+    revision: 'invocation-rejected.v1',
+    kind: 'invocation-rejected',
+    code: 'OPERATION_UNKNOWN',
+    retryable: false,
+    fieldIssues: [],
+    nextActions: [],
+    trace: declineTrace,
+  };
+  const declineUnavailable = {
+    kind: 'operation-unavailable',
+    operationId: 'connections.enrollment-request.decline',
+  };
+  const declineBlocker = {
+    revision: 'blocker.v1',
+    kind: 'blocker',
+    code: 'CAPABILITY_UNAVAILABLE',
+    retryable: false,
+    message: 'capability family connections is unavailable until M3',
+  };
+  const declineBlocked = { ...declineUnavailable, restoringUnit: 'M3', blocker: declineBlocker };
+
+  it.each(['idempotency_conflict', 'clock_uncertain', 'unknown', 'not_pending'])(
+    'prints a %s refusal of the decline as a failure and exits 2',
+    async (reason) => {
+      const refusal = { kind: 'rejected', reason };
+      const scene = world(() => refusal);
+
+      const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(result.stderr).toBe('');
+    },
+  );
+
+  it.each([
+    { name: 'an unavailable decline operation', response: declineUnavailable, stderr: '' },
+    {
+      name: 'an unavailable decline operation with its restoring unit and blocker',
+      response: declineBlocked,
+      stderr: '',
+    },
+    {
+      name: 'an unavailable decline operation with no restoring unit or blocker',
+      response: { ...declineUnavailable, restoringUnit: null, blocker: null },
+      stderr: '',
+    },
+    {
+      name: 'an invocation rejection',
+      response: declineInvocationRejected,
+      stderr: 'Rejected OPERATION_UNKNOWN.\n',
+    },
+    {
+      name: 'a disclosure failure',
+      response: declineDisclosureFailure,
+      stderr: 'Disclosure failed. Run: stendar diagnostics show diagnostic-1\n',
+    },
+  ])('keeps $name as the answer and exits 2', async ({ response, stderr }) => {
+    const scene = world(() => response);
 
     const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
-    expect(result.exitCode).toBe(0);
-    expect(scene.calls).toHaveLength(1);
-    expect(scene.calls[0]?.operationId).toBe('connections.enrollment-request.decline');
-    expect(scene.calls[0]?.input).toEqual({ ...identityOf(scene.calls[0]), requestId });
-    expect(printedField(result.stdout, 'request', 'state')).toBe('declined');
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(response));
+    expect(result.stderr).toBe(stderr);
+  });
+
+  const otherRequestId = `cer_${'d'.repeat(32)}`;
+  const declineMismatches = (replayed: boolean) => [
+    {
+      name: `a request other than the one declined, replayed ${String(replayed)}`,
+      response: {
+        ...declineAnswer(replayed),
+        record: { ...requestReference, recordId: otherRequestId },
+        request: { ...declinedRequest, requestId: otherRequestId },
+      },
+    },
+    {
+      name: `a record for another request, replayed ${String(replayed)}`,
+      response: {
+        ...declineAnswer(replayed),
+        record: { ...requestReference, recordId: otherRequestId },
+      },
+    },
+    {
+      name: `a version other than the request's, replayed ${String(replayed)}`,
+      response: { ...declineAnswer(replayed), version: { ...created.version, value: 3 } },
+    },
+  ];
+
+  it.each([
+    {
+      name: 'a request that is not declined',
+      response: { ...declineAnswer(false), request: requestRecord('new_connection') },
+    },
+    { name: 'no request', response: { ...created, request: undefined } },
+    { name: 'an unknown kind', response: { ...declineAnswer(false), kind: 'declined' } },
+    {
+      name: 'a secret-shaped field',
+      response: { ...declineAnswer(false), clientSecret: 'leaked-value' },
+    },
+    ...declineMismatches(false),
+    ...declineMismatches(true),
+    { name: 'a refusal without a reason', response: { kind: 'rejected' } },
+    {
+      name: 'a refusal with a reason decline never gives',
+      response: { kind: 'rejected', reason: 'already_claimed' },
+    },
+    {
+      name: 'a refusal with an unexpected field',
+      response: { kind: 'rejected', reason: 'not_pending', note: 'extra' },
+    },
+    {
+      name: 'an unavailable result for another operation',
+      response: { ...declineUnavailable, operationId: 'connections.enrollment-request.claim' },
+    },
+    {
+      name: 'an unavailable result with a restoring unit and no blocker',
+      response: { ...declineUnavailable, restoringUnit: 'M3' },
+    },
+    {
+      name: 'an unavailable result with a blocker and no restoring unit',
+      response: { ...declineUnavailable, blocker: declineBlocker },
+    },
+    {
+      name: 'an unavailable result with an invalid restoring unit',
+      response: { ...declineBlocked, restoringUnit: 'soon' },
+    },
+    {
+      name: 'an unavailable result with an incomplete blocker',
+      response: { ...declineBlocked, blocker: { ...declineBlocker, message: undefined } },
+    },
+    {
+      name: 'an unavailable result with an unexpected blocker field',
+      response: { ...declineBlocked, blocker: { ...declineBlocker, note: 'extra' } },
+    },
+    {
+      name: 'an unavailable result with an unexpected field',
+      response: { ...declineBlocked, note: 'extra' },
+    },
+    {
+      name: 'an invocation rejection that breaks the envelope',
+      response: { kind: 'invocation-rejected', code: 'OPERATION_UNKNOWN' },
+    },
+    {
+      name: 'a disclosure failure without a diagnostic reference',
+      response: { ...declineDisclosureFailure, diagnosticReference: undefined },
+    },
+  ])('never reports $name as declined, and exits 3', async ({ response }) => {
+    const scene = world(() => response);
+
+    const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+    expect(result.stderr).toBe('malformed runtime response\n');
   });
 });
 
