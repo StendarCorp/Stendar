@@ -18,6 +18,13 @@ export type Size = TerminalSize;
 
 export const tooSmall = 'The terminal is too small to show';
 
+export const choicePromptSites: ReadonlySet<string> = new Set([
+  'setup-route',
+  'setup-recovery-codes',
+  'mcp-setup-attendance',
+  'coinbase-settlement',
+]);
+
 export interface ConsentSiteCase {
   readonly site: string;
   readonly row: string;
