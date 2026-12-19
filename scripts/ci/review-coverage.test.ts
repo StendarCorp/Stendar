@@ -92,6 +92,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     head_repository: repository,
     actor,
     run_attempt: 1,
+    status: 'completed',
     conclusion: 'success',
   };
   function ciRun(id: number, head: string, run_attempt = 1) {
