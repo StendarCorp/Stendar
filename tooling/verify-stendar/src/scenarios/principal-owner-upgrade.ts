@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
@@ -266,10 +266,10 @@ const refusalOf = (outcome: CommandOutcome): string => {
 };
 
 const unknownRecoveryCode = (): string => {
-  const bytes = randomBytes(recoveryCodeLength);
-  return [...bytes]
-    .map((byte) => RECOVERY_CODE_ALPHABET[byte % RECOVERY_CODE_ALPHABET.length])
-    .join('');
+  return Array.from(
+    { length: recoveryCodeLength },
+    () => RECOVERY_CODE_ALPHABET[randomInt(RECOVERY_CODE_ALPHABET.length)],
+  ).join('');
 };
 
 interface Prepared {

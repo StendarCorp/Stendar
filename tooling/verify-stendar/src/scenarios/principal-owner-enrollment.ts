@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { z } from 'zod';
 
@@ -175,9 +175,10 @@ async function selectionRefused(
   before: readonly OwnerRecord[],
 ): Promise<InvariantResult> {
   const id = 'owner-select-refused-after-enrollment';
-  const code = [...randomBytes(20)]
-    .map((byte) => RECOVERY_CODE_ALPHABET[byte % RECOVERY_CODE_ALPHABET.length])
-    .join('');
+  const code = Array.from(
+    { length: 20 },
+    () => RECOVERY_CODE_ALPHABET[randomInt(RECOVERY_CODE_ALPHABET.length)],
+  ).join('');
   context.rememberSecret(code);
   const run = await context.startCli(['owner', 'select', '--code-fd', '3', '--automation'], {
     input: `${context.passphrase}\n`,

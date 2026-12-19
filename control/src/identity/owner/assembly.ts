@@ -16,7 +16,7 @@ const ownerTable = 'stendar_identity_owner';
 const associationTable = 'stendar_identity_owner_associations';
 const humansTable = 'stendar_identity_humans';
 const membershipsTable = 'stendar_identity_memberships';
-const passphrasesTable = 'stendar_identity_passphrase_authenticators';
+const authenticatorsTable = 'stendar_identity_passphrase_authenticators';
 
 export const OWNER_ESTABLISHMENTS = ['enrollment', 'upgrade', 'selection'] as const;
 export type OwnerEstablishment = (typeof OWNER_ESTABLISHMENTS)[number];
@@ -26,7 +26,7 @@ export const OWNER_ASSOCIATION_ACCESS = ['unrestricted'] as const;
 export type OwnerAssociationAccess = (typeof OWNER_ASSOCIATION_ACCESS)[number];
 
 const eligibleMember = (alias: string): string =>
-  `${alias}.authority_state = 'active' AND EXISTS (SELECT 1 FROM ${membershipsTable} m WHERE m.human_id = ${alias}.id AND m.workspace_id = '${DEFAULT_WORKSPACE_ID}') AND EXISTS (SELECT 1 FROM ${passphrasesTable} a WHERE a.human_id = ${alias}.id)`;
+  `${alias}.authority_state = 'active' AND EXISTS (SELECT 1 FROM ${membershipsTable} m WHERE m.human_id = ${alias}.id AND m.workspace_id = '${DEFAULT_WORKSPACE_ID}') AND EXISTS (SELECT 1 FROM ${authenticatorsTable} a WHERE a.human_id = ${alias}.id)`;
 
 const ownerDefinition = (tableName: string, createStatement: string) =>
   ({ factId: OWNER_FACT_ID, tableName, createStatement }) as const;
