@@ -177,13 +177,16 @@ const CatalogRevisionSchema = z
 type CatalogRevision = z.infer<typeof CatalogRevisionSchema>;
 type OperationRegistryRule =
   | 'aliases-forbidden'
+  | 'authority-change-must-grant'
   | 'compatibility-range-invalid'
   | 'duplicate-operation-id'
   | 'duplicate-required-scope'
   | 'duplicate-shared-envelope-revision'
   | 'duplicate-stable-rejection-code'
   | 'durable-bounded-wait-requires-recovery'
+  | 'grant-requires-human-audience'
   | 'handler-required'
+  | 'human-decision-must-declare-authority'
   | 'human-decision-requires-human-audience'
   | 'human-principal-audience-conflict'
   | 'malformed-contract'
@@ -192,6 +195,7 @@ type OperationRegistryRule =
   | 'owner-conflict'
   | 'presence-requires-human-audience'
   | 'read-must-be-immediate'
+  | 'read-must-declare-neither'
   | 'read-scope-requires-read-effect'
   | 'result-outcomes-mismatch'
   | 'secret-input-field-not-string'
@@ -641,6 +645,44 @@ const validateCombination = (contract: OperationContract): void => {
   }
 };
 
+type AuthorityEffectKind = OperationContract['authorityEffect']['kind'];
+
+const AUTHORITY_EFFECT_RULES: readonly {
+  readonly rule: OperationRegistryRule;
+  readonly message: string;
+  readonly breaks: (contract: OperationContract, authority: AuthorityEffectKind) => boolean;
+}[] = [
+  {
+    rule: 'read-must-declare-neither',
+    message: 'a read operation must declare the authority effect neither',
+    breaks: (contract, authority) =>
+      contract.stateEffect.kind === 'read' && authority !== 'neither',
+  },
+  {
+    rule: 'human-decision-must-declare-authority',
+    message: 'a human-decision operation must declare grants, uses or reduces, never neither',
+    breaks: (contract, authority) =>
+      contract.stateEffect.kind === 'human-decision' && authority === 'neither',
+  },
+  {
+    rule: 'authority-change-must-grant',
+    message: 'an authority-change operation must declare the authority effect grants',
+    breaks: (contract, authority) =>
+      contract.stateEffect.kind === 'authority-change' && authority !== 'grants',
+  },
+  {
+    rule: 'grant-requires-human-audience',
+    message: 'only a human-audience operation may declare the authority effect grants',
+    breaks: (contract, authority) => authority === 'grants' && contract.access.audience !== 'human',
+  },
+];
+
+const validateAuthorityEffect = (contract: OperationContract): void => {
+  const authority = contract.authorityEffect.kind;
+  const broken = AUTHORITY_EFFECT_RULES.find(({ breaks }) => breaks(contract, authority));
+  if (broken !== undefined) registryError(contract.operationId, broken.rule, broken.message);
+};
+
 const validateSecretInputFields = (contract: OperationContract): void => {
   for (const name of contract.access.secretInputFields ?? []) {
     const property: unknown =
@@ -698,6 +740,7 @@ const accept = (
     registryError(contract.operationId, 'handler-required', 'operation handler is required');
   }
   validateCombination(contract);
+  validateAuthorityEffect(contract);
   validateSecretInputFields(contract);
   const inputJsonSchema = markSecretInputFields(
     schemaArtifact(contract.operationId, contract.input, 'input'),

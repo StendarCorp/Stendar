@@ -98,11 +98,11 @@ describe('agent context limits', () => {
   afterEach(() => rmSync(root, { force: true, recursive: true }));
 
   it('counts root context in UTF-8 bytes', () => {
-    writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1536));
+    writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1664));
     expect(agentContextIssues(root, tracked)).toEqual([]);
-    writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1537));
+    writeFileSync(path.join(root, 'AGENTS.md'), 'é'.repeat(1665));
     expect(agentContextIssues(root, tracked)).toEqual([
-      'AGENTS.md must contain instructions within 3072 UTF-8 bytes (found 3074)',
+      'AGENTS.md must contain instructions within 3328 UTF-8 bytes (found 3330)',
     ]);
   });
 
