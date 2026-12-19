@@ -1,6 +1,7 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readLiveComparison } from './emergency-evidence.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { githubJson } from './review-artifacts.ts';
@@ -11,7 +12,9 @@ import {
   parseDecision,
   type ReviewDecision,
 } from './review-decision.ts';
+import { readEnforcement } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
+import { judgeCoverage, JudgmentStop, unavailable } from './review-judgment.ts';
 import { checkRefresh } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
@@ -50,6 +53,7 @@ type HandoffFacts = {
   decision?: ReviewDecision;
   decisionRun?: number;
   latestRun?: number;
+  exception?: Comparison & { run: number };
 };
 
 const sha = /^[a-f0-9]{40}$/;
@@ -236,6 +240,71 @@ function dispatch() {
   };
 }
 
+function expectedRun(pullRequest: number, covering: number | undefined) {
+  const expected = process.env.REVIEW_EXPECTED_DECISION;
+  if (!expected) return;
+  if (!/^[1-9]\d{0,15}$/.test(expected))
+    throw new CoverageStop('unconfirmed', 'Expected a decision run ID');
+  if (expected !== String(covering))
+    throw new CoverageStop(
+      'changed',
+      `Expected decision run ${expected} for PR ${pullRequest}, but the latest decision is run ${covering}`,
+    );
+}
+
+async function trustedHandoff(facts: HandoffFacts, repo: string, pullRequest: number) {
+  const base = required('GITHUB_SHA');
+  const head = required('REVIEW_HEAD');
+  if (required('GITHUB_REF') !== 'refs/heads/main')
+    throw new Error('The decision must match the requested PR head and protected main');
+  facts.expected = { base, head };
+  let live: ReturnType<typeof readLiveComparison>;
+  try {
+    live = readLiveComparison(repo, pullRequest);
+  } catch (error) {
+    throw new CoverageStop(
+      'unconfirmed',
+      `GitHub did not return the current comparison of PR ${pullRequest} (${reason(error)}), so it cannot be confirmed`,
+    );
+  }
+  const openedAt = live.openedAt;
+  if (openedAt === undefined || !Number.isFinite(Date.parse(openedAt)))
+    throw new CoverageStop(
+      'unconfirmed',
+      `GitHub did not return the current opening time of PR ${pullRequest}, so the comparison for PR ${pullRequest} cannot be confirmed`,
+    );
+  confirmComparison(
+    facts,
+    pullRequest,
+    facts.expected,
+    { base: live.main, head: live.head },
+    'when the check started',
+  );
+  const context = { cwd: process.cwd(), repo, policy: base, pullRequest, head, base };
+  let judged: Awaited<ReturnType<typeof judgeCoverage>>;
+  try {
+    judged = await judgeCoverage({ ...context, candidate: undefined }, live, openedAt);
+  } catch (error) {
+    if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
+    throw error;
+  }
+  const { evaluation, count, needsFixProof } = judged;
+  const { authorization, record } = evaluation;
+  if (authorization)
+    facts.exception = {
+      run: authorization.run,
+      base: authorization.base,
+      head: authorization.head,
+    };
+  else {
+    facts.decision = evaluation.decision;
+    if (record) facts.decisionRun = record.id;
+  }
+  expectedRun(pullRequest, authorization?.run ?? record?.id);
+  const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
+  return `${evaluation.coverage}. PR ${pullRequest}, current ${base}..${head}, required reviewers ${count}, policy ${base}.${proof}`;
+}
+
 async function observe(facts: HandoffFacts) {
   const phase = required('REVIEW_PHASE');
   const repo = required('GITHUB_REPOSITORY');
@@ -254,6 +323,8 @@ async function observe(facts: HandoffFacts) {
   const pullRequest = candidate?.pullRequest ?? Number(required('REVIEW_PR'));
   facts.pullRequest = pullRequest;
   const handoff = phase === 'handoff';
+  if (handoff && readEnforcement(process.cwd()) === 'enforced')
+    return trustedHandoff(facts, repo, pullRequest);
   if (handoff) facts.expected = { base: required('GITHUB_SHA'), head: required('REVIEW_HEAD') };
   const pull = handoff ? readPull(repo, pullRequest) : undefined;
   const openedAt = handoff ? openedAtOf(pullRequest, pull) : undefined;
@@ -265,14 +336,7 @@ async function observe(facts: HandoffFacts) {
         : handoffRecord(facts, repo, pullRequest, openedAt);
   facts.decision = decision;
   if (recordId !== undefined) facts.decisionRun = recordId;
-  const expectedDecision = process.env.REVIEW_EXPECTED_DECISION;
-  if (handoff && expectedDecision && !/^[1-9]\d{0,15}$/.test(expectedDecision))
-    throw new CoverageStop('unconfirmed', 'Expected a decision run ID');
-  if (handoff && expectedDecision && expectedDecision !== String(recordId))
-    throw new CoverageStop(
-      'changed',
-      `Expected decision run ${expectedDecision} for PR ${pullRequest}, but the latest decision is run ${recordId}`,
-    );
+  if (handoff) expectedRun(pullRequest, recordId);
   const live = handoff ? comparisonOf(repo, pullRequest, pull) : undefined;
   const { base, head, verdict } = decision;
   if (candidate) {
@@ -421,19 +485,24 @@ function nextStep(facts: HandoffFacts, stop: CoverageStopKind | 'other') {
 
 function handoffReport(facts: HandoffFacts, outcome: string, stop?: CoverageStopKind | 'other') {
   const { repository, pullRequest, expected, current, decision, decisionRun, latestRun } = facts;
-  const runs = decision
-    ? `, decision run ${decisionRun ?? 'unknown'}, PR CI run ${decision.prRun}` +
-      (decision.reviewedRun === undefined ? '' : `, reviewed CI run ${decision.reviewedRun}`) +
-      `, round ${decision.round}` +
-      (latestRun === undefined ? '' : `, latest decision run now ${latestRun}`)
-    : '';
-  const recorded = decision
-    ? pair(decision)
-    : stop === 'missing'
-      ? 'none'
-      : decisionRun === undefined
-        ? 'unknown'
-        : `unverified in decision run ${decisionRun}`;
+  const { exception } = facts;
+  const runs = exception
+    ? `, exception run ${exception.run}`
+    : decision
+      ? `, decision run ${decisionRun ?? 'unknown'}, PR CI run ${decision.prRun}` +
+        (decision.reviewedRun === undefined ? '' : `, reviewed CI run ${decision.reviewedRun}`) +
+        `, round ${decision.round}` +
+        (latestRun === undefined ? '' : `, latest decision run now ${latestRun}`)
+      : '';
+  const recorded = exception
+    ? pair(exception)
+    : decision
+      ? pair(decision)
+      : stop === 'missing'
+        ? 'none'
+        : decisionRun === undefined
+          ? 'unknown'
+          : `unverified in decision run ${decisionRun}`;
   const now = current && !(current.base === expected?.base && current.head === expected.head);
   const next =
     stop === undefined
@@ -465,7 +534,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         facts,
         (evidence ? 'Unable to read Git or GitHub evidence' : error.message.replace(/\.$/, '')) +
           '.',
-        error instanceof CoverageStop ? error.kind : evidence ? 'unconfirmed' : 'other',
+        error instanceof CoverageStop
+          ? error.kind
+          : evidence || unavailable(error)
+            ? 'unconfirmed'
+            : 'other',
       );
       appendFileSync(
         summary,
