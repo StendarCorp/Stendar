@@ -586,10 +586,13 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
                 return { kind: 'rejected', reason: candidacy.reason } as const;
               }
               const administrator = readApprovalsAdministrator(context, input.access);
+              if (administrator.kind === 'none') {
+                return { kind: 'rejected', reason: 'approvals-administrator-missing' } as const;
+              }
               if (administrator.kind === 'split') {
                 return { kind: 'rejected', reason: 'approvals-administrator-split' } as const;
               }
-              if (administrator.kind === 'one' && administrator.memberId !== String(member)) {
+              if (administrator.memberId !== String(member)) {
                 return { kind: 'rejected', reason: 'not-approvals-administrator' } as const;
               }
               const code = useRecoveryCodeForOwnerSelection(context, {

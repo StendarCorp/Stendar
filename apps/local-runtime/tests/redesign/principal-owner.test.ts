@@ -411,31 +411,42 @@ const endSession = async (daemon: Parameters<typeof invokeOperation>[0], human: 
   return recordOf(answer.payload);
 };
 
-const globalSelector = interpretRouteSelector({ kind: 'global' });
+const routeSelectors = {
+  global: interpretRouteSelector({ kind: 'global' }),
+  policy: interpretRouteSelector({ kind: 'control_change_category', category: 'policy' }),
+};
 
 const withApprovals =
-  (input: { readonly grantHolder: string; readonly routePrimary: string }) =>
+  (input: {
+    readonly grantHolder: string | null;
+    readonly routes: Partial<Record<keyof typeof routeSelectors, string>>;
+  }) =>
   (database: Database.Database) => {
-    if (globalSelector.kind !== 'supported') throw new Error('expected the global selector');
-    database
-      .prepare(
-        "INSERT INTO stendar_authority_grants (id, human_id, permission, scope, created_by_kind, revoked_at) VALUES (?, ?, 'approval_routing:manage', 'global', 'initial_enrollment', NULL)",
-      )
-      .run(`grt_${randomBytes(16).toString('hex')}`, input.grantHolder);
-    database
-      .prepare(
-        "INSERT INTO stendar_authority_route_revisions (selector_key, revision, selector_json, mutation, primary_human_id, fallback_human_id, fallback_delay_ms, actor_human_id, challenge_id) VALUES (?, 1, ?, 'replace', ?, NULL, NULL, ?, ?)",
-      )
-      .run(
-        globalSelector.selectorKey,
-        JSON.stringify(globalSelector.canonical),
-        input.routePrimary,
-        input.grantHolder,
-        `hch_${randomBytes(16).toString('hex')}`,
-      );
-    database
-      .prepare('INSERT INTO stendar_authority_active_routes (selector_key, revision) VALUES (?, 1)')
-      .run(globalSelector.selectorKey);
+    if (input.grantHolder !== null) {
+      database
+        .prepare(
+          "INSERT INTO stendar_authority_grants (id, human_id, permission, scope, created_by_kind, revoked_at) VALUES (?, ?, 'approval_routing:manage', 'global', 'initial_enrollment', NULL)",
+        )
+        .run(`grt_${randomBytes(16).toString('hex')}`, input.grantHolder);
+    }
+    for (const [name, primary] of Object.entries(input.routes)) {
+      const selector = routeSelectors[name as keyof typeof routeSelectors];
+      if (selector.kind !== 'supported') throw new Error(`expected the ${name} selector`);
+      database
+        .prepare(
+          "INSERT INTO stendar_authority_route_revisions (selector_key, revision, selector_json, mutation, primary_human_id, fallback_human_id, fallback_delay_ms, actor_human_id, challenge_id) VALUES (?, 1, ?, 'replace', ?, NULL, NULL, ?, ?)",
+        )
+        .run(
+          selector.selectorKey,
+          JSON.stringify(selector.canonical),
+          primary,
+          input.grantHolder ?? primary,
+          `hch_${randomBytes(16).toString('hex')}`,
+        );
+      database
+        .prepare('INSERT INTO stendar_authority_active_routes (selector_key, revision) VALUES (?, 1)')
+        .run(selector.selectorKey);
+    }
   };
 
 const ownerPartOf = async (daemon: Parameters<typeof invokeOperation>[0], human: Human) => {
@@ -617,7 +628,7 @@ describe('installation owner', () => {
     180_000,
   );
 
-  it('answers a second setup on an installation whose member is ambiguous as initialized without naming a member, and records no owner', async () => {
+  it('refuses a second setup on an installation whose member is ambiguous by name, rather than failing, and records no owner', async () => {
     const layout = await installationBeforeOwners([
       { id: 'hum_first', displayName: 'Same name' },
       { id: 'hum_second', displayName: 'Same name' },
@@ -626,16 +637,19 @@ describe('installation owner', () => {
 
     const { decision } = requestedAdmission(daemon.admission);
 
-    expect(await decision).toEqual({ kind: 'initialized' });
+    expect(await decision).toEqual({ kind: 'rejected', reason: 'member-ambiguous' });
     expect(ownerRows(layout)).toEqual([]);
     await daemon.stop();
   }, 240_000);
 
   it('refuses every grant while ownership is unresolved, lets a member select themselves only with one of their unused recovery codes, and keeps that choice across a restart', async () => {
-    const layout = await installationBeforeOwners([
-      { id: 'hum_first', displayName: 'Same name' },
-      { id: 'hum_second', displayName: 'Same name' },
-    ]);
+    const layout = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name' },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_second', routes: {} }),
+    );
     const codes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
     seedRecoveryCodes(layout, 'hum_second', codes);
     const daemon = await startSettledDaemon(layout);
@@ -659,7 +673,7 @@ describe('installation owner', () => {
 
     expect(await selectOwner(daemon, first)).toEqual({
       kind: 'rejected',
-      reason: 'no-recovery-codes',
+      reason: 'not-approvals-administrator',
     });
     expect(await selectOwner(daemon, second, unknownCode)).toEqual({
       kind: 'rejected',
@@ -772,11 +786,14 @@ describe('installation owner', () => {
     await daemon.stop();
   }, 180_000);
 
-  it('refuses owner selection after the two-minute login window, for a proof signed over another code or member or sent by another session, and past the recovery attempt limit, spending no code and recording no owner, and accepts it inside the window', async () => {
-    const layout = await installationBeforeOwners([
-      { id: 'hum_first', displayName: 'Same name' },
-      { id: 'hum_second', displayName: 'Same name' },
-    ]);
+  it('refuses owner selection after the two-minute login window, for a proof signed over another code or member, or sent by another session, spending no code and recording no owner, and accepts it inside the window', async () => {
+    const layout = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name' },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_second', routes: {} }),
+    );
     const firstCodes = [10, 11, 12, 13, 14, 15, 16, 17].map(recoveryCode);
     const codes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
     seedRecoveryCodes(layout, 'hum_first', firstCodes);
@@ -805,17 +822,6 @@ describe('installation owner', () => {
       reason: 'caller',
     });
 
-    const first = await loginHuman(daemon, 'hum_first');
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      expect(await selectOwner(daemon, first, unknownCode)).toEqual({
-        kind: 'rejected',
-        reason: 'wrong-code',
-      });
-    }
-    expect(await selectOwner(daemon, first, firstCodes[0])).toEqual({
-      kind: 'rejected',
-      reason: 'admission-limited',
-    });
     expect(codesSpent(layout)).toBe(0);
     expect(ownerRows(layout)).toEqual([]);
 
@@ -829,11 +835,43 @@ describe('installation owner', () => {
     await daemon.stop();
   }, 240_000);
 
+  it('refuses owner selection past the recovery attempt limit, even with an unused code, spending no code and recording no owner', async () => {
+    const layout = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name' },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_first', routes: {} }),
+    );
+    const firstCodes = [10, 11, 12, 13, 14, 15, 16, 17].map(recoveryCode);
+    seedRecoveryCodes(layout, 'hum_first', firstCodes);
+    const daemon = await startSettledDaemon(layout);
+    const first = await loginHuman(daemon, 'hum_first');
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect(await selectOwner(daemon, first, unknownCode)).toEqual({
+        kind: 'rejected',
+        reason: 'wrong-code',
+      });
+    }
+    expect(await selectOwner(daemon, first, firstCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'admission-limited',
+    });
+
+    expect(codesSpent(layout)).toBe(0);
+    expect(ownerRows(layout)).toEqual([]);
+    await daemon.stop();
+  }, 240_000);
+
   it('refuses owner selection while trusted time is uncertain, spending no code and recording no owner', async () => {
-    const layout = await installationBeforeOwners([
-      { id: 'hum_first', displayName: 'Same name' },
-      { id: 'hum_second', displayName: 'Same name' },
-    ]);
+    const layout = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name' },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_second', routes: {} }),
+    );
     const codes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
     seedRecoveryCodes(layout, 'hum_second', codes);
     const { daemon, shiftWallClock } = await startControlledDaemon(layout);
@@ -898,7 +936,7 @@ describe('installation owner', () => {
 
     const split = await installationBeforeOwners(
       members,
-      withApprovals({ grantHolder: 'hum_first', routePrimary: 'hum_second' }),
+      withApprovals({ grantHolder: 'hum_first', routes: { global: 'hum_second' } }),
     );
     seedRecoveryCodes(split, 'hum_first', firstCodes);
     seedRecoveryCodes(split, 'hum_second', secondCodes);
@@ -922,7 +960,7 @@ describe('installation owner', () => {
 
     const agreed = await installationBeforeOwners(
       members,
-      withApprovals({ grantHolder: 'hum_first', routePrimary: 'hum_first' }),
+      withApprovals({ grantHolder: 'hum_first', routes: { global: 'hum_first' } }),
     );
     seedRecoveryCodes(agreed, 'hum_first', firstCodes);
     seedRecoveryCodes(agreed, 'hum_second', secondCodes);
@@ -943,6 +981,92 @@ describe('installation owner', () => {
     });
     expect(ownerRows(agreed)).toEqual([{ principal_id: 'hum_first', established_by: 'selection' }]);
     expect(codesSpent(agreed)).toBe(1);
+    await daemon.stop();
+  }, 240_000);
+
+  it('refuses every member, and Doctor reports the approvals administrator missing, when nobody holds the routing grant, even when a route names a member', async () => {
+    const members = [
+      { id: 'hum_first', displayName: 'Same name' },
+      { id: 'hum_second', displayName: 'Same name' },
+    ];
+    const firstCodes = [10, 11, 12, 13, 14, 15, 16, 17].map(recoveryCode);
+    const secondCodes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
+
+    for (const routes of [{}, { global: 'hum_second' }]) {
+      const layout = await installationBeforeOwners(
+        members,
+        withApprovals({ grantHolder: null, routes }),
+      );
+      seedRecoveryCodes(layout, 'hum_first', firstCodes);
+      seedRecoveryCodes(layout, 'hum_second', secondCodes);
+      const daemon = await startSettledDaemon(layout);
+      const first = await loginHuman(daemon, 'hum_first');
+      const second = await loginHuman(daemon, 'hum_second');
+
+      expect(await ownerPartOf(daemon, first)).toEqual([
+        { cause: 'owner_unreachable', state: 'approvals-administrator-missing' },
+      ]);
+      expect(await selectOwner(daemon, first, firstCodes[0])).toEqual({
+        kind: 'rejected',
+        reason: 'approvals-administrator-missing',
+      });
+      expect(await selectOwner(daemon, second, secondCodes[0])).toEqual({
+        kind: 'rejected',
+        reason: 'approvals-administrator-missing',
+      });
+      expect(codesSpent(layout)).toBe(0);
+      expect(ownerRows(layout)).toEqual([]);
+      await daemon.stop();
+    }
+  }, 240_000);
+
+  it('counts an installation with no active route as agreeing with the grant holder, and a category route that names another member as a split', async () => {
+    const members = [
+      { id: 'hum_first', displayName: 'Same name' },
+      { id: 'hum_second', displayName: 'Same name' },
+    ];
+    const firstCodes = [10, 11, 12, 13, 14, 15, 16, 17].map(recoveryCode);
+    const secondCodes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
+
+    const category = await installationBeforeOwners(
+      members,
+      withApprovals({ grantHolder: 'hum_first', routes: { global: 'hum_first', policy: 'hum_second' } }),
+    );
+    seedRecoveryCodes(category, 'hum_first', firstCodes);
+    const categoryDaemon = await startSettledDaemon(category);
+    const holder = await loginHuman(categoryDaemon, 'hum_first');
+    expect(await ownerPartOf(categoryDaemon, holder)).toEqual([
+      { cause: 'owner_unreachable', state: 'approvals-administrator-split' },
+    ]);
+    expect(await selectOwner(categoryDaemon, holder, firstCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'approvals-administrator-split',
+    });
+    expect(codesSpent(category)).toBe(0);
+    expect(ownerRows(category)).toEqual([]);
+    await categoryDaemon.stop();
+
+    const routeless = await installationBeforeOwners(
+      members,
+      withApprovals({ grantHolder: 'hum_first', routes: {} }),
+    );
+    seedRecoveryCodes(routeless, 'hum_second', secondCodes);
+    const daemon = await startSettledDaemon(routeless);
+    const administrator = await loginHuman(daemon, 'hum_first');
+    const other = await loginHuman(daemon, 'hum_second');
+    expect(await ownerPartOf(daemon, administrator)).toEqual([
+      { cause: 'owner_unresolved', state: 'no-owner-recorded' },
+    ]);
+    expect(await selectOwner(daemon, other, secondCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'not-approvals-administrator',
+    });
+    expect(await selectOwner(daemon, administrator)).toEqual({
+      kind: 'rejected',
+      reason: 'no-recovery-codes',
+    });
+    expect(codesSpent(routeless)).toBe(0);
+    expect(ownerRows(routeless)).toEqual([]);
     await daemon.stop();
   }, 240_000);
 });

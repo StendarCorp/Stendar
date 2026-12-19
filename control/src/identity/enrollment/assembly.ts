@@ -95,14 +95,15 @@ export type EnrollmentAdmissionResult =
       readonly version: 1;
       readonly expiresAtMilliseconds: number;
     }
-  | { readonly kind: 'initialized'; readonly humanId: HumanId | null }
+  | { readonly kind: 'initialized'; readonly humanId: HumanId }
   | {
       readonly kind: 'rejected';
       readonly reason:
         | 'recovery-required'
         | 'attempt-pending'
         | 'binding-unavailable'
-        | 'invalid-client-key';
+        | 'invalid-client-key'
+        | 'member-ambiguous';
     }
   | {
       readonly kind: 'rejected';
@@ -395,10 +396,16 @@ const enrolledHumanId = (
 const initializedAdmission = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
-): { readonly kind: 'initialized'; readonly humanId: HumanId | null } | null =>
-  readEnrollmentState(context, access).kind === 'initialized'
-    ? { kind: 'initialized', humanId: enrolledHumanId(context, access) }
-    : null;
+):
+  | { readonly kind: 'initialized'; readonly humanId: HumanId }
+  | { readonly kind: 'rejected'; readonly reason: 'member-ambiguous' }
+  | null => {
+  if (readEnrollmentState(context, access).kind !== 'initialized') return null;
+  const enrolled = enrolledHumanId(context, access);
+  return enrolled === null
+    ? { kind: 'rejected', reason: 'member-ambiguous' }
+    : { kind: 'initialized', humanId: enrolled };
+};
 
 const countQuery = (
   context: TransactionContext,

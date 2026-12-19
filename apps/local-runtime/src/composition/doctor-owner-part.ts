@@ -4,7 +4,10 @@ import { Effect } from 'effect';
 
 export type DoctorOwnership =
   | Ownership
-  | { readonly kind: 'unresolved'; readonly reason: 'approvals-administrator-split' };
+  | {
+      readonly kind: 'unresolved';
+      readonly reason: 'approvals-administrator-missing' | 'approvals-administrator-split';
+    };
 
 export const makeDoctorOwnerPart = (input: {
   readonly readOwnership: () => Effect.Effect<DoctorOwnership, unknown>;

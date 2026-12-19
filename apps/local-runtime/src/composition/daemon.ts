@@ -1792,9 +1792,14 @@ export const productionDaemon = (
           resource.read((context) =>
             Effect.sync((): DoctorOwnership => {
               const ownership = readOwnership(context, access);
-              return ownership.kind === 'unresolved' &&
-                ownership.reason === 'no-owner-recorded' &&
-                readApprovalsAdministrator(context, access).kind === 'split'
+              if (ownership.kind !== 'unresolved' || ownership.reason !== 'no-owner-recorded') {
+                return ownership;
+              }
+              const administrator = readApprovalsAdministrator(context, access);
+              if (administrator.kind === 'none') {
+                return { kind: 'unresolved', reason: 'approvals-administrator-missing' };
+              }
+              return administrator.kind === 'split'
                 ? { kind: 'unresolved', reason: 'approvals-administrator-split' }
                 : ownership;
             }),

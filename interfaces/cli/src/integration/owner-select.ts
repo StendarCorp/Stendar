@@ -24,6 +24,8 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
   'clock-uncertain': 'The daemon cannot trust its clock yet. Wait a minute, then try again.',
   'not-approvals-administrator':
     'Only the member who manages approval routes can become the owner. Run `stendar routes list` to see who that is.',
+  'approvals-administrator-missing':
+    'Nobody holds the right to manage approval routes, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   'approvals-administrator-split':
     'The approval routes and the right to manage them name different members, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   caller:

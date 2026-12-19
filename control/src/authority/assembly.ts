@@ -177,10 +177,12 @@ export const readApprovalsAdministrator = (
       'SELECT revisions.primary_human_id FROM stendar_authority_active_routes AS active JOIN stendar_authority_route_revisions AS revisions ON revisions.selector_key = active.selector_key AND revisions.revision = active.revision WHERE revisions.primary_human_id IS NOT NULL',
     )
     .map((row) => String(row.primary_human_id));
-  const named = [...new Set([...holders, ...primaries])].sort();
-  if (named.length === 0) return { kind: 'none' };
-  if (named.length === 1 && holders.length <= 1) return { kind: 'one', memberId: named[0]! };
-  return { kind: 'split', memberIds: named };
+  const holder = holders.length === 1 ? holders[0] : undefined;
+  if (holders.length === 0) return { kind: 'none' };
+  if (holder !== undefined && primaries.every((primary) => primary === holder)) {
+    return { kind: 'one', memberId: holder };
+  }
+  return { kind: 'split', memberIds: [...new Set([...holders, ...primaries])].sort() };
 };
 
 export const holdsApprovalRoutingGrant = (
