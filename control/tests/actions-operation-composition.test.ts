@@ -1094,7 +1094,7 @@ describe('actions operation composition over SQLite', () => {
         expectedVersion: 1,
       });
 
-      expect(cleared).toEqual({ kind: 'set', hold: { held: false, version: 2 } });
+      expect(cleared).toEqual({ kind: 'cleared', hold: { held: false, version: 2 } });
       expect(await invoke(composition, human, actionRestartHoldReadContract, {})).toMatchObject({
         held: false,
         version: 2,
