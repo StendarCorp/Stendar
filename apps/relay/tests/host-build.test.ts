@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { posixWord } from '@stendar/control/contracts/shell-words';
+
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const copiedFiles = [
   '.nvmrc',
@@ -38,7 +40,7 @@ const integrityOf = (text: string): string =>
   `sha512-${createHash('sha512').update(text).digest('base64')}`;
 
 function hostWithReadOnlySystemCorepack(pinnedIntegrity: string) {
-  const host = mkdtempSync(join(tmpdir(), 'relay-host-build-'));
+  const host = mkdtempSync(join(tmpdir(), 'relay host build-'));
   directories.push(host);
   const checkout = join(host, 'checkout');
   for (const file of copiedFiles) {
@@ -59,16 +61,19 @@ function hostWithReadOnlySystemCorepack(pinnedIntegrity: string) {
 
   const calls = join(host, 'calls.log');
   writeFileSync(calls, '');
+  const log = `>> ${posixWord(calls)}`;
+  const probe = `probe=\${HOST_BUILD_PROBE-absent}`;
   const registry = join(host, 'registry-bin');
   mkdirSync(registry);
   executable(
     join(registry, 'npm'),
-    `if [ "$1" = pack ]; then printf '%s' '${fakeTarball}' > "$4/corepack-${artifacts.corepack.version}.tgz"; exit 0; fi
+    `echo "npm $1 ${probe}" ${log}
+if [ "$1" = pack ]; then printf '%s' '${fakeTarball}' > "$4/corepack-${artifacts.corepack.version}.tgz"; exit 0; fi
 mkdir -p "$npm_config_prefix/bin"
 cat > "$npm_config_prefix/bin/corepack" <<'SHIM'
 #!/bin/sh
 if [ "$1" = --version ]; then echo ${artifacts.corepack.version}; exit 0; fi
-echo "pinned $*" >> ${calls}
+echo "pinned $* ${probe} prefix=\${npm_config_prefix-absent}" ${log}
 SHIM
 chmod 755 "$npm_config_prefix/bin/corepack"
 `,
@@ -76,7 +81,7 @@ chmod 755 "$npm_config_prefix/bin/corepack"
   const system = join(host, 'system-bin');
   mkdirSync(system);
   for (const name of ['corepack', 'pnpm']) {
-    executable(join(system, name), `echo "system ${name} $*" >> ${calls}\nexit 1\n`);
+    executable(join(system, name), `echo "system ${name} $*" ${log}\nexit 1\n`);
   }
   chmodSync(system, 0o555);
 
@@ -87,6 +92,7 @@ chmod 755 "$npm_config_prefix/bin/corepack"
     env: {
       HOME: host,
       TMPDIR: temporary,
+      HOST_BUILD_PROBE: 'unrelated',
       PATH: [registry, system, '/usr/bin', '/bin'].join(delimiter),
     },
   });
@@ -110,12 +116,20 @@ describe('the relay host build', () => {
     const host = hostWithReadOnlySystemCorepack(integrityOf(fakeTarball));
 
     expect(host.build.status, host.build.stderr).toBe(0);
-    expect(host.calls).toEqual([
-      `pinned pnpm install --frozen-lockfile ${relayAndPage}`,
-      `pinned pnpm ${relayAndPage} run build`,
+    expect(host.calls.filter((call) => !call.startsWith('npm '))).toEqual([
+      `pinned pnpm install --frozen-lockfile ${relayAndPage} probe=absent prefix=absent`,
+      `pinned pnpm ${relayAndPage} run build probe=absent prefix=absent`,
     ]);
     expect(host.system).toEqual(['corepack', 'pnpm']);
     expect(host.leftInTemporary).toEqual([]);
+  });
+
+  it("gives its steps none of the host's other variables while the build succeeds", () => {
+    const host = hostWithReadOnlySystemCorepack(integrityOf(fakeTarball));
+
+    expect(host.build.status, host.build.stderr).toBe(0);
+    expect(host.calls).toHaveLength(4);
+    expect(host.calls.filter((call) => !call.includes('probe=absent'))).toEqual([]);
   });
 
   it('stops before installing packages when the registry serves a Corepack other than the pinned one', () => {
@@ -123,7 +137,7 @@ describe('the relay host build', () => {
 
     expect(host.build.status).not.toBe(0);
     expect(host.build.stderr).toContain('not the');
-    expect(host.calls).toEqual([]);
+    expect(host.calls).toEqual(['npm pack probe=absent']);
     expect(host.leftInTemporary).toEqual([]);
   });
 });
