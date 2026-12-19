@@ -33,7 +33,6 @@ import {
   ControlChangeProposalV2WireSchema,
   type ControlChangeKindV2,
   type ControlChangeRequestState,
-  CONTROL_CHANGE_READ_OPERATION,
 } from '@stendar/control/authority/control-changes';
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
 import { holdsCardScope } from '@stendar/control/authority/proposals';
@@ -192,6 +191,7 @@ import {
   changeState,
   containsSecretField,
   contractExitCode,
+  type CuratedOutput,
   createAndAcceptControlChange,
   type CuratedBinder,
   type ReadConnection,
@@ -2183,6 +2183,14 @@ const capabilityControlsRequestClosure = (
   };
 };
 
+const unusableRequestRead = (runtime: CuratedOutput, answer: unknown): number => {
+  if (containsSecretField(answer)) return malformed(runtime);
+  const exitCode = contractExitCode(controlChangeRequestContracts.read, answer);
+  if (exitCode !== integrationExitCodes.rejection) return malformed(runtime);
+  output(runtime, answer);
+  return exitCode;
+};
+
 const requestsDecide = (
   command: Extract<CuratedCommand, { readonly kind: 'requests-decide' }>,
   runtime: StandingAuthorizationsRuntime & CapabilityControlsRuntime,
@@ -2201,10 +2209,7 @@ const requestsDecide = (
     const request = record(visible?.request);
     if (visible === undefined || containsSecretField(opened)) return malformed(runtime);
     if (visible.kind !== 'visible' || request === undefined) {
-      const exitCode = contractExitCode(controlChangeRequestContracts.read, opened);
-      if (exitCode !== integrationExitCodes.rejection) return malformed(runtime);
-      output(runtime, opened);
-      return exitCode;
+      return unusableRequestRead(runtime, opened);
     }
     const proposed = record(request.proposal);
     const read = sameTermsRead(visible.sameTerms, text(proposed?.kind));
@@ -2277,13 +2282,17 @@ const requestsDecide = (
     const refreshed = yield* changeState(
       connection,
       succeededOrReported,
-      CONTROL_CHANGE_READ_OPERATION,
+      controlChangeRequestContracts.read.operationId,
       {
         requestId: command.requestId,
       },
     );
-    const refreshedRequest = record(record(refreshed)?.request);
-    if (refreshedRequest === undefined) return malformed(runtime);
+    const refreshedRead = record(refreshed);
+    const refreshedRequest = record(refreshedRead?.request);
+    if (refreshedRead === undefined) return malformed(runtime);
+    if (refreshedRead.kind !== 'visible' || refreshedRequest === undefined) {
+      return unusableRequestRead(runtime, refreshed);
+    }
     if (acceptsCapabilityControls) {
       const closure = capabilityControlsRequestClosure(
         runtime,

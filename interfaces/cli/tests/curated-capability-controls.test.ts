@@ -34,6 +34,7 @@ import {
   requestedByAgentRow,
   requestedByAgentRows,
 } from './request-requester-fixture.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 
 const bindingId = `con_${'b'.repeat(32)}`;
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -1015,6 +1016,26 @@ describe('stendar capability-controls request', () => {
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
   });
+
+  it.each(runtimeRefusals('authority.control-change.create'))(
+    'prints %s at the create step and exits 2',
+    async (_, refusal) => {
+      const requested = world((operationId) =>
+        operationId === 'authority.capability-controls.read'
+          ? controlsRead(defaultDocument, 2)
+          : refusal,
+      );
+      const path = documentFile(JSON.stringify(enabledDocument));
+
+      const result = await run(
+        ['capability-controls', 'request', bindingId, '--document', path],
+        requested.client,
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+    },
+  );
 
   it('reports a malformed response when the create answer has no kind', async () => {
     const requested = world((operationId) =>

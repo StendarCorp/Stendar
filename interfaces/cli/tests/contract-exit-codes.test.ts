@@ -72,6 +72,7 @@ import {
 } from '../src/integration/curated-relay.js';
 import type { OutcomeContract } from '../src/integration/curated-support.js';
 import { decisionSettingsContracts } from '../src/integration/decision-settings.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 const channelId = MessagingChannelIdSchema.parse(`mch_${'5'.repeat(32)}`);
@@ -497,7 +498,7 @@ describe('a curated command exits 0 on each kind its operation contract calls su
     }
   });
 
-  it('a runtime refusal exits 2 on every row, including audit read, whose contract classifies by the accepted flag', async () => {
+  it('each runtime refusal exits 2 on every row, including audit read, whose contract classifies by the accepted flag', async () => {
     const commands = [
       ...rows,
       {
@@ -508,11 +509,16 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       },
     ];
     for (const row of commands) {
-      const unavailable = { kind: 'operation-unavailable', operationId: row.contract.operationId };
-      const exitCode = await row.run(
-        answering(row.contract.operationId, unavailable, 'before' in row ? row.before : {}),
-      );
-      expect({ command: row.command, exitCode }).toEqual({ command: row.command, exitCode: 2 });
+      for (const [refusal, answer] of runtimeRefusals(row.contract.operationId)) {
+        const exitCode = await row.run(
+          answering(row.contract.operationId, answer, 'before' in row ? row.before : {}),
+        );
+        expect({ command: row.command, refusal, exitCode }).toEqual({
+          command: row.command,
+          refusal,
+          exitCode: 2,
+        });
+      }
     }
   });
 

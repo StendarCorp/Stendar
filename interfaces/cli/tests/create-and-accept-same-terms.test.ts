@@ -16,6 +16,7 @@ import { isGrantKind } from '../src/integration/curated-same-terms.js';
 import { standingRequestCommand } from '../src/integration/curated-standing-authorizations.js';
 import { matching } from '../../../tests/matchers.js';
 import { requestedByAgent } from './request-requester-fixture.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 
 const requestId = `ccr_${'c'.repeat(32)}`;
 const otherRequestId = `ccr_${'e'.repeat(32)}`;
@@ -428,6 +429,32 @@ describe.each(grantKindCases)(
         }),
       );
     });
+  },
+);
+
+describe.each(grantKindCases)(
+  'a create-and-accept command for $kind on a runtime refusal',
+  (subject) => {
+    it.each(runtimeRefusals('authority.control-change.create'))(
+      'prints %s at the create step, exits 2 and decides nothing',
+      async (_, refusal) => {
+        const result = await run(subject.command, { created: refusal });
+
+        expect(result.exitCode).toBe(2);
+        expect(result.steps).toEqual(['preview', 'create']);
+        expect(JSON.parse(result.stdout)).toEqual(matching.objectContaining({ result: refusal }));
+      },
+    );
+
+    it.each(runtimeRefusals('authority.decision.accept'))(
+      'prints %s at the acceptance and exits 2',
+      async (_, refusal) => {
+        const result = await run(subject.command, { accepted: refusal });
+
+        expect(result.exitCode).toBe(2);
+        expect(JSON.parse(result.stdout)).toEqual(matching.objectContaining({ result: refusal }));
+      },
+    );
   },
 );
 

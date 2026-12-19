@@ -26,6 +26,7 @@ import {
 } from '../src/integration/curated-support.js';
 import type { NotPromise } from '../src/integration/execute.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 import {
   checkWith,
   credentialReceiptCheck,
@@ -232,6 +233,17 @@ const assignedIssuanceInvoke = (
     if (operationId === 'authority.issuance-secret.reveal') return reveal();
     return { kind: 'unknown' };
   });
+
+const answeringSecondRead = (invoked: string[], read: unknown) => {
+  const assigned = assignedIssuanceInvoke(invoked, async () => ({ kind: 'unknown' }));
+  return vi.fn(async (operationId: string) => {
+    if (operationId === 'authority.control-change.read' && invoked.includes(operationId)) {
+      invoked.push(operationId);
+      return read;
+    }
+    return assigned(operationId);
+  });
+};
 
 const parseCurated = async (argv: readonly string[], env: NodeJS.ProcessEnv = {}) => {
   const connected = vi.fn();
@@ -1661,6 +1673,90 @@ describe('curated command presentation', () => {
     expect(code).toBe(3);
     expect(invoked).toEqual(['authority.control-change.read']);
   });
+
+  it.each([
+    ['a read the read contract calls refused', { kind: 'unknown' }],
+    ...runtimeRefusals('authority.control-change.read'),
+  ])(
+    'requests decide prints %s at the first read, exits 2 and decides nothing',
+    async (_, read) => {
+      const invoked: string[] = [];
+      const invoke = vi.fn(async (operationId: string) => {
+        invoked.push(operationId);
+        if (operationId === 'authority.control-change.read') return read;
+        return { kind: 'unknown' };
+      });
+      const result = runtime(connection(invoke));
+
+      const code = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.assigned,
+          outcome: 'rejected',
+          secretOutput: { kind: 'unavailable' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
+
+      expect(code).toBe(2);
+      expect(invoked).toEqual(['authority.control-change.read']);
+      expect(JSON.parse(result.stdout.value())).toEqual(failureEnvelope(read));
+    },
+  );
+
+  it.each([
+    ['a read the read contract calls refused', { kind: 'unknown' }],
+    ...runtimeRefusals('authority.control-change.read'),
+  ])(
+    'requests decide prints %s at the second read, exits 2 and decides nothing',
+    async (_, read) => {
+      const invoked: string[] = [];
+      const invoke = answeringSecondRead(invoked, read);
+      const result = runtime(connection(invoke));
+
+      const code = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.assigned,
+          outcome: 'rejected',
+          secretOutput: { kind: 'unavailable' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
+
+      expect(code).toBe(2);
+      expect(invoked).toEqual(['authority.control-change.read', 'authority.control-change.read']);
+      expect(JSON.parse(result.stdout.value())).toEqual(failureEnvelope(read));
+    },
+  );
+
+  it.each([
+    ['a visible read without its request', { kind: 'visible', prompt: null, sameTerms: null }],
+    ['a read without a kind', { request: { id: 'ccr_x' } }],
+  ])(
+    'requests decide reports a malformed response and decides nothing on %s at the second read',
+    async (_, read) => {
+      const invoked: string[] = [];
+      const invoke = answeringSecondRead(invoked, read);
+      const result = runtime(connection(invoke));
+
+      const code = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.assigned,
+          outcome: 'rejected',
+          secretOutput: { kind: 'unavailable' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
+
+      expect(code).toBe(3);
+      expect(invoked).toEqual(['authority.control-change.read', 'authority.control-change.read']);
+    },
+  );
 
   it('requests decide --accept reveals nothing and exits 2 when begin answers decided, which the begin contract calls refused', async () => {
     const invoked: string[] = [];
