@@ -465,43 +465,50 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
     challenge: contract.challenge.schema,
     signature: encodedBytes,
   };
-  const decisionOutput = z.union([
-    z
-      .object({
-        kind: z.literal('decided'),
-        outcome: z.enum(['accepted', 'rejected']),
-        credentialId: token.nullable(),
-        request: contract.view,
-      })
-      .strict(),
-    z.object({ kind: z.literal('unknown') }).strict(),
-    z.object({ kind: z.literal('forbidden') }).strict(),
-    z.object({ kind: z.literal('unsupported') }).strict(),
-    z.object({ kind: z.literal('authentication_required') }).strict(),
-    z.object({ kind: z.literal('clock_uncertain') }).strict(),
-    z
-      .object({
-        kind: z.enum([
-          'already_decided',
-          'requester_withdrawn',
-          'approval_expired',
-          'action_stale',
-          'assignment_stale',
-          'challenge_expired',
-        ]),
-        request: contract.view,
-      })
-      .strict(),
-  ]);
-  const decisionContract = <Input>(
+  const decisionOutputFor = <Outcome extends 'accepted' | 'rejected'>(outcome: Outcome) =>
+    z.union([
+      z
+        .object({
+          kind: z.literal('decided'),
+          outcome: z.literal(outcome),
+          credentialId: token.nullable(),
+          request: contract.view,
+        })
+        .strict(),
+      z.object({ kind: z.literal('unknown') }).strict(),
+      z.object({ kind: z.literal('forbidden') }).strict(),
+      z.object({ kind: z.literal('unsupported') }).strict(),
+      z.object({ kind: z.literal('authentication_required') }).strict(),
+      z.object({ kind: z.literal('clock_uncertain') }).strict(),
+      z
+        .object({
+          kind: z.enum([
+            'already_decided',
+            'requester_withdrawn',
+            'approval_expired',
+            'action_stale',
+            'assignment_stale',
+            'challenge_expired',
+          ]),
+          request: contract.view,
+        })
+        .strict(),
+    ]);
+  const decisionContract = <Input, Outcome extends 'accepted' | 'rejected'>(
     operationId: string,
     description: string,
     input: z.ZodType<Input>,
+    outcome: Outcome,
     authorityEffect: OperationContract['authorityEffect'],
   ) => ({
-    ...requestViewContractBase(operationId, description, input, decisionOutput, [
-      'operation-reference.v1',
-    ]),
+    ...requestViewContractBase(
+      operationId,
+      description,
+      input,
+      decisionOutputFor(outcome),
+      ['operation-reference.v1'],
+      3,
+    ),
     execution: { kind: 'immediate' as const },
     resultOutcomes: outcomesByKind({
       decided: 'succeeded' as const,
@@ -684,6 +691,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       CONTROL_CHANGE_ACCEPT_OPERATION,
       'Accept a control-change request as its assigned human. The answer is action_stale when the request has moved on since the prompt, which includes an active grant that already has the terms of a standing authorization or emergency grant request, because Stendar accepts no second one while that grant stays active.',
       acceptInput,
+      'accepted',
       grantsReversedBy(
         CONTROL_CHANGE_REVERSALS.issue_credential,
         ...Object.values(CONTROL_CHANGE_REVERSALS),
@@ -693,6 +701,7 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
       DECISION_DECLINE_OPERATION,
       'Reject a control-change request or request changes to it as its assigned human',
       z.object({ ...decisionInput, outcome: z.enum(['rejected', 'changes_requested']) }).strict(),
+      'rejected',
       { kind: 'reduces' },
     ),
     retry: {
@@ -1507,14 +1516,26 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       return { kind: result.kind, request: viewOf(result.request) };
     };
 
+    const decidedAs = <Outcome extends 'accepted' | 'rejected'>(
+      outcome: Outcome,
+      result: Awaited<ReturnType<typeof decideWith>>,
+    ) => {
+      if (result.kind !== 'decided') return result;
+      if (result.outcome !== outcome) {
+        throw new TypeError(`decision recorded ${result.outcome} for a ${outcome} operation`);
+      }
+      return { ...result, outcome };
+    };
+
     const accept = defineOperation({
       contract: contracts.accept,
-      handler: async (input, context) => decideWith({ ...input, outcome: 'accepted' }, context),
+      handler: async (input, context) =>
+        decidedAs('accepted', await decideWith({ ...input, outcome: 'accepted' }, context)),
     });
 
     const decline = defineOperation({
       contract: contracts.decline,
-      handler: async (input, context) => decideWith(input, context),
+      handler: async (input, context) => decidedAs('rejected', await decideWith(input, context)),
     });
 
     const retry = defineOperation({
