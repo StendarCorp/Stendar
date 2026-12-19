@@ -106,6 +106,16 @@ docker run --rm -p 127.0.0.1:8080:8080 -e RELAY_EDGE_SECRET -e STENDAR_RELAY_TRU
 
 Replace `proxy-address` with the address the relay sees for the proxy's connections, such as the Docker bridge gateway.
 
+## Host build
+
+A hosting platform that runs Node without the container image builds the relay and the phone page from the repository root with:
+
+```bash
+node apps/relay/scripts/host-build.ts
+```
+
+The script installs the Corepack version that `scripts/security/node-artifacts.json` pins into a temporary directory of its own, so it never writes into a directory the host's image owns, such as a read-only `/usr/bin` that already holds a Corepack or pnpm. It installs the relay's and the phone page's packages from the committed lockfile, builds them, and removes the temporary directory. Each step gets only the host's path, home, user, temporary directory, locale, time zone, certificate and proxy settings, so other variables in the build environment, such as deploy credentials, never reach an install script or a build. Start the relay with `node apps/relay/dist/main.js` and point `STENDAR_RELAY_PAGE_DIRECTORY` at `apps/phone-page/dist/page`.
+
 ## Commands
 
 ```bash

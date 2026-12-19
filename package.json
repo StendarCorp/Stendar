@@ -139,6 +139,11 @@
           "src/service-worker.ts"
         ]
       },
+      "apps/relay": {
+        "entry": [
+          "scripts/host-build.ts"
+        ]
+      },
       "control": {
         "entry": [
           "tests/fixtures/*-compile-fail/*.ts",
