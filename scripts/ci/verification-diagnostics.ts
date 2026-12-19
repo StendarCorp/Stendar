@@ -12,7 +12,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import type ts from 'typescript';
 
@@ -513,7 +512,7 @@ async function main(): Promise<void> {
   process.exitCode = output.exits.diagnostics;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   if (process.argv[2] === '--record-execution') recordExecution();
   else if (process.argv[2] === '--classify-helper-output') await classifyHelperOutput();
   else await main();
