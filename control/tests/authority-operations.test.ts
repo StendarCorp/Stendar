@@ -87,6 +87,7 @@ import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -472,6 +473,7 @@ const withOperations = async <A>(
         });
         const authority = createAuthorityOwner({ resource, access });
         const composition = makeAuthorityOperationComposition({
+          grantAuthorization: ownerDecidesEveryGrant,
           controlChanges,
           decisions: {
             ...decisions,

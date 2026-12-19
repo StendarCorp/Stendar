@@ -1005,6 +1005,9 @@ export type GrantAuthorization = (request: {
   | { readonly kind: 'refused'; readonly reason: string }
 >;
 
+const refuseEveryGrant: GrantAuthorization = () =>
+  Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
+
 export const makeOperationDispatcher = (input: {
   readonly registry: OperationRegistry;
   readonly waitPollIntervalMs?: number;
@@ -1165,10 +1168,10 @@ export const makeOperationDispatcher = (input: {
         message: 'operation input does not match the accepted contract',
       });
     }
-    if (definition.contract.authorityEffect.kind === 'grants' && input.grantAuthorization) {
+    if (definition.contract.authorityEffect.kind === 'grants') {
       const operationId = definition.contract.operationId;
       const inputDigest = canonicalJsonSha256(inputSnapshot);
-      const authorized = await input.grantAuthorization({
+      const authorized = await (input.grantAuthorization ?? refuseEveryGrant)({
         principal: request.principal,
         operationId,
         inputDigest,

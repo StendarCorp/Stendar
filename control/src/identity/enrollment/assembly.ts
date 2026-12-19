@@ -380,9 +380,17 @@ const enrolledHumanId = (
 ): HumanId => {
   const ownership = readOwnership(context, access);
   if (ownership.kind === 'confirmed') return ownership.ownerId;
-  const id = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 1')[0]?.id;
-  if (typeof id !== 'string') throw new TypeError('invalid enrolled human');
-  return humanId(id);
+  const finishedSetup = access
+    .queryRows(
+      context,
+      "SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE status = 'consumed' AND receipt_json IS NOT NULL",
+    )
+    .map((row) => parseEnrollmentReceipt(String(row.receipt_json)).humanId);
+  if (finishedSetup.length === 1) return humanId(finishedSetup[0]!);
+  const members = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 2');
+  const only = members.length === 1 ? members[0]?.id : undefined;
+  if (typeof only !== 'string') throw new TypeError('the enrolled member is ambiguous');
+  return humanId(only);
 };
 
 const initializedAdmission = (

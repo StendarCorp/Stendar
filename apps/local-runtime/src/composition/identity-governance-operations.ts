@@ -536,12 +536,19 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
         ) {
           return { kind: 'rejected', reason: 'method' };
         }
+        const caller = request.caller;
+        if (caller?.kind !== 'human-session' || caller.sessionId !== request.proof.sessionId) {
+          return { kind: 'rejected', reason: 'caller' };
+        }
         const compactCode = canonicalRecoveryCode(request.code);
         if (compactCode === undefined) return { kind: 'rejected', reason: 'malformed-code' };
         const verified = await Effect.runPromise(
           sessions.verifySessionProof({ proof: request.proof, payload: request.payload }),
         );
         if (verified.kind !== 'verified') return verified;
+        if (String(verified.session.humanId) !== String(caller.humanId)) {
+          return { kind: 'rejected', reason: 'caller' };
+        }
         const member = humanId(verified.session.humanId);
         const expected = ownerSelectionPayload({
           memberId: member,

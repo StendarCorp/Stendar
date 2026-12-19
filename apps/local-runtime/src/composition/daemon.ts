@@ -1936,12 +1936,16 @@ export const productionDaemon = (
             restoringUnit: operation.restoringUnit,
             blocker: operation.blocker,
           })),
-        ceremony: async (request) => {
+        ceremony: async (request, principal) => {
           await Effect.runPromise(refreshTrustedTime());
           return {
             kind: 'ceremony-result' as const,
             method: request.method,
-            payload: (await sessionsForAuthority.ceremony(request)).payload,
+            payload: (
+              await sessionsForAuthority.ceremony(
+                principal === undefined ? request : { ...request, caller: principal },
+              )
+            ).payload,
           };
         },
         describe: (operationId, principal) => {

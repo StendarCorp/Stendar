@@ -24,14 +24,26 @@ export const makeDoctorOwnerPart = (input: {
       },
       agent: { kind: 'none' },
     },
+    {
+      partKind: 'owner',
+      cause: 'owner_unreachable',
+      needsAction: true,
+      step: {
+        text: 'Run `stendar support-bundle <file>` and ask for support.',
+        secret: false,
+        reverses: false,
+      },
+      agent: { kind: 'none' },
+    },
   ],
   notShown: { owner: null },
   read: async (principal) => {
     if (principal.kind !== 'human-session') return [];
     const ownership = await Effect.runPromise(input.readOwnership());
     if (ownership.kind === 'not-enrolled') return [];
-    return ownership.kind === 'confirmed'
-      ? [{ cause: 'owner_confirmed', state: 'confirmed' }]
-      : [{ cause: 'owner_unresolved', state: ownership.reason }];
+    if (ownership.kind === 'confirmed') return [{ cause: 'owner_confirmed', state: 'confirmed' }];
+    return ownership.reason === 'no-owner-recorded'
+      ? [{ cause: 'owner_unresolved', state: ownership.reason }]
+      : [{ cause: 'owner_unreachable', state: ownership.reason }];
   },
 });

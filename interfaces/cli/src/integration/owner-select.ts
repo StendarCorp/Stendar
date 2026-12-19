@@ -21,12 +21,15 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
     'Too many recovery code attempts in the last hour. Wait, then run `stendar owner select` again.',
   'malformed-code': 'The recovery code is not in the form `stendar recovery-codes` shows.',
   'clock-uncertain': 'The daemon cannot trust its clock yet. Wait a minute, then try again.',
+  caller:
+    'The selection did not come from the logged-in session it names. Run `stendar owner select` again.',
 };
 
 export const selectOwner = (
   runtime: CuratedOutput,
   connection: Pick<CuratedConnection, 'session' | 'sessionProof'> & {
     readonly code: string;
+    readonly rememberOwner: (ownerId: string) => void;
     readonly ceremony: (body: {
       readonly method: typeof OWNER_SELECT_METHOD;
       readonly payload: unknown;
@@ -58,9 +61,11 @@ export const selectOwner = (
       }),
     );
     if (answer?.kind === 'selected') {
+      const ownerId = text(answer.ownerId);
+      if (ownerId === connection.session.humanId) connection.rememberOwner(ownerId);
       output(runtime, {
         kind: 'owner-selected',
-        ownerId: text(answer.ownerId),
+        ownerId,
         ownerAssociationId: text(answer.ownerAssociationId),
       });
       return 0;

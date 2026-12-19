@@ -42,6 +42,7 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { matching } from '../../tests/matchers.js';
+import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;
@@ -129,6 +130,7 @@ const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Pro
       },
     });
     const dispatcher = makeOperationDispatcher({
+      grantAuthorization: ownerDecidesEveryGrant,
       registry,
       capabilityActivations: activeFamilies,
       disclosureProfiles: Object.fromEntries(

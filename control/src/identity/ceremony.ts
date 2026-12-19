@@ -1,4 +1,5 @@
 import { Effect } from 'effect';
+import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import type { EnrollmentState } from './enrollment/assembly.js';
 import type { AuthenticatorRecoveryResult } from './recovery/assembly.js';
 import type { HumanSession, HumanSessionService, SessionProof } from './sessions/assembly.js';
@@ -38,6 +39,7 @@ export type IdentityCeremonyMethod = (typeof identityCeremonyMethods)[number];
 export interface IdentityCeremonyRequest {
   readonly method: string;
   readonly payload: unknown;
+  readonly caller?: VerifiedPrincipalContext;
 }
 
 export interface IdentityCeremonyResponse {
@@ -97,6 +99,7 @@ export interface IdentityCeremonyDependencies {
   ) => Promise<unknown>;
   readonly recoverAuthenticator: (request: AuthenticatorRecoveryRequest) => Promise<unknown>;
   readonly selectOwner: (request: {
+    readonly caller: VerifiedPrincipalContext | undefined;
     readonly proof: SessionProof;
     readonly payload: Uint8Array;
     readonly code: string;
@@ -528,7 +531,12 @@ export const createIdentityCeremonyHandler = (dependencies: IdentityCeremonyDepe
       try {
         return {
           method,
-          payload: await dependencies.selectOwner({ proof, payload, code }),
+          payload: await dependencies.selectOwner({
+            caller: request.caller,
+            proof,
+            payload,
+            code,
+          }),
         };
       } catch {
         return { method, payload: { kind: 'dependency-failure' } };

@@ -184,12 +184,23 @@ const withDuplicateMember =
     });
   };
 
-const withMemberState =
-  (member: string, state: 'active' | 'inactive'): FixtureEdit =>
+interface SetupMember {
+  id: string;
+}
+
+const withSetupMembership =
+  (setup: SetupMember, present: boolean): FixtureEdit =>
   (database) => {
-    database
-      .prepare('UPDATE stendar_identity_humans SET authority_state = ? WHERE id = ?')
-      .run(state, member);
+    setup.id = firstMemberId(database);
+    if (present) {
+      database
+        .prepare(
+          "INSERT OR IGNORE INTO stendar_identity_memberships (workspace_id, human_id) VALUES ('default', ?)",
+        )
+        .run(setup.id);
+    } else {
+      database.prepare('DELETE FROM stendar_identity_memberships WHERE human_id = ?').run(setup.id);
+    }
   };
 
 const doctorReportOf = (stdout: string): DoctorReport | typeof unparsed => {
@@ -240,6 +251,18 @@ async function holdState(
   const hold = holdSchema.safeParse(resultOf(shown.stdout));
   if (!hold.success) return 'unreadable';
   return hold.data.held ? 'on' : 'off';
+}
+
+const recoveryCodesSchema = z.object({
+  kind: z.literal('recovery-code-set'),
+  active: z.object({ remainingCodeCount: z.number().int() }),
+});
+
+async function remainingCodes(context: ScenarioContext, name: string): Promise<number | string> {
+  const shown = await human(context, ['recovery-codes', 'show']);
+  context.writeEvidence(name, evidence(shown));
+  const parsed = recoveryCodesSchema.safeParse(resultOf(shown.stdout));
+  return parsed.success ? parsed.data.active.remainingCodeCount : 'unreadable';
 }
 
 const selectOwner = (
@@ -347,11 +370,9 @@ async function prepare(context: ScenarioContext): Promise<Prepared | string> {
 async function missingEvidence(
   context: ScenarioContext,
   prepared: Prepared,
-  second: string,
+  setup: SetupMember,
 ): Promise<InvariantResult> {
-  await context.restartDaemon({
-    seedState: seedBeforeOwners(withDuplicateMember(second), withMemberState(second, 'inactive')),
-  });
+  await context.restartDaemon({ seedState: seedBeforeOwners(withSetupMembership(setup, false)) });
   const failures: string[] = [];
   const owner = await settledDoctor(context, '51-owner-upgrade-missing-doctor.json');
   if (owner !== 'owner_unresolved/no-owner-recorded') failures.push(`doctor reported ${owner}`);
@@ -361,9 +382,18 @@ async function missingEvidence(
   if ((await holdState(context, '53-owner-upgrade-missing-hold.json')) !== 'on') {
     failures.push('the restart hold did not stay on');
   }
-  const selection = await selectOwner(context, unknownRecoveryCode(), second);
+  const before = await remainingCodes(context, '67-owner-upgrade-missing-codes-before.json');
+  const selection = await selectOwner(context, prepared.codes[0]!);
   context.writeEvidence('54-owner-upgrade-missing-select.json', evidence(selection));
-  if (selection.status === 0) failures.push('an inactive member selected themselves');
+  if (refusalOf(selection) !== 'not-eligible') {
+    failures.push(`a member outside the workspace got ${refusalOf(selection)}`);
+  }
+  const after = await remainingCodes(context, '68-owner-upgrade-missing-codes-after.json');
+  if (typeof before !== 'number' || after !== before) {
+    failures.push(
+      `the refused selection changed the unused codes from ${String(before)} to ${String(after)}`,
+    );
+  }
   if (!(await prepared.revokedProbe())) failures.push('the revoked credential worked again');
   return verdict('owner-upgrade-missing-evidence-unresolved', failures);
 }
@@ -391,9 +421,12 @@ async function knownAssignment(
 async function conflictingEvidence(
   context: ScenarioContext,
   prepared: Prepared,
+  setup: SetupMember,
   second: string,
 ): Promise<readonly InvariantResult[]> {
-  await context.restartDaemon({ seedState: seedBeforeOwners(withMemberState(second, 'active')) });
+  await context.restartDaemon({
+    seedState: seedBeforeOwners(withSetupMembership(setup, true), withDuplicateMember(second)),
+  });
   const unresolved: string[] = [];
   const owner = await settledDoctor(context, '58-owner-upgrade-duplicate-doctor.json');
   if (owner !== 'owner_unresolved/no-owner-recorded') unresolved.push(`doctor reported ${owner}`);
@@ -416,14 +449,24 @@ async function conflictingEvidence(
   if (refusalOf(wrong) !== 'wrong-code') {
     selection.push(`a wrong code got ${refusalOf(wrong)}`);
   }
+  const before = await remainingCodes(context, '69-owner-upgrade-codes-before-select.json');
   const selected = await selectOwner(context, prepared.codes[1]!);
   context.writeEvidence('63-owner-upgrade-select.json', evidence(selected));
-  if (selected.status !== 0 || !selectedSchema.safeParse(resultOf(selected.stdout)).success) {
+  const selectedOwner = selectedSchema.safeParse(resultOf(selected.stdout));
+  if (selected.status !== 0 || !selectedOwner.success) {
     selection.push(`the selection with an unused code exited ${String(selected.status)}`);
+  } else if (selectedOwner.data.ownerId !== setup.id) {
+    selection.push('the selection recorded a member other than the one who logged in');
   }
   const reused = await selectOwner(context, prepared.codes[1]!);
   if (refusalOf(reused) !== 'owner-already-recorded') {
     selection.push(`a second selection got ${refusalOf(reused)}`);
+  }
+  const spent = await remainingCodes(context, '70-owner-upgrade-codes-after-select.json');
+  if (typeof before !== 'number' || spent !== before - 1) {
+    selection.push(
+      `the selection changed the unused codes from ${String(before)} to ${String(spent)}`,
+    );
   }
 
   const restart: string[] = [];
@@ -433,9 +476,20 @@ async function conflictingEvidence(
   if ((await holdState(context, '65-owner-upgrade-restart-hold.json')) !== 'on') {
     restart.push('the restart hold did not stay on until the owner cleared it');
   }
+  const again = await selectOwner(context, prepared.codes[2]!);
+  if (refusalOf(again) !== 'owner-already-recorded') {
+    restart.push(`a selection after the restart got ${refusalOf(again)}`);
+  }
+  const kept = await remainingCodes(context, '71-owner-upgrade-codes-after-restart.json');
+  if (typeof spent !== 'number' || kept !== spent) {
+    restart.push(`the restart changed the unused codes from ${String(spent)} to ${String(kept)}`);
+  }
   const cleared = await human(context, ['restart-hold', 'set', '--off']);
   context.writeEvidence('66-owner-upgrade-restart-grant.json', evidence(cleared));
   if (cleared.status !== 0) restart.push('the selected owner could not grant after a restart');
+  if ((await holdState(context, '72-owner-upgrade-restart-hold-cleared.json')) !== 'off') {
+    restart.push('the owner cleared the hold but it still read as on');
+  }
   if (!(await prepared.revokedProbe())) restart.push('the revoked credential worked again');
   return [
     verdict('owner-upgrade-conflict-unresolved', unresolved),
@@ -481,6 +535,12 @@ export const principalOwnerUpgradeScenario: ScenarioModule = {
     '64-owner-upgrade-restart-doctor.json',
     '65-owner-upgrade-restart-hold.json',
     '66-owner-upgrade-restart-grant.json',
+    '67-owner-upgrade-missing-codes-before.json',
+    '68-owner-upgrade-missing-codes-after.json',
+    '69-owner-upgrade-codes-before-select.json',
+    '70-owner-upgrade-codes-after-select.json',
+    '71-owner-upgrade-codes-after-restart.json',
+    '72-owner-upgrade-restart-hold-cleared.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'production-entry-own-installation' },
@@ -491,10 +551,11 @@ export const principalOwnerUpgradeScenario: ScenarioModule = {
         return ownerUpgradeInvariantIds.map((id) => failed(id, prepared));
       }
       const second = `hum_${randomBytes(16).toString('hex')}`;
+      const setup: SetupMember = { id: '' };
       return [
         await knownAssignment(context, prepared),
-        await missingEvidence(context, prepared, second),
-        ...(await conflictingEvidence(context, prepared, second)),
+        await missingEvidence(context, prepared, setup),
+        ...(await conflictingEvidence(context, prepared, setup, second)),
       ];
     },
   },

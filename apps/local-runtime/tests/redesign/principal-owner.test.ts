@@ -24,6 +24,7 @@ import {
   authedClient,
   authenticateHuman,
   cleanupCompositionHarness,
+  decideControlChange,
   invokeOperation,
   invokeSecret,
   loginHuman,
@@ -94,14 +95,21 @@ const changeHold = (
     `${operationId}-${String(Date.now())}`,
   );
 
+interface SignedSelection {
+  readonly memberId?: string;
+  readonly code?: string;
+  readonly envelope?: Human;
+}
+
 const selectOwner = async (
   daemon: Parameters<typeof invokeOperation>[0],
   human: Human,
   code = unknownCode,
+  signed: SignedSelection = {},
 ) => {
   const payload = ownerSelectionPayload({
-    memberId: human.humanId,
-    recoveryCodeDigest: authenticatorRecoveryCommitment(code),
+    memberId: signed.memberId ?? human.humanId,
+    recoveryCodeDigest: authenticatorRecoveryCommitment(signed.code ?? code),
   });
   const proof = proofFor({
     privateKey: human.privateKey,
@@ -123,10 +131,11 @@ const selectOwner = async (
       code,
     },
   } as const;
+  const sender = signed.envelope ?? human;
   const answer = await authedClient(
     daemon,
-    human.privateKey,
-    human.session,
+    sender.privateKey,
+    sender.session,
     Buffer.from(JSON.stringify(body)),
     `owner-select-envelope-${String(Date.now())}`,
   ).ceremony(body);
@@ -226,7 +235,7 @@ const preOwnerDefinitions = PRODUCTION_PERSISTENCE_DEFINITIONS.slice(
   PRODUCTION_PERSISTENCE_DEFINITIONS.length - OWNER_PERSISTENCE_DEFINITIONS.length,
 );
 
-const tableCounts = (layout: CompositionLayout) =>
+const tableContents = (layout: CompositionLayout) =>
   Object.fromEntries(
     readRows(layout, "SELECT name FROM sqlite_schema WHERE type = 'table'")
       .map((row) => String(row.name))
@@ -239,7 +248,7 @@ const tableCounts = (layout: CompositionLayout) =>
           name !== 'stendar_identity_authentication_throttle' &&
           name !== 'stendar_connectors_revisions',
       )
-      .map((name) => [name, readRows(layout, `SELECT COUNT(*) AS count FROM ${name}`)[0]?.count]),
+      .map((name) => [name, readRows(layout, `SELECT * FROM ${name} ORDER BY rowid`)]),
   );
 
 const installationBeforeOwners = async (humans: readonly SeededHuman[]) => {
@@ -265,27 +274,105 @@ const installationBeforeOwners = async (humans: readonly SeededHuman[]) => {
   return layout;
 };
 
-const startSettledDaemon = async (layout: CompositionLayout) => {
+const startControlledDaemon = async (layout: CompositionLayout) => {
   const startWall = Date.now();
   const startMonotonic = Math.round(performance.now());
   let elapsed = 0;
+  let wallShift = 0;
   const clock = Effect.runSync(Effect.scoped(TestClock.make()));
   const daemon = await startInProcessDaemon({
     layout,
     controlledTime: {
       readings: {
-        wallClockNow: () => startWall + elapsed,
+        wallClockNow: () => startWall + elapsed + wallShift,
         monotonicNow: () => startMonotonic + elapsed,
       },
       clock: clock satisfies Clock.Clock,
     },
   });
-  elapsed += clockSettlingMilliseconds;
-  await Effect.runPromise(clock.adjust(clockSettlingMilliseconds));
-  return daemon;
+  const advance = async (milliseconds: number) => {
+    elapsed += milliseconds;
+    await Effect.runPromise(clock.adjust(milliseconds));
+  };
+  await advance(clockSettlingMilliseconds);
+  return {
+    daemon,
+    advance,
+    shiftWallClock: (milliseconds: number) => {
+      wallShift = milliseconds;
+    },
+  };
 };
 
+const startSettledDaemon = async (layout: CompositionLayout) =>
+  (await startControlledDaemon(layout)).daemon;
+
 const clockSettlingMilliseconds = 65_000;
+
+const routeEveryRequestTo = (layout: CompositionLayout, member: string) => {
+  const database = new Database(databasePath(layout), { fileMustExist: true });
+  try {
+    database.transaction(() => {
+      const routes = database
+        .prepare(
+          'SELECT r.selector_key, r.revision, r.selector_json FROM stendar_authority_active_routes a JOIN stendar_authority_route_revisions r ON r.selector_key = a.selector_key AND r.revision = a.revision',
+        )
+        .all() as { selector_key: string; revision: number; selector_json: string }[];
+      if (routes.length === 0) throw new Error('expected an enrolled route');
+      for (const route of routes) {
+        const revision = route.revision + 1;
+        database
+          .prepare(
+            "INSERT INTO stendar_authority_route_revisions (selector_key, revision, selector_json, mutation, primary_human_id, fallback_human_id, fallback_delay_ms, actor_human_id, challenge_id) VALUES (?, ?, ?, 'replace', ?, NULL, NULL, ?, ?)",
+          )
+          .run(
+            route.selector_key,
+            revision,
+            route.selector_json,
+            member,
+            member,
+            `hch_${randomBytes(16).toString('hex')}`,
+          );
+        database
+          .prepare('UPDATE stendar_authority_active_routes SET revision = ? WHERE selector_key = ?')
+          .run(revision, route.selector_key);
+      }
+    })();
+  } finally {
+    database.close();
+  }
+};
+
+const proposeAgent = (
+  daemon: Parameters<typeof invokeOperation>[0],
+  credentialSecret: string,
+  label: string,
+) =>
+  invokeSecret(
+    daemon,
+    credentialSecret,
+    'authority.control-change.create',
+    {
+      idempotencyKey: `idem-${label}`,
+      callerRequestId: `caller-${label}`,
+      proposal: {
+        kind: 'issue_credential',
+        principalKind: 'agent',
+        displayName: `Proposed by ${label}`,
+        scopes: ['actions:read'],
+      },
+    },
+    { idempotencyKey: `idem-${label}`, requestId: `caller-${label}` },
+  );
+
+const credentialCount = (layout: CompositionLayout) =>
+  readRows(layout, 'SELECT COUNT(*) AS count FROM stendar_identity_credentials')[0]?.count;
+
+const codesSpent = (layout: CompositionLayout) =>
+  readRows(
+    layout,
+    'SELECT COUNT(*) AS count FROM stendar_identity_recovery_codes WHERE consumed = 1',
+  )[0]?.count;
 
 describe('installation owner', () => {
   it('records exactly one owner and one passphrase association at setup, keeps their IDs across a restart, and a second setup takes nothing', async () => {
@@ -306,12 +393,25 @@ describe('installation owner', () => {
         created_by: 'enrollment',
       },
     ]);
-    expect(
+    const ownerAudits = () =>
       readRows(
         layout,
-        "SELECT evidence_json FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
-      ),
-    ).toHaveLength(1);
+        "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
+      ).map((row) => {
+        const evidence: unknown = JSON.parse(String(row.evidence_json));
+        return { actor: row.actor_id, evidence };
+      });
+    expect(ownerAudits()).toEqual([
+      {
+        actor: owner.humanId,
+        evidence: matching.objectContaining({
+          ownerId: owner.humanId,
+          ownerAssociationId: associations[0]?.id,
+          establishedBy: 'enrollment',
+        }),
+      },
+    ]);
+    const auditsAtSetup = ownerAudits();
     await first.stop();
 
     const second = await startInProcessDaemon({ layout });
@@ -323,6 +423,7 @@ describe('installation owner', () => {
       { principal_id: owner.humanId, established_by: 'enrollment' },
     ]);
     expect(associationRows(layout)).toEqual(associations);
+    expect(ownerAudits()).toEqual(auditsAtSetup);
     const refused = await selectOwner(second, await loginHuman(second, owner.humanId));
     expect(refused).toEqual({ kind: 'rejected', reason: 'owner-already-recorded' });
     expect(() => {
@@ -367,7 +468,7 @@ describe('installation owner', () => {
       ACTION_RESTART_HOLD_CLEAR_OPERATION,
       { expectedVersion: version },
     );
-    expect(recordOf(byAgent)?.kind).not.toBe('normalized-result');
+    expect(byAgent).toEqual({ kind: 'operation-unavailable' });
     expect(await holdVersion(daemon, owner)).toBe(version);
 
     const byOwner = await changeHold(daemon, owner, ACTION_RESTART_HOLD_CLEAR_OPERATION, version);
@@ -377,7 +478,7 @@ describe('installation owner', () => {
 
   it('makes the only active human with a passphrase the owner on upgrade and keeps every other record', async () => {
     const layout = await installationBeforeOwners([{ id: 'hum_only', displayName: 'Only' }]);
-    const before = tableCounts(layout);
+    const before = tableContents(layout);
     const daemon = await startSettledDaemon(layout);
     expect(ownerRows(layout)).toEqual([{ principal_id: 'hum_only', established_by: 'upgrade' }]);
     expect(associationRows(layout)).toEqual([
@@ -387,7 +488,7 @@ describe('installation owner', () => {
         created_by: 'upgrade',
       }),
     ]);
-    expect(tableCounts(layout)).toEqual(before);
+    expect(tableContents(layout)).toEqual(before);
     const owner = await loginHuman(daemon, 'hum_only');
     const set = await changeHold(
       daemon,
@@ -426,11 +527,11 @@ describe('installation owner', () => {
     'leaves ownership unresolved on upgrade with $name and promotes nobody',
     async ({ humans }) => {
       const layout = await installationBeforeOwners(humans);
-      const before = tableCounts(layout);
+      const before = tableContents(layout);
       const daemon = await startInProcessDaemon({ layout });
       expect(ownerRows(layout)).toEqual([]);
       expect(associationRows(layout)).toEqual([]);
-      expect(tableCounts(layout)).toEqual(before);
+      expect(tableContents(layout)).toEqual(before);
       await daemon.stop();
     },
     180_000,
@@ -516,4 +617,139 @@ describe('installation owner', () => {
     ).toBe(1);
     await restarted.stop();
   }, 240_000);
+
+  it('gives an agent proposal for a grant no effect: a member who is not the owner cannot accept it even when it is assigned to them, and the owner can accept the same grant', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout });
+    const owner = await authenticateHuman(daemon, 'global');
+    const proposer = await issueAgent(daemon, owner, 'proposing-agent', ['actions:read']);
+    const database = new Database(databasePath(layout), { fileMustExist: true });
+    try {
+      insertHuman(database, { id: 'hum_second', displayName: 'Second member' });
+    } finally {
+      database.close();
+    }
+    const credentialsBefore = credentialCount(layout);
+    const toOwner = await proposeAgent(daemon, proposer.credentialSecret, 'proposal-to-owner');
+    const ownerRequest = recordOf(recordOf(recordOf(toOwner)?.output)?.request);
+    expect(recordOf(ownerRequest?.assignment)).toMatchObject({
+      assignedHumanId: owner.humanId,
+    });
+
+    routeEveryRequestTo(layout, 'hum_second');
+    const other = await loginHuman(daemon, 'hum_second');
+    const toMember = await proposeAgent(daemon, proposer.credentialSecret, 'proposal-to-member');
+    const proposed = recordOf(recordOf(recordOf(toMember)?.output)?.request);
+    expect(proposed?.id).not.toBe(ownerRequest?.id);
+    expect(recordOf(proposed?.proposal)).toMatchObject({
+      kind: 'issue_credential',
+      principalKind: 'agent',
+      scopes: ['actions:read'],
+    });
+    expect(recordOf(ownerRequest?.proposal)).toMatchObject({
+      kind: 'issue_credential',
+      principalKind: 'agent',
+      scopes: ['actions:read'],
+    });
+    expect(recordOf(proposed?.assignment)).toMatchObject({ assignedHumanId: 'hum_second' });
+    const byMember = await decideControlChange(
+      daemon,
+      other,
+      toMember,
+      'accepted',
+      'member-accept',
+    );
+    expect(rejectionCode(byMember)).toBe('OPERATION_UNAVAILABLE');
+    expect(JSON.stringify(byMember)).toContain('not-the-owner');
+    const afterMember = await invokeOperation(
+      daemon,
+      other.privateKey,
+      other.session,
+      'authority.control-change.read',
+      { requestId: proposed?.id },
+      'read-after-member',
+    );
+    expect(recordOf(recordOf(outputOf(afterMember))?.request)?.state).toBe('pending');
+    expect(credentialCount(layout)).toBe(credentialsBefore);
+
+    const byOwner = await decideControlChange(daemon, owner, toOwner, 'accepted', 'owner-accept');
+    expect(outputOf(byOwner)?.credentialId, JSON.stringify(byOwner)).toEqual(matching.any(String));
+    expect(credentialCount(layout)).toBe(Number(credentialsBefore) + 1);
+    await daemon.stop();
+  }, 180_000);
+
+  it('refuses owner selection after the two-minute login window, for a proof signed over another code or member or sent by another session, and past the recovery attempt limit, spending no code and recording no owner, and accepts it inside the window', async () => {
+    const layout = await installationBeforeOwners([
+      { id: 'hum_first', displayName: 'Same name' },
+      { id: 'hum_second', displayName: 'Same name' },
+    ]);
+    const firstCodes = [10, 11, 12, 13, 14, 15, 16, 17].map(recoveryCode);
+    const codes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
+    seedRecoveryCodes(layout, 'hum_first', firstCodes);
+    seedRecoveryCodes(layout, 'hum_second', codes);
+    const { daemon, advance } = await startControlledDaemon(layout);
+
+    const stale = await loginHuman(daemon, 'hum_second');
+    for (let step = 0; step < 4; step += 1) await advance(30_500);
+    expect(await selectOwner(daemon, stale, codes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'presence-not-fresh',
+    });
+
+    const second = await loginHuman(daemon, 'hum_second');
+    expect(await selectOwner(daemon, second, codes[0], { code: recoveryCode(1) })).toEqual({
+      kind: 'rejected',
+      reason: 'payload',
+    });
+    expect(await selectOwner(daemon, second, codes[0], { memberId: 'hum_first' })).toEqual({
+      kind: 'rejected',
+      reason: 'payload',
+    });
+    const other = await loginHuman(daemon, 'hum_first');
+    expect(await selectOwner(daemon, second, codes[0], { envelope: other })).toEqual({
+      kind: 'rejected',
+      reason: 'caller',
+    });
+
+    const first = await loginHuman(daemon, 'hum_first');
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect(await selectOwner(daemon, first, unknownCode)).toEqual({
+        kind: 'rejected',
+        reason: 'wrong-code',
+      });
+    }
+    expect(await selectOwner(daemon, first, firstCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'admission-limited',
+    });
+    expect(codesSpent(layout)).toBe(0);
+    expect(ownerRows(layout)).toEqual([]);
+
+    const fresh = await loginHuman(daemon, 'hum_second');
+    for (let step = 0; step < 4; step += 1) await advance(27_500);
+    expect(await selectOwner(daemon, fresh, codes[2])).toMatchObject({
+      kind: 'selected',
+      ownerId: 'hum_second',
+    });
+    expect(codesSpent(layout)).toBe(1);
+    await daemon.stop();
+  }, 240_000);
+
+  it('refuses owner selection while trusted time is uncertain, spending no code and recording no owner', async () => {
+    const layout = await installationBeforeOwners([
+      { id: 'hum_first', displayName: 'Same name' },
+      { id: 'hum_second', displayName: 'Same name' },
+    ]);
+    const codes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
+    seedRecoveryCodes(layout, 'hum_second', codes);
+    const { daemon, shiftWallClock } = await startControlledDaemon(layout);
+    const second = await loginHuman(daemon, 'hum_second');
+    shiftWallClock(-10_000);
+    await expect(selectOwner(daemon, second, codes[0])).rejects.toThrow(
+      /authentication was rejected/u,
+    );
+    expect(codesSpent(layout)).toBe(0);
+    expect(ownerRows(layout)).toEqual([]);
+    await daemon.stop();
+  }, 180_000);
 });
