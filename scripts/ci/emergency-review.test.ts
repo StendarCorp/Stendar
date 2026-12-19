@@ -131,13 +131,19 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
     fixture.git('switch', '--orphan', 'unrelated');
     const unrelated = fixture.commit('scripts/ci/review-plan.ts', 'planner');
     fixture.git('switch', '--detach', fixture.base);
-    for (const sha of ['f'.repeat(40), fixture.base.slice(0, 12), unrelated, fixture.head]) {
+    for (const sha of ['f'.repeat(40), unrelated, fixture.head]) {
       fixture.publishEmergency({ head_sha: sha });
       for (const outcome of bothPaths(fixture))
         expect(refused(outcome)).toContain('Unverifiable provenance');
     }
-    fixture.publishEmergency({ created_at: 'yesterday' });
-    expect(refused(fixture.admission())).toContain('does not match its GitHub run');
+    for (const [change, field] of [
+      [{ head_sha: fixture.base.slice(0, 12) }, 'head_sha'],
+      [{ created_at: 'yesterday' }, 'created_at'],
+    ] as const) {
+      fixture.publishEmergency(change);
+      for (const outcome of bothPaths(fixture))
+        expect(refused(outcome)).toContain(`Emergency run metadata is incomplete: ${field}`);
+    }
   });
 
   it('rejects failed or incomplete run', () => {

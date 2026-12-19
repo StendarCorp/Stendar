@@ -214,6 +214,21 @@ describe('curated actions and restart-hold commands', () => {
     });
   });
 
+  it('restart-hold set --off clears the hold through the clear operation and exits zero on cleared', async () => {
+    const cleared = { kind: 'cleared', hold: { held: false, version: 2 } };
+    const invoke = vi.fn(async (operationId: string) =>
+      operationId === 'action.restart-hold.read' ? hold(1) : cleared,
+    );
+
+    const result = await run(['restart-hold', 'set', '--off'], connection(invoke));
+
+    expect(invoke).toHaveBeenLastCalledWith('action.restart-hold.clear', {
+      expectedVersion: 1,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.value())).toEqual(cleared);
+  });
+
   it('restart-hold set --off clears the hold through the clear operation and reports a version conflict with rejection status', async () => {
     const conflict = { kind: 'version_conflict', hold: { held: true, version: 2 } };
     const invoke = vi.fn(async (operationId: string) =>

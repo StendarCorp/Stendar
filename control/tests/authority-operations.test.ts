@@ -2068,6 +2068,27 @@ describe('authority operations', () => {
     });
   });
 
+  it('hides accept from a non-human, so an agent cannot grant itself the request, and leaves it pending', async () => {
+    await withOperations(async (harness) => {
+      const { request } = await createdRequest(harness, 'idem-agent-accept');
+      const hidden = await invoke(harness, agent, 'authority.decision.accept', {
+        requestId: request.id,
+        expectedRecordVersion: 1,
+        expectedRevisionDigest: request.revisionDigest,
+        expectedAssignmentVersion: 1,
+        sessionId: 'session-agent',
+        challengeId: 'hch_0123456789abcdef0123456789abcdef',
+        challenge: Buffer.alloc(32).toString('hex'),
+        signature: encode(Buffer.alloc(64)),
+      });
+      expect(hidden).toMatchObject({ kind: 'invocation-rejected', code: 'OPERATION_UNKNOWN' });
+      const stillPending = normalized(
+        await invoke(harness, agent, 'authority.control-change.read', { requestId: request.id }),
+      );
+      expect(requestView(stillPending.request).state).toBe('pending');
+    });
+  });
+
   it('hides decline from a non-human and forbids a human who is not the assignee', async () => {
     await withOperations(async (harness) => {
       const { request } = await createdRequest(harness, 'idem-forbid');

@@ -61,16 +61,112 @@ const registeredLabel = (target: {
   return name.length > 0 ? name : undefined;
 };
 
+const suggestionDistanceLimit = 2;
+
+const editDistance = (typed: string, known: string): number => {
+  if (Math.abs(typed.length - known.length) > suggestionDistanceLimit) {
+    return suggestionDistanceLimit + 1;
+  }
+  const rows = Array.from({ length: typed.length + 1 }, (_, row) =>
+    Array.from({ length: known.length + 1 }, (_, column) => (row === 0 ? column : row)),
+  );
+  for (let row = 1; row <= typed.length; row += 1) {
+    for (let column = 1; column <= known.length; column += 1) {
+      const substitution = typed[row - 1] === known[column - 1] ? 0 : 1;
+      let distance = Math.min(
+        rows[row - 1]![column]! + 1,
+        rows[row]![column - 1]! + 1,
+        rows[row - 1]![column - 1]! + substitution,
+      );
+      if (
+        row > 1 &&
+        column > 1 &&
+        typed[row - 1] === known[column - 2] &&
+        typed[row - 2] === known[column - 1]
+      ) {
+        distance = Math.min(distance, rows[row - 2]![column - 2]! + 1);
+      }
+      rows[row]![column] = distance;
+    }
+  }
+  return rows[typed.length]![known.length]!;
+};
+
+const closestNames = (typed: string, known: readonly string[]): readonly string[] => {
+  let best = suggestionDistanceLimit + 1;
+  let closest: string[] = [];
+  for (const name of new Set(known)) {
+    if (name.length <= 1) continue;
+    const distance = editDistance(typed, name);
+    const longer = Math.max(typed.length, name.length);
+    if (distance > suggestionDistanceLimit || (longer - distance) / longer <= 0.4) continue;
+    if (distance < best) {
+      best = distance;
+      closest = [name];
+    } else if (distance === best) {
+      closest.push(name);
+    }
+  }
+  return closest.toSorted();
+};
+
+const commandPath = (command: Command): string => {
+  const names: string[] = [];
+  for (let current: Command | null = command; current !== null; current = current.parent) {
+    names.unshift(current.name());
+  }
+  return names.join(' ');
+};
+
+const parseGuidance = (
+  command: Command,
+  headline: string,
+  matches: readonly string[],
+  listed: 'options' | 'commands',
+): string => {
+  const suggestion =
+    matches.length === 0 ? '' : ` Did you mean ${matches.map((name) => `'${name}'`).join(' or ')}?`;
+  return `${headline}${suggestion}\nRun '${commandPath(command)} --help' to see its ${listed}.`;
+};
+
+const visibleLongOptions = (command: Command): readonly string[] => {
+  const names: string[] = [];
+  for (let current: Command | null = command; current !== null; current = current.parent) {
+    for (const option of current.createHelp().visibleOptions(current)) {
+      if (option.long !== undefined) names.push(option.long.slice(2));
+    }
+  }
+  return names;
+};
+
 const diagnosticOverrides: Pick<
   DiagnosticCommand,
   'unknownOption' | 'unknownCommand' | '_excessArguments' | '_callParseArg'
 > = {
-  unknownOption: function (this: DiagnosticCommand): void {
+  unknownOption: function (this: DiagnosticCommand, flag: string): void {
     if (this._allowUnknownOption === true) return;
-    this.error('error: unknown option.', { code: 'commander.unknownOption' });
+    const matches = flag.startsWith('--')
+      ? closestNames(flag.slice(2).split('=')[0] ?? '', visibleLongOptions(this)).map(
+          (name) => `--${name}`,
+        )
+      : [];
+    this.error(parseGuidance(this, 'error: unknown option.', matches, 'options'), {
+      code: 'commander.unknownOption',
+    });
   },
   unknownCommand: function (this: DiagnosticCommand): void {
-    this.error('error: unknown command.', { code: 'commander.unknownCommand' });
+    const known = this.createHelp()
+      .visibleCommands(this)
+      .map((command) => command.name());
+    this.error(
+      parseGuidance(
+        this,
+        'error: unknown command.',
+        closestNames(this.args[0] ?? '', known),
+        'commands',
+      ),
+      { code: 'commander.unknownCommand' },
+    );
   },
   _excessArguments: function (this: DiagnosticCommand): void {
     if (this._allowExcessArguments === true) return;

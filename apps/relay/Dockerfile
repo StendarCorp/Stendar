@@ -1,4 +1,4 @@
-FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS build
+FROM node:26.15.1-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /src
 COPY scripts/security/node-artifacts.json scripts/security/node-artifact.ts scripts/security/
@@ -20,7 +20,7 @@ RUN npm pkg delete devDependencies
 RUN pnpm --config.hoist-workspace-packages=false --config.allow-unused-patches=true --filter @stendar/relay deploy --legacy --prod --no-optional /relay
 RUN cp -R apps/phone-page/dist/page /relay/page
 
-FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
+FROM node:26.15.1-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e
 ENV NODE_ENV=production STENDAR_RELAY_HOST=0.0.0.0 STENDAR_RELAY_PAGE_DIRECTORY=/relay/page
 WORKDIR /relay
 COPY --from=build /relay /relay

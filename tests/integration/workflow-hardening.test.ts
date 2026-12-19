@@ -22,7 +22,12 @@ import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/rep
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
-import { passed, refused, reviewPolicyFixture } from '../../scripts/ci/review-policy-fixture.ts';
+import {
+  passed,
+  refused,
+  reviewPolicyFixture,
+  type Outcome,
+} from '../../scripts/ci/review-policy-fixture.ts';
 import { matching } from '../matchers.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
 
@@ -350,6 +355,17 @@ describe('workflow security and required CI contracts', () => {
     }
     const ci = workflow('ci.yml');
     expect(job(ci, 'supply-chain-firewall')).toContain('sfw pnpm install --frozen-lockfile');
+    const firewallSetup = jobSteps('supply-chain-firewall').filter((step) =>
+      step.uses?.startsWith('socketdev/action@'),
+    );
+    const actionInputs = firewallSetup.map((step) =>
+      Object.fromEntries(
+        Object.entries(step.with ?? {}).map(([key, value]) => [key, String(value)]),
+      ),
+    );
+    expect(actionInputs).toEqual([
+      { mode: 'firewall-free', 'firewall-version': '1.16.1', shims: 'false' },
+    ]);
     expect(job(ci, 'dependency-audit')).toContain('corepack pnpm audit --audit-level=high');
     const ioc = workflow('supply-chain-ioc.yml');
     expect(ioc).toContain('corepack pnpm install --frozen-lockfile --ignore-scripts');
@@ -1916,7 +1932,13 @@ describe('nightly and stable release contracts', () => {
     const mainOnly = "github.ref == 'refs/heads/main'";
 
     expect(Object.keys(on)).toEqual(['workflow_dispatch']);
-    expect(Object.keys(jobs)).toEqual(['admit', 'enqueue', 'observe-review', 'judge-review']);
+    expect(Object.keys(jobs)).toEqual([
+      'admit',
+      'observe-review',
+      'judge-review',
+      'gate',
+      'enqueue',
+    ]);
     expect(jobs.admit?.if).toBe(mainOnly);
     expect(jobs.admit?.environment).toBeUndefined();
     expect(admission?.run).toBe('node scripts/ci/queue-admission.ts');
@@ -1925,10 +1947,10 @@ describe('nightly and stable release contracts', () => {
       QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
       QUEUE_HEAD: '${{ inputs.head }}',
     });
-    expect(jobs.enqueue?.needs).toBe('admit');
+    expect(jobs.enqueue?.needs).toEqual(['admit', 'gate']);
     expect(jobs.admit?.outputs?.['run-attempt']).toBe('${{ github.run_attempt }}');
     expect(jobs.enqueue?.if).toBe(
-      `${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt`,
+      `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
     );
     expect(jobs.enqueue?.environment).toBe('merge-queue');
     expect(jobs.enqueue?.steps?.at(-1)?.env?.QUEUE_PULL_REQUEST_ID).toBe(
@@ -1978,7 +2000,7 @@ describe('nightly and stable release contracts', () => {
       'pull-request': '${{ fromJSON(inputs.pull-request) }}',
       head: '${{ inputs.head }}',
     });
-    expect(parsedWorkflow(mergeQueueWorkflow).jobs.enqueue?.needs).toBe('admit');
+    expect(parsedWorkflow(mergeQueueWorkflow).jobs.enqueue?.needs).toEqual(['admit', 'gate']);
     const policy = parsedWorkflow(reviewPolicyWorkflow);
     expect(Object.keys(policy.on)).toContain('merge_group');
     expect(Object.keys(policy.jobs)).toEqual(['judge']);
@@ -2015,6 +2037,590 @@ describe('nightly and stable release contracts', () => {
     });
     expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
   });
+
+  it(
+    'hands off, checks before queueing and admits on the same trusted decision when enforcement is simulated',
+    { timeout: 240_000 },
+    () => {
+      const ready = (outcome: Outcome) => {
+        if (outcome.status !== 0 || !outcome.summary.includes('Ready to hand off'))
+          throw new Error(`Expected a ready handoff:\n${outcome.summary}\n${outcome.stderr}`);
+        return outcome.summary;
+      };
+      const notReady = (outcome: Outcome) => {
+        if (outcome.status !== 1 || !outcome.summary.includes('Not ready to hand off'))
+          throw new Error(`Expected a refused handoff:\n${outcome.summary}\n${outcome.stderr}`);
+        return outcome.summary;
+      };
+      const enforced = (options: { dual?: boolean } = {}) => {
+        const fixture = reviewPolicyFixture(options);
+        fixture.enforce('enforced');
+        return fixture;
+      };
+      const exception = 'Emergency exception for PR 7';
+
+      const excepted = enforced();
+      excepted.emergency();
+      for (const outcome of [
+        excepted.handoff(),
+        excepted.handoff({ REVIEW_EXPECTED_DECISION: '40' }),
+        excepted.admission(),
+      ])
+        expect(outcome.status === 0 ? outcome.summary : notReady(outcome)).toContain(exception);
+      expect(ready(excepted.handoff())).toContain('exception run 40');
+      expect(notReady(excepted.handoff({ REVIEW_EXPECTED_DECISION: '3' }))).toContain(
+        'Expected decision run 3 for PR 7',
+      );
+
+      const single = enforced();
+      single.decide('primary-ready');
+      for (const outcome of [
+        single.handoff(),
+        single.handoff({ REVIEW_EXPECTED_DECISION: '3' }),
+        single.admission(),
+      ])
+        expect(outcome.status === 0 ? outcome.summary : notReady(outcome)).toContain(
+          'Primary review reported ready',
+        );
+      expect(ready(single.handoff())).toContain('decision run 3');
+
+      const dual = enforced({ dual: true });
+      dual.decide('primary-ready');
+      expect(notReady(dual.handoff())).toContain('The second reviewer is still required');
+      expect(refused(dual.admission())).toContain('The second reviewer is still required');
+      dual.decide('both-ready');
+      expect(ready(dual.handoff())).toContain('Both reviewers reported ready');
+      expect(passed(dual.admission())).toContain('Both reviewers reported ready');
+
+      const held = enforced();
+      held.emergency();
+      held.decide('hold');
+      expect(notReady(held.handoff())).toContain('Review of PR 7 is on hold');
+      expect(refused(held.admission())).toContain('Review of PR 7 is on hold');
+
+      const expired = enforced();
+      expired.emergency(
+        {},
+        new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      );
+      for (const outcome of [notReady(expired.handoff()), refused(expired.admission())])
+        expect(outcome).not.toContain(exception);
+
+      const moved = enforced();
+      moved.emergency();
+      moved.pullRequestAt(moved.reviewed);
+      for (const outcome of [notReady(moved.handoff()), refused(moved.admission())])
+        expect(outcome).not.toContain(exception);
+      const advanced = enforced();
+      advanced.emergency();
+      advanced.api('commits/main', { sha: advanced.original });
+      for (const outcome of [notReady(advanced.handoff()), refused(advanced.admission())])
+        expect(outcome).not.toContain(exception);
+
+      const disabled = reviewPolicyFixture();
+      disabled.emergency();
+      expect(notReady(disabled.handoff())).toContain(
+        'No recent review decision from main for PR 7',
+      );
+      disabled.decide('primary-ready');
+      expect(ready(disabled.handoff())).toContain('Primary review reported ready');
+
+      const unknown = reviewPolicyFixture();
+      unknown.enforce('on');
+      unknown.decide('primary-ready');
+      expect(notReady(unknown.handoff())).toContain('review-enforcement.json');
+
+      for (const [label, history] of [
+        ['unreadable exception history', 'not json'],
+        ['exception history without runs', { total_count: 1 }],
+        [
+          'ambiguous exception history',
+          {
+            workflow_runs: [1, 2].map(() => ({
+              display_title: 'Emergency review for PR 7',
+              run_number: 9,
+            })),
+          },
+        ],
+      ] as const) {
+        const unread = enforced();
+        unread.api(unread.emergencyHistory, history);
+        const summary = notReady(unread.handoff());
+        expect(summary, label).toContain('by hand before recording anything');
+        expect(summary, label).not.toContain('record its actual decision');
+        expect(summary, label).not.toContain('Do not record another decision');
+        expect(refused(unread.admission()), label).not.toContain(exception);
+      }
+
+      type Fixture = ReturnType<typeof enforced>;
+      type Listing = { workflow_runs: Record<string, unknown>[] };
+      const listed = (fixture: Fixture, path: string): unknown =>
+        JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
+      const relist = (fixture: Fixture, path: string, change: Record<string, unknown>) => {
+        const listing = listed(fixture, path) as Listing;
+        return {
+          ...listing,
+          workflow_runs: listing.workflow_runs.map((run) => ({ ...run, ...change })),
+        };
+      };
+      const artifacts = 'actions/runs/3/artifacts?name=review-decision';
+      const unconfirmed = (label: string, fixture: Fixture) => {
+        const summary = notReady(fixture.handoff());
+        expect(summary, label).toContain('by hand before recording anything');
+        expect(summary, label).not.toContain('record its actual decision');
+        expect(summary, label).not.toContain('Do not record another decision');
+        expect(refused(fixture.admission()), label).not.toContain(exception);
+      };
+      const reviewed = () => {
+        const fixture = enforced();
+        fixture.decide('primary-ready');
+        return fixture;
+      };
+      const firstRead: readonly (readonly [string, (fixture: Fixture) => void])[] = [
+        [
+          'a decision run that failed',
+          (f) => f.api(f.pilotHistory, relist(f, f.pilotHistory, { conclusion: 'failure' })),
+        ],
+        [
+          'a decision run that has not finished',
+          (f) =>
+            f.api(
+              f.pilotHistory,
+              relist(f, f.pilotHistory, { status: 'in_progress', conclusion: null }),
+            ),
+        ],
+        [
+          'a decision run without its artifact',
+          (f) => f.api(artifacts, { total_count: 0, artifacts: [] }),
+        ],
+        [
+          'a decision that does not match its recording run',
+          (f) => f.api(f.pilotHistory, relist(f, f.pilotHistory, { head_sha: f.original })),
+        ],
+      ];
+      const secondRead: readonly (readonly [string, (fixture: Fixture) => void])[] = [
+        [
+          'a decision that disappears',
+          (f) => f.later(f.pilotHistory, { total_count: 0, workflow_runs: [] }),
+        ],
+        [
+          'a decision listed again with another actor',
+          (f) =>
+            f.later(
+              f.pilotHistory,
+              relist(f, f.pilotHistory, { actor: { login: 'someone-else' } }),
+            ),
+        ],
+        [
+          'a decision run listed again as failed',
+          (f) => f.later(f.pilotHistory, relist(f, f.pilotHistory, { conclusion: 'failure' })),
+        ],
+        [
+          'a decision artifact that expires',
+          (f) => {
+            const listing = listed(f, artifacts) as { artifacts: Record<string, unknown>[] };
+            f.later(artifacts, {
+              ...listing,
+              artifacts: listing.artifacts.map((artifact) => ({ ...artifact, expired: true })),
+            });
+          },
+        ],
+      ];
+      for (const [label, change] of [...firstRead, ...secondRead]) {
+        const fixture = reviewed();
+        change(fixture);
+        unconfirmed(`${label} on a review decision`, fixture);
+      }
+      for (const [label, change] of [
+        ['an exception that disappears', { workflow_runs: [] }],
+        ['an exception run listed again as failed', undefined],
+      ] as const) {
+        const fixture = enforced();
+        fixture.emergency();
+        fixture.later(
+          fixture.emergencyHistory,
+          change ?? relist(fixture, fixture.emergencyHistory, { conclusion: 'failure' }),
+        );
+        unconfirmed(label, fixture);
+      }
+
+      const replaced = reviewed();
+      const judgedListing = listed(replaced, replaced.pilotHistory);
+      replaced.decide('hold', replaced.head, 4);
+      const holdListing = listed(replaced, replaced.pilotHistory);
+      replaced.api(replaced.pilotHistory, judgedListing);
+      replaced.later(replaced.pilotHistory, holdListing);
+      const later = notReady(replaced.handoff());
+      expect(later).toContain('Review decision changed during comparison');
+      expect(later).toContain('Do not record another decision');
+      expect(later).not.toContain('by hand before recording anything');
+
+      const renewed = enforced();
+      renewed.emergency();
+      const [first] = (listed(renewed, renewed.emergencyHistory) as Listing).workflow_runs;
+      renewed.later(renewed.emergencyHistory, {
+        workflow_runs: [first, { ...first, id: 41, run_number: 41 }],
+      });
+      const renewal = notReady(renewed.handoff());
+      expect(renewal).toContain('Emergency exception changed during comparison');
+      expect(renewal).toContain('Do not record another decision');
+      expect(renewal).not.toContain('by hand before recording anything');
+
+      const excepted40 = () => {
+        const fixture = enforced();
+        fixture.emergency();
+        return fixture;
+      };
+      const exceptionArtifacts = 'actions/runs/40/artifacts?name=emergency-review-authorization';
+      const planArtifacts = 'actions/runs/2/artifacts?name=stendar-review-plan';
+      const unavailable: readonly (readonly [string, () => Fixture])[] = [
+        [
+          'an exception run without its artifact',
+          () => {
+            const f = excepted40();
+            f.api(exceptionArtifacts, { total_count: 0, artifacts: [] });
+            return f;
+          },
+        ],
+        [
+          'an exception artifact whose digest does not match',
+          () => {
+            const f = excepted40();
+            const listing = listed(f, exceptionArtifacts) as {
+              artifacts: Record<string, unknown>[];
+            };
+            f.api(exceptionArtifacts, {
+              ...listing,
+              artifacts: listing.artifacts.map((artifact) => ({
+                ...artifact,
+                digest: 'sha256:' + '0'.repeat(64),
+              })),
+            });
+            return f;
+          },
+        ],
+        [
+          'an exception run that has not finished',
+          () => {
+            const f = excepted40();
+            f.api(
+              f.emergencyHistory,
+              relist(f, f.emergencyHistory, { status: 'in_progress', conclusion: null }),
+            );
+            return f;
+          },
+        ],
+        [
+          'an exception run listed without its actor',
+          () => {
+            const f = excepted40();
+            f.api(f.emergencyHistory, relist(f, f.emergencyHistory, { actor: null }));
+            return f;
+          },
+        ],
+        [
+          'a review plan that has no artifact',
+          () => {
+            const f = reviewed();
+            f.api(planArtifacts, { total_count: 0, artifacts: [] });
+            return f;
+          },
+        ],
+        [
+          'a review plan whose planning job is not listed',
+          () => {
+            const f = reviewed();
+            f.api('actions/runs/2/jobs?per_page=100', { jobs: [] });
+            return f;
+          },
+        ],
+        [
+          'an exception whose review plan has no artifact',
+          () => {
+            const f = excepted40();
+            f.api(planArtifacts, { total_count: 0, artifacts: [] });
+            return f;
+          },
+        ],
+      ];
+      for (const [label, make] of unavailable) unconfirmed(label, make());
+      for (const [label, change] of [
+        ['an exception run that failed', { conclusion: 'failure' }],
+        ['an exception run from another branch', { head_branch: 'copy-of-main' }],
+        ['an exception run that was rerun', { run_attempt: 2 }],
+      ] as const) {
+        const refusedException = excepted40();
+        refusedException.api(
+          refusedException.emergencyHistory,
+          relist(refusedException, refusedException.emergencyHistory, change),
+        );
+        const summary = notReady(refusedException.handoff());
+        expect(summary, label).toContain('record its actual decision');
+        expect(summary, label).not.toContain('by hand before recording anything');
+      }
+
+      const reordered = excepted40();
+      const [judgedRun] = (listed(reordered, reordered.emergencyHistory) as Listing).workflow_runs;
+      reordered.later(reordered.emergencyHistory, {
+        workflow_runs: [judgedRun, { ...judgedRun, id: 39, run_number: 41 }],
+      });
+      const laterSequence = notReady(reordered.handoff());
+      expect(laterSequence).toContain('Emergency exception changed during comparison');
+      expect(laterSequence).toContain('Do not record another decision');
+      const earlier = excepted40();
+      const [earlierRun] = (listed(earlier, earlier.emergencyHistory) as Listing).workflow_runs;
+      earlier.later(earlier.emergencyHistory, {
+        workflow_runs: [{ ...earlierRun, id: 41, run_number: 39 }],
+      });
+      const earlierSequence = notReady(earlier.handoff());
+      expect(earlierSequence).toContain('by hand before recording anything');
+      expect(earlierSequence).not.toContain('Do not record another decision');
+
+      const observed = excepted40();
+      const sameListing = listed(observed, observed.emergencyHistory);
+      observed.later(
+        observed.emergencyHistory,
+        sameListing,
+        relist(observed, observed.emergencyHistory, { conclusion: 'failure' }),
+      );
+      expect(ready(observed.handoff())).toContain('exception run 40');
+
+      const ciRun = 'actions/runs/2';
+      const planningJobs = 'actions/runs/2/jobs?per_page=100';
+      const planningJob = (job: Record<string, unknown>) => ({
+        jobs: [{ name: 'Plan change verification and review', ...job }],
+      });
+      const exceptionListed = (change: Record<string, unknown>) => () => {
+        const f = excepted40();
+        f.api(f.emergencyHistory, relist(f, f.emergencyHistory, change));
+        return f;
+      };
+      const ciListed = (change: Record<string, unknown>) => () => {
+        const f = reviewed();
+        f.api(ciRun, { ...(listed(f, ciRun) as Record<string, unknown>), ...change });
+        return f;
+      };
+      const planned = (job: Record<string, unknown>) => () => {
+        const f = reviewed();
+        f.api(planningJobs, planningJob(job));
+        return f;
+      };
+      const incomplete: readonly (readonly [string, () => Fixture])[] = [
+        ['an exception run listed without its repository', exceptionListed({ repository: null })],
+        ['an exception run listed without its workflow path', exceptionListed({ path: null })],
+        ['an exception run listed without its branch', exceptionListed({ head_branch: null })],
+        ['an exception run listed without its attempt', exceptionListed({ run_attempt: null })],
+        ['an exception run listed without its status', exceptionListed({ status: null })],
+        [
+          'an exception run listed with a short commit',
+          exceptionListed({ head_sha: 'a'.repeat(12) }),
+        ],
+        [
+          'an exception run listed with an unreadable time',
+          exceptionListed({ created_at: 'yesterday' }),
+        ],
+        ['a review CI run listed without its actor', ciListed({ actor: null })],
+        ['a review CI run listed without its attempt', ciListed({ run_attempt: null })],
+        [
+          'a review CI run that has not finished',
+          ciListed({ status: 'in_progress', conclusion: null }),
+        ],
+        [
+          'a planning job that has not finished',
+          planned({ status: 'in_progress', conclusion: null }),
+        ],
+      ];
+      for (const [label, make] of incomplete) unconfirmed(label, make());
+      for (const [label, make] of [
+        [
+          'an exception run from another repository',
+          exceptionListed({ repository: { full_name: 'other/app' } }),
+        ],
+        [
+          'an exception run from another workflow',
+          exceptionListed({ path: '.github/workflows/other.yml' }),
+        ],
+        [
+          'an exception run naming an unknown commit',
+          exceptionListed({ head_sha: 'f'.repeat(40) }),
+        ],
+        ['a review CI run that was rerun', ciListed({ run_attempt: 2 })],
+        ['a review CI run that failed', ciListed({ conclusion: 'failure' })],
+        ['a planning job that failed', planned({ status: 'completed', conclusion: 'failure' })],
+      ] as const) {
+        const summary = notReady(make().handoff());
+        expect(summary, label).toContain('record its actual decision');
+        expect(summary, label).not.toContain('by hand before recording anything');
+      }
+    },
+  );
+
+  it(
+    'requests queue entry once, only after a successful judgment of the current comparison',
+    { timeout: 240_000 },
+    () => {
+      const mainOnly = "github.ref == 'refs/heads/main'";
+      const readOnly = {
+        contents: 'read',
+        actions: 'read',
+        'pull-requests': 'read',
+        checks: 'read',
+        statuses: 'read',
+      };
+      const { jobs } = parsedWorkflow(mergeQueueWorkflow);
+      expect(Object.keys(jobs)).toEqual([
+        'admit',
+        'observe-review',
+        'judge-review',
+        'gate',
+        'enqueue',
+      ]);
+      const gateJob = jobs.gate;
+      expect(gateJob?.needs).toEqual(['admit', 'judge-review']);
+      expect(gateJob?.if).toBe(`!cancelled() && ${mainOnly} && needs.admit.result == 'success'`);
+      expect(gateJob?.environment).toBeUndefined();
+      expect(gateJob?.permissions).toEqual(readOnly);
+      expect(gateJob?.outputs?.enqueue).toBe('${{ steps.gate.outputs.enqueue }}');
+      const gateStep = gateJob?.steps?.find((step) => step.id === 'gate');
+      expect(gateStep?.run).toBe('node scripts/ci/queue-gate.ts');
+      expect(gateStep?.env).toEqual({
+        GH_TOKEN: '${{ github.token }}',
+        QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+        QUEUE_HEAD: '${{ inputs.head }}',
+        QUEUE_JUDGMENT: '${{ needs.judge-review.outputs.judgment }}',
+      });
+      expect(jobs.enqueue?.needs).toEqual(['admit', 'gate']);
+      expect(jobs.enqueue?.if).toBe(
+        `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
+      );
+      expect(jobs.enqueue?.permissions).toEqual({});
+      function runs(condition: unknown, context: Record<string, string>) {
+        assert(typeof condition === 'string');
+        return condition.split(' && ').every((term) => {
+          if (term === '!cancelled()') return context['cancelled'] !== 'true';
+          const sides = term.split(' == ');
+          assert(sides.length === 2, term);
+          const [left, right] = sides.map((side) => {
+            const literal = /^'(.*)'$/.exec(side);
+            if (literal) return literal[1];
+            const value = context[side];
+            assert(value !== undefined, side);
+            return value;
+          });
+          return left === right;
+        });
+      }
+      const settled = {
+        cancelled: 'false',
+        'github.ref': 'refs/heads/main',
+        'github.run_attempt': '1',
+        'needs.admit.result': 'success',
+        'needs.admit.outputs.run-attempt': '1',
+      };
+      for (const judge of ['success', 'failure', 'cancelled', 'skipped'])
+        expect(
+          runs(gateJob?.if, { ...settled, 'needs.judge-review.result': judge }),
+          `gate after a judge that ended ${judge}`,
+        ).toBe(true);
+      for (const gate of ['success', 'failure', 'cancelled', 'skipped'])
+        for (const entry of ['true', 'false', ''])
+          expect(
+            runs(jobs.enqueue?.if, {
+              ...settled,
+              'needs.gate.result': gate,
+              'needs.gate.outputs.enqueue': entry,
+            }),
+            `enqueue after a gate that ended ${gate} with entry '${entry}'`,
+          ).toBe(gate === 'success' && entry === 'true');
+      const policy = readYaml(
+        workflow(reviewPolicyWorkflow),
+        Schema.Struct({
+          on: Schema.Struct({
+            workflow_call: Schema.Struct({
+              outputs: Schema.Record(Schema.String, Schema.Struct({ value: Schema.String })),
+            }),
+          }),
+          jobs: Schema.Struct({ judge: Schema.Struct({ outputs: mapping }) }),
+        }),
+      );
+      expect(policy.on.workflow_call.outputs.judgment?.value).toBe(
+        '${{ jobs.judge.outputs.judgment }}',
+      );
+      expect(policy.jobs.judge.outputs.judgment).toBe('${{ steps.judge.outputs.judgment }}');
+
+      const enqueueStep = jobs.enqueue?.steps?.at(-1)?.run;
+      assert(typeof enqueueStep === 'string');
+      const enqueue: string = enqueueStep;
+      function requests(fixture: ReturnType<typeof reviewPolicyFixture>, judgment: string) {
+        const outcome = fixture.gate(judgment);
+        if (!/^enqueue=true$/m.test(outcome.output)) return 0;
+        const bin = join(fixture.root, 'enqueue-bin');
+        mkdirSync(bin, { recursive: true });
+        const log = join(fixture.root, 'enqueue.log');
+        writeFileSync(log, '');
+        writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, {
+          mode: 0o700,
+        });
+        const result = spawnSync('bash', ['-c', enqueue], {
+          encoding: 'utf8',
+          env: {
+            ...isolatedChildEnvironment(),
+            PATH: `${bin}:${process.env.PATH}`,
+            GH_TOKEN: '<REDACTED>',
+            QUEUE_PULL_REQUEST_ID: 'PR_7',
+            QUEUE_HEAD: fixture.head,
+          },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((line) => line.startsWith('api graphql') && line.includes(fixture.head)).length;
+      }
+      const judgmentOf = (outcome: Outcome) => /^judgment=(.*)$/m.exec(outcome.output)?.[1] ?? '';
+
+      const fixture = reviewPolicyFixture();
+      fixture.enforce('enforced');
+      const failed = fixture.admission();
+      refused(failed);
+      expect(judgmentOf(failed)).toBe('');
+      expect(requests(fixture, judgmentOf(failed))).toBe(0);
+      fixture.decide('primary-ready');
+      const judged = fixture.admission();
+      passed(judged);
+      const judgment = judgmentOf(judged);
+      expect(JSON.parse(judgment)).toEqual({
+        pullRequest: 7,
+        base: fixture.base,
+        head: fixture.head,
+        runAttempt: 1,
+      });
+      for (const [unjudged, label] of [
+        ['', 'pending'],
+        ['not json', 'unreadable'],
+        [JSON.stringify({ pullRequest: 7, head: fixture.head }), 'incomplete'],
+        [JSON.stringify({ ...JSON.parse(judgment), pullRequest: 8 }), 'another pull request'],
+        [JSON.stringify({ ...JSON.parse(judgment), runAttempt: 2 }), 'another attempt'],
+      ] as const)
+        expect(requests(fixture, unjudged), label).toBe(0);
+      expect(requests(fixture, judgment)).toBe(1);
+
+      fixture.api('commits/main', { sha: fixture.original });
+      expect(requests(fixture, judgment), 'main moved').toBe(0);
+      fixture.api('commits/main', { sha: fixture.base });
+      fixture.pullRequestAt(fixture.reviewed);
+      expect(requests(fixture, judgment), 'head moved').toBe(0);
+      fixture.pullRequestAt(fixture.head);
+      fixture.api('commits/main', 'not a commit');
+      expect(requests(fixture, judgment), 'unreadable main').toBe(0);
+      fixture.api('commits/main', { sha: fixture.base });
+      expect(requests(fixture, judgment)).toBe(1);
+      fixture.enforce('on');
+      expect(requests(fixture, judgment), 'unknown mode').toBe(0);
+
+      const disabled = reviewPolicyFixture();
+      expect(requests(disabled, '')).toBe(1);
+    },
+  );
 
   it('proposed policy cannot replace protected policy', () => {
     const { jobs } = parsedWorkflow(reviewPolicyWorkflow);
