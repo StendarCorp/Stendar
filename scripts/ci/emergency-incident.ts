@@ -6,13 +6,14 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
   gitSucceeds,
-  newestEmergencyRun,
+  observeEmergency,
   readLiveComparison,
   requireExactComparison,
   readEvidence,
   requireUnexpired,
   verifyEmergency,
   type EvidenceTime,
+  type LiveComparison,
 } from './emergency-evidence.ts';
 import {
   describeAuthorization,
@@ -456,8 +457,17 @@ async function emergencyFixProof(
   );
 }
 
-function readCurrent(cwd: string, policy: string, authorization: EmergencyAuthorization) {
-  const live = readLiveComparison(authorization.repository, authorization.pullRequest);
+function observeOpened(repo: string, pullRequest: number, live: LiveComparison) {
+  if (live.openedAt === undefined) throw new Error(`Could not read when PR ${pullRequest} opened`);
+  return observeEmergency(repo, pullRequest, live.openedAt);
+}
+
+function requireCurrent(
+  cwd: string,
+  policy: string,
+  authorization: EmergencyAuthorization,
+  live: LiveComparison,
+) {
   if (live.main !== policy)
     throw new Error(
       `This checkout is at ${policy}, but main is at ${live.main}. Run the check from a fresh checkout of main`,
@@ -468,14 +478,16 @@ function readCurrent(cwd: string, policy: string, authorization: EmergencyAuthor
 
 function readEligible(cwd: string, policy: string, authorization: EmergencyAuthorization) {
   const { repository: repo, pullRequest } = authorization;
-  if (fieldOf(newestEmergencyRun(repo, pullRequest), 'id') !== authorization.run)
+  const live = readLiveComparison(repo, pullRequest);
+  const observed = observeOpened(repo, pullRequest, live);
+  if (observed.id !== authorization.run)
     throw new Error('Emergency exception changed during the private incident check');
-  const current = verifyEmergency({ repo, pullRequest, policy, cwd });
+  const current = verifyEmergency({ repo, pullRequest, policy, cwd, observed });
   if (!isDeepStrictEqual(current, authorization))
     throw new Error(
       `The emergency exception from run ${authorization.run} no longer matches the one this record holds`,
     );
-  return readCurrent(cwd, policy, authorization);
+  return requireCurrent(cwd, policy, authorization, live);
 }
 
 const treeDepthLimited = (cwd: string) =>
@@ -654,13 +666,11 @@ async function check() {
   const cwd = process.cwd();
   const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
   const before = readEvidence(() => {
-    const authorization = verifyEmergency({
-      repo: incident.repository,
-      pullRequest: incident.pullRequest,
-      policy,
-      cwd,
-    });
-    return { authorization, live: readCurrent(cwd, policy, authorization) };
+    const { repository: repo, pullRequest } = incident;
+    const live = readLiveComparison(repo, pullRequest);
+    const observed = observeOpened(repo, pullRequest, live);
+    const authorization = verifyEmergency({ repo, pullRequest, policy, cwd, observed });
+    return { authorization, live: requireCurrent(cwd, policy, authorization, live) };
   });
   const { authorization } = before.evidence;
   requireUnexpired(authorization, before.at);

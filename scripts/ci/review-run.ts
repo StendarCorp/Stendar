@@ -80,8 +80,17 @@ export class UnavailableEvidence extends Error {}
 
 export class UnconfirmedHistory extends UnavailableEvidence {}
 
-const unconfirmed = (fact: string) =>
-  new UnconfirmedHistory('Review history could not be confirmed: ' + fact);
+type RunHistory = { readonly name: string; readonly title: string };
+
+const reviewHistory = (pullRequest: number): RunHistory => ({
+  name: 'Review history',
+  title: 'Review coverage for PR ' + pullRequest,
+});
+
+const unconfirmedIn = (name: string, fact: string) =>
+  new UnconfirmedHistory(`${name} could not be confirmed: ${fact}`);
+
+const unconfirmedReview = (fact: string) => unconfirmedIn('Review history', fact);
 
 export class NoReviewDecision extends Error {
   constructor(pullRequest: number) {
@@ -135,23 +144,34 @@ function timeOf(value: unknown) {
 
 type HistoryRun = { readonly id: number; readonly sequence: number; readonly row: unknown };
 
+function readListing(readPage: (page: number) => unknown, name: string, page: number) {
+  try {
+    return readPage(page);
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      throw unconfirmedIn(name, `GitHub returned page ${page} as text that is not valid JSON`);
+    throw error;
+  }
+}
+
 function newestRun(
   readPage: (page: number) => unknown,
+  { name, title }: RunHistory,
   pullRequest: number,
   openedAt?: string,
   skipped?: number,
 ): HistoryRun | undefined {
+  const unconfirmed = (fact: string) => unconfirmedIn(name, fact);
   const opened = openedAt === undefined ? undefined : timeOf(openedAt);
   if (openedAt !== undefined && opened === undefined)
     throw unconfirmed(`the opening time of PR ${pullRequest} is not a time`);
-  const title = 'Review coverage for PR ' + pullRequest;
   const pages = opened === undefined ? 1 : historyPages;
   const ids = new Set<number>();
   let previous = Number.POSITIVE_INFINITY;
   let total: number | undefined;
   let read = 0;
   for (let page = 1; page <= pages; page += 1) {
-    const listing = readPage(page);
+    const listing = readListing(readPage, name, page);
     const rows = fieldOf(listing, 'workflow_runs');
     const counted = fieldOf(listing, 'total_count');
     if (!Array.isArray(rows) || !(positive(counted) || counted === 0))
@@ -206,9 +226,16 @@ function newestRun(
   }
   if (opened === undefined)
     throw unconfirmed(`none of the newest ${read} of ${total} runs is for PR ${pullRequest}`);
-  throw new UnconfirmedHistory(
-    `Review history could not be read back to when PR ${pullRequest} opened`,
-  );
+  throw new UnconfirmedHistory(`${name} could not be read back to when PR ${pullRequest} opened`);
+}
+
+export function newestRunSinceOpened(
+  readPage: (page: number) => unknown,
+  history: RunHistory,
+  pullRequest: number,
+  openedAt: string,
+): HistoryRun | undefined {
+  return newestRun(readPage, history, pullRequest, openedAt);
 }
 
 export type ReviewRecord = {
@@ -223,13 +250,13 @@ function confirmRow(newest: HistoryRun, repo: string) {
   const identity = runIdentity(row, repo, 'workflow_dispatch', 'review-coverage.yml');
   if (!identity || identity.id !== id) throw new Error(notSuccessful);
   if (fieldOf(row, 'head_branch') !== 'main')
-    throw unconfirmed(`run ${id} is listed without main as its branch`);
+    throw unconfirmedReview(`run ${id} is listed without main as its branch`);
   const base = fieldOf(row, 'head_sha');
   if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
-    throw unconfirmed(`run ${id} is listed without a full main commit`);
+    throw unconfirmedReview(`run ${id} is listed without a full main commit`);
   const state = stateOf(row);
   if (!state.known)
-    throw unconfirmed(`run ${id} is listed with a state it cannot confirm (${state.fact})`);
+    throw unconfirmedReview(`run ${id} is listed with a state it cannot confirm (${state.fact})`);
   const record: ReviewRecord = { id, sequence, actor: identity.actor, base };
   return { record, conclusion: state.conclusion };
 }
@@ -252,7 +279,7 @@ export function earlierRun(
   pullRequest: number,
   running: number,
 ): EarlierRun {
-  const newest = newestRun(readPage, pullRequest, undefined, running);
+  const newest = newestRun(readPage, reviewHistory(pullRequest), pullRequest, undefined, running);
   if (newest === undefined) return { kind: 'none' };
   const { record, conclusion } = confirmRow(newest, repo);
   if (conclusion === 'success') return { kind: 'record', record };
@@ -268,7 +295,7 @@ export function observeRecord(
   pullRequest: number,
   openedAt?: string,
 ): ReviewRecord | undefined {
-  const newest = newestRun(readPage, pullRequest, openedAt);
+  const newest = newestRun(readPage, reviewHistory(pullRequest), pullRequest, openedAt);
   return newest === undefined ? undefined : confirmRecord(newest, repo);
 }
 

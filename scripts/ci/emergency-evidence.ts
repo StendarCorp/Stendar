@@ -9,10 +9,10 @@ import {
   utcInstant,
   type EmergencyAuthorization,
 } from './emergency-review.ts';
-import { githubJson, readArtifact } from './review-artifacts.ts';
+import { githubJson, githubPages, readArtifact } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
-import { incompleteRunFields, UnavailableEvidence, UnconfirmedHistory } from './review-run.ts';
+import { incompleteRunFields, newestRunSinceOpened, UnavailableEvidence } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const history = (repo: string) =>
@@ -20,40 +20,26 @@ const history = (repo: string) =>
 
 export class NoEmergency extends Error {}
 
-export function newestEmergencyRun(repo: string, pullRequest: number): unknown {
-  const runs = fieldOf(githubJson(history(repo)), 'workflow_runs');
-  if (!Array.isArray(runs))
-    throw new UnconfirmedHistory('Could not read emergency exception history');
-  const matching: unknown[] = runs.filter(
-    (run: unknown) => fieldOf(run, 'display_title') === emergencyTitle(pullRequest),
-  );
-  const numbers = matching.map((run) => fieldOf(run, 'run_number'));
-  if (
-    !numbers.every(
-      (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0,
-    ) ||
-    new Set(numbers).size !== numbers.length
-  )
-    throw new UnconfirmedHistory('Ambiguous emergency exception history');
-  const [run] = matching.toSorted(
-    (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
-  );
-  if (!run) throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
-  return run;
-}
-
 export type EmergencyObservation = {
   readonly run: unknown;
   readonly id: number;
   readonly sequence: number;
 };
 
-export function observeEmergency(repo: string, pullRequest: number): EmergencyObservation {
-  const run = newestEmergencyRun(repo, pullRequest);
-  const id = fieldOf(run, 'id');
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)
-    throw new UnconfirmedHistory('Emergency exception history lists a run without a valid id');
-  return { run, id, sequence: Number(fieldOf(run, 'run_number')) };
+export function observeEmergency(
+  repo: string,
+  pullRequest: number,
+  openedAt: string,
+): EmergencyObservation {
+  const newest = newestRunSinceOpened(
+    githubPages(history(repo)),
+    { name: 'Emergency exception history', title: emergencyTitle(pullRequest) },
+    pullRequest,
+    openedAt,
+  );
+  if (newest === undefined)
+    throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
+  return { run: newest.row, id: newest.id, sequence: newest.sequence };
 }
 
 export function gitSucceeds(cwd: string, ...args: string[]) {
@@ -82,10 +68,10 @@ export function verifyEmergency(input: {
   readonly pullRequest: number;
   readonly policy: string;
   readonly cwd: string;
-  readonly observed?: EmergencyObservation;
+  readonly observed: EmergencyObservation;
 }): EmergencyAuthorization {
   const { repo, pullRequest, policy, cwd, observed } = input;
-  const run = observed ? observed.run : newestEmergencyRun(repo, pullRequest);
+  const { run } = observed;
   const incomplete = [
     ...incompleteRunFields(run),
     ...(typeof fieldOf(run, 'head_branch') === 'string' && fieldOf(run, 'head_branch') !== ''

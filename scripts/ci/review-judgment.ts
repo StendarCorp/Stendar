@@ -125,9 +125,9 @@ export function confirmJudged(
   requireUnexpired(authorization, now);
 }
 
-function latestException(repo: string, pullRequest: number) {
+function latestException(repo: string, pullRequest: number, openedAt: string) {
   try {
-    return observeEmergency(repo, pullRequest);
+    return observeEmergency(repo, pullRequest, openedAt);
   } catch (error) {
     if (error instanceof NoEmergency) return undefined;
     throw error;
@@ -236,7 +236,7 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
       context,
       live,
       confirmed(() => observedRecord(repo, pullRequest, openedAt)),
-      () => observeEmergency(repo, pullRequest),
+      () => observeEmergency(repo, pullRequest, openedAt),
     ),
   );
   const judged = first.evidence;
@@ -252,7 +252,9 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
-    const listed = authorization ? confirmed(() => latestException(repo, pullRequest)) : undefined;
+    const listed = authorization
+      ? confirmed(() => latestException(repo, pullRequest, openedAt))
+      : undefined;
     const current: JudgedState = {
       head: now.head,
       merged: now.merged,
@@ -261,7 +263,7 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
       emergency: listed && { id: listed.id, sequence: listed.sequence },
     };
     const observe = () => {
-      if (!authorization) return observeEmergency(repo, pullRequest);
+      if (!authorization) return observeEmergency(repo, pullRequest, openedAt);
       if (!listed)
         throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
       return listed;
