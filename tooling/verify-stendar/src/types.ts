@@ -82,11 +82,11 @@ interface DaemonRestart {
   readonly launchToReadyMilliseconds: number;
 }
 
-export interface StoppedInstallation {
+interface StoppedInstallation {
   readonly stateDirectory: string;
 }
 
-export interface DaemonRestartOptions {
+interface DaemonRestartOptions {
   readonly seedState?: (installation: StoppedInstallation) => void | Promise<void>;
 }
 export interface ScenarioContext {

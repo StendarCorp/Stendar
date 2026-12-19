@@ -277,10 +277,10 @@ Doctor reports every refused login as `login_refused`. If no terminal was availa
 
 ### Installation owner
 
-| Cause              | Needs action | Next step                                  | Needs a secret |
-| ------------------ | ------------ | ------------------------------------------ | -------------- |
-| `owner_confirmed`  | No           | None                                       | No             |
-| `owner_unresolved` | Yes          | Run `stendar owner select --code-fd <fd>`. | Yes            |
+| Cause              | Needs action | Next step                                                                  | Needs a secret |
+| ------------------ | ------------ | -------------------------------------------------------------------------- | -------------- |
+| `owner_confirmed`  | No           | None                                                                       | No             |
+| `owner_unresolved` | Yes          | Run `stendar owner select --code-fd <fd>` with one of your recovery codes. | Yes            |
 
 Setup records the member who finishes it as the installation's owner. Only the owner can grant authority, such as accepting a control-change request, setting an approval route or resuming after an emergency stop. Each of those operations checks, when it runs, that you are logged in as the owner with the passphrase recorded for the owner.
 

@@ -444,7 +444,7 @@ async function conflictingEvidence(
   ];
 }
 
-const invariantIds = [
+const ownerUpgradeInvariantIds = [
   'owner-upgrade-missing-evidence-unresolved',
   'owner-upgrade-known-assignment',
   'owner-upgrade-conflict-unresolved',
@@ -454,7 +454,7 @@ const invariantIds = [
 
 export const principalOwnerUpgradeScenario: ScenarioModule = {
   name: 'principal-owner-upgrade',
-  invariantIds,
+  invariantIds: ownerUpgradeInvariantIds,
   prerequisites: [],
   applicability: {
     local: true,
@@ -488,7 +488,7 @@ export const principalOwnerUpgradeScenario: ScenarioModule = {
     mutation: async (context) => {
       const prepared = await prepare(context);
       if (typeof prepared === 'string') {
-        return invariantIds.map((id) => failed(id, prepared));
+        return ownerUpgradeInvariantIds.map((id) => failed(id, prepared));
       }
       const second = `hum_${randomBytes(16).toString('hex')}`;
       return [
