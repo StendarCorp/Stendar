@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { parseDecision } from './review-decision.ts';
+import { enforcementFile } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
 
@@ -43,6 +44,7 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
       ],
     }),
   );
+  write(join(repo, enforcementFile), '{"version":1,"mode":"advisory"}\n');
   git('init', '-q');
   const original = commit('scripts/ci/review-plan.ts', 'planner');
   const guide = risk
@@ -90,6 +92,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     head_repository: repository,
     actor,
     run_attempt: 1,
+    status: 'completed',
     conclusion: 'success',
   };
   function ciRun(id: number, head: string, run_attempt = 1) {

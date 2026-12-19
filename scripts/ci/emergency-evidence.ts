@@ -12,6 +12,7 @@ import {
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
+import { incompleteRunFields, UnavailableEvidence, UnconfirmedHistory } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const history = (repo: string) =>
@@ -21,7 +22,8 @@ export class NoEmergency extends Error {}
 
 export function newestEmergencyRun(repo: string, pullRequest: number): unknown {
   const runs = fieldOf(githubJson(history(repo)), 'workflow_runs');
-  if (!Array.isArray(runs)) throw new Error('Could not read emergency exception history');
+  if (!Array.isArray(runs))
+    throw new UnconfirmedHistory('Could not read emergency exception history');
   const matching: unknown[] = runs.filter(
     (run: unknown) => fieldOf(run, 'display_title') === emergencyTitle(pullRequest),
   );
@@ -32,12 +34,26 @@ export function newestEmergencyRun(repo: string, pullRequest: number): unknown {
     ) ||
     new Set(numbers).size !== numbers.length
   )
-    throw new Error('Ambiguous emergency exception history');
+    throw new UnconfirmedHistory('Ambiguous emergency exception history');
   const [run] = matching.toSorted(
     (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
   );
   if (!run) throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
   return run;
+}
+
+export type EmergencyObservation = {
+  readonly run: unknown;
+  readonly id: number;
+  readonly sequence: number;
+};
+
+export function observeEmergency(repo: string, pullRequest: number): EmergencyObservation {
+  const run = newestEmergencyRun(repo, pullRequest);
+  const id = fieldOf(run, 'id');
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)
+    throw new UnconfirmedHistory('Emergency exception history lists a run without a valid id');
+  return { run, id, sequence: Number(fieldOf(run, 'run_number')) };
 }
 
 export function gitSucceeds(cwd: string, ...args: string[]) {
@@ -66,13 +82,23 @@ export function verifyEmergency(input: {
   readonly pullRequest: number;
   readonly policy: string;
   readonly cwd: string;
+  readonly observed?: EmergencyObservation;
 }): EmergencyAuthorization {
-  const { repo, pullRequest, policy, cwd } = input;
-  const run = newestEmergencyRun(repo, pullRequest);
-  const id = fieldOf(run, 'id');
-  const actor = fieldOf(fieldOf(run, 'actor'), 'login');
+  const { repo, pullRequest, policy, cwd, observed } = input;
+  const run = observed ? observed.run : newestEmergencyRun(repo, pullRequest);
+  const incomplete = [
+    ...incompleteRunFields(run),
+    ...(typeof fieldOf(run, 'head_branch') === 'string' && fieldOf(run, 'head_branch') !== ''
+      ? []
+      : ['head_branch']),
+    ...(Number.isFinite(utcInstant(fieldOf(run, 'created_at'))) ? [] : ['created_at']),
+  ];
+  if (incomplete.length)
+    throw new UnavailableEvidence(`Emergency run metadata is incomplete: ${incomplete.join(', ')}`);
+  const id = Number(fieldOf(run, 'id'));
+  const actor = String(fieldOf(fieldOf(run, 'actor'), 'login'));
   const branch = fieldOf(run, 'head_branch');
-  const commit = fieldOf(run, 'head_sha');
+  const commit = String(fieldOf(run, 'head_sha'));
   if (
     fieldOf(fieldOf(run, 'repository'), 'full_name') !== repo ||
     fieldOf(fieldOf(run, 'head_repository'), 'full_name') !== repo
@@ -86,19 +112,17 @@ export function verifyEmergency(input: {
     throw new Error(
       `Emergency run ${String(id)} ran from ${String(branch)}, not refs/heads/main. Only a run on main can record an exception, even with an identical workflow`,
     );
-  if (fieldOf(run, 'status') !== 'completed' || fieldOf(run, 'conclusion') !== 'success')
+  if (fieldOf(run, 'status') !== 'completed')
+    throw new UnavailableEvidence(
+      `Emergency run ${String(id)} did not complete successfully: it has not finished`,
+    );
+  if (fieldOf(run, 'conclusion') !== 'success')
     throw new Error(`Emergency run ${String(id)} did not complete successfully`);
   if (fieldOf(run, 'run_attempt') !== 1)
     throw new Error(
       `Emergency run ${String(id)} was rerun. A rerun cannot renew or extend an exception; record a new one`,
     );
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || typeof actor !== 'string')
-    throw new Error('Emergency run metadata is incomplete');
-  if (
-    !fullSha(commit) ||
-    !gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) ||
-    !isMerged(cwd, commit, policy)
-  )
+  if (!gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) || !isMerged(cwd, commit, policy))
     throw new Error(
       `Unverifiable provenance: emergency run ${id} names commit ${String(commit)}, which is not in the protected history of ${policy}`,
     );
@@ -110,9 +134,17 @@ export function verifyEmergency(input: {
     throw new Error(
       `The recording workflow or policy code used by emergency run ${id} differs from the protected version at ${policy}: ${changed.join(', ')}. Record a new exception`,
     );
-  const authorization = parseAuthorization(
-    JSON.parse(readArtifact(repo, id, emergencyArtifact, emergencyFile).toString('utf8')),
+  const recorded: unknown = JSON.parse(
+    readArtifact(repo, id, emergencyArtifact, emergencyFile).toString('utf8'),
   );
+  let authorization: EmergencyAuthorization;
+  try {
+    authorization = parseAuthorization(recorded);
+  } catch (error) {
+    throw new UnavailableEvidence(error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
+  }
   const created = utcInstant(fieldOf(run, 'created_at'));
   if (
     authorization.repository !== repo ||
@@ -120,7 +152,6 @@ export function verifyEmergency(input: {
     authorization.pullRequest !== pullRequest ||
     authorization.base !== commit ||
     authorization.githubActor !== actor ||
-    !Number.isFinite(created) ||
     utcInstant(authorization.issuedAt) !== created
   )
     throw new Error(`The authorization from emergency run ${id} does not match its GitHub run`);
