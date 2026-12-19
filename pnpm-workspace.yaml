@@ -63,6 +63,9 @@ blockExoticSubdeps: true
 ignoredOptionalDependencies:
   - '@astrojs/compiler-binding-wasm32-wasi'
   - '@bruits/satteri-wasm32-wasi'
+  - '@img/sharp-freebsd-wasm32'
+  - '@img/sharp-wasm32'
+  - '@img/sharp-webcontainers-wasm32'
   - '@oxc-resolver/binding-wasm32-wasi'
   - '@rolldown/binding-wasm32-wasi'
 

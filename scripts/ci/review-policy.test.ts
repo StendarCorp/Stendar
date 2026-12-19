@@ -10,9 +10,18 @@ import {
   reviewPolicyFixture,
 } from './review-policy-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
-import { confirmJudged, type JudgedState } from './review-policy.ts';
+import { confirmJudged, JudgmentStop, type JudgedState } from './review-judgment.ts';
 
 const hour = 60 * 60 * 1000;
+const stopKind = (stop: () => unknown) => {
+  try {
+    stop();
+  } catch (error) {
+    if (error instanceof JudgmentStop) return error.kind;
+    return 'not a judgment stop';
+  }
+  return 'no stop';
+};
 const issued = Date.parse('2026-03-02T10:00:00Z');
 const sha = (digit: string) => digit.repeat(40);
 
@@ -40,7 +49,7 @@ const judged: JudgedState = {
   merged: false,
   main: sha('a'),
   record: undefined,
-  emergency: 40,
+  emergency: { id: 40, sequence: 40 },
 };
 
 const recorded = (id: number, sequence: number, actor = 'Stendar-Support') => ({
@@ -375,8 +384,18 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       'expired',
     );
     for (const [current, reason] of [
-      [{ ...judged, emergency: 41 }, 'Emergency exception changed'],
-      [{ ...judged, emergency: undefined }, 'Emergency exception changed'],
+      [
+        { ...judged, emergency: { id: 41, sequence: 41 } },
+        'Emergency exception changed during comparison',
+      ],
+      [
+        { ...judged, emergency: undefined },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists no exception where it listed exception run 40 (run number 40)',
+      ],
+      [
+        { ...judged, emergency: { id: 41, sequence: 39 } },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists exception run 41 (run number 39) where it listed exception run 40 (run number 40)',
+      ],
       [{ ...judged, record: recorded(3, 3) }, 'Review decision changed'],
       [{ ...judged, head: sha('c') }, 'The PR moved'],
       [{ ...judged, merged: true }, 'The PR merged'],
@@ -387,7 +406,12 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       );
     const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
     expect(() =>
-      confirmJudged(queued, { ...queued, main: sha('c'), emergency: 41 }, undefined, readAt(0)),
+      confirmJudged(
+        queued,
+        { ...queued, main: sha('c'), emergency: { id: 41, sequence: 41 } },
+        undefined,
+        readAt(0),
+      ),
     ).not.toThrow();
   });
 
@@ -419,13 +443,27 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       `Review history could not be confirmed again during the review policy checks: ${fact}`,
     );
     expect(stop).not.toThrow('Review decision changed');
+    expect(stopKind(stop)).toBe('unconfirmed');
   });
 
   it('still reports a decision recorded after the one it judged as a new decision', () => {
     const queued = { ...judged, main: undefined, record: recorded(3, 3), emergency: undefined };
-    expect(() =>
-      confirmJudged(queued, { ...queued, record: recorded(9, 4) }, undefined, 0 as EvidenceTime),
-    ).toThrow('Review decision changed during comparison');
+    const stop = () =>
+      confirmJudged(queued, { ...queued, record: recorded(9, 4) }, undefined, 0 as EvidenceTime);
+    expect(stop).toThrow('Review decision changed during comparison');
+    expect(stopKind(stop)).toBe('changed');
+    const atHour = (issued + hour) as EvidenceTime;
+    for (const [emergency, kind] of [
+      [{ id: 41, sequence: 41 }, 'changed'],
+      [{ id: 39, sequence: 41 }, 'changed'],
+      [{ id: 41, sequence: 39 }, 'unconfirmed'],
+      [{ id: 41, sequence: 40 }, 'unconfirmed'],
+      [{ id: 39, sequence: 39 }, 'unconfirmed'],
+      [undefined, 'unconfirmed'],
+    ] as const)
+      expect(
+        stopKind(() => confirmJudged(judged, { ...judged, emergency }, authorization, atHour)),
+      ).toBe(kind);
   });
 
   it('refuses an exception that expires while the last evidence is read', () => {

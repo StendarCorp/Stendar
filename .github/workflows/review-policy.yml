@@ -14,6 +14,10 @@ on:
       head:
         type: string
         required: true
+    outputs:
+      judgment:
+        description: Comparison the protected policy judged at queue admission, set only when it passed
+        value: ${{ jobs.judge.outputs.judgment }}
 
 permissions:
   id-token: none
@@ -35,6 +39,8 @@ jobs:
     continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      judgment: ${{ steps.judge.outputs.judgment }}
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -71,6 +77,7 @@ jobs:
       - name: Install the protected comparison tools
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - name: Judge the review coverage
+        id: judge
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_PR: ${{ inputs.pull-request }}
