@@ -28,7 +28,10 @@ const clientConfig = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'owner-select-'));
   roots.push(root);
   const configDirectory = path.join(root, 'config');
-  return { configDirectory, endpoint: { trustRecordPath: path.join(configDirectory, 'trust.json') } };
+  return {
+    configDirectory,
+    endpoint: { trustRecordPath: path.join(configDirectory, 'trust.json') },
+  };
 };
 
 const selectWith = async (answer: unknown, saved: RememberedOwner = 'stored') => {
@@ -120,7 +123,10 @@ it('stores the selected owner when this client has no record yet', () => {
 
 it('leaves an unreadable client record as it is and says the owner was not stored', () => {
   const { configDirectory, endpoint } = clientConfig();
-  writeEnrollmentClient(configDirectory, { version: 'enrollment-client.v1', humanId: 'hum_earlier' });
+  writeEnrollmentClient(configDirectory, {
+    version: 'enrollment-client.v1',
+    humanId: 'hum_earlier',
+  });
   writeFileSync(enrollmentClientPath(configDirectory), 'not json');
 
   expect(rememberSelectedOwner(endpoint, 'hum_selector')).toBe('record-unreadable');
@@ -129,7 +135,10 @@ it('leaves an unreadable client record as it is and says the owner was not store
 
 it('says the owner was not stored when writing the client record fails, and leaves the earlier record', () => {
   const { configDirectory, endpoint } = clientConfig();
-  writeEnrollmentClient(configDirectory, { version: 'enrollment-client.v1', humanId: 'hum_earlier' });
+  writeEnrollmentClient(configDirectory, {
+    version: 'enrollment-client.v1',
+    humanId: 'hum_earlier',
+  });
 
   expect(
     rememberSelectedOwner(endpoint, 'hum_selector', () => {

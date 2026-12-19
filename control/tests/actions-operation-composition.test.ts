@@ -1158,9 +1158,14 @@ describe('actions operation composition over SQLite', () => {
       const refusals = [];
       for (const decision of decisions) {
         refusals.push(
-          await dispatch(compose(harness, undefined, decision), human, 'action.restart-hold.clear', {
-            expectedVersion: 1,
-          }),
+          await dispatch(
+            compose(harness, undefined, decision),
+            human,
+            'action.restart-hold.clear',
+            {
+              expectedVersion: 1,
+            },
+          ),
         );
       }
 

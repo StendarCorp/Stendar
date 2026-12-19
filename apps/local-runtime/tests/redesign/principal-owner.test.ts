@@ -444,7 +444,9 @@ const withApprovals =
           `hch_${randomBytes(16).toString('hex')}`,
         );
       database
-        .prepare('INSERT INTO stendar_authority_active_routes (selector_key, revision) VALUES (?, 1)')
+        .prepare(
+          'INSERT INTO stendar_authority_active_routes (selector_key, revision) VALUES (?, 1)',
+        )
         .run(selector.selectorKey);
     }
   };
@@ -1030,7 +1032,10 @@ describe('installation owner', () => {
 
     const category = await installationBeforeOwners(
       members,
-      withApprovals({ grantHolder: 'hum_first', routes: { global: 'hum_first', policy: 'hum_second' } }),
+      withApprovals({
+        grantHolder: 'hum_first',
+        routes: { global: 'hum_first', policy: 'hum_second' },
+      }),
     );
     seedRecoveryCodes(category, 'hum_first', firstCodes);
     const categoryDaemon = await startSettledDaemon(category);
