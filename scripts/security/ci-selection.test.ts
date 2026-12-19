@@ -132,6 +132,26 @@ describe('CI selection preserves checks for shared inputs', () => {
     expect(output.trim()).toBe('false');
   });
 
+  it('runs the CLI when CI invokes it through a symlink', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'stendar-ci-scope-link-'));
+    try {
+      const link = path.join(directory, 'select-scope.ts');
+      symlinkSync(fileURLToPath(new URL('../ci/select-scope.ts', import.meta.url)), link);
+      const output = execFileSync(process.execPath, [link, '--docs-contracts'], {
+        encoding: 'utf8',
+        env: {
+          ...selectionEnvironment(),
+          GITHUB_EVENT_NAME: 'merge_group',
+          TURBO_SCM_BASE: '',
+          TURBO_SCM_HEAD: '',
+        },
+      });
+      expect(output.trim()).toBe('false');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('runs docs contracts for affected pull requests', () => {
     const repo = fileURLToPath(new URL('../../', import.meta.url));
     const cwd = mkdtempSync(path.join(tmpdir(), 'stendar-docs-scope-'));
