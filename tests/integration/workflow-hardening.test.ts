@@ -355,6 +355,17 @@ describe('workflow security and required CI contracts', () => {
     }
     const ci = workflow('ci.yml');
     expect(job(ci, 'supply-chain-firewall')).toContain('sfw pnpm install --frozen-lockfile');
+    const firewallSetup = jobSteps('supply-chain-firewall').filter((step) =>
+      step.uses?.startsWith('socketdev/action@'),
+    );
+    const actionInputs = firewallSetup.map((step) =>
+      Object.fromEntries(
+        Object.entries(step.with ?? {}).map(([key, value]) => [key, String(value)]),
+      ),
+    );
+    expect(actionInputs).toEqual([
+      { mode: 'firewall-free', 'firewall-version': '1.16.1', shims: 'false' },
+    ]);
     expect(job(ci, 'dependency-audit')).toContain('corepack pnpm audit --audit-level=high');
     const ioc = workflow('supply-chain-ioc.yml');
     expect(ioc).toContain('corepack pnpm install --frozen-lockfile --ignore-scripts');
