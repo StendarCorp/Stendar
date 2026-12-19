@@ -1200,18 +1200,19 @@ describe('integration: Oxc tooling', () => {
       '.oxlintrc.json',
       Schema.Struct({ overrides: Schema.Array(Schema.Struct({ files: strings })) }),
     );
-    const missingPaths = config.overrides
-      .flatMap((override) => override.files)
-      .flatMap(expandBraces)
-      .map(literalPathPrefix)
-      .filter(
-        (path) =>
-          path !== '' &&
-          execFileSync('git', ['ls-files', '--', path], { cwd: REPO_ROOT, encoding: 'utf8' }) ===
-            '',
-      );
+    const prefixes = new Set(
+      config.overrides
+        .flatMap((override) => override.files)
+        .flatMap(expandBraces)
+        .map(literalPathPrefix),
+    );
+    prefixes.delete('');
+    const missingPaths = [...prefixes].filter(
+      (path) =>
+        execFileSync('git', ['ls-files', '--', path], { cwd: REPO_ROOT, encoding: 'utf8' }) === '',
+    );
 
-    expect([...new Set(missingPaths)]).toEqual([]);
+    expect(missingPaths).toEqual([]);
   });
 
   it('gives type-aware Oxlint a tsconfig that contains every file it lints', () => {
