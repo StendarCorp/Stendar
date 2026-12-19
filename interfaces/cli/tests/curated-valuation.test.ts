@@ -9,7 +9,10 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from '../src/integration/curated.js';
-import { valuationParityDisableContract } from '@stendar/control/authority/provider-operations';
+import {
+  valuationParityDisableContract,
+  valuationSettingsReadContract,
+} from '@stendar/control/authority/provider-operations';
 import { registerValuationCommands } from '../src/integration/curated-valuation.js';
 import { requireLane } from '../../../tests/applicability.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -258,6 +261,21 @@ describe('stendar valuation show', () => {
     expect(result.stderr).toBe(
       'USDC parity valuation for coinbase-advanced-trade: off\nVersion: 3\n',
     );
+  });
+
+  it('exits 0 or 2 for each read kind as authority.valuation-settings.read declares it', async () => {
+    const answers: Readonly<Record<string, unknown>> = { setting: settingRead(true, 4) };
+    const table = valuationSettingsReadContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await run(['valuation', 'show'], valuationDaemon({ read: answers[kind] }));
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
   });
 
   it('prints the built-in enabled setting at version 0 as on', async () => {

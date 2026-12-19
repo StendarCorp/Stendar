@@ -56,6 +56,7 @@ import {
   output,
   record,
   refused,
+  refusedByContract,
   secretFd,
   simple,
   succeededOrReported,
@@ -1101,7 +1102,7 @@ const reportDecline = (runtime: CommandRuntime, requestId: string, answer: unkno
   const response = contractResponse(runtime, answer, enrollmentRequestDeclineContract);
   if (response.kind === 'reported') return response.exitCode;
   const result = response.output;
-  if (result.kind === 'rejected') return refused(runtime, result);
+  if (result.kind === 'rejected') return refusedByContract(runtime, operations.decline, result);
   const { record: reference, version, request, replayed } = result;
   if (
     request.state !== 'declined' ||

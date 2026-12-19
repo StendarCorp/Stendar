@@ -340,7 +340,10 @@ type CurrentControls =
       readonly version: number;
     }
   | { readonly kind: 'answered'; readonly result: RecordValue }
+  | { readonly kind: 'binding-without-controls'; readonly result: RecordValue }
   | { readonly kind: 'malformed' };
+
+const bindingWithoutControlsExitCode = integrationExitCodes.rejection;
 
 type ReadOutput = ReturnType<typeof capabilityControlsReadContract.output.parse>;
 
@@ -387,7 +390,7 @@ const readControls = (
     if (entry === undefined || rest.length > 0 || entry.bindingId !== bindingId) {
       return { kind: 'malformed' };
     }
-    if (entry.kind === 'none') return { kind: 'answered', result: parsed.data };
+    if (entry.kind === 'none') return { kind: 'binding-without-controls', result: parsed.data };
     return { kind: 'controls', document: entry.document, version: entry.version };
   });
 
@@ -494,6 +497,10 @@ const answeredWith = (runtime: CapabilityControlsRuntime, current: UnusableContr
   switch (current.kind) {
     case 'answered':
       return refused(runtime, current.result);
+    case 'binding-without-controls':
+      return refused(runtime, current.result) === integrationExitCodes.rejection
+        ? bindingWithoutControlsExitCode
+        : integrationExitCodes.protocolError;
     case 'malformed':
       return malformed(runtime);
   }

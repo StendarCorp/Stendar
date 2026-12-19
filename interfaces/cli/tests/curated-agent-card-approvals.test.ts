@@ -6,6 +6,7 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from '../src/integration/curated.js';
+import { identityCredentialsListContract } from '@stendar/control/identity/operations';
 import { agentCardApprovalsSetContract } from '@stendar/control/authority/financial-operations';
 import { registerAgentCardApprovalsCommands } from '../src/integration/agent-card-approvals.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -410,6 +411,65 @@ const listCredentials = async (agents: unknown) => {
   );
   return { exitCode, stdout: stdout.value(), stderr: stderr.value(), credentials };
 };
+
+const listAnswering = async (answer: unknown) => {
+  const stdout = capture();
+  const invoked: string[] = [];
+  const client = connection(async (operationId) => {
+    invoked.push(operationId);
+    if (operationId === 'identity.credentials.list') return answer;
+    if (operationId === 'authority.agent-card-approvals.list') {
+      return { kind: 'listed', agents: [], expired: [] };
+    }
+    throw new Error(`unexpected operation ${operationId}`);
+  });
+  const exitCode = await executeCuratedCommand(
+    { kind: 'credential-list' },
+    {
+      stdout: stdout.stream,
+      stderr: capture().stream,
+      connect: () => client,
+      writeDescriptor: () => undefined,
+    },
+  );
+  return { exitCode, invoked, stdout: stdout.value() };
+};
+
+describe('stendar credential list exit codes', () => {
+  it('exits 0 or 2 for each list kind as identity.credentials.list declares it, and prints a credentials-under-name answer unchanged', async () => {
+    const listed = [credentialEntry(otherCredentialId, ['actions:read'])];
+    const answers: Readonly<Record<string, unknown>> = {
+      credentials: { kind: 'credentials', credentials: listed },
+      'credentials-under-name': {
+        kind: 'credentials-under-name',
+        credentials: listed,
+        revokedCredentialsExist: true,
+      },
+    };
+    const table = identityCredentialsListContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await listAnswering(answers[kind]);
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+      expect(result.invoked[0]).toBe(identityCredentialsListContract.operationId);
+    }
+    const underName = await listAnswering(answers['credentials-under-name']);
+    expect(JSON.parse(underName.stdout)).toEqual(answers['credentials-under-name']);
+  });
+
+  it('exits 2 when the runtime answers with a kind the list contract does not call succeeded', async () => {
+    const refusal = { kind: 'forbidden', reason: 'missing scope' };
+    const result = await listAnswering(refusal);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+  });
+});
 
 describe('stendar credential list card approvals', () => {
   it('shows the setting, agent cap and end time of each card credential, and not eligible for a credential without the card scope', async () => {

@@ -204,6 +204,7 @@ import {
   durableIdentity,
   durationMilliseconds,
   integer,
+  issuedCredentialDecision,
   malformed,
   output,
   record,
@@ -1983,9 +1984,10 @@ const issueCredential = (
       );
       return 0;
     }
-    const decided = record(acceptance.decision);
-    const credentialId = text(decided?.credentialId);
-    if (decided?.kind !== 'decided' || credentialId === undefined) return malformed(runtime);
+    const issued = issuedCredentialDecision(acceptance);
+    if (issued.kind === 'malformed') return malformed(runtime);
+    if (issued.kind === 'refused') return refused(runtime, issued.result);
+    const { credentialId } = issued;
     if (!(yield* issuanceSecretShown(runtime, connection, credentialId, command.secretOutput))) {
       return issuanceSecretLost(runtime, credentialId);
     }
@@ -2041,7 +2043,7 @@ const listCredentialsWithCardApprovals = (
         'Stendar could not read the card approval settings, so card approvals show as not checked. Run stendar credential list again.\n',
       );
     }
-    return integrationExitCodes.success;
+    return contractExitCode(identityCredentialsListContract, result);
   });
 
 const acceptanceKinds: Readonly<Record<ControlChangeKindV2, true>> = {
@@ -2316,7 +2318,9 @@ const requestsDecide = (
       if (confirmation.kind === 'refused') return confirmation.exitCode;
       decision = { outcome: 'accepted', proof: confirmation.proof };
     }
-    const result = yield* decide(connection, refreshedRequest, decision);
+    const answered = yield* decide(connection, refreshedRequest, decision);
+    if (answered.kind === 'malformed') return malformed(runtime);
+    const result = answered.answer;
     const decided = record(result);
     if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
     const credentialId = text(decided.credentialId);
@@ -2332,12 +2336,7 @@ const requestsDecide = (
     }
     if (containsSecretField(result)) return malformed(runtime);
     output(runtime, result);
-    return contractExitCode(
-      command.outcome === 'accepted'
-        ? controlChangeRequestContracts.accept
-        : controlChangeRequestContracts.decline,
-      result,
-    );
+    return contractExitCode(answered.contract, result);
   });
 
 const routeSelector = (selector: string): unknown => {
@@ -2488,7 +2487,7 @@ const replaceRecoveryCodes = (
         count: response.count,
         version: response.version,
       });
-      return 0;
+      return contractExitCode(identityRecoveryCodesReplaceContract, response);
     }
     if (containsSecretField(response)) return malformed(runtime);
     output(runtime, response);

@@ -1,3 +1,4 @@
+import { enrollmentRequestDeclineContract } from '@stendar/connections/assembly';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
@@ -2017,6 +2018,27 @@ describe('stendar connections requests and decline', () => {
     version: { ...created.version, value: 2 },
     request: declinedRequest,
     replayed,
+  });
+
+  it('exits 0 or 2 for each decline kind as connections.enrollment-request.decline declares it', async () => {
+    const answers: Readonly<Record<string, unknown>> = {
+      accepted: declineAnswer(false),
+      rejected: { kind: 'rejected', reason: 'not_pending' },
+    };
+    const table = enrollmentRequestDeclineContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await run({
+        argv: ['connections', 'decline', requestId],
+        scene: world(() => answers[kind]),
+      });
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
   });
 
   it.each([false, true])(

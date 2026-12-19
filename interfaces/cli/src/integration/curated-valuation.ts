@@ -158,7 +158,7 @@ const show = (
     if (current.kind === 'reported') return current.exitCode;
     output(runtime, current.output);
     for (const line of settingLines(current.output.setting)) runtime.afterOutput(`${line}\n`);
-    return 0;
+    return contractExitCode(valuationSettingsReadContract, current.output);
   });
 
 const disableResultText: Readonly<Record<DisableOutput['kind'], string>> = {

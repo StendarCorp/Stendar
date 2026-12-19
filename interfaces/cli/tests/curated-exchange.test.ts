@@ -8,6 +8,7 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from '../src/integration/curated.js';
+import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
 import { registerExchangeCommands } from '../src/integration/curated-exchange.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
@@ -232,6 +233,15 @@ const plannedLines = [
 
 const parityLine =
   'USDC is valued at one US dollar for this plan. Turn this off with: stendar valuation parity off';
+
+const declaredOutcomes = (contract: {
+  readonly resultOutcomes:
+    | { readonly kind: 'by-result-kind'; readonly outcomes: Readonly<Record<string, string>> }
+    | { readonly kind: string };
+}): Readonly<Record<string, string>> =>
+  contract.resultOutcomes.kind === 'by-result-kind' && 'outcomes' in contract.resultOutcomes
+    ? contract.resultOutcomes.outcomes
+    : {};
 
 describe('stendar exchange plan', () => {
   it('rejects a plan without --posture with exit 2 before connecting', async () => {
@@ -578,6 +588,33 @@ describe('stendar exchange plan', () => {
         '',
       ].join('\n'),
     );
+  });
+
+  it('exits 0 or 2 for each plan kind as exchange.plan declares it', async () => {
+    const answers: Readonly<Record<string, unknown>> = {
+      planned: planned(),
+      blocked: {
+        kind: 'blocked',
+        blocker: { code: 'PAPER_UNAVAILABLE', message: 'this binding has no paper rail' },
+        readiness: [],
+      },
+      clock_uncertain: {
+        kind: 'clock_uncertain',
+        clock: { state: 'stabilizing', retryAfterMilliseconds: 5000 },
+      },
+    };
+    const outcomes = declaredOutcomes(exchangePlanContract);
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await run(
+        [...marketBuy, '--quantity', '1', '--posture', 'live_rail'],
+        world(() => answers[kind]).client,
+      );
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
   });
 
   it('prints a clock-uncertain result and exits 2 without presenting a plan', async () => {
@@ -989,6 +1026,25 @@ describe('stendar exchange propose', () => {
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual(accepted);
     expect(result.stderr).toBe(`Action ${actionId}: awaiting_approval\n`);
+  });
+
+  it('exits 0 or 2 for each proposal kind as action.propose declares it', async () => {
+    const answers: Readonly<Record<string, unknown>> = {
+      accepted,
+      rejected: { kind: 'rejected', reason: 'plan-expired' },
+    };
+    const outcomes = declaredOutcomes(actionProposeContract);
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await run(
+        ['exchange', 'propose', planId, '--digest', planDigest],
+        world(() => answers[kind]).client,
+      );
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
   });
 
   it('prints a rejected proposal and exits 2', async () => {
