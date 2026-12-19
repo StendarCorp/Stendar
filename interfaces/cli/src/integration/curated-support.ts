@@ -13,7 +13,6 @@ import {
 } from '@stendar/client-protocol';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import {
-  CONTROL_CHANGE_CREATE_OPERATION,
   SECRET_MATERIAL_SHAPED_CODE,
   controlChangeRequestId,
   CONTROL_CHANGE_READ_OPERATION,
@@ -28,7 +27,15 @@ import {
   DECISION_BEGIN_OPERATION,
   DECISION_DECLINE_OPERATION,
 } from '@stendar/control/authority/decisions';
-import { canonicalJsonBytes } from '@stendar/control/contracts';
+import {
+  controlChangeCreateContract,
+  controlChangeRequestContracts,
+} from '@stendar/control/authority/operations';
+import {
+  canonicalJsonBytes,
+  invocationOutcome,
+  type OperationContract,
+} from '@stendar/control/contracts';
 import {
   DisclosureFailureSchema,
   FieldIssueWireSchema,
@@ -319,12 +326,13 @@ export const reportOutcomeUnknownEnvelope = (
   return exitCode;
 };
 
-export const resultExitCode = (value: unknown, successKinds: ReadonlySet<string>): number => {
-  const result = record(value);
-  if (result === undefined) return 3;
-  if ('accepted' in result && result.accepted === true) return 0;
-  const kind = text(result.kind);
-  return kind !== undefined && successKinds.has(kind) ? 0 : 2;
+export type OutcomeContract = Pick<OperationContract, 'operationId' | 'resultOutcomes'>;
+
+export const contractExitCode = (contract: OutcomeContract, value: unknown): number => {
+  if (record(value) === undefined) return integrationExitCodes.protocolError;
+  return invocationOutcome(contract.resultOutcomes, value).kind === 'succeeded'
+    ? integrationExitCodes.success
+    : integrationExitCodes.rejection;
 };
 
 export const durableIdentity = (
@@ -462,18 +470,17 @@ export const collectCursorPages = (
 export const simple = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,
-  operationId: string,
+  contract: OutcomeContract,
   input: unknown,
-  successKinds: ReadonlySet<string>,
   identity?: ReturnType<typeof durableIdentity>,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const result = yield* identity === undefined
-      ? changeState(connection, succeededOrReported, operationId, input)
-      : changeState(connection, succeededOrReported, operationId, input, identity);
+      ? changeState(connection, succeededOrReported, contract.operationId, input)
+      : changeState(connection, succeededOrReported, contract.operationId, input, identity);
     if (record(result) === undefined || containsSecretField(result)) return malformed(runtime);
     output(runtime, result);
-    return resultExitCode(result, successKinds);
+    return contractExitCode(contract, result);
   });
 
 export const assignment = (
@@ -774,12 +781,17 @@ export const createAndAcceptControlChange = (
     const created = yield* changeState(
       connection,
       succeededOrReported,
-      CONTROL_CHANGE_CREATE_OPERATION,
+      controlChangeCreateContract.operationId,
       { ...identity, proposal: input.proposal },
       identity,
     ).pipe(knowing({ known: { kind: 'lost-create', create: lostCreate } }));
     const result = record(created);
-    if (result !== undefined && result.kind !== 'accepted') return { kind: 'rejected', result };
+    if (
+      result !== undefined &&
+      contractExitCode(controlChangeCreateContract, result) !== integrationExitCodes.success
+    ) {
+      return { kind: 'rejected', result };
+    }
     const request = record(result?.request);
     const requestId = text(request?.id);
     if (request === undefined || requestId === undefined) return { kind: 'malformed' };
@@ -985,7 +997,12 @@ export const reportControlChangeAcceptance = (
   }
   const decision = record(acceptance.decision);
   if (decision === undefined || decision.kind === 'malformed') return malformed(runtime);
-  if (decision.kind !== 'decided') return refused(runtime, decision);
+  if (
+    contractExitCode(controlChangeRequestContracts.accept, decision) !==
+    integrationExitCodes.success
+  ) {
+    return refused(runtime, decision);
+  }
   output(runtime, report.decided(acceptance.requestId));
   return 0;
 };

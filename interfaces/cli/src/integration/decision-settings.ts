@@ -14,14 +14,18 @@ import {
   type MessagingChannelKind,
   type MessagingDecisionSettings,
 } from '@stendar/control/authority/messaging';
+import {
+  messagingDecisionSettingsChangeContract,
+  messagingDecisionSettingsReduceContract,
+} from '@stendar/control/authority/messaging/operations';
 import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   type CuratedConnection,
   record,
   type RecordValue,
-  resultExitCode,
   succeededOrReported,
   text,
 } from './curated-support.js';
@@ -188,6 +192,9 @@ export const changeDecisionSettings = (input: {
     const operation = reduction
       ? MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION
       : MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION;
+    const contract = reduction
+      ? messagingDecisionSettingsReduceContract
+      : messagingDecisionSettingsChangeContract;
     const weaknessRevision = messagingWeaknessStatementRevision(input.kind);
     const materialVersions = messagingDecisionSettingsMaterial({
       operation,
@@ -225,5 +232,5 @@ export const changeDecisionSettings = (input: {
     );
     if (result === undefined) return malformedResponse(runtime);
     line(runtime, result);
-    return resultExitCode(result, new Set(['changed']));
+    return contractExitCode(contract, result);
   });

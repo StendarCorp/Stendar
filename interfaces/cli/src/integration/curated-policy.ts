@@ -3,6 +3,7 @@ import { Effect } from 'effect';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   createAndAcceptControlChange,
   type CuratedBinder,
   type CuratedConnection,
@@ -16,13 +17,12 @@ import {
   record,
   type RecordValue,
   reportControlChangeAcceptance,
-  resultExitCode,
   secretFd,
   simple,
   succeededOrReported,
   text,
 } from './curated-support.js';
-import { POLICY_READ_OPERATION } from '@stendar/control/authority';
+import { policyReadContract } from '@stendar/control/authority/financial-operations';
 
 export type PolicyCommand =
   | { readonly kind: 'policy-show'; readonly revision: number | undefined }
@@ -39,8 +39,6 @@ const policyCommandKinds: ReadonlySet<string> = new Set<PolicyCommand['kind']>([
 
 export const isPolicyCommand = (command: { readonly kind: string }): command is PolicyCommand =>
   policyCommandKinds.has(command.kind);
-
-const policySuccessKinds: ReadonlySet<string> = new Set(['policy']);
 
 const positiveIntegerOption = (value: unknown, flag: string): number | undefined => {
   if (value === undefined) return undefined;
@@ -89,12 +87,17 @@ const requestPolicyChange = (
   Effect.gen(function* () {
     let expectedRevision = command.expectedRevision;
     if (expectedRevision === undefined) {
-      const read = yield* changeState(connection, succeededOrReported, POLICY_READ_OPERATION, {});
+      const read = yield* changeState(
+        connection,
+        succeededOrReported,
+        policyReadContract.operationId,
+        {},
+      );
       const current = record(read);
       if (current === undefined || containsSecretField(read)) return malformed(runtime);
       if (current.kind !== 'policy') {
         output(runtime, read);
-        return resultExitCode(read, policySuccessKinds);
+        return contractExitCode(policyReadContract, read);
       }
       expectedRevision = integer(current.revision);
       if (expectedRevision === undefined) return malformed(runtime);
@@ -120,9 +123,8 @@ export const runPolicyCommand = (
       return simple(
         runtime,
         connection,
-        POLICY_READ_OPERATION,
+        policyReadContract,
         command.revision === undefined ? {} : { revision: command.revision },
-        policySuccessKinds,
       );
     case 'policy-request':
       return requestPolicyChange(command, runtime, connection);

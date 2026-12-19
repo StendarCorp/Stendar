@@ -17,7 +17,6 @@ import {
   type CapabilityControlsDocument,
 } from '@stendar/control/authority/capability-controls';
 import {
-  CONTROL_CHANGE_CREATE_OPERATION,
   ControlChangeDecisionMaterialWireSchema,
   type ControlChangeProposalV2WireSchema,
 } from '@stendar/control/authority/control-changes';
@@ -25,6 +24,7 @@ import {
   capabilityControlsNarrowContract,
   capabilityControlsReadContract,
 } from '@stendar/control/authority/provider-operations';
+import { controlChangeCreateContract } from '@stendar/control/authority/operations';
 import { DecimalSchema } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { Effect } from 'effect';
@@ -32,6 +32,7 @@ import {
   type AcceptanceConfirmation,
   changeState,
   containsSecretField,
+  contractExitCode,
   type ControlChangeAcceptance,
   createAndAcceptControlChange,
   type CuratedBinder,
@@ -49,6 +50,7 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import { integrationExitCodes } from './execute.js';
 import {
   confirmRequestAcceptance,
   confirmTerms,
@@ -669,7 +671,7 @@ const request = (
     const created = yield* changeState(
       connection,
       succeededOrReported,
-      CONTROL_CHANGE_CREATE_OPERATION,
+      controlChangeCreateContract.operationId,
       {
         ...identity,
         proposal: capabilityControlsProposal({
@@ -682,7 +684,9 @@ const request = (
     );
     const result = record(created);
     if (result === undefined) return malformed(runtime);
-    if (result.kind !== 'accepted') return refused(runtime, result);
+    if (contractExitCode(controlChangeCreateContract, result) !== integrationExitCodes.success) {
+      return refused(runtime, result);
+    }
     const requestId = text(record(result.request)?.id);
     if (requestId === undefined || containsSecretField(result)) return malformed(runtime);
     output(runtime, { kind: 'capability-controls-requested', requestId });
@@ -715,11 +719,12 @@ const narrowTo = (
       return answeredWith(runtime, otherAnswer(response, narrowOutputKinds));
     }
     output(runtime, parsed.data);
-    if (parsed.data.kind !== 'narrowed') return 2;
-    for (const line of controlLines(input.bindingId, parsed.data)) {
-      runtime.afterOutput(`${line}\n`);
+    if (parsed.data.kind === 'narrowed') {
+      for (const line of controlLines(input.bindingId, parsed.data)) {
+        runtime.afterOutput(`${line}\n`);
+      }
     }
-    return 0;
+    return contractExitCode(capabilityControlsNarrowContract, parsed.data);
   });
 
 const narrow = (
