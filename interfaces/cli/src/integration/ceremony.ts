@@ -608,7 +608,7 @@ type DaemonHuman =
   | { readonly kind: 'unreported' };
 
 const daemonHumanOf = (admission: PreparedDaemon['admission']): DaemonHuman =>
-  admission.kind === 'initialized'
+  admission.kind === 'initialized' && admission.humanId !== undefined
     ? { kind: 'reported', humanId: admission.humanId }
     : { kind: 'unreported' };
 

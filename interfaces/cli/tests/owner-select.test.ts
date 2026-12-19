@@ -1,5 +1,14 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  enrollmentClientPath,
+  readEnrollmentClient,
+  writeEnrollmentClient,
+} from '@stendar/client-protocol/installation';
 import { Effect } from 'effect';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
+import { rememberSelectedOwner, type RememberedOwner } from '../src/integration/enrolled-human.js';
 import { selectOwner } from '../src/integration/owner-select.js';
 import { streams } from './owned-human-harness.js';
 
@@ -9,7 +18,20 @@ const session = {
   runtimeInstanceId: `instance_${'cd'.repeat(16)}`,
 };
 
-const selectWith = async (answer: unknown) => {
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const clientConfig = () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'owner-select-'));
+  roots.push(root);
+  const configDirectory = path.join(root, 'config');
+  return { configDirectory, endpoint: { trustRecordPath: path.join(configDirectory, 'trust.json') } };
+};
+
+const selectWith = async (answer: unknown, saved: RememberedOwner = 'stored') => {
   const remembered: string[] = [];
   const captured = streams();
   const exit = await Effect.runPromise(
@@ -21,6 +43,7 @@ const selectWith = async (answer: unknown) => {
         code: '0123456789ABCDEFGHJK',
         rememberOwner: (ownerId) => {
           remembered.push(ownerId);
+          return saved;
         },
         ceremony: () => Promise.resolve(answer),
       },
@@ -41,6 +64,81 @@ it('stores the selected owner as this client login when the daemon selects the m
   expect(JSON.parse(selected.out)).toMatchObject({
     kind: 'owner-selected',
     ownerId: session.humanId,
+    clientLogin: 'stored',
+  });
+  expect(selected.err).toBe('');
+});
+
+it('reports the recorded owner and exits zero when this client cannot save the owner as its login, with the step that stores it', async () => {
+  for (const saved of ['record-unreadable', 'write-failed'] as const) {
+    const selected = await selectWith(
+      { kind: 'selected', ownerId: session.humanId, ownerAssociationId: `oca_${'ab'.repeat(16)}` },
+      saved,
+    );
+
+    expect(selected.exit).toBe(0);
+    expect(JSON.parse(selected.out)).toMatchObject({
+      kind: 'owner-selected',
+      ownerId: session.humanId,
+      clientLogin: saved,
+    });
+    expect(selected.err).toContain('The owner is recorded, but this client could not save');
+    expect(selected.err).toContain('stendar setup');
+  }
+});
+
+it('stores the selected owner over the earlier login and keeps the rest of the client record', () => {
+  const { configDirectory, endpoint } = clientConfig();
+  writeEnrollmentClient(configDirectory, {
+    version: 'enrollment-client.v1',
+    attemptId: 'enr_owner_select',
+    humanId: 'hum_earlier',
+    receipt: { kind: 'enrolled' },
+  });
+
+  expect(rememberSelectedOwner(endpoint, 'hum_selector')).toBe('stored');
+  expect(readEnrollmentClient(configDirectory)).toEqual({
+    kind: 'present',
+    record: {
+      version: 'enrollment-client.v1',
+      attemptId: 'enr_owner_select',
+      humanId: 'hum_selector',
+      receipt: { kind: 'enrolled' },
+    },
+  });
+});
+
+it('stores the selected owner when this client has no record yet', () => {
+  const { configDirectory, endpoint } = clientConfig();
+
+  expect(rememberSelectedOwner(endpoint, 'hum_selector')).toBe('stored');
+  expect(readEnrollmentClient(configDirectory)).toEqual({
+    kind: 'present',
+    record: { version: 'enrollment-client.v1', humanId: 'hum_selector' },
+  });
+});
+
+it('leaves an unreadable client record as it is and says the owner was not stored', () => {
+  const { configDirectory, endpoint } = clientConfig();
+  writeEnrollmentClient(configDirectory, { version: 'enrollment-client.v1', humanId: 'hum_earlier' });
+  writeFileSync(enrollmentClientPath(configDirectory), 'not json');
+
+  expect(rememberSelectedOwner(endpoint, 'hum_selector')).toBe('record-unreadable');
+  expect(readFileSync(enrollmentClientPath(configDirectory), 'utf8')).toBe('not json');
+});
+
+it('says the owner was not stored when writing the client record fails, and leaves the earlier record', () => {
+  const { configDirectory, endpoint } = clientConfig();
+  writeEnrollmentClient(configDirectory, { version: 'enrollment-client.v1', humanId: 'hum_earlier' });
+
+  expect(
+    rememberSelectedOwner(endpoint, 'hum_selector', () => {
+      throw Object.assign(new Error('read-only file system'), { code: 'EROFS' });
+    }),
+  ).toBe('write-failed');
+  expect(readEnrollmentClient(configDirectory)).toEqual({
+    kind: 'present',
+    record: { version: 'enrollment-client.v1', humanId: 'hum_earlier' },
   });
 });
 

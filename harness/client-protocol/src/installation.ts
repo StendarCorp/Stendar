@@ -834,7 +834,7 @@ export interface AdmissionDecision {
 }
 
 export type AdmissionFailure =
-  | { readonly kind: 'initialized'; readonly humanId: string }
+  | { readonly kind: 'initialized'; readonly humanId?: string }
   | { readonly kind: 'rejected'; readonly reason: string }
   | { readonly kind: 'unavailable'; readonly detail: string };
 
@@ -859,8 +859,8 @@ const parseAdmission = (line: string): AdmissionDecision | AdmissionFailure => {
   if (kind === 'admitted' && typeof attemptId === 'string') {
     return { kind: 'admitted', attemptId };
   }
-  if (kind === 'initialized' && typeof humanId === 'string') {
-    return { kind: 'initialized', humanId };
+  if (kind === 'initialized' && (humanId === undefined || typeof humanId === 'string')) {
+    return humanId === undefined ? { kind: 'initialized' } : { kind: 'initialized', humanId };
   }
   if (kind === 'rejected' && typeof reason === 'string') {
     return { kind: 'rejected', reason };

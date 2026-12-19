@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
-import { daemonLogPath, writeEnrollmentClient } from '@stendar/client-protocol/installation';
+import { daemonLogPath } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
   IDENTITY_CREDENTIALS_LIST_OPERATION,
@@ -99,7 +99,7 @@ import {
   type LostAnswerAdvice,
   type LostCreate,
 } from './outcome-unknown.js';
-import { readValidatedStoredHumanId } from './enrolled-human.js';
+import { readValidatedStoredHumanId, rememberSelectedOwner } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
 import { unreadableProfileRecordText, type AgentCredentialName } from '@stendar/control/lifecycle';
 import {
@@ -1577,15 +1577,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
               session: connection.session,
               sessionProof: connection.sessionProof,
               code,
-              rememberOwner: (ownerId) => {
-                const stored = readValidatedStoredHumanId(endpoint);
-                if (stored.kind === 'unreadable') return;
-                writeEnrollmentClient(path.dirname(endpoint.trustRecordPath), {
-                  ...(stored.kind === 'present' ? stored.record : {}),
-                  version: 'enrollment-client.v1',
-                  humanId: ownerId,
-                });
-              },
+              rememberOwner: (ownerId) => rememberSelectedOwner(endpoint, ownerId),
               ceremony: async (body) => {
                 const sent = beginChange({ operationId: OWNER_SELECT_METHOD }, ({ unknown }) => {
                   reportOutcomeUnknownFailure(runtime, {

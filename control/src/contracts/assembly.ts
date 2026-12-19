@@ -1171,11 +1171,16 @@ export const makeOperationDispatcher = (input: {
     if (definition.contract.authorityEffect.kind === 'grants') {
       const operationId = definition.contract.operationId;
       const inputDigest = canonicalJsonSha256(inputSnapshot);
-      const authorized = await (input.grantAuthorization ?? refuseEveryGrant)({
-        principal: request.principal,
-        operationId,
-        inputDigest,
-      });
+      let authorized: Awaited<ReturnType<GrantAuthorization>>;
+      try {
+        authorized = await (input.grantAuthorization ?? refuseEveryGrant)({
+          principal: request.principal,
+          operationId,
+          inputDigest,
+        });
+      } catch {
+        authorized = { kind: 'refused', reason: 'owner-decision-unavailable' };
+      }
       if (
         authorized.kind !== 'owner-decision' ||
         authorized.operationId !== operationId ||

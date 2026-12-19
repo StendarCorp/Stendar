@@ -5,6 +5,7 @@ import { Effect } from 'effect';
 import { record, text } from './curated-support.js';
 import type { CuratedConnection, CuratedOutput } from './curated-support.js';
 import { output } from './curated-support.js';
+import type { RememberedOwner } from './enrolled-human.js';
 import { integrationExitCodes } from './execute.js';
 
 const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
@@ -33,7 +34,7 @@ export const selectOwner = (
   runtime: CuratedOutput,
   connection: Pick<CuratedConnection, 'session' | 'sessionProof'> & {
     readonly code: string;
-    readonly rememberOwner: (ownerId: string) => void;
+    readonly rememberOwner: (ownerId: string) => RememberedOwner;
     readonly ceremony: (body: {
       readonly method: typeof OWNER_SELECT_METHOD;
       readonly payload: unknown;
@@ -66,12 +67,19 @@ export const selectOwner = (
     );
     if (answer?.kind === 'selected') {
       const ownerId = text(answer.ownerId);
-      if (ownerId === connection.session.humanId) connection.rememberOwner(ownerId);
+      const clientLogin =
+        ownerId === connection.session.humanId ? connection.rememberOwner(ownerId) : 'unchanged';
       output(runtime, {
         kind: 'owner-selected',
         ownerId,
         ownerAssociationId: text(answer.ownerAssociationId),
+        clientLogin,
       });
+      if (clientLogin === 'record-unreadable' || clientLogin === 'write-failed') {
+        runtime.stderr.write(
+          `The owner is recorded, but this client could not save ${ownerId ?? 'the owner'} as its login, so commands that log in may use another member. Run \`stendar daemon stop\`, then \`stendar setup\` again, to store the owner as this client's login.\n`,
+        );
+      }
       return 0;
     }
     const reason = text(answer?.reason) ?? text(answer?.kind) ?? 'malformed';

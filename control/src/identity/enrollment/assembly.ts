@@ -95,7 +95,7 @@ export type EnrollmentAdmissionResult =
       readonly version: 1;
       readonly expiresAtMilliseconds: number;
     }
-  | { readonly kind: 'initialized'; readonly humanId: HumanId }
+  | { readonly kind: 'initialized'; readonly humanId: HumanId | null }
   | {
       readonly kind: 'rejected';
       readonly reason:
@@ -377,7 +377,7 @@ export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
 const enrolledHumanId = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
-): HumanId => {
+): HumanId | null => {
   const ownership = readOwnership(context, access);
   if (ownership.kind === 'confirmed') return ownership.ownerId;
   const finishedSetup = access
@@ -389,14 +389,13 @@ const enrolledHumanId = (
   if (finishedSetup.length === 1) return humanId(finishedSetup[0]!);
   const members = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 2');
   const only = members.length === 1 ? members[0]?.id : undefined;
-  if (typeof only !== 'string') throw new TypeError('the enrolled member is ambiguous');
-  return humanId(only);
+  return typeof only === 'string' ? humanId(only) : null;
 };
 
 const initializedAdmission = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
-): { readonly kind: 'initialized'; readonly humanId: HumanId } | null =>
+): { readonly kind: 'initialized'; readonly humanId: HumanId | null } | null =>
   readEnrollmentState(context, access).kind === 'initialized'
     ? { kind: 'initialized', humanId: enrolledHumanId(context, access) }
     : null;

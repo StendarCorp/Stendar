@@ -5,7 +5,7 @@ const maximumRequestBytes = 4096;
 
 export type EnrollmentAdmissionDecision =
   | { readonly kind: 'admitted'; readonly attemptId: string }
-  | { readonly kind: 'initialized'; readonly humanId: string }
+  | { readonly kind: 'initialized'; readonly humanId: string | null }
   | {
       readonly kind: 'rejected';
       readonly reason: string;
@@ -127,7 +127,11 @@ const responseLine = (decision: EnrollmentAdmissionDecision): string =>
           attemptId: decision.attemptId,
         }
       : decision.kind === 'initialized'
-        ? { version: 'enrollment-admission.v1', kind: 'initialized', humanId: decision.humanId }
+        ? {
+            version: 'enrollment-admission.v1',
+            kind: 'initialized',
+            ...(decision.humanId === null ? {} : { humanId: decision.humanId }),
+          }
         : decision.clock === undefined
           ? {
               version: 'enrollment-admission.v1',

@@ -1509,7 +1509,7 @@ type LaunchEnd =
 const withValidHumanId = (
   admission: AdmissionDecision | AdmissionFailure,
 ): AdmissionDecision | AdmissionFailure => {
-  if (admission.kind !== 'initialized') return admission;
+  if (admission.kind !== 'initialized' || admission.humanId === undefined) return admission;
   return isValidHumanId(admission.humanId)
     ? admission
     : { kind: 'unavailable', detail: 'unexpected admission response' };

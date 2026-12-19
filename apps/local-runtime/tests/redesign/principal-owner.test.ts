@@ -617,6 +617,20 @@ describe('installation owner', () => {
     180_000,
   );
 
+  it('answers a second setup on an installation whose member is ambiguous as initialized without naming a member, and records no owner', async () => {
+    const layout = await installationBeforeOwners([
+      { id: 'hum_first', displayName: 'Same name' },
+      { id: 'hum_second', displayName: 'Same name' },
+    ]);
+    const daemon = await startSettledDaemon(layout);
+
+    const { decision } = requestedAdmission(daemon.admission);
+
+    expect(await decision).toEqual({ kind: 'initialized' });
+    expect(ownerRows(layout)).toEqual([]);
+    await daemon.stop();
+  }, 240_000);
+
   it('refuses every grant while ownership is unresolved, lets a member select themselves only with one of their unused recovery codes, and keeps that choice across a restart', async () => {
     const layout = await installationBeforeOwners([
       { id: 'hum_first', displayName: 'Same name' },
