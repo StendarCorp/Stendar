@@ -2,7 +2,9 @@ import { Command, CommanderError } from 'commander';
 import { describe, expect, it } from 'vitest';
 import { createCli } from '../src/cli.js';
 
-const parseError = async (argv: readonly string[]): Promise<string> => {
+const parseError = async (
+  argv: readonly string[],
+): Promise<{ readonly text: string; readonly exitCode: number }> => {
   let written = '';
   const capture = (command: Command): void => {
     command.exitOverride();
@@ -20,8 +22,8 @@ const parseError = async (argv: readonly string[]): Promise<string> => {
     () => undefined,
     (thrown: unknown) => thrown,
   );
-  expect(error, argv.join(' ')).toBeInstanceOf(CommanderError);
-  return written;
+  if (!(error instanceof CommanderError)) throw new Error(`${argv.join(' ')} parsed without error`);
+  return { text: written, exitCode: error.exitCode };
 };
 
 describe('a mistyped option or command', () => {
@@ -40,6 +42,10 @@ describe('a mistyped option or command', () => {
     ],
     [['--bogus'], "error: unknown option.\nRun 'stendar --help' to see its options.\n"],
     [
+      ['audit', 'read', '--automaton'],
+      "error: unknown option.\nRun 'stendar audit read --help' to see its options.\n",
+    ],
+    [
       ['deamon', 'start'],
       "error: unknown command. Did you mean 'daemon'?\nRun 'stendar --help' to see its commands.\n",
     ],
@@ -48,7 +54,7 @@ describe('a mistyped option or command', () => {
       "error: unknown command. Did you mean 'start'?\nRun 'stendar daemon --help' to see its commands.\n",
     ],
   ])('%j names any close registered match and the help that lists the rest', async (argv, text) => {
-    expect(await parseError(argv)).toBe(text);
+    expect(await parseError(argv)).toEqual({ text, exitCode: 1 });
   });
 
   it.each([
@@ -56,7 +62,8 @@ describe('a mistyped option or command', () => {
     [['daemon', 'start', '--lockd\uFF1Dq7-unique-token-91']],
     [['daemon', 'start', '-q7-unique-token-91']],
   ])('%j echoes nothing that was typed', async (argv) => {
-    const text = await parseError(argv);
+    const { text, exitCode } = await parseError(argv);
+    expect(exitCode).toBe(1);
     expect(text).toContain("Run 'stendar daemon");
     expect(text).not.toContain('automation');
     expect(text).not.toContain('q7-unique');
