@@ -534,6 +534,17 @@ describe('stendar capability-controls show', () => {
     expect(result.stderr).toContain('weakRecovery: refused\n');
   });
 
+  it('reports a malformed response when the read answer has no kind', async () => {
+    const shown = world(() => ({ controls: [] }));
+
+    const result = await run(['capability-controls', 'show', bindingId], shown.client);
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
   it('exits 2 with the none entry when the binding is not a connection binding', async () => {
     const none = { kind: 'controls', controls: [{ kind: 'none', bindingId: 'static-venue' }] };
     const shown = world(() => none);
@@ -1003,6 +1014,25 @@ describe('stendar capability-controls request', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+  });
+
+  it('reports a malformed response when the create answer has no kind', async () => {
+    const requested = world((operationId) =>
+      operationId === 'authority.capability-controls.read'
+        ? controlsRead(defaultDocument, 2)
+        : { reason: 'clock-uncertain' },
+    );
+    const path = documentFile(JSON.stringify(enabledDocument));
+
+    const result = await run(
+      ['capability-controls', 'request', bindingId, '--document', path],
+      requested.client,
+    );
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
   });
 
   it.each([

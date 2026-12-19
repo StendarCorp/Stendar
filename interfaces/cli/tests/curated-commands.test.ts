@@ -1612,6 +1612,56 @@ describe('curated command presentation', () => {
     expect(invoked).not.toContain('authority.issuance-secret.reveal');
   });
 
+  it('requests decide --accept reports a malformed response and reveals nothing when the decided acceptance names no credential', async () => {
+    const invoked: string[] = [];
+    const invoke = assignedIssuanceInvoke(invoked, async () => ({ kind: 'unknown' }), 'accepted', {
+      decision: { kind: 'decided', outcome: 'accepted', credentialId: null },
+    });
+    const result = acceptingRuntime(connection(invoke));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'terminal' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(3);
+    expect(invoked).toContain('authority.decision.accept');
+    expect(invoked).not.toContain('authority.issuance-secret.reveal');
+  });
+
+  it.each([
+    ['a visible read without its request', { kind: 'visible', prompt: null, sameTerms: null }],
+    ['a read without a kind', { request: { id: 'ccr_x' } }],
+  ])('requests decide reports a malformed response and decides nothing on %s', async (_, read) => {
+    const invoked: string[] = [];
+    const invoke = vi.fn(async (operationId: string) => {
+      invoked.push(operationId);
+      if (operationId === 'authority.control-change.read') return read;
+      return { kind: 'unknown' };
+    });
+    const result = runtime(connection(invoke));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'rejected',
+        secretOutput: { kind: 'unavailable' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(3);
+    expect(invoked).toEqual(['authority.control-change.read']);
+  });
+
   it('requests decide --accept reveals nothing and exits 2 when begin answers decided, which the begin contract calls refused', async () => {
     const invoked: string[] = [];
     const answer = { kind: 'decided', outcome: 'accepted', credentialId: 'cred_assigned' };

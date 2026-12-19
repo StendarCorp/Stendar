@@ -399,6 +399,38 @@ describe.each(grantKindCases)('a create-and-accept command for $kind after begin
   });
 });
 
+describe.each(grantKindCases)(
+  'a create-and-accept command for $kind on an answer without its kind',
+  (subject) => {
+    it('reports a malformed response and decides nothing when the create answer has no kind', async () => {
+      const result = await run(subject.command, {
+        created: { sameTerms: null, request: pendingRequest },
+      });
+
+      expect(result.exitCode).toBe(3);
+      expect(result.steps).toEqual(['preview', 'create']);
+      expect(JSON.parse(result.stdout)).toEqual(
+        matching.objectContaining({
+          result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        }),
+      );
+    });
+
+    it('reports a malformed response when the acceptance has no kind', async () => {
+      const result = await run(subject.command, {
+        accepted: { outcome: 'accepted', credentialId: issuedCredentialId },
+      });
+
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(
+        matching.objectContaining({
+          result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        }),
+      );
+    });
+  },
+);
+
 describe('credential issue after the acceptance answers', () => {
   const issue = createAndAcceptCommands.issue_credential.command;
 

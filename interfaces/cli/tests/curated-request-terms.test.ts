@@ -584,10 +584,13 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
   });
 
   it('shows the OS account a proposed credential is bound to on the row under its name', async () => {
-    const deciding = requestWorld({
-      ...issueCredential,
-      osAccount: { name: 'worker', uid: 1001 },
-    });
+    const deciding = requestWorld(
+      {
+        ...issueCredential,
+        osAccount: { name: 'worker', uid: 1001 },
+      },
+      { secret: `stendar_secret_${randomBytes(12).toString('hex')}` },
+    );
 
     const result = await decide('accepted', deciding);
 
@@ -2142,10 +2145,13 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
   });
 
   it('escapes terminal control characters in agent-written values', async () => {
-    const deciding = requestWorld({
-      ...issueCredential,
-      displayName: 'worker\u001b[2J\nScope: "everything"',
-    });
+    const deciding = requestWorld(
+      {
+        ...issueCredential,
+        displayName: 'worker\u001b[2J\nScope: "everything"',
+      },
+      { secret: `stendar_secret_${randomBytes(12).toString('hex')}` },
+    );
 
     const result = await decide('accepted', deciding);
 

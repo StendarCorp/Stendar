@@ -45,6 +45,7 @@ import {
   record,
   type RecordValue,
   refused,
+  refusedByContract,
   reportControlChangeAcceptance,
   secretFd,
   succeededOrReported,
@@ -366,7 +367,7 @@ const otherAnswer = (
   const result = record(response);
   if (result === undefined || containsSecretField(result)) return { kind: 'malformed' };
   const kind = text(result.kind);
-  return kind !== undefined && Object.hasOwn(contractKinds, kind)
+  return kind === undefined || Object.hasOwn(contractKinds, kind)
     ? { kind: 'malformed' }
     : { kind: 'answered', result };
 };
@@ -692,7 +693,7 @@ const request = (
     const result = record(created);
     if (result === undefined) return malformed(runtime);
     if (contractExitCode(controlChangeCreateContract, result) !== integrationExitCodes.success) {
-      return refused(runtime, result);
+      return refusedByContract(runtime, controlChangeCreateContract, result);
     }
     const requestId = text(record(result.request)?.id);
     if (requestId === undefined || containsSecretField(result)) return malformed(runtime);

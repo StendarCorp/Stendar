@@ -328,14 +328,26 @@ export const reportOutcomeUnknownEnvelope = (
 
 export type OutcomeContract = Pick<OperationContract, 'operationId' | 'resultOutcomes'>;
 
-const outputInvalidCode = 'OUTPUT_INVALID';
+const carriesClassifyingField = (contract: OutcomeContract, answer: RecordValue): boolean => {
+  switch (contract.resultOutcomes.kind) {
+    case 'by-result-kind':
+      return typeof answer.kind === 'string';
+    case 'by-accepted-flag':
+      return typeof answer.accepted === 'boolean';
+    case 'always-succeeded':
+      return true;
+  }
+};
 
 export const contractExitCode = (contract: OutcomeContract, value: unknown): number => {
-  if (record(value) === undefined) return integrationExitCodes.protocolError;
-  const outcome = invocationOutcome(contract.resultOutcomes, value);
-  if (outcome.kind === 'succeeded') return integrationExitCodes.success;
-  return outcome.code === outputInvalidCode
-    ? integrationExitCodes.protocolError
+  const answer = record(value);
+  if (answer === undefined) return integrationExitCodes.protocolError;
+  if (runtimeRefusal(answer, contract.operationId) !== undefined) {
+    return integrationExitCodes.rejection;
+  }
+  if (!carriesClassifyingField(contract, answer)) return integrationExitCodes.protocolError;
+  return invocationOutcome(contract.resultOutcomes, answer).kind === 'succeeded'
+    ? integrationExitCodes.success
     : integrationExitCodes.rejection;
 };
 
@@ -810,10 +822,9 @@ export const createAndAcceptControlChange = (
       identity,
     ).pipe(knowing({ known: { kind: 'lost-create', create: lostCreate } }));
     const result = record(created);
-    if (
-      result !== undefined &&
-      contractExitCode(controlChangeCreateContract, result) !== integrationExitCodes.success
-    ) {
+    const createdExitCode = contractExitCode(controlChangeCreateContract, created);
+    if (createdExitCode === integrationExitCodes.protocolError) return { kind: 'malformed' };
+    if (result !== undefined && createdExitCode !== integrationExitCodes.success) {
       return { kind: 'rejected', result };
     }
     const request = record(result?.request);
@@ -907,8 +918,10 @@ export const refusedByContract = (
   contract: OutcomeContract,
   result: RecordValue,
 ): number => {
+  const exitCode = contractExitCode(contract, result);
+  if (exitCode === integrationExitCodes.protocolError) return malformed(runtime);
   const shown = refused(runtime, result);
-  return shown === integrationExitCodes.rejection ? contractExitCode(contract, result) : shown;
+  return shown === integrationExitCodes.rejection ? exitCode : shown;
 };
 
 type RuntimeRefusal =
@@ -1035,7 +1048,7 @@ export const reportControlChangeAcceptance = (
   const decision = record(acceptance.decision);
   if (decision === undefined || decision.kind === 'malformed') return malformed(runtime);
   if (contractExitCode(acceptance.contract, decision) !== integrationExitCodes.success) {
-    return refused(runtime, decision);
+    return refusedByContract(runtime, acceptance.contract, decision);
   }
   output(runtime, report.decided(acceptance.requestId));
   return 0;

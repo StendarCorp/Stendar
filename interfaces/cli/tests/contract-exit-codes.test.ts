@@ -497,6 +497,32 @@ describe('a curated command exits 0 on each kind its operation contract calls su
     }
   });
 
+  it('a runtime refusal exits 2 on every row, including audit read, whose contract classifies by the accepted flag', async () => {
+    const commands = [
+      ...rows,
+      {
+        group: 'audit',
+        command: 'audit read',
+        contract: auditReadContract,
+        run: curated({ kind: 'audit-read', limit: undefined, cursor: undefined }),
+      },
+    ];
+    for (const row of commands) {
+      const unavailable = { kind: 'operation-unavailable', operationId: row.contract.operationId };
+      const exitCode = await row.run(
+        answering(row.contract.operationId, unavailable, 'before' in row ? row.before : {}),
+      );
+      expect({ command: row.command, exitCode }).toEqual({ command: row.command, exitCode: 2 });
+    }
+  });
+
+  it('audit read exits 3 on an answer without its accepted flag', async () => {
+    const exitCode = await curated({ kind: 'audit-read', limit: undefined, cursor: undefined })(
+      answering(auditReadContract.operationId, { records: [], nextCursor: null }),
+    );
+    expect(exitCode).toBe(3);
+  });
+
   it('every command group answers both outcomes somewhere in the table', () => {
     const groups = new Map<string, Set<string>>();
     for (const row of rows) {

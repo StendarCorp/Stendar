@@ -2201,8 +2201,10 @@ const requestsDecide = (
     const request = record(visible?.request);
     if (visible === undefined || containsSecretField(opened)) return malformed(runtime);
     if (visible.kind !== 'visible' || request === undefined) {
+      const exitCode = contractExitCode(controlChangeRequestContracts.read, opened);
+      if (exitCode !== integrationExitCodes.rejection) return malformed(runtime);
       output(runtime, opened);
-      return contractExitCode(controlChangeRequestContracts.read, opened);
+      return exitCode;
     }
     const proposed = record(request.proposal);
     const read = sameTermsRead(visible.sameTerms, text(proposed?.kind));
@@ -2328,6 +2330,7 @@ const requestsDecide = (
     if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
     if (command.outcome === 'accepted' && proposal?.kind === 'issue_credential') {
       const issued = issuedCredentialDecision({ contract: answered.contract, decision: result });
+      if (issued.kind === 'malformed') return malformed(runtime);
       if (
         issued.kind === 'issued' &&
         !(yield* issuanceSecretShown(
