@@ -207,7 +207,7 @@ fi
   }
   requiredCheck('success');
   api(pilotHistory, { total_count: 0, workflow_runs: [] });
-  api(emergencyHistory, { workflow_runs: [] });
+  api(emergencyHistory, { total_count: 0, workflow_runs: [] });
 
   function decide(
     verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency',
@@ -319,6 +319,7 @@ fi
   function publishEmergency(runChanges: Record<string, unknown> = {}, id = 40) {
     const recorded = authorization();
     api(emergencyHistory, {
+      total_count: 1,
       workflow_runs: [
         {
           ...run,

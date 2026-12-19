@@ -191,7 +191,8 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       ? (runs as { workflow_runs: Record<string, unknown>[] }).workflow_runs
       : [];
     renewed.later(renewed.emergencyHistory, {
-      workflow_runs: [run, { ...run, id: 41, run_number: 41 }],
+      total_count: 2,
+      workflow_runs: [{ ...run, id: 41, run_number: 41 }, run],
     });
     changed(renewed, 'Emergency exception changed during comparison');
 
@@ -206,6 +207,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
         workflow_runs: Record<string, unknown>[];
       };
       lapsed.later(lapsed.emergencyHistory, {
+        ...listed,
         workflow_runs: listed.workflow_runs.map((run) => ({ ...run, ...ineligible })),
       });
       const outcome = refused(lapsed.admission());

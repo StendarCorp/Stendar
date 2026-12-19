@@ -322,7 +322,8 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
           ) as { workflow_runs: Record<string, unknown>[] };
           const [run] = runs.workflow_runs;
           fixture.later(fixture.emergencyHistory, {
-            workflow_runs: [run, { ...run, id: 41, run_number: 41 }],
+            total_count: 2,
+            workflow_runs: [{ ...run, id: 41, run_number: 41 }, run],
           });
         },
         'Emergency exception changed during the private incident check',
@@ -330,6 +331,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       [
         () =>
           fixture.later(fixture.emergencyHistory, {
+            total_count: 1,
             workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
           }),
         'Emergency run 40 was rerun',
@@ -510,6 +512,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       [
         () =>
           fixture.api(fixture.emergencyHistory, {
+            total_count: 1,
             workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
           }),
         'Emergency run 40 was rerun',
@@ -518,7 +521,8 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
         () => {
           const [run] = emergencyRuns(fixture);
           fixture.api(fixture.emergencyHistory, {
-            workflow_runs: [run, { ...run, id: 41, run_number: 41 }],
+            total_count: 2,
+            workflow_runs: [{ ...run, id: 41, run_number: 41 }, run],
           });
         },
         'Emergency exception changed during the private incident check',
@@ -549,6 +553,51 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(outcome.status, outcome.stdout).toBe(1);
     expect(outcome.stderr).toContain('four hours after it was issued');
     expect(outcome.stdout).toBe('');
+  });
+
+  it('stops the private incident check and notice on exception history it cannot confirm', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const opened = fixtureRecord(fixture);
+    const check = () =>
+      fixture.spawn('scripts/ci/emergency-incident.ts', {
+        STENDAR_EMERGENCY_INCIDENT: JSON.stringify(opened.incident),
+      });
+    const step = () => runStep(fixture, JSON.stringify(opened), recordDigest(opened));
+    const [exception] = emergencyRuns(fixture);
+    const newer = {
+      ...exception,
+      id: 41,
+      run_number: 41,
+      display_title: 'Emergency review for PR 8',
+    };
+    for (const [listing, fact] of [
+      [{ total_count: 2, workflow_runs: [exception] }, 'page 1 lists 1 of the 2 runs'],
+      [
+        { total_count: 2, workflow_runs: [{ ...newer, display_title: '' }, exception] },
+        'a run on page 1 has no valid id, number or title',
+      ],
+      [
+        { total_count: 2, workflow_runs: [{ ...newer, id: 0 }, exception] },
+        'a run on page 1 has no valid id, number or title',
+      ],
+      [
+        { total_count: 2, workflow_runs: [exception, newer] },
+        'its runs are not in a single newest-first order',
+      ],
+    ] as const)
+      for (const run of [check, step]) {
+        fixture.api(fixture.emergencyHistory, listing);
+        const outcome = run();
+        expect(outcome.status, outcome.stdout).toBe(1);
+        expect(outcome.stderr).toContain(
+          `Emergency exception history could not be confirmed: ${fact}`,
+        );
+        expect(outcome.stdout).toBe('');
+      }
+    fixture.publishEmergency();
+    expect(check().status).toBe(0);
+    expect(step().stdout).toContain('Send this notice only');
   });
 
   it('stops at the deadline when it passes during the last reads', () => {
@@ -656,6 +705,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(noticed.stdout).toContain('Send this notice only');
     tracker.set('PRIVATE-4821', noticed.json ?? '');
     fixture.api(fixture.emergencyHistory, {
+      total_count: 1,
       workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
     });
     fixture.api('commits/main', { sha: fixture.original });
