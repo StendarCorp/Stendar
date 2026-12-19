@@ -23,8 +23,6 @@ import {
   type EmergencyAuthorization,
   type EmergencyReason,
 } from './emergency-review.ts';
-import { requireReviewFixProof } from './prove-fix.ts';
-import { checkPlans } from './review-coverage-plans.ts';
 import { githubJson } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
@@ -425,11 +423,15 @@ function printRecord(record: AuditRecord) {
   return `Private audit record. Store it on the incident, read it back and pass the readback to the next step with this digest:\n${serialize(record)}\nDigest: ${recordDigest(record)}`;
 }
 
-function emergencyFixProof(
+async function emergencyFixProof(
   cwd: string,
   authorization: EmergencyAuthorization,
   proof: string | undefined,
 ) {
+  const [{ checkPlans }, { requireReviewFixProof }] = await Promise.all([
+    import('./review-coverage-plans.ts'),
+    import('./prove-fix.ts'),
+  ]);
   const { fixProof } = checkPlans(authorization.repository, {
     pullRequest: authorization.pullRequest,
     base: authorization.base,
@@ -647,7 +649,7 @@ function step(env: NodeJS.ProcessEnv) {
   return `${instructions(record, action)}\n\n${printRecord(record)}\n`;
 }
 
-function check() {
+async function check() {
   const incident = parseIncident(JSON.parse(process.env.STENDAR_EMERGENCY_INCIDENT ?? 'null'));
   const cwd = process.cwd();
   const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
@@ -663,7 +665,7 @@ function check() {
   const { authorization } = before.evidence;
   requireUnexpired(authorization, before.at);
   const record = auditRecord(linkIncident(incident, authorization));
-  const proof = emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
+  const proof = await emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
   const after = readEvidence(() => readEligible(cwd, policy, authorization));
   if (
     after.evidence.head !== before.evidence.live.head ||
@@ -679,7 +681,7 @@ function check() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (process.argv[2] === 'step') process.stdout.write(step(process.env));
-    else check();
+    else await check();
   } catch (error) {
     process.stderr.write(
       (error instanceof Error && !('stderr' in error)

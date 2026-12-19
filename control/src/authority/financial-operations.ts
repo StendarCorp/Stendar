@@ -88,7 +88,6 @@ import {
   type CardAnswer,
   type CardApproveOffer,
   type DecisionMaterial,
-  PROPOSAL_DECISION_OUTCOMES,
   PROPOSAL_ROUTING_RETRY_OPERATION,
   ProposalDecisionPromptSchema,
   type ProposalDecisionOutcome,
@@ -234,10 +233,11 @@ const contractBase = <Input, Output>(
   input: z.ZodType<Input>,
   output: z.ZodType<Output>,
   sharedEnvelopeRevisions: readonly string[],
+  contractVersion = 1,
 ) => ({
   operationId: OperationIdSchema.parse(operationId),
   owner: 'control.authority',
-  contractVersion: 1,
+  contractVersion,
   description,
   input,
   output,
@@ -303,39 +303,46 @@ export const proposalDecisionBeginContract = {
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
-const proposalDecisionOutput = z.union([
-  z
-    .object({
-      kind: z.literal('decided'),
-      outcome: z.enum(PROPOSAL_DECISION_OUTCOMES),
-      ...actionShape,
-    })
-    .strict(),
-  bareKinds([
-    'unknown',
-    'forbidden',
-    'assignment_stale',
-    'challenge_expired',
-    'authentication_required',
-    'clock_uncertain',
-  ]),
-  actionStaleSchema,
-  z
-    .object({
-      kind: z.literal('policy_denied'),
-      revision: positiveInteger,
-      ruleName: z.string().min(1).max(128).nullable(),
-      control: z.enum(policyControlKinds),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal('emergency_stop'),
-      restrictionId: token,
-      scopeKey: token,
-    })
-    .strict(),
-]);
+const PROPOSAL_DECISION_APPROVE_OUTCOMES = [
+  'approved_once',
+] as const satisfies readonly ProposalDecisionOutcome[];
+
+const proposalDecisionOutputFor = <const Outcome extends ProposalDecisionOutcome>(
+  outcomes: readonly [Outcome, ...Outcome[]],
+) =>
+  z.union([
+    z
+      .object({
+        kind: z.literal('decided'),
+        outcome: z.enum(outcomes),
+        ...actionShape,
+      })
+      .strict(),
+    bareKinds([
+      'unknown',
+      'forbidden',
+      'assignment_stale',
+      'challenge_expired',
+      'authentication_required',
+      'clock_uncertain',
+    ]),
+    actionStaleSchema,
+    z
+      .object({
+        kind: z.literal('policy_denied'),
+        revision: positiveInteger,
+        ruleName: z.string().min(1).max(128).nullable(),
+        control: z.enum(policyControlKinds),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('emergency_stop'),
+        restrictionId: token,
+        scopeKey: token,
+      })
+      .strict(),
+  ]);
 
 export const proposalDecisionApproveContract = {
   ...contractBase(
@@ -355,8 +362,9 @@ export const proposalDecisionApproveContract = {
         signature: encodedBytes,
       })
       .strict(),
-    proposalDecisionOutput,
+    proposalDecisionOutputFor(PROPOSAL_DECISION_APPROVE_OUTCOMES),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
@@ -393,8 +401,9 @@ export const proposalDecisionDeclineContract = {
         signature: encodedBytes,
       })
       .strict(),
-    proposalDecisionOutput,
+    proposalDecisionOutputFor(PROPOSAL_DECISION_DECLINE_OUTCOMES),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
@@ -1251,6 +1260,18 @@ const decideProposalWith = async (
   }
 };
 
+const decidedProposalAs = <const Outcome extends ProposalDecisionOutcome>(
+  outcomes: readonly Outcome[],
+  result: Awaited<ReturnType<typeof decideProposalWith>>,
+) => {
+  if (result.kind !== 'decided') return result;
+  const outcome = outcomes.find((candidate) => candidate === result.outcome);
+  if (outcome === undefined) {
+    throw new TypeError(`proposal decision recorded ${result.outcome} outside its operation`);
+  }
+  return { ...result, outcome };
+};
+
 export const createProposalOperations = (dependencies: ProposalOperationDependencies) => [
   defineOperation({
     contract: proposalDecisionBeginContract,
@@ -1295,19 +1316,25 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
   defineOperation({
     contract: proposalDecisionApproveContract,
     handler: async (input, context) =>
-      decideProposalWith(dependencies, context, {
-        ...input,
-        outcome: 'approved_once',
-      }),
+      decidedProposalAs(
+        PROPOSAL_DECISION_APPROVE_OUTCOMES,
+        await decideProposalWith(dependencies, context, {
+          ...input,
+          outcome: 'approved_once',
+        }),
+      ),
   }),
   defineOperation({
     contract: proposalDecisionDeclineContract,
     handler: async (input, context) =>
-      decideProposalWith(dependencies, context, {
-        ...input,
-        pinPolicyRevision: false,
-        approvalValidity: null,
-      }),
+      decidedProposalAs(
+        PROPOSAL_DECISION_DECLINE_OUTCOMES,
+        await decideProposalWith(dependencies, context, {
+          ...input,
+          pinPolicyRevision: false,
+          approvalValidity: null,
+        }),
+      ),
   }),
   defineOperation({
     contract: proposalRoutingRetryContract,
