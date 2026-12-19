@@ -39,7 +39,38 @@ export function runIdentity(run: unknown, repo: string, event: string, path: str
 
 const notSuccessful = 'Expected a successful first attempt of the selected GitHub workflow';
 
+export function incompleteRunFields(run: unknown): readonly string[] {
+  const status = fieldOf(run, 'status');
+  const conclusion = fieldOf(run, 'conclusion');
+  const checks: readonly (readonly [string, boolean])[] = [
+    ['id', positive(fieldOf(run, 'id'))],
+    ['actor', filled(fieldOf(fieldOf(run, 'actor'), 'login'))],
+    ['repository', filled(fieldOf(fieldOf(run, 'repository'), 'full_name'))],
+    ['head_repository', filled(fieldOf(fieldOf(run, 'head_repository'), 'full_name'))],
+    ['path', filled(fieldOf(run, 'path'))],
+    ['event', filled(fieldOf(run, 'event'))],
+    ['run_attempt', positive(fieldOf(run, 'run_attempt'))],
+    [
+      'head_sha',
+      typeof fieldOf(run, 'head_sha') === 'string' &&
+        /^[a-f0-9]{40}$/.test(String(fieldOf(run, 'head_sha'))),
+    ],
+    ['status', filled(status)],
+    ['conclusion', status === 'completed' ? filled(conclusion) : true],
+  ];
+  return checks.filter(([, valid]) => !valid).map(([name]) => name);
+}
+
 export function requireRun(run: unknown, repo: string, event: string, path: string) {
+  const incomplete = incompleteRunFields(run);
+  if (incomplete.length)
+    throw new UnavailableEvidence(
+      `GitHub listed the selected run without valid ${incomplete.join(', ')}`,
+    );
+  if (fieldOf(run, 'status') !== 'completed')
+    throw new UnavailableEvidence(
+      `GitHub run ${String(fieldOf(run, 'id'))} has not finished, so its result is not known yet`,
+    );
   const identity = runIdentity(run, repo, event, path);
   if (!identity || fieldOf(run, 'conclusion') !== 'success') throw new Error(notSuccessful);
   return identity;

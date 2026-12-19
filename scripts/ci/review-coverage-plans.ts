@@ -7,6 +7,8 @@ import { fullSha, type ReviewDecision } from './review-decision.ts';
 import { requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
+const text = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+
 function planArtifact(repo: string, id: number) {
   return readArtifact(repo, id, 'stendar-review-plan', 'stendar-review-plan.json');
 }
@@ -17,15 +19,21 @@ function prPlan(repo: string, id: number, directory: string) {
   if (requireRun(run, repo, 'pull_request', 'ci.yml').id !== id)
     throw new UnavailableEvidence('The CI run does not match the requested run');
   const entries = fieldOf(githubJson(path + '/jobs?per_page=100'), 'jobs');
-  if (
-    !Array.isArray(entries) ||
-    !entries.some(
-      (job: unknown) =>
-        fieldOf(job, 'name') === 'Plan change verification and review' &&
-        fieldOf(job, 'conclusion') === 'success',
-    )
-  )
-    throw new UnavailableEvidence('Missing successful PR planning job');
+  const planning = Array.isArray(entries)
+    ? entries.filter(
+        (job: unknown) => fieldOf(job, 'name') === 'Plan change verification and review',
+      )
+    : [];
+  if (!planning.some((job: unknown) => fieldOf(job, 'conclusion') === 'success')) {
+    const finished = planning.filter(
+      (job: unknown) => fieldOf(job, 'status') === 'completed' && text(fieldOf(job, 'conclusion')),
+    );
+    if (!finished.length || finished.length !== planning.length)
+      throw new UnavailableEvidence(
+        'Missing successful PR planning job: it is not listed or has not finished',
+      );
+    throw new Error('Missing successful PR planning job');
+  }
   const artifact = planArtifact(repo, id);
   const plan: unknown = JSON.parse(artifact.toString('utf8'));
   const base = fieldOf(plan, 'base');

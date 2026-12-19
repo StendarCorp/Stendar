@@ -12,7 +12,7 @@ import {
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
-import { UnavailableEvidence, UnconfirmedHistory } from './review-run.ts';
+import { incompleteRunFields, UnavailableEvidence, UnconfirmedHistory } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const history = (repo: string) =>
@@ -86,10 +86,19 @@ export function verifyEmergency(input: {
 }): EmergencyAuthorization {
   const { repo, pullRequest, policy, cwd, observed } = input;
   const run = observed ? observed.run : newestEmergencyRun(repo, pullRequest);
-  const id = fieldOf(run, 'id');
-  const actor = fieldOf(fieldOf(run, 'actor'), 'login');
+  const incomplete = [
+    ...incompleteRunFields(run),
+    ...(typeof fieldOf(run, 'head_branch') === 'string' && fieldOf(run, 'head_branch') !== ''
+      ? []
+      : ['head_branch']),
+    ...(Number.isFinite(utcInstant(fieldOf(run, 'created_at'))) ? [] : ['created_at']),
+  ];
+  if (incomplete.length)
+    throw new UnavailableEvidence(`Emergency run metadata is incomplete: ${incomplete.join(', ')}`);
+  const id = Number(fieldOf(run, 'id'));
+  const actor = String(fieldOf(fieldOf(run, 'actor'), 'login'));
   const branch = fieldOf(run, 'head_branch');
-  const commit = fieldOf(run, 'head_sha');
+  const commit = String(fieldOf(run, 'head_sha'));
   if (
     fieldOf(fieldOf(run, 'repository'), 'full_name') !== repo ||
     fieldOf(fieldOf(run, 'head_repository'), 'full_name') !== repo
@@ -113,13 +122,7 @@ export function verifyEmergency(input: {
     throw new Error(
       `Emergency run ${String(id)} was rerun. A rerun cannot renew or extend an exception; record a new one`,
     );
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || typeof actor !== 'string')
-    throw new UnavailableEvidence('Emergency run metadata is incomplete');
-  if (
-    !fullSha(commit) ||
-    !gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) ||
-    !isMerged(cwd, commit, policy)
-  )
+  if (!gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) || !isMerged(cwd, commit, policy))
     throw new Error(
       `Unverifiable provenance: emergency run ${id} names commit ${String(commit)}, which is not in the protected history of ${policy}`,
     );
@@ -149,7 +152,6 @@ export function verifyEmergency(input: {
     authorization.pullRequest !== pullRequest ||
     authorization.base !== commit ||
     authorization.githubActor !== actor ||
-    !Number.isFinite(created) ||
     utcInstant(authorization.issuedAt) !== created
   )
     throw new Error(`The authorization from emergency run ${id} does not match its GitHub run`);
