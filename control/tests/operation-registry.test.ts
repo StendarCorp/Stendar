@@ -4,11 +4,13 @@ import { assert, describe, expect, expectTypeOf, it } from 'vitest';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantsReversedBy,
   invocationOutcome,
   operationOrigin,
   outcomesAlwaysSucceeded,
   outcomesByAcceptedFlag,
   outcomesByKind,
+  reversedBySelf,
   type OperationContract,
   type OperationDefinition,
   type ResultOutcomes,
@@ -783,6 +785,78 @@ describe('operation registry', () => {
         ]),
     );
     expect(error.rule).toBe('human-decision-requires-human-audience');
+  });
+
+  describe('authority effect rule', () => {
+    const classified = (
+      stateEffect: OperationContract['stateEffect'],
+      authorityEffect: OperationContract['authorityEffect'],
+      audience: OperationContract['access']['audience'],
+    ) => {
+      const operation = immediateRead();
+      return defineOperation({
+        contract: {
+          ...operation.contract,
+          operationId: OperationIdSchema.parse('fixture.authority.change'),
+          stateEffect,
+          authorityEffect,
+          access: { ...operation.contract.access, audience },
+        },
+        handler: operation.handler,
+      });
+    };
+
+    it.each([
+      [
+        'read-must-declare-neither',
+        'a read that declares uses',
+        classified({ kind: 'read' }, { kind: 'uses' }, 'any'),
+      ],
+      [
+        'human-decision-must-declare-authority',
+        'a human decision that declares neither',
+        classified({ kind: 'human-decision' }, { kind: 'neither' }, 'human'),
+      ],
+      [
+        'authority-change-must-grant',
+        'an authority change that declares reduces',
+        classified({ kind: 'authority-change' }, { kind: 'reduces' }, 'human'),
+      ],
+      [
+        'grant-requires-human-audience',
+        'a grant open to any audience',
+        classified({ kind: 'mutation' }, grantsReversedBy(reversedBySelf), 'any'),
+      ],
+      [
+        'grant-requires-human-audience',
+        'a grant for a non-human audience',
+        classified({ kind: 'authority-change' }, grantsReversedBy(reversedBySelf), 'non-human'),
+      ],
+    ] as const)('refuses with %s to register %s', (rule, _case, operation) => {
+      const error = expectRule('fixture.authority.change', rule, () =>
+        makeOperationRegistry([operation]),
+      );
+      expect(error.rule).toBe(rule);
+    });
+
+    it.each([
+      ['a read that declares neither', classified({ kind: 'read' }, { kind: 'neither' }, 'any')],
+      [
+        'a human decision that uses authority',
+        classified({ kind: 'human-decision' }, { kind: 'uses' }, 'human'),
+      ],
+      [
+        'a human authority change that grants',
+        classified({ kind: 'authority-change' }, grantsReversedBy(reversedBySelf), 'human'),
+      ],
+      [
+        'an agent mutation that reduces authority',
+        classified({ kind: 'mutation' }, { kind: 'reduces' }, 'non-human'),
+      ],
+    ] as const)('registers %s', (_case, operation) => {
+      const published = makeOperationRegistry([operation]).describe('fixture.authority.change');
+      expect(published?.artifact['authorityEffect']).toEqual(operation.contract.authorityEffect);
+    });
   });
 
   it('rejects reversed compatibility ranges', () => {
