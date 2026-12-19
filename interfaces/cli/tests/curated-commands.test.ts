@@ -1674,7 +1674,7 @@ describe('curated command presentation', () => {
     expect(invoked).toEqual(['authority.control-change.read']);
   });
 
-  it.each([
+  it.each<readonly [string, unknown]>([
     ['a read the read contract calls refused', { kind: 'unknown' }],
     ...runtimeRefusals('authority.control-change.read'),
   ])(
@@ -1705,7 +1705,7 @@ describe('curated command presentation', () => {
     },
   );
 
-  it.each([
+  it.each<readonly [string, unknown]>([
     ['a read the read contract calls refused', { kind: 'unknown' }],
     ...runtimeRefusals('authority.control-change.read'),
   ])(
