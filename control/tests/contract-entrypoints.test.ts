@@ -22,6 +22,7 @@ const contractEntrypoints = [
   '@stendar/control/contracts/signed-cursor',
   '@stendar/control/actions',
   '@stendar/control/audit',
+  '@stendar/control/audit/operations',
   '@stendar/control/authority',
   '@stendar/control/authority/approval-settings',
   '@stendar/control/authority/control-changes',

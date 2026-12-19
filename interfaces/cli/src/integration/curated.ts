@@ -7,10 +7,6 @@ import { WaitRequestSchema } from '@stendar/client-protocol';
 import { daemonLogPath } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
-  IDENTITY_CREDENTIALS_LIST_OPERATION,
-  IDENTITY_CREDENTIAL_REVOKE_OPERATION,
-  IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
-  IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
   IDENTITY_SELF_READ_OPERATION,
   AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
   AUTHENTICATOR_RECOVERY_OPERATION,
@@ -20,10 +16,7 @@ import {
 import {
   ROUTE_REPLACE_OPERATION,
   routeMutationMaterial,
-  ROUTES_HISTORY_OPERATION,
   ROUTES_LIST_OPERATION,
-  ROUTES_REPLACE_OPERATION,
-  ROUTING_RETRY_OPERATION,
 } from '@stendar/control/authority';
 import { Secret } from '@stendar/control/resources';
 import {
@@ -38,11 +31,8 @@ import {
 } from '@stendar/control/resources/termination';
 import {
   ControlChangeProposalV2WireSchema,
-  type ControlChangeCredentialReceipt,
   type ControlChangeKindV2,
   type ControlChangeRequestState,
-  CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
-  CONTROL_CHANGE_LIST_OPERATION,
   CONTROL_CHANGE_READ_OPERATION,
 } from '@stendar/control/authority/control-changes';
 import { decisionChallengeBytes } from '@stendar/control/authority/decisions';
@@ -201,6 +191,7 @@ import {
   type ChallengeSignatureInput,
   changeState,
   containsSecretField,
+  contractExitCode,
   createAndAcceptControlChange,
   type CuratedBinder,
   type ReadConnection,
@@ -213,6 +204,7 @@ import {
   durableIdentity,
   durationMilliseconds,
   integer,
+  issuedCredentialDecision,
   malformed,
   output,
   record,
@@ -222,7 +214,6 @@ import {
   reportInvalidInstallationPaths,
   reportResult,
   type RequestDecision,
-  resultExitCode,
   revealIssuanceSecret,
   secretOutputFor,
   deliverSecret,
@@ -351,12 +342,25 @@ import {
   agentComputerCardScopeWarning,
   onAgentComputer,
 } from './agent-computer.js';
+import { AUDIT_EXPORT_DIRECTORY_NAME } from '@stendar/control/audit';
 import {
-  AUDIT_EXPORT_DIRECTORY_NAME,
-  AUDIT_EXPORT_OPERATION,
-  AUDIT_READ_OPERATION,
-  AUDIT_VERIFY_OPERATION,
-} from '@stendar/control/audit';
+  auditExportContract,
+  auditReadContract,
+  auditVerifyContract,
+} from '@stendar/control/audit/operations';
+import {
+  controlChangeCredentialReceiptContract,
+  controlChangeRequestContracts,
+  routesHistoryContract,
+  routesListContract,
+  routesReplaceContract,
+} from '@stendar/control/authority/operations';
+import {
+  identityCredentialRevokeContract,
+  identityCredentialsListContract,
+  identityRecoveryCodesInvalidateContract,
+  identityRecoveryCodesReplaceContract,
+} from '@stendar/control/identity/operations';
 
 export type { CuratedConnection, CuratedRuntime } from './curated-support.js';
 
@@ -853,13 +857,40 @@ const auditExportDirectoryOf = (runtime: IntegrationRuntime): string | undefined
     : undefined;
 };
 
+const auditChainBrokenExitCode = integrationExitCodes.rejection;
+
+const auditVerify = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const result = yield* changeState(
+      connection,
+      succeededOrReported,
+      auditVerifyContract.operationId,
+      {},
+    );
+    const verified = record(result);
+    if (verified === undefined || containsSecretField(result)) return malformed(runtime);
+    output(runtime, result);
+    const exitCode = contractExitCode(auditVerifyContract, result);
+    return exitCode === integrationExitCodes.success && verified.kind === 'broken'
+      ? auditChainBrokenExitCode
+      : exitCode;
+  });
+
 const auditExport = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,
   exportDirectory: string | undefined,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const result = yield* changeState(connection, succeededOrReported, AUDIT_EXPORT_OPERATION, {});
+    const result = yield* changeState(
+      connection,
+      succeededOrReported,
+      auditExportContract.operationId,
+      {},
+    );
     const exported = record(result);
     if (exported === undefined || containsSecretField(result)) return malformed(runtime);
     output(
@@ -868,7 +899,7 @@ const auditExport = (
         ? { ...exported, exportDirectory }
         : exported,
     );
-    return resultExitCode(result, successfulResultKinds);
+    return contractExitCode(auditExportContract, result);
   });
 
 const reportCuratedFailure = (runtime: IntegrationRuntime, cause: Cause.Cause<unknown>): number => {
@@ -1869,28 +1900,6 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   );
 };
 
-const successfulResultKinds = new Set([
-  'accepted',
-  'credentials',
-  'decided',
-  'exported',
-  'history',
-  'invalidated',
-  'listed',
-  'recovery-codes-replaced',
-  'replaced',
-  'revoked',
-  'self',
-  'verified',
-  'visible',
-]);
-
-const receiptResultKinds = new Set<ControlChangeCredentialReceipt['kind']>([
-  'issued',
-  'pending',
-  'not-issued',
-]);
-
 const expiresAt = (duration: string | undefined): string | undefined => {
   if (duration === undefined) return undefined;
   const milliseconds = durationMilliseconds(duration);
@@ -1975,9 +1984,10 @@ const issueCredential = (
       );
       return 0;
     }
-    const decided = record(acceptance.decision);
-    const credentialId = text(decided?.credentialId);
-    if (decided?.kind !== 'decided' || credentialId === undefined) return malformed(runtime);
+    const issued = issuedCredentialDecision(acceptance);
+    if (issued.kind === 'malformed') return malformed(runtime);
+    if (issued.kind === 'refused') return refused(runtime, issued.result);
+    const { credentialId } = issued;
     if (!(yield* issuanceSecretShown(runtime, connection, credentialId, command.secretOutput))) {
       return issuanceSecretLost(runtime, credentialId);
     }
@@ -1998,17 +2008,20 @@ const listCredentialsWithCardApprovals = (
     const result = yield* changeState(
       connection,
       succeededOrReported,
-      IDENTITY_CREDENTIALS_LIST_OPERATION,
+      identityCredentialsListContract.operationId,
       {},
     );
     const listed = record(result);
     if (listed === undefined || containsSecretField(result)) return malformed(runtime);
-    if (listed.kind !== 'credentials' || !Array.isArray(listed.credentials)) {
+    const exitCode = contractExitCode(identityCredentialsListContract, result);
+    const parsed = identityCredentialsListContract.output.safeParse(result);
+    if (exitCode === integrationExitCodes.success && !parsed.success) return malformed(runtime);
+    if (!parsed.success || parsed.data.kind !== 'credentials') {
       output(runtime, result);
-      return resultExitCode(result, successfulResultKinds);
+      return exitCode;
     }
     const agents = yield* readAgentCardApprovals(connection);
-    const entries: readonly unknown[] = listed.credentials;
+    const entries: readonly unknown[] = parsed.data.credentials;
     const credentials = entries.map((entry) => {
       const credential = record(entry);
       const id = text(credential?.id);
@@ -2033,7 +2046,7 @@ const listCredentialsWithCardApprovals = (
         'Stendar could not read the card approval settings, so card approvals show as not checked. Run stendar credential list again.\n',
       );
     }
-    return integrationExitCodes.success;
+    return exitCode;
   });
 
 const acceptanceKinds: Readonly<Record<ControlChangeKindV2, true>> = {
@@ -2179,7 +2192,7 @@ const requestsDecide = (
     const opened = yield* changeState(
       connection,
       succeededOrReported,
-      CONTROL_CHANGE_READ_OPERATION,
+      controlChangeRequestContracts.read.operationId,
       {
         requestId: command.requestId,
       },
@@ -2189,7 +2202,7 @@ const requestsDecide = (
     if (visible === undefined || containsSecretField(opened)) return malformed(runtime);
     if (visible.kind !== 'visible' || request === undefined) {
       output(runtime, opened);
-      return resultExitCode(opened, successfulResultKinds);
+      return contractExitCode(controlChangeRequestContracts.read, opened);
     }
     const proposed = record(request.proposal);
     const read = sameTermsRead(visible.sameTerms, text(proposed?.kind));
@@ -2242,16 +2255,21 @@ const requestsDecide = (
       if (expectedRecordVersion === undefined || expectedRevisionDigest === undefined) {
         return malformed(runtime);
       }
-      const retried = yield* changeState(connection, succeededOrReported, ROUTING_RETRY_OPERATION, {
-        requestId: command.requestId,
-        expectedRecordVersion,
-        expectedRevisionDigest,
-      });
+      const retried = yield* changeState(
+        connection,
+        succeededOrReported,
+        controlChangeRequestContracts.retry.operationId,
+        {
+          requestId: command.requestId,
+          expectedRecordVersion,
+          expectedRevisionDigest,
+        },
+      );
       const retry = record(retried);
       if (retry === undefined || containsSecretField(retried)) return malformed(runtime);
       if (retry.kind !== 'assigned' && retry.kind !== 'assignment-exists') {
         output(runtime, retried);
-        return resultExitCode(retried, successfulResultKinds);
+        return contractExitCode(controlChangeRequestContracts.retry, retried);
       }
     }
     const refreshed = yield* changeState(
@@ -2303,23 +2321,28 @@ const requestsDecide = (
       if (confirmation.kind === 'refused') return confirmation.exitCode;
       decision = { outcome: 'accepted', proof: confirmation.proof };
     }
-    const result = yield* decide(connection, refreshedRequest, decision);
+    const answered = yield* decide(connection, refreshedRequest, decision);
+    if (answered.kind === 'malformed') return malformed(runtime);
+    const result = answered.answer;
     const decided = record(result);
     if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
-    const credentialId = text(decided.credentialId);
-    if (
-      command.outcome === 'accepted' &&
-      proposal?.kind === 'issue_credential' &&
-      decided.kind === 'decided' &&
-      credentialId !== undefined
-    ) {
-      if (!(yield* issuanceSecretShown(runtime, connection, credentialId, command.secretOutput))) {
-        return issuanceSecretLost(runtime, credentialId);
+    if (command.outcome === 'accepted' && proposal?.kind === 'issue_credential') {
+      const issued = issuedCredentialDecision({ contract: answered.contract, decision: result });
+      if (
+        issued.kind === 'issued' &&
+        !(yield* issuanceSecretShown(
+          runtime,
+          connection,
+          issued.credentialId,
+          command.secretOutput,
+        ))
+      ) {
+        return issuanceSecretLost(runtime, issued.credentialId);
       }
     }
     if (containsSecretField(result)) return malformed(runtime);
     output(runtime, result);
-    return resultExitCode(result, successfulResultKinds);
+    return contractExitCode(answered.contract, result);
   });
 
 const routeSelector = (selector: string): unknown => {
@@ -2386,20 +2409,14 @@ const setGlobalRoute = (
     const material = routeMutationMaterial(mutation);
     if ('kind' in material) return malformed(runtime);
     const challenge = yield* freshChallenge(connection, mutation.operation, material);
-    return yield* simple(
-      runtime,
-      connection,
-      ROUTES_REPLACE_OPERATION,
-      {
-        selector: mutation.selector,
-        expectedRevision,
-        primaryHumanId: mutation.primaryHumanId,
-        fallback: mutation.fallback,
-        challengeId: challenge.challengeId,
-        signature: challenge.signature,
-      },
-      successfulResultKinds,
-    );
+    return yield* simple(runtime, connection, routesReplaceContract, {
+      selector: mutation.selector,
+      expectedRevision,
+      primaryHumanId: mutation.primaryHumanId,
+      fallback: mutation.fallback,
+      challengeId: challenge.challengeId,
+      signature: challenge.signature,
+    });
   });
 
 interface ActiveRecoveryCodeSet {
@@ -2453,7 +2470,7 @@ const replaceRecoveryCodes = (
       yield* changeState(
         connection,
         succeededOrReported,
-        IDENTITY_RECOVERY_CODES_REPLACE_OPERATION,
+        identityRecoveryCodesReplaceContract.operationId,
         {
           expectedVersion,
           challengeId: challenge.challengeId,
@@ -2476,11 +2493,11 @@ const replaceRecoveryCodes = (
         count: response.count,
         version: response.version,
       });
-      return 0;
+      return contractExitCode(identityRecoveryCodesReplaceContract, response);
     }
     if (containsSecretField(response)) return malformed(runtime);
     output(runtime, response);
-    return resultExitCode(response, successfulResultKinds);
+    return contractExitCode(identityRecoveryCodesReplaceContract, response);
   });
 
 const notActiveText = (named: string | undefined, active: ActiveRecoveryCodeSet | null): string => {
@@ -2518,7 +2535,7 @@ const invalidateRecoveryCodes = (
     const answered = yield* changeState(
       connection,
       succeededOrReported,
-      IDENTITY_RECOVERY_CODES_INVALIDATE_OPERATION,
+      identityRecoveryCodesInvalidateContract.operationId,
       {
         ...pinned,
         challengeId: challenge.challengeId,
@@ -2541,7 +2558,7 @@ const invalidateRecoveryCodes = (
     const response = record(answered.value);
     if (response === undefined || containsSecretField(response)) return malformed(runtime);
     output(runtime, response);
-    return resultExitCode(response, successfulResultKinds);
+    return contractExitCode(identityRecoveryCodesInvalidateContract, response);
   });
 
 const run = (
@@ -2575,43 +2592,27 @@ const run = (
     case 'credential-list':
       return listCredentialsWithCardApprovals(runtime, connection);
     case 'credential-revoke':
-      return simple(
-        runtime,
-        connection,
-        IDENTITY_CREDENTIAL_REVOKE_OPERATION,
-        { credentialId: command.credentialId },
-        successfulResultKinds,
-      );
+      return simple(runtime, connection, identityCredentialRevokeContract, {
+        credentialId: command.credentialId,
+      });
     case 'requests-list':
-      return simple(runtime, connection, CONTROL_CHANGE_LIST_OPERATION, {}, successfulResultKinds);
+      return simple(runtime, connection, controlChangeRequestContracts.list, {});
     case 'requests-show':
-      return simple(
-        runtime,
-        connection,
-        CONTROL_CHANGE_READ_OPERATION,
-        { requestId: command.requestId },
-        successfulResultKinds,
-      );
+      return simple(runtime, connection, controlChangeRequestContracts.read, {
+        requestId: command.requestId,
+      });
     case 'requests-receipt':
-      return simple(
-        runtime,
-        connection,
-        CONTROL_CHANGE_CREDENTIAL_RECEIPT_OPERATION,
-        { requestId: command.requestId },
-        receiptResultKinds,
-      );
+      return simple(runtime, connection, controlChangeCredentialReceiptContract, {
+        requestId: command.requestId,
+      });
     case 'requests-decide':
       return requestsDecide(command, runtime, connection);
     case 'routes-list':
-      return simple(runtime, connection, ROUTES_LIST_OPERATION, {}, successfulResultKinds);
+      return simple(runtime, connection, routesListContract, {});
     case 'routes-history':
-      return simple(
-        runtime,
-        connection,
-        ROUTES_HISTORY_OPERATION,
-        { selector: routeSelector(command.selector) },
-        successfulResultKinds,
-      );
+      return simple(runtime, connection, routesHistoryContract, {
+        selector: routeSelector(command.selector),
+      });
     case 'routes-set-global-self':
       return setGlobalRoute(runtime, connection);
     case 'recovery-codes-show':
@@ -2621,18 +2622,12 @@ const run = (
     case 'recovery-codes-invalidate':
       return invalidateRecoveryCodes(runtime, connection, command.setId);
     case 'audit-read':
-      return simple(
-        runtime,
-        connection,
-        AUDIT_READ_OPERATION,
-        {
-          limit: command.limit ?? 50,
-          ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
-        },
-        successfulResultKinds,
-      );
+      return simple(runtime, connection, auditReadContract, {
+        limit: command.limit ?? 50,
+        ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+      });
     case 'audit-verify':
-      return simple(runtime, connection, AUDIT_VERIFY_OPERATION, {}, successfulResultKinds);
+      return auditVerify(runtime, connection);
     case 'audit-export':
       return auditExport(runtime, connection, command.exportDirectory);
     case 'daemon-start':

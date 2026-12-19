@@ -13,6 +13,7 @@ import {
   type CuratedConnection,
 } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
+import { capabilityControlsNarrowContract } from '@stendar/control/authority/provider-operations';
 import { registerCapabilityControlsCommands } from '../src/integration/curated-capability-controls.js';
 import { readProtectedLine } from '../src/integration/secret-input.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -1086,6 +1087,36 @@ describe('stendar capability-controls narrow', () => {
       expect(result.stderr).toBe('');
     },
   );
+
+  it('exits 0 or 2 for each narrow kind as authority.capability-controls.narrow declares it', async () => {
+    const narrower = { ...enabledDocument, liveOrderTypes: [], weakRecovery: 'refused' };
+    const answers: Readonly<Record<string, unknown>> = {
+      narrowed: { kind: 'narrowed', document: narrower, version: 6 },
+      version_conflict: { kind: 'version_conflict', document: enabledDocument, version: 5 },
+      not_narrower: { kind: 'not_narrower', document: enabledDocument, version: 5 },
+    };
+    const table = capabilityControlsNarrowContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const narrowing = narrowWorld(enabledDocument, 5, answers[kind]);
+      const result = await run(
+        [
+          'capability-controls',
+          'narrow',
+          bindingId,
+          '--document',
+          documentFile(JSON.stringify(narrower)),
+        ],
+        narrowing.client,
+      );
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
+  });
 
   it.each(['narrowed', 'not_narrower'])(
     'reports a malformed runtime response when a %s answer breaks the contract',

@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import { Effect } from 'effect';
 import {
+  contractExitCode,
   createAndAcceptControlChange,
   CURSOR_PAGE_LIMIT,
   findInCursorPages,
@@ -18,7 +19,6 @@ import {
   record,
   type RecordValue,
   reportControlChangeAcceptance,
-  resultExitCode,
   secretFd,
   simple,
   text,
@@ -40,9 +40,9 @@ import {
 } from './standing-authorization-interrupt.js';
 import { literal, type TermsText } from './terminal-terms.js';
 import {
-  STANDING_AUTHORIZATION_LIST_OPERATION,
-  STANDING_AUTHORIZATION_REVOKE_OPERATION,
-} from '@stendar/control/authority/standing-authorizations';
+  standingAuthorizationListContract,
+  standingAuthorizationRevokeContract,
+} from '@stendar/control/authority/financial-operations';
 
 export type StandingAuthorizationsCommand =
   | {
@@ -69,12 +69,6 @@ const standingAuthorizationsCommandKinds: ReadonlySet<string> = new Set<
   'standing-authorizations-list',
   'standing-authorizations-request',
   'standing-authorizations-revoke',
-]);
-
-const standingAuthorizationsSuccessKinds: ReadonlySet<string> = new Set([
-  'listed',
-  'revoked',
-  'already_revoked',
 ]);
 
 export type StandingAuthorizationsRuntime = CuratedRuntime &
@@ -227,7 +221,7 @@ const findListedGrant = (
   input: { readonly id: string; readonly cursor?: string },
 ): Effect.Effect<CursorFind, unknown> =>
   findInCursorPages(connection, {
-    operationId: STANDING_AUTHORIZATION_LIST_OPERATION,
+    operationId: standingAuthorizationListContract.operationId,
     limit: revokeListPageLimit,
     entries: (listed) => listed.grants,
     matches: (entry) => entry.id === input.id,
@@ -252,7 +246,7 @@ const revokeStandingAuthorization = (
         return malformed(runtime);
       case 'refused':
         output(runtime, listed.result);
-        return resultExitCode(listed.result, standingAuthorizationsSuccessKinds);
+        return contractExitCode(standingAuthorizationListContract, listed.result);
       case 'missing':
         output(runtime, { kind: 'unknown', id: command.id });
         return 2;
@@ -269,13 +263,10 @@ const revokeStandingAuthorization = (
     }
     const expectedVersion = integer(listed.entry.version);
     if (expectedVersion === undefined) return malformed(runtime);
-    return yield* simple(
-      runtime,
-      connection,
-      STANDING_AUTHORIZATION_REVOKE_OPERATION,
-      { id: command.id, expectedVersion },
-      standingAuthorizationsSuccessKinds,
-    );
+    return yield* simple(runtime, connection, standingAuthorizationRevokeContract, {
+      id: command.id,
+      expectedVersion,
+    });
   });
 
 export const runStandingAuthorizationsCommand = (
@@ -285,16 +276,10 @@ export const runStandingAuthorizationsCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'standing-authorizations-list':
-      return simple(
-        runtime,
-        connection,
-        STANDING_AUTHORIZATION_LIST_OPERATION,
-        {
-          ...(command.limit === undefined ? {} : { limit: command.limit }),
-          ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
-        },
-        standingAuthorizationsSuccessKinds,
-      );
+      return simple(runtime, connection, standingAuthorizationListContract, {
+        ...(command.limit === undefined ? {} : { limit: command.limit }),
+        ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+      });
     case 'standing-authorizations-request':
       return requestStandingAuthorization(command, runtime, connection);
     case 'standing-authorizations-revoke':

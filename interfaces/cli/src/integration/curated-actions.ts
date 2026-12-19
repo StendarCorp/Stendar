@@ -3,6 +3,7 @@ import { Effect } from 'effect';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -12,20 +13,19 @@ import {
   malformed,
   output,
   record,
-  resultExitCode,
   secretFd,
   simple,
   succeededOrReported,
   text,
 } from './curated-support.js';
 import {
-  ACTION_LIST_OPERATION,
-  ACTION_READ_OPERATION,
-  ACTION_RESTART_HOLD_CLEAR_OPERATION,
-  ACTION_RESTART_HOLD_READ_OPERATION,
-  ACTION_RESTART_HOLD_SET_OPERATION,
+  actionCancelContract,
+  actionListContract,
+  actionReadContract,
+  actionRestartHoldClearContract,
+  actionRestartHoldReadContract,
+  actionRestartHoldSetContract,
 } from '@stendar/control/actions/operations';
-import { ACTION_CANCEL_OPERATION } from '@stendar/control/actions';
 
 export type ActionsCommand =
   | {
@@ -49,17 +49,6 @@ const actionsCommandKinds: ReadonlySet<string> = new Set<ActionsCommand['kind']>
 
 export const isActionsCommand = (command: { readonly kind: string }): command is ActionsCommand =>
   actionsCommandKinds.has(command.kind);
-
-const actionsSuccessKinds: ReadonlySet<string> = new Set([
-  'listed',
-  'visible',
-  'stopped',
-  'requested',
-  'already_open',
-  'hold',
-  'set',
-  'cleared',
-]);
 
 export const registerActionsCommands = (
   program: Command,
@@ -125,23 +114,22 @@ const setRestartHold = (
     const read = yield* changeState(
       connection,
       succeededOrReported,
-      ACTION_RESTART_HOLD_READ_OPERATION,
+      actionRestartHoldReadContract.operationId,
       {},
     );
     const current = record(read);
     if (current === undefined || containsSecretField(read)) return malformed(runtime);
     if (current.kind !== 'hold') {
       output(runtime, read);
-      return resultExitCode(read, actionsSuccessKinds);
+      return contractExitCode(actionRestartHoldReadContract, read);
     }
     const expectedVersion = integer(current.version);
     if (expectedVersion === undefined) return malformed(runtime);
     return yield* simple(
       runtime,
       connection,
-      held ? ACTION_RESTART_HOLD_SET_OPERATION : ACTION_RESTART_HOLD_CLEAR_OPERATION,
+      held ? actionRestartHoldSetContract : actionRestartHoldClearContract,
       { expectedVersion },
-      actionsSuccessKinds,
     );
   });
 
@@ -152,44 +140,25 @@ export const runActionsCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'actions-list':
-      return simple(
-        runtime,
-        connection,
-        ACTION_LIST_OPERATION,
-        {
-          ...(command.states === undefined ? {} : { states: command.states }),
-          ...(command.limit === undefined ? {} : { limit: command.limit }),
-          ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
-        },
-        actionsSuccessKinds,
-      );
+      return simple(runtime, connection, actionListContract, {
+        ...(command.states === undefined ? {} : { states: command.states }),
+        ...(command.limit === undefined ? {} : { limit: command.limit }),
+        ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+      });
     case 'actions-show':
-      return simple(
-        runtime,
-        connection,
-        ACTION_READ_OPERATION,
-        { actionId: command.actionId },
-        actionsSuccessKinds,
-      );
+      return simple(runtime, connection, actionReadContract, { actionId: command.actionId });
     case 'actions-cancel': {
       const identity = durableIdentity('action-cancel');
       return simple(
         runtime,
         connection,
-        ACTION_CANCEL_OPERATION,
+        actionCancelContract,
         { ...identity, actionId: command.actionId },
-        actionsSuccessKinds,
         identity,
       );
     }
     case 'restart-hold-show':
-      return simple(
-        runtime,
-        connection,
-        ACTION_RESTART_HOLD_READ_OPERATION,
-        {},
-        actionsSuccessKinds,
-      );
+      return simple(runtime, connection, actionRestartHoldReadContract, {});
     case 'restart-hold-set':
       return setRestartHold(command.held, runtime, connection);
   }

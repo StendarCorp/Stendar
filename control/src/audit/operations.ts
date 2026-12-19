@@ -11,6 +11,7 @@ import {
   outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  type OperationContract,
 } from '../contracts/operation-contract.js';
 import {
   AUDIT_EXPORT_OPERATION,
@@ -133,6 +134,29 @@ const principalBinding = (
         workspaceId: principal.workspaceId,
       };
 
+export const auditReadContract = {
+  operationId: OperationIdSchema.parse(AUDIT_READ_OPERATION),
+  owner: 'control.audit',
+  contractVersion: 2,
+  description: 'Read disclosed audit records for the verified principal',
+  input: z
+    .object({
+      cursor: z.string().min(1).max(2048).optional(),
+      limit: z.number().int().min(1).max(50),
+    })
+    .strict(),
+  output: readOutputSchema,
+  sharedEnvelopeRevisions: ['operation-reference.v1', 'pagination.v1'],
+  compatibility: { kind: 'exact' },
+  execution: { kind: 'immediate' },
+  resultOutcomes: outcomesByAcceptedFlag('rejected'),
+  stateEffect: { kind: 'read' },
+  authorityEffect: { kind: 'neither' },
+  access: readAccess('any', 'verified', 'audit.read.scoped', [AUDIT_READ_SCOPE]),
+  lifecycle: immediateLifecycle('opaque-cursor'),
+  capabilityFamily: 'audit',
+} satisfies OperationContract;
+
 export interface AuditReadOperationDependencies {
   readonly service: AuditService;
   readonly cursorKey: Uint8Array;
@@ -149,28 +173,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
     key: dependencies.cursorKey,
   });
   return defineOperation({
-    contract: {
-      operationId: OperationIdSchema.parse(AUDIT_READ_OPERATION),
-      owner: 'control.audit',
-      contractVersion: 2,
-      description: 'Read disclosed audit records for the verified principal',
-      input: z
-        .object({
-          cursor: z.string().min(1).max(2048).optional(),
-          limit: z.number().int().min(1).max(50),
-        })
-        .strict(),
-      output: readOutputSchema,
-      sharedEnvelopeRevisions: ['operation-reference.v1', 'pagination.v1'],
-      compatibility: { kind: 'exact' },
-      execution: { kind: 'immediate' },
-      resultOutcomes: outcomesByAcceptedFlag('rejected'),
-      stateEffect: { kind: 'read' },
-      authorityEffect: { kind: 'neither' },
-      access: readAccess('any', 'verified', 'audit.read.scoped', [AUDIT_READ_SCOPE]),
-      lifecycle: immediateLifecycle('opaque-cursor'),
-      capabilityFamily: 'audit',
-    },
+    contract: auditReadContract,
     handler: async (input, context) => {
       const parsedPrincipal = VerifiedPrincipalContextSchema.safeParse(context);
       if (!parsedPrincipal.success) return rejectedRead();
@@ -239,46 +242,48 @@ const verificationBreakSchema = z
   })
   .strict();
 
+export const auditVerifyContract = {
+  operationId: OperationIdSchema.parse(AUDIT_VERIFY_OPERATION),
+  owner: 'control.audit',
+  contractVersion: 1,
+  description: 'Verify the audit chain and return safe references only',
+  input: z.object({}).strict(),
+  output: z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('verified'),
+        ok: z.literal(true),
+        checkedRecords: z.number().int().nonnegative(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('broken'),
+        ok: z.literal(false),
+        checkedRecords: z.number().int().nonnegative(),
+        firstBreak: verificationBreakSchema,
+      })
+      .strict(),
+    z.object({ kind: z.literal('verification-unavailable') }).strict(),
+  ]),
+  sharedEnvelopeRevisions: ['operation-reference.v1'],
+  compatibility: { kind: 'exact' },
+  execution: { kind: 'immediate' },
+  resultOutcomes: outcomesByKind({
+    verified: 'succeeded' as const,
+    broken: 'succeeded' as const,
+    'verification-unavailable': 'refused' as const,
+  }),
+  stateEffect: { kind: 'read' },
+  authorityEffect: { kind: 'neither' },
+  access: readAccess('any', 'verified', 'audit.verify.result', [AUDIT_VERIFY_SCOPE]),
+  lifecycle: immediateLifecycle('not-applicable'),
+  capabilityFamily: 'audit',
+} satisfies OperationContract;
+
 export const makeAuditVerifyOperation = (dependencies: { readonly service: AuditService }) =>
   defineOperation({
-    contract: {
-      operationId: OperationIdSchema.parse(AUDIT_VERIFY_OPERATION),
-      owner: 'control.audit',
-      contractVersion: 1,
-      description: 'Verify the audit chain and return safe references only',
-      input: z.object({}).strict(),
-      output: z.discriminatedUnion('kind', [
-        z
-          .object({
-            kind: z.literal('verified'),
-            ok: z.literal(true),
-            checkedRecords: z.number().int().nonnegative(),
-          })
-          .strict(),
-        z
-          .object({
-            kind: z.literal('broken'),
-            ok: z.literal(false),
-            checkedRecords: z.number().int().nonnegative(),
-            firstBreak: verificationBreakSchema,
-          })
-          .strict(),
-        z.object({ kind: z.literal('verification-unavailable') }).strict(),
-      ]),
-      sharedEnvelopeRevisions: ['operation-reference.v1'],
-      compatibility: { kind: 'exact' },
-      execution: { kind: 'immediate' },
-      resultOutcomes: outcomesByKind({
-        verified: 'succeeded' as const,
-        broken: 'succeeded' as const,
-        'verification-unavailable': 'refused' as const,
-      }),
-      stateEffect: { kind: 'read' },
-      authorityEffect: { kind: 'neither' },
-      access: readAccess('any', 'verified', 'audit.verify.result', [AUDIT_VERIFY_SCOPE]),
-      lifecycle: immediateLifecycle('not-applicable'),
-      capabilityFamily: 'audit',
-    },
+    contract: auditVerifyContract,
     handler: async () => {
       try {
         const result = await Effect.runPromise(dependencies.service.verify());
@@ -308,6 +313,44 @@ export const makeAuditVerifyOperation = (dependencies: { readonly service: Audit
     },
   });
 
+export const auditExportContract = {
+  operationId: OperationIdSchema.parse(AUDIT_EXPORT_OPERATION),
+  owner: 'control.audit',
+  contractVersion: 2,
+  description: 'Write a signed audit export and return file references',
+  input: z.object({}).strict(),
+  output: z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('exported'),
+        exportFileReference: identifier,
+        digest,
+        byteCount: z.number().int().nonnegative(),
+        manifestReference: identifier,
+        publicKeyReference: identifier,
+        recordCount: z.number().int().positive(),
+        withheldRecords: z.number().int().nonnegative(),
+      })
+      .strict(),
+    z.object({ kind: z.literal('export-failed') }).strict(),
+  ]),
+  sharedEnvelopeRevisions: ['operation-reference.v1'],
+  compatibility: { kind: 'exact' },
+  execution: { kind: 'immediate' },
+  resultOutcomes: outcomesByKind({
+    exported: 'succeeded' as const,
+    'export-failed': 'refused' as const,
+  }),
+  stateEffect: { kind: 'mutation' },
+  authorityEffect: { kind: 'neither' },
+  access: readAccess('human', 'human-session', 'audit.export.reference'),
+  lifecycle: {
+    ...immediateLifecycle('not-applicable'),
+    freshness: { kind: 'not-applicable' },
+  },
+  capabilityFamily: 'audit',
+} satisfies OperationContract;
+
 export interface AuditExportOperationDependencies {
   readonly service: AuditService;
   readonly now: () => number;
@@ -319,43 +362,7 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
     throw new TypeError('audit export requires a state lineage');
   }
   return defineOperation({
-    contract: {
-      operationId: OperationIdSchema.parse(AUDIT_EXPORT_OPERATION),
-      owner: 'control.audit',
-      contractVersion: 2,
-      description: 'Write a signed audit export and return file references',
-      input: z.object({}).strict(),
-      output: z.discriminatedUnion('kind', [
-        z
-          .object({
-            kind: z.literal('exported'),
-            exportFileReference: identifier,
-            digest,
-            byteCount: z.number().int().nonnegative(),
-            manifestReference: identifier,
-            publicKeyReference: identifier,
-            recordCount: z.number().int().positive(),
-            withheldRecords: z.number().int().nonnegative(),
-          })
-          .strict(),
-        z.object({ kind: z.literal('export-failed') }).strict(),
-      ]),
-      sharedEnvelopeRevisions: ['operation-reference.v1'],
-      compatibility: { kind: 'exact' },
-      execution: { kind: 'immediate' },
-      resultOutcomes: outcomesByKind({
-        exported: 'succeeded' as const,
-        'export-failed': 'refused' as const,
-      }),
-      stateEffect: { kind: 'mutation' },
-      authorityEffect: { kind: 'neither' },
-      access: readAccess('human', 'human-session', 'audit.export.reference'),
-      lifecycle: {
-        ...immediateLifecycle('not-applicable'),
-        freshness: { kind: 'not-applicable' },
-      },
-      capabilityFamily: 'audit',
-    },
+    contract: auditExportContract,
     handler: async (_input, context) => {
       const parsedPrincipal = VerifiedPrincipalContextSchema.safeParse(context);
       if (!parsedPrincipal.success || parsedPrincipal.data.kind !== 'human-session') {

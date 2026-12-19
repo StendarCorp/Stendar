@@ -4,7 +4,6 @@ import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
   AGENT_CARD_APPROVALS_LIST_OPERATION,
   AGENT_CARD_APPROVALS_MAXIMUM_MILLISECONDS,
-  AGENT_CARD_APPROVALS_SET_OPERATION,
   type AgentCardApprovals,
   type AgentCardApprovalsEntry,
   type AgentCardApprovalsListed,
@@ -30,9 +29,11 @@ import {
   holdsCardScope,
 } from '@stendar/control/authority/proposals';
 import { Effect } from 'effect';
+import { agentCardApprovalsSetContract } from '@stendar/control/authority/financial-operations';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedOutput,
@@ -344,7 +345,7 @@ const warnThenSet = (
     const answer = yield* changeState(
       connection,
       succeededOrReported,
-      AGENT_CARD_APPROVALS_SET_OPERATION,
+      agentCardApprovalsSetContract.operationId,
       {
         credentialId: input.credentialId,
         approvals: input.request,
@@ -808,7 +809,5 @@ export const runAgentCardApprovalsCommand = (
     if (sent.kind === 'unreadable') return malformed(runtime);
     output(runtime, sent.answer);
     runtime.stderr.write(`${setOutcomeLine(command.credentialId, subject, sent.result)}\n`);
-    return sent.result.kind === 'set'
-      ? integrationExitCodes.success
-      : integrationExitCodes.rejection;
+    return contractExitCode(agentCardApprovalsSetContract, sent.answer);
   });

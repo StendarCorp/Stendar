@@ -17,6 +17,7 @@ import {
   type CuratedConnection,
   type CuratedOutput,
   durationMilliseconds,
+  issuedCredentialDecision,
   malformed,
   output,
   record,
@@ -677,10 +678,10 @@ const issueUnderLock = (
       });
     }
     if (acceptance.kind === 'refused-by-human') return acceptance.exitCode;
-    const decided = record(acceptance.decision);
-    const credentialId = text(decided?.credentialId);
-    if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
-    if (decided.kind !== 'decided' || credentialId === undefined) return refused(runtime, decided);
+    const issued = issuedCredentialDecision(acceptance);
+    if (issued.kind === 'malformed') return malformed(runtime);
+    if (issued.kind === 'refused') return refused(runtime, issued.result);
+    const { credentialId } = issued;
     const secret = secretFor(yield* revealIssuanceSecret(connection, credentialId), credentialId);
     if (secret === undefined) {
       return failure(runtime, {
