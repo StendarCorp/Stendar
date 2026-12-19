@@ -104,7 +104,7 @@ A step that needs the login passphrase, the unlock passphrase, or a key ends wit
 | `0`       | Doctor read the daemon's parts, and no part needs action.         |
 | `5`       | A part needs action, or doctor could not read the daemon's parts. |
 
-With exit code `0`, stdout prints the report alone. With exit code `5`, stdout prints it as the `result` of the `{"requestId", "result"}` envelope. Doctor does not use exit code `3`, which other CLI commands use for a protocol error. An unknown option prints `error: unknown option.` and exits `1` before doctor runs any check.
+With exit code `0`, stdout prints the report alone. With exit code `5`, stdout prints it as the `result` of the `{"requestId", "result"}` envelope. Doctor does not use exit code `3`, which other CLI commands use for a protocol error. An unknown option prints `error: unknown option.` and the command that lists doctor's options, `stendar doctor --help`, and exits `1` before doctor runs any check.
 
 Doctor exits `5` whenever the daemon is down, even when you stopped it on purpose, because it cannot read the daemon's parts. When the daemon starts after a reboot, or when the system clock changed while the daemon was stopped, the clock needs about one minute to stabilize. Logins are refused until then, so doctor reports `login_refused` and exits `5`. Run it again after a minute.
 

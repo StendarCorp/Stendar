@@ -7,7 +7,7 @@ sidebar:
 
 This page lists what the `stendar` command does, from setup to the audit log, and how it behaves at a prompt or when an answer is lost. You need Stendar installed. Follow the [quick start](/getting-started/) to install it. A user install links the command into `~/.local/bin`. A system install links it into `/usr/local/bin`.
 
-Use `--help` with any command to see its options. Replace values in angle brackets with your own values before running example commands.
+Use `--help` with any command to see its options. A mistyped option or command prints `error: unknown option.` or `error: unknown command.`, the closest name the command accepts when one is close, and the `--help` command that lists the rest. The error never repeats what you typed, so a value written after `=` stays off the screen. Replace values in angle brackets with your own values before running example commands.
 
 ```bash
 stendar --help
