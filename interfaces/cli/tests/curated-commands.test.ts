@@ -1650,6 +1650,15 @@ describe('curated command presentation', () => {
   it.each([
     ['a visible read without its request', { kind: 'visible', prompt: null, sameTerms: null }],
     ['a read without a kind', { request: { id: 'ccr_x' } }],
+    ['a read with a kind the read contract does not declare', { kind: 'withdrawn' }],
+    [
+      'an unknown read with a field the read output does not allow',
+      { kind: 'unknown', id: 'ccr_x' },
+    ],
+    [
+      'an invocation rejection missing its required fields',
+      { kind: 'invocation-rejected', code: 'INPUT_INVALID' },
+    ],
   ])('requests decide reports a malformed response and decides nothing on %s', async (_, read) => {
     const invoked: string[] = [];
     const invoke = vi.fn(async (operationId: string) => {
@@ -1672,6 +1681,9 @@ describe('curated command presentation', () => {
 
     expect(code).toBe(3);
     expect(invoked).toEqual(['authority.control-change.read']);
+    expect(JSON.parse(result.stdout.value())).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
   });
 
   it.each<readonly [string, unknown]>([
@@ -1735,6 +1747,15 @@ describe('curated command presentation', () => {
   it.each([
     ['a visible read without its request', { kind: 'visible', prompt: null, sameTerms: null }],
     ['a read without a kind', { request: { id: 'ccr_x' } }],
+    ['a read with a kind the read contract does not declare', { kind: 'withdrawn' }],
+    [
+      'an unknown read with a field the read output does not allow',
+      { kind: 'unknown', id: 'ccr_x' },
+    ],
+    [
+      'an invocation rejection missing its required fields',
+      { kind: 'invocation-rejected', code: 'INPUT_INVALID' },
+    ],
   ])(
     'requests decide reports a malformed response and decides nothing on %s at the second read',
     async (_, read) => {
@@ -1755,6 +1776,9 @@ describe('curated command presentation', () => {
 
       expect(code).toBe(3);
       expect(invoked).toEqual(['authority.control-change.read', 'authority.control-change.read']);
+      expect(JSON.parse(result.stdout.value())).toEqual(
+        failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      );
     },
   );
 

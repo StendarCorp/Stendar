@@ -339,6 +339,19 @@ const carriesClassifyingField = (contract: OutcomeContract, answer: RecordValue)
   }
 };
 
+export const validatedRefusal = (
+  contract: Pick<OperationContract, 'operationId' | 'resultOutcomes' | 'output'>,
+  value: unknown,
+): boolean => {
+  const answer = record(value);
+  if (answer === undefined) return false;
+  if (runtimeRefusal(answer, contract.operationId) !== undefined) return true;
+  const parsed = contract.output.safeParse(answer);
+  return (
+    parsed.success && invocationOutcome(contract.resultOutcomes, parsed.data).kind === 'refused'
+  );
+};
+
 export const contractExitCode = (contract: OutcomeContract, value: unknown): number => {
   const answer = record(value);
   if (answer === undefined) return integrationExitCodes.protocolError;

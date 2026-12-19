@@ -192,6 +192,7 @@ import {
   containsSecretField,
   contractExitCode,
   type CuratedOutput,
+  validatedRefusal,
   createAndAcceptControlChange,
   type CuratedBinder,
   type ReadConnection,
@@ -2185,10 +2186,9 @@ const capabilityControlsRequestClosure = (
 
 const unusableRequestRead = (runtime: CuratedOutput, answer: unknown): number => {
   if (containsSecretField(answer)) return malformed(runtime);
-  const exitCode = contractExitCode(controlChangeRequestContracts.read, answer);
-  if (exitCode !== integrationExitCodes.rejection) return malformed(runtime);
+  if (!validatedRefusal(controlChangeRequestContracts.read, answer)) return malformed(runtime);
   output(runtime, answer);
-  return exitCode;
+  return integrationExitCodes.rejection;
 };
 
 const requestsDecide = (
