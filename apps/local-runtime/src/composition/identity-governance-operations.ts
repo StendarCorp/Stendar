@@ -3,6 +3,7 @@ import { Effect } from 'effect';
 import type { ClientProtocolCredential } from '@stendar/client-protocol';
 import type { PeerAccount } from '../adapters/peer-uid.js';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
+import { readApprovalsAdministrator } from '@stendar/control/authority/assembly';
 import {
   makeAuditExportOperation,
   makeAuditReadOperation,
@@ -579,6 +580,13 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
               const candidacy = ownerSelectionCandidacy(context, input.access, member);
               if (candidacy.kind === 'refused') {
                 return { kind: 'rejected', reason: candidacy.reason } as const;
+              }
+              const administrator = readApprovalsAdministrator(context, input.access);
+              if (administrator.kind === 'split') {
+                return { kind: 'rejected', reason: 'approvals-administrator-split' } as const;
+              }
+              if (administrator.kind === 'one' && administrator.memberId !== String(member)) {
+                return { kind: 'rejected', reason: 'not-approvals-administrator' } as const;
               }
               const code = useRecoveryCodeForOwnerSelection(context, {
                 access: input.access,

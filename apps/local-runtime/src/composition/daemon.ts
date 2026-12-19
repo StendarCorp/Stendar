@@ -78,7 +78,10 @@ import {
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
-import { createAuthorityOwner } from '@stendar/control/authority/assembly';
+import {
+  createAuthorityOwner,
+  readApprovalsAdministrator,
+} from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
   CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
@@ -254,6 +257,7 @@ import {
   observeLifecycleTime,
 } from './lifecycle-activation.js';
 import { makeDoctorPartSources } from './doctor-part-sources.js';
+import type { DoctorOwnership } from './doctor-owner-part.js';
 import { reconcileInstallationIdentity } from './installation-identity.js';
 import {
   createIdentityGovernanceSurface,
@@ -1785,7 +1789,16 @@ export const productionDaemon = (
       sources: makeDoctorPartSources({
         readEnrollmentState: () => sessionsForAuthority.enrollment.readState(),
         readOwnership: () =>
-          resource.read((context) => Effect.sync(() => readOwnership(context, access))),
+          resource.read((context) =>
+            Effect.sync((): DoctorOwnership => {
+              const ownership = readOwnership(context, access);
+              return ownership.kind === 'unresolved' &&
+                ownership.reason === 'no-owner-recorded' &&
+                readApprovalsAdministrator(context, access).kind === 'split'
+                ? { kind: 'unresolved', reason: 'approvals-administrator-split' }
+                : ownership;
+            }),
+          ),
         activations: capabilityActivations,
         readCurrentConnections: connectionPrograms.reads.listCurrent,
         countWaitingConnectionRequests: connectionPrograms.requests.countWaiting,

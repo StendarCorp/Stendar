@@ -2,8 +2,12 @@ import type { DoctorPartSource } from '@stendar/control/doctor';
 import type { Ownership } from '@stendar/control/identity/owner/assembly';
 import { Effect } from 'effect';
 
+export type DoctorOwnership =
+  | Ownership
+  | { readonly kind: 'unresolved'; readonly reason: 'approvals-administrator-split' };
+
 export const makeDoctorOwnerPart = (input: {
-  readonly readOwnership: () => Effect.Effect<Ownership, unknown>;
+  readonly readOwnership: () => Effect.Effect<DoctorOwnership, unknown>;
 }): DoctorPartSource => ({
   rows: [
     {

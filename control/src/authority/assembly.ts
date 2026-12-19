@@ -155,6 +155,34 @@ const requireManager = (
   }
 };
 
+export type ApprovalsAdministrator =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'one'; readonly memberId: string }
+  | { readonly kind: 'split'; readonly memberIds: readonly string[] };
+
+export const readApprovalsAdministrator = (
+  context: TransactionContext,
+  access: Pick<AuthorityPersistenceAccess, 'queryRows'>,
+): ApprovalsAdministrator => {
+  const holders = access
+    .queryRows(
+      context,
+      "SELECT human_id FROM stendar_authority_grants WHERE permission = ? AND scope = 'global' AND revoked_at IS NULL",
+      [APPROVAL_ROUTING_MANAGE],
+    )
+    .map((row) => String(row.human_id));
+  const primaries = access
+    .queryRows(
+      context,
+      'SELECT revisions.primary_human_id FROM stendar_authority_active_routes AS active JOIN stendar_authority_route_revisions AS revisions ON revisions.selector_key = active.selector_key AND revisions.revision = active.revision WHERE revisions.primary_human_id IS NOT NULL',
+    )
+    .map((row) => String(row.primary_human_id));
+  const named = [...new Set([...holders, ...primaries])].sort();
+  if (named.length === 0) return { kind: 'none' };
+  if (named.length === 1 && holders.length <= 1) return { kind: 'one', memberId: named[0]! };
+  return { kind: 'split', memberIds: named };
+};
+
 export const holdsApprovalRoutingGrant = (
   context: TransactionContext,
   access: AuthorityPersistenceAccess,

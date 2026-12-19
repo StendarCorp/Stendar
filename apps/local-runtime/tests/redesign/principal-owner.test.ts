@@ -5,6 +5,8 @@ import { TestClock } from 'effect/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { OWNER_SELECT_METHOD, ownerSelectionPayload } from '@stendar/control/identity';
+import { interpretRouteSelector } from '@stendar/control/authority';
+import { DOCTOR_READ_OPERATION } from '@stendar/control/doctor';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import {
   authenticatorRecoveryCommitment,
@@ -251,7 +253,10 @@ const tableContents = (layout: CompositionLayout) =>
       .map((name) => [name, readRows(layout, `SELECT * FROM ${name} ORDER BY rowid`)]),
   );
 
-const installationBeforeOwners = async (humans: readonly SeededHuman[]) => {
+const installationBeforeOwners = async (
+  humans: readonly SeededHuman[],
+  ...edits: readonly ((database: Database.Database) => void)[]
+) => {
   const layout = temporaryLayout();
   const resolved = resolveDaemonLayout({ platform: process.platform, env: layout.env });
   if (resolved.kind !== 'located') throw new Error('expected the daemon to locate the layout');
@@ -267,6 +272,7 @@ const installationBeforeOwners = async (humans: readonly SeededHuman[]) => {
         .prepare("INSERT INTO stendar_identity_workspaces (id, state) VALUES ('default', 'open')")
         .run();
       for (const human of humans) insertHuman(database, human);
+      for (const edit of edits) edit(database);
     })();
   } finally {
     database.close();
@@ -373,6 +379,80 @@ const codesSpent = (layout: CompositionLayout) =>
     layout,
     'SELECT COUNT(*) AS count FROM stendar_identity_recovery_codes WHERE consumed = 1',
   )[0]?.count;
+
+const endSession = async (daemon: Parameters<typeof invokeOperation>[0], human: Human) => {
+  const payload = Buffer.from('{}');
+  const proof = proofFor({
+    privateKey: human.privateKey,
+    session: human.session,
+    payload,
+    requestId: `session-end-${String(Date.now())}`,
+    methodId: 'identity.session.end',
+  });
+  const { use, signature, ...fields } = proof;
+  const body = {
+    method: 'identity.session.end',
+    payload: {
+      payload: payload.toString('base64url'),
+      proof: {
+        ...fields,
+        methodId: use.kind === 'method' ? use.methodId : '',
+        signature: Buffer.from(signature).toString('base64url'),
+      },
+    },
+  } as const;
+  const answer = await authedClient(
+    daemon,
+    human.privateKey,
+    human.session,
+    Buffer.from(JSON.stringify(body)),
+    `session-end-envelope-${String(Date.now())}`,
+  ).ceremony(body);
+  return recordOf(answer.payload);
+};
+
+const globalSelector = interpretRouteSelector({ kind: 'global' });
+
+const withApprovals =
+  (input: { readonly grantHolder: string; readonly routePrimary: string }) =>
+  (database: Database.Database) => {
+    if (globalSelector.kind !== 'supported') throw new Error('expected the global selector');
+    database
+      .prepare(
+        "INSERT INTO stendar_authority_grants (id, human_id, permission, scope, created_by_kind, revoked_at) VALUES (?, ?, 'approval_routing:manage', 'global', 'initial_enrollment', NULL)",
+      )
+      .run(`grt_${randomBytes(16).toString('hex')}`, input.grantHolder);
+    database
+      .prepare(
+        "INSERT INTO stendar_authority_route_revisions (selector_key, revision, selector_json, mutation, primary_human_id, fallback_human_id, fallback_delay_ms, actor_human_id, challenge_id) VALUES (?, 1, ?, 'replace', ?, NULL, NULL, ?, ?)",
+      )
+      .run(
+        globalSelector.selectorKey,
+        JSON.stringify(globalSelector.canonical),
+        input.routePrimary,
+        input.grantHolder,
+        `hch_${randomBytes(16).toString('hex')}`,
+      );
+    database
+      .prepare('INSERT INTO stendar_authority_active_routes (selector_key, revision) VALUES (?, 1)')
+      .run(globalSelector.selectorKey);
+  };
+
+const ownerPartOf = async (daemon: Parameters<typeof invokeOperation>[0], human: Human) => {
+  const report = await invokeOperation(
+    daemon,
+    human.privateKey,
+    human.session,
+    DOCTOR_READ_OPERATION,
+    {},
+    `doctor-${String(Date.now())}`,
+  );
+  const parts = outputOf(report)?.parts;
+  return (Array.isArray(parts) ? parts : [])
+    .map((part) => recordOf(part))
+    .filter((part) => part?.kind === 'owner')
+    .map((part) => ({ cause: part?.cause, state: part?.state }));
+};
 
 describe('installation owner', () => {
   it('records exactly one owner and one passphrase association at setup, keeps their IDs across a restart, and a second setup takes nothing', async () => {
@@ -752,4 +832,103 @@ describe('installation owner', () => {
     expect(ownerRows(layout)).toEqual([]);
     await daemon.stop();
   }, 180_000);
+
+  it('refuses a grant from a session that has ended or a member deactivated after logging in, leaving the hold and the owner as they were', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout });
+    const owner = await authenticateHuman(daemon, 'global');
+    const set = await changeHold(
+      daemon,
+      owner,
+      ACTION_RESTART_HOLD_SET_OPERATION,
+      await holdVersion(daemon, owner),
+    );
+    expect(outputOf(set)?.kind).toBe('set');
+    const version = await holdVersion(daemon, owner);
+    const owners = ownerRows(layout);
+
+    const ended = await loginHuman(daemon, owner.humanId);
+    expect(await endSession(daemon, ended)).toMatchObject({ kind: 'ended' });
+    await expect(
+      changeHold(daemon, ended, ACTION_RESTART_HOLD_CLEAR_OPERATION, version),
+    ).rejects.toThrow(/authentication was rejected/u);
+
+    const deactivated = await loginHuman(daemon, owner.humanId);
+    const database = new Database(databasePath(layout), { fileMustExist: true });
+    try {
+      database
+        .prepare(
+          "UPDATE stendar_identity_humans SET authority_state = 'inactive', authority_epoch = authority_epoch + 1 WHERE id = ?",
+        )
+        .run(owner.humanId);
+    } finally {
+      database.close();
+    }
+    await expect(
+      changeHold(daemon, deactivated, ACTION_RESTART_HOLD_CLEAR_OPERATION, version),
+    ).rejects.toThrow(/authentication was rejected/u);
+    expect(readRows(layout, 'SELECT held, version FROM stendar_actions_restart_hold')).toEqual([
+      { held: 1, version },
+    ]);
+    expect(ownerRows(layout)).toEqual(owners);
+    await daemon.stop();
+  }, 180_000);
+
+  it('lets only the approvals administrator select themselves as owner, and refuses everyone when the routing grant and the route name different members', async () => {
+    const members = [
+      { id: 'hum_first', displayName: 'Same name' },
+      { id: 'hum_second', displayName: 'Same name' },
+    ];
+    const firstCodes = [10, 11, 12, 13, 14, 15, 16, 17].map(recoveryCode);
+    const secondCodes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
+
+    const split = await installationBeforeOwners(
+      members,
+      withApprovals({ grantHolder: 'hum_first', routePrimary: 'hum_second' }),
+    );
+    seedRecoveryCodes(split, 'hum_first', firstCodes);
+    seedRecoveryCodes(split, 'hum_second', secondCodes);
+    const splitDaemon = await startSettledDaemon(split);
+    const holder = await loginHuman(splitDaemon, 'hum_first');
+    const primary = await loginHuman(splitDaemon, 'hum_second');
+    expect(await ownerPartOf(splitDaemon, holder)).toEqual([
+      { cause: 'owner_unreachable', state: 'approvals-administrator-split' },
+    ]);
+    expect(await selectOwner(splitDaemon, holder, firstCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'approvals-administrator-split',
+    });
+    expect(await selectOwner(splitDaemon, primary, secondCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'approvals-administrator-split',
+    });
+    expect(codesSpent(split)).toBe(0);
+    expect(ownerRows(split)).toEqual([]);
+    await splitDaemon.stop();
+
+    const agreed = await installationBeforeOwners(
+      members,
+      withApprovals({ grantHolder: 'hum_first', routePrimary: 'hum_first' }),
+    );
+    seedRecoveryCodes(agreed, 'hum_first', firstCodes);
+    seedRecoveryCodes(agreed, 'hum_second', secondCodes);
+    const daemon = await startSettledDaemon(agreed);
+    const administrator = await loginHuman(daemon, 'hum_first');
+    const other = await loginHuman(daemon, 'hum_second');
+    expect(await ownerPartOf(daemon, administrator)).toEqual([
+      { cause: 'owner_unresolved', state: 'no-owner-recorded' },
+    ]);
+    expect(await selectOwner(daemon, other, secondCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'not-approvals-administrator',
+    });
+    expect(codesSpent(agreed)).toBe(0);
+    expect(await selectOwner(daemon, administrator, firstCodes[0])).toMatchObject({
+      kind: 'selected',
+      ownerId: 'hum_first',
+    });
+    expect(ownerRows(agreed)).toEqual([{ principal_id: 'hum_first', established_by: 'selection' }]);
+    expect(codesSpent(agreed)).toBe(1);
+    await daemon.stop();
+  }, 240_000);
 });

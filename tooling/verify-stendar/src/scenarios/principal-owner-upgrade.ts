@@ -439,10 +439,15 @@ async function conflictingEvidence(
   if (!(await prepared.revokedProbe())) unresolved.push('the revoked credential worked again');
 
   const selection: string[] = [];
-  const noCodes = await selectOwner(context, prepared.codes[1]!, second);
-  context.writeEvidence('61-owner-upgrade-select-no-codes.json', evidence(noCodes));
-  if (refusalOf(noCodes) !== 'no-recovery-codes') {
-    selection.push(`a member without codes got ${refusalOf(noCodes)}`);
+  const notAdministrator = await selectOwner(context, prepared.codes[1]!, second);
+  context.writeEvidence(
+    '61-owner-upgrade-select-not-administrator.json',
+    evidence(notAdministrator),
+  );
+  if (refusalOf(notAdministrator) !== 'not-approvals-administrator') {
+    selection.push(
+      `a member who does not manage approval routes got ${refusalOf(notAdministrator)}`,
+    );
   }
   const wrong = await selectOwner(context, unknownRecoveryCode());
   context.writeEvidence('62-owner-upgrade-select-wrong-code.json', evidence(wrong));
@@ -529,7 +534,7 @@ export const principalOwnerUpgradeScenario: ScenarioModule = {
     '58-owner-upgrade-duplicate-doctor.json',
     '59-owner-upgrade-duplicate-grant.json',
     '60-owner-upgrade-duplicate-hold.json',
-    '61-owner-upgrade-select-no-codes.json',
+    '61-owner-upgrade-select-not-administrator.json',
     '62-owner-upgrade-select-wrong-code.json',
     '63-owner-upgrade-select.json',
     '64-owner-upgrade-restart-doctor.json',

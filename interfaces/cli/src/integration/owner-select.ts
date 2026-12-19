@@ -21,6 +21,10 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
     'Too many recovery code attempts in the last hour. Wait, then run `stendar owner select` again.',
   'malformed-code': 'The recovery code is not in the form `stendar recovery-codes` shows.',
   'clock-uncertain': 'The daemon cannot trust its clock yet. Wait a minute, then try again.',
+  'not-approvals-administrator':
+    'Only the member who manages approval routes can become the owner. Run `stendar routes list` to see who that is.',
+  'approvals-administrator-split':
+    'The approval routes and the right to manage them name different members, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   caller:
     'The selection did not come from the logged-in session it names. Run `stendar owner select` again.',
 };

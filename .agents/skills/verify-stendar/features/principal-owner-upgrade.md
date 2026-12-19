@@ -8,7 +8,7 @@ An installation set up before owners were recorded gets its owner when the daemo
 - A member missing from the default workspace leaves ownership unresolved, with no implicit promotion, and can't select themselves
 - A second member with the same display name leaves ownership unresolved
 - The restart hold and a revoked agent credential stay as they were through every upgrade
-- `stendar owner select --code-fd <fd>` refuses a member without recovery codes and a wrong code, accepts an unused code for the member who logged in, uses up exactly that code, and refuses a second selection
+- `stendar owner select --code-fd <fd>` refuses a member who doesn't manage approval routes and a wrong code, accepts an unused code from the member who does, uses up exactly that code, and refuses a second selection
 - The selected owner survives a restart, keeps the same unused codes, and can grant
 
 ## How to get to it (user POV)
@@ -36,14 +36,14 @@ The feature passes when all of these hold:
 - After the known-assignment upgrade, Doctor's `owner` part reports `owner_confirmed`, the restart hold is still on, the revoked credential is still refused, and the owner can turn the hold off.
 - After the missing-evidence and conflicting-evidence upgrades, Doctor reports `owner_unresolved` with `no-owner-recorded`, `stendar restart-hold set --off` fails, the hold stays on, and the revoked credential is still refused.
 - In the missing-evidence phase, the member's selection is refused with `not-eligible` and `stendar recovery-codes show` reports the same unused codes before and after.
-- `stendar owner select` refuses the copied member with `no-recovery-codes` and a code from no set with `wrong-code`, accepts the first member's unused code and names that member as the owner, then refuses another selection with `owner-already-recorded`. Exactly one code is used up.
+- `stendar owner select` refuses the copied member, who doesn't manage approval routes, with `not-approvals-administrator` and a code from no set with `wrong-code`, accepts the first member's unused code and names that member as the owner, then refuses another selection with `owner-already-recorded`. Exactly one code is used up.
 - After a restart, Doctor reports `owner_confirmed`, the hold is still on, another selection is refused with `owner-already-recorded`, the unused codes are unchanged, the selected owner turns the hold off and it reads as off, and the revoked credential is still refused.
 
 Evidence: `50-owner-upgrade-recovery-codes.json` to `72-owner-upgrade-restart-hold-cleared.json`.
 
 ## Focused coverage
 
-Focused tests in [principal-owner.test.ts](../../../../apps/local-runtime/tests/redesign/principal-owner.test.ts) build the state with the migration units from before the owner units, without the audit record that setup now writes. They check that the upgrade leaves every other row's values unchanged, that a missing passphrase leaves ownership unresolved, and that a consumed recovery code is marked used. They also prove the selection guards: a login older than two minutes, a proof over another code or member, a request sent by another session, the recovery attempt limit and uncertain trusted time are each refused with no code used and no owner recorded.
+Focused tests in [principal-owner.test.ts](../../../../apps/local-runtime/tests/redesign/principal-owner.test.ts) build the state with the migration units from before the owner units, without the audit record that setup now writes. They check that the upgrade leaves every other row's values unchanged, that a missing passphrase leaves ownership unresolved, and that a consumed recovery code is marked used. They also prove the selection guards: a login older than two minutes, a proof over another code or member, a request sent by another session, the recovery attempt limit and uncertain trusted time are each refused with no code used and no owner recorded. Only the approvals administrator can be selected, and when the routing grant and the route name different members Doctor reports `owner_unreachable` and every selection is refused.
 
 ## Gotchas
 
