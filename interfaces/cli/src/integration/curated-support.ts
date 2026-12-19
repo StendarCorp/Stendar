@@ -328,10 +328,14 @@ export const reportOutcomeUnknownEnvelope = (
 
 export type OutcomeContract = Pick<OperationContract, 'operationId' | 'resultOutcomes'>;
 
+const outputInvalidCode = 'OUTPUT_INVALID';
+
 export const contractExitCode = (contract: OutcomeContract, value: unknown): number => {
   if (record(value) === undefined) return integrationExitCodes.protocolError;
-  return invocationOutcome(contract.resultOutcomes, value).kind === 'succeeded'
-    ? integrationExitCodes.success
+  const outcome = invocationOutcome(contract.resultOutcomes, value);
+  if (outcome.kind === 'succeeded') return integrationExitCodes.success;
+  return outcome.code === outputInvalidCode
+    ? integrationExitCodes.protocolError
     : integrationExitCodes.rejection;
 };
 
@@ -836,7 +840,10 @@ export const createAndAcceptControlChange = (
       basis: new CreatedByThisCommand(requestId),
     }).pipe(knowing({ known: { kind: 'created-request', requestId } }));
     if (decision.kind === 'malformed') return { kind: 'malformed' };
-    if (record(decision.answer)?.kind === 'action_stale') {
+    if (
+      decision.contract === controlChangeRequestContracts.accept &&
+      record(decision.answer)?.kind === 'action_stale'
+    ) {
       const accepted = yield* readActiveSameTerms(connection, { requestId, kind: proposedKind });
       if (accepted !== undefined) {
         return {
@@ -1045,11 +1052,13 @@ export const issuedCredentialDecision = (acceptance: {
 }): IssuedCredentialDecision => {
   const decided = record(acceptance.decision);
   if (decided === undefined || decided.kind === 'malformed') return { kind: 'malformed' };
-  if (contractExitCode(acceptance.contract, decided) !== integrationExitCodes.success) {
-    return { kind: 'refused', result: decided };
-  }
+  const exitCode = contractExitCode(acceptance.contract, decided);
+  if (exitCode === integrationExitCodes.protocolError) return { kind: 'malformed' };
+  if (exitCode !== integrationExitCodes.success) return { kind: 'refused', result: decided };
   const credentialId = text(decided.credentialId);
-  return credentialId === undefined ? { kind: 'malformed' } : { kind: 'issued', credentialId };
+  return credentialId === undefined || decided.outcome !== 'accepted'
+    ? { kind: 'malformed' }
+    : { kind: 'issued', credentialId };
 };
 
 type OperationDescribed = Extract<DescribeResult, { readonly kind: 'operation-described' }>;

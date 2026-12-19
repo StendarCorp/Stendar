@@ -462,6 +462,21 @@ describe('stendar credential list exit codes', () => {
     expect(JSON.parse(underName.stdout)).toEqual(answers['credentials-under-name']);
   });
 
+  it.each([
+    ['credentials', { kind: 'credentials', credentials: [{ id: 'not-a-credential' }] }],
+    ['credentials-under-name', { kind: 'credentials-under-name', credentials: [] }],
+  ])(
+    'reports a malformed response when a %s answer breaks the list output schema',
+    async (_, answer) => {
+      const result = await listAnswering(answer);
+
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      );
+    },
+  );
+
   it('exits 2 when the runtime answers with a kind the list contract does not call succeeded', async () => {
     const refusal = { kind: 'forbidden', reason: 'missing scope' };
     const result = await listAnswering(refusal);

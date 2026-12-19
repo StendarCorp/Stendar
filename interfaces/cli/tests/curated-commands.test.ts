@@ -181,6 +181,7 @@ const assignedIssuanceInvoke = (
   invoked: string[],
   reveal: () => Promise<unknown>,
   outcome: 'accepted' | 'rejected' = 'accepted',
+  answers: { readonly begin?: unknown; readonly decision?: unknown } = {},
 ) =>
   vi.fn(async (operationId: string) => {
     invoked.push(operationId);
@@ -208,6 +209,7 @@ const assignedIssuanceInvoke = (
       };
     }
     if (operationId === 'authority.decision.begin') {
+      if ('begin' in answers) return answers.begin;
       return {
         kind: 'begun',
         challengeId: 'challenge-assigned',
@@ -220,6 +222,7 @@ const assignedIssuanceInvoke = (
       operationId === 'authority.decision.accept' ||
       operationId === 'authority.decision.decline'
     ) {
+      if ('decision' in answers) return answers.decision;
       return {
         kind: 'decided',
         outcome,
@@ -1607,6 +1610,31 @@ describe('curated command presentation', () => {
     expect(invoked).toContain('authority.decision.decline');
     expect(invoked).not.toContain('authority.decision.accept');
     expect(invoked).not.toContain('authority.issuance-secret.reveal');
+  });
+
+  it('requests decide --accept reveals nothing and exits 2 when begin answers decided, which the begin contract calls refused', async () => {
+    const invoked: string[] = [];
+    const answer = { kind: 'decided', outcome: 'accepted', credentialId: 'cred_assigned' };
+    const invoke = assignedIssuanceInvoke(invoked, async () => ({ kind: 'unknown' }), 'accepted', {
+      begin: answer,
+    });
+    const result = acceptingRuntime(connection(invoke));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'terminal' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(2);
+    expect(invoked).not.toContain('authority.decision.accept');
+    expect(invoked).not.toContain('authority.issuance-secret.reveal');
+    expect(JSON.parse(result.stdout.value())).toEqual(failureEnvelope(answer));
   });
 
   it.each(['already_revealed', 'expired', 'unknown'])(

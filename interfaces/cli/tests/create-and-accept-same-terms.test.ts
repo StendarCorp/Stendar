@@ -372,6 +372,7 @@ describe.each(grantKindCases)('a create-and-accept command for $kind after begin
   it.each([
     { kind: 'challenge_limit' },
     { kind: 'decided', outcome: 'accepted', credentialId: issuedCredentialId },
+    staleAcceptance,
   ])(
     'reports a begin answered $kind with the exit the begin contract declares and decides nothing',
     async (answer) => {
@@ -409,6 +410,26 @@ describe('credential issue after the acceptance answers', () => {
     expect(result.steps).toEqual(['preview', 'create', 'decide']);
     expect(JSON.parse(result.stdout)).toEqual(matching.objectContaining({ result: stale }));
   });
+
+  it.each([
+    ['carries no kind', { outcome: 'accepted', credentialId: issuedCredentialId }],
+    [
+      'is decided with another outcome',
+      { kind: 'decided', outcome: 'rejected', credentialId: issuedCredentialId },
+    ],
+  ])(
+    'reports a malformed response and reveals nothing when the acceptance %s',
+    async (_, accepted) => {
+      const result = await run(issue, { accepted });
+
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(
+        matching.objectContaining({
+          result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        }),
+      );
+    },
+  );
 
   it('reports a malformed response when a decided acceptance names no credential', async () => {
     const result = await run(issue, {

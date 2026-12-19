@@ -2013,12 +2013,15 @@ const listCredentialsWithCardApprovals = (
     );
     const listed = record(result);
     if (listed === undefined || containsSecretField(result)) return malformed(runtime);
-    if (listed.kind !== 'credentials' || !Array.isArray(listed.credentials)) {
+    const exitCode = contractExitCode(identityCredentialsListContract, result);
+    const parsed = identityCredentialsListContract.output.safeParse(result);
+    if (exitCode === integrationExitCodes.success && !parsed.success) return malformed(runtime);
+    if (!parsed.success || parsed.data.kind !== 'credentials') {
       output(runtime, result);
-      return contractExitCode(identityCredentialsListContract, result);
+      return exitCode;
     }
     const agents = yield* readAgentCardApprovals(connection);
-    const entries: readonly unknown[] = listed.credentials;
+    const entries: readonly unknown[] = parsed.data.credentials;
     const credentials = entries.map((entry) => {
       const credential = record(entry);
       const id = text(credential?.id);
@@ -2043,7 +2046,7 @@ const listCredentialsWithCardApprovals = (
         'Stendar could not read the card approval settings, so card approvals show as not checked. Run stendar credential list again.\n',
       );
     }
-    return contractExitCode(identityCredentialsListContract, result);
+    return exitCode;
   });
 
 const acceptanceKinds: Readonly<Record<ControlChangeKindV2, true>> = {
@@ -2323,15 +2326,18 @@ const requestsDecide = (
     const result = answered.answer;
     const decided = record(result);
     if (decided === undefined || decided.kind === 'malformed') return malformed(runtime);
-    const credentialId = text(decided.credentialId);
-    if (
-      command.outcome === 'accepted' &&
-      proposal?.kind === 'issue_credential' &&
-      decided.kind === 'decided' &&
-      credentialId !== undefined
-    ) {
-      if (!(yield* issuanceSecretShown(runtime, connection, credentialId, command.secretOutput))) {
-        return issuanceSecretLost(runtime, credentialId);
+    if (command.outcome === 'accepted' && proposal?.kind === 'issue_credential') {
+      const issued = issuedCredentialDecision({ contract: answered.contract, decision: result });
+      if (
+        issued.kind === 'issued' &&
+        !(yield* issuanceSecretShown(
+          runtime,
+          connection,
+          issued.credentialId,
+          command.secretOutput,
+        ))
+      ) {
+        return issuanceSecretLost(runtime, issued.credentialId);
       }
     }
     if (containsSecretField(result)) return malformed(runtime);

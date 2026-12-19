@@ -32,6 +32,8 @@ import {
   relayDeviceRevokeContract,
   relayDisableContract,
   relayStatusReadContract,
+  messagingDecisionSettingsChangeContract,
+  messagingDecisionSettingsReduceContract,
 } from '@stendar/control/authority/messaging/operations';
 import {
   MessagingChannelIdSchema,
@@ -69,6 +71,7 @@ import {
   type RelayCommand,
 } from '../src/integration/curated-relay.js';
 import type { OutcomeContract } from '../src/integration/curated-support.js';
+import { decisionSettingsContracts } from '../src/integration/decision-settings.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 const channelId = MessagingChannelIdSchema.parse(`mch_${'5'.repeat(32)}`);
@@ -462,6 +465,35 @@ describe('a curated command exits 0 on each kind its operation contract calls su
         answer,
         exitCode: 2,
       });
+    }
+  });
+
+  it('decision settings classify each signed operation with the contract of that same operation', () => {
+    const pairs = Object.entries(decisionSettingsContracts).map(([operation, contract]) => ({
+      operation,
+      contract: contract.operationId,
+    }));
+    expect(pairs).toEqual(pairs.map(({ operation }) => ({ operation, contract: operation })));
+    expect(pairs.map(({ operation }) => operation).toSorted()).toEqual(
+      [
+        messagingDecisionSettingsChangeContract.operationId,
+        messagingDecisionSettingsReduceContract.operationId,
+      ].toSorted(),
+    );
+  });
+
+  it('an answer without the kind or accepted flag its contract classifies by exits 3', async () => {
+    const lacking = rows.filter(
+      (row) =>
+        row.contract.resultOutcomes.kind === 'by-result-kind' ||
+        row.contract.resultOutcomes.kind === 'by-accepted-flag',
+    );
+    expect(lacking.length).toBe(rows.length);
+    for (const row of lacking) {
+      const exitCode = await row.run(
+        answering(row.contract.operationId, { detail: 'no kind or flag' }, row.before),
+      );
+      expect({ command: row.command, exitCode }).toEqual({ command: row.command, exitCode: 3 });
     }
   });
 

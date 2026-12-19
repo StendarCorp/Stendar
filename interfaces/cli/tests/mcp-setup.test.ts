@@ -1138,6 +1138,19 @@ describe('stendar mcp setup credential file', () => {
     expect(result).toEqual(stale);
   });
 
+  it('writes no file and reports a malformed response when the acceptance carries no kind', async () => {
+    const { exitCode, daemon } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon({ accept: () => ({ outcome: 'accepted', credentialId: newId }) }),
+    );
+
+    expect(exitCode).toBe(3);
+    expect(existsSync(credentialPath('claude-code'))).toBe(false);
+    expect(daemon.invoked.map((call) => call.operationId)).not.toContain(
+      'authority.issuance-secret.reveal',
+    );
+  });
+
   it('writes no file and reports a malformed response when a decided acceptance names no credential', async () => {
     const { exitCode, daemon } = await setUp(
       commandFor('claude-code'),
