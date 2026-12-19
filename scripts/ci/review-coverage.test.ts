@@ -28,7 +28,9 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
   }
 
   write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
-  write(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
+  write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
+  for (const name of ['control', 'docs', 'notes'])
+    write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
   write(
     join(repo, 'scripts/security/policy-root.json'),
     '{"version":1,"protectedPaths":["scripts/security/**"]}',
@@ -38,6 +40,7 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
     JSON.stringify({
       modules: [
         { id: 'docs', roots: ['docs'] },
+        { id: 'notes', roots: ['notes'] },
         { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
         { id: 'control', roots: ['control'], moneyPath: true },
         { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts'] },
@@ -54,7 +57,7 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
       : 'docs/src/content/docs/reference/demo.md';
   const reviewed = commit(guide, 'guide', fix ? 'fix(docs): correct the example' : 'guide');
   git('switch', '--detach', original);
-  const base = commit(overlap ? guide : 'docs/src/content/docs/reference/formatting.md', 'target');
+  const base = commit(overlap ? guide : 'notes/formatting.md', 'target');
   git('switch', '--detach', reviewed);
   if (!overlap) git('merge', '--no-ff', '-m', 'refresh', base);
   const head = git('rev-parse', 'HEAD');
@@ -198,7 +201,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   }
   function advance() {
     git('switch', '--detach', base);
-    const next = commit('docs/src/content/docs/reference/later.md', 'later');
+    const next = commit('notes/later.md', 'later');
     git('switch', '--detach', head);
     git('merge', '--no-ff', '-m', 'refresh', next);
     const refreshed = git('rev-parse', 'HEAD');
@@ -221,7 +224,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     });
     upload(3, 'review-decision');
   }
-  function queue(targetPath = 'docs/src/content/docs/reference/other.md') {
+  function queue(targetPath = 'notes/other.md') {
     git('switch', '--detach', base);
     const next = commit(targetPath, 'other');
     const candidate = commit(guide, 'guide');
@@ -394,7 +397,9 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
   it('refuses an identical patch when a disjoint financial change lands before the queue', () => {
     const { publishCarry, refuse, queue } = fixture();
     publishCarry();
-    expect(refuse('candidate', queue('src/orders/pay.ts'))).toContain('requires fresh review');
+    expect(refuse('candidate', queue('src/orders/pay.ts'))).toContain(
+      'src/orders/pay.ts changes the money-path or custody module control-actions',
+    );
   });
 
   it('distinguishes a first-attempt success from a rerun for the same PR head', () => {
@@ -628,7 +633,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     function mergeMainAgain(context: ReturnType<typeof fixture>) {
       const { git, commit, ci, api, pullRequestAt, base, head } = context;
       git('switch', '--detach', base);
-      const next = commit('docs/src/content/docs/reference/later.md', 'later');
+      const next = commit('notes/later.md', 'later');
       git('switch', '--detach', head);
       git('merge', '--no-ff', '-m', 'refresh again', next);
       const again = git('rev-parse', 'HEAD');
@@ -681,7 +686,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       let env = refresh(reviewed);
       if (change === 'a merge of an older main only') {
         git('switch', '--detach', base);
-        const next = commit('docs/src/content/docs/reference/later.md', 'later');
+        const next = commit('notes/later.md', 'later');
         env = refresh(reviewed, { GITHUB_SHA: next, REVIEW_BASE: next });
       } else {
         git('switch', '--detach', head);
