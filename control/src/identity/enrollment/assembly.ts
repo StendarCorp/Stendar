@@ -28,6 +28,7 @@ import {
   type HumanId,
   type PassphraseEncodingResult,
 } from '../index.js';
+import { readOwnership } from '../owner/assembly.js';
 import type { AuthenticationAdmissionController } from '../throttle/assembly.js';
 
 declare const EnrollmentAttemptIdTypeId: unique symbol;
@@ -377,6 +378,8 @@ const enrolledHumanId = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
 ): HumanId => {
+  const ownership = readOwnership(context, access);
+  if (ownership.kind === 'confirmed') return ownership.ownerId;
   const id = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 1')[0]?.id;
   if (typeof id !== 'string') throw new TypeError('invalid enrolled human');
   return humanId(id);

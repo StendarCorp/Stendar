@@ -116,6 +116,11 @@ import { GOVERNANCE_PERSISTENCE_DEFINITIONS } from '@stendar/control/governance/
 import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import {
+  OWNER_PERSISTENCE_DEFINITIONS,
+  decideAsOwner,
+  readOwnership,
+} from '@stendar/control/identity/owner/assembly';
+import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
@@ -504,6 +509,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
   ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
+  ...OWNER_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1778,6 +1784,8 @@ export const productionDaemon = (
       clock: clocks.stored,
       sources: makeDoctorPartSources({
         readEnrollmentState: () => sessionsForAuthority.enrollment.readState(),
+        readOwnership: () =>
+          resource.read((context) => Effect.sync(() => readOwnership(context, access))),
         activations: capabilityActivations,
         readCurrentConnections: connectionPrograms.reads.listCurrent,
         countWaitingConnectionRequests: connectionPrograms.requests.countWaiting,
@@ -1827,6 +1835,12 @@ export const productionDaemon = (
       registry,
       disclosureProfiles,
       capabilityActivations,
+      grantAuthorization: (request) =>
+        Effect.runPromise(
+          resource.read((context) =>
+            Effect.sync(() => decideAsOwner(context, { access, ...request })),
+          ),
+        ),
     });
     const { executionGeneration } = activated;
     if (executionGeneration === null) {

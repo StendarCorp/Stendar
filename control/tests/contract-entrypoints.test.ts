@@ -84,6 +84,7 @@ const assemblyEntrypoints = [
   '@stendar/control/identity/assembly',
   '@stendar/control/identity/enrollment/assembly',
   '@stendar/control/identity/recovery/assembly',
+  '@stendar/control/identity/owner/assembly',
   '@stendar/control/identity/throttle/assembly',
   '@stendar/control/identity/sessions/assembly',
   '@stendar/control/identity/credentials/assembly',

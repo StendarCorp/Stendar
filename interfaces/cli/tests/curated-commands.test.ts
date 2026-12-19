@@ -292,6 +292,7 @@ describe('curated command presentation', () => {
       'recovery-codes',
       'recover',
       'audit',
+      'owner',
       'doctor',
       'support-bundle',
       'daemon',

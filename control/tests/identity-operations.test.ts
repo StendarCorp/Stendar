@@ -103,6 +103,7 @@ const unusedCeremony = (
   beginAuthenticatorRecovery: async () => ({ kind: 'rejected', reason: 'malformed' }),
   recoverAuthenticator,
   readAuthenticatorRecoveryReceipt: async () => ({ kind: 'rejected', reason: 'malformed' }),
+  selectOwner: async () => ({ kind: 'rejected', reason: 'malformed' }),
 });
 
 const unusedDependencies = (): IdentityOperationDependencies => {
@@ -362,6 +363,7 @@ describe('identity operation contracts', () => {
       beginAuthenticatorRecovery: async () => ({ kind: 'rejected', reason: 'malformed' }),
       recoverAuthenticator: async () => ({ kind: 'rejected', reason: 'malformed' }),
       readAuthenticatorRecoveryReceipt: async () => ({ kind: 'rejected', reason: 'malformed' }),
+      selectOwner: async () => ({ kind: 'rejected', reason: 'malformed' }),
     });
     await expect(
       handler({ method: 'identity.enrollment.begin', payload: { clientPublicKey: 'planted' } }),
