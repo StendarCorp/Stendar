@@ -49,6 +49,8 @@ const commandPathFor = (ambient: string) =>
   [harnessTools, dirname(process.execPath), ambient].join(delimiter);
 const commandPath = commandPathFor(process.env.PATH ?? '');
 
+const diagnosticsScript = new URL('../ci/verification-diagnostics.ts', import.meta.url).pathname;
+
 const scratch: string[] = [];
 afterEach(() => {
   for (const root of scratch.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -82,25 +84,21 @@ const fixture = () => {
     evidence,
     summary,
     output: join(root, 'stendar-verifier-diagnostics', 'summary.json'),
-    run: (overrides: NodeJS.ProcessEnv = {}) =>
-      spawnSync(
-        process.execPath,
-        [new URL('../ci/verification-diagnostics.ts', import.meta.url).pathname],
-        {
-          encoding: 'utf8',
-          env: {
-            PATH: commandPath,
-            HOME: root,
-            RUNNER_TEMP: root,
-            VERIFIER_OUTCOME: 'failure',
-            ImageOS: 'ubuntu24',
-            ImageVersion: '20261101.1.0',
-            PRIVATE_ENV_CANARY: 'PRIVATE_CANARY',
-            GITHUB_OUTPUT: '',
-            ...overrides,
-          },
+    run: (overrides: NodeJS.ProcessEnv = {}, script = diagnosticsScript) =>
+      spawnSync(process.execPath, [script], {
+        encoding: 'utf8',
+        env: {
+          PATH: commandPath,
+          HOME: root,
+          RUNNER_TEMP: root,
+          VERIFIER_OUTCOME: 'failure',
+          ImageOS: 'ubuntu24',
+          ImageVersion: '20261101.1.0',
+          PRIVATE_ENV_CANARY: 'PRIVATE_CANARY',
+          GITHUB_OUTPUT: '',
+          ...overrides,
         },
-      ),
+      }),
   };
 };
 
@@ -216,6 +214,21 @@ describe('CI verifier diagnostic publication', () => {
       counts: { passed: 1, failed: 1, skipped: 0 },
     });
     expect(JSON.stringify(result)).not.toContain('PRIVATE_CANARY');
+  });
+
+  it('publishes the same report when CI runs the script through a symlink', () => {
+    const f = fixture();
+    const link = join(f.root, 'verification-diagnostics.ts');
+    symlinkSync(diagnosticsScript, link);
+    const run = f.run({}, link);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe('');
+    expect(parseOutput(run.stdout)).toMatchObject({
+      status: 'failed',
+      features: [{ id: 'daemon-and-doctor', status: 'failed' }],
+      exits: { verifier: 17, diagnostics: 0 },
+    });
+    expect(readFileSync(f.output, 'utf8')).toBe(run.stdout);
   });
 
   it('publishes a fresh sanitized artifact and stdout with only bounded metrics and validated versions after verifier failure', () => {

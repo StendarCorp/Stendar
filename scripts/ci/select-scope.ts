@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import type { ExecFileSyncOptions, StdioOptions } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
 import { registrationInventoryInputs } from './modules.ts';
@@ -353,7 +352,7 @@ function affectedCommits(): { readonly base: string; readonly head: string } {
   return { base, head };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   if (process.argv[2] === '--docs-contracts') {
     let selected = false;
     if (process.env.GITHUB_EVENT_NAME !== 'merge_group') {
