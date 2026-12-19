@@ -44,3 +44,8 @@ export function reviewDiff(
     '--',
   );
 }
+
+export function reason(error: unknown) {
+  if (error instanceof Error && 'stderr' in error) return 'Unable to read Git or GitHub evidence';
+  return error instanceof Error ? error.message : String(error);
+}

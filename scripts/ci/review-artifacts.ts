@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { UnavailableEvidence } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export const githubReadTimeoutMs = 30_000;
@@ -30,7 +31,7 @@ export function readArtifact(repo: string, runId: number, name: string, filename
   const listing = githubJson(`${actions}/runs/${runId}/artifacts?name=${encodeURIComponent(name)}`);
   const artifacts = fieldOf(listing, 'artifacts');
   if (fieldOf(listing, 'total_count') !== 1 || !Array.isArray(artifacts) || artifacts.length !== 1)
-    throw new Error(`Expected one ${name} artifact for run ${runId}`);
+    throw new UnavailableEvidence(`Expected one ${name} artifact for run ${runId}`);
   const artifact: unknown = artifacts[0];
   const id = fieldOf(artifact, 'id');
   if (
@@ -41,18 +42,18 @@ export function readArtifact(repo: string, runId: number, name: string, filename
     fieldOf(artifact, 'expired') !== false ||
     fieldOf(fieldOf(artifact, 'workflow_run'), 'id') !== runId
   )
-    throw new Error(`Invalid or expired ${name} artifact for run ${runId}`);
+    throw new UnavailableEvidence(`Invalid or expired ${name} artifact for run ${runId}`);
   const archive = github(`${actions}/artifacts/${id}/zip`);
   const digest = createHash('sha256').update(archive).digest('hex');
   if (fieldOf(artifact, 'digest') !== `sha256:${digest}`)
-    throw new Error(`Digest mismatch for ${name} artifact ${id}`);
+    throw new UnavailableEvidence(`Digest mismatch for ${name} artifact ${id}`);
   const directory = mkdtempSync(join(tmpdir(), 'review-artifact-'));
   try {
     const path = join(directory, 'artifact.zip');
     writeFileSync(path, archive);
     const options = { ...limits, env: { PATH: process.env.PATH } };
     if (!execFileSync('unzip', ['-Z1', path], options).equals(Buffer.from(`${filename}\n`)))
-      throw new Error(`Expected only ${filename} in artifact ${id}`);
+      throw new UnavailableEvidence(`Expected only ${filename} in artifact ${id}`);
     return execFileSync('unzip', ['-p', path], options);
   } finally {
     rmSync(directory, { recursive: true, force: true });
