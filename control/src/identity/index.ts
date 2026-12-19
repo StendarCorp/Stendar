@@ -1,3 +1,4 @@
+import { canonicalJsonBytes } from '../contracts/canonical-json.js';
 export { OS_ACCOUNT_NAME_PATTERN, OsAccountSchema, type OsAccount } from './os-account.js';
 export {
   CREDENTIAL_LIST_MAXIMUM_CREDENTIAL_IDS,
@@ -27,6 +28,16 @@ export const AUTHENTICATOR_RECOVERY_RECEIPT_METHOD =
   'identity.authenticator.recovery.receipt' as const;
 export const AUTHENTICATOR_RECOVERY_OPERATION = 'identity.authenticator.recover' as const;
 export const OWNER_SELECT_METHOD = 'identity.owner.select' as const;
+
+export const ownerSelectionPayload = (input: {
+  readonly memberId: string;
+  readonly recoveryCodeDigest: string;
+}): Uint8Array =>
+  canonicalJsonBytes({
+    operation: OWNER_SELECT_METHOD,
+    memberId: input.memberId,
+    recoveryCodeDigest: input.recoveryCodeDigest,
+  });
 export const PASSPHRASE_ENCODING_VERSION = 'passphrase-encoding.v1' as const;
 const maximumPassphraseBytes = 1024;
 export const IDENTITY_ID_MAXIMUM_CHARACTERS = 128;

@@ -99,6 +99,7 @@ export interface IdentityCeremonyDependencies {
   readonly selectOwner: (request: {
     readonly proof: SessionProof;
     readonly payload: Uint8Array;
+    readonly code: string;
   }) => Promise<unknown>;
   readonly readAuthenticatorRecoveryReceipt: (request: {
     readonly humanId: HumanId;
@@ -515,13 +516,19 @@ export const createIdentityCeremonyHandler = (dependencies: IdentityCeremonyDepe
       const record = recordOf(request.payload);
       const proof = proofFrom(record?.proof);
       const payload = boundedBytes(record?.payload, 4096);
-      if (record === undefined || proof === undefined || payload === undefined) {
+      const code = text(record?.code, 64);
+      if (
+        record === undefined ||
+        proof === undefined ||
+        payload === undefined ||
+        code === undefined
+      ) {
         return rejected(method, 'malformed');
       }
       try {
         return {
           method,
-          payload: await dependencies.selectOwner({ proof, payload }),
+          payload: await dependencies.selectOwner({ proof, payload, code }),
         };
       } catch {
         return { method, payload: { kind: 'dependency-failure' } };

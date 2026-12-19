@@ -61,13 +61,13 @@ Setup does this when it stops early or gets a signal:
 
 A command that needs a human session asks for your login passphrase, or reads it from `--secret-fd <fd>`, and logs in for that command. Sessions are bound to an in-memory client key and expire after ten minutes by default. A daemon restart invalidates them.
 
-The human who finishes setup becomes the installation's owner, and only the owner can grant authority. When doctor reports `owner_unresolved`, the human who should own the installation runs:
+The member who finishes setup becomes the installation's owner, and only the owner can grant authority. When doctor reports `owner_unresolved`, the member who should own the installation runs:
 
 ```bash
-stendar owner select
+stendar owner select --code-fd 3
 ```
 
-It logs in with that human's passphrase and records them as the owner. Add `--human <id>` when the installation holds more than one human. It refuses with `owner-already-recorded` once an owner exists, and with `not-eligible` for a human who is inactive or has no login passphrase. [Installation owner](/guides/troubleshooting/#installation-owner) explains when an installation has no owner.
+Open descriptor 3 on a file that holds one of your unused recovery codes, for example with `3< recovery-code.txt` in a POSIX shell. The command logs in with that member's passphrase, uses up that recovery code, and records them as the owner. Add `--member <id>` when the installation has more than one member. It refuses with `owner-already-recorded` once an owner exists, `not-eligible` for a member who is inactive or has no login passphrase, `wrong-code` for a code that isn't one of the member's unused codes, and `no-recovery-codes` for a member who has none. [Installation owner](/guides/troubleshooting/#installation-owner) explains when an installation has no owner.
 
 ## Issue and revoke a credential
 

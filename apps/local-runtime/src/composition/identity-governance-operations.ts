@@ -32,15 +32,15 @@ import {
   readPrincipalSummary,
   type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
-import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { readTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
-import { OWNER_SELECT_METHOD, humanId } from '@stendar/control/identity';
+import { OWNER_SELECT_METHOD, humanId, ownerSelectionPayload } from '@stendar/control/identity';
 import {
   OWNER_ESTABLISHED_EVENT_TYPE,
   OWNER_FACT_ID,
   OWNER_PERSISTENCE_DEFINITIONS,
   OWNER_SELECTION_PRESENCE_MILLISECONDS,
   commitOwnerSelection,
+  ownerSelectionCandidacy,
 } from '@stendar/control/identity/owner/assembly';
 import {
   AUTHENTICATION_THROTTLE_PERSISTENCE_DEFINITION,
@@ -62,7 +62,10 @@ import {
 import { ENROLLMENT_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/enrollment/assembly';
 import {
   RECOVERY_CODE_PERSISTENCE_DEFINITIONS,
+  authenticatorRecoveryCommitment,
+  canonicalRecoveryCode,
   createRecoveryCodeOwner,
+  useRecoveryCodeForOwnerSelection,
 } from '@stendar/control/identity/recovery/assembly';
 import {
   createIdentityCeremonyHandler,
@@ -533,12 +536,17 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
         ) {
           return { kind: 'rejected', reason: 'method' };
         }
+        const compactCode = canonicalRecoveryCode(request.code);
+        if (compactCode === undefined) return { kind: 'rejected', reason: 'malformed-code' };
         const verified = await Effect.runPromise(
           sessions.verifySessionProof({ proof: request.proof, payload: request.payload }),
         );
         if (verified.kind !== 'verified') return verified;
-        const selected = humanId(verified.session.humanId);
-        const expected = canonicalJsonBytes({ operation: OWNER_SELECT_METHOD, humanId: selected });
+        const member = humanId(verified.session.humanId);
+        const expected = ownerSelectionPayload({
+          memberId: member,
+          recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode),
+        });
         if (!Buffer.from(request.payload).equals(Buffer.from(expected))) {
           return { kind: 'rejected', reason: 'payload' };
         }
@@ -561,14 +569,29 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
               ) {
                 return { kind: 'rejected', reason: 'presence-not-fresh' } as const;
               }
+              const candidacy = ownerSelectionCandidacy(context, input.access, member);
+              if (candidacy.kind === 'refused') {
+                return { kind: 'rejected', reason: candidacy.reason } as const;
+              }
+              const code = useRecoveryCodeForOwnerSelection(context, {
+                access: input.access,
+                memberId: member,
+                compactCode,
+                now,
+              });
+              if (code.kind === 'refused') {
+                return { kind: 'rejected', reason: code.reason } as const;
+              }
               const selectedAt = new Date(now).toISOString();
               const selection = commitOwnerSelection(context, {
                 access: input.access,
-                humanId: selected,
+                memberId: member,
                 selectedAt,
               });
               if (selection.kind === 'refused') {
-                return { kind: 'rejected', reason: selection.reason } as const;
+                return yield* Effect.die(
+                  new Error(`owner selection refused after candidacy: ${selection.reason}`),
+                );
               }
               appendAuditRecord(context, {
                 persistence: audit,
@@ -577,18 +600,19 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
                   recordedAt: selectedAt,
                   scope: 'default',
                   eventType: OWNER_ESTABLISHED_EVENT_TYPE,
-                  actorId: selected,
+                  actorId: member,
                   evidence: {
                     fact: OWNER_FACT_ID,
-                    humanId: selected,
+                    ownerId: member,
                     ownerAssociationId: selection.association.id,
                     establishedBy: 'selection',
+                    recoveryCodeSetId: code.setId,
                   },
                 },
               });
               return {
                 kind: 'selected',
-                humanId: selected,
+                ownerId: member,
                 ownerAssociationId: selection.association.id,
               } as const;
             }),

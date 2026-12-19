@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { canonicalJsonBytes } from '@stendar/control/contracts';
-import { OWNER_SELECT_METHOD } from '@stendar/control/identity';
+import { OWNER_SELECT_METHOD, ownerSelectionPayload } from '@stendar/control/identity';
+import { authenticatorRecoveryCommitment } from '@stendar/control/identity/recovery/assembly';
 import { Effect } from 'effect';
 import { record, text } from './curated-support.js';
 import type { CuratedConnection, CuratedOutput } from './curated-support.js';
@@ -11,13 +11,22 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
   'owner-already-recorded':
     'This installation already has an owner, so there is nothing to select.',
   'not-eligible':
-    'Only an active human with a login passphrase in this installation can become its owner.',
-  'presence-not-fresh': 'The login took too long. Run `stendar owner select` again.',
+    'Only an active member with a login passphrase in this installation can become its owner.',
+  'presence-not-fresh':
+    'More than two minutes passed since the login. Run `stendar owner select` again.',
+  'wrong-code': 'That recovery code is not one of your unused codes. No code was used.',
+  'no-recovery-codes':
+    'You have no recovery codes, so you cannot select yourself as owner. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
+  'admission-limited':
+    'Too many recovery code attempts in the last hour. Wait, then run `stendar owner select` again.',
+  'malformed-code': 'The recovery code is not in the form `stendar recovery-codes` shows.',
+  'clock-uncertain': 'The daemon cannot trust its clock yet. Wait a minute, then try again.',
 };
 
 export const selectOwner = (
   runtime: CuratedOutput,
   connection: Pick<CuratedConnection, 'session' | 'sessionProof'> & {
+    readonly code: string;
     readonly ceremony: (body: {
       readonly method: typeof OWNER_SELECT_METHOD;
       readonly payload: unknown;
@@ -25,9 +34,9 @@ export const selectOwner = (
   },
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const payload = canonicalJsonBytes({
-      operation: OWNER_SELECT_METHOD,
-      humanId: connection.session.humanId,
+    const payload = ownerSelectionPayload({
+      memberId: connection.session.humanId,
+      recoveryCodeDigest: authenticatorRecoveryCommitment(connection.code),
     });
     const { use: _use, ...proof } = connection.sessionProof(
       OWNER_SELECT_METHOD,
@@ -42,6 +51,7 @@ export const selectOwner = (
             payload: {
               payload: Buffer.from(payload).toString('base64url'),
               proof: { ...proof, methodId: OWNER_SELECT_METHOD },
+              code: connection.code,
             },
           }),
         catch: (cause) => cause,
@@ -50,7 +60,7 @@ export const selectOwner = (
     if (answer?.kind === 'selected') {
       output(runtime, {
         kind: 'owner-selected',
-        humanId: text(answer.humanId),
+        ownerId: text(answer.ownerId),
         ownerAssociationId: text(answer.ownerAssociationId),
       });
       return 0;

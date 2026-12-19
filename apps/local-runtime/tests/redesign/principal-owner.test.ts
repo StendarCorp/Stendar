@@ -3,9 +3,13 @@ import path from 'node:path';
 import { Clock, Effect } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { canonicalJsonBytes } from '@stendar/control/contracts';
-import { OWNER_SELECT_METHOD } from '@stendar/control/identity';
+import { randomBytes } from 'node:crypto';
+import { OWNER_SELECT_METHOD, ownerSelectionPayload } from '@stendar/control/identity';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
+import {
+  authenticatorRecoveryCommitment,
+  recoveryCodeVerifier,
+} from '@stendar/control/identity/recovery/assembly';
 import {
   ACTION_RESTART_HOLD_CLEAR_OPERATION,
   ACTION_RESTART_HOLD_READ_OPERATION,
@@ -50,12 +54,12 @@ const readRows = (layout: CompositionLayout, sql: string, ...parameters: unknown
 };
 
 const ownerRows = (layout: CompositionLayout) =>
-  readRows(layout, 'SELECT human_id, established_by FROM stendar_identity_owner');
+  readRows(layout, 'SELECT principal_id, established_by FROM stendar_identity_owner');
 
 const associationRows = (layout: CompositionLayout) =>
   readRows(
     layout,
-    'SELECT id, human_id, credential_kind, credential_ref, access, created_by FROM stendar_identity_owner_associations',
+    'SELECT id, principal_id, credential_kind, credential_ref, access, created_by FROM stendar_identity_owner_associations',
   );
 
 const outputOf = (result: unknown) => recordOf(recordOf(result)?.output);
@@ -90,8 +94,15 @@ const changeHold = (
     `${operationId}-${String(Date.now())}`,
   );
 
-const selectOwner = async (daemon: Parameters<typeof invokeOperation>[0], human: Human) => {
-  const payload = canonicalJsonBytes({ operation: OWNER_SELECT_METHOD, humanId: human.humanId });
+const selectOwner = async (
+  daemon: Parameters<typeof invokeOperation>[0],
+  human: Human,
+  code = unknownCode,
+) => {
+  const payload = ownerSelectionPayload({
+    memberId: human.humanId,
+    recoveryCodeDigest: authenticatorRecoveryCommitment(code),
+  });
   const proof = proofFor({
     privateKey: human.privateKey,
     session: human.session,
@@ -109,6 +120,7 @@ const selectOwner = async (daemon: Parameters<typeof invokeOperation>[0], human:
         methodId: use.kind === 'method' ? use.methodId : '',
         signature: Buffer.from(signature).toString('base64url'),
       },
+      code,
     },
   } as const;
   const answer = await authedClient(
@@ -119,6 +131,37 @@ const selectOwner = async (daemon: Parameters<typeof invokeOperation>[0], human:
     `owner-select-envelope-${String(Date.now())}`,
   ).ceremony(body);
   return recordOf(answer.payload);
+};
+
+const recoveryCode = (seed: number): string =>
+  Array.from(
+    { length: 20 },
+    (_, index) => 'ABCDEFGHJKMNPQRSTVWXYZ0123456789'[(seed * 7 + index * 3) % 32],
+  ).join('');
+const unknownCode = recoveryCode(31);
+
+const seedRecoveryCodes = (layout: CompositionLayout, member: string, codes: readonly string[]) => {
+  const database = new Database(databasePath(layout), { fileMustExist: true });
+  try {
+    database.transaction(() => {
+      const setId = `rcs_${randomBytes(16).toString('hex')}`;
+      database
+        .prepare(
+          "INSERT INTO stendar_identity_recovery_code_sets (id, human_id, version, created_at, invalidated) VALUES (?, ?, 1, '2026-12-01T00:00:00.000Z', 0)",
+        )
+        .run(setId, member);
+      codes.forEach((code, ordinal) => {
+        const salt = randomBytes(16);
+        database
+          .prepare(
+            'INSERT INTO stendar_identity_recovery_codes (set_id, ordinal, salt, verifier, consumed) VALUES (?, ?, ?, ?, 0)',
+          )
+          .run(setId, ordinal, salt, Buffer.from(recoveryCodeVerifier(salt, code)));
+      });
+    })();
+  } finally {
+    database.close();
+  }
 };
 
 interface PassphraseMaterial {
@@ -249,12 +292,14 @@ describe('installation owner', () => {
     const layout = temporaryLayout();
     const first = await startInProcessDaemon({ layout });
     const owner = await authenticateHuman(first);
-    expect(ownerRows(layout)).toEqual([{ human_id: owner.humanId, established_by: 'enrollment' }]);
+    expect(ownerRows(layout)).toEqual([
+      { principal_id: owner.humanId, established_by: 'enrollment' },
+    ]);
     const associations = associationRows(layout);
     expect(associations).toEqual([
       {
         id: matching.stringMatching(/^oca_[0-9a-f]{32}$/u),
-        human_id: owner.humanId,
+        principal_id: owner.humanId,
         credential_kind: 'passphrase',
         credential_ref: owner.humanId,
         access: 'unrestricted',
@@ -274,14 +319,16 @@ describe('installation owner', () => {
       kind: 'initialized',
       humanId: owner.humanId,
     });
-    expect(ownerRows(layout)).toEqual([{ human_id: owner.humanId, established_by: 'enrollment' }]);
+    expect(ownerRows(layout)).toEqual([
+      { principal_id: owner.humanId, established_by: 'enrollment' },
+    ]);
     expect(associationRows(layout)).toEqual(associations);
     const refused = await selectOwner(second, await loginHuman(second, owner.humanId));
     expect(refused).toEqual({ kind: 'rejected', reason: 'owner-already-recorded' });
     expect(() => {
       const database = new Database(databasePath(layout), { fileMustExist: true });
       try {
-        database.prepare('UPDATE stendar_identity_owner SET human_id = human_id').run();
+        database.prepare('UPDATE stendar_identity_owner SET principal_id = principal_id').run();
       } finally {
         database.close();
       }
@@ -332,10 +379,10 @@ describe('installation owner', () => {
     const layout = await installationBeforeOwners([{ id: 'hum_only', displayName: 'Only' }]);
     const before = tableCounts(layout);
     const daemon = await startSettledDaemon(layout);
-    expect(ownerRows(layout)).toEqual([{ human_id: 'hum_only', established_by: 'upgrade' }]);
+    expect(ownerRows(layout)).toEqual([{ principal_id: 'hum_only', established_by: 'upgrade' }]);
     expect(associationRows(layout)).toEqual([
       matching.objectContaining({
-        human_id: 'hum_only',
+        principal_id: 'hum_only',
         credential_ref: 'hum_only',
         created_by: 'upgrade',
       }),
@@ -389,11 +436,13 @@ describe('installation owner', () => {
     180_000,
   );
 
-  it('refuses every grant while ownership is unresolved, lets one human select themselves, and keeps that choice across a restart', async () => {
+  it('refuses every grant while ownership is unresolved, lets a member select themselves only with one of their unused recovery codes, and keeps that choice across a restart', async () => {
     const layout = await installationBeforeOwners([
       { id: 'hum_first', displayName: 'Same name' },
       { id: 'hum_second', displayName: 'Same name' },
     ]);
+    const codes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
+    seedRecoveryCodes(layout, 'hum_second', codes);
     const daemon = await startSettledDaemon(layout);
     const first = await loginHuman(daemon, 'hum_first');
     const second = await loginHuman(daemon, 'hum_second');
@@ -413,19 +462,35 @@ describe('installation owner', () => {
     expect(rejectionCode(unresolved)).toBe('OPERATION_UNAVAILABLE');
     expect(JSON.stringify(unresolved)).toContain('ownership-unresolved');
 
-    expect(await selectOwner(daemon, second)).toMatchObject({
-      kind: 'selected',
-      humanId: 'hum_second',
+    expect(await selectOwner(daemon, first)).toEqual({
+      kind: 'rejected',
+      reason: 'no-recovery-codes',
     });
+    expect(await selectOwner(daemon, second, unknownCode)).toEqual({
+      kind: 'rejected',
+      reason: 'wrong-code',
+    });
+    expect(ownerRows(layout)).toEqual([]);
+    expect(await selectOwner(daemon, second, codes[3])).toMatchObject({
+      kind: 'selected',
+      ownerId: 'hum_second',
+    });
+    expect(
+      readRows(layout, 'SELECT ordinal FROM stendar_identity_recovery_codes WHERE consumed = 1'),
+    ).toEqual([{ ordinal: 3 }]);
     expect(await selectOwner(daemon, first)).toEqual({
       kind: 'rejected',
       reason: 'owner-already-recorded',
     });
-    expect(ownerRows(layout)).toEqual([{ human_id: 'hum_second', established_by: 'selection' }]);
+    expect(ownerRows(layout)).toEqual([
+      { principal_id: 'hum_second', established_by: 'selection' },
+    ]);
     await daemon.stop();
 
     const restarted = await startSettledDaemon(layout);
-    expect(ownerRows(layout)).toEqual([{ human_id: 'hum_second', established_by: 'selection' }]);
+    expect(ownerRows(layout)).toEqual([
+      { principal_id: 'hum_second', established_by: 'selection' },
+    ]);
     const firstAgain = await loginHuman(restarted, 'hum_first');
     const secondAgain = await loginHuman(restarted, 'hum_second');
     const version = await holdVersion(restarted, secondAgain);

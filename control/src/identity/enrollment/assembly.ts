@@ -379,7 +379,7 @@ const enrolledHumanId = (
   access: IdentityPersistenceAccess,
 ): HumanId => {
   const ownership = readOwnership(context, access);
-  if (ownership.kind === 'confirmed') return ownership.humanId;
+  if (ownership.kind === 'confirmed') return ownership.ownerId;
   const id = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 1')[0]?.id;
   if (typeof id !== 'string') throw new TypeError('invalid enrolled human');
   return humanId(id);

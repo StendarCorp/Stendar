@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
@@ -173,10 +175,14 @@ async function selectionRefused(
   before: readonly OwnerRecord[],
 ): Promise<InvariantResult> {
   const id = 'owner-select-refused-after-enrollment';
-  const run = await context.runCliResult(
-    ['owner', 'select', '--automation'],
-    `${context.passphrase}\n`,
-  );
+  const code = [...randomBytes(20)]
+    .map((byte) => RECOVERY_CODE_ALPHABET[byte % RECOVERY_CODE_ALPHABET.length])
+    .join('');
+  context.rememberSecret(code);
+  const run = await context.startCli(['owner', 'select', '--code-fd', '3', '--automation'], {
+    input: `${context.passphrase}\n`,
+    inputDescriptor: `${code}\n`,
+  }).result;
   context.writeEvidence(
     '44-owner-select.json',
     JSON.stringify({ status: run.status, stdout: run.stdout }),

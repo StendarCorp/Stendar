@@ -5,6 +5,7 @@ This map lists the user-observable end states that `verify-stendar` proves witho
 - [Isolated daemon and doctor](daemon-and-doctor.md)
 - [Credential issuance and revocation](credential-revocation.md)
 - [Installation owner at setup](principal-owner-enrollment.md)
+- [Installation owner after an upgrade](principal-owner-upgrade.md)
 - [Human request decisions](request-decision.md)
 - [Unavailable capability families](unavailable-capabilities.md)
 - [Local audit integrity](audit-evidence.md)
@@ -30,7 +31,7 @@ The full helper runs the scenarios for the selected build and platform in isolat
 
 ## Persistence and release coverage
 
-`daemon-and-doctor` covers fresh setup and restarts on the same build. `release-install` and `quick-start` exercise the selected installed release in fresh homes. Upgrading existing state from one published release to another is outside the verifier's coverage.
+`daemon-and-doctor` covers fresh setup and restarts on the same build. `release-install` and `quick-start` exercise the selected installed release in fresh homes. Upgrading existing state from one published release to another is outside the verifier's coverage. The one exception is `principal-owner-upgrade`, which runs in its own installation and seeds the state from before the installation owner units through the runner's fixture-state hook, as its feature file describes.
 
 Focused tests in [persistence-freeze.test.ts](../../../../apps/local-runtime/tests/redesign/persistence-freeze.test.ts) use fixture state to check row preservation and rollback. Search for these test titles.
 

@@ -277,14 +277,16 @@ Doctor reports every refused login as `login_refused`. If no terminal was availa
 
 ### Installation owner
 
-| Cause              | Needs action | Next step                   | Needs a secret |
-| ------------------ | ------------ | --------------------------- | -------------- |
-| `owner_confirmed`  | No           | None                        | No             |
-| `owner_unresolved` | Yes          | Run `stendar owner select`. | Yes            |
+| Cause              | Needs action | Next step                                  | Needs a secret |
+| ------------------ | ------------ | ------------------------------------------ | -------------- |
+| `owner_confirmed`  | No           | None                                       | No             |
+| `owner_unresolved` | Yes          | Run `stendar owner select --code-fd <fd>`. | Yes            |
 
-Setup records the human who finishes it as the installation's owner. Only the owner can grant authority, such as accepting a control-change request, setting an approval route or resuming after an emergency stop. Each of those operations checks, when it runs, that you are logged in as the owner with the passphrase recorded for the owner.
+Setup records the member who finishes it as the installation's owner. Only the owner can grant authority, such as accepting a control-change request, setting an approval route or resuming after an emergency stop. Each of those operations checks, when it runs, that you are logged in as the owner with the passphrase recorded for the owner.
 
-An installation set up before owners were recorded gets its owner when the daemon upgrades, if exactly one active human with a login passphrase belongs to it. Otherwise ownership stays unresolved: nobody can grant authority, and every restriction and emergency stop stays as it is. The part's `state` says why: `no-owner-recorded`, `owner-inactive` or `owner-association-missing`. To resolve it, the human who should own the installation runs `stendar owner select`, with `--human <id>` when the installation holds more than one human, and logs in with their own passphrase. The selection names only the human who logs in, works only while no owner is recorded, and goes in the audit log. Doctor never picks an owner by order, name, client or operating-system account. Only a human sees this part.
+An installation set up before owners were recorded gets its owner when the daemon upgrades, if it has exactly one member, and that member is active and has a login passphrase. Otherwise ownership stays unresolved: nobody can grant authority, and every restriction, revoked credential and emergency stop stays as it is. The part's `state` says why: `no-owner-recorded`, `owner-inactive` or `owner-association-missing`.
+
+To resolve it, the member who should own the installation runs `stendar owner select --code-fd <fd>`, adding `--member <id>` when the installation has more than one member. The command logs in with that member's own passphrase and reads one of their unused recovery codes from the descriptor. It accepts the selection only within two minutes of that login, uses up the code, and records the selection in the audit log. It names only the member who logs in and works only while no owner is recorded. A member with no recovery codes can't select themselves, and recovers the installation directly instead: set it up again on a fresh state directory, or ask for support with a [support bundle](#write-a-support-bundle). Doctor never picks an owner by order, name, client or operating-system account. Only a passphrase login sees this part.
 
 ### Capability families
 

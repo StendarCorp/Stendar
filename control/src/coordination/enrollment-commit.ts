@@ -232,7 +232,7 @@ export const completeFirstEnrollment = (input: {
               });
               const ownerAssociation = establishOwner(context, {
                 access: input.access,
-                humanId: enrolledHuman,
+                ownerId: enrolledHuman,
                 establishedBy: 'enrollment',
                 establishedAt: recordedAt,
               });
@@ -278,10 +278,13 @@ export const completeFirstEnrollment = (input: {
                       chainPositionGroup: attempt.id,
                       attemptId: attempt.id,
                       fact,
-                      humanId: enrolledHuman,
                       ...(eventType === OWNER_ESTABLISHED_EVENT_TYPE
-                        ? { ownerAssociationId: ownerAssociation.id, establishedBy: 'enrollment' }
-                        : {}),
+                        ? {
+                            ownerId: enrolledHuman,
+                            ownerAssociationId: ownerAssociation.id,
+                            establishedBy: 'enrollment',
+                          }
+                        : { humanId: enrolledHuman }),
                     },
                   },
                 });

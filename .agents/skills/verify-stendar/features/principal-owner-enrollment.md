@@ -1,13 +1,13 @@
 # Installation owner at setup
 
-Setup records the person who enrolls as the installation's one owner. Only the owner can grant authority. A second setup, a restart and an owner selection leave that owner in place.
+Setup records the member who enrolls as the installation's one owner. Only the owner can grant authority. A second setup, a restart and an owner selection leave that owner in place.
 
 ## Sub-features
 
 - One owner and one owner credential association recorded at enrollment
 - Doctor's owner part
 - A second `stendar setup` on the same installation
-- `stendar owner select` refused once an owner is recorded
+- `stendar owner select --code-fd <fd>` refused once an owner is recorded
 - The same owner after a daemon restart
 
 ## How to get to it (user POV)
@@ -18,12 +18,12 @@ Run:
 stendar setup
 stendar doctor
 stendar audit read
-stendar owner select
+stendar owner select --code-fd 3
 ```
 
 ## Driving it with the verification helper
 
-After the runner's own setup, the helper runs `stendar doctor` as the person and reads every `stendar audit read` page. It runs `stendar setup` again, then `stendar owner select`, reading the audit after each. It restarts the daemon and runs Doctor and the audit read again.
+After the runner's own setup, the helper runs `stendar doctor` as the person and reads every `stendar audit read` page. It runs `stendar setup` again, then `stendar owner select` with a well-formed recovery code on descriptor 3, reading the audit after each. Setup declined recovery codes, so the code matches none, and the owner check comes first. It restarts the daemon and runs Doctor and the audit read again.
 
 The feature passes when all of these hold:
 
@@ -45,10 +45,10 @@ Evidence:
 
 ## Focused coverage
 
-Focused tests in [principal-owner.test.ts](../../../../apps/local-runtime/tests/redesign/principal-owner.test.ts) start the composed daemon. They check that only the owner can clear a restart hold, which is a grant, while a second human and an agent are refused. They also check how state written before owners existed is upgraded. One active human with a passphrase becomes the owner. Duplicate names, an inactive human or a missing passphrase leave ownership unresolved until a human selects it with a fresh login. The [enrollment admission tests](../../../../apps/local-runtime/tests/redesign/enrollment-admission.test.ts) check interrupted setup and retry.
+Focused tests in [principal-owner.test.ts](../../../../apps/local-runtime/tests/redesign/principal-owner.test.ts) start the composed daemon. They check that only the owner can clear a restart hold, which is a grant, while a second member and an agent are refused. The [enrollment admission tests](../../../../apps/local-runtime/tests/redesign/enrollment-admission.test.ts) check that an interrupted setup records no owner and its retry records exactly one. [Installation owner after an upgrade](principal-owner-upgrade.md) covers state from before owners were recorded.
 
 ## Gotchas
 
-Doctor shows no human ID in the owner part. Use the audit record's ID to check that the owner record stays the same.
+Doctor shows no member ID in the owner part. Use the audit record's ID to check that the owner record stays the same.
 
 Do not inspect SQLite directly as the proof. Use Doctor and the audit read.

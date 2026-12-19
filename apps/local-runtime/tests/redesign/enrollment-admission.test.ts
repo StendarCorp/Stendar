@@ -961,7 +961,7 @@ describe('first enrollment admission and coordinated completion', () => {
         matching.objectContaining({
           chainPositionGroup: admitted.attemptId,
           fact: 'identity.owner',
-          humanId: enrolled.receipt.humanId,
+          ownerId: enrolled.receipt.humanId,
           establishedBy: 'enrollment',
           ownerAssociationId: matching.stringMatching(/^oca_[0-9a-f]{32}$/u),
         }),
