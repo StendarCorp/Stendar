@@ -2373,6 +2373,74 @@ describe('nightly and stable release contracts', () => {
         relist(observed, observed.emergencyHistory, { conclusion: 'failure' }),
       );
       expect(ready(observed.handoff())).toContain('exception run 40');
+
+      const ciRun = 'actions/runs/2';
+      const planningJobs = 'actions/runs/2/jobs?per_page=100';
+      const planningJob = (job: Record<string, unknown>) => ({
+        jobs: [{ name: 'Plan change verification and review', ...job }],
+      });
+      const exceptionListed = (change: Record<string, unknown>) => () => {
+        const f = excepted40();
+        f.api(f.emergencyHistory, relist(f, f.emergencyHistory, change));
+        return f;
+      };
+      const ciListed = (change: Record<string, unknown>) => () => {
+        const f = reviewed();
+        f.api(ciRun, { ...(listed(f, ciRun) as Record<string, unknown>), ...change });
+        return f;
+      };
+      const planned = (job: Record<string, unknown>) => () => {
+        const f = reviewed();
+        f.api(planningJobs, planningJob(job));
+        return f;
+      };
+      const incomplete: readonly (readonly [string, () => Fixture])[] = [
+        ['an exception run listed without its repository', exceptionListed({ repository: null })],
+        ['an exception run listed without its workflow path', exceptionListed({ path: null })],
+        ['an exception run listed without its branch', exceptionListed({ head_branch: null })],
+        ['an exception run listed without its attempt', exceptionListed({ run_attempt: null })],
+        ['an exception run listed without its status', exceptionListed({ status: null })],
+        [
+          'an exception run listed with a short commit',
+          exceptionListed({ head_sha: 'a'.repeat(12) }),
+        ],
+        [
+          'an exception run listed with an unreadable time',
+          exceptionListed({ created_at: 'yesterday' }),
+        ],
+        ['a review CI run listed without its actor', ciListed({ actor: null })],
+        ['a review CI run listed without its attempt', ciListed({ run_attempt: null })],
+        [
+          'a review CI run that has not finished',
+          ciListed({ status: 'in_progress', conclusion: null }),
+        ],
+        [
+          'a planning job that has not finished',
+          planned({ status: 'in_progress', conclusion: null }),
+        ],
+      ];
+      for (const [label, make] of incomplete) unconfirmed(label, make());
+      for (const [label, make] of [
+        [
+          'an exception run from another repository',
+          exceptionListed({ repository: { full_name: 'other/app' } }),
+        ],
+        [
+          'an exception run from another workflow',
+          exceptionListed({ path: '.github/workflows/other.yml' }),
+        ],
+        [
+          'an exception run naming an unknown commit',
+          exceptionListed({ head_sha: 'f'.repeat(40) }),
+        ],
+        ['a review CI run that was rerun', ciListed({ run_attempt: 2 })],
+        ['a review CI run that failed', ciListed({ conclusion: 'failure' })],
+        ['a planning job that failed', planned({ status: 'completed', conclusion: 'failure' })],
+      ] as const) {
+        const summary = notReady(make().handoff());
+        expect(summary, label).toContain('record its actual decision');
+        expect(summary, label).not.toContain('by hand before recording anything');
+      }
     },
   );
 
