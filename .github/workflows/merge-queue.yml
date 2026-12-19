@@ -59,34 +59,6 @@ jobs:
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 5
 
-  enqueue:
-    needs: admit
-    if: github.ref == 'refs/heads/main' && needs.admit.outputs.run-attempt == github.run_attempt
-    name: Queue the reviewed head
-    runs-on: ubuntu-24.04
-    environment: merge-queue
-    permissions: {}
-    timeout-minutes: 5
-    steps:
-      - name: Mint the queue App token
-        id: token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
-        with:
-          app-id: ${{ secrets.QUEUE_APP_ID }}
-          private-key: ${{ secrets.QUEUE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-merge-queues: write
-          permission-pull-requests: write
-
-      - name: Queue the pull request at the reviewed head
-        env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          QUEUE_PULL_REQUEST_ID: ${{ needs.admit.outputs.pull-request-id }}
-          QUEUE_HEAD: ${{ inputs.head }}
-        run: |
-          set -euo pipefail
-          gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"
-
   observe-review:
     if: github.ref == 'refs/heads/main'
     needs: admit
@@ -115,3 +87,71 @@ jobs:
     with:
       pull-request: ${{ fromJSON(inputs.pull-request) }}
       head: ${{ inputs.head }}
+
+  gate:
+    needs: [admit, judge-review]
+    if: "!cancelled() && github.ref == 'refs/heads/main' && needs.admit.result == 'success'"
+    name: Check the trusted review judgment before queue entry
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    timeout-minutes: 5
+    outputs:
+      enqueue: ${{ steps.gate.outputs.enqueue }}
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+
+      - name: Require a passing judgment of the current comparison
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_PULL_REQUEST: ${{ inputs.pull-request }}
+          QUEUE_HEAD: ${{ inputs.head }}
+          QUEUE_JUDGMENT: ${{ needs.judge-review.outputs.judgment }}
+        run: node scripts/ci/queue-gate.ts
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 5
+
+  enqueue:
+    needs: [admit, gate]
+    if: "!cancelled() && github.ref == 'refs/heads/main' && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'"
+    name: Queue the reviewed head
+    runs-on: ubuntu-24.04
+    environment: merge-queue
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Mint the queue App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ secrets.QUEUE_APP_ID }}
+          private-key: ${{ secrets.QUEUE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-merge-queues: write
+          permission-pull-requests: write
+
+      - name: Queue the pull request at the reviewed head
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          QUEUE_PULL_REQUEST_ID: ${{ needs.admit.outputs.pull-request-id }}
+          QUEUE_HEAD: ${{ inputs.head }}
+        run: |
+          set -euo pipefail
+          gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"

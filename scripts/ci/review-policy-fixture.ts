@@ -9,6 +9,7 @@ import { systemNow } from '../../tests/test-clock.ts';
 import { emergencyPolicyFiles } from './emergency-review.ts';
 import { githubReadTimeoutMs } from './review-artifacts.ts';
 import { reviewGitText } from './review-git.ts';
+import { enforcementFile } from './review-enforcement.ts';
 import { planChange } from './review-plan.ts';
 
 export const heldReadMarginSeconds = githubReadTimeoutMs / 1000 - 10;
@@ -18,6 +19,7 @@ export type Outcome = {
   readonly stdout: string;
   readonly stderr: string;
   readonly summary: string;
+  readonly output: string;
 };
 
 const pilotHistory =
@@ -61,6 +63,10 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
   );
   for (const path of [...emergencyPolicyFiles, judgeWorkflow])
     write(join(repo, path), `protected ${path}\n`);
+  function enforce(mode: 'advisory' | 'enforced' | (string & {})) {
+    write(join(repo, enforcementFile), JSON.stringify({ version: 1, mode }) + '\n');
+  }
+  enforce('advisory');
   git('init', '-q');
   const original = commit('scripts/ci/review-plan.ts', 'planner');
   const change = dual
@@ -238,12 +244,14 @@ fi
   }
 
   const summary = join(root, 'summary');
+  const output = join(root, 'output');
   function spawn(
     script: string,
     env: Record<string, string>,
     args: readonly string[] = [],
   ): Outcome {
     write(summary, '');
+    write(output, '');
     const result = spawnSync(process.execPath, [resolve(script), ...args], {
       cwd: repo,
       encoding: 'utf8',
@@ -252,6 +260,7 @@ fi
         PATH: `${root}:${process.env.PATH}`,
         NODE_COMPILE_CACHE: join(root, 'cache'),
         GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: output,
         GITHUB_REPOSITORY: 'org/app',
         GITHUB_ACTOR: 'operator',
         GITHUB_RUN_ATTEMPT: '1',
@@ -268,6 +277,7 @@ fi
       stdout: result.stdout,
       stderr: result.stderr,
       summary: readFileSync(summary, 'utf8'),
+      output: readFileSync(output, 'utf8'),
     };
   }
 
@@ -402,6 +412,26 @@ fi
       ...env,
     });
   }
+  function handoff(env: Record<string, string> = {}) {
+    return spawn('scripts/ci/review-coverage.ts', {
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_RUN_ID: '60',
+      REVIEW_PHASE: 'handoff',
+      REVIEW_PR: '7',
+      REVIEW_HEAD: head,
+      ...env,
+    });
+  }
+  function gate(judgment: string, env: Record<string, string> = {}) {
+    return spawn('scripts/ci/queue-gate.ts', {
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_RUN_ID: '61',
+      QUEUE_PULL_REQUEST: '7',
+      QUEUE_HEAD: head,
+      QUEUE_JUDGMENT: judgment,
+      ...env,
+    });
+  }
   function candidate(group: { env: Record<string, string> }, env: Record<string, string> = {}) {
     return spawn('scripts/ci/review-policy.ts', { ...group.env, ...env });
   }
@@ -435,6 +465,9 @@ fi
     emergency,
     queue,
     admission,
+    handoff,
+    gate,
+    enforce,
     candidate,
   };
 }
