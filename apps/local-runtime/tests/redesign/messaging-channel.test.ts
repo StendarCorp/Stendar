@@ -2588,6 +2588,7 @@ const messagingDoctorParts = async (
     systemInstall: false,
     readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
     readEnrollmentState: () => Effect.die(new Error('the messaging part reads no enrollment')),
+    readOwnership: () => Effect.die(new Error('the messaging part reads no owner')),
     activations: [],
     readCurrentConnections: () => Effect.die(new Error('the messaging part reads no connection')),
     countWaitingConnectionRequests: () =>

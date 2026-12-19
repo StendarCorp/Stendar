@@ -112,6 +112,7 @@ import {
   refusedSystemCommand,
 } from './system-install.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
+import { selectOwner } from './owner-select.js';
 import {
   answersLiveness,
   reportRecordedDaemonRun,
@@ -453,6 +454,7 @@ export const connectCuratedRuntime = (
   secretFd: number | undefined,
   automation: boolean,
   gate: MarkerGate,
+  namedHuman?: string,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -460,10 +462,10 @@ export const connectCuratedRuntime = (
       return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
     }
     const stored = readValidatedStoredHumanId(endpoint);
-    if (stored.kind !== 'present' || stored.record.humanId === undefined) {
+    const humanId = namedHuman ?? (stored.kind === 'present' ? stored.record.humanId : undefined);
+    if (humanId === undefined) {
       return yield* Effect.fail(new CuratedLoginRejected('enrolled human unavailable'));
     }
-    const humanId = stored.record.humanId;
     const challenge = yield* beginHumanAuthentication({
       endpoint,
       key,
@@ -1507,6 +1509,68 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       );
     });
   registerAuditCommands(program, bind, () => auditExportDirectoryOf(runtime));
+  program
+    .command('owner')
+    .description('Manage the installation owner')
+    .command('select')
+    .description(
+      'Make yourself the owner of an installation whose owner is unresolved, after you log in',
+    )
+    .option('--human <id>')
+    .option('--secret-fd <fd>')
+    .addOption(automationOption())
+    .action(async (options) => {
+      const source = record(options) ?? {};
+      const secretText = text(source.secretFd);
+      const secretFd = descriptor(secretText);
+      if (secretText !== undefined && secretFd === undefined) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          '--secret-fd must be a file descriptor number.',
+        );
+        return;
+      }
+      await runCurated(
+        withProcessSessionKey((key) =>
+          Effect.gen(function* () {
+            const connection = yield* connectCuratedRuntime(
+              runtime,
+              key,
+              secretFd,
+              automationRequested(options),
+              markerGate(),
+              text(source.human),
+            );
+            const endpoint = locateInstallationEndpoint({
+              platform: runtime.platform,
+              env: runtime.env,
+            });
+            if (endpoint.kind !== 'located') {
+              return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
+            }
+            return yield* selectOwner(runtime, {
+              session: connection.session,
+              sessionProof: connection.sessionProof,
+              ceremony: async (body) =>
+                (
+                  await openInstallationClient(
+                    endpoint,
+                    humanSessionCredential({
+                      key,
+                      runtimeInstanceId: connection.session.runtimeInstanceId,
+                      sessionId: connection.session.sessionId,
+                      method: body.method,
+                      body,
+                      requestId: `owner-select-envelope-${randomBytes(12).toString('hex')}`,
+                    }),
+                  ).ceremony(body)
+                ).payload,
+            });
+          }).pipe(Effect.scoped),
+        ),
+      );
+    });
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
     connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, (key, secretFd, automation) =>

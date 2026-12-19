@@ -4,6 +4,7 @@ This map lists the user-observable end states that `verify-stendar` proves witho
 
 - [Isolated daemon and doctor](daemon-and-doctor.md)
 - [Credential issuance and revocation](credential-revocation.md)
+- [Installation owner at setup](principal-owner-enrollment.md)
 - [Human request decisions](request-decision.md)
 - [Unavailable capability families](unavailable-capabilities.md)
 - [Local audit integrity](audit-evidence.md)

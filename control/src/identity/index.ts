@@ -26,6 +26,7 @@ export const AUTHENTICATOR_RECOVERY_BEGIN_METHOD = 'identity.authenticator.recov
 export const AUTHENTICATOR_RECOVERY_RECEIPT_METHOD =
   'identity.authenticator.recovery.receipt' as const;
 export const AUTHENTICATOR_RECOVERY_OPERATION = 'identity.authenticator.recover' as const;
+export const OWNER_SELECT_METHOD = 'identity.owner.select' as const;
 export const PASSPHRASE_ENCODING_VERSION = 'passphrase-encoding.v1' as const;
 const maximumPassphraseBytes = 1024;
 export const IDENTITY_ID_MAXIMUM_CHARACTERS = 128;

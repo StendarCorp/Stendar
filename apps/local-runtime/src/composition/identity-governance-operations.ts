@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import type { ClientProtocolCredential } from '@stendar/client-protocol';
 import type { PeerAccount } from '../adapters/peer-uid.js';
@@ -12,6 +12,7 @@ import type { AuditService } from '@stendar/control/audit';
 import {
   makeOperationDispatcher,
   makeOperationRegistry,
+  type GrantAuthorization,
   type OperationDispatcher,
 } from '@stendar/control/contracts/assembly';
 import {
@@ -28,9 +29,19 @@ import {
 import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
   createIdentityOwner,
+  readPrincipalSummary,
   type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
-import { humanId } from '@stendar/control/identity';
+import { canonicalJsonBytes } from '@stendar/control/contracts';
+import { readTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
+import { OWNER_SELECT_METHOD, humanId } from '@stendar/control/identity';
+import {
+  OWNER_ESTABLISHED_EVENT_TYPE,
+  OWNER_FACT_ID,
+  OWNER_PERSISTENCE_DEFINITIONS,
+  OWNER_SELECTION_PRESENCE_MILLISECONDS,
+  commitOwnerSelection,
+} from '@stendar/control/identity/owner/assembly';
 import {
   AUTHENTICATION_THROTTLE_PERSISTENCE_DEFINITION,
   type AuthenticationAdmissionController,
@@ -91,6 +102,7 @@ export const identityGovernancePersistenceStatements = [
   ...GOVERNANCE_PERSISTENCE_DEFINITIONS.map(statement),
   ...AUDIT_PERSISTENCE_DEFINITIONS.map(statement),
   ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS.map(statement),
+  ...OWNER_PERSISTENCE_DEFINITIONS.map(statement),
 ];
 
 const scopeAssemblyService = (): AuditService => {
@@ -169,7 +181,10 @@ const isAuthenticatedPrincipal = (principal: VerifiedPrincipalContext): boolean 
   authenticatedPrincipals.has(principal);
 
 export const makeAuthenticatedOperationDispatcher = (
-  input: Omit<Parameters<typeof makeOperationDispatcher>[0], 'admitsPrincipal'>,
+  input: Omit<
+    Parameters<typeof makeOperationDispatcher>[0],
+    'admitsPrincipal' | 'grantAuthorization'
+  > & { readonly grantAuthorization: GrantAuthorization },
 ): OperationDispatcher =>
   makeOperationDispatcher({ ...input, admitsPrincipal: isAuthenticatedPrincipal });
 
@@ -405,9 +420,10 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
           return { kind: 'rejected' as const, reason: invalidated.kind };
         },
         readHuman: async (human) => {
-          const first = await Effect.runPromise(identity.readFirstHuman());
-          if (first === null || first.id !== human) return undefined;
-          return { displayName: first.displayName };
+          const summary = await read((transaction) =>
+            readPrincipalSummary(transaction, input.access, { kind: 'human', id: human }),
+          );
+          return summary.displayName === null ? undefined : { displayName: summary.displayName };
         },
         readPrincipal: async (principal, credential) => {
           const listed = await read((transaction) =>
@@ -509,6 +525,75 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
         } catch (error) {
           return enrollmentCeremonyResult(error);
         }
+      },
+      selectOwner: async (request) => {
+        if (
+          request.proof.use.kind !== 'method' ||
+          request.proof.use.methodId !== OWNER_SELECT_METHOD
+        ) {
+          return { kind: 'rejected', reason: 'method' };
+        }
+        const verified = await Effect.runPromise(
+          sessions.verifySessionProof({ proof: request.proof, payload: request.payload }),
+        );
+        if (verified.kind !== 'verified') return verified;
+        const selected = humanId(verified.session.humanId);
+        const expected = canonicalJsonBytes({ operation: OWNER_SELECT_METHOD, humanId: selected });
+        if (!Buffer.from(request.payload).equals(Buffer.from(expected))) {
+          return { kind: 'rejected', reason: 'payload' };
+        }
+        const authenticatedAt = Date.parse(verified.session.authenticatedAt);
+        return Effect.runPromise(
+          input.resource.write((context) =>
+            Effect.gen(function* () {
+              const observation = yield* readTrustedTimeOnContext(context, {
+                clock: input.clock,
+                access: input.access,
+              });
+              if (observation.status !== 'trusted') {
+                return { kind: 'rejected', reason: 'clock-uncertain' } as const;
+              }
+              const now = observation.checkpoint.wallClockMilliseconds;
+              if (
+                !Number.isFinite(authenticatedAt) ||
+                now < authenticatedAt ||
+                now - authenticatedAt > OWNER_SELECTION_PRESENCE_MILLISECONDS
+              ) {
+                return { kind: 'rejected', reason: 'presence-not-fresh' } as const;
+              }
+              const selectedAt = new Date(now).toISOString();
+              const selection = commitOwnerSelection(context, {
+                access: input.access,
+                humanId: selected,
+                selectedAt,
+              });
+              if (selection.kind === 'refused') {
+                return { kind: 'rejected', reason: selection.reason } as const;
+              }
+              appendAuditRecord(context, {
+                persistence: audit,
+                record: {
+                  id: `aud_${randomBytes(16).toString('hex')}`,
+                  recordedAt: selectedAt,
+                  scope: 'default',
+                  eventType: OWNER_ESTABLISHED_EVENT_TYPE,
+                  actorId: selected,
+                  evidence: {
+                    fact: OWNER_FACT_ID,
+                    humanId: selected,
+                    ownerAssociationId: selection.association.id,
+                    establishedBy: 'selection',
+                  },
+                },
+              });
+              return {
+                kind: 'selected',
+                humanId: selected,
+                ownerAssociationId: selection.association.id,
+              } as const;
+            }),
+          ),
+        );
       },
     });
     const ceremony = async (request: IdentityCeremonyRequest) => ceremonyHandler(request);

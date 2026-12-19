@@ -24,6 +24,11 @@ import {
   EnrollmentRejected,
 } from '../identity/enrollment/assembly.js';
 import { commitEnrollmentAuthenticator, commitEnrollmentHuman } from '../identity/assembly.js';
+import {
+  OWNER_ESTABLISHED_EVENT_TYPE,
+  OWNER_FACT_ID,
+  establishOwner,
+} from '../identity/owner/assembly.js';
 import { humanId, type PassphraseEncodingResult } from '../identity/index.js';
 import { clockUncertaintyReport } from '../lifecycle/index.js';
 import { readTrustedTimeOnContext } from '../lifecycle/assembly.js';
@@ -225,6 +230,12 @@ export const completeFirstEnrollment = (input: {
                 salt: prepared.salt,
                 verifier: prepared.verifier,
               });
+              const ownerAssociation = establishOwner(context, {
+                access: input.access,
+                humanId: enrolledHuman,
+                establishedBy: 'enrollment',
+                establishedAt: recordedAt,
+              });
               commitInitialRoutingGrant(context, {
                 access: input.access,
                 grantId: enrolledGrant,
@@ -247,6 +258,7 @@ export const completeFirstEnrollment = (input: {
               const auditRecords = [
                 ['identity.human.enrolled', 'identity.humans'],
                 ['identity.authenticator.enrolled', 'identity.authenticators'],
+                [OWNER_ESTABLISHED_EVENT_TYPE, OWNER_FACT_ID],
                 ['authority.grant.created', 'authority.grants'],
                 ...(input.request.routeChoice === 'global'
                   ? [['authority.route.created', 'authority.routes'] as const]
@@ -267,6 +279,9 @@ export const completeFirstEnrollment = (input: {
                       attemptId: attempt.id,
                       fact,
                       humanId: enrolledHuman,
+                      ...(eventType === OWNER_ESTABLISHED_EVENT_TYPE
+                        ? { ownerAssociationId: ownerAssociation.id, establishedBy: 'enrollment' }
+                        : {}),
                     },
                   },
                 });

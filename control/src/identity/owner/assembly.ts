@@ -1,0 +1,292 @@
+import { randomBytes } from 'node:crypto';
+import { sqlList } from '../../contracts/persistence-checks.js';
+import type {
+  HumanSessionPrincipalContext,
+  VerifiedPrincipalContext,
+} from '../../contracts/domain-envelopes.js';
+import type { TransactionContext } from '../../resources/index.js';
+import type { IdentityPersistenceAccess } from '../assembly.js';
+import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
+
+export const OWNER_FACT_ID = 'identity.owner' as const;
+export const OWNER_ESTABLISHED_EVENT_TYPE = 'identity.owner.established' as const;
+export const OWNER_SELECTION_PRESENCE_MILLISECONDS = 120_000;
+
+const ownerTable = 'stendar_identity_owner';
+const associationTable = 'stendar_identity_owner_associations';
+const humansTable = 'stendar_identity_humans';
+const membershipsTable = 'stendar_identity_memberships';
+const passphrasesTable = 'stendar_identity_passphrase_authenticators';
+
+export const OWNER_ESTABLISHMENTS = ['enrollment', 'upgrade', 'selection'] as const;
+export type OwnerEstablishment = (typeof OWNER_ESTABLISHMENTS)[number];
+export const OWNER_CREDENTIAL_KINDS = ['passphrase'] as const;
+export type OwnerCredentialKind = (typeof OWNER_CREDENTIAL_KINDS)[number];
+export const OWNER_ASSOCIATION_ACCESS = ['unrestricted'] as const;
+export type OwnerAssociationAccess = (typeof OWNER_ASSOCIATION_ACCESS)[number];
+
+const eligibleHuman = (alias: string): string =>
+  `${alias}.authority_state = 'active' AND EXISTS (SELECT 1 FROM ${membershipsTable} m WHERE m.human_id = ${alias}.id AND m.workspace_id = '${DEFAULT_WORKSPACE_ID}') AND EXISTS (SELECT 1 FROM ${passphrasesTable} a WHERE a.human_id = ${alias}.id)`;
+
+const ownerDefinition = (tableName: string, createStatement: string) =>
+  ({ factId: OWNER_FACT_ID, tableName, createStatement }) as const;
+
+export const OWNER_PERSISTENCE_DEFINITIONS = [
+  ownerDefinition(
+    ownerTable,
+    `CREATE TABLE IF NOT EXISTS ${ownerTable} (${[
+      'slot INTEGER PRIMARY KEY CHECK (slot = 1)',
+      `human_id TEXT NOT NULL UNIQUE REFERENCES ${humansTable} (id)`,
+      `established_by TEXT NOT NULL CHECK (established_by IN (${sqlList(OWNER_ESTABLISHMENTS)}))`,
+      'established_at TEXT CHECK (established_at IS NULL OR length(established_at) > 0)',
+      "CHECK ((established_by = 'upgrade') = (established_at IS NULL))",
+    ].join(', ')})`,
+  ),
+  ownerDefinition(
+    `${ownerTable}_write_once_update`,
+    `CREATE TRIGGER IF NOT EXISTS ${ownerTable}_write_once_update BEFORE UPDATE ON ${ownerTable} BEGIN SELECT RAISE(ABORT, 'the installation owner is recorded once'); END`,
+  ),
+  ownerDefinition(
+    `${ownerTable}_write_once_delete`,
+    `CREATE TRIGGER IF NOT EXISTS ${ownerTable}_write_once_delete BEFORE DELETE ON ${ownerTable} BEGIN SELECT RAISE(ABORT, 'the installation owner is recorded once'); END`,
+  ),
+  ownerDefinition(
+    associationTable,
+    `CREATE TABLE IF NOT EXISTS ${associationTable} (${[
+      "id TEXT PRIMARY KEY CHECK (length(id) = 36 AND id GLOB 'oca_[0-9a-f]*' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*')",
+      `human_id TEXT NOT NULL REFERENCES ${humansTable} (id)`,
+      `credential_kind TEXT NOT NULL CHECK (credential_kind IN (${sqlList(OWNER_CREDENTIAL_KINDS)}))`,
+      'credential_ref TEXT NOT NULL CHECK (length(credential_ref) > 0)',
+      `access TEXT NOT NULL CHECK (access IN (${sqlList(OWNER_ASSOCIATION_ACCESS)}))`,
+      `created_by TEXT NOT NULL CHECK (created_by IN (${sqlList(OWNER_ESTABLISHMENTS)}))`,
+      'created_at TEXT CHECK (created_at IS NULL OR length(created_at) > 0)',
+      "CHECK ((created_by = 'upgrade') = (created_at IS NULL))",
+    ].join(', ')})`,
+  ),
+  ownerDefinition(
+    `${associationTable}_credential`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS ${associationTable}_credential ON ${associationTable} (credential_kind, credential_ref)`,
+  ),
+  ownerDefinition(
+    ownerTable,
+    `INSERT INTO ${ownerTable} (slot, human_id, established_by, established_at) SELECT 1, h.id, 'upgrade', NULL FROM ${humansTable} h WHERE (SELECT COUNT(*) FROM ${humansTable}) = 1 AND ${eligibleHuman('h')} AND NOT EXISTS (SELECT 1 FROM ${ownerTable})`,
+  ),
+  ownerDefinition(
+    associationTable,
+    `INSERT INTO ${associationTable} (id, human_id, credential_kind, credential_ref, access, created_by, created_at) SELECT 'oca_' || lower(hex(randomblob(16))), o.human_id, 'passphrase', o.human_id, 'unrestricted', 'upgrade', NULL FROM ${ownerTable} o WHERE o.established_by = 'upgrade' AND NOT EXISTS (SELECT 1 FROM ${associationTable} x WHERE x.human_id = o.human_id)`,
+  ),
+] as const;
+
+export interface OwnerAssociation {
+  readonly id: string;
+  readonly credentialKind: OwnerCredentialKind;
+  readonly access: OwnerAssociationAccess;
+}
+
+export type Ownership =
+  | { readonly kind: 'not-enrolled' }
+  | {
+      readonly kind: 'confirmed';
+      readonly humanId: HumanId;
+      readonly establishedBy: OwnerEstablishment;
+      readonly association: OwnerAssociation;
+    }
+  | {
+      readonly kind: 'unresolved';
+      readonly reason: 'no-owner-recorded' | 'owner-inactive' | 'owner-association-missing';
+    };
+
+const countOf = (rows: readonly Readonly<Record<string, unknown>>[]): number => {
+  const count = Number(rows[0]?.count);
+  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid owner count');
+  return count;
+};
+
+const isEstablishment = (value: unknown): value is OwnerEstablishment =>
+  OWNER_ESTABLISHMENTS.some((candidate) => candidate === value);
+
+const passphraseAssociationOf = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  owner: HumanId,
+): OwnerAssociation | null => {
+  const row = access.queryRows(
+    context,
+    `SELECT id FROM ${associationTable} WHERE human_id = ? AND credential_kind = 'passphrase' AND credential_ref = ? AND access = 'unrestricted'`,
+    [owner, owner],
+  )[0];
+  if (row === undefined) return null;
+  if (typeof row.id !== 'string') throw new TypeError('invalid owner association record');
+  return { id: row.id, credentialKind: 'passphrase', access: 'unrestricted' };
+};
+
+export const readOwnership = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+): Ownership => {
+  const humans = countOf(access.queryRows(context, `SELECT COUNT(*) AS count FROM ${humansTable}`));
+  if (humans === 0) return { kind: 'not-enrolled' };
+  const owner = access.queryRows(
+    context,
+    `SELECT o.human_id, o.established_by, h.authority_state FROM ${ownerTable} o JOIN ${humansTable} h ON h.id = o.human_id WHERE o.slot = 1`,
+  )[0];
+  if (owner === undefined) return { kind: 'unresolved', reason: 'no-owner-recorded' };
+  if (typeof owner.human_id !== 'string' || !isEstablishment(owner.established_by)) {
+    throw new TypeError('invalid owner record');
+  }
+  if (owner.authority_state !== 'active') return { kind: 'unresolved', reason: 'owner-inactive' };
+  const ownerId = humanId(owner.human_id);
+  const association = passphraseAssociationOf(context, access, ownerId);
+  if (association === null) return { kind: 'unresolved', reason: 'owner-association-missing' };
+  return {
+    kind: 'confirmed',
+    humanId: ownerId,
+    establishedBy: owner.established_by,
+    association,
+  };
+};
+
+const ownerAssociationId = (): string => `oca_${randomBytes(16).toString('hex')}`;
+
+export const establishOwner = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly humanId: HumanId;
+    readonly establishedBy: Exclude<OwnerEstablishment, 'upgrade'>;
+    readonly establishedAt: string;
+  },
+): OwnerAssociation => {
+  if (input.establishedAt.length === 0) throw new TypeError('owner establishment needs a time');
+  input.access.execute(
+    context,
+    `INSERT INTO ${ownerTable} (slot, human_id, established_by, established_at) VALUES (1, ?, ?, ?)`,
+    [input.humanId, input.establishedBy, input.establishedAt],
+  );
+  const association: OwnerAssociation = {
+    id: ownerAssociationId(),
+    credentialKind: 'passphrase',
+    access: 'unrestricted',
+  };
+  input.access.execute(
+    context,
+    `INSERT INTO ${associationTable} (id, human_id, credential_kind, credential_ref, access, created_by, created_at) VALUES (?, ?, 'passphrase', ?, 'unrestricted', ?, ?)`,
+    [association.id, input.humanId, input.humanId, input.establishedBy, input.establishedAt],
+  );
+  return association;
+};
+
+export type OwnerSelectionCandidacy =
+  | { readonly kind: 'eligible' }
+  | { readonly kind: 'refused'; readonly reason: 'owner-already-recorded' | 'not-eligible' };
+
+export const ownerSelectionCandidacy = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  candidate: HumanId,
+): OwnerSelectionCandidacy => {
+  if (countOf(access.queryRows(context, `SELECT COUNT(*) AS count FROM ${ownerTable}`)) !== 0) {
+    return { kind: 'refused', reason: 'owner-already-recorded' };
+  }
+  const eligible = countOf(
+    access.queryRows(
+      context,
+      `SELECT COUNT(*) AS count FROM ${humansTable} h WHERE h.id = ? AND ${eligibleHuman('h')}`,
+      [candidate],
+    ),
+  );
+  return eligible === 1 ? { kind: 'eligible' } : { kind: 'refused', reason: 'not-eligible' };
+};
+
+export type OwnerSelection =
+  | { readonly kind: 'selected'; readonly association: OwnerAssociation }
+  | (OwnerSelectionCandidacy & { readonly kind: 'refused' });
+
+export const commitOwnerSelection = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly humanId: HumanId;
+    readonly selectedAt: string;
+  },
+): OwnerSelection => {
+  const candidacy = ownerSelectionCandidacy(context, input.access, input.humanId);
+  if (candidacy.kind === 'refused') return candidacy;
+  return {
+    kind: 'selected',
+    association: establishOwner(context, {
+      access: input.access,
+      humanId: input.humanId,
+      establishedBy: 'selection',
+      establishedAt: input.selectedAt,
+    }),
+  };
+};
+
+const ownerDecisionMark: unique symbol = Symbol('OwnerDecision');
+
+export interface OwnerDecision {
+  readonly [ownerDecisionMark]: true;
+  readonly kind: 'owner-decision';
+  readonly humanId: HumanId;
+  readonly associationId: string;
+  readonly operationId: string;
+  readonly inputDigest: string;
+}
+
+const mintOwnerDecision = (
+  decision: Omit<OwnerDecision, typeof ownerDecisionMark>,
+): OwnerDecision => ({ ...decision, [ownerDecisionMark]: true });
+
+export type OwnerDecisionRefusal =
+  | 'not-a-human-session'
+  | 'not-enrolled'
+  | 'ownership-unresolved'
+  | 'not-the-owner'
+  | 'authority-stale'
+  | 'credential-not-associated';
+
+export type OwnerDecisionResult =
+  | OwnerDecision
+  | { readonly kind: 'refused'; readonly reason: OwnerDecisionRefusal };
+
+const sessionCredentialKind = (
+  principal: HumanSessionPrincipalContext,
+): OwnerCredentialKind | null =>
+  principal.authenticator.methodClass === 'secret-knowledge' ? 'passphrase' : null;
+
+export const decideAsOwner = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly principal: VerifiedPrincipalContext;
+    readonly operationId: string;
+    readonly inputDigest: string;
+  },
+): OwnerDecisionResult => {
+  const refused = (reason: OwnerDecisionRefusal) => ({ kind: 'refused' as const, reason });
+  const principal = input.principal;
+  if (principal.kind !== 'human-session') return refused('not-a-human-session');
+  const ownership = readOwnership(context, input.access);
+  if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
+  if (ownership.kind === 'unresolved') return refused('ownership-unresolved');
+  if (String(ownership.humanId) !== String(principal.humanId)) return refused('not-the-owner');
+  const human = input.access.queryRows(
+    context,
+    `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
+    [principal.humanId],
+  )[0];
+  if (human?.authority_state !== 'active' || human.authority_epoch !== principal.authorityEpoch) {
+    return refused('authority-stale');
+  }
+  if (sessionCredentialKind(principal) !== ownership.association.credentialKind) {
+    return refused('credential-not-associated');
+  }
+  return mintOwnerDecision({
+    kind: 'owner-decision',
+    humanId: ownership.humanId,
+    associationId: ownership.association.id,
+    operationId: input.operationId,
+    inputDigest: input.inputDigest,
+  });
+};

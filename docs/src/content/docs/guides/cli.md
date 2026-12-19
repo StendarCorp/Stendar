@@ -61,6 +61,14 @@ Setup does this when it stops early or gets a signal:
 
 A command that needs a human session asks for your login passphrase, or reads it from `--secret-fd <fd>`, and logs in for that command. Sessions are bound to an in-memory client key and expire after ten minutes by default. A daemon restart invalidates them.
 
+The human who finishes setup becomes the installation's owner, and only the owner can grant authority. When doctor reports `owner_unresolved`, the human who should own the installation runs:
+
+```bash
+stendar owner select
+```
+
+It logs in with that human's passphrase and records them as the owner. Add `--human <id>` when the installation holds more than one human. It refuses with `owner-already-recorded` once an owner exists, and with `not-eligible` for a human who is inactive or has no login passphrase. [Installation owner](/guides/troubleshooting/#installation-owner) explains when an installation has no owner.
+
 ## Issue and revoke a credential
 
 ```bash

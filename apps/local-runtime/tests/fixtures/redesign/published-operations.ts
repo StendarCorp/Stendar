@@ -59,6 +59,7 @@ const doctorContract = makeDoctorReadOperation({
     systemInstall: false,
     readAgentCardApprovals: unread('agent card approvals'),
     readEnrollmentState: unread('enrollment'),
+    readOwnership: unread('owner'),
     activations: [],
     readCurrentConnections: unread('connection'),
     countWaitingConnectionRequests: unread('request'),

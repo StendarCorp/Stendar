@@ -3,6 +3,7 @@ import type { RequiredEndState } from './types.js';
 export const requiredEndStates: readonly RequiredEndState[] = [
   { name: 'daemon-and-doctor', builds: ['workspace', 'installed'], platforms: ['linux'] },
   { name: 'credential-revocation', builds: ['workspace', 'installed'], platforms: ['linux'] },
+  { name: 'principal-owner-enrollment', builds: ['workspace', 'installed'], platforms: ['linux'] },
   { name: 'exchange-lifecycle', builds: ['workspace'], platforms: ['linux'] },
   { name: 'coinbase-exchange-lifecycle', builds: ['workspace'], platforms: ['linux'] },
   { name: 'coinbase-market-order', builds: ['workspace', 'installed'], platforms: ['linux'] },

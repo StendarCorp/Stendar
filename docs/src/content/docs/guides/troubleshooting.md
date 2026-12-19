@@ -83,7 +83,7 @@ Doctor reads this machine and the local daemon. When the relay is on, doctor als
 
 Doctor checks the host first. These checks need no daemon: the install profile, the Node version, the platform, the installation trust record, the state and config directory layout, and the daemon's run state. Under WSL, doctor also reports the distribution, the Linux user, and the WSL keep-alive setting.
 
-When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection and control-change requests, outstanding actions, the global approval route, an open messaging channel, each emergency stop, and the restart hold. When there are too many parts to fit, doctor counts the rest, as [Parts not shown](#parts-not-shown) describes. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
+When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, the installation owner, capability families, each connection, waiting connection and control-change requests, outstanding actions, the global approval route, an open messaging channel, each emergency stop, and the restart hold. When there are too many parts to fit, doctor counts the rest, as [Parts not shown](#parts-not-shown) describes. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
 
 Doctor changes no product state, apart from what every login writes, such as the login throttle. It deletes no file and never applies a fix.
 
@@ -274,6 +274,17 @@ Doctor reports every refused login as `login_refused`. If no terminal was availa
 | `enrollment_uninitialized`     | Yes          | Run `stendar daemon stop`, then `stendar setup`. | Yes            |
 | `enrollment_pending`           | Yes          | Finish `stendar setup`.                          | Yes            |
 | `enrollment_recovery_required` | Yes          | Run `stendar recover`.                           | Yes            |
+
+### Installation owner
+
+| Cause              | Needs action | Next step                   | Needs a secret |
+| ------------------ | ------------ | --------------------------- | -------------- |
+| `owner_confirmed`  | No           | None                        | No             |
+| `owner_unresolved` | Yes          | Run `stendar owner select`. | Yes            |
+
+Setup records the human who finishes it as the installation's owner. Only the owner can grant authority, such as accepting a control-change request, setting an approval route or resuming after an emergency stop. Each of those operations checks, when it runs, that you are logged in as the owner with the passphrase recorded for the owner.
+
+An installation set up before owners were recorded gets its owner when the daemon upgrades, if exactly one active human with a login passphrase belongs to it. Otherwise ownership stays unresolved: nobody can grant authority, and every restriction and emergency stop stays as it is. The part's `state` says why: `no-owner-recorded`, `owner-inactive` or `owner-association-missing`. To resolve it, the human who should own the installation runs `stendar owner select`, with `--human <id>` when the installation holds more than one human, and logs in with their own passphrase. The selection names only the human who logs in, works only while no owner is recorded, and goes in the audit log. Doctor never picks an owner by order, name, client or operating-system account. Only a human sees this part.
 
 ### Capability families
 

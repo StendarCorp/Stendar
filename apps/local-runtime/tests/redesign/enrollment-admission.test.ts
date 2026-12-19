@@ -14,6 +14,7 @@ import { completeFirstEnrollment } from '@stendar/control/coordination/enrollmen
 import { makeGovernanceAcknowledgmentRecords } from '@stendar/control/governance/assembly';
 import { GOVERNANCE_PERSISTENCE_DEFINITIONS } from '@stendar/control/governance/assembly';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import {
   ENROLLMENT_ATTEMPT_LIFETIME_MILLISECONDS,
   enrollmentCompletionPayloadDigest,
@@ -132,6 +133,7 @@ const persistenceDefinitions = [
   ...AUTHORITY_PERSISTENCE_DEFINITIONS,
   ...GOVERNANCE_PERSISTENCE_DEFINITIONS,
   ...AUDIT_PERSISTENCE_DEFINITIONS,
+  ...OWNER_PERSISTENCE_DEFINITIONS,
 ];
 
 const withEnrollment = async <A>(
@@ -946,7 +948,7 @@ describe('first enrollment admission and coordinated completion', () => {
       const enrollmentRecords = page.records.filter(
         (record) => record.eventType !== 'governance.acknowledgment.recorded',
       );
-      expect(enrollmentRecords.map((record) => record.ordinal)).toEqual([1, 2, 3, 4, 5]);
+      expect(enrollmentRecords.map((record) => record.ordinal)).toEqual([1, 2, 3, 4, 5, 6]);
       expect(enrollmentRecords.map((record) => record.evidence)).toEqual([
         matching.objectContaining({
           chainPositionGroup: admitted.attemptId,
@@ -955,6 +957,13 @@ describe('first enrollment admission and coordinated completion', () => {
         matching.objectContaining({
           chainPositionGroup: admitted.attemptId,
           fact: 'identity.authenticators',
+        }),
+        matching.objectContaining({
+          chainPositionGroup: admitted.attemptId,
+          fact: 'identity.owner',
+          humanId: enrolled.receipt.humanId,
+          establishedBy: 'enrollment',
+          ownerAssociationId: matching.stringMatching(/^oca_[0-9a-f]{32}$/u),
         }),
         matching.objectContaining({
           chainPositionGroup: admitted.attemptId,
@@ -1325,6 +1334,54 @@ describe('first enrollment admission and coordinated completion', () => {
           'SELECT COUNT(*) AS count FROM stendar_identity_passphrase_authenticators',
         ),
       ).toBe(0);
+    });
+  });
+
+  it('records no owner for an interrupted enrollment and exactly one owner and association on its retry', async () => {
+    await withEnrollment(async (harness) => {
+      const key = clientKey();
+      const admitted = await Effect.runPromise(
+        harness.service.admit({ clientPublicKey: key.publicKey }),
+      );
+      if (admitted.kind !== 'admitted') throw new Error('admission failed');
+      const ownerRows = async () => ({
+        owners: await countRows(
+          harness.resource,
+          'SELECT COUNT(*) AS count FROM stendar_identity_owner',
+        ),
+        associations: await countRows(
+          harness.resource,
+          'SELECT COUNT(*) AS count FROM stendar_identity_owner_associations',
+        ),
+      });
+      expect(
+        await complete(
+          {
+            ...harness,
+            derivation: {
+              derive: () =>
+                Effect.succeed({
+                  kind: 'resource-unavailable' as const,
+                  resource: 'passphrase-derivation' as const,
+                  cause: new Error('native allocation failed'),
+                }),
+            },
+          },
+          key,
+          admitted.attemptId,
+          'decline',
+          'decline',
+        ),
+      ).toEqual({ kind: 'dependency-failure' });
+      expect(await ownerRows()).toEqual({ owners: 0, associations: 0 });
+      expect(await complete(harness, key, admitted.attemptId, 'decline', 'decline')).toMatchObject({
+        kind: 'enrolled',
+      });
+      expect(await ownerRows()).toEqual({ owners: 1, associations: 1 });
+      expect(
+        await complete(harness, key, admitted.attemptId, 'decline', 'decline'),
+      ).not.toMatchObject({ kind: 'enrolled' });
+      expect(await ownerRows()).toEqual({ owners: 1, associations: 1 });
     });
   });
 

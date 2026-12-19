@@ -13,6 +13,7 @@ import { mcpStdioSliceScenario } from './mcp-stdio-slice.js';
 import { messagingDecisionScenario } from './messaging-decision.js';
 import { pairedPhoneScenario } from './paired-phone.js';
 import { performanceBudgetsScenario } from './performance-budgets.js';
+import { principalOwnerEnrollmentScenario } from './principal-owner-enrollment.js';
 import { proposalDecisionScenario } from './proposal-decision.js';
 import { quickStartScenario } from './quick-start.js';
 import { releaseInstallScenario } from './release-install.js';
@@ -26,6 +27,7 @@ import type { ScenarioModule } from '../types.js';
 export const productionScenarios: readonly ScenarioModule[] = [
   daemonAndDoctorScenario,
   credentialRevocationScenario,
+  principalOwnerEnrollmentScenario,
   requestDecisionScenario,
   unavailableCapabilitiesScenario,
   pairedPhoneScenario,
