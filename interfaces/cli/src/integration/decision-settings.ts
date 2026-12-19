@@ -189,12 +189,15 @@ export const changeDecisionSettings = (input: {
       line(runtime, { kind: 'declined' });
       return rejectedExitCode;
     }
-    const operation = reduction
-      ? MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION
-      : MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION;
-    const contract = reduction
-      ? messagingDecisionSettingsReduceContract
-      : messagingDecisionSettingsChangeContract;
+    const { operation, contract } = reduction
+      ? {
+          operation: MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
+          contract: messagingDecisionSettingsReduceContract,
+        }
+      : {
+          operation: MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION,
+          contract: messagingDecisionSettingsChangeContract,
+        };
     const weaknessRevision = messagingWeaknessStatementRevision(input.kind);
     const materialVersions = messagingDecisionSettingsMaterial({
       operation,

@@ -1736,6 +1736,22 @@ describe('stendar connections fulfill', () => {
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
   });
 
+  it('reports a visible read that lacks its request as a malformed answer and exits 3 without claiming it', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName],
+      (operationId) => {
+        if (operationId === 'connections.enrollment-request.read') return { kind: 'visible' };
+        throw new Error(`unexpected operation ${operationId}`);
+      },
+    );
+
+    expect(result.exitCode).toBe(3);
+    expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
   it('prints the failure reason of a failed fulfillment, exits non-zero, and leaves the request pending for a retry', async () => {
     const failure = failedFulfillment('credential_rejected');
     const result = await runWithDescriptorKey(

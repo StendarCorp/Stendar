@@ -12,6 +12,7 @@ import { Effect } from 'effect';
 import {
   type AcceptanceConfirmation,
   changeState,
+  contractExitCode,
   contractResponse,
   type ContractResponse,
   createAndAcceptControlChange,
@@ -25,7 +26,6 @@ import {
   secretFd,
   succeededOrReported,
 } from './curated-support.js';
-import { integrationExitCodes } from './execute.js';
 import { isTerminalOutput, joined, literal } from './terminal-terms.js';
 import {
   acceptancePrompt,
@@ -161,18 +161,11 @@ const show = (
     return 0;
   });
 
-const disableResults: Readonly<
-  Record<DisableOutput['kind'], { readonly text: string; readonly exitCode: number }>
-> = {
-  disabled: { text: 'USDC parity valuation is off.', exitCode: integrationExitCodes.success },
-  already_disabled: {
-    text: 'USDC parity valuation was already off.',
-    exitCode: integrationExitCodes.success,
-  },
-  version_conflict: {
-    text: 'The valuation setting changed after it was read. Nothing changed. Run the command again.',
-    exitCode: integrationExitCodes.rejection,
-  },
+const disableResultText: Readonly<Record<DisableOutput['kind'], string>> = {
+  disabled: 'USDC parity valuation is off.',
+  already_disabled: 'USDC parity valuation was already off.',
+  version_conflict:
+    'The valuation setting changed after it was read. Nothing changed. Run the command again.',
 };
 
 const parityOff = (
@@ -192,10 +185,9 @@ const parityOff = (
     );
     const answer = contractResponse(runtime, response, valuationParityDisableContract);
     if (answer.kind === 'reported') return answer.exitCode;
-    const result = disableResults[answer.output.kind];
     output(runtime, answer.output);
-    runtime.afterOutput(`${result.text}\n`);
-    return result.exitCode;
+    runtime.afterOutput(`${disableResultText[answer.output.kind]}\n`);
+    return contractExitCode(valuationParityDisableContract, answer.output);
   });
 
 const parityRequestOn = (

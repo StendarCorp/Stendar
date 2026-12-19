@@ -392,11 +392,12 @@ const connect = (
       Effect.sync(() => token.wipe()),
     );
     if (result === undefined) return malformedResponse(runtime);
-    const started = startedConnect(result);
-    if (started === undefined) {
+    if (result.kind !== 'started') {
       line(runtime, result);
       return contractExitCode(messagingChannelConnectContract, result);
     }
+    const started = startedConnect(result);
+    if (started === undefined) return malformedResponse(runtime);
     const link = `https://t.me/${started.botUsername}?start=${started.startCode}`;
     const manualStart = `/start ${started.startCode}`;
     line(runtime, {

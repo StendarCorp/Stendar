@@ -6,6 +6,7 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from '../src/integration/curated.js';
+import { agentCardApprovalsSetContract } from '@stendar/control/authority/financial-operations';
 import { registerAgentCardApprovalsCommands } from '../src/integration/agent-card-approvals.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
@@ -279,6 +280,40 @@ describe('stendar credential card-approvals --off', () => {
 });
 
 describe('stendar credential card-approvals refusals', () => {
+  it('exits 0 or 2 for each written answer as authority.agent-card-approvals.set declares its kind', async () => {
+    const declared = agentCardApprovalsSetContract.resultOutcomes;
+    expect(declared.kind).toBe('by-result-kind');
+    const outcomes: Readonly<Record<string, string>> =
+      declared.kind === 'by-result-kind' ? declared.outcomes : {};
+    const answers = [
+      setTo({ kind: 'off' }, 4),
+      { kind: 'not_eligible' },
+      { kind: 'unknown_credential' },
+      {
+        kind: 'version_conflict',
+        credentialId,
+        setting: { approvals: { kind: 'off' }, version: 5 },
+      },
+    ];
+    for (const written of answers) {
+      const world = cardWorld({
+        listed: { kind: 'listed', agents: [listedAgent()], expired: [] },
+        written,
+      });
+      const result = await runWith([credentialId, '--off'], world.client);
+      expect({ kind: written.kind, exitCode: result.exitCode }).toEqual({
+        kind: written.kind,
+        exitCode: outcomes[written.kind] === 'succeeded' ? 0 : 2,
+      });
+    }
+    expect(answers.map(({ kind }) => outcomes[kind])).toEqual([
+      'succeeded',
+      'refused',
+      'refused',
+      'refused',
+    ]);
+  });
+
   it.each([
     ['not_eligible', 'has no actions:approve-on-card scope'],
     ['unknown_credential', 'is not an unrevoked, unexpired credential'],
