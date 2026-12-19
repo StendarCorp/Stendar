@@ -17,6 +17,7 @@ import {
   type PrivateIncident,
 } from './emergency-incident.ts';
 import { matching } from '../../tests/matchers.js';
+import { traceModuleResolution } from '../../tests/module-trace.js';
 import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
 import { heldReadMarginSeconds, passed, reviewPolicyFixture } from './review-policy-fixture.ts';
 
@@ -984,5 +985,15 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       'Retrospective review overdue for org/app PR 6: due 2026-03-03T11:00:00.000Z, follow-up PRIVATE-FOLLOW-1, incident PRIVATE-4821.',
       'Emergency review exception used.',
     ]);
+  });
+
+  it('runs the audit step without loading any package, so each step costs only its own reads', () => {
+    const { resolutions } = traceModuleResolution({
+      cwd: process.cwd(),
+      script: "await import('./scripts/ci/emergency-incident.ts');",
+    });
+    expect(
+      resolutions.filter(({ url }) => url.includes('/node_modules/')).map(({ url }) => url),
+    ).toEqual([]);
   });
 });

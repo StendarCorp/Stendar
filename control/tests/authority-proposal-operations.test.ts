@@ -26,6 +26,45 @@ const operationIds = [
   'authority.proposal-assignments.list',
 ].map((operationId) => OperationIdSchema.parse(operationId));
 
+const CONTRACT_VERSIONS: Readonly<Record<string, number>> = {
+  'authority.proposal-decision.begin': 1,
+  'authority.proposal-decision.approve': 2,
+  'authority.proposal-decision.decline': 2,
+  'authority.proposal-routing.retry': 1,
+  'authority.proposal-assignments.list': 1,
+};
+
+const DECIDED_OUTCOMES = ['approved_once', 'changes_requested', 'rejected'] as const;
+
+const decidedAs = (outcome: string) => ({
+  kind: 'decided',
+  outcome,
+  actionId: `act_${'0'.repeat(32)}`,
+  version: 2,
+  state: outcome === 'approved_once' ? 'scheduled' : 'denied',
+});
+
+const publishedDecidedOutcomes = (operationId: string): unknown => {
+  const registry = makeOperationRegistry(
+    createProposalOperations(unusedDependencies) as readonly OperationDefinition[],
+    { mintCatalogRevision: () => 'catalog_authority_proposals' },
+  );
+  const branches = recordOf(
+    registry.describe(OperationIdSchema.parse(operationId))?.outputJsonSchema,
+  )?.anyOf;
+  const decided = Array.isArray(branches)
+    ? branches
+        .map(recordOf)
+        .find((branch) => recordOf(recordOf(branch?.properties)?.kind)?.const === 'decided')
+    : undefined;
+  return recordOf(recordOf(decided?.properties)?.outcome)?.enum;
+};
+
+const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : undefined;
+
 const unusedDependencies = new Proxy({} as object, {
   get: () => () => {
     throw new Error('registration runs no proposal program');
@@ -74,7 +113,7 @@ describe('authority proposal operation contracts', () => {
     for (const contract of proposalOperationScopeSources) {
       expect(contract, contract.operationId).toMatchObject({
         owner: 'control.authority',
-        contractVersion: 1,
+        contractVersion: CONTRACT_VERSIONS[contract.operationId],
         capabilityFamily: 'authority',
         compatibility: { kind: 'exact' },
         execution: { kind: 'immediate' },
@@ -98,6 +137,30 @@ describe('authority proposal operation contracts', () => {
       matching.arrayContaining(operationIds),
     );
     expect(registry.snapshot.operations).toHaveLength(operationIds.length);
+  });
+
+  it('publish approve with approved_once as its only decided outcome and decline with only changes_requested and rejected', () => {
+    expect({
+      approve: publishedDecidedOutcomes('authority.proposal-decision.approve'),
+      decline: publishedDecidedOutcomes('authority.proposal-decision.decline'),
+    }).toStrictEqual({
+      approve: ['approved_once'],
+      decline: ['changes_requested', 'rejected'],
+    });
+    const accepts = (operationId: string) =>
+      DECIDED_OUTCOMES.filter(
+        (outcome) =>
+          proposalOperationScopeSources
+            .find((contract) => contract.operationId === operationId)
+            ?.output.safeParse(decidedAs(outcome)).success,
+      );
+    expect({
+      approve: accepts('authority.proposal-decision.approve'),
+      decline: accepts('authority.proposal-decision.decline'),
+    }).toStrictEqual({
+      approve: ['approved_once'],
+      decline: ['changes_requested', 'rejected'],
+    });
   });
 
   it('hide every proposal operation from a non-human principal while a human session sees it available', () => {

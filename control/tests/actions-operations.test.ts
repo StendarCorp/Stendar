@@ -72,7 +72,7 @@ describe('actions operation contracts', () => {
     }
   });
 
-  it('the eight canonical operations register under control.actions with exact version 1 contracts and per-operation result profiles', () => {
+  it('the eight canonical operations register under control.actions with exact contracts, version 2 for restart-hold clear and version 1 for the rest, and per-operation result profiles', () => {
     const registry = composition().registry;
     const expected = [
       'action.cancel',
@@ -90,7 +90,7 @@ describe('actions operation contracts', () => {
     for (const operationId of expected) {
       expect(registry.describe(OperationIdSchema.parse(operationId))?.artifact).toMatchObject({
         owner: 'control.actions',
-        contractVersion: 1,
+        contractVersion: operationId === 'action.restart-hold.clear' ? 2 : 1,
         capabilityFamily: 'actions',
         compatibility: { kind: 'exact' },
         access: {
