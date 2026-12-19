@@ -128,7 +128,7 @@ const relay =
         readAdmission: () => Effect.die('these commands read no admission'),
         confirmSteps: () => Effect.die('these commands ask no question'),
         expectedPhonePage: { kind: 'none' },
-        fetchPageFile: () => Effect.die('these commands fetch no page'),
+        fetchPageFile: () => Promise.reject(new Error('these commands fetch no page')),
       }),
     );
 
@@ -346,7 +346,7 @@ const rows: readonly Row[] = [
             stderr: sink(),
             connection,
             expectedPhonePage: { kind: 'none' },
-            fetchPageFile: () => Effect.die('relay status fetches no page'),
+            fetchPageFile: () => Promise.reject(new Error('relay status fetches no page')),
           },
         ),
       ),
@@ -447,6 +447,23 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       }
     });
   }
+
+  it('an answer whose kind the contract calls refused exits 2 even when it also says accepted', async () => {
+    const refusals = rows.flatMap((row) =>
+      declaredKinds(row.contract)
+        .filter(({ outcome }) => outcome === 'refused')
+        .map(({ answer }) => ({ row, answer: { ...answer, accepted: true } })),
+    );
+    expect(refusals.length).toBeGreaterThan(0);
+    for (const { row, answer } of refusals) {
+      const exitCode = await row.run(answering(row.contract.operationId, answer, row.before));
+      expect({ command: row.command, answer, exitCode }).toEqual({
+        command: row.command,
+        answer,
+        exitCode: 2,
+      });
+    }
+  });
 
   it('every command group answers both outcomes somewhere in the table', () => {
     const groups = new Map<string, Set<string>>();
