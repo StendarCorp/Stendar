@@ -298,6 +298,7 @@ export interface IdentityGovernanceSurfaceInput {
   };
   readonly now: () => string;
   readonly prepareEvidenceSigningLineage?: () => Promise<EvidenceSigningLineageRecord>;
+  readonly grantAuthorization?: GrantAuthorization;
   readonly matchesUnlockPassphrase?: (candidate: Uint8Array) => Promise<boolean>;
   readonly authorityScopeSources?: readonly {
     readonly access: { readonly requiredScopes: readonly string[] };
@@ -460,6 +461,9 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
       registry,
       disclosureProfiles,
       capabilityActivations: LIFECYCLE_CAPABILITY_ACTIVATION,
+      ...(input.grantAuthorization === undefined
+        ? {}
+        : { grantAuthorization: input.grantAuthorization }),
     });
     const ceremonyHandler = createIdentityCeremonyHandler({
       readEnrollmentState: () => Effect.runPromise(enrollment.readState()),
