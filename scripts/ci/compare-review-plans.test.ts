@@ -530,7 +530,8 @@ describe('protected policy changes', { timeout: 30_000 }, () => {
     const advanced = commit('update agent settings');
     expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
       eligible: false,
-      reason: 'The net target change requires fresh review',
+      reason:
+        'The net target change updates the repository-wide policy input .claude/settings.json',
     });
   });
 
@@ -565,6 +566,308 @@ describe('protected policy changes', { timeout: 30_000 }, () => {
     git('checkout', head, '--', 'src/orders/label.ts');
     const queued = commit('fix(cli): add label');
     expect(compareReviewPlans(['candidate', repo, base, head, queued])).toEqual({
+      eligible: false,
+      reason: 'The change requires additional verification or review',
+    });
+  });
+});
+
+function workspaceFixture() {
+  const { dir, repo, git, write, commit } = fixture();
+  write('pnpm-workspace.yaml', "packages:\n  - 'apps/*'\n");
+  write('apps/cli/package.json', '{"name":"@fixture/cli","private":true}');
+  write(
+    'apps/runtime/package.json',
+    JSON.stringify({
+      name: '@fixture/runtime',
+      private: true,
+      devDependencies: {
+        sqlite: 'npm:better-sqlite3-multiple-ciphers@13.0.3',
+        'local-helper': 'link:../../vendor/helper',
+        'cli-alias': 'npm:@fixture/cli@0.0.0',
+      },
+    }),
+  );
+  write(
+    'scripts/ci/modules.json',
+    JSON.stringify({
+      modules: [
+        { id: 'docs', roots: ['docs'] },
+        { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+        { id: 'cli', roots: ['apps/cli/package.json', 'apps/cli/src', 'apps/cli/tests'] },
+        { id: 'runtime', roots: ['apps/runtime/package.json', 'apps/runtime/src'] },
+        {
+          id: 'local-runtime-redesign-tests',
+          roots: ['apps/runtime/tests/redesign', 'apps/cli/redesign'],
+        },
+        {
+          id: 'root',
+          roots: [
+            '.agents',
+            '.claude',
+            '.github',
+            '.nvmrc',
+            'AGENTS.md',
+            'package.json',
+            'pnpm-lock.yaml',
+            'pnpm-workspace.yaml',
+            'scripts/ci',
+            'scripts/security',
+            'tests',
+            'tsconfig.json',
+          ],
+        },
+      ],
+    }),
+  );
+  write('apps/cli/src/label.ts', 'export const label = "order";\n');
+  write('apps/runtime/src/clock.ts', 'export const now = () => 0;\n');
+  write('apps/runtime/src/bridge.ts', "export { label } from '../../cli/src/label.ts';\n");
+  write('apps/runtime/tests/redesign/support.ts', 'export const step = 1;\n');
+  write(
+    'apps/runtime/tests/redesign/freeze.test.ts',
+    "import { now } from '../../src/clock.ts';\n",
+  );
+  const base = commit('workspace packages');
+  write('apps/cli/src/label.ts', 'export const label = "orders";\n');
+  const head = commit('cli: rename the label');
+  git('switch', '--quiet', '--detach', base);
+  const land = (change: () => void) => {
+    git('switch', '--quiet', '--detach', base);
+    change();
+    const advanced = commit('main advances');
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
+    return { advanced, refreshed: git('rev-parse', 'HEAD') };
+  };
+  const carry = ({ advanced, refreshed }: { advanced: string; refreshed: string }) =>
+    compareReviewPlans(['carry', repo, base, head, advanced, refreshed]);
+  return { dir, repo, git, write, commit, base, head, land, carry };
+}
+
+const freezeTest = 'apps/runtime/tests/redesign/freeze.test.ts';
+
+describe('uncoupled main refresh', { timeout: 60_000 }, () => {
+  it('carries the review across an unrelated integration test that needs fresh review on its own', () => {
+    const { repo, write, base, land, carry } = workspaceFixture();
+    const refresh = land(() =>
+      write(
+        freezeTest,
+        "import { now } from '../../src/clock.ts';\nexport const frozen = now();\n",
+      ),
+    );
+    const interval = planChange({
+      repo,
+      base,
+      head: refresh.advanced,
+    });
+    expect(interval.requiresFreshReview).toBe(true);
+    expect(interval.reasons).toContainEqual({
+      rule: 'integration-boundary',
+      path: freezeTest,
+      side: 'head',
+    });
+    expect(carry(refresh)).toEqual({
+      eligible: true,
+      reason: 'The reviewed change and obligations are covered',
+    });
+  });
+
+  it.each([
+    ['.github/workflows/ci.yml', 'GitHub'],
+    ['pnpm-lock.yaml', 'dependency'],
+    ['.nvmrc', 'dependency'],
+    ['package.json', 'dependency'],
+    ['tsconfig.json', 'toolchain'],
+    ['scripts/security/scan.ts', 'toolchain'],
+    ['AGENTS.md', 'policy'],
+    ['.agents/skills/review/SKILL.md', 'policy'],
+    ['tests/shared-helper.ts', 'shared test'],
+  ])('requires fresh review when main changes the repository-wide input %s', (path, input) => {
+    const { write, land, carry } = workspaceFixture();
+    const refresh = land(() => {
+      write(
+        freezeTest,
+        "import { now } from '../../src/clock.ts';\nexport const frozen = now();\n",
+      );
+      write(path, path === 'package.json' ? '{"name":"fixture","private":false}' : 'changed\n');
+    });
+    expect(carry(refresh)).toEqual({
+      eligible: false,
+      reason: `The net target change updates the repository-wide ${input} input ${path}`,
+    });
+  });
+
+  it('requires fresh review when main shares a module with the reviewed paths', () => {
+    const { write, commit, git, repo, base, land } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write('apps/cli/redesign/flow.ts', 'export const flow = 2;\n');
+    const head = commit('cli: add a redesign flow');
+    const refresh = land(() => write(freezeTest, 'export const frozen = 1;\n'));
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', refresh.advanced);
+    expect(
+      compareReviewPlans(['carry', repo, base, head, refresh.advanced, git('rev-parse', 'HEAD')]),
+    ).toEqual({
+      eligible: false,
+      reason: `The net target change requires fresh review because ${freezeTest} and apps/cli/redesign/flow.ts share the module local-runtime-redesign-tests in the reviewed tree`,
+    });
+  });
+
+  it('requires fresh review when main shares a workspace package with the reviewed paths', () => {
+    const { write, commit, git, repo, base, land } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write('apps/runtime/src/clock.ts', 'export const now = () => 1;\n');
+    const head = commit('runtime: start the clock at one');
+    const refresh = land(() =>
+      write(freezeTest, "import { step } from './support.ts';\nexport const frozen = step;\n"),
+    );
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', refresh.advanced);
+    expect(
+      compareReviewPlans(['carry', repo, base, head, refresh.advanced, git('rev-parse', 'HEAD')]),
+    ).toEqual({
+      eligible: false,
+      reason: `The net target change requires fresh review because ${freezeTest} and apps/runtime/src/clock.ts share the workspace package apps/runtime in the reviewed tree`,
+    });
+  });
+
+  it.each([
+    [
+      'main newly imports a reviewed path',
+      "import { label } from '../../../cli/src/label.ts';\nexport const frozen = label;\n",
+      `${freezeTest} imports apps/cli/src/label.ts in the prospective tree`,
+    ],
+    [
+      'main reaches a reviewed path through another file',
+      "import { label } from '../../src/bridge.ts';\nexport const frozen = label;\n",
+      `${freezeTest} imports apps/cli/src/label.ts in the prospective tree`,
+    ],
+  ])('requires fresh review when %s', (_, source, coupling) => {
+    const { write, land, carry } = workspaceFixture();
+    const refresh = land(() => write(freezeTest, source));
+    expect(carry(refresh)).toEqual({
+      eligible: false,
+      reason: `The net target change requires fresh review because ${coupling}`,
+    });
+  });
+
+  it('requires fresh review when main drops an import edge that the reviewed tree still had', () => {
+    const { write, commit, git, repo, base } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write(freezeTest, "import { label } from '../../../cli/src/label.ts';\n");
+    const start = commit('redesign: check the label');
+    write('apps/cli/src/label.ts', 'export const label = "orders";\n');
+    const head = commit('cli: rename the label');
+    git('switch', '--quiet', '--detach', start);
+    write(freezeTest, 'export const frozen = 1;\n');
+    const advanced = commit('redesign: stop checking the label');
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
+    expect(base).not.toBe(start);
+    expect(
+      compareReviewPlans(['carry', repo, start, head, advanced, git('rev-parse', 'HEAD')]),
+    ).toEqual({
+      eligible: false,
+      reason: `The net target change requires fresh review because ${freezeTest} imports apps/cli/src/label.ts in the reviewed tree`,
+    });
+  });
+
+  it('requires fresh review when a reviewed path imports a file that main changed', () => {
+    const { write, commit, git, repo, base, land } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write(
+      'apps/cli/tests/steps.test.ts',
+      "import { step } from '../../runtime/tests/redesign/support.ts';\n",
+    );
+    const head = commit('cli: count redesign steps');
+    const refresh = land(() =>
+      write('apps/runtime/tests/redesign/support.ts', 'export const step = 2;\n'),
+    );
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', refresh.advanced);
+    expect(
+      compareReviewPlans(['carry', repo, base, head, refresh.advanced, git('rev-parse', 'HEAD')]),
+    ).toEqual({
+      eligible: false,
+      reason:
+        'The net target change requires fresh review because apps/cli/tests/steps.test.ts imports apps/runtime/tests/redesign/support.ts in the reviewed tree',
+    });
+  });
+
+  it('requires fresh review when main loads modules it cannot name statically', () => {
+    const { write, land, carry } = workspaceFixture();
+    const refresh = land(() =>
+      write(
+        freezeTest,
+        'const name = process.env.STEP ?? "";\nexport const step = await import(name);\n',
+      ),
+    );
+    expect(carry(refresh)).toEqual({
+      eligible: false,
+      reason: `The net target change requires fresh review because the imports of ${freezeTest} could not be classified in the prospective tree`,
+    });
+  });
+
+  it('carries the review when main imports a package installed from the registry under an alias', () => {
+    const { write, land, carry } = workspaceFixture();
+    const refresh = land(() =>
+      write(freezeTest, "import Database from 'sqlite';\nexport const db = Database;\n"),
+    );
+    expect(carry(refresh)).toEqual({
+      eligible: true,
+      reason: 'The reviewed change and obligations are covered',
+    });
+  });
+
+  it.each(['local-helper', 'cli-alias', 'undeclared'])(
+    'requires fresh review when main imports the %s package that could resolve inside the repository',
+    (name) => {
+      const { write, land, carry } = workspaceFixture();
+      const refresh = land(() =>
+        write(freezeTest, `import helper from '${name}';\nexport const help = helper;\n`),
+      );
+      expect(carry(refresh)).toEqual({
+        eligible: false,
+        reason: `The net target change requires fresh review because the imports of ${freezeTest} could not be classified in the prospective tree`,
+      });
+    },
+  );
+
+  it('requires fresh review when main changes a path that no module owns', () => {
+    const { write, land, carry } = workspaceFixture();
+    const refresh = land(() => {
+      write(freezeTest, 'export const frozen = 1;\n');
+      write('apps/runtime/unowned.ts', 'export const unowned = 1;\n');
+    });
+    expect(carry(refresh)).toEqual({
+      eligible: false,
+      reason: 'The net target change could not be classified in both contexts',
+    });
+  });
+
+  it('requires fresh review when the refreshed head changes the reviewed patch', () => {
+    const { write, commit, land, carry } = workspaceFixture();
+    const { advanced } = land(() => write(freezeTest, 'export const frozen = 1;\n'));
+    write('apps/cli/src/label.ts', 'export const label = "all orders";\n');
+    expect(carry({ advanced, refreshed: commit('cli: widen the label') })).toEqual({
+      eligible: false,
+      reason: 'The net target change could not be classified in both contexts',
+    });
+  });
+
+  it('requires fresh review when the refreshed change gains an obligation', () => {
+    const { repo, write, base, head, land } = workspaceFixture();
+    const { advanced, refreshed } = land(() => write(freezeTest, 'export const frozen = 1;\n'));
+    const result = compareReviewPlans(['carry', repo, base, head, advanced, refreshed], {
+      plan: (request) => {
+        const plan = planChange(request);
+        return request.base === advanced && !request.targetContext
+          ? { ...plan, reviewerCount: 2 }
+          : plan;
+      },
+    });
+    expect(result).toEqual({
       eligible: false,
       reason: 'The change requires additional verification or review',
     });

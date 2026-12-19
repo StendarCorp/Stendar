@@ -1,12 +1,19 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { contains, readModules } from './modules.ts';
 import { repositoryImports } from './money-path.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
+import { manifestDependencySections } from '../security/ioc-rules.ts';
+import { deriveWorkspacePackages, isRecord } from './repository-facts.ts';
 import { reviewDiff, reviewGit as git } from './review-git.ts';
 import { planChange, type ReviewPlan } from './review-plan.ts';
+import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 
 type Pair = Pick<ReviewPlan, 'base' | 'head'>;
+type TargetContext = { readonly reviewed: Pair; readonly prospective: Pair };
 type PlanRequest = Parameters<typeof planChange>[0];
 
 function pins(base: string, head: string): Pair {
@@ -51,6 +58,201 @@ function changedPlannerInput(paths: ReadonlySet<string>) {
   return false;
 }
 
+const repositoryWideInputs = [
+  ['GitHub', ['.github/**']],
+  ['dependency', ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.nvmrc', 'patches/**']],
+  [
+    'toolchain',
+    [
+      'turbo.json',
+      'tsconfig.json',
+      'tooling/typescript-config/**',
+      '.oxlintrc.json',
+      '.oxfmtrc.json',
+      'scripts/lint/**',
+      'scripts/security/**',
+      'formal/**',
+    ],
+  ],
+  ['shared test', ['tests/*.ts', 'tooling/verify-stendar/**']],
+  [
+    'policy',
+    ['**/AGENTS.md', '**/CLAUDE.md', 'SECURITY.md', 'CONTRIBUTING.md', '.agents/**', '.claude/**'],
+  ],
+] as const;
+
+function repositoryWideInput(paths: Iterable<string>) {
+  for (const path of paths) {
+    const input = repositoryWideInputs.find(([, patterns]) =>
+      patterns.some((pattern) => posix.matchesGlob(path, pattern)),
+    )?.[0];
+    if (input) return `${input} input ${path}`;
+  }
+  return undefined;
+}
+
+const scratchGit = (cwd: string, ...args: string[]) =>
+  git(
+    cwd,
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'core.symlinks=false',
+    '-c',
+    'submodule.recurse=false',
+    ...args,
+  ).toString('utf8');
+
+const importScanned = (file: string) =>
+  /\.(?:[cm]?ts|tsx|[cm]?js)$/.test(file) && !/\.d\.[cm]?ts$/.test(file);
+const packageSpecifier = /^((?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*)(?:\/[^/].*)?$/i;
+const localDependency = /^(?:file|link|portal|workspace):|^\.{0,2}\//;
+const aliasTarget = /^npm:((?:@[^/@]+\/)?[^/@]+)/;
+
+function workspaceTree(checkout: string) {
+  const packages = ['.', ...deriveWorkspacePackages(checkout).map(({ path }) => path)].map(
+    (path) => {
+      const manifest: unknown = JSON.parse(
+        readFileSync(join(checkout, path, 'package.json'), 'utf8'),
+      );
+      return { path, manifest: isRecord(manifest) ? manifest : {} };
+    },
+  );
+  const [root] = packages;
+  const owning = (path: string) =>
+    packages
+      .filter(({ path: directory }) => directory === '.' || contains(directory, path))
+      .reduce((longest, entry) => (entry.path.length > longest.path.length ? entry : longest));
+  const declared = ({ manifest }: (typeof packages)[number], name: string) =>
+    manifestDependencySections.flatMap((section) => {
+      const dependencies = manifest[section];
+      return isRecord(dependencies) && Object.hasOwn(dependencies, name)
+        ? [dependencies[name]]
+        : [];
+    });
+  const workspaceNames = new Set(
+    packages.flatMap(({ manifest: { name } }) => (typeof name === 'string' ? [name] : [])),
+  );
+  const registryPackage = (file: string, specifier: string) => {
+    const name = packageSpecifier.exec(specifier)?.[1];
+    if (!name || workspaceNames.has(name)) return false;
+    const specifications = [...declared(owning(file), name), ...declared(root!, name)];
+    return (
+      specifications.length > 0 &&
+      specifications.every(
+        (specification) =>
+          typeof specification === 'string' &&
+          !localDependency.test(specification) &&
+          !workspaceNames.has(aliasTarget.exec(specification)?.[1] ?? name),
+      )
+    );
+  };
+  return { owning, registryPackage };
+}
+
+function owners(
+  modules: ReturnType<typeof readModules>,
+  workspace: ReturnType<typeof workspaceTree>,
+  paths: readonly string[],
+) {
+  const owned = new Map<string, string>();
+  for (const path of paths) {
+    const containing = modules.filter((module) =>
+      module.roots.some((root) => contains(root, path)),
+    );
+    if (!containing.length) return { unmapped: path };
+    for (const { id } of containing) owned.set(`module ${id}`, path);
+    owned.set(`workspace package ${workspace.owning(path).path}`, path);
+  }
+  return { owned };
+}
+
+function couplingInTree(
+  checkout: string,
+  landed: readonly string[],
+  reviewedPaths: readonly string[],
+) {
+  const modules = readModules(checkout);
+  const workspace = workspaceTree(checkout);
+  const [target, reviewed] = [landed, reviewedPaths].map((paths) =>
+    owners(modules, workspace, paths),
+  ) as [ReturnType<typeof owners>, ReturnType<typeof owners>];
+  if (!target.owned) return `${target.unmapped} has no module owner`;
+  if (!reviewed.owned) return `${reviewed.unmapped} has no module owner`;
+  for (const [owner, path] of target.owned) {
+    const other = reviewed.owned.get(owner);
+    if (other) return `${path} and ${other} share the ${owner}`;
+  }
+
+  const files = new Set(scratchGit(checkout, 'ls-files', '-z').split('\0').filter(Boolean));
+  const importsOf = repositoryImports(checkout, {
+    dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
+    createResolver: (options) => {
+      const resolver = createTypeScriptImportResolver(options);
+      return {
+        resolve: (file) =>
+          resolver
+            .resolve(file)
+            .map((edge) =>
+              edge.kind === 'unresolved' && workspace.registryPackage(file, edge.specifier)
+                ? { ...edge, kind: 'external', packageName: undefined, reExportChain: [] }
+                : edge,
+            ),
+      };
+    },
+  });
+  const reach = (from: readonly string[], to: ReadonlySet<string>) => {
+    const pending = from.filter((file) => files.has(file)).map((file) => [file, file] as const);
+    const visited = new Set<string>();
+    while (pending.length) {
+      const [file, root] = pending.pop()!;
+      if (visited.has(file) || !importScanned(file)) continue;
+      visited.add(file);
+      const imports = importsOf(file);
+      if (imports.uncertain) return `the imports of ${file} could not be classified`;
+      for (const dependency of imports.files) {
+        if (to.has(dependency)) return `${root} imports ${dependency}`;
+        if (files.has(dependency)) pending.push([dependency, root]);
+      }
+    }
+    return undefined;
+  };
+  return reach(reviewedPaths, new Set(landed)) ?? reach(landed, new Set(reviewedPaths));
+}
+
+function refreshCoupling(
+  repo: string,
+  context: TargetContext,
+  landed: readonly string[],
+  reviewedPaths: readonly string[],
+): string | undefined {
+  const scratch = mkdtempSync(join(tmpdir(), 'stendar-review-refresh-'));
+  try {
+    const checkout = join(scratch, 'source');
+    scratchGit(
+      scratch,
+      'clone',
+      '--quiet',
+      '--local',
+      '--shared',
+      '--no-checkout',
+      '--template=',
+      '--',
+      resolve(repo),
+      checkout,
+    );
+    for (const [side, { base, head }] of Object.entries(context)) {
+      const tree = scratchGit(checkout, 'merge-tree', '--write-tree', '--no-messages', base, head);
+      scratchGit(checkout, 'read-tree', '--reset', '-u', tree.trim());
+      const coupling = couplingInTree(checkout, landed, reviewedPaths);
+      if (coupling) return `${coupling} in the ${side} tree`;
+    }
+    return undefined;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 function checkComparison(
   repo: string,
   prior: Pair,
@@ -88,9 +290,15 @@ function checkComparison(
 
   const reviewedDelta = { base: reviewed.mergeBase, head: prior.head };
   if (landed.size) {
-    const paths = reviewDiff(repo, reviewedDelta, '--name-only').toString('utf8').split('\0');
+    const paths = reviewDiff(repo, reviewedDelta, '--name-only')
+      .toString('utf8')
+      .split('\0')
+      .filter(Boolean);
     if (paths.some((path) => landed.has(path)))
       throw new ReviewRequired('The net target change overlaps the reviewed paths');
+    const input = repositoryWideInput(landed);
+    if (input)
+      throw new ReviewRequired(`The net target change updates the repository-wide ${input}`);
     const targetContext = { reviewed: prior, prospective: current };
     const unavailable = 'The net target change could not be classified in both contexts';
     let classification: ReviewPlan;
@@ -107,8 +315,19 @@ function checkComparison(
       typeof classification.requiresFreshReview !== 'boolean'
     )
       throw new ReviewRequired(unavailable);
-    if (classification.requiresFreshReview)
-      throw new ReviewRequired('The net target change requires fresh review');
+    if (classification.requiresFreshReview) {
+      let coupling: string | undefined;
+      try {
+        coupling = refreshCoupling(repo, targetContext, [...landed], paths);
+      } catch (error) {
+        throw new ReviewRequired(
+          'The net target change could not be checked against the reviewed paths',
+          { cause: error },
+        );
+      }
+      if (coupling)
+        throw new ReviewRequired(`The net target change requires fresh review because ${coupling}`);
+    }
   }
   const delta = reviewDiff(repo, { base: mergeBase, head: current.head }, '--raw');
   if (!delta.length || !delta.equals(reviewDiff(repo, reviewedDelta, '--raw'))) {
