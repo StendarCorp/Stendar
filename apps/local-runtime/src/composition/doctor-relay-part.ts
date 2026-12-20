@@ -104,13 +104,11 @@ export const makeDoctorRelayPart = (input: {
       reverses: false,
     },
   },
-  read: async (principal, time) => {
+  read: async (principal, _time, nowMilliseconds) => {
     if (principal.kind !== 'human-session') return [];
     const status = await Effect.runPromise(
       input.readRelayStatus({ humanId: humanId(principal.humanId) }),
     );
-    const nowMilliseconds =
-      time.uncertainty === null ? time.checkpoint.wallClockMilliseconds : null;
     return [
       relayObservation(status.relay),
       ...status.phones.map((phone) => phoneObservation(phone, nowMilliseconds)),

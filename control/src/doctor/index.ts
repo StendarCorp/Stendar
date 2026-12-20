@@ -61,6 +61,7 @@ export interface DoctorPartSource {
   readonly read: (
     principal: VerifiedPrincipalContext,
     time: TrustedTimeObservation,
+    nowMilliseconds: number | null,
   ) => Promise<readonly DoctorPartObservation[]>;
 }
 

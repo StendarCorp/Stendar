@@ -279,12 +279,10 @@ export const makeDoctorConnectionParts = (input: {
 }): DoctorPartSource => ({
   rows,
   notShown,
-  read: async (principal, time) => {
+  read: async (principal, _time, nowMilliseconds) => {
     const connections = await Effect.runPromise(
       input.readCurrentConnections({ workspaceId: principal.workspaceId }),
     );
-    const nowMilliseconds =
-      time.uncertainty === null ? time.checkpoint.wallClockMilliseconds : null;
     return [
       ...connections.map((connection) => observationOf(connection, nowMilliseconds)),
       ...keyPermissionsOf(connections, principal),
