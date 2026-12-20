@@ -155,6 +155,49 @@ describe('trusted clock checkpoint persistence', () => {
     });
   });
 
+  it('records matching progress of sixty seconds as continuous and one millisecond more as a resume, in the same row format', () => {
+    withCheckpointDatabase((database) => {
+      seedCheckpoint(database, initialCheckpoint, 0);
+      const continuous = observeTrustedTime({
+        previous: initialCheckpoint,
+        wallClockMilliseconds: startWall + 60_000,
+        monotonicMilliseconds: 65_000,
+        monotonicEpoch: originalEpoch,
+      });
+      expect(continuous.sessionsAndChallengesValid).toBe(true);
+
+      inCheckpointWrite(database, (write) => write(continuous.checkpoint));
+
+      expect(persistedCheckpoint(database)).toEqual({
+        wallClockMilliseconds: startWall + 60_000,
+        monotonicMilliseconds: 65_000,
+        monotonicEpoch: 'original-epoch',
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: startWall + 60_000,
+        discontinuityCount: 0,
+      });
+
+      const resumed = observeTrustedTime({
+        previous: continuous.checkpoint,
+        wallClockMilliseconds: startWall + 120_001,
+        monotonicMilliseconds: 125_001,
+        monotonicEpoch: originalEpoch,
+      });
+      expect(resumed.sessionsAndChallengesValid).toBe(false);
+
+      inCheckpointWrite(database, (write) => write(resumed.checkpoint));
+
+      expect(persistedCheckpoint(database)).toEqual({
+        wallClockMilliseconds: startWall + 120_001,
+        monotonicMilliseconds: 125_001,
+        monotonicEpoch: 'original-epoch',
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: startWall + 120_001,
+        discontinuityCount: 1,
+      });
+    });
+  });
+
   it('keeps a stored high-water mark when a later checkpoint write is lower', () => {
     withCheckpointDatabase((database) => {
       seedCheckpoint(

@@ -30,7 +30,7 @@ import {
   establishOwner,
 } from '../identity/owner/assembly.js';
 import { humanId, type PassphraseEncodingResult } from '../identity/index.js';
-import { clockUncertaintyReport } from '../lifecycle/index.js';
+import { clockUncertaintyReport, trustedWallClockMilliseconds } from '../lifecycle/index.js';
 import { readTrustedTimeOnContext } from '../lifecycle/assembly.js';
 import type { AuthenticationAdmissionController } from '../identity/throttle/assembly.js';
 import {
@@ -192,10 +192,7 @@ export const completeFirstEnrollment = (input: {
             clock: input.clock,
             access: input.access,
           });
-          const now =
-            observation.status === 'trusted' && observation.timeDrivenAuthorityTransitionsAllowed
-              ? observation.checkpoint.wallClockMilliseconds
-              : null;
+          const now = trustedWallClockMilliseconds(observation);
           if (now === null) {
             return yield* Effect.fail(
               new EnrollmentRejected('clock-uncertain', clockUncertaintyReport(observation)),

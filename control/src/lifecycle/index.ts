@@ -85,6 +85,7 @@ import {
   type RuntimeInstanceId,
   type StorageTransactionError,
   type TrustedClockCheckpoint,
+  type TrustedClockStatus,
   type TrustedClockResource,
   type TransactionContext,
 } from '../resources/index.js';
@@ -401,7 +402,7 @@ export interface AdmissionEpoch {
 export const TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS = 60_000;
 export const TRUSTED_TIME_PROGRESS_TOLERANCE_MILLISECONDS = 1_000;
 
-export type TrustedTimeStatus = 'trusted' | 'clock_uncertain';
+export type TrustedTimeStatus = TrustedClockStatus;
 export const TRUSTED_TIME_UNCERTAINTIES = ['stabilizing', 'behind-last-trusted'] as const;
 
 export type TrustedTimeUncertainty = (typeof TRUSTED_TIME_UNCERTAINTIES)[number];
@@ -418,19 +419,60 @@ export const ClockUncertaintyReportSchema = z
   })
   .strict() satisfies z.ZodType<ClockUncertaintyReport>;
 
-export interface TrustedTimeObservation {
-  readonly status: TrustedTimeStatus;
-  readonly checkpoint: TrustedClockCheckpoint;
-  readonly hostResumed: boolean;
-  readonly timeDrivenAuthorityTransitionsAllowed: boolean;
-  readonly sessionsAndChallengesValid: boolean;
-  readonly uncertainty: TrustedTimeUncertainty | null;
-  readonly retryAfterMilliseconds: number;
-}
+type TrustedTimeStates<
+  Trusted extends TrustedClockCheckpoint<'trusted'>,
+  Uncertain extends TrustedClockCheckpoint<'clock_uncertain'>,
+> =
+  | {
+      readonly status: 'trusted';
+      readonly checkpoint: Trusted;
+      readonly hostResumed: false;
+      readonly timeDrivenAuthorityTransitionsAllowed: true;
+      readonly sessionsAndChallengesValid: true;
+      readonly uncertainty: null;
+      readonly retryAfterMilliseconds: 0;
+    }
+  | {
+      readonly status: 'trusted';
+      readonly checkpoint: Trusted;
+      readonly hostResumed: true;
+      readonly timeDrivenAuthorityTransitionsAllowed: true;
+      readonly sessionsAndChallengesValid: false;
+      readonly uncertainty: null;
+      readonly retryAfterMilliseconds: 0;
+    }
+  | {
+      readonly status: 'clock_uncertain';
+      readonly checkpoint: Uncertain;
+      readonly hostResumed: false;
+      readonly timeDrivenAuthorityTransitionsAllowed: false;
+      readonly sessionsAndChallengesValid: false;
+      readonly uncertainty: TrustedTimeUncertainty;
+      readonly retryAfterMilliseconds: number;
+    };
 
-export interface ObservedTrustedTime extends TrustedTimeObservation {
-  readonly checkpoint: ObservedTrustedClockCheckpoint;
-}
+export type TrustedTimeObservation = TrustedTimeStates<
+  TrustedClockCheckpoint<'trusted'>,
+  TrustedClockCheckpoint<'clock_uncertain'>
+>;
+
+export type ObservedTrustedTime = TrustedTimeStates<
+  ObservedTrustedClockCheckpoint<'trusted'>,
+  ObservedTrustedClockCheckpoint<'clock_uncertain'>
+>;
+
+export type UncertainTrustedTime = Extract<
+  TrustedTimeObservation,
+  { readonly status: 'clock_uncertain' }
+>;
+
+type ObservedUncertainTrustedTime = Extract<
+  ObservedTrustedTime,
+  { readonly status: 'clock_uncertain' }
+>;
+
+export const trustedWallClockMilliseconds = (observation: TrustedTimeObservation): number | null =>
+  observation.status === 'trusted' ? observation.checkpoint.wallClockMilliseconds : null;
 
 const validClockReading = (value: number): boolean => Number.isFinite(value) && value >= 0;
 
@@ -446,13 +488,13 @@ const laterTrustedWall = (recorded: number, wall: number): number =>
 const uncertaintyFor = (wall: number, highWater: number): TrustedTimeUncertainty =>
   wall < highWater ? 'behind-last-trusted' : 'stabilizing';
 
-const currentCheckpoint = (input: {
+const currentCheckpoint = <Status extends TrustedTimeStatus>(input: {
   readonly wallClockMilliseconds: number;
   readonly monotonicMilliseconds: number;
   readonly monotonicEpoch: MonotonicEpoch;
-  readonly status: TrustedTimeStatus;
+  readonly status: Status;
   readonly lastTrustedWallClockMilliseconds: number;
-}): TrustedClockCheckpoint => ({
+}): TrustedClockCheckpoint<Status> => ({
   wallClockMilliseconds: input.wallClockMilliseconds,
   monotonicMilliseconds: input.monotonicMilliseconds,
   monotonicEpoch: input.monotonicEpoch,
@@ -465,7 +507,7 @@ const uncertainObservation = (input: {
   readonly wallClockMilliseconds: number;
   readonly highWater: number;
   readonly monotonicProgress: number;
-}): ObservedTrustedTime => ({
+}): ObservedUncertainTrustedTime => ({
   status: 'clock_uncertain',
   checkpoint: observedTrustedClockCheckpoint(
     currentCheckpoint({
@@ -495,9 +537,8 @@ const trustedObservation = (input: {
   readonly monotonicEpoch: MonotonicEpoch;
   readonly highWater: number;
   readonly hostResumed: boolean;
-}): ObservedTrustedTime => ({
-  status: 'trusted',
-  checkpoint: observedTrustedClockCheckpoint(
+}): ObservedTrustedTime => {
+  const checkpoint = observedTrustedClockCheckpoint(
     currentCheckpoint({
       wallClockMilliseconds: input.wallClockMilliseconds,
       monotonicMilliseconds: input.monotonicMilliseconds,
@@ -505,17 +546,31 @@ const trustedObservation = (input: {
       status: 'trusted',
       lastTrustedWallClockMilliseconds: input.highWater,
     }),
-  ),
-  hostResumed: input.hostResumed,
-  timeDrivenAuthorityTransitionsAllowed: true,
-  sessionsAndChallengesValid: !input.hostResumed,
-  uncertainty: null,
-  retryAfterMilliseconds: 0,
-});
+  );
+  return input.hostResumed
+    ? {
+        status: 'trusted',
+        checkpoint,
+        hostResumed: true,
+        timeDrivenAuthorityTransitionsAllowed: true,
+        sessionsAndChallengesValid: false,
+        uncertainty: null,
+        retryAfterMilliseconds: 0,
+      }
+    : {
+        status: 'trusted',
+        checkpoint,
+        hostResumed: false,
+        timeDrivenAuthorityTransitionsAllowed: true,
+        sessionsAndChallengesValid: true,
+        uncertainty: null,
+        retryAfterMilliseconds: 0,
+      };
+};
 
 export const trustedTimeAfterFailedCheckpointRead = (
   monotonicEpoch: MonotonicEpoch,
-): TrustedTimeObservation => ({
+): UncertainTrustedTime => ({
   status: 'clock_uncertain',
   checkpoint: currentCheckpoint({
     wallClockMilliseconds: 0,

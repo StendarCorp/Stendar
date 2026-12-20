@@ -8,8 +8,8 @@ import {
 import {
   clockUncertaintyReport,
   readTrustedTime,
+  trustedWallClockMilliseconds,
   type ClockUncertaintyReport,
-  type TrustedTimeObservation,
 } from '../../lifecycle/index.js';
 import { readEnrollmentBinding, type EnrollmentBinding } from '../../lifecycle/assembly.js';
 import {
@@ -484,11 +484,6 @@ export const readEnrollmentState = (
   return { kind: 'uninitialized' };
 };
 
-const enrollmentNow = (observation: TrustedTimeObservation): number | null =>
-  observation.status === 'trusted' && observation.timeDrivenAuthorityTransitionsAllowed
-    ? observation.checkpoint.wallClockMilliseconds
-    : null;
-
 const clientKey = (value: Uint8Array): Buffer | null =>
   value.byteLength === 32 ? Buffer.from(value) : null;
 
@@ -569,7 +564,7 @@ export const createEnrollmentService = (input: {
         );
         if (initialized !== null) return initialized;
         const observation = yield* readTrustedTime(input.clock);
-        const now = enrollmentNow(observation);
+        const now = trustedWallClockMilliseconds(observation);
         if (now === null) {
           return {
             kind: 'rejected',
@@ -725,7 +720,7 @@ export const createEnrollmentService = (input: {
         const encoding = encodePassphrase(request.secret);
         if (encoding.kind !== 'encoded') return encoding;
         const observation = yield* readTrustedTime(input.clock);
-        const now = enrollmentNow(observation);
+        const now = trustedWallClockMilliseconds(observation);
         if (now === null) {
           return {
             kind: 'rejected',
