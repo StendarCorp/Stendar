@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { requireGrantEvidence } from '../../contracts/assembly.js';
 import {
@@ -16,7 +17,11 @@ import {
   type OperationContract,
   type OperationGrantEvidence,
 } from '../../contracts/operation-contract.js';
-import type { CredentialAssociationView } from './credential-association-programs.js';
+import { signedCursors } from '../../contracts/signed-cursor.js';
+import type {
+  CredentialAssociationListEntry,
+  CredentialAssociationView,
+} from './credential-association-programs.js';
 import { CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM } from './credential-associations.js';
 
 export const OWNER_ASSOCIATION_CREATE_OPERATION = 'identity.owner.association.create';
@@ -55,24 +60,37 @@ const rejectedOutput = z
   .object({ kind: z.literal('rejected'), reason: z.string().min(1).max(64) })
   .strict();
 
-const accessFor = (disclosureProfile: string, ownerDecision: boolean) => ({
+const accessFor = (
+  disclosureProfile: string,
+  ownerDecision: boolean,
+  presence: 'fresh-human-presence' | 'none',
+) => ({
   audience: 'human' as const,
   principalClass: 'human-session' as const,
   requiredScopes: [] as string[],
-  presence: 'fresh-human-presence' as const,
+  presence,
   disclosureProfile,
   sizeBounds: { inputBytes: 8192, outputBytes: 262144 },
   ...(ownerDecision ? { ownerDecision: 'required' as const } : {}),
 });
 
-const lifecycle = {
+const lifecycleWith = (
+  pagination:
+    | { readonly kind: 'not-applicable' }
+    | { readonly kind: 'opaque-cursor'; readonly scopedToPrincipal: true; readonly expiring: true },
+) => ({
   recovery: { kind: 'not-applicable' as const },
   wait: { kind: 'not-applicable' as const },
-  pagination: { kind: 'not-applicable' as const },
+  pagination,
   freshness: { kind: 'observed-at' as const, staleAfter: 'not-applicable' as const },
   cancellationRequest: { kind: 'not-applicable' as const },
   stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES],
-};
+});
+
+export const OWNER_ASSOCIATIONS_LIST_CURSOR_BYTES = 1_024;
+const LIST_OUTPUT_BYTE_BUDGET = 240_000;
+const LIST_PAGE_LIMIT = 64;
+const LIST_CURSOR_WINDOW_MILLISECONDS = 10 * 60 * 1000;
 
 const contractFor = <Input, Output>(contract: {
   readonly operationId: string;
@@ -83,6 +101,7 @@ const contractFor = <Input, Output>(contract: {
   readonly authorityEffect: OperationContract['authorityEffect'];
   readonly access: ReturnType<typeof accessFor>;
   readonly outcomes: KindOutcomes<Output>;
+  readonly paginated?: true;
 }) => ({
   operationId: OperationIdSchema.parse(contract.operationId),
   owner: 'control.identity',
@@ -90,14 +109,21 @@ const contractFor = <Input, Output>(contract: {
   description: contract.description,
   input: contract.input,
   output: contract.output,
-  sharedEnvelopeRevisions: ['operation-reference.v1'],
+  sharedEnvelopeRevisions:
+    contract.paginated === true
+      ? ['operation-reference.v1', 'pagination.v1']
+      : ['operation-reference.v1'],
   compatibility: { kind: 'exact' as const },
   execution: { kind: 'immediate' as const },
   resultOutcomes: outcomesByKind(contract.outcomes),
   stateEffect: { kind: contract.stateEffect },
   authorityEffect: contract.authorityEffect,
   access: contract.access,
-  lifecycle,
+  lifecycle: lifecycleWith(
+    contract.paginated === true
+      ? { kind: 'opaque-cursor', scopedToPrincipal: true, expiring: true }
+      : { kind: 'not-applicable' },
+  ),
   capabilityFamily: 'identity',
 });
 
@@ -118,27 +144,35 @@ export const ownerAssociationCreateContract = contractFor({
   ]),
   stateEffect: 'authority-change',
   authorityEffect: grantsReversedBy(reversedBy(OWNER_ASSOCIATION_REVOKE_OPERATION)),
-  access: accessFor('identity.owner.association.created', false),
+  access: accessFor('identity.owner.association.created', false, 'fresh-human-presence'),
   outcomes: { created: 'succeeded', rejected: 'refused' },
 });
 
 export const ownerAssociationsListContract = contractFor({
   operationId: OWNER_ASSOCIATIONS_LIST_OPERATION,
-  description: "List the owner's credential associations with their effective access",
-  input: z.object({}).strict(),
+  description:
+    "List the owner's credential associations with their effective access, oldest first, a page at a time, or one association by its ID",
+  input: z
+    .object({
+      associationId: associationIdSchema.optional(),
+      cursor: z.string().min(1).max(OWNER_ASSOCIATIONS_LIST_CURSOR_BYTES).optional(),
+    })
+    .strict(),
   output: z.discriminatedUnion('kind', [
     z
       .object({
         kind: z.literal('listed'),
-        associations: z.array(CredentialAssociationViewSchema).max(512),
+        associations: z.array(CredentialAssociationViewSchema).max(LIST_PAGE_LIMIT),
+        nextCursor: z.string().min(1).max(OWNER_ASSOCIATIONS_LIST_CURSOR_BYTES).nullable(),
       })
       .strict(),
     rejectedOutput,
   ]),
   stateEffect: 'read',
   authorityEffect: { kind: 'neither' },
-  access: accessFor('identity.owner.associations.listed', true),
+  access: accessFor('identity.owner.associations.listed', true, 'none'),
   outcomes: { listed: 'succeeded', rejected: 'refused' },
+  paginated: true,
 });
 
 export const ownerAssociationRestrictContract = contractFor({
@@ -160,7 +194,7 @@ export const ownerAssociationRestrictContract = contractFor({
   ]),
   stateEffect: 'mutation',
   authorityEffect: { kind: 'reduces' },
-  access: accessFor('identity.owner.association.restricted', true),
+  access: accessFor('identity.owner.association.restricted', true, 'none'),
   outcomes: { restricted: 'succeeded', rejected: 'refused' },
 });
 
@@ -176,7 +210,7 @@ export const ownerAssociationRevokeContract = contractFor({
   ]),
   stateEffect: 'mutation',
   authorityEffect: { kind: 'reduces' },
-  access: accessFor('identity.owner.association.revoked', true),
+  access: accessFor('identity.owner.association.revoked', true, 'none'),
   outcomes: { revoked: 'succeeded', rejected: 'refused' },
 });
 
@@ -196,10 +230,14 @@ export interface OwnerAssociationDependencies {
   >;
   readonly list: (input: {
     readonly grant: OperationGrantEvidence;
+    readonly associationId?: string;
+    readonly after?: CredentialAssociationListEntry['position'];
+    readonly limit: number;
   }) => Promise<
-    | { readonly kind: 'listed'; readonly associations: readonly CredentialAssociationView[] }
+    | { readonly kind: 'listed'; readonly entries: readonly CredentialAssociationListEntry[] }
     | ClockUncertain
   >;
+  readonly now: () => number;
   readonly restrict: (input: {
     readonly grant: OperationGrantEvidence;
     readonly associationId: string;
@@ -236,49 +274,101 @@ const memberSession = (context: unknown) => {
   return parsed.data;
 };
 
-export const createOwnerAssociationOperations = (dependencies: OwnerAssociationDependencies) => [
-  defineOperation({
-    contract: ownerAssociationCreateContract,
-    handler: async (input, context, grant) => {
-      memberSession(context);
-      const created = await dependencies.create({ ...input, grant: requireGrantEvidence(grant) });
-      return created.kind === 'created' ? created : rejectedFor(created);
-    },
-  }),
-  defineOperation({
-    contract: ownerAssociationsListContract,
-    handler: async (_input, context, grant) => {
-      memberSession(context);
-      const listed = await dependencies.list({ grant: requireGrantEvidence(grant) });
-      return listed.kind === 'listed' ? listed : rejectedFor(listed);
-    },
-  }),
-  defineOperation({
-    contract: ownerAssociationRestrictContract,
-    handler: async (input, context, grant) => {
-      memberSession(context);
-      if (input.scopes === undefined && input.expiresAt === undefined) {
-        return { kind: 'rejected', reason: 'not-narrower' } as const;
-      }
-      const restricted = await dependencies.restrict({
-        grant: requireGrantEvidence(grant),
-        associationId: input.associationId,
-        expectedVersion: input.expectedVersion,
-        ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
-        ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-      });
-      return restricted.kind === 'restricted' ? restricted : rejectedFor(restricted);
-    },
-  }),
-  defineOperation({
-    contract: ownerAssociationRevokeContract,
-    handler: async (input, context, grant) => {
-      memberSession(context);
-      const revoked = await dependencies.revoke({ ...input, grant: requireGrantEvidence(grant) });
-      return revoked.kind === 'revoked' ? revoked : rejectedFor(revoked);
-    },
-  }),
-];
+const ListCursorClaimsSchema = z
+  .object({
+    ownerId: z.string().min(1),
+    createdAt: z.string().min(1),
+    id: associationIdSchema,
+    expiresAt: z.number().int(),
+  })
+  .strict();
+
+export const createOwnerAssociationOperations = (dependencies: OwnerAssociationDependencies) => {
+  const listCursors = signedCursors({
+    claims: ListCursorClaimsSchema,
+    windowMilliseconds: LIST_CURSOR_WINDOW_MILLISECONDS,
+  });
+  return [
+    defineOperation({
+      contract: ownerAssociationCreateContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const created = await dependencies.create({ ...input, grant: requireGrantEvidence(grant) });
+        return created.kind === 'created' ? created : rejectedFor(created);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationsListContract,
+      handler: async (input, context, grant) => {
+        const member = memberSession(context);
+        const now = dependencies.now();
+        let after: CredentialAssociationListEntry['position'] | undefined;
+        if (input.cursor !== undefined) {
+          const opened = listCursors.open(input.cursor, now);
+          if (opened.kind === 'invalid' || opened.claims.ownerId !== member.humanId) {
+            return { kind: 'rejected' as const, reason: 'invalid-cursor' };
+          }
+          after = { createdAt: opened.claims.createdAt, id: opened.claims.id };
+        }
+        const listed = await dependencies.list({
+          grant: requireGrantEvidence(grant),
+          ...(input.associationId === undefined ? {} : { associationId: input.associationId }),
+          ...(after === undefined ? {} : { after }),
+          limit: LIST_PAGE_LIMIT + 1,
+        });
+        if (listed.kind !== 'listed') return rejectedFor(listed);
+        const cursorAfter = (entry: CredentialAssociationListEntry) =>
+          listCursors.seal({
+            ownerId: member.humanId,
+            ...entry.position,
+            expiresAt: now + LIST_CURSOR_WINDOW_MILLISECONDS,
+          });
+        let count = Math.min(listed.entries.length, LIST_PAGE_LIMIT);
+        const page = (size: number) => {
+          const last = listed.entries[size - 1];
+          const more = size < listed.entries.length;
+          return {
+            kind: 'listed' as const,
+            associations: listed.entries.slice(0, size).map((entry) => entry.view),
+            nextCursor: more && last !== undefined ? cursorAfter(last) : null,
+          };
+        };
+        while (
+          count > 1 &&
+          Buffer.byteLength(JSON.stringify(page(count))) > LIST_OUTPUT_BYTE_BUDGET
+        ) {
+          count -= 1;
+        }
+        return page(count);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationRestrictContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        if (input.scopes === undefined && input.expiresAt === undefined) {
+          return { kind: 'rejected', reason: 'not-narrower' } as const;
+        }
+        const restricted = await dependencies.restrict({
+          grant: requireGrantEvidence(grant),
+          associationId: input.associationId,
+          expectedVersion: input.expectedVersion,
+          ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
+          ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+        });
+        return restricted.kind === 'restricted' ? restricted : rejectedFor(restricted);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationRevokeContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const revoked = await dependencies.revoke({ ...input, grant: requireGrantEvidence(grant) });
+        return revoked.kind === 'revoked' ? revoked : rejectedFor(revoked);
+      },
+    }),
+  ];
+};
 
 export const ownerAssociationOperationScopeSources = [
   ownerAssociationCreateContract,

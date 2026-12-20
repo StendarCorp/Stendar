@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it } from 'vitest';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
 import {
@@ -13,6 +14,10 @@ import {
   revokeOwnerCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-association-programs';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
+import {
+  createOwnerAssociationOperations,
+  ownerAssociationsListContract,
+} from '@stendar/control/identity/owner/operations';
 import type { TransactionContext } from '@stendar/control/resources';
 import {
   enrolledHuman,
@@ -155,6 +160,56 @@ const associationAudits = (harness: FinancialHarness) =>
   harness.query(
     "SELECT event_type, actor_id, subject_credential_ids_json FROM stendar_audit_records WHERE event_type LIKE 'identity.owner.association.%' ORDER BY ordinal",
   );
+
+const listPage = (harness: FinancialHarness) => {
+  const unused = () => Promise.reject(new Error('not used by the list'));
+  const operations = createOwnerAssociationOperations({
+    create: unused,
+    restrict: unused,
+    revoke: unused,
+    list: (input) =>
+      harness.write((context) => ({
+        kind: 'listed' as const,
+        entries: listOwnerCredentialAssociations(context, {
+          ...input,
+          access: harness.access,
+          now,
+          ownerViewOperations: ownerView,
+        }),
+      })),
+    now: () => financialStart,
+  });
+  const list = operations.find(
+    (operation) => operation.contract.operationId === ownerAssociationsListContract.operationId,
+  );
+  if (list === undefined) throw new Error('expected the list operation');
+  return async (
+    input: { readonly associationId?: string; readonly cursor?: string },
+    principal = ownerSession(),
+  ) => {
+    const handler = list.handler as (
+      input: unknown,
+      context: unknown,
+      grant: unknown,
+    ) => Promise<unknown>;
+    const answer = await handler(
+      input,
+      principal,
+      grantFor(ownerAssociationsListContract.operationId, principal),
+    );
+    return {
+      answer: ownerAssociationsListContract.output.parse(answer),
+      bytes: Buffer.byteLength(JSON.stringify(answer)),
+    };
+  };
+};
+
+const listedIds = (answer: unknown): string[] => {
+  const parsed = ownerAssociationsListContract.output.parse(answer);
+  return parsed.kind === 'listed'
+    ? parsed.associations.map((association) => association.associationId)
+    : [];
+};
 
 describe('owner credential associations', () => {
   it('lets the owner associate an agent credential within its own scopes, shows the effective scope, expiry and shared access, and audits the change as the owner', async () => {
@@ -337,6 +392,13 @@ describe('owner credential associations', () => {
         kind: 'refused',
         reason: 'not-narrower',
       });
+      for (const unchanged of [
+        { scopes: ['audit:read', 'action:read', 'audit:read'] },
+        { expiresAt: iso(financialStart + day) },
+        { scopes: ['action:read', 'audit:read'], expiresAt: iso(financialStart + day) },
+      ]) {
+        expect(await restrict(unchanged, 1)).toEqual({ kind: 'refused', reason: 'not-narrower' });
+      }
       expect(await restrict({ scopes: ['audit:read'] }, 2)).toEqual({
         kind: 'refused',
         reason: 'version-mismatch',
@@ -373,16 +435,90 @@ describe('owner credential associations', () => {
           grant: grantFor('identity.owner.associations.list'),
           now,
           ownerViewOperations: ownerView,
+          limit: 10,
         }),
       );
-      expect(listed.map((association) => [association.state, association.version])).toEqual([
-        ['revoked', 3],
-      ]);
+      expect(listed.map(({ view }) => [view.state, view.version])).toEqual([['revoked', 3]]);
       expect((await associationAudits(harness)).map((row) => row.event_type)).toEqual([
         'identity.owner.association.created',
         'identity.owner.association.restricted',
         'identity.owner.association.revoked',
       ]);
+    });
+  });
+
+  it('lists associations a page at a time, oldest first, under the response size bound, finds one by its ID without the rest, and refuses a cursor that is altered or belongs to another member', async () => {
+    await withAssociations(async (harness) => {
+      const created: string[] = [];
+      for (let index = 0; index < 70; index += 1) {
+        const credentialId = `cred-agent-${String(index).padStart(2, '0')}`;
+        await seedCredential(harness, credentialId);
+        const association = await create(harness, { credentialId, scopes: ['audit:read'] });
+        if (association.kind !== 'created') throw new Error('expected an association');
+        created.push(association.association.associationId);
+      }
+      const list = listPage(harness);
+
+      const first = await list({});
+      if (first.answer.kind !== 'listed' || first.answer.nextCursor === null) {
+        throw new Error(`expected a first page with more, got ${JSON.stringify(first.answer)}`);
+      }
+      created.sort();
+      expect(listedIds(first.answer)).toEqual(created.slice(0, 64));
+      const second = await list({ cursor: first.answer.nextCursor });
+      expect(second.answer).toMatchObject({ kind: 'listed', nextCursor: null });
+      expect(listedIds(second.answer)).toEqual(created.slice(64));
+
+      const one = await list({ associationId: created[42] ?? '' });
+      expect(one.answer).toMatchObject({ kind: 'listed', nextCursor: null });
+      expect(listedIds(one.answer)).toEqual([created[42]]);
+
+      const altered = `${first.answer.nextCursor.slice(0, -1)}${first.answer.nextCursor.endsWith('0') ? '1' : '0'}`;
+      expect((await list({ cursor: altered })).answer).toEqual({
+        kind: 'rejected',
+        reason: 'invalid-cursor',
+      });
+      const other = HumanSessionPrincipalContextSchema.parse({
+        ...ownerSession(),
+        humanId: 'hum_other_member',
+      });
+      expect((await list({ cursor: first.answer.nextCursor }, other)).answer).toEqual({
+        kind: 'rejected',
+        reason: 'invalid-cursor',
+      });
+    });
+  });
+
+  it('keeps a page of associations with the most and longest scopes within the response size bound, and reaches every one by following the cursor', async () => {
+    await withAssociations(async (harness) => {
+      const scopes = Array.from(
+        { length: 128 },
+        (_, index) => `scope${String(index).padStart(3, '0')}:${'x'.repeat(240)}`,
+      );
+      const created: string[] = [];
+      for (let index = 0; index < 6; index += 1) {
+        const credentialId = `cred-wide-${String(index)}`;
+        await seedCredential(harness, credentialId, { scopes });
+        const association = await create(harness, { credentialId, scopes });
+        if (association.kind !== 'created') throw new Error('expected an association');
+        created.push(association.association.associationId);
+      }
+      const list = listPage(harness);
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const page = await list(cursor === null ? {} : { cursor });
+        if (page.answer.kind !== 'listed') throw new Error('expected a page');
+        expect(page.bytes).toBeLessThanOrEqual(
+          ownerAssociationsListContract.access.sizeBounds.outputBytes,
+        );
+        seen.push(...listedIds(page.answer));
+        cursor = page.answer.nextCursor;
+        pages += 1;
+      } while (cursor !== null && pages < 10);
+      expect(seen).toEqual(created.sort());
+      expect(pages).toBeGreaterThan(1);
     });
   });
 

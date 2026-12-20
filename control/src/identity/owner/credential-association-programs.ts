@@ -15,6 +15,7 @@ import {
   CREDENTIAL_ASSOCIATION_EVENTS,
   CREDENTIAL_ASSOCIATION_FACT_ID,
   type CredentialAssociation,
+  type CredentialAssociationPosition,
   insertCredentialAssociation,
   listCredentialAssociations,
   narrowCredentialAssociation,
@@ -296,14 +297,28 @@ export const listOwnerCredentialAssociations = (
     readonly grant: OperationGrantEvidence;
     readonly now: TrustedNow;
     readonly ownerViewOperations: readonly OwnerViewOperation[];
+    readonly associationId?: string;
+    readonly after?: CredentialAssociationPosition;
+    readonly limit: number;
   },
-): readonly CredentialAssociationView[] => {
+): readonly CredentialAssociationListEntry[] => {
   const ownerId = ownerOf(context, input.access, input.grant);
   return listCredentialAssociations(context, {
     access: input.access,
     principalId: ownerId,
-  }).map((association) => viewOf(context, { ...input, association }));
+    ...(input.associationId === undefined ? {} : { associationId: input.associationId }),
+    ...(input.after === undefined ? {} : { after: input.after }),
+    limit: input.limit,
+  }).map((association) => ({
+    position: { createdAt: association.createdAt, id: association.id },
+    view: viewOf(context, { ...input, association }),
+  }));
 };
+
+export interface CredentialAssociationListEntry {
+  readonly position: CredentialAssociationPosition;
+  readonly view: CredentialAssociationView;
+}
 
 type ChangeRefusal = 'unknown' | 'version-mismatch' | 'revoked';
 
@@ -366,7 +381,16 @@ export const restrictCredentialAssociation = (
   const narrowsExpiry =
     current.expiresAt === null ||
     (expiresAt !== null && millisecondsOf(expiresAt) <= millisecondsOf(current.expiresAt));
-  if (!narrowsScopes || !narrowsExpiry || scopes?.length === 0) {
+  const keepsScopes =
+    scopes === null
+      ? current.scopes === null
+      : current.scopes !== null && scopes.length === current.scopes.length;
+  const keepsExpiry =
+    expiresAt === null
+      ? current.expiresAt === null
+      : current.expiresAt !== null &&
+        millisecondsOf(expiresAt) === millisecondsOf(current.expiresAt);
+  if (!narrowsScopes || !narrowsExpiry || scopes?.length === 0 || (keepsScopes && keepsExpiry)) {
     return { kind: 'refused', reason: 'not-narrower' };
   }
   const association = narrowCredentialAssociation(context, {

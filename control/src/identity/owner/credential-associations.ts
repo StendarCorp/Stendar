@@ -174,15 +174,37 @@ export const readLiveCredentialAssociation = (
   return row === undefined ? null : associationOf(row);
 };
 
+export interface CredentialAssociationPosition {
+  readonly createdAt: string;
+  readonly id: string;
+}
+
 export const listCredentialAssociations = (
   context: TransactionContext,
-  input: { readonly access: IdentityPersistenceAccess; readonly principalId: HumanId },
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly principalId: HumanId;
+    readonly associationId?: string;
+    readonly after?: CredentialAssociationPosition;
+    readonly limit: number;
+  },
 ): readonly CredentialAssociation[] =>
   input.access
     .queryRows(
       context,
-      `SELECT ${columns} FROM ${table} WHERE principal_id = ? ORDER BY created_at, id`,
-      [input.principalId],
+      `SELECT ${columns} FROM ${table} WHERE principal_id = ?${
+        input.associationId === undefined ? '' : ' AND id = ?'
+      }${
+        input.after === undefined ? '' : ' AND (created_at > ? OR (created_at = ? AND id > ?))'
+      } ORDER BY created_at, id LIMIT ?`,
+      [
+        input.principalId,
+        ...(input.associationId === undefined ? [] : [input.associationId]),
+        ...(input.after === undefined
+          ? []
+          : [input.after.createdAt, input.after.createdAt, input.after.id]),
+        input.limit,
+      ],
     )
     .map(associationOf);
 

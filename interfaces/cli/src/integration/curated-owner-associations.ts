@@ -24,7 +24,7 @@ import {
 } from './curated-support.js';
 
 export type OwnerAssociationsCommand =
-  | { readonly kind: 'owner-associations-list' }
+  | { readonly kind: 'owner-associations-list'; readonly cursor: string | undefined }
   | {
       readonly kind: 'owner-associations-add';
       readonly credentialId: string;
@@ -80,10 +80,22 @@ export const registerOwnerAssociationsCommands = (
     .description(
       "Let an agent credential read the owner's view of audit records and actions, within scopes and until an expiry",
     );
-  bind(associations.command('list').option('--secret-fd <fd>'), (options) => ({
-    command: { kind: 'owner-associations-list' },
-    secretFd: secretFd(options),
-  }));
+  bind(
+    associations
+      .command('list')
+      .description(
+        'List your associations, oldest first, a page at a time. Pass the nextCursor that a page shows to --cursor for the next page.',
+      )
+      .option('--cursor <cursor>')
+      .option('--secret-fd <fd>'),
+    (options) => ({
+      command: {
+        kind: 'owner-associations-list',
+        cursor: text((record(options) ?? {}).cursor),
+      },
+      secretFd: secretFd(options),
+    }),
+  );
   bind(
     associations
       .command('add')
@@ -165,7 +177,7 @@ const changeListed = (
       connection,
       succeededOrReported,
       ownerAssociationsListContract.operationId,
-      {},
+      { associationId },
     );
     const current = record(listed);
     if (current === undefined || containsSecretField(listed)) return malformed(runtime);
@@ -196,7 +208,12 @@ export const runOwnerAssociationsCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'owner-associations-list':
-      return simple(runtime, connection, ownerAssociationsListContract, {});
+      return simple(
+        runtime,
+        connection,
+        ownerAssociationsListContract,
+        command.cursor === undefined ? {} : { cursor: command.cursor },
+      );
     case 'owner-associations-add':
       return simple(runtime, connection, ownerAssociationCreateContract, {
         credentialId: command.credentialId,

@@ -1804,6 +1804,7 @@ export const productionDaemon = (
         list: ownerAssociationOperation(ownerAssociations.list),
         restrict: ownerAssociationOperation(ownerAssociations.restrict),
         revoke: ownerAssociationOperation(ownerAssociations.revoke),
+        now: () => Date.now(),
       }),
       ...registeredOperations(authorityComposition.registry),
       ...registeredOperations(messagingComposition.registry),

@@ -9,6 +9,7 @@ import type { OwnerRepresentationCheck } from '../contracts/assembly.js';
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import type { IdentityPersistenceAccess } from '../identity/assembly.js';
 import { readOwnership } from '../identity/owner/assembly.js';
+import type { CredentialAssociationPosition } from '../identity/owner/credential-associations.js';
 import {
   createCredentialAssociation,
   listOwnerCredentialAssociations,
@@ -128,10 +129,15 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           ownerViewOperations: dependencies.ownerViewOperations(),
         }),
       ),
-    list: (input: { readonly grant: OperationGrantEvidence }) =>
+    list: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly associationId?: string;
+      readonly after?: CredentialAssociationPosition;
+      readonly limit: number;
+    }) =>
       inTrustedWrite(dependencies, (context, now) => ({
         kind: 'listed' as const,
-        associations: listOwnerCredentialAssociations(context, {
+        entries: listOwnerCredentialAssociations(context, {
           ...input,
           access,
           now,
