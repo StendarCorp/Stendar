@@ -22,6 +22,7 @@ import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
   compareRecords,
+  knownConclusion,
   UnavailableEvidence,
   type Candidate,
   type ReviewRecord,
@@ -242,7 +243,12 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
-      ? confirmed(() => latestException(repo, pullRequest, openedAt))
+      ? confirmed(() => {
+          const now = latestException(repo, pullRequest, openedAt);
+          if (now !== undefined && now.id !== authorization.run)
+            knownConclusion(now.run, 'Emergency exception history', now.id);
+          return now;
+        })
       : undefined;
     const current: JudgedState = {
       head: now.head,

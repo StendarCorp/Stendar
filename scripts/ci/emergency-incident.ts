@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
   compareExceptions,
+  differingRunFacts,
   gitSucceeds,
   NoEmergency,
   observeEmergency,
@@ -14,8 +15,8 @@ import {
   readEvidence,
   requireUnexpired,
   verifyEmergency,
+  type EmergencyObservation,
   type EvidenceTime,
-  type ListedException,
 } from './emergency-evidence.ts';
 import {
   describeAuthorization,
@@ -28,7 +29,7 @@ import {
 } from './emergency-review.ts';
 import { githubJson } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
-import { UnconfirmedHistory } from './review-run.ts';
+import { knownConclusion, UnconfirmedHistory } from './review-run.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
 
@@ -466,7 +467,7 @@ function openedAt(repo: string, pullRequest: number) {
   return openedAt;
 }
 
-function recordedException(repo: string, run: number): ListedException {
+function recordedException(repo: string, run: number): EmergencyObservation {
   const listed = githubJson(`repos/${repo}/actions/runs/${run}`);
   const sequence = fieldOf(listed, 'run_number');
   if (
@@ -478,7 +479,7 @@ function recordedException(repo: string, run: number): ListedException {
     throw new UnconfirmedHistory(
       `Emergency exception history could not be confirmed: GitHub lists exception run ${run} without its run number`,
     );
-  return { id: run, sequence };
+  return { run: listed, id: run, sequence };
 }
 
 function readCurrent(cwd: string, policy: string, authorization: EmergencyAuthorization) {
@@ -500,19 +501,28 @@ function listedNow(repo: string, pullRequest: number) {
   }
 }
 
+const unconfirmedAgain = (fact: string) =>
+  new UnconfirmedHistory(
+    `Emergency exception history could not be confirmed again during the private incident check: ${fact}`,
+  );
+
 function readEligible(
   cwd: string,
   policy: string,
   authorization: EmergencyAuthorization,
-  expected: ListedException,
+  expected: { readonly observed: EmergencyObservation; readonly from: string },
 ) {
   const { repository: repo, pullRequest } = authorization;
-  const change = compareExceptions(expected, listedNow(repo, pullRequest));
-  if (change.kind === 'later')
+  const change = compareExceptions(expected.observed, listedNow(repo, pullRequest));
+  if (change.kind === 'later') {
+    knownConclusion(change.now.run, 'Emergency exception history', change.now.id);
     throw new Error('Emergency exception changed during the private incident check');
-  if (change.kind === 'unconfirmed')
-    throw new UnconfirmedHistory(
-      `Emergency exception history could not be confirmed again during the private incident check: ${change.fact}`,
+  }
+  if (change.kind === 'unconfirmed') throw unconfirmedAgain(change.fact);
+  const differing = differingRunFacts(expected.observed.run, change.now.run);
+  if (differing.length)
+    throw unconfirmedAgain(
+      `it lists exception run ${change.now.id} with a different ${differing.join(', ')} from ${expected.from}`,
     );
   const current = verifyEmergency({ repo, pullRequest, policy, cwd, observed: change.now });
   if (!isDeepStrictEqual(current, authorization))
@@ -679,8 +689,8 @@ function step(env: NodeJS.ProcessEnv) {
     const merged = landed(cwd, policy, stored);
     if (beforeNotice && merged === undefined) {
       const { authorization } = stored;
-      const recorded = recordedException(authorization.repository, authorization.run);
-      readEligible(cwd, policy, authorization, recorded);
+      const observed = recordedException(authorization.repository, authorization.run);
+      readEligible(cwd, policy, authorization, { observed, from: 'its own run page' });
     }
     return merged;
   });
@@ -712,7 +722,10 @@ async function check() {
   const record = auditRecord(linkIncident(incident, authorization));
   const proof = await emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
   const after = readEvidence(() =>
-    readEligible(cwd, policy, authorization, before.evidence.observed),
+    readEligible(cwd, policy, authorization, {
+      observed: before.evidence.observed,
+      from: 'the earlier read',
+    }),
   );
   if (
     after.evidence.head !== before.evidence.live.head ||

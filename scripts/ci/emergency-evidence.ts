@@ -36,7 +36,7 @@ const listedAs = (exception: ListedException | undefined) =>
 
 export type ExceptionChange<Listed extends ListedException> =
   | { readonly kind: 'unchanged'; readonly now: Listed }
-  | { readonly kind: 'later' }
+  | { readonly kind: 'later'; readonly now: Listed }
   | { readonly kind: 'unconfirmed'; readonly fact: string };
 
 export function compareExceptions<Listed extends ListedException>(
@@ -45,7 +45,7 @@ export function compareExceptions<Listed extends ListedException>(
 ): ExceptionChange<Listed> {
   if (read !== undefined && now !== undefined) {
     if (now.id === read.id && now.sequence === read.sequence) return { kind: 'unchanged', now };
-    if (now.id !== read.id && now.sequence > read.sequence) return { kind: 'later' };
+    if (now.id !== read.id && now.sequence > read.sequence) return { kind: 'later', now };
   }
   return {
     kind: 'unconfirmed',
@@ -67,6 +67,27 @@ export function observeEmergency(
   if (newest === undefined)
     throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
   return { run: newest.row, id: newest.id, sequence: newest.sequence };
+}
+
+const runFacts = {
+  run_number: (run: unknown) => fieldOf(run, 'run_number'),
+  run_attempt: (run: unknown) => fieldOf(run, 'run_attempt'),
+  status: (run: unknown) => fieldOf(run, 'status'),
+  conclusion: (run: unknown) => fieldOf(run, 'conclusion'),
+  head_sha: (run: unknown) => fieldOf(run, 'head_sha'),
+  head_branch: (run: unknown) => fieldOf(run, 'head_branch'),
+  path: (run: unknown) => fieldOf(run, 'path'),
+  event: (run: unknown) => fieldOf(run, 'event'),
+  actor: (run: unknown) => fieldOf(fieldOf(run, 'actor'), 'login'),
+  repository: (run: unknown) => fieldOf(fieldOf(run, 'repository'), 'full_name'),
+  head_repository: (run: unknown) => fieldOf(fieldOf(run, 'head_repository'), 'full_name'),
+  created_at: (run: unknown) => utcInstant(fieldOf(run, 'created_at')),
+} as const;
+
+export function differingRunFacts(read: unknown, now: unknown): readonly string[] {
+  return Object.entries(runFacts)
+    .filter(([, fact]) => !Object.is(fact(read), fact(now)))
+    .map(([name]) => name);
 }
 
 export function gitSucceeds(cwd: string, ...args: string[]) {
