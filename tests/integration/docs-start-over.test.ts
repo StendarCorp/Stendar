@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encryptedCustodyFilePath } from '@stendar/control/lifecycle';
+import { encryptedCustodyFilePath, resolveInstallationLayout } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { readDocsPage } from './docs-pages.ts';
@@ -83,7 +83,10 @@ const scratch = (root: string, layout: Layout = {}) => {
   const secretSetting = layout.secretSetting ?? join(home, 'secrets.enc');
   const run = (
     script: string,
-    options: { readonly failMove?: string; readonly env?: Readonly<Record<string, string>> } = {},
+    options: {
+      readonly failMove?: string;
+      readonly env?: Readonly<Record<string, string | undefined>>;
+    } = {},
   ): RunResult => {
     const refusedOnce = join(bin, 'refused-once');
     writeFileSync(
@@ -93,17 +96,20 @@ const scratch = (root: string, layout: Layout = {}) => {
         : `#!/bin/sh\nif [ "$1" = '${options.failMove}' ] && [ ! -e '${refusedOnce}' ]; then : > '${refusedOnce}'; echo "mv: refused $1" >&2; exit 1; fi\nexec '${realMove}' "$@"\n`,
     );
     chmodSync(join(bin, 'mv'), 0o755);
-    const result = spawnSync('sh', ['-c', script], {
-      encoding: 'utf8',
-      cwd: layout.cwd ?? home,
-      env: {
+    const env = Object.fromEntries(
+      Object.entries({
         PATH: `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
         HOME: home,
         STENDAR_LOCAL_RUNTIME_STATE_DIR: state,
         STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
         STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: secretSetting,
         ...options.env,
-      },
+      }).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    );
+    const result = spawnSync('sh', ['-c', script], {
+      encoding: 'utf8',
+      cwd: layout.cwd ?? home,
+      env,
     });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
@@ -139,7 +145,8 @@ const runs = (stdout: string): readonly string[] => stdout.split(/^run ended: .*
 
 describe('the documented same-version start-over', () => {
   it('names the paths, resolve, suffix and helper, and move blocks', () => {
-    expect(pathsBlock).toMatch(/^state=/m);
+    expect(pathsBlock).toMatch(/^stendar_default\(\)/m);
+    expect(pathsBlock).toMatch(/^ {2}state=\$STENDAR_LOCAL_RUNTIME_STATE_DIR$/m);
     expect(resolveBlock).toMatch(/^_why= secret=/m);
     expect(prepareBlock).toMatch(/^stendar_set_aside\(\)/m);
     expect(moveBlock).not.toMatch(/^old=/m);
@@ -474,17 +481,152 @@ describe('the documented same-version start-over', () => {
       [`se\\cret.enc-${suffix}`]: 'live secret',
     });
   });
+
+  const runtimeLayout = (env: Readonly<Record<string, string | undefined>>) => {
+    const layout = resolveInstallationLayout({
+      platform: 'linux',
+      build: 'release',
+      systemInstallation: () => false,
+      profileRecord: () => ({ kind: 'absent' }),
+      env: Object.fromEntries(
+        Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+      ),
+    });
+    if (layout.kind !== 'located')
+      throw new Error(`Stendar did not locate an install: ${layout.kind}`);
+    return layout;
+  };
+
+  it.each([
+    ['HOME alone', () => ({})],
+    ['empty XDG settings', () => ({ XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' })],
+    [
+      'XDG settings with .., . and repeated slashes through a link',
+      (home: string) => ({
+        XDG_STATE_HOME: `${home}/link/..`,
+        XDG_CONFIG_HOME: `${home}//settings/./`,
+      }),
+    ],
+  ] as const)(
+    'moves the directories Stendar picks from %s and leaves look-alikes alone',
+    (_name, settings) => {
+      const root = scratchRoot();
+      const homeDirectory = join(root, 'home');
+      mkdirSync(join(homeDirectory, 'deep', 'inner'), { recursive: true });
+      symlinkSync(join(homeDirectory, 'deep', 'inner'), join(homeDirectory, 'link'));
+      const env = {
+        HOME: homeDirectory,
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: undefined,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: undefined,
+        STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: '../secrets.enc',
+        ...settings(homeDirectory),
+      };
+      const stendar = runtimeLayout(env);
+      plant(stendar.stateDirectory, 'live state');
+      plant(stendar.configDirectory, 'live config');
+      const secret = encryptedCustodyFilePath({
+        env,
+        configDirectory: stendar.configDirectory,
+        realStateDirectory: realpathSync(stendar.stateDirectory),
+      });
+      writeFileSync(secret, 'live secret');
+      const lookAlikes = [
+        join(homeDirectory, 'deep', 'stendar'),
+        join(homeDirectory, 'stendar'),
+        join(homeDirectory, '.local', 'state', 'stendar'),
+        join(homeDirectory, '.config', 'stendar'),
+        join(homeDirectory, 'settings', 'stendar'),
+      ].filter((path) => path !== stendar.stateDirectory && path !== stendar.configDirectory);
+      for (const path of lookAlikes) plant(path, 'look-alike');
+      const home = scratch(root);
+      const before = tree(homeDirectory);
+
+      const result = home.run(startOver, { env });
+
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      expect(tree(homeDirectory)).toEqual(
+        Object.fromEntries(
+          Object.entries(before).map(([entry, contents]) => {
+            for (const moved of [stendar.stateDirectory, stendar.configDirectory, secret]) {
+              const relative = moved.slice(homeDirectory.length + 1);
+              if (entry === relative || entry.startsWith(`${relative}/`)) {
+                return [`${relative}-${suffix}${entry.slice(relative.length)}`, contents];
+              }
+            }
+            return [entry, contents];
+          }),
+        ),
+      );
+      for (const path of lookAlikes)
+        expect(readFileSync(join(path, 'marker'), 'utf8')).toBe('look-alike');
+    },
+  );
+
+  it.each([
+    ['XDG_STATE_HOME', (home: string) => ` ${home}/xdg-state`],
+    ['XDG_CONFIG_HOME', (home: string) => `${home}/xdg-config\u00a0`],
+    ['HOME', (home: string) => `${home}\t`],
+  ] as const)(
+    'refuses %s with surrounding whitespace and moves what Stendar picks once it is corrected',
+    (setting, value) => {
+      const root = scratchRoot();
+      const homeDirectory = join(root, 'home');
+      const env = {
+        HOME: homeDirectory,
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: undefined,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: undefined,
+        STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: undefined,
+        [setting]: value(homeDirectory),
+      };
+      const stendar = runtimeLayout(env);
+      plant(stendar.stateDirectory, 'live state');
+      plant(stendar.configDirectory, 'live config');
+      const home = scratch(root);
+      const before = tree(homeDirectory);
+
+      const refused = home.run(startOver, { env });
+
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain(`not resolved: ${setting}=`);
+      expect(refused.stderr).toContain('state: run step 2 again');
+      expect(refused.stdout).not.toContain('moved');
+      expect(tree(homeDirectory)).toEqual(before);
+
+      const retried = home.run(startOver, {
+        env: { ...env, [setting]: value(homeDirectory).trim() },
+      });
+
+      expect(retried.status).toBe(0);
+      expect(retried.stdout).toContain(
+        `moved: ${stendar.stateDirectory} -> ${stendar.stateDirectory}-${suffix}`,
+      );
+      expect(retried.stdout).toContain(
+        `moved: ${stendar.configDirectory} -> ${stendar.configDirectory}-${suffix}`,
+      );
+      expect(existsSync(stendar.stateDirectory)).toBe(false);
+      expect(readFileSync(join(`${stendar.stateDirectory}-${suffix}`, 'marker'), 'utf8')).toBe(
+        'live state',
+      );
+    },
+  );
 });
 
 describe('the documented move to a new beta build', () => {
-  it('sends a secret file setting through the hand-run start-over blocks', () => {
+  it('tells readers with a secret file setting to move the data by hand before it shows the set-aside command', () => {
     const page = readDocsPage('getting-started/installation.md');
     const start = page.indexOf('## Move to a new beta build');
     const section = page.slice(start, page.indexOf('### Start over on the same version', start));
-
-    expect(section).toMatch(
-      /Do not run that command when you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`\..*steps 2 and 3 of \[Start over on the same version\]\(#start-over-on-the-same-version\).*without `--set-aside-old-data`\./,
+    const warning = section.search(
+      /When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`, do not run the command below\..*steps 2 and 3 of \[Start over on the same version\]\(#start-over-on-the-same-version\).*without `--set-aside-old-data`\./,
     );
+    const command = section.indexOf(
+      '```sh\n   ./stendar-<version>/bin/stendar install --set-aside-old-data\n',
+    );
+
+    expect(warning).toBeGreaterThan(-1);
+    expect(command).toBeGreaterThan(-1);
+    expect(warning).toBeLessThan(command);
     expect(section).not.toMatch(/path from the note/);
   });
 });
