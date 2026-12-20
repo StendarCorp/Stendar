@@ -11,7 +11,7 @@ export interface OwnerSelectionProofs {
   readonly consume: () => void;
 }
 
-export const ownerSelectionProofPath = (stateDirectory: string): string =>
+const ownerSelectionProofPath = (stateDirectory: string): string =>
   path.join(stateDirectory, OWNER_SELECTION_PROOF_FILE);
 
 export const makeOwnerSelectionProofs = (input: {
