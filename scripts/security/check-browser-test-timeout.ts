@@ -425,27 +425,29 @@ const requiredArgument = (index: number): string => {
   return value;
 };
 
-if (process.argv[2] === '--plan') {
-  process.stdout.write(
-    JSON.stringify(
-      await discoverInProcess(requiredArgument(3), requiredArgument(4), requiredArgument(5)),
-    ),
-  );
-} else if (import.meta.main) {
-  const repoRoot = realpathSync(resolve(dirname(scriptPath), '../..'));
-  const trackedFiles = gitTrackedFiles(repoRoot);
-  if (trackedFiles === null)
-    throw new Error(`git ls-files could not list the tracked files of ${repoRoot}`);
-  const { issues, checked } = await browserTestTimeoutIssues({
-    repoRoot,
-    trackedFiles,
-  });
-  if (issues.length) {
-    process.stderr.write(`${issues.join('\n')}\n`);
-    process.exitCode = 1;
-  } else {
+if (import.meta.main) {
+  if (process.argv[2] === '--plan') {
     process.stdout.write(
-      `Browser test timeout passed: ${checked} test homes that launch a browser hold every test, hook and suite timeout at or above ${minimumBrowserTestTimeout} ms warm the browser up before their tests and start it in a test group of their own.\n`,
+      JSON.stringify(
+        await discoverInProcess(requiredArgument(3), requiredArgument(4), requiredArgument(5)),
+      ),
     );
+  } else {
+    const repoRoot = realpathSync(resolve(dirname(scriptPath), '../..'));
+    const trackedFiles = gitTrackedFiles(repoRoot);
+    if (trackedFiles === null)
+      throw new Error(`git ls-files could not list the tracked files of ${repoRoot}`);
+    const { issues, checked } = await browserTestTimeoutIssues({
+      repoRoot,
+      trackedFiles,
+    });
+    if (issues.length) {
+      process.stderr.write(`${issues.join('\n')}\n`);
+      process.exitCode = 1;
+    } else {
+      process.stdout.write(
+        `Browser test timeout passed: ${checked} test homes that launch a browser hold every test, hook and suite timeout at or above ${minimumBrowserTestTimeout} ms warm the browser up before their tests and start it in a test group of their own.\n`,
+      );
+    }
   }
 }

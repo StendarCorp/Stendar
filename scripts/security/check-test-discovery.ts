@@ -446,36 +446,38 @@ export async function checkTestTypecheck({
   return { issues, checked };
 }
 
-if (process.argv[2] === '--discover') {
-  process.stdout.write(
-    JSON.stringify(
-      await discoverVitest({
-        repoRoot: requiredArgument(3),
-        args: Schema.decodeUnknownSync(strings)(JSON.parse(requiredArgument(4))),
-      }),
-    ),
-  );
-} else if (process.argv[2] === '--report') {
-  const repoRoot = realpathSync(resolve(requiredArgument(3)));
-  process.stdout.write(
-    JSON.stringify(await checkTestDiscovery({ repoRoot, trackedFiles: trackedFiles(repoRoot) })),
-  );
-} else if (import.meta.main) {
-  const repoRoot = resolve(dirname(scriptPath), '../..');
-  const files = trackedFiles(repoRoot);
-  const result = await checkTestDiscovery({ repoRoot, trackedFiles: files });
-  const typecheck = await checkTestTypecheck({ repoRoot, trackedFiles: files });
-  const issues = [
-    ...result.issues,
-    ...checkIsolatedHome(result, trackedVitestConfigs(repoRoot, files)),
-    ...typecheck.issues,
-  ];
-  if (issues.length) {
-    process.stderr.write(`${issues.join('\n')}\n`);
-    process.exitCode = 1;
-  } else {
+if (import.meta.main) {
+  if (process.argv[2] === '--discover') {
     process.stdout.write(
-      `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, every Vitest config in the temporary home of ${isolatedHomeSetupPath}, and ${typecheck.checked} package tests under their package typecheck.\n`,
+      JSON.stringify(
+        await discoverVitest({
+          repoRoot: requiredArgument(3),
+          args: Schema.decodeUnknownSync(strings)(JSON.parse(requiredArgument(4))),
+        }),
+      ),
     );
+  } else if (process.argv[2] === '--report') {
+    const repoRoot = realpathSync(resolve(requiredArgument(3)));
+    process.stdout.write(
+      JSON.stringify(await checkTestDiscovery({ repoRoot, trackedFiles: trackedFiles(repoRoot) })),
+    );
+  } else {
+    const repoRoot = resolve(dirname(scriptPath), '../..');
+    const files = trackedFiles(repoRoot);
+    const result = await checkTestDiscovery({ repoRoot, trackedFiles: files });
+    const typecheck = await checkTestTypecheck({ repoRoot, trackedFiles: files });
+    const issues = [
+      ...result.issues,
+      ...checkIsolatedHome(result, trackedVitestConfigs(repoRoot, files)),
+      ...typecheck.issues,
+    ];
+    if (issues.length) {
+      process.stderr.write(`${issues.join('\n')}\n`);
+      process.exitCode = 1;
+    } else {
+      process.stdout.write(
+        `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, every Vitest config in the temporary home of ${isolatedHomeSetupPath}, and ${typecheck.checked} package tests under their package typecheck.\n`,
+      );
+    }
   }
 }
