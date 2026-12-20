@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { OWNER_SELECT_METHOD, ownerSelectionPayload } from '@stendar/control/identity';
 import { authenticatorRecoveryCommitment } from '@stendar/control/identity/recovery/assembly';
 import { Effect } from 'effect';
-import { record, text } from './curated-support.js';
+import { malformed, record, text } from './curated-support.js';
 import type { CuratedConnection, CuratedOutput } from './curated-support.js';
 import { output } from './curated-support.js';
 import type { RememberedOwner } from './enrolled-human.js';
@@ -84,7 +84,8 @@ export const selectOwner = (
       }
       return 0;
     }
-    const reason = text(answer?.reason) ?? text(answer?.kind) ?? 'malformed';
+    const reason = answer?.kind === 'rejected' ? text(answer.reason) : undefined;
+    if (reason === undefined) return malformed(runtime);
     output(runtime, { kind: 'owner-select-refused', reason });
     runtime.stderr.write(
       `${OWNER_SELECT_REFUSALS[reason] ?? `The daemon refused the selection (${reason}).`}\n`,

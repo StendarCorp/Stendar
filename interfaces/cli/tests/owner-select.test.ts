@@ -107,6 +107,17 @@ it('sends a member who cannot be selected to direct recovery', async () => {
   expect(refused.err).toContain('Recover the installation directly instead');
 });
 
+it.each([
+  ['no kind', { reason: 'not-eligible' }],
+  ['an unknown kind', { kind: 'refused', reason: 'not-eligible' }],
+  ['a rejection with no reason', { kind: 'rejected' }],
+])('reports an answer with %s as a malformed response, not a refusal', async (_case, answer) => {
+  const reported = await selectWith(answer);
+
+  expect(reported.exit).toBe(3);
+  expect(reported.err).toBe('malformed runtime response\n');
+});
+
 it('stores the selected owner over the earlier login and keeps the rest of the client record', () => {
   const { configDirectory, endpoint } = clientConfig();
   writeEnrollmentClient(configDirectory, {
