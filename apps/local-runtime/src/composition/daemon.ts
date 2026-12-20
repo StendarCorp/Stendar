@@ -124,6 +124,7 @@ import {
   ownerSelectionCandidacy,
   readOwnership,
 } from '@stendar/control/identity/owner/assembly';
+import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { makeUpgradeOwnerRecording } from '@stendar/control/coordination/owner-upgrade-record';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
@@ -516,6 +517,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
   ...OWNER_PERSISTENCE_DEFINITIONS,
+  ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =

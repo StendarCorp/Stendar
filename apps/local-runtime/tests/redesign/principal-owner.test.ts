@@ -234,7 +234,9 @@ const insertHuman = (database: Database.Database, human: SeededHuman) => {
 
 const preOwnerDefinitions = PRODUCTION_PERSISTENCE_DEFINITIONS.slice(
   0,
-  PRODUCTION_PERSISTENCE_DEFINITIONS.length - OWNER_PERSISTENCE_DEFINITIONS.length,
+  PRODUCTION_PERSISTENCE_DEFINITIONS.findIndex(
+    (definition) => definition === OWNER_PERSISTENCE_DEFINITIONS[0],
+  ),
 );
 
 const tableContents = (layout: CompositionLayout) =>
@@ -246,6 +248,7 @@ const tableContents = (layout: CompositionLayout) =>
           !name.startsWith('sqlite_') &&
           !name.startsWith('stendar_lifecycle_') &&
           !name.startsWith('stendar_identity_owner') &&
+          name !== 'stendar_identity_credential_associations' &&
           !name.startsWith('stendar_audit_') &&
           name !== 'stendar_identity_authentication_throttle' &&
           name !== 'stendar_connectors_revisions',

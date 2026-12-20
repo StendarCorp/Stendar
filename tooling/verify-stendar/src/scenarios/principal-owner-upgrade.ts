@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
+import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
@@ -55,7 +56,7 @@ const evidence = (outcome: CommandOutcome): string =>
 
 const migrationUnitChecksum = (
   unitId: string,
-  definition: (typeof OWNER_PERSISTENCE_DEFINITIONS)[number],
+  definition: { readonly createStatement: string; readonly factId: string },
 ): string =>
   canonicalJsonSha256({
     id: unitId,
@@ -71,7 +72,19 @@ const historyRowSchema = z.object({
   definition_checksum: z.string(),
 });
 
+// The owner units and every unit appended after them, in order. The fixture
+// rewinds the installation to the state from before the owner units.
+const ownerAndLaterUnits = [
+  ...OWNER_PERSISTENCE_DEFINITIONS,
+  ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+] as const;
+
 const ownerSchemaObjects = [
+  ['TRIGGER', 'stendar_identity_credential_associations_kept'],
+  ['TRIGGER', 'stendar_identity_credential_associations_narrow_only'],
+  ['TRIGGER', 'stendar_identity_credential_associations_agent_credential'],
+  ['INDEX', 'stendar_identity_credential_associations_live_credential'],
+  ['TABLE', 'stendar_identity_credential_associations'],
   ['TRIGGER', 'stendar_identity_owner_write_once_update'],
   ['TRIGGER', 'stendar_identity_owner_write_once_delete'],
   ['INDEX', 'stendar_identity_owner_associations_credential'],
@@ -96,19 +109,19 @@ const seedBeforeOwners =
             )
             .all(),
         );
-      const first = history.length - OWNER_PERSISTENCE_DEFINITIONS.length;
+      const first = history.length - ownerAndLaterUnits.length;
       const ownerUnits = history.slice(first);
       if (
         first < 1 ||
-        ownerUnits.length !== OWNER_PERSISTENCE_DEFINITIONS.length ||
+        ownerUnits.length !== ownerAndLaterUnits.length ||
         ownerUnits.some(
           (row, index) =>
             row.definition_checksum !==
-            migrationUnitChecksum(row.migration_id, OWNER_PERSISTENCE_DEFINITIONS[index]!),
+            migrationUnitChecksum(row.migration_id, ownerAndLaterUnits[index]!),
         )
       ) {
         throw new Error(
-          'the installation owner units are not the last migration units, so this fixture cannot rebuild the state from before them',
+          'the installation owner units and the units after them are not the last migration units, so this fixture cannot rebuild the state from before them',
         );
       }
       const firstOrdinal = ownerUnits[0]!.ordinal;

@@ -78,6 +78,14 @@
       "types": "./dist/identity/owner/assembly.d.ts",
       "import": "./dist/identity/owner/assembly.js"
     },
+    "./identity/owner/credential-associations": {
+      "types": "./dist/identity/owner/credential-associations.d.ts",
+      "import": "./dist/identity/owner/credential-associations.js"
+    },
+    "./identity/owner/credential-association-programs": {
+      "types": "./dist/identity/owner/credential-association-programs.d.ts",
+      "import": "./dist/identity/owner/credential-association-programs.js"
+    },
     "./identity/operations": {
       "types": "./dist/identity/operations.d.ts",
       "import": "./dist/identity/operations.js"
