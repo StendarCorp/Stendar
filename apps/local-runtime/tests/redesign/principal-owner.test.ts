@@ -1140,7 +1140,7 @@ describe('installation owner', () => {
     ]);
     expect(await selectOwner(ineligibleDaemon, other, secondCodes[0])).toEqual({
       kind: 'rejected',
-      reason: 'not-approvals-administrator',
+      reason: 'approvals-administrator-not-eligible',
     });
     expect(codesSpent(ineligibleHolder)).toBe(0);
     expect(ownerRows(ineligibleHolder)).toEqual([]);

@@ -107,6 +107,18 @@ it('sends a member who cannot be selected to direct recovery', async () => {
   expect(refused.err).toContain('Recover the installation directly instead');
 });
 
+it('sends a member to direct recovery when the approvals administrator cannot be selected', async () => {
+  const refused = await selectWith({
+    kind: 'rejected',
+    reason: 'approvals-administrator-not-eligible',
+  });
+
+  expect(refused.exit).toBe(2);
+  expect(refused.err).toBe(
+    'The member who manages approval routes cannot become the owner, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.\n',
+  );
+});
+
 it.each([
   ['no kind', { reason: 'not-eligible' }],
   ['an unknown kind', { kind: 'refused', reason: 'not-eligible' }],

@@ -25,7 +25,9 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
   'not-approvals-administrator':
     'Only the member who manages approval routes can become the owner. If you know who that is, they run `stendar owner select` themselves. `stendar routes list` names them when a route is set. With no route set, or if you are unsure, ask for support with `stendar support-bundle <file>`.',
   'approvals-administrator-missing':
-    'Nobody holds the right to manage approval routes, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
+    'No active member holds the right to manage approval routes, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
+  'approvals-administrator-not-eligible':
+    'The member who manages approval routes cannot become the owner, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   'approvals-administrator-split':
     'The approval routes and the right to manage them name different members, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   caller:
