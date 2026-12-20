@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { cachedJar, MONEY_SPECIFICATION, modelRelevant, runTlc } from '../check.ts';
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -317,6 +317,6 @@ const main = async (): Promise<void> => {
   console.log(`wrote ${output}`);
 };
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   await main();
 }

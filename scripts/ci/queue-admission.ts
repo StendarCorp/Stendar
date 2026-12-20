@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 
 export type QueueRequest = {
   readonly pullRequest: number;
@@ -480,4 +479,4 @@ async function main(): Promise<void> {
   process.stdout.write(`pull request ${request.pullRequest} at ${request.head} may be queued\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (import.meta.main) await main();

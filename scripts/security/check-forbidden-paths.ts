@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
 import process from 'node:process';
-import { readSync, realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readSync } from 'node:fs';
 
 import { isForbiddenBasename } from './check-secret-path-policy.ts';
 
@@ -140,19 +139,6 @@ function main(): void {
   process.exitCode = 1;
 }
 
-function isDirectInvocation(): boolean {
-  const invokedPath = process.argv[1];
-  if (!invokedPath) {
-    return false;
-  }
-
-  try {
-    return import.meta.url === pathToFileURL(realpathSync(invokedPath)).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectInvocation()) {
+if (import.meta.main) {
   main();
 }

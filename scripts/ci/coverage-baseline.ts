@@ -11,7 +11,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { moneyPathSourceRoots, readModules } from './modules.ts';
 
 import { Schema } from 'effect';
@@ -594,7 +593,7 @@ export function run({
   return { markdown, exitCode };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   try {
     const { markdown, exitCode } = run({
       argv: process.argv.slice(2),

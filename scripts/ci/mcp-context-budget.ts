@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 
 import {
   changeMessages,
@@ -152,7 +151,7 @@ const compare = (base: string, head: string, queuedSquash: boolean): Verdict => 
   });
 };
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const [, , base, head] = process.argv;
   if (!base || !head) throw new Error('usage: node scripts/ci/mcp-context-budget.ts <base> <head>');
   const queuedSquash = process.env.GITHUB_EVENT_NAME === 'merge_group';

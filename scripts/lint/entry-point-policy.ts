@@ -45,7 +45,11 @@ const plugin: Plugin = {
               isProcessArgv(callee.object) &&
               isOne(node.arguments[0])
             )
-              context.report({ node, messageId: 'invokedPath', data: { what: 'process.argv.at(1)' } });
+              context.report({
+                node,
+                messageId: 'invokedPath',
+                data: { what: 'process.argv.at(1)' },
+              });
           },
           VariableDeclarator(node) {
             if (node.id.type === 'ArrayPattern' && node.id.elements[1] && isProcessArgv(node.init))

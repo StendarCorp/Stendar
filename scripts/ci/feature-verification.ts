@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
 import ts from 'typescript';
@@ -786,7 +785,7 @@ export function runFeatureVerificationCheck({
   return { verdict, changes, changedScenarios, exemptions, failures };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const [, , base, head] = process.argv;
   if (!base || !head)
     throw new Error('usage: node scripts/ci/feature-verification.ts <base> <head>');

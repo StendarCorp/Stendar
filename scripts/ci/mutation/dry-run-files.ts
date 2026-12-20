@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { createVitest } from 'vitest/node';
 
@@ -43,7 +43,7 @@ const sliceTestFiles = async (): Promise<readonly string[]> => {
   }
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const reportPath = process.argv[2];
   if (reportPath === undefined) {
     throw new TypeError('give the path of the mutation.json report the run wrote');

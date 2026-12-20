@@ -1,6 +1,5 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { readLiveComparison } from './emergency-evidence.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
@@ -514,7 +513,7 @@ function handoffReport(facts: HandoffFacts, outcome: string, stop?: CoverageStop
 const annotation = (level: 'notice' | 'error', title: string, text: string) =>
   `::${level} title=${title}::${text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}\n`;
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const summary = required('GITHUB_STEP_SUMMARY');
   const handoff = process.env.REVIEW_PHASE === 'handoff';
   const facts: HandoffFacts = {};

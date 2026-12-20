@@ -7,7 +7,6 @@ import process from 'node:process';
 import {
   type MatchingFile,
   type YamlMapping,
-  isDirectInvocation,
   isMapping,
   parseYaml,
   readMatchingFiles,
@@ -932,4 +931,4 @@ function main(): void {
   reportViolations(findWorkflowHardeningViolations(readWorkflows(directory)));
 }
 
-if (isDirectInvocation(import.meta.url)) main();
+if (import.meta.main) main();

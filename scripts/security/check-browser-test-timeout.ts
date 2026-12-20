@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { createVitest } from 'vitest/node';
@@ -431,7 +431,7 @@ if (process.argv[2] === '--plan') {
       await discoverInProcess(requiredArgument(3), requiredArgument(4), requiredArgument(5)),
     ),
   );
-} else if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+} else if (import.meta.main) {
   const repoRoot = realpathSync(resolve(dirname(scriptPath), '../..'));
   const trackedFiles = gitTrackedFiles(repoRoot);
   if (trackedFiles === null)

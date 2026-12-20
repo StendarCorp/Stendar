@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 import { Schema } from 'effect';
 
@@ -138,7 +137,7 @@ export function checkSkillSources(root: string): string[] {
   return problems;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const problems = checkSkillSources(process.cwd());
   if (problems.length > 0) {
     process.stderr.write(`${problems.join('\n')}\n`);

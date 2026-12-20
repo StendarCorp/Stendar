@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
-import { realpathSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 
 import { allowMarker, inScratch, scanDirectory, writeTree } from './check-gitleaks-coverage.ts';
 import { listedScannerFixtures, renderSecretPathConfigs } from './check-secret-path-policy.ts';
@@ -158,6 +157,6 @@ function main(): number {
   return problems.length ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (import.meta.main) {
   process.exitCode = main();
 }

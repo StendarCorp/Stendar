@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path, { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { createVitest, parseCLI } from 'vitest/node';
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
@@ -460,7 +460,7 @@ if (process.argv[2] === '--discover') {
   process.stdout.write(
     JSON.stringify(await checkTestDiscovery({ repoRoot, trackedFiles: trackedFiles(repoRoot) })),
   );
-} else if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+} else if (import.meta.main) {
   const repoRoot = resolve(dirname(scriptPath), '../..');
   const files = trackedFiles(repoRoot);
   const result = await checkTestDiscovery({ repoRoot, trackedFiles: files });

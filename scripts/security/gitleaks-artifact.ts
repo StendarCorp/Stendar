@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 
 type GitleaksManifest = {
   readonly version: string;
@@ -48,7 +47,7 @@ export function gitleaksArtifact(platform: string): {
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const [platform, format] = process.argv.slice(2);
   if (platform === '--version') {
     console.log(manifest.version);
