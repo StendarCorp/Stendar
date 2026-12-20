@@ -44,7 +44,11 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
-import { defectOnRejection } from '@stendar/control/resources';
+import {
+  defectOnRejection,
+  InvalidTrustRecord,
+  ResourceUnavailable,
+} from '@stendar/control/resources';
 import { Cause, Effect, Option, type Scope } from 'effect';
 import {
   attemptComposedDaemonStartLock,
@@ -861,9 +865,18 @@ type EndpointObservation =
   | { readonly kind: 'absent' }
   | { readonly kind: 'unknown'; readonly detail: string };
 
+const trustReadSuffix = (cause: unknown): string => {
+  if (cause instanceof InvalidTrustRecord) return ` (${cause.reason})`;
+  if (cause instanceof ResourceUnavailable) return errnoSuffix(cause.cause);
+  return errnoSuffix(cause);
+};
+
 const inconclusiveDetail = (cause: unknown): string => {
+  if (cause instanceof ClientProtocolError && cause.origin === 'daemon') {
+    return `the daemon socket answered with ${cause.code}: ${cause.message}`;
+  }
   if (cause instanceof ClientProtocolError && cause.code === 'INSTALLATION_TRUST_UNAVAILABLE') {
-    return 'the installation trust record could not be read, so the daemon socket was not checked';
+    return `the installation trust record could not be read${trustReadSuffix(cause.cause)}, so the daemon socket was not checked`;
   }
   if (cause instanceof Error && cause.name === 'AbortError') {
     return `the daemon socket did not answer within ${String(livenessTimeoutMs / 1_000)} seconds`;
@@ -1320,20 +1333,33 @@ export type AfterFailedRelock =
   | { readonly runState: DaemonRunState; readonly nothingRuns: false }
   | { readonly runState: 'unknown'; readonly runStateDetail: string; readonly nothingRuns: false };
 
-const recordNamesRunningProcess = (stored: ReadDaemonRunRecord, host: HostFacts): boolean => {
-  if (stored.kind === 'absent') return false;
-  if (stored.kind === 'unreadable') return true;
+type RecordedDaemonProcess =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'may-run' }
+  | { readonly kind: 'unconfirmed'; readonly detail: string };
+
+const recordedProcessOf = (stored: ReadDaemonRunRecord, host: HostFacts): RecordedDaemonProcess => {
+  if (stored.kind === 'absent') return { kind: 'none' };
+  if (stored.kind === 'unreadable') return { kind: 'may-run' };
   const { record } = stored;
-  if (!('pid' in record)) return false;
+  if (!('pid' in record)) return { kind: 'none' };
   const currentBoot = host.bootIdentity();
   if (
     record.boot.kind === 'known' &&
     currentBoot.kind === 'known' &&
     record.boot.id !== currentBoot.id
   ) {
-    return false;
+    return { kind: 'none' };
   }
-  return host.processStartTime(record.pid) === record.startTimeTicks;
+  const startTime = host.processStartTime(record.pid);
+  if (startTime === record.startTimeTicks) return { kind: 'may-run' };
+  if (startTime !== undefined || host.processStartTime(process.pid) !== undefined) {
+    return { kind: 'none' };
+  }
+  return {
+    kind: 'unconfirmed',
+    detail: `the process table could not show whether daemon process ${String(record.pid)} from the run record still runs`,
+  };
 };
 
 const readRunRecordForCheck = (stateDirectory: string): ReadDaemonRunRecord => {
@@ -1371,6 +1397,15 @@ const decideAfterFailedRelock = (input: {
       return { runState: 'unknown', runStateDetail: observed.detail, nothingRuns: false } as const;
     }
     const latest = readDaemonRunRecord(layout.stateDirectory);
+    const recorded = [input.afterUnlock, latest].map((stored) => recordedProcessOf(stored, host));
+    const unconfirmed = recorded.find((named) => named.kind === 'unconfirmed');
+    if (observed.kind === 'absent' && unconfirmed !== undefined) {
+      return {
+        runState: 'unknown',
+        runStateDetail: unconfirmed.detail,
+        nothingRuns: false,
+      } as const;
+    }
     const { runState } = reportDaemonRun({
       record: latest,
       live: observed.kind === 'responding',
@@ -1378,7 +1413,7 @@ const decideAfterFailedRelock = (input: {
       runtimeLocked: () => runsLocked(layout),
     });
     const mayRun =
-      [input.afterUnlock, latest].some((stored) => recordNamesRunningProcess(stored, host)) ||
+      recorded.some((named) => named.kind !== 'none') ||
       input.attempts.some((attempt) => attempt.process === 'may-run');
     return observed.kind === 'absent' && showsNoProcess(runState) && !mayRun
       ? ({ runState, nothingRuns: true } as const)
