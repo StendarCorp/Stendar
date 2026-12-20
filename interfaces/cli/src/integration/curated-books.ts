@@ -9,15 +9,23 @@ import {
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
+  type OutcomeContract,
 } from './curated-support.js';
 import {
   BOOKS_ACQUISITIONS_LIST_OPERATION,
-  BOOKS_BALANCES_LIST_OPERATION,
   BOOKS_FEES_LIST_OPERATION,
   BOOKS_FILLS_LIST_OPERATION,
   BOOKS_OBSERVATIONS_LIST_OPERATION,
   BOOKS_ORDERS_LIST_OPERATION,
 } from '@stendar/control/books';
+import {
+  booksAcquisitionsListContract,
+  booksBalancesListContract,
+  booksFeesListContract,
+  booksFillsListContract,
+  booksObservationsListContract,
+  booksOrdersListContract,
+} from '@stendar/control/books/operations';
 
 const booksLists = [
   { name: 'orders', operationId: BOOKS_ORDERS_LIST_OPERATION },
@@ -41,7 +49,15 @@ export type BooksCommand =
       readonly cursor: string | undefined;
     };
 
-const booksSuccessKinds: ReadonlySet<string> = new Set(['listed']);
+const booksListContracts: Readonly<
+  Record<(typeof booksLists)[number]['operationId'], OutcomeContract>
+> = {
+  [BOOKS_ORDERS_LIST_OPERATION]: booksOrdersListContract,
+  [BOOKS_FILLS_LIST_OPERATION]: booksFillsListContract,
+  [BOOKS_ACQUISITIONS_LIST_OPERATION]: booksAcquisitionsListContract,
+  [BOOKS_FEES_LIST_OPERATION]: booksFeesListContract,
+  [BOOKS_OBSERVATIONS_LIST_OPERATION]: booksObservationsListContract,
+};
 
 export const isBooksCommand = (command: { readonly kind: string }): command is BooksCommand =>
   command.kind === 'books-list' || command.kind === 'books-balances';
@@ -107,14 +123,8 @@ export const runBooksCommand = (
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   command.kind === 'books-balances'
-    ? simple(
-        runtime,
-        connection,
-        BOOKS_BALANCES_LIST_OPERATION,
-        {
-          ...(command.connectionId === undefined ? {} : { bindingId: command.connectionId }),
-          ...pageInput(command),
-        },
-        booksSuccessKinds,
-      )
-    : simple(runtime, connection, command.operationId, pageInput(command), booksSuccessKinds);
+    ? simple(runtime, connection, booksBalancesListContract, {
+        ...(command.connectionId === undefined ? {} : { bindingId: command.connectionId }),
+        ...pageInput(command),
+      })
+    : simple(runtime, connection, booksListContracts[command.operationId], pageInput(command));

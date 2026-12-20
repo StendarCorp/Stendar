@@ -3,11 +3,13 @@ import { Effect } from 'effect';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   createAndAcceptControlChange,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedPresentation,
   type CuratedRuntime,
+  type OutcomeContract,
   descriptor,
   durableIdentity,
   integer,
@@ -15,18 +17,19 @@ import {
   output,
   record,
   reportControlChangeAcceptance,
-  resultExitCode,
   secretFd,
   simple,
   succeededOrReported,
   text,
 } from './curated-support.js';
 import {
-  EMERGENCY_GRANT_REVOKE_OPERATION,
-  EMERGENCY_LIST_OPERATION,
-  EMERGENCY_SELF_STOP_DISABLE_OPERATION,
-  EMERGENCY_SELF_STOP_ENABLE_OPERATION,
-} from '@stendar/control/authority';
+  emergencyGrantRevokeContract,
+  emergencyListContract,
+  emergencyResumeContract,
+  emergencySelfStopDisableContract,
+  emergencySelfStopEnableContract,
+  emergencyStopContract,
+} from '@stendar/control/authority/financial-operations';
 import {
   emergencyScopeKey,
   EmergencyGrantRevokeOutputSchema,
@@ -89,14 +92,6 @@ const emergencyCommandKinds: ReadonlySet<string> = new Set<EmergencyCommand['kin
 export const isEmergencyCommand = (command: {
   readonly kind: string;
 }): command is EmergencyCommand => emergencyCommandKinds.has(command.kind);
-
-const emergencySuccessKinds: ReadonlySet<string> = new Set([
-  'emergency',
-  'stopped',
-  'resumed',
-  'revoked',
-  'set',
-]);
 
 const parsedScope = (value: string): EmergencyScope | undefined => {
   if (value === 'global') return { kind: 'global' };
@@ -335,6 +330,7 @@ const selfStopRefusal = (
 
 const report = <Result>(
   runtime: CuratedRuntime & CuratedPresentation,
+  contract: OutcomeContract,
   value: unknown,
   schema: ResultSchema<Result>,
   refusal: (result: Result) => string | null,
@@ -346,7 +342,7 @@ const report = <Result>(
     const message = refusal(parsed.data);
     if (message !== null) runtime.afterOutput(message);
   }
-  return resultExitCode(value, emergencySuccessKinds);
+  return contractExitCode(contract, value);
 };
 
 const grantAuthority = (
@@ -381,16 +377,19 @@ const durableScopeChange = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const identity = durableIdentity(`emergency-${change}`);
+    const contract = change === 'stop' ? emergencyStopContract : emergencyResumeContract;
     const result = yield* changeState(
       connection,
       succeededOrReported,
-      `authority.emergency.${change}`,
+      contract.operationId,
       { ...identity, scope },
       identity,
     );
     return change === 'stop'
-      ? report(runtime, result, EmergencyStopOutputSchema, (stop) => stopRefusal(stop, scope))
-      : report(runtime, result, EmergencyResumeOutputSchema, (resume) =>
+      ? report(runtime, contract, result, EmergencyStopOutputSchema, (stop) =>
+          stopRefusal(stop, scope),
+        )
+      : report(runtime, contract, result, EmergencyResumeOutputSchema, (resume) =>
           resumeRefusal(resume, scope),
         );
   });
@@ -404,15 +403,19 @@ const revokeAuthority = (
     const result = yield* changeState(
       connection,
       succeededOrReported,
-      EMERGENCY_GRANT_REVOKE_OPERATION,
+      emergencyGrantRevokeContract.operationId,
       {
         capability: command.capability,
         scope: command.scope,
         ...(command.holderHumanId === undefined ? {} : { holderHumanId: command.holderHumanId }),
       },
     );
-    return report(runtime, result, EmergencyGrantRevokeOutputSchema, (revoke) =>
-      revokeRefusal(revoke, command, connection.session.humanId),
+    return report(
+      runtime,
+      emergencyGrantRevokeContract,
+      result,
+      EmergencyGrantRevokeOutputSchema,
+      (revoke) => revokeRefusal(revoke, command, connection.session.humanId),
     );
   });
 
@@ -423,15 +426,15 @@ const configureSelfStop = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const { principalKind, principalId, enabled } = command;
+    const contract = enabled ? emergencySelfStopEnableContract : emergencySelfStopDisableContract;
     const configure = (expectedVersion: number) =>
-      changeState(
-        connection,
-        succeededOrReported,
-        enabled ? EMERGENCY_SELF_STOP_ENABLE_OPERATION : EMERGENCY_SELF_STOP_DISABLE_OPERATION,
-        { principalKind, principalId, expectedVersion },
-      );
+      changeState(connection, succeededOrReported, contract.operationId, {
+        principalKind,
+        principalId,
+        expectedVersion,
+      });
     const reportAt = (result: unknown, expectedVersion: number) =>
-      report(runtime, result, EmergencySelfStopOutputSchema, (selfStop) =>
+      report(runtime, contract, result, EmergencySelfStopOutputSchema, (selfStop) =>
         selfStopRefusal(selfStop, command, expectedVersion),
       );
     const firstVersion = command.expectedVersion ?? 0;
@@ -452,7 +455,7 @@ export const runEmergencyCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'emergency-list':
-      return simple(runtime, connection, EMERGENCY_LIST_OPERATION, {}, emergencySuccessKinds);
+      return simple(runtime, connection, emergencyListContract, {});
     case 'emergency-stop':
       return durableScopeChange(runtime, connection, 'stop', command.scope);
     case 'emergency-resume':

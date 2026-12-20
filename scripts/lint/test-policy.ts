@@ -6,6 +6,7 @@ import {
   binding,
   calleeName,
   calleePath,
+  globalIdentifier,
   hasDescendant,
   namedCall,
   nameOrValue,
@@ -875,6 +876,39 @@ function testSubject(filename: string): string {
   return basename(filename).replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/u, '');
 }
 
+const vitestUtilities: ReadonlySet<unknown> = new Set(['vi', 'vitest']);
+
+function vitestReceiver(
+  node: Node | null | undefined,
+  sourceCode: SourceCode,
+  visited: Set<Node> = new Set(),
+): 'vi' | 'namespace' | undefined {
+  const current = unwrapped(node);
+  if (!current || visited.has(current)) return undefined;
+  visited.add(current);
+  if (current.type === 'MemberExpression')
+    return vitestUtilities.has(memberName(current)) &&
+      vitestReceiver(current.object, sourceCode, visited) === 'namespace'
+      ? 'vi'
+      : undefined;
+  if (current.type !== 'Identifier') return undefined;
+  const definition = binding(current, sourceCode)?.defs[0];
+  if (!definition) return vitestUtilities.has(current.name) ? 'vi' : undefined;
+  if (definition.type === 'ImportBinding' && importSource(definition) === 'vitest') {
+    if (definition.node.type === 'ImportNamespaceSpecifier') return 'namespace';
+    return vitestUtilities.has(importedName(definition.node)) ? 'vi' : undefined;
+  }
+  if (
+    definition.type === 'Variable' &&
+    definition.parent?.type === 'VariableDeclaration' &&
+    definition.parent.kind === 'const' &&
+    definition.node.type === 'VariableDeclarator' &&
+    definition.node.id.type === 'Identifier'
+  )
+    return vitestReceiver(definition.node.init, sourceCode, visited);
+  return undefined;
+}
+
 const plugin: Plugin = {
   meta: { name: 'test-policy' },
   rules: {
@@ -925,6 +959,44 @@ const plugin: Plugin = {
                 data: { method: mock.method, specifier: mock.specifier },
               });
             }
+          },
+        };
+      },
+    },
+    'wait-for-timeout': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          missing:
+            "Vitest's one-second default can expire before the daemon or relay responds. Give vi.waitFor an explicit timeout within the test deadline.",
+        },
+      },
+      create(context) {
+        return {
+          CallExpression(node) {
+            const { callee, arguments: args } = node;
+            if (callee.type !== 'MemberExpression' || memberName(callee) !== 'waitFor') return;
+            if (vitestReceiver(callee.object, context.sourceCode) !== 'vi') return;
+            if (args[0]?.type === 'SpreadElement') return;
+            const options = unwrapped(args[1]);
+            if (
+              !options ||
+              globalIdentifier(options, ['undefined'], context.sourceCode) ||
+              (options.type === 'ObjectExpression' &&
+                options.properties.every(
+                  (property) =>
+                    property.type === 'Property' &&
+                    !property.computed &&
+                    (nameOrValue(property.key) !== 'timeout' ||
+                      globalIdentifier(
+                        unwrapped(property.value),
+                        ['undefined'],
+                        context.sourceCode,
+                      )),
+                ))
+            )
+              context.report({ node, messageId: 'missing' });
           },
         };
       },

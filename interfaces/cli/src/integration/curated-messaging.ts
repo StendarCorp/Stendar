@@ -6,6 +6,7 @@ import { Cause, Effect, Exit } from 'effect';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   type CuratedBinder,
   type CuratedConnection,
   descriptor,
@@ -14,7 +15,6 @@ import {
   type ReadConnection,
   type RecordValue,
   reportingLostAnswersFor,
-  resultExitCode,
   secretFd,
   succeededOrReported,
   text,
@@ -44,15 +44,19 @@ import {
 import {
   MESSAGING_CHANNELS_READ_OPERATION,
   MESSAGING_CHANNEL_CANCEL_OPERATION,
-  MESSAGING_CHANNEL_CONFIRM_OPERATION,
-  MESSAGING_CHANNEL_CONNECT_OPERATION,
-  MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION,
-  MESSAGING_CHANNEL_DISCONNECT_OPERATION,
   MessagingChannelIdSchema,
   type MessagingDecisionSettings,
   MessagingDecisionSettingsSchema,
   MessagingReplaceRequestIdSchema,
 } from '@stendar/control/authority/messaging';
+import {
+  messagingChannelCancelContract,
+  messagingChannelConfirmContract,
+  messagingChannelConnectContract,
+  messagingChannelCredentialReplaceContract,
+  messagingChannelDisconnectContract,
+  messagingChannelsReadContract,
+} from '@stendar/control/authority/messaging/operations';
 
 export type MessagingCommand =
   | {
@@ -383,16 +387,17 @@ const connect = (
     }
     const result = yield* Effect.ensuring(
       token.reveal((botToken) =>
-        invoke(runtime, MESSAGING_CHANNEL_CONNECT_OPERATION, { botToken }),
+        invoke(runtime, messagingChannelConnectContract.operationId, { botToken }),
       ),
       Effect.sync(() => token.wipe()),
     );
     if (result === undefined) return malformedResponse(runtime);
-    const started = startedConnect(result);
-    if (started === undefined) {
+    if (result.kind !== 'started') {
       line(runtime, result);
-      return resultExitCode(result, new Set(['started']));
+      return contractExitCode(messagingChannelConnectContract, result);
     }
+    const started = startedConnect(result);
+    if (started === undefined) return malformedResponse(runtime);
     const link = `https://t.me/${started.botUsername}?start=${started.startCode}`;
     const manualStart = `/start ${started.startCode}`;
     line(runtime, {
@@ -437,13 +442,13 @@ const connect = (
     if (decision !== 'confirmed') {
       return yield* cancelPending(runtime, started.channelId, { kind: decision }, rejectedExitCode);
     }
-    const confirmed = yield* invoke(runtime, MESSAGING_CHANNEL_CONFIRM_OPERATION, {
+    const confirmed = yield* invoke(runtime, messagingChannelConfirmContract.operationId, {
       channelId: started.channelId,
       platformUserId: followed.account.platformUserId,
     });
     if (confirmed === undefined) return malformedResponse(runtime);
     line(runtime, confirmed);
-    return resultExitCode(confirmed, new Set(['confirmed']));
+    return contractExitCode(messagingChannelConfirmContract, confirmed);
   });
 
 export type ListedChannels =
@@ -636,7 +641,7 @@ const tokenReplace = (
     const replied = yield* Effect.exit(
       Effect.ensuring(
         token.reveal((botToken) =>
-          invoke(runtime, MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION, {
+          invoke(runtime, messagingChannelCredentialReplaceContract.operationId, {
             channelId: channel.channelId,
             botToken,
             replaceRequestId,
@@ -679,7 +684,7 @@ const tokenReplace = (
     if (result.kind === 'replaced' && result.previousTokenRevoked !== true) {
       runtime.stderr.write(previousTokenWarning);
     }
-    return resultExitCode(result, new Set(['replaced']));
+    return contractExitCode(messagingChannelCredentialReplaceContract, result);
   });
 
 const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =>
@@ -692,12 +697,12 @@ const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =
       line(runtime, { kind: 'command-failed', code: 'NO_MESSAGING_CHANNEL' });
       return rejectedExitCode;
     }
-    const operationId =
+    const contract =
       channel.state === 'active'
-        ? MESSAGING_CHANNEL_DISCONNECT_OPERATION
-        : MESSAGING_CHANNEL_CANCEL_OPERATION;
+        ? messagingChannelDisconnectContract
+        : messagingChannelCancelContract;
     const replied = yield* Effect.exit(
-      invoke(runtime, operationId, { channelId: channel.channelId }),
+      invoke(runtime, contract.operationId, { channelId: channel.channelId }),
     );
     if (Exit.isFailure(replied)) {
       const lostRequestId = runtime.connection.lastRequestId();
@@ -729,19 +734,19 @@ const disconnect = (runtime: MessagingRuntime): Effect.Effect<number, unknown> =
     const result = replied.value;
     if (result === undefined) return malformedResponse(runtime);
     line(runtime, result);
-    return resultExitCode(result, new Set(['disconnected', 'cancelled']));
+    return contractExitCode(contract, result);
   });
 
 const status = (runtime: MessagingReadRuntime): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const read = yield* invoke(runtime, MESSAGING_CHANNELS_READ_OPERATION, {});
+    const read = yield* invoke(runtime, messagingChannelsReadContract.operationId, {});
     if (read === undefined) return malformedResponse(runtime);
     line(runtime, read);
     for (const channel of Array.isArray(read.channels) ? read.channels : []) {
       const nextStep = text(record(record(channel)?.conflict)?.nextStep);
       if (nextStep !== undefined) runtime.stderr.write(`${nextStep}\n`);
     }
-    return resultExitCode(read, new Set(['channels']));
+    return contractExitCode(messagingChannelsReadContract, read);
   });
 
 const runMessagingRead = (

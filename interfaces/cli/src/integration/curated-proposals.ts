@@ -3,9 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import {
-  PROPOSAL_DECISION_BEGIN_OPERATION,
   PROPOSAL_DECISION_DECIDE_OPERATION,
-  PROPOSAL_ROUTING_RETRY_OPERATION,
   DecisionMaterialSchema,
   ProposalDecisionPromptSchema,
   decisionMaterialDigest,
@@ -13,9 +11,6 @@ import {
   type DecisionMaterial,
   type PROPOSAL_DECISION_OUTCOMES,
   type ProposalDecisionPrompt,
-  PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
-  PROPOSAL_DECISION_APPROVE_OPERATION,
-  PROPOSAL_DECISION_DECLINE_OPERATION,
 } from '@stendar/control/authority/proposals';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
@@ -29,6 +24,7 @@ import {
   approvalValidityFromText,
   changeState,
   containsSecretField,
+  contractExitCode,
   CURSOR_PAGE_LIMIT,
   findInCursorPages,
   type CursorFind,
@@ -36,6 +32,7 @@ import {
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
+  type OutcomeContract,
   integer,
   listLimit,
   malformed,
@@ -43,7 +40,6 @@ import {
   record,
   type RecordValue,
   reportOutcomeUnknown,
-  resultExitCode,
   secretFd,
   simple,
   succeededOrReported,
@@ -75,7 +71,14 @@ import {
   type ApprovalProof,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
-import { ACTION_READ_OPERATION } from '@stendar/control/actions/operations';
+import { actionReadContract } from '@stendar/control/actions/operations';
+import {
+  proposalAssignmentsListContract,
+  proposalDecisionApproveContract,
+  proposalDecisionBeginContract,
+  proposalDecisionDeclineContract,
+  proposalRoutingRetryContract,
+} from '@stendar/control/authority/financial-operations';
 
 type ProposalOutcome = (typeof PROPOSAL_DECISION_OUTCOMES)[number];
 
@@ -112,13 +115,6 @@ const proposalsCommandKinds: ReadonlySet<string> = new Set<ProposalsCommand['kin
 export const isProposalsCommand = (command: {
   readonly kind: string;
 }): command is ProposalsCommand => proposalsCommandKinds.has(command.kind);
-
-const proposalsSuccessKinds: ReadonlySet<string> = new Set([
-  'listed',
-  'decided',
-  'assigned',
-  'assignment-exists',
-]);
 
 const decisionListPageLimit = 100;
 
@@ -236,10 +232,10 @@ const invoke = (
 ): Effect.Effect<unknown, unknown> =>
   changeState(connection, succeededOrReported, operationId, input);
 
-const report = (runtime: CuratedRuntime, value: unknown): number => {
+const report = (runtime: CuratedRuntime, contract: OutcomeContract, value: unknown): number => {
   if (record(value) === undefined || containsSecretField(value)) return malformed(runtime);
   output(runtime, value);
-  return resultExitCode(value, proposalsSuccessKinds);
+  return contractExitCode(contract, value);
 };
 
 const collectAssignments = (
@@ -247,7 +243,7 @@ const collectAssignments = (
   collect: (entries: readonly unknown[]) => 'collected' | 'malformed',
 ): Effect.Effect<CursorCollect, unknown> =>
   collectCursorPages(connection, {
-    operationId: PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+    operationId: proposalAssignmentsListContract.operationId,
     limit: decisionListPageLimit,
     entries: (listed) => listed.proposals,
     collect,
@@ -258,7 +254,7 @@ const findListedProposal = (
   input: { readonly actionId: string; readonly cursor?: string },
 ): Effect.Effect<CursorFind, unknown> =>
   findInCursorPages(connection, {
-    operationId: PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
+    operationId: proposalAssignmentsListContract.operationId,
     limit: decisionListPageLimit,
     entries: (listed) => listed.proposals,
     matches: (entry) => entry.actionId === input.actionId,
@@ -338,7 +334,7 @@ type ProposalVerdict =
   | { readonly outcome: Exclude<ProposalOutcome, 'approved_once'> };
 
 type DecisionResult =
-  | { readonly kind: 'result'; readonly result: unknown }
+  | { readonly kind: 'result'; readonly contract: OutcomeContract; readonly result: unknown }
   | { readonly kind: 'malformed' };
 
 const decisionResult = (
@@ -346,15 +342,17 @@ const decisionResult = (
   challenge: SignedProposalChallenge,
   verdict: ProposalVerdict,
 ): Effect.Effect<DecisionResult, unknown> => {
-  const answered = (result: unknown): DecisionResult => ({ kind: 'result', result });
+  const answered =
+    (contract: OutcomeContract) =>
+    (result: unknown): DecisionResult => ({ kind: 'result', contract, result });
   if (verdict.outcome !== 'approved_once') {
     return Effect.map(
-      invoke(connection, PROPOSAL_DECISION_DECLINE_OPERATION, {
+      invoke(connection, proposalDecisionDeclineContract.operationId, {
         ...challenge.expectations,
         outcome: verdict.outcome,
         ...challenge.signed,
       }),
-      answered,
+      answered(proposalDecisionDeclineContract),
     );
   }
   if (
@@ -366,13 +364,13 @@ const decisionResult = (
     return Effect.succeed({ kind: 'malformed' });
   }
   return Effect.map(
-    invoke(connection, PROPOSAL_DECISION_APPROVE_OPERATION, {
+    invoke(connection, proposalDecisionApproveContract.operationId, {
       ...challenge.expectations,
       pinPolicyRevision: verdict.pinPolicyRevision,
       approvalValidity: verdict.approvalValidity,
       ...challenge.signed,
     }),
-    answered,
+    answered(proposalDecisionApproveContract),
   );
 };
 
@@ -383,7 +381,9 @@ export const submitProposalDecision = (
   verdict: ProposalVerdict,
 ): Effect.Effect<number, unknown> =>
   Effect.map(decisionResult(connection, challenge, verdict), (decided) =>
-    decided.kind === 'malformed' ? malformed(runtime) : report(runtime, decided.result),
+    decided.kind === 'malformed'
+      ? malformed(runtime)
+      : report(runtime, decided.contract, decided.result),
   );
 
 interface PromptExpectation {
@@ -479,7 +479,7 @@ const beginDecision = (
       operation: PROPOSAL_DECISION_DECIDE_OPERATION,
     });
     const proofRequestId = `decision-proof-${randomBytes(12).toString('hex')}`;
-    const begun = yield* invoke(connection, PROPOSAL_DECISION_BEGIN_OPERATION, {
+    const begun = yield* invoke(connection, proposalDecisionBeginContract.operationId, {
       actionId,
       sessionId: connection.session.sessionId,
       proof: connection.sessionProof(CHALLENGE_BEGIN_METHOD, proofPayload, proofRequestId),
@@ -555,7 +555,9 @@ const decideProposal = (
       ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
     });
     if (listed.kind === 'malformed') return malformed(runtime);
-    if (listed.kind === 'refused') return report(runtime, listed.result);
+    if (listed.kind === 'refused') {
+      return report(runtime, proposalAssignmentsListContract, listed.result);
+    }
     if (listed.kind === 'missing') {
       output(runtime, { kind: 'unknown', actionId });
       return 2;
@@ -571,7 +573,9 @@ const decideProposal = (
     }
     const begun = yield* beginDecision(connection, actionId, listed.entry);
     if (begun.kind === 'malformed') return malformed(runtime);
-    if (begun.kind === 'answered') return report(runtime, begun.result);
+    if (begun.kind === 'answered') {
+      return report(runtime, proposalDecisionBeginContract, begun.result);
+    }
     const verdict = yield* verdictOf(runtime, decision, actionId, begun.prompt);
     if (verdict.kind === 'refused') return verdict.exitCode;
     return yield* submitProposalDecision(
@@ -855,7 +859,9 @@ const reviewProposals = (
     }
     const waiting = yield* waitingProposals(connection);
     if (waiting.kind === 'malformed') return malformed(runtime);
-    if (waiting.kind === 'refused') return report(runtime, waiting.result);
+    if (waiting.kind === 'refused') {
+      return report(runtime, proposalAssignmentsListContract, waiting.result);
+    }
     const oldestFirst = [...waiting.newestFirst].reverse();
     const total = oldestFirst.length;
     const decided: { readonly actionId: string; readonly outcome: ProposalOutcome }[] = [];
@@ -898,7 +904,7 @@ const reviewProposals = (
         runtime.stderr.write(
           stoppedLine(`The daemon refused to read your assignments for ${shown.actionId}.`),
         );
-        return report(runtime, reviewed.result);
+        return report(runtime, proposalAssignmentsListContract, reviewed.result);
       }
       if (reviewed.kind === 'malformed') {
         runtime.stderr.write(
@@ -938,19 +944,16 @@ const retryRouting = (
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const read = yield* invoke(connection, ACTION_READ_OPERATION, { actionId });
+    const read = yield* invoke(connection, actionReadContract.operationId, { actionId });
     const visible = record(read);
     if (visible === undefined || containsSecretField(read)) return malformed(runtime);
-    if (visible.kind !== 'visible') return report(runtime, read);
+    if (visible.kind !== 'visible') return report(runtime, actionReadContract, read);
     const expectedActionVersion = integer(record(visible.action)?.version);
     if (expectedActionVersion === undefined) return malformed(runtime);
-    return yield* simple(
-      runtime,
-      connection,
-      PROPOSAL_ROUTING_RETRY_OPERATION,
-      { actionId, expectedActionVersion },
-      proposalsSuccessKinds,
-    );
+    return yield* simple(runtime, connection, proposalRoutingRetryContract, {
+      actionId,
+      expectedActionVersion,
+    });
   });
 
 export const runProposalsCommand = (
@@ -960,16 +963,10 @@ export const runProposalsCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'proposals-list':
-      return simple(
-        runtime,
-        connection,
-        PROPOSAL_ASSIGNMENTS_LIST_OPERATION,
-        {
-          ...(command.limit === undefined ? {} : { limit: command.limit }),
-          ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
-        },
-        proposalsSuccessKinds,
-      );
+      return simple(runtime, connection, proposalAssignmentsListContract, {
+        ...(command.limit === undefined ? {} : { limit: command.limit }),
+        ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
+      });
     case 'proposals-decide':
       return decideProposal(command, runtime, connection);
     case 'proposals-review':

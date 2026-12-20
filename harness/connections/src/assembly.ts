@@ -126,7 +126,11 @@ export {
   fulfillmentOperationScopeSources,
 } from './operations/fulfillment.js';
 export {
+  connectionDisconnectContract,
+  connectionListContract,
+  connectionObserveContract,
   connectionOperationScopeSources,
+  connectionReadContract,
   createConnectionOperations,
 } from './operations/connections.js';
 export {
