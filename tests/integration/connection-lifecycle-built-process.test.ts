@@ -662,9 +662,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         publicationEventType,
       );
       await sigtermAndExpectCleanExit(first);
+      const requestsBeforeRestart = await fixtureRequests(layout);
 
       const second = await start({ layout, coinbaseConfiguration });
-      const requestsAtSecondStart = await fixtureRequests(second);
       const agentViewAfterRestart = await invokeAsAgent({
         daemon: second,
         secret,
@@ -689,7 +689,7 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
       expect(balancesWhileHeld).toEqual([]);
       expect(publicationsWhileHeld).toEqual([]);
       expectRequestsInOrder({
-        requests: requestsAtSecondStart,
+        requests: requestsBeforeRestart,
         expected: [
           signedRequest(key, 'key_permissions'),
           signedRequest(key, 'accounts'),
@@ -715,7 +715,7 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         second.readyAtMilliseconds,
       );
       expectRequestsInOrder({
-        requests: (await fixtureRequests(second)).slice(requestsAtSecondStart.length),
+        requests: (await fixtureRequests(second)).slice(requestsBeforeRestart.length),
         expected: [signedRequest(key, 'key_permissions'), signedRequest(key, 'accounts')],
       });
     },
