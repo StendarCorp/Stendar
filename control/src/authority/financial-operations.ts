@@ -1,7 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { makeOperationRegistry, requireGrantEvidence } from '../contracts/assembly.js';
+import {
+  makeOperationRegistry,
+  requireGrantEvidence,
+  NO_DISPATCHED_GRANT,
+} from '../contracts/assembly.js';
 import { DecimalSchema, canonicalJsonSha256 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
 import {
@@ -18,7 +22,7 @@ import {
   kindsWithShape,
   reversedBy,
   reversedBySelf,
-  type OperationGrantEvidence,
+  type GrantCommitEvidence,
   type ResultShapes,
 } from '../contracts/operation-contract.js';
 import {
@@ -1434,7 +1438,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly idempotencyKey: string;
     readonly callerRequestId: string;
     readonly operationContractDigest: string;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => ProgramResult<
     | {
         readonly kind: 'resumed';
@@ -1465,7 +1469,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly principalId: string;
     readonly enabled: boolean;
     readonly expectedVersion: number;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => ProgramResult<
     | {
         readonly kind: 'set' | 'version_conflict';
@@ -1493,7 +1497,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly settingKey: string;
     readonly value: ApprovalSettingValue;
     readonly expectedVersion: number;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => ProgramResult<
     | { readonly kind: 'set' | 'version_conflict'; readonly setting: ApprovalSettingView }
     | { readonly kind: 'invalid_key' }
@@ -1565,7 +1569,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly humanId: HumanId;
     readonly cap: CardApprovalCap;
     readonly expectedVersion: number;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => ProgramResult<{
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
@@ -1579,7 +1583,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
     readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => ProgramResult<AgentCardApprovalsSetResult>;
   readonly now: () => number;
 }
@@ -1707,11 +1711,11 @@ const configureSelfStopWith = async (
   context: unknown,
   input: z.infer<typeof emergencySelfStopEnableContract.input>,
   enabled: boolean,
-  grant?: OperationGrantEvidence,
+  grant: GrantCommitEvidence,
 ) => {
   const result = await Effect.runPromise(
     dependencies.configureSelfStop({
-      ...(grant === undefined ? {} : { grant }),
+      grant,
       humanId: humanCallerId(context),
       principalKind: input.principalKind,
       principalId: input.principalId,
@@ -1816,7 +1820,8 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: emergencySelfStopDisableContract,
-    handler: async (input, context) => configureSelfStopWith(dependencies, context, input, false),
+    handler: async (input, context) =>
+      configureSelfStopWith(dependencies, context, input, false, NO_DISPATCHED_GRANT),
   }),
   defineOperation({
     contract: approvalSettingsReadContract,

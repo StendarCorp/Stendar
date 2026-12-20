@@ -1,4 +1,4 @@
-import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import type { GrantCommitEvidence } from '../../contracts/operation-contract.js';
 import { confirmGrantWhenGiven } from '../owner/assembly.js';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { Cause, Effect, Exit, type Scope } from 'effect';
@@ -363,7 +363,7 @@ export interface HumanSessionService {
     readonly expectedVersion: number;
     readonly challengeId: string;
     readonly signature: Uint8Array;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Effect.Effect<LifetimeChange, ResourceUnavailable | StorageTransactionError>;
   readonly readSessionLifetime: () => Effect.Effect<
     | { readonly kind: 'lifetime'; readonly minutes: number; readonly version: number }

@@ -1,5 +1,5 @@
-import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
-import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
+import type { GrantCommitEvidence } from '../contracts/operation-contract.js';
+import { confirmGrantWhenGiven } from '../identity/owner/assembly.js';
 import { Effect } from 'effect';
 import {
   readRestartHoldSetting,
@@ -74,13 +74,13 @@ export type SingleOwnerWrite<A, Now extends FinancialNow = FinancialNow> = (
 
 interface TrustedTimeWriteRequest<A> {
   readonly requireTrustedTime: true;
-  readonly grant?: OperationGrantEvidence;
+  readonly grant?: GrantCommitEvidence;
   readonly write: SingleOwnerWrite<A, TrustedFinancialNow>;
 }
 
 interface AnyTimeWriteRequest<A> {
   readonly requireTrustedTime: false;
-  readonly grant?: OperationGrantEvidence;
+  readonly grant?: GrantCommitEvidence;
   readonly write: SingleOwnerWrite<A>;
 }
 
@@ -108,10 +108,10 @@ export const makeSingleOwnerWrite = ({
   ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> {
     return resource.write((context) =>
       Effect.gen(function* () {
-        if (request.grant !== undefined) {
-          const grant = request.grant;
+        const grant = request.grant;
+        if (grant !== undefined) {
           yield* Effect.try({
-            try: () => confirmGrantInTransaction(context, { access, grant }),
+            try: () => confirmGrantWhenGiven(context, { access, grant }),
             catch: asStorageError,
           });
         }
@@ -141,7 +141,7 @@ export interface RestartHoldPrograms {
     readonly humanId: string;
     readonly held: boolean;
     readonly expectedVersion: number;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Effect.Effect<RestartHoldSetResult, StorageTransactionError>;
 }
 
@@ -156,7 +156,7 @@ export const makeRestartHoldPrograms = (
     set: ({ humanId, held, expectedVersion, grant }) =>
       runSingleOwnerWrite({
         requireTrustedTime: false,
-        ...(grant === undefined ? {} : { grant }),
+        grant,
         write: (context, { recordedAt, appendAudit }) =>
           setRestartHold(context, {
             access,
@@ -215,11 +215,11 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly humanId: HumanId;
       readonly cap: CardApprovalCap;
       readonly expectedVersion: number;
-      readonly grant?: OperationGrantEvidence;
+      readonly grant: GrantCommitEvidence;
     }) =>
       runSingleOwnerWrite({
         requireTrustedTime: false,
-        ...(grant === undefined ? {} : { grant }),
+        grant,
         write: (context, { recordedAt, appendAudit }) =>
           setCardApprovalCap(context, { access, ...input, recordedAt, appendAudit }),
       }),
@@ -240,11 +240,11 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly request: AgentCardApprovalsRequest;
       readonly expectedVersion: number;
       readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
-      readonly grant?: OperationGrantEvidence;
+      readonly grant: GrantCommitEvidence;
     }) =>
       runSingleOwnerWrite({
         requireTrustedTime: false,
-        ...(grant === undefined ? {} : { grant }),
+        grant,
         write: (context, { recordedAt, appendAudit, now }) =>
           setAgentCardApprovals(context, {
             access,
@@ -311,11 +311,11 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly principalId: string;
       readonly enabled: boolean;
       readonly expectedVersion: number;
-      readonly grant?: OperationGrantEvidence;
+      readonly grant: GrantCommitEvidence;
     }) =>
       runSingleOwnerWrite({
         requireTrustedTime: false,
-        ...(grant === undefined ? {} : { grant }),
+        grant,
         write: (context, { recordedAt, appendAudit }) =>
           configureSelfStop(context, { access, ...input, recordedAt, appendAudit }),
       }),
@@ -341,11 +341,11 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly settingKey: string;
       readonly value: ApprovalSettingValue;
       readonly expectedVersion: number;
-      readonly grant?: OperationGrantEvidence;
+      readonly grant: GrantCommitEvidence;
     }) =>
       runSingleOwnerWrite({
         requireTrustedTime: false,
-        ...(grant === undefined ? {} : { grant }),
+        grant,
         write: (context, { recordedAt, appendAudit }) =>
           setApprovalSetting(context, { access, ...input, recordedAt, appendAudit }),
       }),
@@ -382,11 +382,11 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly idempotencyKey: string;
       readonly callerRequestId: string;
       readonly operationContractDigest: string;
-      readonly grant?: OperationGrantEvidence;
+      readonly grant: GrantCommitEvidence;
     }) =>
       runSingleOwnerWrite({
         requireTrustedTime: false,
-        ...(input.grant === undefined ? {} : { grant: input.grant }),
+        grant: input.grant,
         write: (context, { recordedAt, appendAudit }) =>
           resumeScope(context, {
             access,

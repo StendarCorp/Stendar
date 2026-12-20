@@ -1,4 +1,4 @@
-import type { OperationGrantEvidence } from '@stendar/control/contracts';
+import type { GrantCommitEvidence } from '@stendar/control/contracts';
 import { confirmGrantWhenGiven } from '@stendar/control/identity/owner/assembly';
 import { Effect } from 'effect';
 import type {
@@ -34,7 +34,7 @@ import { endActiveClaim, expireRequest, requesterOf, type TrustedNow } from './r
 import { attachEnrollmentClaim, readEnrollmentRequest } from './requests.js';
 
 export interface ClaimInput {
-  readonly grant?: OperationGrantEvidence;
+  readonly grant: GrantCommitEvidence;
   readonly principal: ConnectionsPrincipal;
   readonly requestId: string;
   readonly idempotencyKey: string;

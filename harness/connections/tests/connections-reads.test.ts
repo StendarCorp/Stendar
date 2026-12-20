@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -236,6 +237,7 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
               idempotencyKey: nextKey('claim'),
               callerRequestId: 'caller-claim',
               operationContractDigest: digestOf('claim'),
+              grant: NO_DISPATCHED_GRANT,
             }),
           );
           if (claimed.kind !== 'claimed') throw new Error(`expected a claim, got ${claimed.kind}`);
@@ -251,6 +253,7 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
               operationContractDigest: digestOf('fulfill'),
               confirmedSettlementAsset: null,
               acceptWithdrawalRisk: input.canTransfer === true,
+              grant: NO_DISPATCHED_GRANT,
             }),
           );
           if (fulfilled.kind !== 'fulfilled') {

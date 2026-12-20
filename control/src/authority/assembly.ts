@@ -1,4 +1,4 @@
-import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
+import type { GrantCommitEvidence } from '../contracts/operation-contract.js';
 import { confirmGrantWhenGiven } from '../identity/owner/assembly.js';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
@@ -798,7 +798,7 @@ export const runRouteChange = (input: {
     record: ReturnType<typeof routeAuditRecord>,
   ) => void;
   readonly recordedAt: string;
-  readonly grant?: OperationGrantEvidence;
+  readonly grant: GrantCommitEvidence;
 }): Effect.Effect<RouteChangeResult | RouteChallengeRefusal, Error> => {
   const shape = routeMutationShape(input.mutation);
   if (shape.kind !== 'ready') return Effect.succeed(shape);

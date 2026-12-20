@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -643,6 +644,7 @@ describe('agent card approval settings', () => {
       await expect(
         Effect.runPromise(
           authorityPrograms(harness).setAgentCardApprovals({
+            grant: NO_DISPATCHED_GRANT,
             humanId: enrolledHuman,
             credentialId: harness.agent.credentialId,
             request: { kind: 'off' },
@@ -669,6 +671,7 @@ describe('agent card approval settings', () => {
       await expect(
         Effect.runPromise(
           authorityPrograms(harness).setAgentCardApprovals({
+            grant: NO_DISPATCHED_GRANT,
             humanId: enrolledHuman,
             credentialId: harness.agentNeverSet.credentialId,
             request: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },

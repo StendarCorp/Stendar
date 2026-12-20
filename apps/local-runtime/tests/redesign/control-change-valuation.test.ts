@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -450,6 +451,7 @@ const accept = async (
   );
   return Effect.runPromise(
     decisions.decide({
+      grant: NO_DISPATCHED_GRANT,
       principal: harness.principal,
       requestId: request.id,
       sessionId: harness.session.sessionId,

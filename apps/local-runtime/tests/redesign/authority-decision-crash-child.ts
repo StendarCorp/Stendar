@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { readSync, writeSync } from 'node:fs';
 import { Effect } from 'effect';
@@ -239,6 +240,7 @@ await Effect.runPromise(
         privateKey,
       );
       yield* decisions.decide({
+        grant: NO_DISPATCHED_GRANT,
         principal,
         requestId,
         sessionId: session.sessionId,

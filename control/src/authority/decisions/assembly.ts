@@ -1,4 +1,4 @@
-import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import type { GrantCommitEvidence } from '../../contracts/operation-contract.js';
 import { confirmGrantWhenGiven } from '../../identity/owner/assembly.js';
 import { Effect } from 'effect';
 import { canonicalJsonBytes } from '../../contracts/index.js';
@@ -711,7 +711,7 @@ export const createDecisionOwner = (input: {
       readonly challengeId: string;
       readonly challenge: Uint8Array;
       readonly signature: Uint8Array;
-      readonly grant?: OperationGrantEvidence;
+      readonly grant: GrantCommitEvidence;
     }): Effect.Effect<DecisionResult, Error> =>
       Effect.gen(function* () {
         const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);

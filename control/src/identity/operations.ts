@@ -1,4 +1,4 @@
-import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
+import type { GrantCommitEvidence } from '../contracts/operation-contract.js';
 import { requireGrantEvidence } from '../contracts/assembly.js';
 import { GROUPED_RECOVERY_CODE } from '@stendar/core/secret-forms';
 import { Effect } from 'effect';
@@ -427,7 +427,7 @@ export interface IdentityOperationDependencies {
     readonly expectedVersion: number;
     readonly challengeId: string;
     readonly signature: Uint8Array;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Promise<
     | {
         readonly kind: 'replaced';

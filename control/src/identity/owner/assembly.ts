@@ -4,7 +4,11 @@ import type {
   HumanSessionPrincipalContext,
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
-import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import {
+  NO_DISPATCHED_GRANT,
+  type GrantCommitEvidence,
+  type OperationGrantEvidence,
+} from '../../contracts/operation-contract.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
@@ -340,10 +344,10 @@ export const confirmGrantWhenGiven = (
   context: TransactionContext,
   input: {
     readonly access: IdentityPersistenceAccess;
-    readonly grant: OperationGrantEvidence | undefined;
+    readonly grant: GrantCommitEvidence;
   },
 ): void => {
-  if (input.grant !== undefined) {
+  if (input.grant !== NO_DISPATCHED_GRANT) {
     confirmGrantInTransaction(context, { access: input.access, grant: input.grant });
   }
 };

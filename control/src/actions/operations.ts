@@ -10,6 +10,7 @@ import {
   type OperationRegistry,
   type RecordVersionWaitResult,
   requireGrantEvidence,
+  NO_DISPATCHED_GRANT,
 } from '../contracts/assembly.js';
 import {
   DurableRecordReferenceSchema,
@@ -27,7 +28,7 @@ import {
   defineOperation,
   grantsReversedBy,
   reversedBy,
-  type OperationGrantEvidence,
+  type GrantCommitEvidence,
 } from '../contracts/operation-contract.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import {
@@ -574,6 +575,7 @@ export interface ActionsOperationDependencies {
       readonly humanId: string;
       readonly held: boolean;
       readonly expectedVersion: number;
+      readonly grant: GrantCommitEvidence;
     }) => Program<RestartHoldSetResult>;
   };
   readonly now: () => number;
@@ -886,7 +888,7 @@ const actionsOperations = (
     context: unknown,
     changed: Changed,
     expectedVersion: number,
-    grant?: OperationGrantEvidence,
+    grant: GrantCommitEvidence,
   ) => {
     const human = humanSession(context);
     const result = await Effect.runPromise(
@@ -894,7 +896,7 @@ const actionsOperations = (
         humanId: String(human.humanId),
         held: changed === 'set',
         expectedVersion,
-        ...(grant === undefined ? {} : { grant }),
+        grant,
       }),
     );
     const hold = { held: result.hold.held, version: result.hold.version };
@@ -905,7 +907,8 @@ const actionsOperations = (
 
   const setRestartHold = defineOperation({
     contract: actionRestartHoldSetContract,
-    handler: async (input, context) => changeRestartHold(context, 'set', input.expectedVersion),
+    handler: async (input, context) =>
+      changeRestartHold(context, 'set', input.expectedVersion, NO_DISPATCHED_GRANT),
   });
 
   const clearRestartHold = defineOperation({

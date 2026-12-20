@@ -1,4 +1,4 @@
-import type { OperationGrantEvidence } from '@stendar/control/contracts';
+import type { GrantCommitEvidence } from '@stendar/control/contracts';
 import {
   confirmGrantWhenGiven,
   OwnerGrantWithdrawn,
@@ -66,7 +66,7 @@ import { markSecretEffectAbandoned, markSecretEffectApplied } from './secret-eff
 type FulfillmentFailure = (typeof FULFILLMENT_FAILURES)[number];
 
 export interface FulfillInput {
-  readonly grant?: OperationGrantEvidence;
+  readonly grant: GrantCommitEvidence;
   readonly principal: ConnectionsPrincipal;
   readonly requestId: string;
   readonly claimId: string;

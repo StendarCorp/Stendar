@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { Buffer } from 'node:buffer';
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
@@ -247,6 +248,7 @@ const withHarness = <A>(test: (harness: Harness) => Promise<A>): Promise<A> =>
     });
     const enabled = await run(
       phones.enableRelay({
+        grant: NO_DISPATCHED_GRANT,
         humanId: enrolledHuman,
         endpoint: relayEndpoint,
         admission: base64url32(),
@@ -2050,6 +2052,7 @@ describe('pushing to a paired phone when a proposal starts waiting', () => {
       const whileOff = service.sent.length;
       await run(
         harness.phones.enableRelay({
+          grant: NO_DISPATCHED_GRANT,
           humanId: enrolledHuman,
           endpoint: relayEndpoint,
           admission: base64url32(),

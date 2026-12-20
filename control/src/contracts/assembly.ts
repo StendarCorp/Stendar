@@ -59,7 +59,8 @@ import {
   type OperationDefinition,
   type OperationGrantEvidence,
 } from './operation-contract.js';
-export { requireGrantEvidence } from './operation-contract.js';
+export { requireGrantEvidence, NO_DISPATCHED_GRANT } from './operation-contract.js';
+export type { GrantCommitEvidence } from './operation-contract.js';
 import { annotateLog, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
 import { defectOnRejection } from '../resources/rejection.js';
 

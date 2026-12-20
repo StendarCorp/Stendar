@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -332,6 +333,7 @@ const withAuthority = async <A>(
           return {
             run: (audit: 'commit' | 'fail' = 'commit') =>
               runRouteChange({
+                grant: NO_DISPATCHED_GRANT,
                 routeTransaction: sessions.resource,
                 access,
                 mutation: presented,
@@ -936,6 +938,7 @@ describe('authority grants and routes', () => {
         expect(
           await Effect.runPromise(
             runRouteChange({
+              grant: NO_DISPATCHED_GRANT,
               routeTransaction: sessions.resource,
               access,
               mutation: replaceGlobal(1),

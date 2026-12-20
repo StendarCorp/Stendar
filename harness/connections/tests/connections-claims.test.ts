@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -248,6 +249,7 @@ const claimInput = (
   requestId,
   idempotencyKey,
   callerRequestId: 'caller-request-claim',
+  grant: NO_DISPATCHED_GRANT,
   operationContractDigest: claimContractDigest,
 });
 
@@ -422,6 +424,7 @@ describe('connections enrollment claim idempotency', () => {
         idempotencyKey: 'claim-upgraded',
         callerRequestId: 'caller-request-claim',
         operationContractDigest: 'f'.repeat(64),
+        grant: NO_DISPATCHED_GRANT,
       };
       expect((await Effect.runPromise(owner.claims.claim(first))).kind).toBe('claimed');
       const before = await writtenFacts(owner);

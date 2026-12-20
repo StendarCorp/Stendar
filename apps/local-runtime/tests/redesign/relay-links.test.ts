@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { Buffer } from 'node:buffer';
 import { Deferred, Effect, Fiber } from 'effect';
 import * as fc from 'fast-check';
@@ -470,7 +471,11 @@ const pairToCode = async (
   connections: readonly FakeConnection[],
 ) => {
   const started = await Effect.runPromise(
-    links.startPairing({ humanId: owner, name: PairedPhoneNameSchema.parse('Ada phone') }),
+    links.startPairing({
+      grant: NO_DISPATCHED_GRANT,
+      humanId: owner,
+      name: PairedPhoneNameSchema.parse('Ada phone'),
+    }),
   );
   if (started.kind !== 'started') throw new Error(`the pairing did not start: ${started.kind}`);
   const code = parsePairingLink(started.link);
@@ -890,7 +895,11 @@ describe('entering the terminal code on the phone', () => {
     await storing.promise;
     for (let started = 0; started < 17; started += 1) {
       const next = await Effect.runPromise(
-        links.startPairing({ humanId: owner, name: PairedPhoneNameSchema.parse('Ada phone') }),
+        links.startPairing({
+          grant: NO_DISPATCHED_GRANT,
+          humanId: owner,
+          name: PairedPhoneNameSchema.parse('Ada phone'),
+        }),
       );
       expect(next.kind).toBe('started');
     }

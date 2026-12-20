@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, verify, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -432,6 +433,7 @@ const claimRequest = async (
 ): Promise<string> => {
   const result = await Effect.runPromise(
     owner.claims.claim({
+      grant: NO_DISPATCHED_GRANT,
       principal,
       requestId,
       idempotencyKey: nextKey('claim'),
@@ -446,6 +448,7 @@ const claimRequest = async (
 const fulfillInput = (
   input: Partial<FulfillInput> & Pick<FulfillInput, 'requestId' | 'claimId' | 'privateKeyPem'>,
 ): FulfillInput => ({
+  grant: NO_DISPATCHED_GRANT,
   principal: human,
   keyName,
   idempotencyKey: 'fulfill-1',

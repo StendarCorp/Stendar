@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -288,6 +289,7 @@ const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>):
           );
           return Effect.runPromise(
             runRouteChange({
+              grant: NO_DISPATCHED_GRANT,
               routeTransaction: sessions.resource,
               access,
               mutation,

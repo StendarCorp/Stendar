@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
@@ -904,6 +905,7 @@ describe('doctor connection requests that wait on the human', () => {
       const authority = makeFinancialAuthorityPrograms({ resource, access, clock: harness.clock });
       const setting = await Effect.runPromise(
         authority.setAgentCardApprovals({
+          grant: NO_DISPATCHED_GRANT,
           humanId: enrolledHuman,
           credentialId,
           expectedVersion: 0,
@@ -1022,6 +1024,7 @@ describe('doctor connection requests that wait on the human', () => {
       expect(
         await Effect.runPromise(
           cards.setAgentCardApprovals({
+            grant: NO_DISPATCHED_GRANT,
             humanId: enrolledHuman,
             credentialId,
             expectedVersion: 1,

@@ -1,4 +1,4 @@
-import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import type { GrantCommitEvidence } from '../../contracts/operation-contract.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { Data, Effect } from 'effect';
@@ -469,7 +469,7 @@ export const messagingChannelPaused = (channel: {
 }): boolean => channel.status.state === 'active' && channel.status.conflict.kind === 'detected';
 
 export interface MessagingDecisionSettingsChangeInput {
-  readonly grant?: OperationGrantEvidence;
+  readonly grant: GrantCommitEvidence;
   readonly humanId: HumanId;
   readonly sessionId: string;
   readonly operation: MessagingDecisionSettingsOperation;
@@ -498,13 +498,13 @@ export interface MessagingOperationPrograms {
   readonly connect: (input: {
     readonly humanId: HumanId;
     readonly botToken: string;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Effect.Effect<MessagingConnectResult, StorageTransactionError>;
   readonly confirm: (input: {
     readonly humanId: HumanId;
     readonly channelId: MessagingChannelId;
     readonly platformUserId: TelegramUserId;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Effect.Effect<MessagingConfirmResult, StorageTransactionError>;
   readonly cancel: (input: {
     readonly humanId: HumanId;
@@ -515,7 +515,7 @@ export interface MessagingOperationPrograms {
     readonly channelId: MessagingChannelId;
     readonly botToken: string;
     readonly replaceRequestId: MessagingReplaceRequestId;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Effect.Effect<MessagingCredentialReplaceResult, StorageTransactionError>;
   readonly disconnect: (input: {
     readonly humanId: HumanId;
@@ -679,7 +679,7 @@ export interface RelayOperationPrograms {
     readonly humanId: HumanId;
     readonly relay: RelayEndpointRequest;
     readonly admission: string | null;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Effect.Effect<RelayEnableOutcome, StorageTransactionError>;
   readonly disable: (input: {
     readonly humanId: HumanId;
@@ -690,7 +690,7 @@ export interface RelayOperationPrograms {
   readonly startPairing: (input: {
     readonly humanId: HumanId;
     readonly name: PairedPhoneName;
-    readonly grant?: OperationGrantEvidence;
+    readonly grant: GrantCommitEvidence;
   }) => Effect.Effect<RelayPairingStartOutcome, StorageTransactionError>;
   readonly readPairing: (input: {
     readonly humanId: HumanId;

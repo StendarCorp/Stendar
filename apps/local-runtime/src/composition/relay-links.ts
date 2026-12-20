@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes, randomInt } from 'node:crypto';
 import {
@@ -1080,6 +1081,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             event: reason,
             pairingId: pairing.pairingId,
             expiresAt: isoAt(pairing.expiresAt),
+            grant: NO_DISPATCHED_GRANT,
           })
           .pipe(
             Effect.catchTag('StorageTransactionError', (error) =>
@@ -1497,7 +1499,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         );
         const expiresAt = now() + PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS;
         yield* programs.recordPairingAudit({
-          ...(grant === undefined ? {} : { grant }),
+          grant,
           humanId,
           event: 'started',
           pairingId,
@@ -1599,7 +1601,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             humanId,
             endpoint,
             admission,
-            ...(grant === undefined ? {} : { grant }),
+            grant,
           });
           if (enabled.kind !== 'enabled') return enabled;
           closeEverything('cancelled');
@@ -1661,6 +1663,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           event: 'cancelled',
           pairingId,
           expiresAt: isoAt(pairing.expiresAt),
+          grant: NO_DISPATCHED_GRANT,
         });
         return { kind: 'cancelled' as const };
       }),

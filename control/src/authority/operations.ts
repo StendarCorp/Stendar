@@ -11,6 +11,7 @@ import {
   type OperationRegistry,
   type RecordVersionWaitResult,
   requireGrantEvidence,
+  NO_DISPATCHED_GRANT,
 } from '../contracts/assembly.js';
 import {
   DECISION_PROMPT_ENVELOPE_REVISION,
@@ -48,7 +49,7 @@ import {
   reversedBy,
   reversedBySelf,
   type OperationContract,
-  type OperationGrantEvidence,
+  type GrantCommitEvidence,
   type OperationReversal,
 } from '../contracts/operation-contract.js';
 import { identityCredentialRevokeContract } from '../identity/operations.js';
@@ -1479,11 +1480,11 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         readonly outcome: Parameters<typeof dependencies.decisions.decide>[0]['outcome'];
       },
       context: unknown,
-      grant?: OperationGrantEvidence,
+      grant: GrantCommitEvidence,
     ) => {
       const result = await Effect.runPromise(
         dependencies.decisions.decide({
-          ...(grant === undefined ? {} : { grant }),
+          grant,
           principal: context,
           requestId: input.requestId,
           expectedRecordVersion: input.expectedRecordVersion,
@@ -1543,7 +1544,8 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
     const decline = defineOperation({
       contract: contracts.decline,
-      handler: async (input, context) => decidedAs('rejected', await decideWith(input, context)),
+      handler: async (input, context) =>
+        decidedAs('rejected', await decideWith(input, context, NO_DISPATCHED_GRANT)),
     });
 
     const retry = defineOperation({

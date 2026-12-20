@@ -1,3 +1,4 @@
+import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { readSync, writeSync } from 'node:fs';
 import { Effect } from 'effect';
@@ -185,6 +186,7 @@ await Effect.runPromise(
       );
       const persistence = makeAuditPersistence({ resource, access });
       yield* runRouteChange({
+        grant: NO_DISPATCHED_GRANT,
         routeTransaction: sessions.resource,
         access,
         mutation,

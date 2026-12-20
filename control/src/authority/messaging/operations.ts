@@ -9,6 +9,7 @@ import {
   type OperationRegistry,
   type RecordVersionWaitResult,
   requireGrantEvidence,
+  NO_DISPATCHED_GRANT,
 } from '../../contracts/assembly.js';
 import {
   DurableRecordReferenceSchema,
@@ -760,9 +761,10 @@ const createMessagingOperations = (
         handler: async (input, context, grant) =>
           Effect.runPromise(
             programs.changeDecisionSettings({
-              ...(operation === MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION
-                ? { grant: requireGrantEvidence(grant) }
-                : {}),
+              grant:
+                operation === MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION
+                  ? requireGrantEvidence(grant)
+                  : NO_DISPATCHED_GRANT,
               ...humanSessionCaller(context),
               operation,
               channelId: input.channelId,
