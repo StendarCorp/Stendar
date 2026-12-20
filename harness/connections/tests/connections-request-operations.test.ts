@@ -1362,32 +1362,65 @@ describe('connections decline answers at the operation boundary', () => {
     });
   }
 
-  it('keeps a program answer outside the decline contract as OUTPUT_INVALID', async () => {
-    const substitute: { current: DeclineSubstitute | undefined } = {
-      current: undefined,
-    };
-    await withHarness(
-      async (harness) => {
-        const asked = await createRequest(harness, agentA, 'asked-schema');
-        substitute.current = (answer) =>
-          answer.kind === 'rejected'
-            ? answer
-            : { ...answer, request: { ...answer.request, version: 0 } };
+  const outsideContract: ReadonlyArray<{
+    readonly name: string;
+    readonly substitute: (other: EnrollmentRequest) => DeclineSubstitute;
+  }> = [
+    {
+      name: 'the asked request at version 0',
+      substitute: () => acceptedOnly((request) => ({ ...request, version: 0 })),
+    },
+    {
+      name: 'another request at version 0',
+      substitute: (other) => acceptedOnly(() => ({ ...other, state: 'declined', version: 0 })),
+    },
+    {
+      name: 'the asked request, still pending, at version 0',
+      substitute: () => acceptedOnly((request) => ({ ...request, state: 'pending', version: 0 })),
+    },
+    {
+      name: 'another request in a state decline never reports',
+      substitute: (other) =>
+        acceptedOnly(() => ({ ...other, state: 'gone' as EnrollmentRequest['state'] })),
+    },
+  ];
 
-        const answer = await harness.invoke(
-          humanA,
-          operationIds.decline,
-          decisionInput('decline-schema', asked.requestId),
+  for (const replayed of [false, true]) {
+    for (const { name, substitute: outside } of outsideContract) {
+      it(`keeps a committed decline whose program reports ${name}, replayed ${String(replayed)}, as OUTPUT_INVALID before the request check`, async () => {
+        const substitute: { current: DeclineSubstitute | undefined } = { current: undefined };
+        await withHarness(
+          async (harness) => {
+            const asked = await createRequest(harness, agentA, 'asked-schema');
+            const other = EnrollmentRequestSchema.parse(
+              await createRequest(harness, agentA, 'other-schema'),
+            );
+            const input = decisionInput('decline-schema', asked.requestId);
+            if (replayed) {
+              AcceptedRequestSchema.parse(
+                outputOf(await harness.invoke(humanA, operationIds.decline, input)),
+              );
+            }
+            substitute.current = outside(other);
+
+            const answer = await harness.invoke(humanA, operationIds.decline, input);
+
+            expect(answer).toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_INVALID' });
+            expect(await readRequest(harness, humanA, asked.requestId)).toMatchObject({
+              state: 'declined',
+              version: asked.version + 1,
+            });
+            expect(await readRequest(harness, humanA, other.requestId)).toEqual(other);
+            const declines = (await harness.auditRecords()).filter(
+              (record) => record.eventType === 'connections.enrollment-request.declined',
+            );
+            expect(declines).toHaveLength(1);
+          },
+          { requests: substitutingDecline(substitute) },
         );
-
-        expect(answer).toMatchObject({
-          kind: 'invocation-rejected',
-          code: 'OUTPUT_INVALID',
-        });
-      },
-      { requests: substitutingDecline(substitute) },
-    );
-  });
+      });
+    }
+  }
 });
 
 describe('acceptsDeclineOf', () => {
