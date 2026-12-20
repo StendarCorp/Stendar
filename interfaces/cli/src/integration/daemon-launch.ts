@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, rmSync } from 'node:fs';
 import { connect, Socket } from 'node:net';
 import { Readable } from 'node:stream';
+import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
 import {
   createInstallationClient,
   daemonLogOpenFlags,
@@ -855,6 +856,34 @@ const boundedLiveness = (endpoint: {
     signal: AbortSignal.timeout(livenessTimeoutMs),
   }).liveness();
 
+type EndpointObservation =
+  | { readonly kind: 'responding' }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'unknown'; readonly detail: string };
+
+const inconclusiveDetail = (cause: unknown): string => {
+  if (cause instanceof ClientProtocolError && cause.code === 'INSTALLATION_TRUST_UNAVAILABLE') {
+    return 'the installation trust record could not be read, so the daemon socket was not checked';
+  }
+  if (cause instanceof Error && cause.name === 'AbortError') {
+    return `the daemon socket did not answer within ${String(livenessTimeoutMs / 1_000)} seconds`;
+  }
+  const reason = cause instanceof Error ? `${cause.message}${errnoSuffix(cause)}` : 'unknown error';
+  return `the daemon socket gave no answer: ${reason}`;
+};
+
+const observeEndpoint = (endpoint: {
+  readonly socketPath: string;
+  readonly trustRecordPath: string;
+}): Promise<EndpointObservation> =>
+  boundedLiveness(endpoint).then(
+    (): EndpointObservation => ({ kind: 'responding' }),
+    (cause: unknown): EndpointObservation =>
+      nothingListensAt(endpoint.socketPath, cause)
+        ? { kind: 'absent' }
+        : { kind: 'unknown', detail: inconclusiveDetail(cause) },
+  );
+
 export const answersLiveness = (endpoint: {
   readonly socketPath: string;
   readonly trustRecordPath: string;
@@ -992,7 +1021,7 @@ const waitForLockMarker = (markerPath: string): Effect.Effect<boolean> =>
     return false;
   });
 
-type SpawnLockedDaemon = (input: LockedSpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
+export type SpawnLockedDaemon = (input: LockedSpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
 
 interface LaunchDependencies {
   readonly spawnDaemon?: SpawnDaemon;
@@ -1238,8 +1267,7 @@ type UnlockDaemonResult =
             readonly relocked: false;
             readonly relockReason: LaunchFailure['reason'];
             readonly relockDetail: string;
-            readonly nothingRuns: boolean;
-          } & RunStateAfterRelock)
+          } & AfterFailedRelock)
       ))
   | StartLockUnavailable
   | StartLockReleaseFailed
@@ -1260,7 +1288,16 @@ const confirmedRunState = (
     });
   });
 
-const runStateShowsNoProcess = (runState: DaemonRunState): boolean => {
+type NoProcessRunState = Extract<
+  DaemonRunState,
+  | 'never_started'
+  | 'stopped'
+  | 'failed_to_start'
+  | 'exited_unexpectedly'
+  | 'not_started_since_restart'
+>;
+
+const showsNoProcess = (runState: DaemonRunState): runState is NoProcessRunState => {
   switch (runState) {
     case 'never_started':
     case 'stopped':
@@ -1278,9 +1315,10 @@ const runStateShowsNoProcess = (runState: DaemonRunState): boolean => {
   }
 };
 
-export type RunStateAfterRelock =
-  | { readonly runState: DaemonRunState }
-  | { readonly runState: 'unknown'; readonly runStateDetail: string };
+export type AfterFailedRelock =
+  | { readonly runState: NoProcessRunState; readonly nothingRuns: true }
+  | { readonly runState: DaemonRunState; readonly nothingRuns: false }
+  | { readonly runState: 'unknown'; readonly runStateDetail: string; readonly nothingRuns: false };
 
 const recordNamesRunningProcess = (stored: ReadDaemonRunRecord, host: HostFacts): boolean => {
   if (stored.kind === 'absent') return false;
@@ -1320,31 +1358,40 @@ const unlessInterrupted =
       ),
     );
 
-const checkAfterFailedRelock = (
-  layout: LocatedLayout,
-  host: HostFacts,
-  earlier: ReadDaemonRunRecord,
-): Effect.Effect<RunStateAfterRelock & { readonly quiet: boolean }> =>
+const decideAfterFailedRelock = (input: {
+  readonly layout: LocatedLayout;
+  readonly host: HostFacts;
+  readonly afterUnlock: ReadDaemonRunRecord;
+  readonly attempts: readonly [LaunchAttempt, LaunchAttempt];
+}): Effect.Effect<AfterFailedRelock> =>
   Effect.gen(function* () {
-    const live = yield* defectOnRejection(() => answersLiveness(layout));
+    const { layout, host } = input;
+    const observed = yield* defectOnRejection(() => observeEndpoint(layout));
+    if (observed.kind === 'unknown') {
+      return { runState: 'unknown', runStateDetail: observed.detail, nothingRuns: false } as const;
+    }
     const latest = readDaemonRunRecord(layout.stateDirectory);
     const { runState } = reportDaemonRun({
       record: latest,
-      live,
+      live: observed.kind === 'responding',
       host,
       runtimeLocked: () => runsLocked(layout),
     });
-    const recorded = [earlier, latest].some((stored) => recordNamesRunningProcess(stored, host));
-    return { runState, quiet: runStateShowsNoProcess(runState) && !recorded };
+    const mayRun =
+      [input.afterUnlock, latest].some((stored) => recordNamesRunningProcess(stored, host)) ||
+      input.attempts.some((attempt) => attempt.process === 'may-run');
+    return observed.kind === 'absent' && showsNoProcess(runState) && !mayRun
+      ? ({ runState, nothingRuns: true } as const)
+      : ({ runState, nothingRuns: false } as const);
   }).pipe(
-    unlessInterrupted((cause) => ({
-      runState: 'unknown' as const,
-      runStateDetail: failureDetail(cause),
-      quiet: false,
-    })),
+    unlessInterrupted(
+      (cause): AfterFailedRelock => ({
+        runState: 'unknown',
+        runStateDetail: failureDetail(cause),
+        nothingRuns: false,
+      }),
+    ),
   );
-
-const leftNothingRunning = (attempt: LaunchAttempt): boolean => attempt.process !== 'may-run';
 
 const unlockHoldingStartLock = (
   input: UnlockDaemonInput,
@@ -1434,11 +1481,12 @@ const unlockHoldingStartLock = (
               return { kind: 'unlock-failed' as const, ...failure, relocked: true as const };
             }
             const relockFailure = launchFailureOf(relocked.result);
-            const { quiet, ...afterRelock } = yield* checkAfterFailedRelock(
+            const afterRelock = yield* decideAfterFailedRelock({
               layout,
               host,
               afterUnlock,
-            );
+              attempts: [unlocked, relocked],
+            });
             return {
               kind: 'unlock-failed' as const,
               ...failure,
@@ -1446,7 +1494,6 @@ const unlockHoldingStartLock = (
               relockReason: relockFailure.reason,
               relockDetail: relockFailure.detail,
               ...afterRelock,
-              nothingRuns: quiet && leftNothingRunning(unlocked) && leftNothingRunning(relocked),
             };
           }),
       );
