@@ -9,14 +9,9 @@ import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
   PairedPhoneNameSchema,
-  RELAY_DEVICE_RENAME_OPERATION,
-  RELAY_DEVICE_REVOKE_OPERATION,
-  RELAY_DISABLE_OPERATION,
-  RELAY_ENABLE_OPERATION,
   RELAY_PAIRING_CANCEL_OPERATION,
   RELAY_PAIRING_READ_OPERATION,
   RELAY_PAIRING_CONFIRM_HANDSHAKE_MILLISECONDS,
-  RELAY_PAIRING_START_OPERATION,
   RELAY_PAIRING_TERMINAL_WATCH_MILLISECONDS,
   RELAY_STATUS_READ_OPERATION,
   RelayStatusViewSchema,
@@ -28,6 +23,14 @@ import {
   type PairedPhoneName,
   type RelayPairingView,
 } from '@stendar/control/authority/messaging';
+import {
+  relayDeviceRenameContract,
+  relayDeviceRevokeContract,
+  relayDisableContract,
+  relayEnableContract,
+  relayPairingStartContract,
+  relayStatusReadContract,
+} from '@stendar/control/authority/messaging/operations';
 import type { ConsentOutcome } from './consent-prompt.js';
 import {
   changeDecisionSettings,
@@ -42,15 +45,16 @@ import {
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   type CuratedBinder,
   type CuratedConnection,
   descriptor,
   integer,
   record,
+  type OutcomeContract,
   type ReadConnection,
   type RecordValue,
   reportingLostAnswersFor,
-  resultExitCode,
   secretFd,
   succeededOrReported,
   text,
@@ -354,12 +358,12 @@ const malformedResponse = (runtime: Pick<RelayRuntime, 'stdout' | 'stderr'>): nu
 
 const printed = (
   runtime: Pick<RelayRuntime, 'stdout' | 'stderr'>,
+  contract: OutcomeContract,
   result: RecordValue | undefined,
-  successKinds: ReadonlySet<string>,
 ): number => {
   if (result === undefined) return malformedResponse(runtime);
   line(runtime, result);
-  return resultExitCode(result, successKinds);
+  return contractExitCode(contract, result);
 };
 
 const admissionKind = (
@@ -379,15 +383,14 @@ const enable = (
   runtime: RelayRuntime,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const enabledKinds = new Set(['enabled']);
     if (command.relay.kind === 'stendar-operated') {
       runtime.stderr.write(`${STENDAR_OPERATED_RELAY_NOTICE}\n`);
     }
     if (command.admission.kind === 'none') {
       return printed(
         runtime,
-        yield* invoke(runtime, RELAY_ENABLE_OPERATION, { relay: command.relay }),
-        enabledKinds,
+        relayEnableContract,
+        yield* invoke(runtime, relayEnableContract.operationId, { relay: command.relay }),
       );
     }
     const admission = yield* runtime.readAdmission({
@@ -401,11 +404,14 @@ const enable = (
     }
     const result = yield* Effect.ensuring(
       admission.reveal((value) =>
-        invoke(runtime, RELAY_ENABLE_OPERATION, { relay: command.relay, admission: value }),
+        invoke(runtime, relayEnableContract.operationId, {
+          relay: command.relay,
+          admission: value,
+        }),
       ),
       Effect.sync(() => admission.wipe()),
     );
-    return printed(runtime, result, enabledKinds);
+    return printed(runtime, relayEnableContract, result);
   });
 
 const qrRows = (link: string): readonly string[] =>
@@ -530,18 +536,16 @@ const pair = (
       line(runtime, { kind: 'command-failed', code: 'CONFIRMATION_REQUIRED' });
       return rejectedExitCode;
     }
-    const started = yield* invoke(runtime, RELAY_PAIRING_START_OPERATION, { name: command.name });
+    const started = yield* invoke(runtime, relayPairingStartContract.operationId, {
+      name: command.name,
+    });
     const pairingId = text(started?.pairingId);
     const link = text(started?.link);
     const expiresAt = text(started?.expiresAt);
     if (started === undefined) return malformedResponse(runtime);
-    if (
-      started.kind !== 'started' ||
-      pairingId === undefined ||
-      link === undefined ||
-      expiresAt === undefined
-    ) {
-      return printed(runtime, started, new Set());
+    if (started.kind !== 'started') return printed(runtime, relayPairingStartContract, started);
+    if (pairingId === undefined || link === undefined || expiresAt === undefined) {
+      return malformedResponse(runtime);
     }
     line(runtime, { kind: 'pairing-started', pairingId, expiresAt });
     showLink(runtime, link, expiresAt);
@@ -693,8 +697,8 @@ const runRelayRead = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'relay-status':
-      return Effect.map(invoke(runtime, RELAY_STATUS_READ_OPERATION, {}), (result) =>
-        printed(runtime, result, new Set(['status'])),
+      return Effect.map(invoke(runtime, relayStatusReadContract.operationId, {}), (result) =>
+        printed(runtime, relayStatusReadContract, result),
       );
     case 'relay-check-page':
       return checkPage(runtime);
@@ -712,23 +716,23 @@ const runRelay = (command: RelayCommand, runtime: RelayRuntime): Effect.Effect<n
     case 'relay-enable':
       return enable(command, runtime);
     case 'relay-disable':
-      return Effect.map(invoke(runtime, RELAY_DISABLE_OPERATION, {}), (result) =>
-        printed(runtime, result, new Set(['disabled', 'already_disabled'])),
+      return Effect.map(invoke(runtime, relayDisableContract.operationId, {}), (result) =>
+        printed(runtime, relayDisableContract, result),
       );
     case 'relay-pair':
       return pair(command, runtime);
     case 'relay-devices-rename':
       return Effect.map(
-        invoke(runtime, RELAY_DEVICE_RENAME_OPERATION, {
+        invoke(runtime, relayDeviceRenameContract.operationId, {
           channelId: command.channelId,
           name: command.name,
         }),
-        (result) => printed(runtime, result, new Set(['changed'])),
+        (result) => printed(runtime, relayDeviceRenameContract, result),
       );
     case 'relay-devices-revoke':
       return Effect.map(
-        invoke(runtime, RELAY_DEVICE_REVOKE_OPERATION, { channelId: command.channelId }),
-        (result) => printed(runtime, result, new Set(['changed'])),
+        invoke(runtime, relayDeviceRevokeContract.operationId, { channelId: command.channelId }),
+        (result) => printed(runtime, relayDeviceRevokeContract, result),
       );
     case 'relay-devices-decisions':
       return phoneDecisions(command, runtime);

@@ -38,6 +38,7 @@ export const fakeDaemon = (
   options: {
     readonly assignedHumanId?: string | null;
     readonly reveal?: () => unknown;
+    readonly accept?: () => unknown;
     readonly revoke?: (credentialId: string) => unknown;
     readonly issued?: readonly string[];
     readonly beforeCreate?: () => Promise<void>;
@@ -182,7 +183,7 @@ export const fakeDaemon = (
           issuedCards.set(current, proposed.name);
         }
       }
-      return { kind: 'decided', outcome: 'accepted', credentialId: current };
+      return options.accept?.() ?? { kind: 'decided', outcome: 'accepted', credentialId: current };
     }
     if (operationId === 'authority.issuance-secret.reveal') {
       return (

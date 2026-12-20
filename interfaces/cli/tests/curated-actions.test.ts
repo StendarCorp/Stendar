@@ -7,6 +7,7 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from '../src/integration/curated.js';
+import { actionListContract } from '@stendar/control/actions/operations';
 import { registerActionsCommands } from '../src/integration/curated-actions.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
@@ -130,6 +131,17 @@ describe('curated actions and restart-hold commands', () => {
     expect(invoke).toHaveBeenCalledWith('action.list', {
       states: ['scheduled', 'not-a-state'],
       cursor: 'opaque.cursor',
+    });
+    expect(result.exitCode).toBe(2);
+  });
+
+  it('actions list exits with rejection status on a kind action.list calls refused, even when the answer also says accepted', async () => {
+    const invoke = vi.fn(async () => ({ kind: 'invalid-request', accepted: true }));
+
+    const result = await run(['actions', 'list'], connection(invoke));
+
+    expect(actionListContract.resultOutcomes).toMatchObject({
+      outcomes: { 'invalid-request': 'refused' },
     });
     expect(result.exitCode).toBe(2);
   });
