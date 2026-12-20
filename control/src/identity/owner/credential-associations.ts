@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
 import { sqlList } from '../../contracts/persistence-checks.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
@@ -121,7 +122,7 @@ const text = (value: unknown, field: string): string => {
 const scopesOf = (value: unknown): readonly string[] | null => {
   const json = textOrNull(value, 'scopes');
   if (json === null) return null;
-  const parsed: unknown = JSON.parse(json);
+  const parsed: unknown = parseJsonAnySpelling(json);
   if (!Array.isArray(parsed) || !parsed.every((scope) => typeof scope === 'string')) {
     throw new TypeError('invalid credential association scopes');
   }

@@ -14,6 +14,7 @@ import {
   makeOperationDispatcher,
   makeOperationRegistry,
   type GrantAuthorization,
+  type OwnerRepresentationCheck,
   type OperationDispatcher,
 } from '@stendar/control/contracts/assembly';
 import {
@@ -189,8 +190,11 @@ const isAuthenticatedPrincipal = (principal: VerifiedPrincipalContext): boolean 
 export const makeAuthenticatedOperationDispatcher = (
   input: Omit<
     Parameters<typeof makeOperationDispatcher>[0],
-    'admitsPrincipal' | 'grantAuthorization'
-  > & { readonly grantAuthorization: GrantAuthorization },
+    'admitsPrincipal' | 'grantAuthorization' | 'ownerRepresentation'
+  > & {
+    readonly grantAuthorization: GrantAuthorization;
+    readonly ownerRepresentation: OwnerRepresentationCheck;
+  },
 ): OperationDispatcher =>
   makeOperationDispatcher({ ...input, admitsPrincipal: isAuthenticatedPrincipal });
 

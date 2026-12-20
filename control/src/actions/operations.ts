@@ -310,7 +310,10 @@ export const actionReadContract = {
   }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(ACTION_READ_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+  access: {
+    ...accessFor(ACTION_READ_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+    ownerView: 'workspace' as const,
+  },
   lifecycle: immediateLifecycle('observed-at'),
 };
 
@@ -344,7 +347,10 @@ export const actionListContract = {
   }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(ACTION_LIST_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+  access: {
+    ...accessFor(ACTION_LIST_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+    ownerView: 'workspace' as const,
+  },
   lifecycle: {
     ...immediateLifecycle('observed-at'),
     pagination: {

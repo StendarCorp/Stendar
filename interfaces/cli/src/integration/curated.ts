@@ -254,6 +254,12 @@ import {
   type ApprovalSettingsCommand,
 } from './curated-approval-settings.js';
 import {
+  isOwnerAssociationsCommand,
+  registerOwnerAssociationsCommands,
+  runOwnerAssociationsCommand,
+  type OwnerAssociationsCommand,
+} from './curated-owner-associations.js';
+import {
   cardApprovalsOnCommand,
   cardApprovalsViewOf,
   isAgentCardApprovalsCommand,
@@ -408,6 +414,7 @@ export type CuratedCommand =
   | ProposalsCommand
   | EmergencyCommand
   | ApprovalSettingsCommand
+  | OwnerAssociationsCommand
   | AgentCardApprovalsCommand
   | StandingAuthorizationsCommand
   | PolicyCommand
@@ -1544,9 +1551,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       );
     });
   registerAuditCommands(program, bind, () => auditExportDirectoryOf(runtime));
-  program
-    .command('owner')
-    .description('Manage the installation owner')
+  const owner = program.command('owner').description('Manage the installation owner');
+  registerOwnerAssociationsCommands(owner, bind);
+  owner
     .command('select')
     .description(
       'Make yourself the owner of an installation whose owner is unresolved, with a fresh login and one of your recovery codes',
@@ -2700,6 +2707,9 @@ const run = (
   if (isApprovalSettingsCommand(command)) {
     return runApprovalSettingsCommand(command, runtime, connection);
   }
+  if (isOwnerAssociationsCommand(command)) {
+    return runOwnerAssociationsCommand(command, runtime, connection);
+  }
   if (isAgentCardApprovalsCommand(command)) {
     return runAgentCardApprovalsCommand(command, runtime, connection);
   }
@@ -2812,6 +2822,10 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
       return checkState(['stendar', 'approval-settings', 'show']);
     case 'card-cap-set':
       return checkState(['stendar', 'approval-settings', 'card-cap', 'show']);
+    case 'owner-associations-add':
+    case 'owner-associations-restrict':
+    case 'owner-associations-revoke':
+      return checkState(['stendar', 'owner', 'associations', 'list']);
     case 'agent-card-approvals-set':
       return checkState(['stendar', 'credential', 'list']);
     case 'standing-authorizations-revoke':
@@ -2838,6 +2852,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'actions-show':
     case 'approval-settings-show':
     case 'card-cap-show':
+    case 'owner-associations-list':
     case 'recovery-codes-show':
     case 'audit-read':
     case 'audit-verify':

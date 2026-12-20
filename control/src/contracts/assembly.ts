@@ -31,6 +31,8 @@ import {
   type InvocationDispatchResult,
   type OperationReference,
   type RecordVersion,
+  type NonHumanCredentialPrincipalContext,
+  type OwnerRepresentation,
   type TraceCorrelation,
   type VerifiedPrincipalContext,
 } from './domain-envelopes.js';
@@ -195,6 +197,8 @@ type OperationRegistryRule =
   | 'missing-dispatcher-rejection-code'
   | 'non-human-principal-audience-conflict'
   | 'owner-conflict'
+  | 'owner-decision-requires-human-session'
+  | 'owner-view-requires-scoped-agent-read'
   | 'presence-requires-human-audience'
   | 'read-must-be-immediate'
   | 'read-must-declare-neither'
@@ -624,6 +628,31 @@ const validateCombination = (contract: OperationContract): void => {
       'agent or automation principals cannot use a human audience',
     );
   }
+  if (
+    contract.access.ownerDecision === 'required' &&
+    (contract.access.audience !== 'human' || contract.access.principalClass !== 'human-session')
+  ) {
+    registryError(
+      contract.operationId,
+      'owner-decision-requires-human-session',
+      'an operation that requires the owner decision is for a member session',
+    );
+  }
+  if (
+    contract.access.ownerView === 'workspace' &&
+    (contract.access.audience === 'human' ||
+      contract.access.principalClass === 'human-session' ||
+      contract.stateEffect.kind !== 'read' ||
+      contract.authorityEffect.kind !== 'neither' ||
+      contract.access.requiredScopes.length === 0 ||
+      contract.access.ownerDecision === 'required')
+  ) {
+    registryError(
+      contract.operationId,
+      'owner-view-requires-scoped-agent-read',
+      'an owner view is declared only on a scoped read that agents can call and that grants nothing',
+    );
+  }
   if (contract.access.presence === 'fresh-human-presence' && contract.access.audience !== 'human') {
     registryError(
       contract.operationId,
@@ -1009,6 +1038,23 @@ export type GrantAuthorization = (request: {
 
 export type GrantEvidence = OperationGrantEvidence;
 
+// Answers whether the owner associated this agent credential for one operation
+// that declares an owner view. A throw refuses the read: the agent never falls
+// back to its own view when the association can't be checked.
+export type OwnerRepresentationCheck = (request: {
+  readonly principal: NonHumanCredentialPrincipalContext;
+  readonly operationId: string;
+  readonly requiredScopes: readonly string[];
+}) => Promise<OwnerRepresentation | null>;
+
+const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPrincipalContext => {
+  if (principal.kind !== 'non-human-credential' || principal.representing === undefined) {
+    return principal;
+  }
+  const { representing: _ignored, ...own } = principal;
+  return own;
+};
+
 const refuseEveryGrant: GrantAuthorization = () =>
   Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
 
@@ -1022,6 +1068,7 @@ export const makeOperationDispatcher = (input: {
   readonly disclosureProfiles: Readonly<Record<string, DisclosureProfileBuilder>>;
   readonly capabilityActivations?: readonly CapabilityActivationRecord[];
   readonly grantAuthorization?: GrantAuthorization;
+  readonly ownerRepresentation?: OwnerRepresentationCheck;
 }): OperationDispatcher => {
   for (const operation of input.registry.snapshot.operations) {
     const definition = input.registry.resolve(operation.operationId);
@@ -1191,13 +1238,17 @@ export const makeOperationDispatcher = (input: {
         trace: request.trace,
         code: 'OPERATION_UNAVAILABLE',
         path: ['operation'],
-        message:
-          authorized.kind === 'refused'
-            ? `only the installation owner can grant authority (${authorized.reason})`
-            : 'only the installation owner can grant authority',
+        message: `${
+          definition.contract.authorityEffect.kind === 'grants'
+            ? 'only the installation owner can grant authority'
+            : 'only the installation owner can do this'
+        }${authorized.kind === 'refused' ? ` (${authorized.reason})` : ''}`,
       });
     };
-    if (definition.contract.authorityEffect.kind === 'grants') {
+    if (
+      definition.contract.authorityEffect.kind === 'grants' ||
+      definition.contract.access.ownerDecision === 'required'
+    ) {
       grant = Object.freeze({
         principal: request.principal,
         operationId: definition.contract.operationId,
@@ -1206,11 +1257,35 @@ export const makeOperationDispatcher = (input: {
       const refused = await ownerRefusal(grant);
       if (refused !== undefined) return refused;
     }
+    let principal = withoutRepresentation(request.principal);
+    if (
+      definition.contract.access.ownerView === 'workspace' &&
+      principal.kind === 'non-human-credential' &&
+      input.ownerRepresentation !== undefined
+    ) {
+      let representing: OwnerRepresentation | null;
+      try {
+        representing = await input.ownerRepresentation({
+          principal,
+          operationId: definition.contract.operationId,
+          requiredScopes: definition.contract.access.requiredScopes,
+        });
+      } catch {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNAVAILABLE',
+          path: ['operation'],
+          message: "the owner's association with this credential cannot be checked",
+        });
+      }
+      if (representing !== null) principal = { ...principal, representing };
+    }
+    const handled = principal === request.principal ? request : { ...request, principal };
     let output: unknown;
     try {
       output = await definition.handler(
         parsedInput.data,
-        input.handlerContext?.(request) ?? request.principal,
+        input.handlerContext?.(handled) ?? handled.principal,
         grant,
       );
     } catch (thrown) {

@@ -127,6 +127,21 @@ The command changes whether an approval card in the agent's app can decide for o
 
 `stendar credential list` adds `cardApprovals` to each unrevoked credential, except an expired credential that holds the card scope. Its `state` is `not_eligible` for a credential without the card scope. Otherwise `state` is `on`, `off`, `ended`, or `unknown`, and `approvals` and `version` hold the stored setting. `approvals` is either `{"kind": "off"}`, or `on` with the agent's `cap` and its `endsAt` time. The state is `unknown` when the setting is on and the daemon's clock is not trusted, because the daemon cannot tell whether the end time has passed. When the CLI cannot read the settings, the state is `not_checked` and stderr says so.
 
+### Let an agent credential read the owner's view
+
+```bash
+stendar owner associations add --credential <credential-id> --scopes audit:read,actions:read --expires 2027-01-31T17:00:00Z
+stendar owner associations list
+stendar owner associations restrict --association <association-id> --scopes audit:read
+stendar owner associations revoke --association <association-id>
+```
+
+The owner can associate one agent credential with themselves. The credential then reads the owner's view on the `audit.read`, `action.list` and `action.read` operations: the whole workspace instead of only its own records. It does so only within the scopes given, which must be scopes the credential holds, and only until the expiry or the credential's own, whichever comes first. Everything else, such as proposing or cancelling an action, still runs as the agent itself. An association never lets the credential make an owner decision, so it can't grant authority.
+
+`add` needs a login from the last two minutes. `list`, `restrict` and `revoke` need only the owner's login. A credential has at most one live association, and `restrict` can only narrow the scopes or bring the expiry forward. `revoke` is final and takes effect on the credential's next request. `list` shows each association's effective scopes and expiry, its state, and `sharedAccess`, the operations it covers. Each read made for the owner is recorded in the audit log as `identity.owner.association.used`, with the association as the actor and no person named.
+
+`add` refuses with `presence-not-fresh`, `credential-unknown`, `credential-not-an-agent`, `credential-ended`, `scopes-not-held-by-credential`, `expiry-not-in-future` or `already-associated`. `restrict` and `revoke` refuse with `unknown`, `revoked` or `version-mismatch`, and `restrict` with `not-narrower`. While the daemon's clock is not trusted, each refuses with `clock-uncertain`, and a read for the owner is refused rather than answered in the agent's own view. Each refusal exits `2` and changes nothing. Only the owner can run these commands; anyone else gets `OPERATION_UNAVAILABLE`.
+
 ### Accept a request at the terminal
 
 An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. Below the terms and above the prompt, a `Requested by:` row names who asked: `agent`, `human`, or `automation`, followed by the requester's registered name in quotes when it has one. A name too long for 80 columns is shortened in the middle. A `Requester ID:` row under it gives the requester's ID in full, without quotes, so that row can be wider than 80 columns. When the request's decision prompt names a different requester or request, the command reports a malformed runtime answer, exits `3`, and decides nothing. `stendar requests list` and `stendar requests show` carry the same requester as a `requester` object. The terms depend on the kind of request:

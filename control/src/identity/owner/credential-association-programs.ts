@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
+import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
 import type { AuditRecordInput } from '../../audit/index.js';
-import type { NonHumanCredentialPrincipalContext } from '../../contracts/domain-envelopes.js';
+import type {
+  NonHumanCredentialPrincipalContext,
+  OwnerRepresentation,
+} from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
@@ -59,7 +63,8 @@ const readCredential = (
     [credentialId],
   )[0];
   if (row === undefined) return null;
-  const scopes: unknown = typeof row.scopes_json === 'string' ? JSON.parse(row.scopes_json) : null;
+  const scopes: unknown =
+    typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
   if (
     typeof row.id !== 'string' ||
     typeof row.principal_id !== 'string' ||
@@ -417,13 +422,6 @@ export const revokeOwnerCredentialAssociation = (
   });
   return { kind: 'revoked', association: viewOf(context, { ...input, association }) };
 };
-
-export interface OwnerRepresentation {
-  readonly kind: 'owner-association';
-  readonly associationId: string;
-  readonly ownerId: string;
-  readonly version: number;
-}
 
 // Decides whether an agent credential reads for the owner on one operation that
 // declares an owner view. It reads for the owner only while the owner is

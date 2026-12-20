@@ -125,6 +125,9 @@ import {
   readOwnership,
 } from '@stendar/control/identity/owner/assembly';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
+import type { OwnerViewOperation } from '@stendar/control/identity/owner/credential-association-programs';
+import { createOwnerAssociationOperations } from '@stendar/control/identity/owner/operations';
+import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
 import { makeUpgradeOwnerRecording } from '@stendar/control/coordination/owner-upgrade-record';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
@@ -1759,8 +1762,25 @@ export const productionDaemon = (
         stateLineage: installationIdentity.installationId,
       }),
     ];
+    let ownerViewOperations: readonly OwnerViewOperation[] = [];
+    const ownerAssociations = makeOwnerCredentialAssociations({
+      resource,
+      access,
+      clock: clocks.disclosed,
+      ownerViewOperations: () => ownerViewOperations,
+    });
+    const ownerAssociationOperation =
+      <Input, Result>(program: (input: Input) => Effect.Effect<Result, unknown>) =>
+      (input: Input) =>
+        Effect.runPromise(program(input));
     const candidates: readonly unknown[] = [
       ...registeredOperations(sessionsForAuthority.registry),
+      ...createOwnerAssociationOperations({
+        create: ownerAssociationOperation(ownerAssociations.create),
+        list: ownerAssociationOperation(ownerAssociations.list),
+        restrict: ownerAssociationOperation(ownerAssociations.restrict),
+        revoke: ownerAssociationOperation(ownerAssociations.revoke),
+      }),
       ...registeredOperations(authorityComposition.registry),
       ...registeredOperations(messagingComposition.registry),
       ...registeredOperations(relayRegistry),
@@ -1849,6 +1869,12 @@ export const productionDaemon = (
     const registry = makeOperationRegistry(registeredDefinitions, {
       mintCatalogRevision: () => 'catalog_production_composition',
     });
+    ownerViewOperations = registeredDefinitions
+      .filter((definition) => definition.contract.access.ownerView === 'workspace')
+      .map((definition) => ({
+        operationId: definition.contract.operationId,
+        requiredScopes: definition.contract.access.requiredScopes,
+      }));
     const disclosureProfiles = Object.fromEntries(
       registry.snapshot.operations.flatMap((operation) => {
         const resolved = registry.resolve(operation.operationId);
@@ -1868,6 +1894,7 @@ export const productionDaemon = (
             Effect.sync(() => decideAsOwner(context, { access, ...request })),
           ),
         ),
+      ownerRepresentation: ownerAssociations.representation,
     });
     const { executionGeneration } = activated;
     if (executionGeneration === null) {

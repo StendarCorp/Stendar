@@ -1,0 +1,176 @@
+import { Effect } from 'effect';
+import {
+  appendAuditRecord,
+  makeAuditPersistence,
+  type AuditPersistenceAccess,
+} from '../audit/assembly.js';
+import type { AuditRecordInput } from '../audit/index.js';
+import type { OwnerRepresentationCheck } from '../contracts/assembly.js';
+import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
+import type { IdentityPersistenceAccess } from '../identity/assembly.js';
+import { readOwnership } from '../identity/owner/assembly.js';
+import {
+  createCredentialAssociation,
+  listOwnerCredentialAssociations,
+  resolveOwnerRepresentation,
+  restrictCredentialAssociation,
+  revokeOwnerCredentialAssociation,
+  type OwnerViewOperation,
+  type TrustedNow,
+} from '../identity/owner/credential-association-programs.js';
+import {
+  readTrustedTimeOnContext,
+  type LifecyclePersistenceAccess,
+} from '../lifecycle/assembly.js';
+import { asStorageError } from './execution-start.js';
+import type {
+  ProductDatabaseResource,
+  StorageTransactionError,
+  TransactionContext,
+  TrustedClockResource,
+} from '../resources/index.js';
+
+export class CredentialAssociationClockUncertain extends Error {
+  constructor() {
+    super('trusted time is uncertain, so the association cannot be checked');
+    this.name = 'CredentialAssociationClockUncertain';
+  }
+}
+
+type Dependencies = {
+  readonly resource: ProductDatabaseResource;
+  readonly access: IdentityPersistenceAccess &
+    AuditPersistenceAccess &
+    Pick<LifecyclePersistenceAccess, 'queryRows'>;
+  readonly clock: TrustedClockResource;
+  readonly ownerViewOperations: () => readonly OwnerViewOperation[];
+};
+
+// Runs one owner program in a write with the trusted time read in it. When the
+// clock is uncertain nothing is written and the clock is reported.
+const inTrustedWrite = <A>(
+  dependencies: Dependencies,
+  program: (
+    context: TransactionContext,
+    now: TrustedNow,
+    appendAudit: (context: TransactionContext, record: AuditRecordInput) => void,
+  ) => A,
+): Effect.Effect<A | { readonly kind: 'clock-uncertain' }, StorageTransactionError> => {
+  const persistence = makeAuditPersistence({
+    resource: dependencies.resource,
+    access: dependencies.access,
+  });
+  const appendAudit = (context: TransactionContext, record: AuditRecordInput) => {
+    appendAuditRecord(context, { persistence, record });
+  };
+  return dependencies.resource.write((context) =>
+    Effect.flatMap(
+      readTrustedTimeOnContext(context, {
+        clock: dependencies.clock,
+        access: dependencies.access,
+      }),
+      (
+        observation,
+      ): Effect.Effect<A | { readonly kind: 'clock-uncertain' }, StorageTransactionError> => {
+        if (observation.status !== 'trusted') {
+          return Effect.succeed({ kind: 'clock-uncertain' as const });
+        }
+        const milliseconds = observation.checkpoint.wallClockMilliseconds;
+        return Effect.try({
+          try: () =>
+            program(
+              context,
+              { milliseconds, recordedAt: new Date(milliseconds).toISOString() },
+              appendAudit,
+            ),
+          catch: asStorageError,
+        });
+      },
+    ),
+  );
+};
+
+export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
+  const { access } = dependencies;
+  const representation: OwnerRepresentationCheck = async (request) => {
+    const resolved = await Effect.runPromise(
+      inTrustedWrite(dependencies, (context, now, appendAudit) => {
+        const ownership = readOwnership(context, access);
+        return {
+          kind: 'resolved' as const,
+          representing: resolveOwnerRepresentation(context, {
+            access,
+            appendAudit,
+            now,
+            principal: request.principal,
+            operationId: request.operationId,
+            requiredScopes: request.requiredScopes,
+            ownerId: ownership.kind === 'confirmed' ? String(ownership.ownerId) : null,
+          }),
+        };
+      }),
+    );
+    if (resolved.kind === 'clock-uncertain') throw new CredentialAssociationClockUncertain();
+    return resolved.representing;
+  };
+  return {
+    representation,
+    create: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly credentialId: string;
+      readonly scopes: readonly string[];
+      readonly expiresAt: string;
+    }) =>
+      inTrustedWrite(dependencies, (context, now, appendAudit) =>
+        createCredentialAssociation(context, {
+          ...input,
+          access,
+          appendAudit,
+          now,
+          ownerViewOperations: dependencies.ownerViewOperations(),
+        }),
+      ),
+    list: (input: { readonly grant: OperationGrantEvidence }) =>
+      inTrustedWrite(dependencies, (context, now) => ({
+        kind: 'listed' as const,
+        associations: listOwnerCredentialAssociations(context, {
+          ...input,
+          access,
+          now,
+          ownerViewOperations: dependencies.ownerViewOperations(),
+        }),
+      })),
+    restrict: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly associationId: string;
+      readonly expectedVersion: number;
+      readonly scopes?: readonly string[];
+      readonly expiresAt?: string;
+    }) =>
+      inTrustedWrite(dependencies, (context, now, appendAudit) =>
+        restrictCredentialAssociation(context, {
+          ...input,
+          access,
+          appendAudit,
+          now,
+          ownerViewOperations: dependencies.ownerViewOperations(),
+        }),
+      ),
+    revoke: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly associationId: string;
+      readonly expectedVersion: number;
+    }) =>
+      inTrustedWrite(dependencies, (context, now, appendAudit) =>
+        revokeOwnerCredentialAssociation(context, {
+          ...input,
+          access,
+          appendAudit,
+          now,
+          ownerViewOperations: dependencies.ownerViewOperations(),
+        }),
+      ),
+  };
+};
+
+export type OwnerCredentialAssociations = ReturnType<typeof makeOwnerCredentialAssociations>;

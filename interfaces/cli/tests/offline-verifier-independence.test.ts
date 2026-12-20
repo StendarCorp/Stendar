@@ -35,6 +35,7 @@ const allowedIntegrationImports = new Set([
   '@stendar/control/identity',
   '@stendar/control/identity/enrollment/assembly',
   '@stendar/control/identity/operations',
+  '@stendar/control/identity/owner/operations',
   '@stendar/control/identity/recovery/assembly',
   '@stendar/control/identity/sessions/assembly',
   '@stendar/control/lifecycle',

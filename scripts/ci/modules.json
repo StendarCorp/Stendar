@@ -241,6 +241,30 @@
           "sourcePath": "control/src/identity/operations.ts",
           "targetInterface": "control/src/identity/index.ts",
           "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.create",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.associations.list",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.restrict",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.revoke",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
         }
       ]
     },
