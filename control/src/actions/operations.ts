@@ -3,6 +3,7 @@ import { Effect } from 'effect';
 import { z } from 'zod';
 import {
   makeOperationDispatcher,
+  type GrantAuthorization,
   makeOperationRegistry,
   type DisclosureProfileBuilder,
   type OperationDispatcher,
@@ -937,7 +938,9 @@ export interface ActionsOperationComposition {
 }
 
 export const makeActionsOperationComposition = (
-  dependencies: ActionsOperationDependencies,
+  dependencies: ActionsOperationDependencies & {
+    readonly grantAuthorization?: GrantAuthorization;
+  },
 ): ActionsOperationComposition => {
   const publishedDigests = new Map<RecoverableOperation, string>();
   const operations = actionsOperations({
@@ -967,6 +970,9 @@ export const makeActionsOperationComposition = (
     registry,
     disclosureProfiles,
     waitPollIntervalMs: 5,
+    ...(dependencies.grantAuthorization === undefined
+      ? {}
+      : { grantAuthorization: dependencies.grantAuthorization }),
   });
   const recover: ActionsOperationComposition['recover'] = (caller, operationId, idempotencyKey) =>
     Effect.gen(function* () {

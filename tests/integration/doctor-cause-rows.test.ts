@@ -28,6 +28,7 @@ const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
   systemInstall: false,
   readAgentCardApprovals: unread('agent card approvals'),
   readEnrollmentState: unread('enrollment'),
+  readOwnership: unread('owner'),
   activations: [],
   readCurrentConnections: unread('connections'),
   countWaitingConnectionRequests: unread('connection requests'),

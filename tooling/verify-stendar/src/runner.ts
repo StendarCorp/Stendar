@@ -288,6 +288,10 @@ export function scenarioDeclarationFailures(registry: readonly ScenarioModule[])
     ...(scenario.daemon.kind === 'verification-entry' && scenario.prerequisites.length > 0
       ? [`${scenario.name} launches the verification entry and must declare no prerequisites`]
       : []),
+    ...(scenario.daemon.kind === 'production-entry-own-installation' &&
+    scenario.prerequisites.length > 0
+      ? [`${scenario.name} launches its own installation and must declare no prerequisites`]
+      : []),
     ...(scenario.daemon.kind === 'production-entry-fake-coinbase' &&
     scenario.prerequisites.length > 0
       ? [
@@ -1073,6 +1077,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       ) => Promise<DaemonHandle>) => {
         switch (group.kind) {
           case 'production-entry':
+          case 'production-entry-own-installation':
             return launchThroughCli;
           case 'production-entry-fake-coinbase':
             return launchInNamespace;
@@ -1153,7 +1158,13 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                   signal,
                 }),
             }),
-        restartDaemon: async () => {
+        restartDaemon: async (options) => {
+          if (
+            options?.seedState !== undefined &&
+            group.kind !== 'production-entry-own-installation'
+          ) {
+            throw new Error('only a scenario with its own installation can seed its state');
+          }
           const refusedBefore = state.refusedSignals.length;
           const leftBefore = state.leftRunning.length;
           await releaseDaemon(
@@ -1173,6 +1184,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           if (!(await waitForProcessGone(daemon.current, releasedDaemonReapMs))) {
             throw new Error('the released daemon was not reaped before restart');
           }
+          await options?.seedState?.({ stateDirectory: join(group.scratchRoot, 'state') });
           const launchedAt = performance.now();
           const replacement = await launchDaemon(randomUUID(), 'restart');
           const replacementReady = await waitForReady(
@@ -1344,6 +1356,35 @@ function runProgram(
         failScenario(
           scenario,
           'verification daemon did not reach nonce-bound liveness',
+          scenarioResults,
+          true,
+        );
+      }
+    }
+    for (const scenario of runnable) {
+      if (scenario.daemon.kind !== 'production-entry-own-installation') continue;
+      const scenarioScratch = join(scratchRoot, scenario.name);
+      mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
+      prepareScratchLayout(scenarioScratch);
+      const owned = yield* runGroup(run, {
+        kind: 'production-entry-own-installation',
+        scenarios: [scenario],
+        scratchRoot: scenarioScratch,
+        launch: entrypoints.daemon,
+        protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
+        logName: `${scenario.name}.daemon`,
+        startupNonce: randomUUID(),
+        environment: {},
+      });
+      verificationRuntimes.push({
+        scenario: scenario.name,
+        daemonPid: owned.daemon.pid,
+        startupNonce: owned.daemon.startupNonce,
+      });
+      if (!owned.ready) {
+        failScenario(
+          scenario,
+          'the daemon in its own installation did not reach nonce-bound liveness',
           scenarioResults,
           true,
         );

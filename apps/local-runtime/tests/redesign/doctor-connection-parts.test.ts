@@ -2,6 +2,10 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
 import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  MessagingChannelIdSchema,
+  PairedPhoneNameSchema,
+} from '@stendar/control/authority/messaging';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
 import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
 import {
@@ -408,6 +412,7 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
               readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
               readEnrollmentState: () =>
                 Effect.die(new Error('the connection parts read no enrollment')),
+              readOwnership: () => Effect.succeed({ kind: 'not-enrolled' as const }),
               activations: [],
               readCurrentConnections: reads.listCurrent,
               countWaitingConnectionRequests: requests.countWaiting,
@@ -869,7 +874,7 @@ describe('doctor connection requests that wait on the human', () => {
   const waitingParts = (parts: readonly Readonly<Record<string, unknown>>[]) =>
     parts.filter((part) => part.cause === 'connection_requests_waiting');
 
-  it('uses one clock observation for waiting connections, card settings and off-host guidance', async () => {
+  it('uses one clock observation for waiting connections, messaging, paired phones, card settings and off-host guidance, and a later write reads the clock again', async () => {
     await withConnectionOwner(async ({ harness, request, countWaiting }) => {
       const { access, resource } = harness;
       const start = harness.readings.wallClockMilliseconds;
@@ -911,6 +916,7 @@ describe('doctor connection requests that wait on the human', () => {
       );
       expect(setting.kind).toBe('set');
       let observations = 0;
+      let wallClockMilliseconds = expiry;
       const clock: TrustedClockResource = {
         ...harness.clock,
         readCheckpoint: () =>
@@ -921,7 +927,7 @@ describe('doctor connection requests that wait on the human', () => {
             lastTrustedWallClockMilliseconds: start,
             monotonicEpoch: monotonicEpoch(financialEpoch),
           }),
-        wallClockNow: () => Effect.succeed(expiry),
+        wallClockNow: () => Effect.sync(() => wallClockMilliseconds),
         monotonicNow: () => Effect.sync(() => (++observations === 1 ? start + 1_000 : expiry)),
       };
       harness.readings.wallClockMilliseconds = expiry;
@@ -933,12 +939,37 @@ describe('doctor connection requests that wait on the human', () => {
           systemInstall: true,
           readAgentCardApprovals: cards.listAgentCardApprovalsAt,
           readEnrollmentState: () => Effect.succeed({ kind: 'initialized' }),
+          readOwnership: () => Effect.succeed({ kind: 'not-enrolled' as const }),
           activations: [],
           readCurrentConnections: () => Effect.succeed([]),
           countWaitingConnectionRequests: countWaiting,
-          readMessagingChannels: () => Effect.succeed([]),
+          readMessagingChannels: () =>
+            Effect.succeed([
+              {
+                channelId: MessagingChannelIdSchema.parse(`mch_${'b'.repeat(32)}`),
+                channelKind: 'telegram',
+                version: 1,
+                lastSuccessfulPollAt: new Date(start - 30_000).toISOString(),
+                decisionSettings: null,
+                pendingAccount: null,
+                state: 'active',
+                conflict: { kind: 'none' },
+                credentialReplaceRequestId: null,
+              } as const,
+            ]),
           readRelayStatus: () =>
-            Effect.succeed({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
+            Effect.succeed({
+              kind: 'status',
+              relay: { state: 'disabled' },
+              phones: [
+                {
+                  channelId: MessagingChannelIdSchema.parse(`mch_${'c'.repeat(32)}`),
+                  name: PairedPhoneNameSchema.parse('Pocket phone'),
+                  lastContactAt: new Date(start - 10_000).toISOString(),
+                  connected: false,
+                },
+              ],
+            }),
           readEmergencyStops: () => Effect.succeed({ restrictions: [] }),
           countAwaitingReconciliation: () => Effect.succeed(0),
           countWaitingForHuman: () => Effect.succeed(0),
@@ -958,6 +989,12 @@ describe('doctor connection requests that wait on the human', () => {
           waiting: parts.find((part) => part.cause === 'connection_requests_waiting')?.count,
           card: parts.find((part) => part.kind === 'agent_card_approvals')?.state,
           noRoute: parts.some((part) => part.cause === 'no_off_host_approval_route'),
+          messaging: parts
+            .filter((part) => part.kind === 'messaging_channel')
+            .map(({ cause, ageSeconds }) => ({ cause, ageSeconds })),
+          phone: parts
+            .filter((part) => part.kind === 'paired_phone')
+            .map(({ cause, ageSeconds }) => ({ cause, ageSeconds })),
         };
       };
       const before = await snapshot();
@@ -966,6 +1003,8 @@ describe('doctor connection requests that wait on the human', () => {
         waiting: 1,
         card: 'unknown',
         noRoute: false,
+        messaging: [{ cause: 'messaging_clock_uncertain', ageSeconds: undefined }],
+        phone: [{ cause: 'phone_contacted', ageSeconds: undefined }],
       });
       expect(observations).toBe(1);
       expect(await report()).toEqual({
@@ -973,9 +1012,29 @@ describe('doctor connection requests that wait on the human', () => {
         waiting: undefined,
         card: 'ended',
         noRoute: true,
+        messaging: [{ cause: 'messaging_active', ageSeconds: 90 }],
+        phone: [{ cause: 'phone_contacted', ageSeconds: 70 }],
       });
       expect(observations).toBe(2);
       expect(await snapshot()).toEqual(before);
+
+      wallClockMilliseconds = expiry - 3_600_000;
+      expect(
+        await Effect.runPromise(
+          cards.setAgentCardApprovals({
+            humanId: enrolledHuman,
+            credentialId,
+            expectedVersion: 1,
+            request: {
+              kind: 'on',
+              cap: { kind: 'none' },
+              duration: { kind: 'milliseconds', milliseconds: duration },
+            },
+          }),
+        ),
+      ).toMatchObject({ kind: 'clock_uncertain', clock: { state: 'behind-last-trusted' } });
+      expect(observations).toBe(3);
+      expect((await snapshot()).cards).toEqual(before.cards);
     });
   });
 

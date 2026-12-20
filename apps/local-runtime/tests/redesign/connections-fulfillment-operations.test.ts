@@ -57,6 +57,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { matching } from '../../../../tests/matchers.js';
+import { ownerDecidesEveryGrant } from '../../../../control/tests/support/owner-decision.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type CustodyCall = keyof ProtectedSecretHandleCustody;
@@ -323,6 +324,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
           published.set(entry.operationId, entry.contractDigest);
         }
         const dispatcher = makeOperationDispatcher({
+          grantAuthorization: ownerDecidesEveryGrant,
           registry,
           disclosureProfiles: Object.fromEntries(
             operations.map((entry) => [

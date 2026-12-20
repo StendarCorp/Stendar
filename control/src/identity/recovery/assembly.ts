@@ -797,6 +797,44 @@ const insertReceipt = (
   );
 };
 
+export type OwnerSelectionCodeUse =
+  | { readonly kind: 'consumed'; readonly setId: RecoveryCodeSetId; readonly ordinal: number }
+  | {
+      readonly kind: 'refused';
+      readonly reason: 'wrong-code' | 'no-recovery-codes' | 'admission-limited';
+    };
+
+export const useRecoveryCodeForOwnerSelection = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly memberId: HumanId;
+    readonly compactCode: string;
+    readonly now: number;
+  },
+): OwnerSelectionCodeUse => {
+  if (recordRecoveryAttempt(context, input.access, input.memberId, input.now).kind === 'limited') {
+    return { kind: 'refused', reason: 'admission-limited' };
+  }
+  const active = readActiveSet(context, input.access, input.memberId);
+  if (active === undefined) {
+    compareAbsentSet(input.compactCode);
+    return { kind: 'refused', reason: 'no-recovery-codes' };
+  }
+  const ordinal = matchUnconsumedCode(
+    readStoredCodes(context, input.access, active.setId),
+    input.compactCode,
+  );
+  if (ordinal === undefined) return { kind: 'refused', reason: 'wrong-code' };
+  input.access.execute(
+    context,
+    'UPDATE stendar_identity_recovery_codes SET consumed = 1 WHERE set_id = ? AND ordinal = ? AND consumed = 0',
+    [active.setId, ordinal],
+  );
+  if (changesCount(context, input.access) !== 1) return { kind: 'refused', reason: 'wrong-code' };
+  return { kind: 'consumed', setId: active.setId, ordinal };
+};
+
 export const consumeRecoveryCode = (
   context: TransactionContext,
   input: RecoveryCodeConsumption,

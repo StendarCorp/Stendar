@@ -97,6 +97,10 @@ The Model Context Protocol, which AI clients use to call tools. Stendar's MCP se
 
 The value of an order in money. `quoteNotional` sizes an order in the quote asset, such as 10 USD of BTC. The worst-case notional is the most an order can cost at its worst price, plus its fee bound, in US dollars. Limits and caps compare against the worst-case notional. See [Live trading controls](/guides/live-controls/).
 
+## Owner
+
+The member who owns the installation. Setup records the member who finishes it, and only the owner can grant authority, such as accepting a control-change request or setting an approval route. An installation from before owners were recorded gets its owner on upgrade when the choice is certain, and otherwise reports it in [Troubleshooting](/guides/troubleshooting/#installation-owner) until a member selects themselves with `stendar owner select` and one of their recovery codes.
+
 ## Paired phone
 
 A phone that you link to the daemon with `stendar relay pair`. It shows waiting proposals and can stop everything. After you register its passkey and turn its decisions on, it can approve up to a cap you choose. See [Approve from your phone](/guides/paired-phones/).

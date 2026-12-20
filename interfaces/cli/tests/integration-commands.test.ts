@@ -4068,6 +4068,15 @@ describe('every CLI command in the command registry, classified by what a lost a
         opened(root, descriptors, 'replacement', 'replacement-login-passphrase\n'),
       ],
     },
+    'owner select': {
+      kind: 'change',
+      argv: async (root, descriptors) => [
+        'owner',
+        'select',
+        '--code-fd',
+        opened(root, descriptors, 'owner-code', 'ABCD-EFGH-JKMN-PQRS-TVWX\n'),
+      ],
+    },
     'audit read': read,
     'audit verify': read,
     'audit export': {
@@ -4617,6 +4626,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       },
     },
     recover: { change: 'identity.authenticator.recover' },
+    'owner select': { change: 'identity.owner.select' },
     'audit export': { change: 'audit.export' },
     'actions cancel': { change: 'action.cancel' },
     'restart-hold set': {
@@ -5070,6 +5080,7 @@ describe('every CLI command in the command registry, classified by what a lost a
           'identity.session.end',
           'authority.decision-challenge.begin',
           ...recoveryCeremonies,
+          'identity.owner.select',
         ],
         ceremony: async (request, ...rest) => {
           if (request.method === 'identity.authenticator.recovery.begin') {
@@ -5097,7 +5108,10 @@ describe('every CLI command in the command registry, classified by what a lost a
               },
             };
           }
-          if (request.method === 'identity.authenticator.recover') {
+          if (
+            request.method === 'identity.authenticator.recover' ||
+            request.method === 'identity.owner.select'
+          ) {
             changed.push(request.method);
             return input.onChange(request.method, proxied()) as never;
           }
@@ -5514,7 +5528,10 @@ describe('every CLI command in the command registry, classified by what a lost a
   it.each(
     changes.filter(
       (row) =>
-        row.change !== undefined && !recoveryCeremonies.some((ceremony) => ceremony === row.change),
+        row.change !== undefined &&
+        ![...recoveryCeremonies, 'identity.owner.select'].some(
+          (ceremony) => ceremony === row.change,
+        ),
     ),
   )(
     '$command reports a failed lookup of its first change before sending it as a failure that changed nothing, never as an outcome-unknown change',

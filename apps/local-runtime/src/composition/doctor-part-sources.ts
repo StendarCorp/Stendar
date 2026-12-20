@@ -9,11 +9,13 @@ import { makeDoctorConnectionParts } from './doctor-connection-parts.js';
 import { makeDoctorEmergencyStopPart } from './doctor-emergency-stop-part.js';
 import { makeDoctorEnrollmentPart } from './doctor-enrollment-part.js';
 import { makeDoctorMessagingPart } from './doctor-messaging-part.js';
+import { makeDoctorOwnerPart } from './doctor-owner-part.js';
 import { makeDoctorRelayPart } from './doctor-relay-part.js';
 import { makeDoctorRestartHoldPart } from './doctor-restart-hold-part.js';
 
 export const makeDoctorPartSources = (
   input: Parameters<typeof makeDoctorEnrollmentPart>[0] &
+    Parameters<typeof makeDoctorOwnerPart>[0] &
     Parameters<typeof makeDoctorCapabilityParts>[0] &
     Parameters<typeof makeDoctorConnectionParts>[0] &
     Parameters<typeof makeDoctorMessagingPart>[0] &
@@ -27,6 +29,7 @@ export const makeDoctorPartSources = (
 ): readonly DoctorPartSource[] => [
   makeDoctorClockPart(),
   makeDoctorEnrollmentPart(input),
+  makeDoctorOwnerPart(input),
   makeDoctorCapabilityParts(input),
   makeDoctorConnectionParts(input),
   makeDoctorMessagingPart(input),

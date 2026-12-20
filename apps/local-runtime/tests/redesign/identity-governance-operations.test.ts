@@ -65,6 +65,7 @@ import {
 } from '../../src/composition/identity-governance-operations.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import { ownerDecidesEveryGrant } from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -239,6 +240,7 @@ const withSurface = async <A>(
           runtimeInstanceId: runtime,
           admissionEpoch: { epoch: 1, instanceId: runtime },
           now: () => new Date(wallClockMilliseconds).toISOString(),
+          grantAuthorization: ownerDecidesEveryGrant,
           prepareEvidenceSigningLineage: async () => ({
             keyId: 'a'.repeat(64),
             purpose: 'evidence-signing' as const,
