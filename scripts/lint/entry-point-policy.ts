@@ -55,26 +55,74 @@ function isProcess(node: Node | null | undefined, sourceCode: SourceCode, depth 
   );
 }
 
-function staticIndex(node: Node | null | undefined, sourceCode: SourceCode): number | undefined {
+function staticIndex(
+  node: Node | null | undefined,
+  sourceCode: SourceCode,
+  depth = 0,
+): number | undefined {
   const current = unwrapped(node);
-  if (current?.type === 'Literal' && typeof current.value === 'number') return current.value;
+  if (!current || depth > aliasDepth) return undefined;
+  if (current.type === 'Literal' && typeof current.value === 'number') return current.value;
+  if (current.type === 'Identifier') {
+    const init = constInit(current, sourceCode);
+    if (init) return staticIndex(init, sourceCode, depth + 1);
+  }
   const text = staticString(current, sourceCode);
   return typeof text === 'string' && /^\d+$/u.test(text) ? Number(text) : undefined;
 }
 
-function restElementOrigin(
+function propertyName(
+  property: NodeOf<'Property'>,
+  sourceCode: SourceCode,
+): string | null | undefined {
+  if (!property.computed && property.key.type === 'Identifier') return property.key.name;
+  return staticString(property.key, sourceCode);
+}
+
+function destructuresProcess(pattern: Node, sourceCode: SourceCode, depth: number): boolean {
+  const parent = pattern.parent;
+  if (parent?.type === 'VariableDeclarator' && parent.id === pattern)
+    return isProcess(parent.init, sourceCode, depth);
+  if (parent?.type === 'AssignmentExpression' && parent.left === pattern)
+    return isProcess(parent.right, sourceCode, depth);
+  return false;
+}
+
+function patternArgvIndex(
+  pattern: Node,
+  sourceCode: SourceCode,
+  depth: number,
+): number | undefined {
+  const parent = pattern.parent;
+  if (!parent || depth > aliasDepth) return undefined;
+  if (parent.type === 'VariableDeclarator' && parent.id === pattern)
+    return argvIndexOfFirstElement(parent.init, sourceCode, depth + 1);
+  if (parent.type === 'AssignmentExpression' && parent.left === pattern)
+    return argvIndexOfFirstElement(parent.right, sourceCode, depth + 1);
+  if (
+    parent.type === 'Property' &&
+    parent.value === pattern &&
+    parent.parent?.type === 'ObjectPattern' &&
+    propertyName(parent, sourceCode) === 'argv' &&
+    destructuresProcess(parent.parent, sourceCode, depth + 1)
+  )
+    return 0;
+  return undefined;
+}
+
+function destructuredArgvIndex(
   node: NodeOf<'Identifier'>,
   sourceCode: SourceCode,
-): { readonly source: Node | null | undefined; readonly position: number } | undefined {
+  depth: number,
+): number | undefined {
   const definition = binding(node, sourceCode)?.defs[0];
-  if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator')
-    return undefined;
-  const pattern = definition.node.id;
-  if (pattern.type !== 'ArrayPattern') return undefined;
-  const position = pattern.elements.findIndex(
-    (element) => element?.type === 'RestElement' && element.argument === definition.name,
-  );
-  return position === -1 ? undefined : { source: definition.node.init, position };
+  if (definition?.type !== 'Variable') return undefined;
+  const parent = definition.name.parent;
+  if (parent?.type === 'Property') return patternArgvIndex(definition.name, sourceCode, depth);
+  if (parent?.type !== 'RestElement' || parent.parent?.type !== 'ArrayPattern') return undefined;
+  const position = parent.parent.elements.findIndex((element) => element === parent);
+  const offset = patternArgvIndex(parent.parent, sourceCode, depth);
+  return offset === undefined ? undefined : offset + position;
 }
 
 function argvIndexOfFirstElement(
@@ -90,11 +138,8 @@ function argvIndexOfFirstElement(
       : undefined;
   if (current.type === 'Identifier') {
     if (importFromProcess(current, sourceCode) === 'argv') return 0;
-    const rest = restElementOrigin(current, sourceCode);
-    if (rest !== undefined) {
-      const offset = argvIndexOfFirstElement(rest.source, sourceCode, depth + 1);
-      return offset === undefined ? undefined : offset + rest.position;
-    }
+    const destructured = destructuredArgvIndex(current, sourceCode, depth + 1);
+    if (destructured !== undefined) return destructured;
     return argvIndexOfFirstElement(constInit(current, sourceCode), sourceCode, depth + 1);
   }
   if (current.type !== 'CallExpression') return undefined;
@@ -106,13 +151,6 @@ function argvIndexOfFirstElement(
   if (current.arguments.length === 0) return offset;
   const start = staticIndex(current.arguments[0], sourceCode);
   return start === undefined ? undefined : offset + start;
-}
-
-function patternSource(pattern: Node): Node | null | undefined {
-  const parent = pattern.parent;
-  if (parent?.type === 'VariableDeclarator' && parent.id === pattern) return parent.init;
-  if (parent?.type === 'AssignmentExpression' && parent.left === pattern) return parent.right;
-  return undefined;
 }
 
 const plugin: Plugin = {
@@ -151,7 +189,7 @@ const plugin: Plugin = {
               report(node, 'a read of process.argv[1]');
           },
           ArrayPattern(node) {
-            const offset = argvIndexOfFirstElement(patternSource(node), sourceCode);
+            const offset = patternArgvIndex(node, sourceCode, 0);
             if (offset === undefined) return;
             node.elements.forEach((element, index) => {
               if (element !== null && element.type !== 'RestElement' && offset + index === 1)
@@ -159,7 +197,7 @@ const plugin: Plugin = {
             });
           },
           ObjectPattern(node) {
-            const offset = argvIndexOfFirstElement(patternSource(node), sourceCode);
+            const offset = patternArgvIndex(node, sourceCode, 0);
             if (offset === undefined) return;
             for (const property of node.properties)
               if (
