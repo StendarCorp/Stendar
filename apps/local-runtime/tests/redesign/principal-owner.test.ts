@@ -4,7 +4,8 @@ import { Clock, Effect } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import type { OwnerSelectionProofFiles } from '../../src/composition/owner-selection-proof.js';
 import {
   OWNER_SELECT_METHOD,
   OWNER_SELECTION_PROOF_FILE,
@@ -318,7 +319,10 @@ const installationBeforeOwners = async (
   return layout;
 };
 
-const startControlledDaemon = async (layout: CompositionLayout) => {
+const startControlledDaemon = async (
+  layout: CompositionLayout,
+  ownerSelectionProofFiles?: OwnerSelectionProofFiles,
+) => {
   const startWall = Date.now();
   const startMonotonic = Math.round(performance.now());
   let elapsed = 0;
@@ -326,6 +330,7 @@ const startControlledDaemon = async (layout: CompositionLayout) => {
   const clock = Effect.runSync(Effect.scoped(TestClock.make()));
   const daemon = await startInProcessDaemon({
     layout,
+    ...(ownerSelectionProofFiles === undefined ? {} : { ownerSelectionProofFiles }),
     controlledTime: {
       readings: {
         wallClockNow: () => startWall + elapsed + wallShift,
@@ -348,8 +353,10 @@ const startControlledDaemon = async (layout: CompositionLayout) => {
   };
 };
 
-const startSettledDaemon = async (layout: CompositionLayout) =>
-  (await startControlledDaemon(layout)).daemon;
+const startSettledDaemon = async (
+  layout: CompositionLayout,
+  ownerSelectionProofFiles?: OwnerSelectionProofFiles,
+) => (await startControlledDaemon(layout, ownerSelectionProofFiles)).daemon;
 
 const clockSettlingMilliseconds = 65_000;
 
@@ -862,6 +869,44 @@ describe('installation owner', () => {
     const restarted = await startSettledDaemon(layout);
     expect(existsSync(proofPath)).toBe(false);
     await restarted.stop();
+  }, 240_000);
+
+  it('keeps Doctor answering with the owner part when the selection proof cannot be written again, and writes it once the state directory takes it', async () => {
+    const layout = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name' },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_second', routes: {} }),
+    );
+    const proofPath = path.join(layout.stateDirectory, OWNER_SELECTION_PROOF_FILE);
+    let writable = true;
+    const daemon = await startSettledDaemon(layout, {
+      exists: existsSync,
+      write: (target, contents) => {
+        if (!writable) throw new Error('read-only file system');
+        writeFileSync(target, contents, { mode: 0o600 });
+      },
+      remove: (target) => {
+        rmSync(target, { force: true });
+      },
+    });
+    const administrator = await loginHuman(daemon, 'hum_second');
+    expect(existsSync(proofPath)).toBe(true);
+
+    writable = false;
+    rmSync(proofPath);
+    expect(await ownerPartOf(daemon, administrator)).toEqual([
+      { cause: 'owner_unresolved', state: 'no-owner-recorded' },
+    ]);
+    expect(existsSync(proofPath)).toBe(false);
+
+    writable = true;
+    expect(await ownerPartOf(daemon, administrator)).toEqual([
+      { cause: 'owner_unresolved', state: 'no-owner-recorded' },
+    ]);
+    expect(readFileSync(proofPath, 'utf8').trim().length).toBeGreaterThan(40);
+    await daemon.stop();
   }, 240_000);
 
   it('gives an agent proposal for a grant no effect: a member who is not the owner cannot accept it even when it is assigned to them, and the owner can accept the same grant', async () => {

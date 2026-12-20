@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -48,6 +56,10 @@ describe('owner selection proof', () => {
       stateDirectory: directory,
       files: {
         exists: existsSync,
+        write: (proofPath, contents) => {
+          mkdirSync(path.dirname(proofPath), { recursive: true });
+          writeFileSync(proofPath, contents, { mode: 0o600 });
+        },
         remove: (proofPath) => {
           removals.push(proofPath);
           if (failRemoval) throw new Error('read-only file system');
@@ -81,5 +93,32 @@ describe('owner selection proof', () => {
     expect(existsSync(path.join(directory, OWNER_SELECTION_PROOF_FILE))).toBe(false);
     writeFileSync(path.join(directory, OWNER_SELECTION_PROOF_FILE), `${stale}\n`);
     expect(restarted.matches(stale)).toBe(false);
+  });
+
+  it('reports a proof it cannot write for a report instead of failing it, accepts no proof until one is written, and writes one when it can', () => {
+    const directory = stateDirectory();
+    let writable = false;
+    const proofs = makeOwnerSelectionProofs({
+      stateDirectory: directory,
+      files: {
+        exists: existsSync,
+        write: (proofPath, contents) => {
+          if (!writable) throw new Error('read-only file system');
+          mkdirSync(path.dirname(proofPath), { recursive: true });
+          writeFileSync(proofPath, contents, { mode: 0o600 });
+        },
+        remove: (proofPath) => {
+          rmSync(proofPath, { force: true });
+        },
+      },
+    });
+
+    expect(proofs.observeOwnershipForReport('unresolved')).toBe('proof-unwritable');
+    expect(() => proofs.observeOwnership('unresolved')).toThrow('read-only file system');
+    expect(proofs.matches('')).toBe(false);
+
+    writable = true;
+    expect(proofs.observeOwnershipForReport('unresolved')).toBe('kept');
+    expect(proofs.matches(proofIn(directory))).toBe(true);
   });
 });

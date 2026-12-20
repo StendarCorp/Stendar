@@ -125,7 +125,10 @@ import {
   readOwnership,
   type Ownership,
 } from '@stendar/control/identity/owner/assembly';
-import { makeOwnerSelectionProofs } from './owner-selection-proof.js';
+import {
+  makeOwnerSelectionProofs,
+  type OwnerSelectionProofFiles,
+} from './owner-selection-proof.js';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import type { OwnerViewOperation } from '@stendar/control/identity/owner/credential-association-programs';
 import { createOwnerAssociationOperations } from '@stendar/control/identity/owner/operations';
@@ -1006,6 +1009,7 @@ export interface ProductionDaemonInput {
   readonly protectedSecretCustody?: typeof configuredProtectedSecretCustody;
   readonly messagingTransport?: MessagingTransportAssembly;
   readonly relayTransport?: RelayTransport;
+  readonly ownerSelectionProofFiles?: OwnerSelectionProofFiles;
   readonly verificationTransports?: ReadonlyMap<string, ProviderHttpTransport>;
   readonly enrollmentAdmission?: Socket;
   readonly layout?: DaemonLayout;
@@ -1545,6 +1549,9 @@ export const productionDaemon = (
     };
     const ownerSelectionProofs = makeOwnerSelectionProofs({
       stateDirectory: layout.stateDirectory,
+      ...(input.ownerSelectionProofFiles === undefined
+        ? {}
+        : { files: input.ownerSelectionProofFiles }),
     });
     const observeOwnerSelectionProof = (ownership: Ownership) =>
       ownerSelectionProofs.observeOwnership(
@@ -1839,26 +1846,39 @@ export const productionDaemon = (
       sources: makeDoctorPartSources({
         readEnrollmentState: () => sessionsForAuthority.enrollment.readState(),
         readOwnership: () =>
-          resource.read((context) =>
-            Effect.sync((): DoctorOwnership => {
-              const ownership = readOwnership(context, access);
-              observeOwnerSelectionProof(ownership);
-              if (ownership.kind !== 'unresolved' || ownership.reason !== 'no-owner-recorded') {
-                return ownership;
-              }
-              const administrator = readApprovalsAdministrator(context, access);
-              if (administrator.kind === 'none') {
-                return { kind: 'unresolved', reason: 'approvals-administrator-missing' };
-              }
-              if (administrator.kind === 'split') {
-                return { kind: 'unresolved', reason: 'approvals-administrator-split' };
-              }
-              return ownerSelectionCandidacy(context, access, humanId(administrator.memberId))
-                .kind === 'eligible'
-                ? ownership
-                : { kind: 'unresolved', reason: 'approvals-administrator-not-eligible' };
-            }),
-          ),
+          resource
+            .read((context) =>
+              Effect.sync((): DoctorOwnership => {
+                const ownership = readOwnership(context, access);
+                if (ownership.kind !== 'unresolved' || ownership.reason !== 'no-owner-recorded') {
+                  return ownership;
+                }
+                const administrator = readApprovalsAdministrator(context, access);
+                if (administrator.kind === 'none') {
+                  return { kind: 'unresolved', reason: 'approvals-administrator-missing' };
+                }
+                if (administrator.kind === 'split') {
+                  return { kind: 'unresolved', reason: 'approvals-administrator-split' };
+                }
+                return ownerSelectionCandidacy(context, access, humanId(administrator.memberId))
+                  .kind === 'eligible'
+                  ? ownership
+                  : { kind: 'unresolved', reason: 'approvals-administrator-not-eligible' };
+              }),
+            )
+            .pipe(
+              Effect.tap((ownership) =>
+                ownerSelectionProofs.observeOwnershipForReport(
+                  ownership.kind === 'unresolved' ? 'unresolved' : 'resolved',
+                ) === 'kept'
+                  ? Effect.void
+                  : Effect.sync(() => {
+                      Effect.runForkWith(relayContext)(
+                        Effect.logWarning('the owner selection proof could not be written'),
+                      );
+                    }),
+              ),
+            ),
         activations: capabilityActivations,
         readCurrentConnections: connectionPrograms.reads.listCurrent,
         countWaitingConnectionRequests: connectionPrograms.requests.countWaiting,

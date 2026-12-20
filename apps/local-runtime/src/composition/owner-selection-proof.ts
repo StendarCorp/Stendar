@@ -7,17 +7,25 @@ import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-
 
 export interface OwnerSelectionProofs {
   readonly observeOwnership: (ownership: 'unresolved' | 'resolved') => void;
+  readonly observeOwnershipForReport: (
+    ownership: 'unresolved' | 'resolved',
+  ) => 'kept' | 'proof-unwritable';
   readonly matches: (proof: string) => boolean;
   readonly consume: () => void;
 }
 
 export interface OwnerSelectionProofFiles {
   readonly exists: (proofPath: string) => boolean;
+  readonly write: (proofPath: string, contents: string) => void;
   readonly remove: (proofPath: string) => void;
 }
 
 const nodeProofFiles: OwnerSelectionProofFiles = {
   exists: existsSync,
+  write: (proofPath, contents) => {
+    mkdirSync(path.dirname(proofPath), { recursive: true, mode: ownerDirectoryMode });
+    requireReplaced(replaceStateFileSync({ path: proofPath, contents, mode: ownerFileMode }));
+  },
   remove: (proofPath) => rmSync(proofPath, { force: true }),
 };
 
@@ -42,20 +50,27 @@ export const makeOwnerSelectionProofs = (input: {
   };
   const issue = () => {
     const proof = Buffer.from(random()).toString('base64url');
-    mkdirSync(input.stateDirectory, { recursive: true, mode: ownerDirectoryMode });
-    requireReplaced(
-      replaceStateFileSync({ path: proofPath, contents: `${proof}\n`, mode: ownerFileMode }),
-    );
-    outstanding = Buffer.from(ownerSelectionProofDigest(proof), 'hex');
+    outstanding = undefined;
     fileCleared = false;
+    files.write(proofPath, `${proof}\n`);
+    outstanding = Buffer.from(ownerSelectionProofDigest(proof), 'hex');
+  };
+  const observeOwnership = (ownership: 'unresolved' | 'resolved') => {
+    if (ownership === 'resolved') {
+      if (outstanding !== undefined || !fileCleared) remove();
+      return;
+    }
+    if (outstanding === undefined || !files.exists(proofPath)) issue();
   };
   return {
-    observeOwnership: (ownership) => {
-      if (ownership === 'resolved') {
-        if (outstanding !== undefined || !fileCleared) remove();
-        return;
+    observeOwnership,
+    observeOwnershipForReport: (ownership) => {
+      try {
+        observeOwnership(ownership);
+        return 'kept';
+      } catch {
+        return 'proof-unwritable';
       }
-      if (outstanding === undefined || !files.exists(proofPath)) issue();
     },
     matches: (proof) => {
       const candidate = Buffer.from(ownerSelectionProofDigest(proof), 'hex');
