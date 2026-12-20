@@ -10,9 +10,15 @@ const fixtureDirectory = resolve(packageRoot, 'tests/fixtures/exchange-plan-comp
 const fixturePath = resolve(fixtureDirectory, 'plan-command.ts');
 
 const sentinel = 'STENDAR_EXCHANGE_PLAN_TYPE_TEST_SENTINEL';
-const reportSentinel = `data:text/javascript,${encodeURIComponent(
-  `process.stderr.write(${JSON.stringify(`${sentinel}=`)} + String(process.env[${JSON.stringify(sentinel)}]) + '\\n');`,
+const namesMarker = 'compiler environment names:';
+const reportNames = `data:text/javascript,${encodeURIComponent(
+  `process.stderr.write(${JSON.stringify(namesMarker)} + JSON.stringify(Object.keys(process.env).toSorted()) + '\\n');`,
 )}`;
+
+const reportedNames = (stderr: string): unknown => {
+  const line = stderr.split('\n').find((entry) => entry.startsWith(namesMarker));
+  return line === undefined ? undefined : JSON.parse(line.slice(namesMarker.length));
+};
 
 const lineOf = (needle: string): number =>
   readFileSync(fixturePath, 'utf8')
@@ -25,18 +31,21 @@ describe('exchange plan command type contract', () => {
     onTestFinished(() => {
       vi.unstubAllEnvs();
     });
+    const home = isolatedChildEnvironment().HOME;
+    expect(home).toBeDefined();
+    const compilerEnvironment = { HOME: home ?? '' };
     const result = spawnSync(
       process.execPath,
       [
         '--import',
-        reportSentinel,
+        reportNames,
         resolve(packageRoot, '../../node_modules/typescript/bin/tsc'),
         '-p',
         resolve(fixtureDirectory, 'tsconfig.json'),
         '--pretty',
         'false',
       ],
-      { cwd: packageRoot, encoding: 'utf8', env: isolatedChildEnvironment(), timeout: 30_000 },
+      { cwd: packageRoot, encoding: 'utf8', env: compilerEnvironment, timeout: 30_000 },
     );
     const output = `${result.stdout}\n${result.stderr}`;
     const errors = output.split('\n').flatMap((line) => {
@@ -49,6 +58,6 @@ describe('exchange plan command type contract', () => {
       `tests/fixtures/exchange-plan-compile-fail/plan-command.ts:${String(lineOf('baseAsset: flag'))} TS2322`,
     ]);
     expect(output).toContain('$brand<"ExchangeAsset">');
-    expect(result.stderr, output).toContain(`${sentinel}=undefined`);
+    expect(reportedNames(result.stderr), output).toEqual(['HOME']);
   }, 35_000);
 });
