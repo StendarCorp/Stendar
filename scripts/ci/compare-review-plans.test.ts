@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
@@ -1069,6 +1069,21 @@ describe('uncoupled main refresh', { timeout: 60_000 }, () => {
       'apps/runtime/tests/redesign/labels.ts',
       "declare module 'kv' {\n  export const label: string;\n}\nexport const labels = 1;\n",
     ],
+    [
+      'a global namespace export',
+      'apps/runtime/tests/redesign/labels.d.ts',
+      'export declare const label: string;\nexport as namespace Labels;\n',
+    ],
+    [
+      'a documentation type import',
+      'apps/runtime/tests/redesign/labels.js',
+      "/** @type {import('./missing.ts').Label} */\nexport const label = 'all orders';\n",
+    ],
+    [
+      'a documentation import tag',
+      'apps/runtime/tests/redesign/labels.js',
+      "/** @import { Label } from './missing.ts' */\n/** @type {Label} */\nexport const label = 'all orders';\n",
+    ],
   ])(
     'requires fresh review when main adds %s that the resolver does not follow',
     (_, path, source) => {
@@ -1084,30 +1099,60 @@ describe('uncoupled main refresh', { timeout: 60_000 }, () => {
     },
   );
 
-  it('requires fresh review when a file that main reaches augments another module', () => {
-    const { write, commit, git, repo, base } = workspaceFixture();
-    git('switch', '--quiet', '--detach', base);
-    write(
+  it.each([
+    [
+      'augments another module',
       'apps/runtime/src/augment.ts',
       'declare global {\n  var label: string;\n}\nexport const augmented = 1;\n',
-    );
-    const start = commit('runtime: declare a global label');
+    ],
+    [
+      'exports a global namespace',
+      'apps/runtime/src/augment.d.ts',
+      'export declare const augmented: number;\nexport as namespace Augmented;\n',
+    ],
+    [
+      'imports a type in its documentation',
+      'apps/runtime/src/augment.js',
+      "/** @type {import('./missing.ts').Count} */\nexport const augmented = 1;\n",
+    ],
+  ])('requires fresh review when a file that main reaches %s', (_, path, source) => {
+    const { write, commit, git, repo, base } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write(path, source);
+    const start = commit('runtime: add the shared declaration');
     write('apps/cli/src/label.ts', 'export const label = "all orders";\n');
     const head = commit('cli: widen the label');
     git('switch', '--quiet', '--detach', start);
     write(
       freezeTest,
-      "import { augmented } from '../../src/augment.ts';\nexport const frozen = augmented;\n",
+      `import { augmented } from '../../src/${basename(path).replace(/\.d\.ts$/, '.js')}';\nexport const frozen = augmented;\n`,
     );
-    const advanced = commit('redesign: read the augmentation');
+    const advanced = commit('redesign: read the shared declaration');
     git('switch', '--quiet', '--detach', head);
     git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
     expect(
       compareReviewPlans(['carry', repo, start, head, advanced, git('rev-parse', 'HEAD')]),
     ).toEqual({
       eligible: false,
-      reason:
-        'The net target change is coupled to the reviewed change: the imports of apps/runtime/src/augment.ts could not be classified in the prospective tree',
+      reason: `The net target change is coupled to the reviewed change: the imports of ${path} could not be classified in the prospective tree`,
+    });
+  });
+
+  it('carries the review across ordinary documentation in a file that main changes', () => {
+    const { write, land, carry } = workspaceFixture();
+    const refresh = land(() => {
+      write(
+        freezeTest,
+        "import { label } from './labels.js';\nexport const frozen = label('x');\n",
+      );
+      write(
+        'apps/runtime/tests/redesign/labels.js',
+        '/**\n * Returns the label shown for a frozen order. See {@link label}.\n * @param {string} name the label to show\n * @returns {string} the same label\n */\nexport function label(name) {\n  return name;\n}\n',
+      );
+    });
+    expect(carry(refresh)).toEqual({
+      eligible: true,
+      reason: 'The reviewed change and obligations are covered',
     });
   });
 

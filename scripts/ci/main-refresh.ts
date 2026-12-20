@@ -124,6 +124,15 @@ function owners(
 
 const regularEntry = /^100(?:644|755)$/;
 
+function attachedDocumentation(node: ts.Node): ts.JSDoc[] {
+  const attached: unknown = 'jsDoc' in node ? node.jsDoc : undefined;
+  if (!Array.isArray(attached)) return [];
+  return attached.filter(
+    (doc: unknown): doc is ts.JSDoc =>
+      typeof doc === 'object' && doc !== null && 'kind' in doc && doc.kind === ts.SyntaxKind.JSDoc,
+  );
+}
+
 function declarationReferences(checkout: string, file: string) {
   const source = ts.createSourceFile(
     file,
@@ -137,12 +146,22 @@ function declarationReferences(checkout: string, file: string) {
     ...source.libReferenceDirectives.map(({ fileName }) => `reference lib ${fileName}`),
   ];
   if (!ts.isExternalModule(source)) references.push('global script declarations');
+  const documented = /\.[cm]?jsx?$/.test(file);
+  const documentation = (node: ts.Node) => {
+    if (ts.isImportTypeNode(node)) references.push(`documentation type ${node.argument.getText()}`);
+    if (ts.isJSDocImportTag(node))
+      references.push(`documentation import ${node.moduleSpecifier.getText()}`);
+    ts.forEachChild(node, documentation);
+  };
   const visit = (node: ts.Node) => {
     if (
       ts.isModuleDeclaration(node) &&
       (ts.isStringLiteral(node.name) || (node.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
     )
       references.push(`ambient module ${node.name.text}`);
+    if (ts.isNamespaceExportDeclaration(node))
+      references.push(`global namespace ${node.name.text}`);
+    if (documented) for (const doc of attachedDocumentation(node)) documentation(doc);
     ts.forEachChild(node, visit);
   };
   visit(source);
