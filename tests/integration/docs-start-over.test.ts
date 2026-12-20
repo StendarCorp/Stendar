@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { encryptedCustodyFilePath, resolveInstallationLayout } from '@stendar/control/lifecycle';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -145,8 +145,8 @@ const runs = (stdout: string): readonly string[] => stdout.split(/^run ended: .*
 
 describe('the documented same-version start-over', () => {
   it('names the paths, resolve, suffix and helper, and move blocks', () => {
-    expect(pathsBlock).toMatch(/^stendar_default\(\)/m);
-    expect(pathsBlock).toMatch(/^ {2}state=\$STENDAR_LOCAL_RUNTIME_STATE_DIR$/m);
+    expect(pathsBlock).toMatch(/^stendar_dir\(\)/m);
+    expect(pathsBlock).toMatch(/^state=\$stendar_dir$/m);
     expect(resolveBlock).toMatch(/^_why= secret=/m);
     expect(prepareBlock).toMatch(/^stendar_set_aside\(\)/m);
     expect(moveBlock).not.toMatch(/^old=/m);
@@ -608,6 +608,127 @@ describe('the documented same-version start-over', () => {
       expect(readFileSync(join(`${stendar.stateDirectory}-${suffix}`, 'marker'), 'utf8')).toBe(
         'live state',
       );
+    },
+  );
+
+  it.each([
+    ['trailing slashes', (path: string) => `${path}//`, true],
+    ['a .. through a link', (path: string) => path.replace(/\/home\//, '/home/link/../'), false],
+    ['a . segment', (path: string) => path.replace(/\/home\//, '/home/./'), false],
+    ['a repeated slash', (path: string) => path.replace(/\/home\//, '/home//'), false],
+    ['an empty value', () => '', false],
+  ] as const)(
+    'reads explicit state and config settings with %s where Stendar reads its files, or refuses',
+    (_name, write, accepted) => {
+      const root = scratchRoot();
+      const homeDirectory = join(root, 'home');
+      mkdirSync(join(homeDirectory, 'deep', 'inner'), { recursive: true });
+      symlinkSync(join(homeDirectory, 'deep', 'inner'), join(homeDirectory, 'link'));
+      const state = join(homeDirectory, 'state');
+      const config = join(homeDirectory, 'config');
+      plant(state, 'live state');
+      plant(config, 'live config');
+      for (const path of [
+        join(homeDirectory, 'deep', 'state'),
+        join(homeDirectory, 'deep', 'config'),
+      ]) {
+        plant(path, 'look-alike');
+      }
+      const env = {
+        HOME: homeDirectory,
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: write(state),
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: write(config),
+        STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: undefined,
+      };
+      const home = scratch(root);
+      const before = tree(homeDirectory);
+
+      const result = home.run(startOver, { env });
+
+      if (accepted) {
+        const stendar = runtimeLayout(env);
+        const configFiles = dirname(join(stendar.configDirectory, 'installation-trust.json'));
+        const stateFiles = dirname(join(stendar.stateDirectory, 'database'));
+        expect([configFiles, stateFiles]).toEqual([config, state]);
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain(`moved: ${state} -> ${state}-${suffix}`);
+        expect(result.stdout).toContain(`moved: ${config} -> ${config}-${suffix}`);
+        expect(readFileSync(join(homeDirectory, 'deep', 'state', 'marker'), 'utf8')).toBe(
+          'look-alike',
+        );
+        expect(readFileSync(join(homeDirectory, 'deep', 'config', 'marker'), 'utf8')).toBe(
+          'look-alike',
+        );
+        return;
+      }
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('not resolved: STENDAR_LOCAL_RUNTIME_STATE_DIR=');
+      expect(result.stderr).toContain('not resolved: STENDAR_LOCAL_RUNTIME_CONFIG_DIR=');
+      expect(result.stderr).toContain('state: run step 2 again');
+      expect(tree(homeDirectory)).toEqual(before);
+
+      const retried = home.run(startOver, {
+        env: {
+          ...env,
+          STENDAR_LOCAL_RUNTIME_STATE_DIR: state,
+          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config,
+        },
+      });
+
+      expect(retried.status).toBe(0);
+      expect(retried.stdout).toContain(`moved: ${state} -> ${state}-${suffix}`);
+      expect(retried.stdout).toContain(`moved: ${config} -> ${config}-${suffix}`);
+    },
+  );
+
+  it.each([
+    ['empty', ''],
+    ['relative', 'home'],
+    ['with a trailing space', 'HOME '],
+  ] as const)(
+    'refuses when HOME is %s, even with every directory set, and leaves the data untouched',
+    (_name, homeValue) => {
+      const root = scratchRoot();
+      const homeDirectory = join(root, 'home');
+      const home = scratch(root);
+      plantLive(home);
+      writeFileSync(join(homeDirectory, 'secrets.enc'), 'live secret');
+      const homeSetting = homeValue === 'HOME ' ? `${homeDirectory} ` : homeValue;
+      const env = {
+        HOME: homeSetting,
+        XDG_STATE_HOME: join(homeDirectory, 'xdg-state'),
+        XDG_CONFIG_HOME: join(homeDirectory, 'xdg-config'),
+      };
+      if (homeValue === 'home') {
+        expect(
+          resolveInstallationLayout({
+            platform: 'linux',
+            build: 'release',
+            systemInstallation: () => false,
+            profileRecord: () => ({ kind: 'absent' }),
+            env: {
+              ...env,
+              HOME: 'home',
+              STENDAR_LOCAL_RUNTIME_STATE_DIR: home.state,
+              STENDAR_LOCAL_RUNTIME_CONFIG_DIR: home.config,
+            },
+          }).kind,
+        ).toBe('invalid-override');
+      }
+      const before = tree(homeDirectory);
+
+      const refused = home.run(startOver, { env });
+
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain('not resolved: HOME=');
+      expect(refused.stderr).toContain('state: run step 2 again');
+      expect(refused.stdout).not.toContain('moved');
+      expect(tree(homeDirectory)).toEqual(before);
+
+      const retried = home.run(startOver, { env: { ...env, HOME: homeDirectory } });
+
+      expect(retried.status).toBe(0);
+      expect(retried.stdout).toContain(`moved: ${home.state} -> ${home.state}-${suffix}`);
     },
   );
 });

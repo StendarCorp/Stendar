@@ -229,7 +229,7 @@ The old directories hold the encrypted secret file and the agent credential file
 `stendar daemon start` fails with `migration_blocked` when the stored state does not match the tables this build expects. The daemon opens state that any earlier build from the beta on wrote, so this happens when a newer build ran the state or a build from before the beta wrote it. When a newer build ran it, install that build again and keep the state. Start over only when a build from before the beta wrote the state. In any other case, keep the state and send the doctor report to support. `stendar install --set-aside-old-data` moves nothing in this case, because the same version set up that state. Move the data aside yourself:
 
 1. Check your open orders at Coinbase, and settle or cancel them there. The daemon cannot start, and the new state starts with empty books and an empty audit log.
-2. Find the state and config directories. This block prints the two that a same-user install uses, the way Stendar picks them. It uses `STENDAR_LOCAL_RUNTIME_STATE_DIR` and `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` as written when you set them. Otherwise it starts from `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, or from `HOME` when one of those is empty, and takes `.` and `..` in that path as written, without following links, as Stendar does:
+2. Find the state and config directories. This block prints the two that a same-user install uses, the way Stendar picks them. Stendar needs `HOME` to be an absolute path even when you set the directories yourself, so the block checks it first. It uses `STENDAR_LOCAL_RUNTIME_STATE_DIR` and `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` when you set them. Otherwise it starts from `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, or from `HOME` when one of those is empty, and takes `.` and `..` in that path as written, without following links, as Stendar does:
 
    ```sh
    stendar_lexical() {
@@ -244,37 +244,52 @@ The old directories hold the encrypted secret file and the agent credential file
      done
      stendar_lexical=${stendar_lexical:-/}
    }
-   stendar_default() {
-     stendar_default= _name=$1 _root=$2 _under=
-     [ -n "$_root" ] || _name=HOME _root=${HOME-} _under=$3
-     case $_root in
+   stendar_plain() {
+     case $2 in
        /*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-]) ;;
-       /*)
-         stendar_lexical "$_root$_under/stendar"
-         stendar_default=$stendar_lexical
-         return
-         ;;
+       /*) return 0 ;;
      esac
-     printf 'not resolved: %s=%s is not an absolute path that ends in a letter, digit, /, ., _ or -\n' "$_name" "$_root" >&2
+     printf 'not resolved: %s=%s is not an absolute path that ends in a letter, digit, /, ., _ or -\n' "$1" "$2" >&2
+     return 1
    }
-   if [ "${STENDAR_LOCAL_RUNTIME_STATE_DIR+set}" ]; then
-     state=$STENDAR_LOCAL_RUNTIME_STATE_DIR
-   else
-     stendar_default XDG_STATE_HOME "${XDG_STATE_HOME-}" /.local/state
-     state=$stendar_default
-   fi
-   if [ "${STENDAR_LOCAL_RUNTIME_CONFIG_DIR+set}" ]; then
-     config=$STENDAR_LOCAL_RUNTIME_CONFIG_DIR
-   else
-     stendar_default XDG_CONFIG_HOME "${XDG_CONFIG_HOME-}" /.config
-     config=$stendar_default
-   fi
-   while :; do case $state in ?*/) state=${state%/} ;; *) break ;; esac; done
-   while :; do case $config in ?*/) config=${config%/} ;; *) break ;; esac; done
+   stendar_dir() {
+     stendar_dir=
+     stendar_plain HOME "${HOME-}" || return 0
+     if [ -n "$3" ]; then
+       _path=$2
+       while :; do case $_path in ?*/) _path=${_path%/} ;; *) break ;; esac; done
+       case $_path in
+         /*) ;;
+         *)
+           printf 'not resolved: %s=%s is not an absolute path\n' "$1" "$2" >&2
+           return 0
+           ;;
+       esac
+       stendar_lexical "$_path"
+       if [ "$stendar_lexical" != "$_path" ]; then
+         printf 'not resolved: %s=%s has ., .. or a repeated /\n' "$1" "$2" >&2
+         return 0
+       fi
+       stendar_dir=$_path
+     elif [ -n "$5" ]; then
+       stendar_plain "$4" "$5" || return 0
+       stendar_lexical "$5/stendar"
+       stendar_dir=$stendar_lexical
+     else
+       stendar_lexical "$HOME$6/stendar"
+       stendar_dir=$stendar_lexical
+     fi
+   }
+   stendar_dir STENDAR_LOCAL_RUNTIME_STATE_DIR "${STENDAR_LOCAL_RUNTIME_STATE_DIR-}" \
+     "${STENDAR_LOCAL_RUNTIME_STATE_DIR+set}" XDG_STATE_HOME "${XDG_STATE_HOME-}" /.local/state
+   state=$stendar_dir
+   stendar_dir STENDAR_LOCAL_RUNTIME_CONFIG_DIR "${STENDAR_LOCAL_RUNTIME_CONFIG_DIR-}" \
+     "${STENDAR_LOCAL_RUNTIME_CONFIG_DIR+set}" XDG_CONFIG_HOME "${XDG_CONFIG_HOME-}" /.config
+   config=$stendar_dir
    printf '%s\n' "$state" "$config"
    ```
 
-   Stendar ignores spaces around `HOME`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME`. When one of them starts or ends with anything other than a letter, a digit, `/`, `.`, `_` or `-`, such as a space, or is not an absolute path, this block says `not resolved` and leaves that directory empty, so the next block refuses too. Remove the spaces from the setting, then run this block again.
+   This block says `not resolved` and leaves that directory empty, so the next block refuses too, in two cases. The first is when `HOME`, `XDG_STATE_HOME` or `XDG_CONFIG_HOME`, where the block uses it, is not an absolute path or ends in anything other than a letter, a digit, `/`, `.`, `_` or `-`, such as a space. Stendar ignores spaces around those three, so remove them. The second is when `STENDAR_LOCAL_RUNTIME_STATE_DIR` or `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` is not an absolute path or holds `.`, `..` or a repeated `/`. Stendar uses those two exactly as written. Stendar reads some files at such a path as written and others with those parts taken out, and the two can differ when a link is involved, so write the path without them. Then run this block again.
 
    When the config directory holds `install-profile.json` and you did not set `STENDAR_LOCAL_RUNTIME_STATE_DIR`, set `state` to its `stateDirectory` field, without a trailing slash. The agent's own computer profile records one, and a fresh install on that profile uses `~/stendar/state`.
 
