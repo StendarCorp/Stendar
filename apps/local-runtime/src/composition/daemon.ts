@@ -78,7 +78,10 @@ import {
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
-import { createAuthorityOwner } from '@stendar/control/authority/assembly';
+import {
+  createAuthorityOwner,
+  readApprovalsAdministrator,
+} from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
   CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
@@ -115,6 +118,12 @@ import type { ActionsOperationComposition } from '@stendar/control/actions/opera
 import { GOVERNANCE_PERSISTENCE_DEFINITIONS } from '@stendar/control/governance/assembly';
 import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import {
+  OWNER_PERSISTENCE_DEFINITIONS,
+  decideAsOwner,
+  ownerSelectionCandidacy,
+  readOwnership,
+} from '@stendar/control/identity/owner/assembly';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
@@ -249,6 +258,7 @@ import {
   observeLifecycleTime,
 } from './lifecycle-activation.js';
 import { makeDoctorPartSources } from './doctor-part-sources.js';
+import type { DoctorOwnership } from './doctor-owner-part.js';
 import { reconcileInstallationIdentity } from './installation-identity.js';
 import {
   createIdentityGovernanceSurface,
@@ -504,6 +514,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
   ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
+  ...OWNER_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1778,6 +1789,26 @@ export const productionDaemon = (
       clock: clocks.stored,
       sources: makeDoctorPartSources({
         readEnrollmentState: () => sessionsForAuthority.enrollment.readState(),
+        readOwnership: () =>
+          resource.read((context) =>
+            Effect.sync((): DoctorOwnership => {
+              const ownership = readOwnership(context, access);
+              if (ownership.kind !== 'unresolved' || ownership.reason !== 'no-owner-recorded') {
+                return ownership;
+              }
+              const administrator = readApprovalsAdministrator(context, access);
+              if (administrator.kind === 'none') {
+                return { kind: 'unresolved', reason: 'approvals-administrator-missing' };
+              }
+              if (administrator.kind === 'split') {
+                return { kind: 'unresolved', reason: 'approvals-administrator-split' };
+              }
+              return ownerSelectionCandidacy(context, access, humanId(administrator.memberId))
+                .kind === 'eligible'
+                ? ownership
+                : { kind: 'unresolved', reason: 'approvals-administrator-not-eligible' };
+            }),
+          ),
         activations: capabilityActivations,
         readCurrentConnections: connectionPrograms.reads.listCurrent,
         countWaitingConnectionRequests: connectionPrograms.requests.countWaiting,
@@ -1827,6 +1858,12 @@ export const productionDaemon = (
       registry,
       disclosureProfiles,
       capabilityActivations,
+      grantAuthorization: (request) =>
+        Effect.runPromise(
+          resource.read((context) =>
+            Effect.sync(() => decideAsOwner(context, { access, ...request })),
+          ),
+        ),
     });
     const { executionGeneration } = activated;
     if (executionGeneration === null) {
@@ -1922,12 +1959,16 @@ export const productionDaemon = (
             restoringUnit: operation.restoringUnit,
             blocker: operation.blocker,
           })),
-        ceremony: async (request) => {
+        ceremony: async (request, principal) => {
           await Effect.runPromise(refreshTrustedTime());
           return {
             kind: 'ceremony-result' as const,
             method: request.method,
-            payload: (await sessionsForAuthority.ceremony(request)).payload,
+            payload: (
+              await sessionsForAuthority.ceremony(
+                principal === undefined ? request : { ...request, caller: principal },
+              )
+            ).payload,
           };
         },
         describe: (operationId, principal) => {

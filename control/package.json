@@ -74,6 +74,10 @@
       "types": "./dist/identity/recovery/assembly.d.ts",
       "import": "./dist/identity/recovery/assembly.js"
     },
+    "./identity/owner/assembly": {
+      "types": "./dist/identity/owner/assembly.d.ts",
+      "import": "./dist/identity/owner/assembly.js"
+    },
     "./identity/operations": {
       "types": "./dist/identity/operations.d.ts",
       "import": "./dist/identity/operations.js"

@@ -61,6 +61,18 @@ Setup does this when it stops early or gets a signal:
 
 A command that needs a human session asks for your login passphrase, or reads it from `--secret-fd <fd>`, and logs in for that command. Sessions are bound to an in-memory client key and expire after ten minutes by default. A daemon restart invalidates them.
 
+The member who finishes setup becomes the installation's owner, and only the owner can grant authority. When doctor reports `owner_unresolved`, the member who should own the installation runs:
+
+```bash
+stendar owner select --code-fd 3
+```
+
+Open descriptor 3 on a file that holds one of your unused recovery codes, for example with `3< recovery-code.txt` in a POSIX shell. The command logs in with that member's passphrase, uses up that recovery code, and records them as the owner. Add `--member <id>` when the installation has more than one member.
+
+A member who is inactive or has no login passphrase can't log in, so the command fails at login before it selects anyone. It refuses with `owner-already-recorded` once an owner exists, `not-eligible` for a member outside the default workspace, `wrong-code` for a code that isn't one of the member's unused codes, `no-recovery-codes` for a member who has none, `not-approvals-administrator` for a member other than the one who manages approval routes, `approvals-administrator-missing` when no member holds the right to manage approval routes, `approvals-administrator-split` when that right and the active approval routes name different members, and `caller` when the request didn't come from the session that logged in.
+
+After a selection, this client logs in as the new owner by default. If the client can't save that login, the owner is still recorded: the result's `clientLogin` says why it wasn't saved, and running `stendar daemon stop`, then `stendar setup` again, stores the owner as this client's login. [Installation owner](/guides/troubleshooting/#installation-owner) explains when an installation has no owner.
+
 ## Issue and revoke a credential
 
 ```bash

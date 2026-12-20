@@ -10,11 +10,13 @@ import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
+import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const unused = () => Effect.die(new Error('registration runs no program'));
 
 const composition = () =>
   makeActionsOperationComposition({
+    grantAuthorization: ownerDecidesEveryGrant,
     owner: {
       read: unused,
       readSnapshot: unused,

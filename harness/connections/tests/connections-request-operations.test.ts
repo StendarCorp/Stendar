@@ -39,6 +39,7 @@ import {
   type SqliteTestDatabase,
 } from '../../../control/tests/support/sqlite-test-database.js';
 import { matching } from '../../../tests/matchers.js';
+import { ownerDecidesEveryGrant } from '../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const workspaceId = 'default';
@@ -210,6 +211,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
           published.set(entry.operationId, entry.contractDigest);
         }
         const dispatcher = makeOperationDispatcher({
+          grantAuthorization: ownerDecidesEveryGrant,
           registry,
           disclosureProfiles: Object.fromEntries(
             operations.map((definition) => [

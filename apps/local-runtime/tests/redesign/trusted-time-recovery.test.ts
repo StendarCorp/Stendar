@@ -313,6 +313,7 @@ describe('trusted time recovery', () => {
               recoverAuthenticator: () => Promise.resolve({ kind: 'rejected', reason: 'unused' }),
               readAuthenticatorRecoveryReceipt: () =>
                 Promise.resolve({ kind: 'rejected', reason: 'unused' }),
+              selectOwner: () => Promise.resolve({ kind: 'rejected', reason: 'unused' }),
             })({
               method: 'identity.authentication.begin',
               payload: {

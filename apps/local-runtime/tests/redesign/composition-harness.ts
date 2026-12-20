@@ -302,7 +302,7 @@ const signBytes = (message: Uint8Array, privateKey: KeyObject): Uint8Array =>
 
 const digest = (payload: Uint8Array): string => createHash('sha256').update(payload).digest('hex');
 
-const proofFor = (input: {
+export const proofFor = (input: {
   readonly privateKey: KeyObject;
   readonly session: { readonly runtimeInstanceId: string; readonly sessionId: string };
   readonly payload: Uint8Array;
