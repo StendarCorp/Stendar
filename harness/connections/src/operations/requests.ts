@@ -501,7 +501,12 @@ export const createEnrollmentRequestOperations = (dependencies: {
           }),
         ),
       );
-      if (output.kind === 'accepted' && !acceptsDeclineOf(input.requestId, output)) {
+      const parsed = enrollmentRequestDeclineContract.output.safeParse(output);
+      if (
+        parsed.success &&
+        parsed.data.kind === 'accepted' &&
+        !acceptsDeclineOf(input.requestId, parsed.data)
+      ) {
         throw new TypeError('the decline answer does not describe the declined request');
       }
       return output;
