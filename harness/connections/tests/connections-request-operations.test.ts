@@ -32,6 +32,7 @@ import {
   makeEnrollmentRequests,
   requestOperationScopeSources,
   type ConnectionsPersistenceAccess,
+  acceptsDeclineOf,
   type EnrollmentRequests,
   type RequestDecisionResult,
 } from '@stendar/connections/assembly';
@@ -1386,5 +1387,49 @@ describe('connections decline answers at the operation boundary', () => {
       },
       { requests: substitutingDecline(substitute) },
     );
+  });
+});
+
+describe('acceptsDeclineOf', () => {
+  const askedId = `cer_${'a'.repeat(32)}`;
+  const otherId = `cer_${'b'.repeat(32)}`;
+  const answer = {
+    record: { recordId: askedId },
+    version: { value: 2 },
+    request: { requestId: askedId, state: 'declined', version: 2 },
+  };
+
+  it('accepts an answer whose record, request, state, and version all describe the asked decline', () => {
+    expect(acceptsDeclineOf(askedId, answer)).toBe(true);
+  });
+
+  it.each([
+    { name: 'the record names another request', change: { record: { recordId: otherId } } },
+    {
+      name: 'the request is another request',
+      change: { request: { ...answer.request, requestId: otherId } },
+    },
+    {
+      name: 'record and request both name another request',
+      change: {
+        record: { recordId: otherId },
+        request: { ...answer.request, requestId: otherId },
+      },
+    },
+    {
+      name: 'the request is pending',
+      change: { request: { ...answer.request, state: 'pending' } },
+    },
+    {
+      name: 'the request is withdrawn',
+      change: { request: { ...answer.request, state: 'withdrawn' } },
+    },
+    { name: 'the answer version is not the request version', change: { version: { value: 3 } } },
+    {
+      name: 'the request version is not the answer version',
+      change: { request: { ...answer.request, version: 1 } },
+    },
+  ])('refuses an answer where $name', ({ change }) => {
+    expect(acceptsDeclineOf(askedId, { ...answer, ...change })).toBe(false);
   });
 });

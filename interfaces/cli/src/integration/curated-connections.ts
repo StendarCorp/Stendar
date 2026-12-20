@@ -1,4 +1,5 @@
 import {
+  acceptsDeclineOf,
   connectionDisconnectContract,
   connectionListContract,
   connectionObserveContract,
@@ -1103,15 +1104,8 @@ const reportDecline = (runtime: CommandRuntime, requestId: string, answer: unkno
   if (response.kind === 'reported') return response.exitCode;
   const result = response.output;
   if (result.kind === 'rejected') return refusedByContract(runtime, operations.decline, result);
+  if (!acceptsDeclineOf(requestId, result)) return malformed(runtime);
   const { record: reference, version, request, replayed } = result;
-  if (
-    request.state !== 'declined' ||
-    request.requestId !== requestId ||
-    reference.recordId !== requestId ||
-    version.value !== request.version
-  ) {
-    return malformed(runtime);
-  }
   output(runtime, { kind: 'declined', record: reference, version, request, replayed });
   return contractExitCode(operations.decline, result);
 };
