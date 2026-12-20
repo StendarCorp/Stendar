@@ -299,8 +299,6 @@ export const HumanSessionPrincipalContextSchema = z
 
 export const OsAccountUidSchema = z.number().int().min(1).max(4_294_967_294);
 
-// Set only by the dispatcher, for an operation that declares an owner view,
-// when the owner associated this agent credential and the association covers it.
 export const OwnerRepresentationSchema = z
   .object({
     kind: z.literal('owner-association'),

@@ -947,8 +947,6 @@ const actionCaller = (principal: VerifiedPrincipalContext): ActionCaller =>
           credentialId: principal.credentialId,
           revocationVersion: principal.revocationVersion,
         },
-        // Only the dispatcher sets this, on a read that declares an owner view,
-        // for an agent credential the owner associated.
         seesWorkspace: principal.representing !== undefined,
       };
 

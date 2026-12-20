@@ -23,11 +23,6 @@ import {
   revokeCredentialAssociation,
 } from './credential-associations.js';
 
-// What this release permits: the owner associates an agent credential with
-// limited access. The association lets the credential read for the owner on the
-// operations that declare an owner view, within the association's scopes and
-// the credential's own, until it expires or is revoked. It never lets the
-// credential make an owner decision, so it never grants.
 export const CREDENTIAL_ASSOCIATION_PRESENCE_MILLISECONDS = OWNER_SELECTION_PRESENCE_MILLISECONDS;
 
 export interface OwnerViewOperation {
@@ -423,12 +418,6 @@ export const revokeOwnerCredentialAssociation = (
   return { kind: 'revoked', association: viewOf(context, { ...input, association }) };
 };
 
-// Decides whether an agent credential reads for the owner on one operation that
-// declares an owner view. It reads for the owner only while the owner is
-// confirmed, the association is live and unexpired, the credential is live at
-// the revocation version it was verified at, and the association's scopes and
-// the credential's own both cover the operation. Each read for the owner is
-// audited with the association as the actor, naming no person.
 export const resolveOwnerRepresentation = (
   context: TransactionContext,
   input: {

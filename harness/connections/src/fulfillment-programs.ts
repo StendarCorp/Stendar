@@ -638,11 +638,6 @@ export const makeFulfillment = (dependencies: {
       'best_effort',
     );
 
-  // The owner decision that admitted the fulfillment is confirmed again in the
-  // write that commits the connection, because verification runs outside any
-  // transaction and the owner can change meanwhile. A withdrawn decision ends
-  // the attempt like an outage, leaving no connection and no imported key, and
-  // then fails the operation so the dispatcher answers with the owner refusal.
   const commitVerified = (
     attempt: Attempt,
     intent: ImportIntent,

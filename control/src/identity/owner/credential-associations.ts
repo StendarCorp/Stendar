@@ -5,11 +5,6 @@ import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 
-// A credential association lets a credential represent a principal. The table
-// is the general model: it can hold an unrestricted association and other
-// credential kinds later. Which kinds and access a release permits is policy in
-// code, so a later policy needs no table rebuild. Rows are never deleted, a
-// revocation is final, and an update can only narrow the scopes or the expiry.
 export const CREDENTIAL_ASSOCIATION_FACT_ID = 'identity.credential-associations' as const;
 export const CREDENTIAL_ASSOCIATION_TABLE = 'stendar_identity_credential_associations';
 export const CREDENTIAL_ASSOCIATION_ACCESS = ['limited', 'unrestricted'] as const;

@@ -143,8 +143,6 @@ const nonHuman = (
   });
 
 const human = humanIn(workspaceId, 'human-1', 'session-621');
-// Only the installation's owner can grant a connection, so the connections that
-// another workspace holds are made by the owner's session in that workspace.
 const ownerInOtherWorkspace = humanIn(otherWorkspaceId, 'human-1', 'session-621-other');
 const otherHuman = humanIn(workspaceId, 'human-3', 'session-621-third');
 const agent = nonHuman('agent', 'agent-1', [requestScope, readScope]);

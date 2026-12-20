@@ -44,8 +44,6 @@ const lastJson = (stdout: string): unknown => JSON.parse(stdout.trim().split('\n
 const commandEvidence = (result: CommandOutput): string =>
   JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr });
 
-// An agent reads the owner's view when it sees a record that names neither its
-// own credential nor any credential, such as the member's enrollment.
 export const ownerViewFailures = (
   records: readonly AuditRecord[],
   credentialId: string,
@@ -59,8 +57,6 @@ export const ownViewFailures = (records: readonly AuditRecord[], credentialId: s
     ? []
     : [`credential ${credentialId} read a record that is not its own`];
 
-// Each read made for the owner names the association as the actor, never the
-// agent or a member, and names the credential it was made with.
 export const attributionFailures = (
   records: readonly AuditRecord[],
   input: {

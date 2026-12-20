@@ -154,7 +154,6 @@ export const registerOwnerAssociationsCommands = (
   );
 };
 
-// Restrict and revoke name the version they change, read from the list first.
 const changeListed = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,

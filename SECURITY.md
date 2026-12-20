@@ -245,6 +245,12 @@ Stendar makes a best-effort attempt to zero the in-memory copies that its own co
 
 The installation lineage and trusted-time records detect the state transitions they explicitly cover. They do not guarantee detection after total state erasure or arbitrary rollback of every installation file.
 
+## Installation owner decisions
+
+Only the installation owner can grant authority. The dispatcher reads the owner decision before a grant runs, and the grant's own program reads it again inside the write that commits it, so a change to the owner or the owner's authority in between commits nothing. Connection fulfillment reads it again after the provider verifies the key, because that check runs outside any transaction. When a grant fails and the decision no longer holds, the dispatcher answers with the owner refusal.
+
+The owner can associate an agent credential with themselves. The association lets that credential read the owner's view on the operations that declare one, within the association's scopes and the credential's own, until it expires or is revoked. Only the dispatcher sets the owner view, and it drops one that arrives with a request. If the association can't be checked, the read is refused rather than answered in the agent's own view. An association never makes an owner decision, so it never grants. The association table keeps every row, lets an update only narrow the scopes or the expiry, and keeps a revocation final, whoever writes to it.
+
 ## Execution posture separation
 
 Every plan, attempt, books fact, and audit record produced through the deterministic venue carries the `verification_fixture` posture. A fixture result cannot satisfy a live or paper dependency. The shipped beta accepts `live_rail` connections and has no user-facing paper trading mode.

@@ -1038,9 +1038,6 @@ export type GrantAuthorization = (request: {
 
 export type GrantEvidence = OperationGrantEvidence;
 
-// Answers whether the owner associated this agent credential for one operation
-// that declares an owner view. A throw refuses the read: the agent never falls
-// back to its own view when the association can't be checked.
 export type OwnerRepresentationCheck = (request: {
   readonly principal: NonHumanCredentialPrincipalContext;
   readonly operationId: string;

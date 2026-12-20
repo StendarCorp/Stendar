@@ -72,8 +72,6 @@ const historyRowSchema = z.object({
   definition_checksum: z.string(),
 });
 
-// The owner units and every unit appended after them, in order. The fixture
-// rewinds the installation to the state from before the owner units.
 const ownerAndLaterUnits = [
   ...OWNER_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
@@ -271,8 +269,6 @@ const emergencyListSchema = z.object({
   restrictions: z.array(z.object({ scopeKey: z.string() }).loose()),
 });
 
-// The global emergency stop placed before the upgrade stays in place through
-// every upgrade case, and only an owner can lift it.
 async function globalStop(
   context: ScenarioContext,
   name: string,

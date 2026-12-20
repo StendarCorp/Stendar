@@ -143,11 +143,7 @@ export const OperationAccessSchema = z
       .max(8)
       .refine((names) => new Set(names).size === names.length)
       .optional(),
-    // An operation that changes nothing it grants can still be the owner's
-    // alone, such as inspecting or narrowing what the owner shared.
     ownerDecision: z.literal('required').optional(),
-    // A scoped read that gives a member the workspace and an agent only its own
-    // records. An agent credential the owner associated reads the owner's view.
     ownerView: z.literal('workspace').optional(),
   })
   .strict();

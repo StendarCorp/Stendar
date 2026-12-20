@@ -46,8 +46,6 @@ type Dependencies = {
   readonly ownerViewOperations: () => readonly OwnerViewOperation[];
 };
 
-// Runs one owner program in a write with the trusted time read in it. When the
-// clock is uncertain nothing is written and the clock is reported.
 const inTrustedWrite = <A>(
   dependencies: Dependencies,
   program: (
