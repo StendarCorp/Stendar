@@ -95,9 +95,11 @@ function patternArgvIndex(
 ): number | undefined {
   const parent = pattern.parent;
   if (!parent || depth > aliasDepth) return undefined;
+  if (parent.type === 'AssignmentPattern' && parent.left === pattern)
+    return patternArgvIndex(parent, sourceCode, depth + 1);
   if (parent.type === 'VariableDeclarator' && parent.id === pattern)
     return argvIndexOfFirstElement(parent.init, sourceCode, depth + 1);
-  if (parent.type === 'AssignmentExpression' && parent.left === pattern)
+  if (parent.type === 'AssignmentExpression' && parent.left === pattern && parent.operator === '=')
     return argvIndexOfFirstElement(parent.right, sourceCode, depth + 1);
   if (
     parent.type === 'Property' &&
@@ -110,19 +112,32 @@ function patternArgvIndex(
   return undefined;
 }
 
-function destructuredArgvIndex(
+function targetArgvIndex(target: Node, sourceCode: SourceCode, depth: number): number | undefined {
+  const parent = target.parent;
+  if (!parent || depth > aliasDepth) return undefined;
+  if (parent.type === 'AssignmentPattern' && parent.left === target)
+    return targetArgvIndex(parent, sourceCode, depth + 1);
+  if (parent.type !== 'RestElement') return patternArgvIndex(target, sourceCode, depth);
+  if (parent.parent?.type !== 'ArrayPattern') return undefined;
+  const position = parent.parent.elements.findIndex((element) => element === parent);
+  const offset = patternArgvIndex(parent.parent, sourceCode, depth);
+  return offset === undefined ? undefined : offset + position;
+}
+
+function writtenArgvIndex(
   node: NodeOf<'Identifier'>,
   sourceCode: SourceCode,
   depth: number,
 ): number | undefined {
-  const definition = binding(node, sourceCode)?.defs[0];
-  if (definition?.type !== 'Variable') return undefined;
-  const parent = definition.name.parent;
-  if (parent?.type === 'Property') return patternArgvIndex(definition.name, sourceCode, depth);
-  if (parent?.type !== 'RestElement' || parent.parent?.type !== 'ArrayPattern') return undefined;
-  const position = parent.parent.elements.findIndex((element) => element === parent);
-  const offset = patternArgvIndex(parent.parent, sourceCode, depth);
-  return offset === undefined ? undefined : offset + position;
+  const variable = binding(node, sourceCode);
+  if (variable?.defs[0]?.type !== 'Variable') return undefined;
+  const writes = variable.references.filter((reference) => reference.isWrite());
+  if (writes.length === 0) return undefined;
+  const offsets = new Set(
+    writes.map((reference) => targetArgvIndex(reference.identifier, sourceCode, depth + 1)),
+  );
+  const [offset] = offsets;
+  return offsets.size === 1 ? offset : undefined;
 }
 
 function argvIndexOfFirstElement(
@@ -138,9 +153,7 @@ function argvIndexOfFirstElement(
       : undefined;
   if (current.type === 'Identifier') {
     if (importFromProcess(current, sourceCode) === 'argv') return 0;
-    const destructured = destructuredArgvIndex(current, sourceCode, depth + 1);
-    if (destructured !== undefined) return destructured;
-    return argvIndexOfFirstElement(constInit(current, sourceCode), sourceCode, depth + 1);
+    return writtenArgvIndex(current, sourceCode, depth + 1);
   }
   if (current.type !== 'CallExpression') return undefined;
   const callee = unwrapped(current.callee);
