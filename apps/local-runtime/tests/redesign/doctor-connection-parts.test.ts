@@ -408,6 +408,7 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
               readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
               readEnrollmentState: () =>
                 Effect.die(new Error('the connection parts read no enrollment')),
+              readOwnership: () => Effect.succeed({ kind: 'not-enrolled' as const }),
               activations: [],
               readCurrentConnections: reads.listCurrent,
               countWaitingConnectionRequests: requests.countWaiting,
@@ -933,6 +934,7 @@ describe('doctor connection requests that wait on the human', () => {
           systemInstall: true,
           readAgentCardApprovals: cards.listAgentCardApprovalsAt,
           readEnrollmentState: () => Effect.succeed({ kind: 'initialized' }),
+          readOwnership: () => Effect.succeed({ kind: 'not-enrolled' as const }),
           activations: [],
           readCurrentConnections: () => Effect.succeed([]),
           countWaitingConnectionRequests: countWaiting,

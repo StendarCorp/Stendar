@@ -452,6 +452,7 @@ const withEnrollmentOwner = async (
               systemInstall: false,
               readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
               readEnrollmentState: () => service.readState(),
+              readOwnership: () => Effect.succeed({ kind: 'not-enrolled' as const }),
               activations: [],
               readCurrentConnections: () => Effect.succeed([]),
               countWaitingConnectionRequests: () => Effect.succeed(0),

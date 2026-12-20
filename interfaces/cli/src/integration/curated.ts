@@ -12,6 +12,7 @@ import {
   AUTHENTICATOR_RECOVERY_OPERATION,
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
   DECISION_CHALLENGE_BEGIN_METHOD,
+  OWNER_SELECT_METHOD,
 } from '@stendar/control/identity';
 import {
   ROUTE_REPLACE_OPERATION,
@@ -87,7 +88,7 @@ import {
   type LostAnswerAdvice,
   type LostCreate,
 } from './outcome-unknown.js';
-import { readValidatedStoredHumanId } from './enrolled-human.js';
+import { readValidatedStoredHumanId, rememberSelectedOwner } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
 import { unreadableProfileRecordText, type AgentCredentialName } from '@stendar/control/lifecycle';
 import {
@@ -101,6 +102,7 @@ import {
   refusedSystemCommand,
 } from './system-install.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
+import { selectOwner } from './owner-select.js';
 import {
   answersLiveness,
   reportRecordedDaemonRun,
@@ -458,6 +460,7 @@ export const connectCuratedRuntime = (
   secretFd: number | undefined,
   automation: boolean,
   gate: MarkerGate,
+  namedMember?: string,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -465,10 +468,10 @@ export const connectCuratedRuntime = (
       return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
     }
     const stored = readValidatedStoredHumanId(endpoint);
-    if (stored.kind !== 'present' || stored.record.humanId === undefined) {
+    const humanId = namedMember ?? (stored.kind === 'present' ? stored.record.humanId : undefined);
+    if (humanId === undefined) {
       return yield* Effect.fail(new CuratedLoginRejected('enrolled human unavailable'));
     }
-    const humanId = stored.record.humanId;
     const challenge = yield* beginHumanAuthentication({
       endpoint,
       key,
@@ -915,6 +918,8 @@ const reportCuratedFailure = (runtime: IntegrationRuntime, cause: Cause.Cause<un
         idempotencyKey: undefined,
       });
 };
+
+const ownerSelectionCheck: LostAnswerAdvice = { kind: 'check-state', check: 'stendar doctor' };
 
 const lostRecoveryCheck = (input: {
   readonly human: string;
@@ -1522,6 +1527,117 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       );
     });
   registerAuditCommands(program, bind, () => auditExportDirectoryOf(runtime));
+  program
+    .command('owner')
+    .description('Manage the installation owner')
+    .command('select')
+    .description(
+      'Make yourself the owner of an installation whose owner is unresolved, with a fresh login and one of your recovery codes',
+    )
+    .option('--code-fd <fd>')
+    .option('--member <id>')
+    .option('--secret-fd <fd>')
+    .addOption(automationOption())
+    .action(async (options) => {
+      const source = record(options) ?? {};
+      const secretText = text(source.secretFd);
+      const secretFd = descriptor(secretText);
+      if (secretText !== undefined && secretFd === undefined) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          '--secret-fd must be a file descriptor number.',
+        );
+        return;
+      }
+      const codeFd = descriptor(text(source.codeFd));
+      if (codeFd === undefined) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          'Owner selection reads one of your recovery codes from --code-fd.',
+        );
+        return;
+      }
+      const codeBuffer = runtime.readFileDescriptor({ fd: codeFd, limit: 256 });
+      const code = canonicalRecoveryCode(codeBuffer.toString('utf8').trim());
+      codeBuffer.fill(0);
+      if (code === undefined) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          'The recovery code is not in the form `stendar recovery-codes` shows.',
+        );
+        return;
+      }
+      await runCurated(
+        withProcessSessionKey((key) =>
+          Effect.gen(function* () {
+            const connection = yield* connectCuratedRuntime(
+              runtime,
+              key,
+              secretFd,
+              automationRequested(options),
+              markerGate(),
+              text(source.member),
+            );
+            const endpoint = locateInstallationEndpoint({
+              platform: runtime.platform,
+              env: runtime.env,
+            });
+            if (endpoint.kind !== 'located') {
+              return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
+            }
+            return yield* selectOwner(runtime, {
+              session: connection.session,
+              sessionProof: connection.sessionProof,
+              code,
+              rememberOwner: (ownerId) => rememberSelectedOwner(endpoint, ownerId),
+              ceremony: async (body) => {
+                const sent = beginChange({ operationId: OWNER_SELECT_METHOD }, ({ unknown }) => {
+                  reportOutcomeUnknownFailure(runtime, {
+                    requestId: generatedRequestId(),
+                    unknown,
+                    advice: ownerSelectionCheck,
+                  });
+                });
+                return (
+                  await openInstallationClient(
+                    endpoint,
+                    humanSessionCredential({
+                      key,
+                      runtimeInstanceId: connection.session.runtimeInstanceId,
+                      sessionId: connection.session.sessionId,
+                      method: body.method,
+                      body,
+                      requestId: `owner-select-envelope-${randomBytes(12).toString('hex')}`,
+                    }),
+                  )
+                    .ceremony(body)
+                    .catch((cause: unknown) => {
+                      throw sent.lostAfter(cause) ?? cause;
+                    })
+                    .finally(() => sent.answered())
+                ).payload;
+              },
+            }).pipe(
+              Effect.catchIf(
+                (cause): cause is InvocationOutcomeUnknown =>
+                  cause instanceof InvocationOutcomeUnknown,
+                (unknown) =>
+                  Effect.sync(() =>
+                    reportOutcomeUnknownFailure(runtime, {
+                      requestId: generatedRequestId(),
+                      unknown,
+                      advice: ownerSelectionCheck,
+                    }),
+                  ),
+              ),
+            );
+          }).pipe(Effect.scoped),
+        ),
+      );
+    });
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
     connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, (key, secretFd, automation) =>

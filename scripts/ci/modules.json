@@ -895,6 +895,7 @@
         "control/tests/decimal-contracts.test.ts",
         "control/tests/decimal-properties.test.ts",
         "control/tests/support/json-values.ts",
+        "control/tests/support/owner-decision.ts",
         "control/tests/canonical-json-properties.test.ts",
         "control/tests/valuation.test.ts",
         "control/tests/dispatcher-secret-input.test.ts",
