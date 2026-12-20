@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   makeOperationDispatcher,
   type GrantAuthorization,
+  type OwnerRepresentationCheck,
   makeOperationRegistry,
   type DisclosureProfileBuilder,
   type OperationDispatcher,
@@ -954,6 +955,7 @@ export interface ActionsOperationComposition {
 export const makeActionsOperationComposition = (
   dependencies: ActionsOperationDependencies & {
     readonly grantAuthorization?: GrantAuthorization;
+    readonly ownerRepresentation?: OwnerRepresentationCheck;
   },
 ): ActionsOperationComposition => {
   const publishedDigests = new Map<RecoverableOperation, string>();
@@ -987,6 +989,9 @@ export const makeActionsOperationComposition = (
     ...(dependencies.grantAuthorization === undefined
       ? {}
       : { grantAuthorization: dependencies.grantAuthorization }),
+    ...(dependencies.ownerRepresentation === undefined
+      ? {}
+      : { ownerRepresentation: dependencies.ownerRepresentation }),
   });
   const recover: ActionsOperationComposition['recover'] = (caller, operationId, idempotencyKey) =>
     Effect.gen(function* () {

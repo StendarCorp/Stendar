@@ -73,6 +73,13 @@ import {
 import { matching } from '../../tests/matchers.js';
 import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
 import { ownerDecidesEveryGrant } from './support/owner-decision.js';
+import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
+import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
+import {
+  createCredentialAssociation,
+  revokeOwnerCredentialAssociation,
+} from '@stendar/control/identity/owner/credential-association-programs';
+import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -970,6 +977,159 @@ describe('actions operation composition over SQLite', () => {
         kind: 'visible',
         action: own.output.action,
       });
+    });
+  });
+
+  it("lets the owner's associated agent credential list and read every agent's action in the workspace, audited as the association, leaves an unrelated credential its own view, and returns the associated one to its own view once revoked", async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      await allowVenueAccountOne(harness);
+      const credentialFor = (letter: string) => `ncr_${letter.repeat(32)}`;
+      const readerFor = (principalId: string, letter: string) =>
+        NonHumanCredentialPrincipalContextSchema.parse({
+          kind: 'non-human-credential',
+          principalId,
+          principalKind: 'agent',
+          credentialId: credentialFor(letter),
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          revocationVersion: 1,
+          workspaceId: 'default',
+          scopes: ['actions:read'],
+        });
+      const associated = readerFor('agent-reader', 'c');
+      const unrelated = readerFor('agent-other', 'd');
+      await harness.write((context) => {
+        for (const definition of CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS) {
+          harness.access.execute(context, definition.createStatement);
+        }
+        for (const [principalId, letter] of [
+          ['agent-reader', 'c'],
+          ['agent-other', 'd'],
+        ] as const) {
+          harness.access.execute(
+            context,
+            "INSERT INTO stendar_identity_non_human_principals (id, kind, display_name, deciding_human_id, decision_reference, created_at, revocation_version, workspace_id) VALUES (?, 'agent', 'Reader', ?, 'decision-seeded', ?, 1, 'default')",
+            [principalId, enrolledHuman, iso(financialStart)],
+          );
+          harness.access.execute(
+            context,
+            'INSERT INTO stendar_identity_credentials (id, principal_id, verifier, scopes_json, expires_at, issued_at, revocation_version, revoked_at) VALUES (?, ?, zeroblob(32), ?, ?, ?, 1, NULL)',
+            [
+              credentialFor(letter),
+              principalId,
+              JSON.stringify(['actions:read']),
+              '2027-01-01T00:00:00.000Z',
+              iso(financialStart),
+            ],
+          );
+        }
+      });
+      const ownerViewOperations = [
+        { operationId: 'action.list', requiredScopes: ['actions:read'] },
+        { operationId: 'action.read', requiredScopes: ['actions:read'] },
+      ];
+      const audit = makeAuditPersistence({ resource: harness.resource, access: harness.access });
+      const appendAudit = (
+        context: TransactionContext,
+        record: Parameters<typeof appendAuditRecord>[1]['record'],
+      ) => {
+        appendAuditRecord(context, { persistence: audit, record });
+      };
+      const at = () => ({
+        milliseconds: harness.readings.wallClockMilliseconds,
+        recordedAt: iso(harness.readings.wallClockMilliseconds),
+      });
+      const ownerNow = HumanSessionPrincipalContextSchema.parse({
+        ...human,
+        authenticatedAt: iso(harness.readings.wallClockMilliseconds),
+      });
+      const association = await harness.write((context) =>
+        createCredentialAssociation(context, {
+          access: harness.access,
+          grant: {
+            principal: ownerNow,
+            operationId: 'identity.owner.association.create',
+            inputDigest: 'a'.repeat(64),
+          },
+          appendAudit,
+          now: at(),
+          credentialId: associated.kind === 'non-human-credential' ? associated.credentialId : '',
+          scopes: ['actions:read'],
+          expiresAt: iso(harness.readings.wallClockMilliseconds + 3_600_000),
+          ownerViewOperations,
+        }),
+      );
+      if (association.kind !== 'created') throw new Error(`expected an association`);
+      const composition = makeActionsOperationComposition({
+        grantAuthorization: ownerDecidesEveryGrant,
+        ownerRepresentation: makeOwnerCredentialAssociations({
+          resource: harness.resource,
+          access: harness.access,
+          clock: harness.clock,
+          ownerViewOperations: () => ownerViewOperations,
+        }).representation,
+        owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
+        acceptProposal: makeProposalAcceptance({
+          ...coordination(harness),
+          materialBuilders: { exchange: exchangeMaterial },
+          runtimeInstanceId: runtime,
+        }).acceptProposal,
+        requestCancellation: makeCancellation(coordination(harness)).requestCancellation,
+        withdrawProposal: makeCancellation(coordination(harness)).withdrawProposal,
+        restartHold: makeRestartHoldPrograms(coordination(harness)),
+        now: () => harness.readings.wallClockMilliseconds,
+      });
+      const first = await proposed(harness, composition, agentA, orders.routed, 'proposal-a');
+      const second = await proposed(harness, composition, agentB, orders.routed, 'proposal-b');
+      const listedIds = async (reader: VerifiedPrincipalContext) => {
+        const listed = await invoke(composition, reader, actionListContract, {});
+        if (listed.kind !== 'listed') throw new Error(`expected a list, got ${listed.kind}`);
+        return listed.actions.map((action) => action.id).sort();
+      };
+      const usedRecords = () =>
+        harness.query(
+          "SELECT actor_id, subject_credential_ids_json FROM stendar_audit_records WHERE event_type = 'identity.owner.association.used' ORDER BY ordinal",
+        );
+
+      expect(await listedIds(associated)).toEqual([first.actionId, second.actionId].sort());
+      expect(
+        await invoke(composition, associated, actionReadContract, { actionId: second.actionId }),
+      ).toEqual({ kind: 'visible', action: second.output.action });
+      expect(await listedIds(unrelated)).toEqual([]);
+      expect(
+        await invoke(composition, unrelated, actionReadContract, { actionId: first.actionId }),
+      ).toEqual({ kind: 'unknown' });
+      expect(await usedRecords()).toEqual([
+        {
+          actor_id: association.association.associationId,
+          subject_credential_ids_json: JSON.stringify([credentialFor('c')]),
+        },
+        {
+          actor_id: association.association.associationId,
+          subject_credential_ids_json: JSON.stringify([credentialFor('c')]),
+        },
+      ]);
+
+      await harness.write((context) =>
+        revokeOwnerCredentialAssociation(context, {
+          access: harness.access,
+          grant: {
+            principal: ownerNow,
+            operationId: 'identity.owner.association.revoke',
+            inputDigest: 'a'.repeat(64),
+          },
+          appendAudit,
+          now: at(),
+          associationId: association.association.associationId,
+          expectedVersion: 1,
+          ownerViewOperations,
+        }),
+      );
+      expect(await listedIds(associated)).toEqual([]);
+      expect(
+        await invoke(composition, associated, actionReadContract, { actionId: second.actionId }),
+      ).toEqual({ kind: 'unknown' });
+      expect(await usedRecords()).toHaveLength(2);
     });
   });
 
