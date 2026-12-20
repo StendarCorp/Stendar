@@ -99,7 +99,7 @@ The value of an order in money. `quoteNotional` sizes an order in the quote asse
 
 ## Owner
 
-The member who owns the installation. Setup records the member who finishes it, and only the owner can grant authority, such as accepting a control-change request or setting an approval route. An installation from before owners were recorded gets its owner on upgrade when the choice is certain, and otherwise reports it in [Troubleshooting](/guides/troubleshooting/#installation-owner) until a member selects themselves with `stendar owner select` and one of their recovery codes.
+The member who owns the installation. Setup records the member who finishes it, and only the owner can grant authority, such as accepting a control-change request or setting an approval route. An installation from before owners were recorded gets its owner on upgrade when the choice is certain, and otherwise reports it in [Troubleshooting](/guides/troubleshooting/#installation-owner) until a member selects themselves with `stendar owner select` and one of their recovery codes, or the daemon's selection proof when they have none.
 
 ## Paired phone
 

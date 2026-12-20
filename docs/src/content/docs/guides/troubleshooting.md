@@ -277,11 +277,11 @@ Doctor reports every refused login as `login_refused`. If no terminal was availa
 
 ### Installation owner
 
-| Cause               | Needs action | Next step                                                                  | Needs a secret |
-| ------------------- | ------------ | -------------------------------------------------------------------------- | -------------- |
-| `owner_confirmed`   | No           | None                                                                       | No             |
-| `owner_unresolved`  | Yes          | Run `stendar owner select --code-fd <fd>` with one of your recovery codes. | Yes            |
-| `owner_unreachable` | Yes          | Run `stendar support-bundle <file>` and ask for support.                   | No             |
+| Cause               | Needs action | Next step                                                                                                | Needs a secret |
+| ------------------- | ------------ | -------------------------------------------------------------------------------------------------------- | -------------- |
+| `owner_confirmed`   | No           | None                                                                                                     | No             |
+| `owner_unresolved`  | Yes          | Run `stendar owner select --code-fd <fd>` with one of your recovery codes, or `--state-proof` with none. | Yes            |
+| `owner_unreachable` | Yes          | Run `stendar support-bundle <file>` and ask for support.                                                 | No             |
 
 Setup records the member who finishes it as the installation's owner. Only the owner can grant authority, such as accepting a control-change request, setting an approval route or resuming after an emergency stop. Each of those operations checks, when it runs, that you are logged in as the owner with the passphrase recorded for the owner.
 
@@ -291,7 +291,9 @@ Doctor reports `owner_unreachable` instead when selection can't resolve ownershi
 
 To resolve it, the member who should own the installation runs `stendar owner select --code-fd <fd>`, adding `--member <id>` when the installation has more than one member. The command logs in with that member's own passphrase and reads one of their unused recovery codes from the descriptor. It accepts the selection only within two minutes of that login, uses up the code, and records the selection in the audit log. It names only the member who logs in and works only while no owner is recorded.
 
-Only the approvals administrator can be selected: the one active member who holds the right to manage approval routes, provided every active approval route, global or for one category, names that member. An installation with no active route yet counts, because setup gives its member that right without setting a route. Otherwise the owner couldn't accept the requests routed to someone else, nor move the route. A member with no recovery codes can't select themselves, and recovers the installation directly instead: set it up again on a fresh state directory, or ask for support with a [support bundle](#write-a-support-bundle). Doctor never picks an owner by order, name, client or operating-system account. Only a passphrase login sees this part.
+A member with no unused recovery codes runs `stendar owner select --state-proof` instead, as the operating-system account that runs Stendar. While ownership is unresolved, the daemon writes a one-time selection proof to `owner-selection-proof` in its state directory, readable only by that account, when it starts or when `stendar doctor` runs. The command reads the proof from there and sends it with the same fresh login, within two minutes. The daemon accepts it only from a member with no unused recovery codes, and removes it once it's used and once ownership resolves. The audit log records that the selection used the proof, but never the proof itself, and neither the daemon nor the command logs or prints it.
+
+Only the approvals administrator can be selected: the one active member who holds the right to manage approval routes, provided every active approval route, global or for one category, names that member. An installation with no active route yet counts, because setup gives its member that right without setting a route. Otherwise the owner couldn't accept the requests routed to someone else, nor move the route. When nobody can be selected, recover the installation directly instead: set it up again on a fresh state directory, or ask for support with a [support bundle](#write-a-support-bundle). Doctor never picks an owner by order, name, client or operating-system account. Only a passphrase login sees this part.
 
 ### Capability families
 

@@ -4,7 +4,13 @@ import { Clock, Effect } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { OWNER_SELECT_METHOD, ownerSelectionPayload } from '@stendar/control/identity';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import {
+  OWNER_SELECT_METHOD,
+  OWNER_SELECTION_PROOF_FILE,
+  ownerSelectionPayload,
+  ownerSelectionProofDigest,
+} from '@stendar/control/identity';
 import { interpretRouteSelector } from '@stendar/control/authority';
 import { DOCTOR_READ_OPERATION } from '@stendar/control/doctor';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
@@ -103,16 +109,13 @@ interface SignedSelection {
   readonly envelope?: Human;
 }
 
-const selectOwner = async (
+const sendSelection = async (
   daemon: Parameters<typeof invokeOperation>[0],
   human: Human,
-  code = unknownCode,
-  signed: SignedSelection = {},
+  sender: Human,
+  payload: Uint8Array,
+  secret: { readonly code: string } | { readonly stateProof: string },
 ) => {
-  const payload = ownerSelectionPayload({
-    memberId: signed.memberId ?? human.humanId,
-    recoveryCodeDigest: authenticatorRecoveryCommitment(signed.code ?? code),
-  });
   const proof = proofFor({
     privateKey: human.privateKey,
     session: human.session,
@@ -130,10 +133,9 @@ const selectOwner = async (
         methodId: use.kind === 'method' ? use.methodId : '',
         signature: Buffer.from(signature).toString('base64url'),
       },
-      code,
+      ...secret,
     },
   } as const;
-  const sender = signed.envelope ?? human;
   const answer = await authedClient(
     daemon,
     sender.privateKey,
@@ -143,6 +145,39 @@ const selectOwner = async (
   ).ceremony(body);
   return recordOf(answer.payload);
 };
+
+const selectOwner = async (
+  daemon: Parameters<typeof invokeOperation>[0],
+  human: Human,
+  code = unknownCode,
+  signed: SignedSelection = {},
+) =>
+  sendSelection(
+    daemon,
+    human,
+    signed.envelope ?? human,
+    ownerSelectionPayload({
+      memberId: signed.memberId ?? human.humanId,
+      recoveryCodeDigest: authenticatorRecoveryCommitment(signed.code ?? code),
+    }),
+    { code },
+  );
+
+const selectOwnerWithProof = async (
+  daemon: Parameters<typeof invokeOperation>[0],
+  human: Human,
+  proof: string,
+) =>
+  sendSelection(
+    daemon,
+    human,
+    human,
+    ownerSelectionPayload({
+      memberId: human.humanId,
+      stateProofDigest: ownerSelectionProofDigest(proof),
+    }),
+    { stateProof: proof },
+  );
 
 const recoveryCode = (seed: number): string =>
   Array.from(
@@ -764,6 +799,68 @@ describe('installation owner', () => {
         "SELECT COUNT(*) AS count FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
       )[0]?.count,
     ).toBe(1);
+    await restarted.stop();
+  }, 240_000);
+
+  it('lets the approvals administrator with no unused recovery codes select themselves with the owner-only selection proof the daemon writes, which is refused while codes remain or when wrong, consumed on use, never recorded, and not reissued once ownership resolves', async () => {
+    const layout = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name' },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_second', routes: {} }),
+    );
+    const codes = [0, 1].map(recoveryCode);
+    seedRecoveryCodes(layout, 'hum_second', codes);
+    const proofPath = path.join(layout.stateDirectory, OWNER_SELECTION_PROOF_FILE);
+    const daemon = await startSettledDaemon(layout);
+    expect(statSync(proofPath).mode & 0o777).toBe(0o600);
+    const proof = readFileSync(proofPath, 'utf8').trim();
+    expect(proof.length).toBeGreaterThan(40);
+    const first = await loginHuman(daemon, 'hum_first');
+    const second = await loginHuman(daemon, 'hum_second');
+
+    expect(await selectOwnerWithProof(daemon, second, proof)).toEqual({
+      kind: 'rejected',
+      reason: 'recovery-codes-exist',
+    });
+    expect(await selectOwnerWithProof(daemon, first, proof)).toEqual({
+      kind: 'rejected',
+      reason: 'not-approvals-administrator',
+    });
+    const database = new Database(databasePath(layout));
+    database.prepare('UPDATE stendar_identity_recovery_codes SET consumed = 1').run();
+    database.close();
+    expect(await selectOwnerWithProof(daemon, second, `${proof}x`)).toEqual({
+      kind: 'rejected',
+      reason: 'wrong-proof',
+    });
+    expect(ownerRows(layout)).toEqual([]);
+    expect(await selectOwnerWithProof(daemon, second, proof)).toMatchObject({
+      kind: 'selected',
+      ownerId: 'hum_second',
+    });
+    expect(existsSync(proofPath)).toBe(false);
+    expect(ownerRows(layout)).toEqual([
+      { principal_id: 'hum_second', established_by: 'selection' },
+    ]);
+    const established = readRows(
+      layout,
+      "SELECT evidence_json FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
+    );
+    expect(established).toHaveLength(1);
+    expect(JSON.stringify(established)).toContain('state-proof');
+    expect(JSON.stringify(readRows(layout, 'SELECT * FROM stendar_audit_records'))).not.toContain(
+      proof,
+    );
+    expect(await selectOwnerWithProof(daemon, second, proof)).toEqual({
+      kind: 'rejected',
+      reason: 'owner-already-recorded',
+    });
+    await daemon.stop();
+
+    const restarted = await startSettledDaemon(layout);
+    expect(existsSync(proofPath)).toBe(false);
     await restarted.stop();
   }, 240_000);
 

@@ -123,7 +123,9 @@ import {
   decideAsOwner,
   ownerSelectionCandidacy,
   readOwnership,
+  type Ownership,
 } from '@stendar/control/identity/owner/assembly';
+import { makeOwnerSelectionProofs } from './owner-selection-proof.js';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import type { OwnerViewOperation } from '@stendar/control/identity/owner/credential-association-programs';
 import { createOwnerAssociationOperations } from '@stendar/control/identity/owner/operations';
@@ -1541,6 +1543,27 @@ export const productionDaemon = (
     ) => {
       appendAuditRecord(context, { persistence, record });
     };
+    const ownerSelectionProofs = makeOwnerSelectionProofs({
+      stateDirectory: layout.stateDirectory,
+    });
+    const observeOwnerSelectionProof = (ownership: Ownership) =>
+      ownerSelectionProofs.observeOwnership(
+        ownership.kind === 'unresolved' ? 'unresolved' : 'resolved',
+      );
+    yield* resource
+      .read((context) => Effect.sync(() => readOwnership(context, access)))
+      .pipe(
+        Effect.flatMap((ownership) =>
+          Effect.try({
+            try: () => observeOwnerSelectionProof(ownership),
+            catch: (cause) =>
+              new DaemonStartupFailed({
+                reason: 'owner-selection-proof',
+                cause,
+              }),
+          }),
+        ),
+      );
     const controlChangeInput = {
       resource,
       access,
@@ -1568,6 +1591,7 @@ export const productionDaemon = (
       ...(configured.kind === 'encrypted-file'
         ? { matchesUnlockPassphrase: configured.matchesUnlockPassphrase }
         : {}),
+      ownerSelectionProofs,
       authorityScopeSources: [
         ...EXCHANGE_LIFECYCLE_SCOPE_SOURCES,
         ...CONNECTION_LIFECYCLE_SCOPE_SOURCES,
@@ -1817,6 +1841,7 @@ export const productionDaemon = (
           resource.read((context) =>
             Effect.sync((): DoctorOwnership => {
               const ownership = readOwnership(context, access);
+              observeOwnerSelectionProof(ownership);
               if (ownership.kind !== 'unresolved' || ownership.reason !== 'no-owner-recorded') {
                 return ownership;
               }

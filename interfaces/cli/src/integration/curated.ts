@@ -13,6 +13,7 @@ import {
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
   DECISION_CHALLENGE_BEGIN_METHOD,
   OWNER_SELECT_METHOD,
+  type OwnerSelectionSecret,
 } from '@stendar/control/identity';
 import {
   ROUTE_REPLACE_OPERATION,
@@ -102,7 +103,7 @@ import {
   refusedSystemCommand,
 } from './system-install.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
-import { selectOwner } from './owner-select.js';
+import { readOwnerSelectionProof, selectOwner } from './owner-select.js';
 import {
   answersLiveness,
   reportRecordedDaemonRun,
@@ -1556,9 +1557,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   owner
     .command('select')
     .description(
-      'Make yourself the owner of an installation whose owner is unresolved, with a fresh login and one of your recovery codes',
+      "Make yourself the owner of an installation whose owner is unresolved, with a fresh login and one of your recovery codes, or with the daemon's selection proof when you have no unused codes",
     )
     .option('--code-fd <fd>')
+    .option('--state-proof')
     .option('--member <id>')
     .option('--secret-fd <fd>')
     .addOption(automationOption())
@@ -1575,24 +1577,42 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         return;
       }
       const codeFd = descriptor(text(source.codeFd));
-      if (codeFd === undefined) {
+      const useStateProof = source.stateProof === true;
+      if ((codeFd === undefined) === !useStateProof) {
         reportCommandFailure(
           runtime,
           integrationExitCodes.rejection,
-          'Owner selection reads one of your recovery codes from --code-fd.',
+          "Owner selection reads one of your recovery codes from --code-fd, or the daemon's selection proof with --state-proof. Give exactly one.",
         );
         return;
       }
-      const codeBuffer = runtime.readFileDescriptor({ fd: codeFd, limit: 256 });
-      const code = canonicalRecoveryCode(codeBuffer.toString('utf8').trim());
-      codeBuffer.fill(0);
-      if (code === undefined) {
-        reportCommandFailure(
-          runtime,
-          integrationExitCodes.rejection,
-          'The recovery code is not in the form `stendar recovery-codes` shows.',
-        );
-        return;
+      let secret: OwnerSelectionSecret;
+      if (codeFd === undefined) {
+        const proof = readOwnerSelectionProof({
+          platform: runtime.platform,
+          env: runtime.env,
+        });
+        if (proof.kind !== 'read') {
+          reportCommandFailure(runtime, integrationExitCodes.rejection, proof.detail);
+          return;
+        }
+        secret = { kind: 'state-proof', proof: proof.proof };
+      } else {
+        const codeBuffer = runtime.readFileDescriptor({
+          fd: codeFd,
+          limit: 256,
+        });
+        const code = canonicalRecoveryCode(codeBuffer.toString('utf8').trim());
+        codeBuffer.fill(0);
+        if (code === undefined) {
+          reportCommandFailure(
+            runtime,
+            integrationExitCodes.rejection,
+            'The recovery code is not in the form `stendar recovery-codes` shows.',
+          );
+          return;
+        }
+        secret = { kind: 'recovery-code', code };
       }
       await runCurated(
         withProcessSessionKey((key) =>
@@ -1615,7 +1635,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             return yield* selectOwner(runtime, {
               session: connection.session,
               sessionProof: connection.sessionProof,
-              code,
+              secret,
               rememberOwner: (ownerId) => rememberSelectedOwner(endpoint, ownerId),
               ceremony: async (body) => {
                 const sent = beginChange({ operationId: OWNER_SELECT_METHOD }, ({ unknown }) => {

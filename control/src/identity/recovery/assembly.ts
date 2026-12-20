@@ -837,6 +837,32 @@ export const useRecoveryCodeForOwnerSelection = (
   return { kind: 'consumed', setId: active.setId, ordinal };
 };
 
+export type OwnerSelectionStateProofUse =
+  | { readonly kind: 'accepted' }
+  | {
+      readonly kind: 'refused';
+      readonly reason: 'recovery-codes-exist' | 'wrong-proof' | 'admission-limited';
+    };
+
+export const useStateProofForOwnerSelection = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly memberId: HumanId;
+    readonly proofMatches: boolean;
+    readonly now: number;
+  },
+): OwnerSelectionStateProofUse => {
+  if (recordRecoveryAttempt(context, input.access, input.memberId, input.now).kind === 'limited') {
+    return { kind: 'refused', reason: 'admission-limited' };
+  }
+  if (countRemaining(context, input.access, input.memberId) > 0) {
+    return { kind: 'refused', reason: 'recovery-codes-exist' };
+  }
+  if (!input.proofMatches) return { kind: 'refused', reason: 'wrong-proof' };
+  return { kind: 'accepted' };
+};
+
 export const consumeRecoveryCode = (
   context: TransactionContext,
   input: RecoveryCodeConsumption,

@@ -35,7 +35,13 @@ import {
   type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
 import { readTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
-import { OWNER_SELECT_METHOD, humanId, ownerSelectionPayload } from '@stendar/control/identity';
+import {
+  OWNER_SELECT_METHOD,
+  humanId,
+  ownerSelectionPayload,
+  ownerSelectionProofDigest,
+} from '@stendar/control/identity';
+import type { OwnerSelectionProofs } from './owner-selection-proof.js';
 import {
   OWNER_ESTABLISHED_EVENT_TYPE,
   OWNER_FACT_ID,
@@ -69,6 +75,7 @@ import {
   canonicalRecoveryCode,
   createRecoveryCodeOwner,
   useRecoveryCodeForOwnerSelection,
+  useStateProofForOwnerSelection,
 } from '@stendar/control/identity/recovery/assembly';
 import {
   createIdentityCeremonyHandler,
@@ -306,6 +313,7 @@ export interface IdentityGovernanceSurfaceInput {
   readonly prepareEvidenceSigningLineage?: () => Promise<EvidenceSigningLineageRecord>;
   readonly grantAuthorization?: GrantAuthorization;
   readonly matchesUnlockPassphrase?: (candidate: Uint8Array) => Promise<boolean>;
+  readonly ownerSelectionProofs?: Pick<OwnerSelectionProofs, 'matches' | 'consume'>;
   readonly authorityScopeSources?: readonly {
     readonly access: { readonly requiredScopes: readonly string[] };
   }[];
@@ -552,8 +560,12 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
         if (caller?.kind !== 'human-session' || caller.sessionId !== request.proof.sessionId) {
           return { kind: 'rejected', reason: 'caller' };
         }
-        const compactCode = canonicalRecoveryCode(request.code);
-        if (compactCode === undefined) return { kind: 'rejected', reason: 'malformed-code' };
+        const secret = request.secret;
+        const compactCode =
+          secret.kind === 'recovery-code' ? canonicalRecoveryCode(secret.code) : undefined;
+        if (secret.kind === 'recovery-code' && compactCode === undefined) {
+          return { kind: 'rejected', reason: 'malformed-code' };
+        }
         const verified = await Effect.runPromise(
           sessions.verifySessionProof({ proof: request.proof, payload: request.payload }),
         );
@@ -562,15 +574,24 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
           return { kind: 'rejected', reason: 'caller' };
         }
         const member = humanId(verified.session.humanId);
-        const expected = ownerSelectionPayload({
-          memberId: member,
-          recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode),
-        });
+        const expected = ownerSelectionPayload(
+          compactCode === undefined
+            ? {
+                memberId: member,
+                stateProofDigest: ownerSelectionProofDigest(
+                  secret.kind === 'state-proof' ? secret.proof : '',
+                ),
+              }
+            : {
+                memberId: member,
+                recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode),
+              },
+        );
         if (!Buffer.from(request.payload).equals(Buffer.from(expected))) {
           return { kind: 'rejected', reason: 'payload' };
         }
         const authenticatedAt = Date.parse(verified.session.authenticatedAt);
-        return Effect.runPromise(
+        const outcome = await Effect.runPromise(
           input.resource.write((context) =>
             Effect.gen(function* () {
               const observation = yield* readTrustedTimeOnContext(context, {
@@ -608,14 +629,24 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
                   ? ({ kind: 'rejected', reason: 'not-approvals-administrator' } as const)
                   : ({ kind: 'rejected', reason: 'approvals-administrator-not-eligible' } as const);
               }
-              const code = useRecoveryCodeForOwnerSelection(context, {
-                access: input.access,
-                memberId: member,
-                compactCode,
-                now,
-              });
-              if (code.kind === 'refused') {
-                return { kind: 'rejected', reason: code.reason } as const;
+              const used =
+                compactCode === undefined
+                  ? useStateProofForOwnerSelection(context, {
+                      access: input.access,
+                      memberId: member,
+                      proofMatches:
+                        secret.kind === 'state-proof' &&
+                        input.ownerSelectionProofs?.matches(secret.proof) === true,
+                      now,
+                    })
+                  : useRecoveryCodeForOwnerSelection(context, {
+                      access: input.access,
+                      memberId: member,
+                      compactCode,
+                      now,
+                    });
+              if (used.kind === 'refused') {
+                return { kind: 'rejected', reason: used.reason } as const;
               }
               const selectedAt = new Date(now).toISOString();
               const selection = commitOwnerSelection(context, {
@@ -641,7 +672,12 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
                     ownerId: member,
                     ownerAssociationId: selection.association.id,
                     establishedBy: 'selection',
-                    recoveryCodeSetId: code.setId,
+                    ...(used.kind === 'consumed'
+                      ? {
+                          selectionSecret: 'recovery-code',
+                          recoveryCodeSetId: used.setId,
+                        }
+                      : { selectionSecret: 'state-proof' }),
                   },
                 },
               });
@@ -653,6 +689,8 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
             }),
           ),
         );
+        if (outcome.kind === 'selected') input.ownerSelectionProofs?.consume();
+        return outcome;
       },
     });
     const ceremony = async (request: IdentityCeremonyRequest) => ceremonyHandler(request);
