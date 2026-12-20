@@ -35,7 +35,8 @@
     {
       "name": "packaged-program-policy",
       "specifier": "./scripts/lint/packaged-program-policy.ts"
-    }
+    },
+    { "name": "entry-point-policy", "specifier": "./scripts/lint/entry-point-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -667,6 +668,12 @@
       ],
       "rules": {
         "release-entry-policy/no-module-await": "error"
+      }
+    },
+    {
+      "files": ["scripts/**/*.{js,mjs,cjs,ts,mts,cts}", "formal/**/*.{js,mjs,cjs,ts,mts,cts}"],
+      "rules": {
+        "entry-point-policy/import-meta-main": "error"
       }
     },
     {
