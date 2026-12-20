@@ -720,11 +720,16 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
   {
     unitId: 'production-composition-119',
     factId: 'identity.credential-associations',
-    definitionChecksum: 'dbc1f97c0ff1ecadaaf5e1d667d9de5ef4734b007382d20f22cb2338acfb0139',
+    definitionChecksum: '4b2ab796fa936488ee5584acfeb6668d37e4a4f3e0e85a3319c0d4c5ede5e4b6',
   },
   {
     unitId: 'production-composition-120',
     factId: 'identity.credential-associations',
     definitionChecksum: 'f62646cfbce809b2354b91c175c346f2b603926d446a990945c694f2eff5c5bc',
+  },
+  {
+    unitId: 'production-composition-121',
+    factId: 'identity.credential-associations',
+    definitionChecksum: '80bf2c19a387f0484a5fbd64c3a765c524e651762a562468c4c1f695fdd209fa',
   },
 ];

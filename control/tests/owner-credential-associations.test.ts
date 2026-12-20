@@ -556,6 +556,53 @@ describe('owner credential associations', () => {
     });
   });
 
+  it("reads each page of the owner's associations through an index in list order, without sorting the table", async () => {
+    await withAssociations(async (harness) => {
+      for (let index = 0; index < 3; index += 1) {
+        const credentialId = `cred-agent-${String(index)}`;
+        await seedCredential(harness, credentialId);
+        await create(harness, { credentialId, scopes: ['audit:read'] });
+      }
+      const reads: { readonly sql: string; readonly parameters: readonly unknown[] }[] = [];
+      const recording = {
+        ...harness.access,
+        queryRows: (
+          context: TransactionContext,
+          sql: string,
+          parameters: readonly unknown[] = [],
+        ) => {
+          if (sql.includes('FROM stendar_identity_credential_associations ')) {
+            reads.push({ sql, parameters });
+          }
+          return harness.access.queryRows(context, sql, parameters);
+        },
+      };
+      const page = (after?: { readonly createdAt: string; readonly id: string }) =>
+        harness.write((context) =>
+          listOwnerCredentialAssociations(context, {
+            access: recording,
+            grant: grantFor('identity.owner.associations.list'),
+            now,
+            ownerViewOperations: ownerView,
+            ...(after === undefined ? {} : { after }),
+            limit: 2,
+          }),
+        );
+      const first = await page();
+      await page(first.at(-1)?.position);
+      expect(reads.map(({ sql }) => sql.includes('created_at >'))).toEqual([false, true]);
+      for (const { sql, parameters } of reads) {
+        const plan = (await harness.query(`EXPLAIN QUERY PLAN ${sql}`, parameters)).map((row) =>
+          String(row.detail),
+        );
+        expect(plan.join('\n'), sql).toContain(
+          'USING INDEX stendar_identity_credential_associations_principal_order',
+        );
+        expect(plan.join('\n'), sql).not.toContain('TEMP B-TREE');
+      }
+    });
+  });
+
   it('keeps a page of associations with the most and longest scopes within the response size bound, and reaches every one by following the cursor', async () => {
     await withAssociations(async (harness) => {
       const scopes = Array.from(
@@ -589,7 +636,7 @@ describe('owner credential associations', () => {
     });
   });
 
-  it('keeps the table narrow-only, final on revocation, one live association per credential, and every row kept, whoever writes it', async () => {
+  it('keeps the table strictly narrowing, final on revocation, one live association per credential, and every row kept, whoever writes it', async () => {
     await withAssociations(async (harness) => {
       await seedCredential(harness, 'cred-agent');
       const created = await create(harness, {
@@ -610,12 +657,23 @@ describe('owner credential associations', () => {
       for (const sql of attempts) {
         await expect(harness.execute(sql), sql).rejects.toThrow();
       }
+      for (const unchanged of [
+        `UPDATE stendar_identity_credential_associations SET version = 2, updated_at = '${iso(financialStart + 1)}' WHERE id = '${id}'`,
+        `UPDATE stendar_identity_credential_associations SET scopes_json = '["action:read"]', expires_at = '${iso(financialStart + day)}', version = 2 WHERE id = '${id}'`,
+      ]) {
+        await expect(harness.execute(unchanged), unchanged).rejects.toMatchObject({
+          cause: { message: 'a credential association can only narrow, and a revocation is final' },
+        });
+      }
       await harness.execute(
-        `UPDATE stendar_identity_credential_associations SET revoked_at = '${iso(financialStart)}', version = 2 WHERE id = '${id}'`,
+        `UPDATE stendar_identity_credential_associations SET expires_at = '${iso(financialStart + day - 1)}', version = 2 WHERE id = '${id}'`,
+      );
+      await harness.execute(
+        `UPDATE stendar_identity_credential_associations SET revoked_at = '${iso(financialStart)}', version = 3 WHERE id = '${id}'`,
       );
       await expect(
         harness.execute(
-          `UPDATE stendar_identity_credential_associations SET revoked_at = NULL, version = 3 WHERE id = '${id}'`,
+          `UPDATE stendar_identity_credential_associations SET revoked_at = NULL, version = 4 WHERE id = '${id}'`,
         ),
       ).rejects.toThrow();
       expect(

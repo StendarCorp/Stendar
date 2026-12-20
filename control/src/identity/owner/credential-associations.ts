@@ -27,6 +27,9 @@ const canonicalTimestamp = (column: string) =>
 const scopeArray = (column: string) =>
   `(json_valid(${column}) AND json_type(${column}) = 'array' AND json_array_length(${column}) BETWEEN 1 AND ${String(CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM)})`;
 const widensScopes = `EXISTS (SELECT 1 FROM json_each(NEW.scopes_json) n WHERE n.value NOT IN (SELECT o.value FROM json_each(OLD.scopes_json) o))`;
+const shrinksScopes = `(OLD.scopes_json IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(OLD.scopes_json) o WHERE o.value NOT IN (SELECT n.value FROM json_each(NEW.scopes_json) n)))`;
+const expiresEarlier =
+  '(NEW.expires_at IS NOT NULL AND (OLD.expires_at IS NULL OR NEW.expires_at < OLD.expires_at))';
 
 const definition = (tableName: string, createStatement: string) =>
   ({ factId: CREDENTIAL_ASSOCIATION_FACT_ID, tableName, createStatement }) as const;
@@ -76,6 +79,7 @@ export const CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS = [
       '(OLD.scopes_json IS NULL) <> (NEW.scopes_json IS NULL)',
       `(NEW.scopes_json IS NOT NULL AND ${widensScopes})`,
       '(OLD.expires_at IS NOT NULL AND (NEW.expires_at IS NULL OR NEW.expires_at > OLD.expires_at))',
+      `(NEW.revoked_at IS NULL AND NOT (${shrinksScopes} OR ${expiresEarlier}))`,
     ].join(
       ' OR ',
     )} BEGIN SELECT RAISE(ABORT, 'a credential association can only narrow, and a revocation is final'); END`,
@@ -83,6 +87,10 @@ export const CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS = [
   definition(
     `${table}_kept`,
     `CREATE TRIGGER IF NOT EXISTS ${table}_kept BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'credential associations are kept'); END`,
+  ),
+  definition(
+    `${table}_principal_order`,
+    `CREATE INDEX IF NOT EXISTS ${table}_principal_order ON ${table} (principal_id, created_at, id)`,
   ),
 ] as const;
 
