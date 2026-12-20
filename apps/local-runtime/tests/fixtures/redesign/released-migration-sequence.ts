@@ -667,4 +667,39 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.control-change-requests',
     definitionChecksum: 'c2a279b580a3f8f48f37319a3e19bf62e3a61ce4eb0fad4e1bdd1494989f7dbe',
   },
+  {
+    unitId: 'production-composition-109',
+    factId: 'identity.owner',
+    definitionChecksum: 'c46379102b8ffe58574ffe398e71907c927c8bdd3ece1754bc9db086a535affc',
+  },
+  {
+    unitId: 'production-composition-110',
+    factId: 'identity.owner',
+    definitionChecksum: 'd6257ea96ac99875363bf9d1cea2fb2de0b6393b4b7849e0746eeabeef4549e1',
+  },
+  {
+    unitId: 'production-composition-111',
+    factId: 'identity.owner',
+    definitionChecksum: '71bd3b6631819208fde5c9de7ebd73d04e9440aa5599ffdcba09724b64139565',
+  },
+  {
+    unitId: 'production-composition-112',
+    factId: 'identity.owner',
+    definitionChecksum: '1216aceee98fa4979d6a03666136533bf793d1f196d9a0701bcc265ba47795a0',
+  },
+  {
+    unitId: 'production-composition-113',
+    factId: 'identity.owner',
+    definitionChecksum: 'fcd733ef93a318d556c6305abdaa5009680ce5248651481d899519767e2e9d95',
+  },
+  {
+    unitId: 'production-composition-114',
+    factId: 'identity.owner',
+    definitionChecksum: 'f2c6aea4f20995914d54a7399ff999ad583a97d8d7091872c55760b33edc7848',
+  },
+  {
+    unitId: 'production-composition-115',
+    factId: 'identity.owner',
+    definitionChecksum: '4023f3f491f9455d6168410e625679ac9626f925933089897e0d474447d51ed5',
+  },
 ];

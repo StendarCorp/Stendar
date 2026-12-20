@@ -1,4 +1,5 @@
 import { Effect } from 'effect';
+import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import type { EnrollmentState } from './enrollment/assembly.js';
 import type { AuthenticatorRecoveryResult } from './recovery/assembly.js';
 import type { HumanSession, HumanSessionService, SessionProof } from './sessions/assembly.js';
@@ -15,6 +16,7 @@ import {
   AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
   AUTHENTICATOR_RECOVERY_OPERATION,
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
+  OWNER_SELECT_METHOD,
 } from './index.js';
 
 export const identityCeremonyMethods = [
@@ -29,6 +31,7 @@ export const identityCeremonyMethods = [
   AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
   AUTHENTICATOR_RECOVERY_OPERATION,
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
+  OWNER_SELECT_METHOD,
 ] as const;
 
 export type IdentityCeremonyMethod = (typeof identityCeremonyMethods)[number];
@@ -36,6 +39,7 @@ export type IdentityCeremonyMethod = (typeof identityCeremonyMethods)[number];
 export interface IdentityCeremonyRequest {
   readonly method: string;
   readonly payload: unknown;
+  readonly caller?: VerifiedPrincipalContext;
 }
 
 export interface IdentityCeremonyResponse {
@@ -94,6 +98,12 @@ export interface IdentityCeremonyDependencies {
     request: AuthenticatorRecoveryBeginRequest,
   ) => Promise<unknown>;
   readonly recoverAuthenticator: (request: AuthenticatorRecoveryRequest) => Promise<unknown>;
+  readonly selectOwner: (request: {
+    readonly caller: VerifiedPrincipalContext | undefined;
+    readonly proof: SessionProof;
+    readonly payload: Uint8Array;
+    readonly code: string;
+  }) => Promise<unknown>;
   readonly readAuthenticatorRecoveryReceipt: (request: {
     readonly humanId: HumanId;
     readonly attemptId: string;
@@ -499,6 +509,33 @@ export const createIdentityCeremonyHandler = (dependencies: IdentityCeremonyDepe
             attemptId,
             clientPublicKey,
             signature,
+          }),
+        };
+      } catch {
+        return { method, payload: { kind: 'dependency-failure' } };
+      }
+    }
+    if (method === OWNER_SELECT_METHOD) {
+      const record = recordOf(request.payload);
+      const proof = proofFrom(record?.proof);
+      const payload = boundedBytes(record?.payload, 4096);
+      const code = text(record?.code, 64);
+      if (
+        record === undefined ||
+        proof === undefined ||
+        payload === undefined ||
+        code === undefined
+      ) {
+        return rejected(method, 'malformed');
+      }
+      try {
+        return {
+          method,
+          payload: await dependencies.selectOwner({
+            caller: request.caller,
+            proof,
+            payload,
+            code,
           }),
         };
       } catch {
