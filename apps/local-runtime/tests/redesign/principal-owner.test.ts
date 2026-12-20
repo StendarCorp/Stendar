@@ -602,8 +602,30 @@ describe('installation owner', () => {
       await holdVersion(daemon, owner),
     );
     expect(outputOf(cleared)?.kind).toBe('cleared');
+    const upgradeAudits = () =>
+      readRows(
+        layout,
+        "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
+      ).map((row) => ({ actor: row.actor_id, evidence: JSON.parse(String(row.evidence_json)) }));
+    const [association] = associationRows(layout);
+    const recorded = [
+      {
+        actor: null,
+        evidence: {
+          fact: 'identity.owner',
+          ownerId: 'hum_only',
+          ownerAssociationId: association?.id,
+          establishedBy: 'upgrade',
+          stendarAttribution: { actorId: null, subjectCredentialIds: [] },
+        },
+      },
+    ];
+    expect(upgradeAudits()).toEqual(recorded);
     await daemon.stop();
-  }, 180_000);
+    const restarted = await startSettledDaemon(layout);
+    expect(upgradeAudits()).toEqual(recorded);
+    await restarted.stop();
+  }, 240_000);
 
   it.each([
     {
@@ -630,6 +652,12 @@ describe('installation owner', () => {
       expect(ownerRows(layout)).toEqual([]);
       expect(associationRows(layout)).toEqual([]);
       expect(tableContents(layout)).toEqual(before);
+      expect(
+        readRows(
+          layout,
+          "SELECT COUNT(*) AS count FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
+        )[0]?.count,
+      ).toBe(0);
       await daemon.stop();
     },
     180_000,

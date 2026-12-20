@@ -124,6 +124,7 @@ import {
   ownerSelectionCandidacy,
   readOwnership,
 } from '@stendar/control/identity/owner/assembly';
+import { makeUpgradeOwnerRecording } from '@stendar/control/coordination/owner-upgrade-record';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
@@ -1498,6 +1499,7 @@ export const productionDaemon = (
     }
     const persistence = makeAuditPersistence({ resource, access });
     yield* recordBuiltInConnectorRevisions({ resource, access, clock: clocks.disclosed });
+    yield* makeUpgradeOwnerRecording({ resource, access, clock: clocks.disclosed });
     yield* recoverConnectionSecretEffects({
       resource,
       access,

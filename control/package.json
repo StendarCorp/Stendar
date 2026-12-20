@@ -298,6 +298,10 @@
       "types": "./dist/coordination/expiry.d.ts",
       "import": "./dist/coordination/expiry.js"
     },
+    "./coordination/owner-upgrade-record": {
+      "types": "./dist/coordination/owner-upgrade-record.d.ts",
+      "import": "./dist/coordination/owner-upgrade-record.js"
+    },
     "./coordination/enrollment-commit": {
       "types": "./dist/coordination/enrollment-commit.d.ts",
       "import": "./dist/coordination/enrollment-commit.js"
