@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { EvidenceTime } from './emergency-evidence.ts';
@@ -702,7 +702,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     );
     const reset = () => {
       for (const path of ['pulls/7', 'commits/main', fixture.emergencyHistory])
-        for (const next of ['next', 'later'])
+        for (const next of ['next', 'later', 'last'])
           rmSync(join(fixture.root, `${path}.${next}.response`), { force: true });
       fixture.pullRequestAt(fixture.head);
       fixture.api('commits/main', { sha: fixture.base });
@@ -756,16 +756,26 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       ...pull,
       head: { sha: 'not-a-commit', repo: { id: 1, full_name: 'org/app' } },
     };
-    reset();
-    fixture.later('pulls/7', unreadable);
-    expect(refusedWith(check())).toContain('Could not read the head of PR 7');
-    reset();
-    fixture.later('pulls/7', pull, unreadable);
-    expect(refusedWith(step())).toContain('Could not read the head of PR 7');
-    for (const runIt of [check, step]) {
+    const tip = { sha: fixture.base };
+    const unknownTip = { sha: 'not-a-commit' };
+    const consumed = (path: string) =>
+      ['next', 'later', 'last'].every(
+        (step) => !existsSync(join(fixture.root, `${path}.${step}.response`)),
+      );
+    for (const [runIt, path, reads, reason] of [
+      [check, 'pulls/7', [unreadable], 'Could not read the head of PR 7'],
+      [check, 'pulls/7', [pull, pull, unreadable], 'Could not read the head of PR 7'],
+      [step, 'pulls/7', [pull, unreadable], 'Could not read the head of PR 7'],
+      [check, 'commits/main', [unknownTip], 'Could not read the tip of main'],
+      [check, 'commits/main', [tip, tip, unknownTip], 'Could not read the tip of main'],
+      [step, 'commits/main', [unknownTip], 'Could not read the tip of main'],
+    ] as const) {
       reset();
-      fixture.later('commits/main', { sha: 'not-a-commit' });
-      expect(refusedWith(runIt())).toContain('Could not read the tip of main');
+      fixture.later(path, ...reads);
+      const outcome = runIt();
+      expect(refusedWith(outcome)).toContain(reason);
+      expect(outcome.stdout).not.toContain('Private audit record');
+      expect(consumed(path)).toBe(true);
     }
 
     reset();
