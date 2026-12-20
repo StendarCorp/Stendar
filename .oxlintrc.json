@@ -1001,6 +1001,10 @@
                 "reason": "implements the protocol record wait, which ends at its requested duration"
               },
               {
+                "path": "apps/local-runtime/tests/fixtures/redesign/late-phone.ts",
+                "reason": "delays a real phone connection past Vitest's one-second polling timeout to exercise the daemon's transition to awaiting_code"
+              },
+              {
                 "path": "apps/local-runtime/tests/redesign/client-protocol-listener-properties.test.ts",
                 "reason": "runs slow and over-deadline handlers, trickles a stalled request on an interval, and bounds each close against the listener's real request and handler deadlines"
               },
@@ -1230,6 +1234,14 @@
             "rejects.not.toMatchFileSnapshot": null
           }
         ]
+      }
+    },
+    {
+      "files": [
+        "apps/local-runtime/tests/**/{daemon-*,relay-pairing*,paired-phone-*,composition-harness,executable-entry*}.ts"
+      ],
+      "rules": {
+        "test-policy/wait-for-timeout": "error"
       }
     },
     {
