@@ -12,7 +12,7 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
   'owner-already-recorded':
     'This installation already has an owner, so there is nothing to select.',
   'not-eligible':
-    'Only an active member with a login passphrase in this installation can become its owner.',
+    'Only an active member of the default workspace with a login passphrase can become the owner, so you cannot select yourself. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   'presence-not-fresh':
     'More than two minutes passed since the login. Run `stendar owner select` again.',
   'wrong-code': 'That recovery code is not one of your unused codes. No code was used.',
@@ -23,7 +23,7 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
   'malformed-code': 'The recovery code is not in the form `stendar recovery-codes` shows.',
   'clock-uncertain': 'The daemon cannot trust its clock yet. Wait a minute, then try again.',
   'not-approvals-administrator':
-    'Only the member who manages approval routes can become the owner. Run `stendar routes list` to see who that is.',
+    'Only the member who manages approval routes can become the owner. If you know who that is, they run `stendar owner select` themselves. `stendar routes list` names them when a route is set. With no route set, or if you are unsure, ask for support with `stendar support-bundle <file>`.',
   'approvals-administrator-missing':
     'Nobody holds the right to manage approval routes, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   'approvals-administrator-split':

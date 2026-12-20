@@ -162,7 +162,7 @@ export type ApprovalsAdministrator =
 
 export const readApprovalsAdministrator = (
   context: TransactionContext,
-  access: Pick<AuthorityPersistenceAccess, 'queryRows'>,
+  access: AuthorityPersistenceAccess,
 ): ApprovalsAdministrator => {
   const holders = access
     .queryRows(
@@ -170,7 +170,11 @@ export const readApprovalsAdministrator = (
       "SELECT human_id FROM stendar_authority_grants WHERE permission = ? AND scope = 'global' AND revoked_at IS NULL",
       [APPROVAL_ROUTING_MANAGE],
     )
-    .map((row) => String(row.human_id));
+    .map((row) => String(row.human_id))
+    .filter(
+      (holder) =>
+        readRegisteredHuman(context, identityAccess(access), humanId(holder)) === 'active',
+    );
   const primaries = access
     .queryRows(
       context,

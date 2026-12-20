@@ -419,15 +419,20 @@ const routeSelectors = {
 const withApprovals =
   (input: {
     readonly grantHolder: string | null;
+    readonly otherGrantHolders?: readonly string[];
     readonly routes: Partial<Record<keyof typeof routeSelectors, string>>;
   }) =>
   (database: Database.Database) => {
-    if (input.grantHolder !== null) {
+    const holders = [
+      ...(input.grantHolder === null ? [] : [input.grantHolder]),
+      ...(input.otherGrantHolders ?? []),
+    ];
+    for (const holder of holders) {
       database
         .prepare(
           "INSERT INTO stendar_authority_grants (id, human_id, permission, scope, created_by_kind, revoked_at) VALUES (?, ?, 'approval_routing:manage', 'global', 'initial_enrollment', NULL)",
         )
-        .run(`grt_${randomBytes(16).toString('hex')}`, input.grantHolder);
+        .run(`grt_${randomBytes(16).toString('hex')}`, holder);
     }
     for (const [name, primary] of Object.entries(input.routes)) {
       const selector = routeSelectors[name as keyof typeof routeSelectors];
@@ -1073,5 +1078,72 @@ describe('installation owner', () => {
     expect(codesSpent(routeless)).toBe(0);
     expect(ownerRows(routeless)).toEqual([]);
     await daemon.stop();
+  }, 240_000);
+
+  it('counts only active routing grant holders, and has Doctor send an approvals administrator who cannot be selected to direct recovery', async () => {
+    const secondCodes = [0, 1, 2, 3, 4, 5, 6, 7].map(recoveryCode);
+    const firstCodes = [10, 11, 12, 13, 14, 15, 16, 17].map(recoveryCode);
+
+    const inactiveHolder = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name', state: 'inactive' },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_first', routes: {} }),
+    );
+    seedRecoveryCodes(inactiveHolder, 'hum_second', secondCodes);
+    const inactiveDaemon = await startSettledDaemon(inactiveHolder);
+    const remaining = await loginHuman(inactiveDaemon, 'hum_second');
+    expect(await ownerPartOf(inactiveDaemon, remaining)).toEqual([
+      { cause: 'owner_unreachable', state: 'approvals-administrator-missing' },
+    ]);
+    expect(await selectOwner(inactiveDaemon, remaining, secondCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'approvals-administrator-missing',
+    });
+    expect(codesSpent(inactiveHolder)).toBe(0);
+    expect(ownerRows(inactiveHolder)).toEqual([]);
+    await inactiveDaemon.stop();
+
+    const oneInactiveOfTwo = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name' },
+        { id: 'hum_second', displayName: 'Same name', state: 'inactive' },
+      ],
+      withApprovals({ grantHolder: 'hum_first', otherGrantHolders: ['hum_second'], routes: {} }),
+    );
+    seedRecoveryCodes(oneInactiveOfTwo, 'hum_first', firstCodes);
+    const twoDaemon = await startSettledDaemon(oneInactiveOfTwo);
+    const active = await loginHuman(twoDaemon, 'hum_first');
+    expect(await ownerPartOf(twoDaemon, active)).toEqual([
+      { cause: 'owner_unresolved', state: 'no-owner-recorded' },
+    ]);
+    expect(await selectOwner(twoDaemon, active, firstCodes[0])).toMatchObject({
+      kind: 'selected',
+      ownerId: 'hum_first',
+    });
+    expect(codesSpent(oneInactiveOfTwo)).toBe(1);
+    await twoDaemon.stop();
+
+    const ineligibleHolder = await installationBeforeOwners(
+      [
+        { id: 'hum_first', displayName: 'Same name', passphrase: false },
+        { id: 'hum_second', displayName: 'Same name' },
+      ],
+      withApprovals({ grantHolder: 'hum_first', routes: {} }),
+    );
+    seedRecoveryCodes(ineligibleHolder, 'hum_second', secondCodes);
+    const ineligibleDaemon = await startSettledDaemon(ineligibleHolder);
+    const other = await loginHuman(ineligibleDaemon, 'hum_second');
+    expect(await ownerPartOf(ineligibleDaemon, other)).toEqual([
+      { cause: 'owner_unreachable', state: 'approvals-administrator-not-eligible' },
+    ]);
+    expect(await selectOwner(ineligibleDaemon, other, secondCodes[0])).toEqual({
+      kind: 'rejected',
+      reason: 'not-approvals-administrator',
+    });
+    expect(codesSpent(ineligibleHolder)).toBe(0);
+    expect(ownerRows(ineligibleHolder)).toEqual([]);
+    await ineligibleDaemon.stop();
   }, 240_000);
 });

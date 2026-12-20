@@ -6,7 +6,10 @@ export type DoctorOwnership =
   | Ownership
   | {
       readonly kind: 'unresolved';
-      readonly reason: 'approvals-administrator-missing' | 'approvals-administrator-split';
+      readonly reason:
+        | 'approvals-administrator-missing'
+        | 'approvals-administrator-not-eligible'
+        | 'approvals-administrator-split';
     };
 
 export const makeDoctorOwnerPart = (input: {

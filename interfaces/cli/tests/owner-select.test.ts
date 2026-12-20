@@ -90,6 +90,23 @@ it('reports the recorded owner and exits zero when this client cannot save the o
   }
 });
 
+it('tells a member refused as not the approvals administrator who can select, and where to turn when no route names them', async () => {
+  const refused = await selectWith({ kind: 'rejected', reason: 'not-approvals-administrator' });
+
+  expect(refused.exit).toBe(2);
+  expect(refused.err).toBe(
+    'Only the member who manages approval routes can become the owner. If you know who that is, they run `stendar owner select` themselves. `stendar routes list` names them when a route is set. With no route set, or if you are unsure, ask for support with `stendar support-bundle <file>`.\n',
+  );
+});
+
+it('sends a member who cannot be selected to direct recovery', async () => {
+  const refused = await selectWith({ kind: 'rejected', reason: 'not-eligible' });
+
+  expect(refused.exit).toBe(2);
+  expect(refused.err).toContain('so you cannot select yourself');
+  expect(refused.err).toContain('Recover the installation directly instead');
+});
+
 it('stores the selected owner over the earlier login and keeps the rest of the client record', () => {
   const { configDirectory, endpoint } = clientConfig();
   writeEnrollmentClient(configDirectory, {

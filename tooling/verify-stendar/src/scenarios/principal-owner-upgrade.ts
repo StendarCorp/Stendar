@@ -375,7 +375,9 @@ async function missingEvidence(
   await context.restartDaemon({ seedState: seedBeforeOwners(withSetupMembership(setup, false)) });
   const failures: string[] = [];
   const owner = await settledDoctor(context, '51-owner-upgrade-missing-doctor.json');
-  if (owner !== 'owner_unresolved/no-owner-recorded') failures.push(`doctor reported ${owner}`);
+  if (owner !== 'owner_unreachable/approvals-administrator-not-eligible') {
+    failures.push(`doctor reported ${owner}`);
+  }
   const cleared = await human(context, ['restart-hold', 'set', '--off']);
   context.writeEvidence('52-owner-upgrade-missing-grant.json', evidence(cleared));
   if (cleared.status === 0) failures.push('a grant succeeded while ownership was unresolved');

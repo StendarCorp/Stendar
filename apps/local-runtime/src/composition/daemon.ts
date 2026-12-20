@@ -121,6 +121,7 @@ import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/asse
 import {
   OWNER_PERSISTENCE_DEFINITIONS,
   decideAsOwner,
+  ownerSelectionCandidacy,
   readOwnership,
 } from '@stendar/control/identity/owner/assembly';
 import {
@@ -1799,9 +1800,13 @@ export const productionDaemon = (
               if (administrator.kind === 'none') {
                 return { kind: 'unresolved', reason: 'approvals-administrator-missing' };
               }
-              return administrator.kind === 'split'
-                ? { kind: 'unresolved', reason: 'approvals-administrator-split' }
-                : ownership;
+              if (administrator.kind === 'split') {
+                return { kind: 'unresolved', reason: 'approvals-administrator-split' };
+              }
+              return ownerSelectionCandidacy(context, access, humanId(administrator.memberId))
+                .kind === 'eligible'
+                ? ownership
+                : { kind: 'unresolved', reason: 'approvals-administrator-not-eligible' };
             }),
           ),
         activations: capabilityActivations,
