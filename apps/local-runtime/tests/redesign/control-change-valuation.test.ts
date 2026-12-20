@@ -88,6 +88,7 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { ownerDecidesEveryGrant } from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -684,6 +685,7 @@ describe('change_valuation_settings control-change requests', () => {
 describe('authority.control-change.create contract with change_valuation_settings', () => {
   const composition = (harness: Harness) =>
     makeAuthorityOperationComposition({
+      grantAuthorization: ownerDecidesEveryGrant,
       controlChanges: controlChangeOwner(harness),
       decisions: decisionOwner(harness, m5AcceptanceAppliers(harness.append)),
       authority: createAuthorityOwner({ resource: harness.resource, access: harness.access }),

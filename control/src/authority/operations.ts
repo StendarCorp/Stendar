@@ -4,6 +4,7 @@ import { Effect } from 'effect';
 import { z } from 'zod';
 import {
   makeOperationDispatcher,
+  type GrantAuthorization,
   makeOperationRegistry,
   type DisclosureProfileBuilder,
   type OperationDispatcher,
@@ -1863,7 +1864,9 @@ export interface AuthorityOperationComposition {
 }
 
 export const makeAuthorityOperationComposition = (
-  dependencies: Omit<AuthorityOperationDependencies, 'contractDigest'>,
+  dependencies: Omit<AuthorityOperationDependencies, 'contractDigest'> & {
+    readonly grantAuthorization?: GrantAuthorization;
+  },
 ): AuthorityOperationComposition => {
   let publishedDigest = '';
   const assembled = authorityOperations({
@@ -1890,6 +1893,9 @@ export const makeAuthorityOperationComposition = (
     registry,
     disclosureProfiles,
     waitPollIntervalMs: 5,
+    ...(dependencies.grantAuthorization === undefined
+      ? {}
+      : { grantAuthorization: dependencies.grantAuthorization }),
   });
   const recover: AuthorityOperationComposition['recover'] = (caller, idempotencyKey) =>
     Effect.gen(function* () {

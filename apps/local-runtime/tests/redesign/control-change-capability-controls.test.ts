@@ -94,6 +94,7 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { ownerDecidesEveryGrant } from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -1072,6 +1073,7 @@ describe('change_capability_controls decision material', () => {
 describe('change_capability_controls through the authority operations', () => {
   const composition = (harness: Harness) =>
     makeAuthorityOperationComposition({
+      grantAuthorization: ownerDecidesEveryGrant,
       controlChanges: controlChangeOwner(harness),
       decisions: decisionOwner(harness),
       authority: createAuthorityOwner({ resource: harness.resource, access: harness.access }),

@@ -42,6 +42,7 @@ export const CeremonyMethodSchema = z.enum([
   'identity.authenticator.recovery.begin',
   'identity.authenticator.recover',
   'identity.authenticator.recovery.receipt',
+  'identity.owner.select',
 ]);
 
 export const HumanSessionTranscriptSchema = z

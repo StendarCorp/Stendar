@@ -39,7 +39,10 @@ import { applyAcceptedPolicyChange } from '@stendar/control/authority/policy/ass
 import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
 import { VALUATION_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/valuation-settings/assembly';
 import { DecimalSchema, EffectFactsSchema } from '@stendar/control/contracts';
-import { assessOperationAvailability } from '@stendar/control/contracts/assembly';
+import {
+  assessOperationAvailability,
+  type GrantAuthorization,
+} from '@stendar/control/contracts/assembly';
 import {
   HumanSessionPrincipalContextSchema,
   NonHumanCredentialPrincipalContextSchema,
@@ -68,6 +71,7 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { matching } from '../../tests/matchers.js';
+import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -176,9 +180,11 @@ const coordination = (harness: FinancialHarness) => ({
 const compose = (
   harness: FinancialHarness,
   liveControls?: { readonly factsFor: () => LiveControlFacts },
+  grantAuthorization: GrantAuthorization | 'absent' = ownerDecidesEveryGrant,
 ) => {
   const cancellation = makeCancellation(coordination(harness));
   return makeActionsOperationComposition({
+    ...(grantAuthorization === 'absent' ? {} : { grantAuthorization }),
     owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
     acceptProposal: makeProposalAcceptance({
       ...coordination(harness),
@@ -806,6 +812,7 @@ describe('actions operation composition over SQLite', () => {
         runtimeInstanceId: runtime,
       });
       const composition = makeActionsOperationComposition({
+        grantAuthorization: ownerDecidesEveryGrant,
         owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
         acceptProposal: (request) =>
           Effect.flatMap(acceptance.acceptProposal(request), (result) =>
@@ -1100,6 +1107,79 @@ describe('actions operation composition over SQLite', () => {
         version: 2,
       });
       expect(await restartHoldAudits(harness)).toHaveLength(2);
+    });
+  });
+
+  it('refuses the restart-hold clear, which grants, when no owner decision is wired into the composition, and leaves the hold set', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const wired = compose(harness);
+      await invoke(wired, human, actionRestartHoldSetContract, { expectedVersion: 0 });
+      const unwired = compose(harness, undefined, 'absent');
+
+      const refused = await dispatch(unwired, human, 'action.restart-hold.clear', {
+        expectedVersion: 1,
+      });
+
+      expect(refused).toMatchObject({
+        kind: 'invocation-rejected',
+        code: 'OPERATION_UNAVAILABLE',
+      });
+      expect(JSON.stringify(refused)).toContain('no-owner-decision');
+      expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
+        held: true,
+        version: 1,
+      });
+      expect(await restartHoldAudits(harness)).toHaveLength(1);
+    });
+  });
+
+  it('refuses the restart-hold clear when the owner decision names another operation or another input, or cannot be read, and leaves the hold set', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const wired = compose(harness);
+      await invoke(wired, human, actionRestartHoldSetContract, { expectedVersion: 0 });
+      const decisions: readonly GrantAuthorization[] = [
+        (request) =>
+          Promise.resolve({
+            kind: 'owner-decision',
+            operationId: 'authority.emergency.resume',
+            inputDigest: request.inputDigest,
+          }),
+        (request) =>
+          Promise.resolve({
+            kind: 'owner-decision',
+            operationId: request.operationId,
+            inputDigest: createHash('sha256').update('another input').digest('hex'),
+          }),
+        () => Promise.reject(new Error('owner record unreadable')),
+      ];
+
+      const refusals = [];
+      for (const decision of decisions) {
+        refusals.push(
+          await dispatch(
+            compose(harness, undefined, decision),
+            human,
+            'action.restart-hold.clear',
+            {
+              expectedVersion: 1,
+            },
+          ),
+        );
+      }
+
+      expect(refusals).toEqual([
+        matching.objectContaining({ kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' }),
+        matching.objectContaining({ kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' }),
+        matching.objectContaining({ kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' }),
+      ]);
+      expect(JSON.stringify(refusals[2])).toContain('owner-decision-unavailable');
+      expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
+        held: true,
+        version: 1,
+      });
+      expect(await restartHoldAudits(harness)).toHaveLength(1);
     });
   });
 
