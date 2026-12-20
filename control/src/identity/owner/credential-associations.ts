@@ -121,7 +121,7 @@ const scopesOf = (value: unknown): readonly string[] | null => {
   if (!Array.isArray(parsed) || !parsed.every((scope) => typeof scope === 'string')) {
     throw new TypeError('invalid credential association scopes');
   }
-  return Object.freeze([...(parsed as string[])]);
+  return Object.freeze([...parsed]);
 };
 
 const associationOf = (row: Readonly<Record<string, unknown>>): CredentialAssociation => {

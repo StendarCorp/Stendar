@@ -74,7 +74,7 @@ const readCredential = (
     id: row.id,
     principalId: row.principal_id,
     principalKind: row.kind,
-    scopes: scopes as string[],
+    scopes,
     expiresAt: row.expires_at,
     revoked: row.revoked_at !== null,
     revocationVersion: Number(row.revocation_version),

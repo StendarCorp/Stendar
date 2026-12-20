@@ -609,7 +609,10 @@ describe('installation owner', () => {
       readRows(
         layout,
         "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
-      ).map((row) => ({ actor: row.actor_id, evidence: JSON.parse(String(row.evidence_json)) }));
+      ).map((row) => ({
+        actor: row.actor_id,
+        evidence: JSON.parse(String(row.evidence_json)) as unknown,
+      }));
     const [association] = associationRows(layout);
     const recorded = [
       {
