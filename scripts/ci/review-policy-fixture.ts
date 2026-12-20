@@ -287,7 +287,9 @@ fi
       ...run,
       id,
       run_number: id,
+      event: 'workflow_dispatch',
       path: '.github/workflows/emergency-review.yml',
+      head_branch: 'main',
       head_sha: base,
       created_at: createdAt,
     });

@@ -148,6 +148,13 @@ function land(
   return { commit, mergedAt };
 }
 
+function recordedRun(fixture: Fixture) {
+  return JSON.parse(readFileSync(join(fixture.root, 'actions/runs/40.response'), 'utf8')) as Record<
+    string,
+    unknown
+  >;
+}
+
 function emergencyRuns(fixture: Fixture) {
   const listed = JSON.parse(
     readFileSync(join(fixture.root, fixture.emergencyHistory + '.response'), 'utf8'),
@@ -334,7 +341,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
             total_count: 1,
             workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
           }),
-        'Emergency run 40 was rerun',
+        'it lists exception run 40 with a different run_attempt from the earlier read',
       ],
     ];
     for (const [change, reason] of refusals) {
@@ -505,16 +512,19 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       string,
       unknown
     >;
+    const page = recordedRun(fixture);
     const stale: [() => void, string][] = [
       [() => fixture.pullRequestAt(fixture.reviewed), 'A changed head ends the exception'],
       [() => fixture.api('pulls/7', { ...pull, merged: true }), 'already merged'],
       [() => fixture.api('commits/main', { sha: fixture.original }), 'but main is at'],
       [
-        () =>
+        () => {
           fixture.api(fixture.emergencyHistory, {
             total_count: 1,
             workflow_runs: emergencyRuns(fixture).map((run) => ({ ...run, run_attempt: 2 })),
-          }),
+          });
+          fixture.api('actions/runs/40', { ...recordedRun(fixture), run_attempt: 2 });
+        },
         'Emergency run 40 was rerun',
       ],
       [
@@ -531,6 +541,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     for (const [change, reason] of stale) {
       fixture.pullRequestAt(fixture.head);
       fixture.api('commits/main', { sha: fixture.base });
+      fixture.api('actions/runs/40', page);
       fixture.publishEmergency();
       change();
       const outcome = runStep(fixture, json, digest);
@@ -540,6 +551,7 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     }
     fixture.pullRequestAt(fixture.head);
     fixture.api('commits/main', { sha: fixture.base });
+    fixture.api('actions/runs/40', page);
     fixture.publishEmergency();
     const sent = runStep(fixture, json, digest);
     expect(sent.status, sent.stderr).toBe(0);
@@ -664,6 +676,98 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
       fixture.api(fixture.emergencyHistory, listing);
       expect(refusedWith(step())).toContain(reason);
     }
+    reset();
+    expect(check().status).toBe(0);
+    expect(step().stdout).toContain('Send this notice only');
+  });
+
+  it('reconciles the exception run and reads the comparison only after verifying it', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const opened = fixtureRecord(fixture);
+    const check = () =>
+      fixture.spawn('scripts/ci/emergency-incident.ts', {
+        STENDAR_EMERGENCY_INCIDENT: JSON.stringify(opened.incident),
+      });
+    const step = () => runStep(fixture, JSON.stringify(opened), recordDigest(opened));
+    const [run] = emergencyRuns(fixture);
+    const page = recordedRun(fixture);
+    const pull = JSON.parse(readFileSync(join(fixture.root, 'pulls/7.response'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    const artifacts = 'actions/runs/40/artifacts?name=emergency-review-authorization';
+    const listing: unknown = JSON.parse(
+      readFileSync(join(fixture.root, artifacts + '.response'), 'utf8'),
+    );
+    const reset = () => {
+      for (const path of ['pulls/7', 'commits/main', fixture.emergencyHistory])
+        for (const next of ['next', 'later'])
+          rmSync(join(fixture.root, `${path}.${next}.response`), { force: true });
+      fixture.pullRequestAt(fixture.head);
+      fixture.api('commits/main', { sha: fixture.base });
+      fixture.api('actions/runs/40', page);
+      fixture.api(artifacts, listing);
+      fixture.publishEmergency();
+    };
+    const refusedWith = (outcome: { status: number | null; stdout: string; stderr: string }) => {
+      expect(outcome.status, outcome.stdout).toBe(1);
+      expect(outcome.stdout).toBe('');
+      return outcome.stderr;
+    };
+    const again =
+      'Emergency exception history could not be confirmed again during the private incident check: ';
+
+    for (const [change, fields] of [
+      [{ status: 'in_progress', conclusion: null }, 'status, conclusion'],
+      [{ run_attempt: 2 }, 'run_attempt'],
+      [{ actor: { login: 'someone-else' } }, 'actor'],
+    ] as const) {
+      reset();
+      fixture.api('actions/runs/40', { ...page, ...change });
+      expect(refusedWith(step())).toContain(
+        `${again}it lists exception run 40 with a different ${fields} from its own run page`,
+      );
+    }
+
+    const unsettled = {
+      total_count: 2,
+      workflow_runs: [{ ...run, id: 41, run_number: 41, conclusion: 'mystery' }, run],
+    };
+    const unknownState =
+      'Emergency exception history could not be confirmed: run 41 is listed with a state it cannot confirm (completed, mystery)';
+    reset();
+    fixture.later(fixture.emergencyHistory, unsettled);
+    expect(refusedWith(check())).toContain(unknownState);
+    reset();
+    fixture.api(fixture.emergencyHistory, unsettled);
+    expect(refusedWith(step())).toContain(unknownState);
+
+    for (const runIt of [check, step]) {
+      reset();
+      fixture.pullRequestAt(fixture.reviewed);
+      fixture.api(artifacts, { total_count: 0, artifacts: [] });
+      const stderr = refusedWith(runIt());
+      expect(stderr).toContain('Expected one emergency-review-authorization artifact for run 40');
+      expect(stderr).not.toContain('A changed head');
+    }
+
+    const unreadable = {
+      ...pull,
+      head: { sha: 'not-a-commit', repo: { id: 1, full_name: 'org/app' } },
+    };
+    reset();
+    fixture.later('pulls/7', unreadable);
+    expect(refusedWith(check())).toContain('Could not read the head of PR 7');
+    reset();
+    fixture.later('pulls/7', pull, unreadable);
+    expect(refusedWith(step())).toContain('Could not read the head of PR 7');
+    for (const runIt of [check, step]) {
+      reset();
+      fixture.later('commits/main', { sha: 'not-a-commit' });
+      expect(refusedWith(runIt())).toContain('Could not read the tip of main');
+    }
+
     reset();
     expect(check().status).toBe(0);
     expect(step().stdout).toContain('Send this notice only');

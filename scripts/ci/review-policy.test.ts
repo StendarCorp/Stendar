@@ -196,6 +196,23 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     });
     changed(renewed, 'Emergency exception changed during comparison');
 
+    const unsettled = reviewPolicyFixture();
+    unsettled.emergency();
+    const [settled] = (
+      response(unsettled, unsettled.emergencyHistory) as {
+        workflow_runs: Record<string, unknown>[];
+      }
+    ).workflow_runs;
+    unsettled.later(unsettled.emergencyHistory, {
+      total_count: 2,
+      workflow_runs: [{ ...settled, id: 41, run_number: 41, conclusion: 'mystery' }, settled],
+    });
+    const unsettledOutcome = refused(unsettled.admission());
+    expect(unsettledOutcome).toContain(
+      'Emergency exception history could not be confirmed: run 41 is listed with a state it cannot confirm (completed, mystery)',
+    );
+    expect(unsettledOutcome).not.toContain('Emergency exception changed during comparison');
+
     for (const [ineligible, reason] of [
       [{ run_attempt: 2 }, 'Emergency run 40 was rerun'],
       [{ conclusion: 'failure' }, 'Emergency run 40 did not complete successfully'],
