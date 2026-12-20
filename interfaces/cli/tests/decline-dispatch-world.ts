@@ -87,6 +87,13 @@ export interface DeclineDispatch {
   readonly persisted: (requestId: string) => Promise<EnrollmentRequest | null>;
   readonly declineEvents: () => Promise<number>;
   readonly requestUpdates: () => number;
+  readonly declineSubmissions: () => readonly DeclineSubmission[];
+}
+
+interface DeclineSubmission {
+  readonly idempotencyKey: unknown;
+  readonly callerRequestId: unknown;
+  readonly requestId: unknown;
 }
 
 const invokeAs =
@@ -132,6 +139,7 @@ export const withDeclineDispatch = async <A>(
         Effect.gen(function* () {
           const resource = yield* openSqliteTestDatabase(join(directory, 'product.sqlite'));
           let requestUpdates = 0;
+          const declineSubmissions: DeclineSubmission[] = [];
           const access: ConnectionsPersistenceAccess = {
             queryRows: (context, sql, parameters) =>
               resource.readTransaction(context).queryRows(sql, parameters),
@@ -223,7 +231,18 @@ export const withDeclineDispatch = async <A>(
                     : undefined;
                 return EnrollmentRequestSchema.parse(request);
               },
-              invoke: (operationId, input) => invoke(human, operationId, input),
+              invoke: (operationId, input) => {
+                if (operationId === declineOperationId) {
+                  const fields: Readonly<Record<string, unknown>> =
+                    typeof input === 'object' && input !== null ? { ...input } : {};
+                  declineSubmissions.push({
+                    idempotencyKey: fields.idempotencyKey,
+                    callerRequestId: fields.callerRequestId,
+                    requestId: fields.requestId,
+                  });
+                }
+                return invoke(human, operationId, input);
+              },
               persisted: (requestId) =>
                 Effect.runPromise(
                   requests.read({
@@ -241,6 +260,7 @@ export const withDeclineDispatch = async <A>(
                   (record) => record.eventType === declinedEvent,
                 ).length,
               requestUpdates: () => requestUpdates,
+              declineSubmissions: () => [...declineSubmissions],
             }),
           );
         }),

@@ -3889,20 +3889,28 @@ describe.each(stateChangingConnectionsCommands)(
 );
 
 describe('stendar connections decline through the decline operation', () => {
-  const declining = (dispatch: DeclineDispatch, requestId: string, respond?: Responder) =>
-    run({
-      argv: ['connections', 'decline', requestId],
-      scene: world(respond ?? ((operationId, values) => dispatch.invoke(operationId, values))),
-    });
+  const through = (dispatch: DeclineDispatch) =>
+    world((operationId, values) => dispatch.invoke(operationId, values));
+  const submittedBy = (call: InvokeCall | undefined) => {
+    const identity = identityOf(call);
+    return {
+      idempotencyKey: identity.idempotencyKey,
+      callerRequestId: identity.callerRequestId,
+      requestId: call?.input.requestId,
+    };
+  };
 
   it('declines the asked request, leads with declined, and exits 0 after one committed change', async () => {
     await withDeclineDispatch(async (dispatch) => {
       const asked = await dispatch.createRequest('asked');
+      const scene = through(dispatch);
 
-      const result = await declining(dispatch, asked.requestId);
+      const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
 
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toBe('');
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+      expect(dispatch.declineSubmissions()).toEqual([submittedBy(scene.calls[0])]);
       const declined = { ...asked, state: 'declined', version: asked.version + 1 };
       expect(JSON.parse(result.stdout)).toEqual({
         kind: 'declined',
@@ -3920,13 +3928,27 @@ describe('stendar connections decline through the decline operation', () => {
   it('prints a second decline of a declined request as the not_pending refusal and exits 2 without a second change', async () => {
     await withDeclineDispatch(async (dispatch) => {
       const asked = await dispatch.createRequest('asked');
-      expect((await declining(dispatch, asked.requestId)).exitCode).toBe(0);
+      const firstScene = through(dispatch);
+      const first = await run({
+        argv: ['connections', 'decline', asked.requestId],
+        scene: firstScene,
+      });
+      expect(first.exitCode).toBe(0);
+      const scene = through(dispatch);
 
-      const result = await declining(dispatch, asked.requestId);
+      const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
 
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(
         failureEnvelope({ kind: 'rejected', reason: 'not_pending' }),
+      );
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+      expect(dispatch.declineSubmissions()).toEqual([
+        submittedBy(firstScene.calls[0]),
+        submittedBy(scene.calls[0]),
+      ]);
+      expect(identityOf(scene.calls[0]).idempotencyKey).not.toBe(
+        identityOf(firstScene.calls[0]).idempotencyKey,
       );
       expect(await dispatch.declineEvents()).toBe(1);
       expect(dispatch.requestUpdates()).toBe(1);
@@ -3951,9 +3973,15 @@ describe('stendar connections decline through the decline operation', () => {
           };
         };
 
-        const result = await declining(dispatch, asked.requestId, elsewhere);
+        const scene = world(elsewhere);
+
+        const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
 
         expect(result.exitCode).toBe(3);
+        expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+        expect(dispatch.declineSubmissions()).toEqual(
+          Array.from({ length: replayed ? 2 : 1 }, () => submittedBy(scene.calls[0])),
+        );
         expect(JSON.parse(result.stdout)).toEqual(
           failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
         );
@@ -3974,10 +4002,13 @@ describe('stendar connections decline through the decline operation', () => {
       async (dispatch) => {
         const asked = await dispatch.createRequest('asked');
         other = await dispatch.createRequest('other');
+        const scene = through(dispatch);
 
-        const result = await declining(dispatch, asked.requestId);
+        const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
 
         expect(result.exitCode).toBe(2);
+        expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+        expect(dispatch.declineSubmissions()).toEqual([submittedBy(scene.calls[0])]);
         expect(JSON.parse(result.stdout)).toEqual(
           failureEnvelope(
             matching.objectContaining({ kind: 'disclosure-failure', code: 'DISCLOSURE_FAILED' }),
@@ -4032,6 +4063,7 @@ describe('stendar connections decline through the decline operation', () => {
       const [first, second] = scene.calls;
       expect(second?.identity).toEqual(first?.identity);
       expect(second?.input).toEqual(first?.input);
+      expect(dispatch.declineSubmissions()).toEqual([submittedBy(first), submittedBy(first)]);
       expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
       expect(await dispatch.declineEvents()).toBe(1);
       expect(dispatch.requestUpdates()).toBe(1);
@@ -4066,6 +4098,8 @@ describe('stendar connections decline through the decline operation', () => {
       expect(result.stdout).not.toContain('rejected');
       expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
       expect(scene.calls[1]?.input).toEqual(scene.calls[0]?.input);
+      const original = submittedBy(scene.calls[0]);
+      expect(dispatch.declineSubmissions()).toEqual([original, original]);
       expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
       expect(await dispatch.declineEvents()).toBe(1);
       expect(dispatch.requestUpdates()).toBe(1);
@@ -4078,6 +4112,8 @@ describe('stendar connections decline through the decline operation', () => {
         request: { requestId: asked.requestId, state: 'declined', version: 2 },
         replayed: true,
       });
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
+      expect(dispatch.declineSubmissions()).toEqual([original, original, original]);
       expect(await dispatch.declineEvents()).toBe(1);
       expect(dispatch.requestUpdates()).toBe(1);
     });
