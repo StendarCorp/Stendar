@@ -12,7 +12,12 @@ import {
 import { githubJson, githubPages, readArtifact } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
-import { incompleteRunFields, newestRunSinceOpened, UnavailableEvidence } from './review-run.ts';
+import {
+  incompleteRunFields,
+  knownConclusion,
+  newestRunSinceOpened,
+  UnavailableEvidence,
+} from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const history = (repo: string) =>
@@ -20,11 +25,33 @@ const history = (repo: string) =>
 
 export class NoEmergency extends Error {}
 
-export type EmergencyObservation = {
-  readonly run: unknown;
-  readonly id: number;
-  readonly sequence: number;
-};
+export type ListedException = { readonly id: number; readonly sequence: number };
+
+export type EmergencyObservation = ListedException & { readonly run: unknown };
+
+const listedAs = (exception: ListedException | undefined) =>
+  exception === undefined
+    ? 'no exception'
+    : `exception run ${exception.id} (run number ${exception.sequence})`;
+
+export type ExceptionChange<Listed extends ListedException> =
+  | { readonly kind: 'unchanged'; readonly now: Listed }
+  | { readonly kind: 'later' }
+  | { readonly kind: 'unconfirmed'; readonly fact: string };
+
+export function compareExceptions<Listed extends ListedException>(
+  read: ListedException | undefined,
+  now: Listed | undefined,
+): ExceptionChange<Listed> {
+  if (read !== undefined && now !== undefined) {
+    if (now.id === read.id && now.sequence === read.sequence) return { kind: 'unchanged', now };
+    if (now.id !== read.id && now.sequence > read.sequence) return { kind: 'later' };
+  }
+  return {
+    kind: 'unconfirmed',
+    fact: `it lists ${listedAs(now)} where it listed ${listedAs(read)}`,
+  };
+}
 
 export function observeEmergency(
   repo: string,
@@ -98,11 +125,12 @@ export function verifyEmergency(input: {
     throw new Error(
       `Emergency run ${String(id)} ran from ${String(branch)}, not refs/heads/main. Only a run on main can record an exception, even with an identical workflow`,
     );
+  const conclusion = knownConclusion(run, 'Emergency exception history', id);
   if (fieldOf(run, 'status') !== 'completed')
     throw new UnavailableEvidence(
       `Emergency run ${String(id)} did not complete successfully: it has not finished`,
     );
-  if (fieldOf(run, 'conclusion') !== 'success')
+  if (conclusion !== 'success')
     throw new Error(`Emergency run ${String(id)} did not complete successfully`);
   if (fieldOf(run, 'run_attempt') !== 1)
     throw new Error(

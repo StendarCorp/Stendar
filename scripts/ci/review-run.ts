@@ -133,6 +133,16 @@ function stateOf(row: unknown) {
   return { known, conclusion, fact: `${String(status)}, ${String(conclusion)}` };
 }
 
+export function knownConclusion(row: unknown, history: string, id: number) {
+  const state = stateOf(row);
+  if (!state.known)
+    throw unconfirmedIn(
+      history,
+      `run ${id} is listed with a state it cannot confirm (${state.fact})`,
+    );
+  return state.conclusion;
+}
+
 const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 function timeOf(value: unknown) {
@@ -199,13 +209,8 @@ function newestRun(
     }
     const matching = (rows as unknown[]).filter((row) => fieldOf(row, 'display_title') === title);
     const match = matching.find((row) => fieldOf(row, 'id') !== skipped);
-    for (const row of matching.filter((row) => row !== match)) {
-      const state = stateOf(row);
-      if (!state.known)
-        throw unconfirmed(
-          `run ${String(fieldOf(row, 'id'))} is listed with a state it cannot confirm (${state.fact})`,
-        );
-    }
+    for (const row of matching.filter((row) => row !== match))
+      knownConclusion(row, name, Number(fieldOf(row, 'id')));
     if (match !== undefined)
       return {
         id: Number(fieldOf(match, 'id')),
@@ -254,11 +259,8 @@ function confirmRow(newest: HistoryRun, repo: string) {
   const base = fieldOf(row, 'head_sha');
   if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
     throw unconfirmedReview(`run ${id} is listed without a full main commit`);
-  const state = stateOf(row);
-  if (!state.known)
-    throw unconfirmedReview(`run ${id} is listed with a state it cannot confirm (${state.fact})`);
   const record: ReviewRecord = { id, sequence, actor: identity.actor, base };
-  return { record, conclusion: state.conclusion };
+  return { record, conclusion: knownConclusion(row, 'Review history', id) };
 }
 
 function confirmRecord(newest: HistoryRun, repo: string): ReviewRecord {

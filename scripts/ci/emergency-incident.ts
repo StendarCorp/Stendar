@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  compareExceptions,
   gitSucceeds,
+  NoEmergency,
   observeEmergency,
   readLiveComparison,
   requireExactComparison,
@@ -13,7 +15,7 @@ import {
   requireUnexpired,
   verifyEmergency,
   type EvidenceTime,
-  type LiveComparison,
+  type ListedException,
 } from './emergency-evidence.ts';
 import {
   describeAuthorization,
@@ -26,6 +28,7 @@ import {
 } from './emergency-review.ts';
 import { githubJson } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
+import { UnconfirmedHistory } from './review-run.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
 
@@ -457,17 +460,29 @@ async function emergencyFixProof(
   );
 }
 
-function observeOpened(repo: string, pullRequest: number, live: LiveComparison) {
-  if (live.openedAt === undefined) throw new Error(`Could not read when PR ${pullRequest} opened`);
-  return observeEmergency(repo, pullRequest, live.openedAt);
+function openedAt(repo: string, pullRequest: number) {
+  const { openedAt } = readLiveComparison(repo, pullRequest);
+  if (openedAt === undefined) throw new Error(`Could not read when PR ${pullRequest} opened`);
+  return openedAt;
 }
 
-function requireCurrent(
-  cwd: string,
-  policy: string,
-  authorization: EmergencyAuthorization,
-  live: LiveComparison,
-) {
+function recordedException(repo: string, run: number): ListedException {
+  const listed = githubJson(`repos/${repo}/actions/runs/${run}`);
+  const sequence = fieldOf(listed, 'run_number');
+  if (
+    fieldOf(listed, 'id') !== run ||
+    typeof sequence !== 'number' ||
+    !Number.isSafeInteger(sequence) ||
+    sequence < 1
+  )
+    throw new UnconfirmedHistory(
+      `Emergency exception history could not be confirmed: GitHub lists exception run ${run} without its run number`,
+    );
+  return { id: run, sequence };
+}
+
+function readCurrent(cwd: string, policy: string, authorization: EmergencyAuthorization) {
+  const live = readLiveComparison(authorization.repository, authorization.pullRequest);
   if (live.main !== policy)
     throw new Error(
       `This checkout is at ${policy}, but main is at ${live.main}. Run the check from a fresh checkout of main`,
@@ -476,18 +491,35 @@ function requireCurrent(
   return live;
 }
 
-function readEligible(cwd: string, policy: string, authorization: EmergencyAuthorization) {
+function listedNow(repo: string, pullRequest: number) {
+  try {
+    return observeEmergency(repo, pullRequest, openedAt(repo, pullRequest));
+  } catch (error) {
+    if (error instanceof NoEmergency) return undefined;
+    throw error;
+  }
+}
+
+function readEligible(
+  cwd: string,
+  policy: string,
+  authorization: EmergencyAuthorization,
+  expected: ListedException,
+) {
   const { repository: repo, pullRequest } = authorization;
-  const live = readLiveComparison(repo, pullRequest);
-  const observed = observeOpened(repo, pullRequest, live);
-  if (observed.id !== authorization.run)
+  const change = compareExceptions(expected, listedNow(repo, pullRequest));
+  if (change.kind === 'later')
     throw new Error('Emergency exception changed during the private incident check');
-  const current = verifyEmergency({ repo, pullRequest, policy, cwd, observed });
+  if (change.kind === 'unconfirmed')
+    throw new UnconfirmedHistory(
+      `Emergency exception history could not be confirmed again during the private incident check: ${change.fact}`,
+    );
+  const current = verifyEmergency({ repo, pullRequest, policy, cwd, observed: change.now });
   if (!isDeepStrictEqual(current, authorization))
     throw new Error(
       `The emergency exception from run ${authorization.run} no longer matches the one this record holds`,
     );
-  return requireCurrent(cwd, policy, authorization, live);
+  return readCurrent(cwd, policy, authorization);
 }
 
 const treeDepthLimited = (cwd: string) =>
@@ -645,7 +677,11 @@ function step(env: NodeJS.ProcessEnv) {
   const beforeNotice = stored.noticeSentAt === undefined;
   const { evidence: landing, at } = readEvidence(() => {
     const merged = landed(cwd, policy, stored);
-    if (beforeNotice && merged === undefined) readEligible(cwd, policy, stored.authorization);
+    if (beforeNotice && merged === undefined) {
+      const { authorization } = stored;
+      const recorded = recordedException(authorization.repository, authorization.run);
+      readEligible(cwd, policy, authorization, recorded);
+    }
     return merged;
   });
   if (beforeNotice && landing === undefined) requireUnexpired(stored.authorization, at);
@@ -667,16 +703,17 @@ async function check() {
   const policy = reviewGitText(cwd, 'rev-parse', 'HEAD').trim();
   const before = readEvidence(() => {
     const { repository: repo, pullRequest } = incident;
-    const live = readLiveComparison(repo, pullRequest);
-    const observed = observeOpened(repo, pullRequest, live);
+    const observed = observeEmergency(repo, pullRequest, openedAt(repo, pullRequest));
     const authorization = verifyEmergency({ repo, pullRequest, policy, cwd, observed });
-    return { authorization, live: requireCurrent(cwd, policy, authorization, live) };
+    return { authorization, observed, live: readCurrent(cwd, policy, authorization) };
   });
   const { authorization } = before.evidence;
   requireUnexpired(authorization, before.at);
   const record = auditRecord(linkIncident(incident, authorization));
   const proof = await emergencyFixProof(cwd, authorization, process.env.STENDAR_REVIEW_FIX_PROOF);
-  const after = readEvidence(() => readEligible(cwd, policy, authorization));
+  const after = readEvidence(() =>
+    readEligible(cwd, policy, authorization, before.evidence.observed),
+  );
   if (
     after.evidence.head !== before.evidence.live.head ||
     after.evidence.main !== before.evidence.live.main
