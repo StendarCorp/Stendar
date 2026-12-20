@@ -1,4 +1,4 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { randomUUID } from 'node:crypto';
 import { Cause, Effect, Exit, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -693,7 +693,7 @@ const createRequest = async (fixture: Fixture, validityMilliseconds?: number) =>
 const claimRequest = async (fixture: Fixture, requestId: string) => {
   const result = await Effect.runPromise(
     fixture.claims.claim({
-      grant: NO_DISPATCHED_GRANT,
+      grant: ownerGrant('human-1', 'fixture.grant'),
       principal: human,
       requestId,
       idempotencyKey: nextKey(),

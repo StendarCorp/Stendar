@@ -1,5 +1,5 @@
-import type { GrantCommitEvidence } from '../contracts/operation-contract.js';
-import { confirmGrantWhenGiven } from '../identity/owner/assembly.js';
+import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
+import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
 import { parseJsonAnySpelling } from '../contracts/index.js';
@@ -798,14 +798,14 @@ export const runRouteChange = (input: {
     record: ReturnType<typeof routeAuditRecord>,
   ) => void;
   readonly recordedAt: string;
-  readonly grant: GrantCommitEvidence;
+  readonly grant: OperationGrantEvidence;
 }): Effect.Effect<RouteChangeResult | RouteChallengeRefusal, Error> => {
   const shape = routeMutationShape(input.mutation);
   if (shape.kind !== 'ready') return Effect.succeed(shape);
   return input.routeTransaction.write(
     (context, refuse: (value: RouteChangeResult | RouteChallengeRefusal) => never) =>
       Effect.sync((): RouteChangeResult | RouteChallengeRefusal => {
-        confirmGrantWhenGiven(context, { access: input.access, grant: input.grant });
+        confirmGrantInTransaction(context, { access: input.access, grant: input.grant });
         try {
           recordedAtValue(input.recordedAt);
           const consumed = input.consumeChallenge(context, input.challenge);

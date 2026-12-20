@@ -1,4 +1,3 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { readFileSync } from 'node:fs';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -671,7 +670,6 @@ const sixOfTenCancelled = (actionId: string) => [
 const holdRestart = async (world: World) => {
   const held = await Effect.runPromise(
     makeRestartHoldPrograms(dependencies(world.harness)).set({
-      grant: NO_DISPATCHED_GRANT,
       humanId: enrolledHuman,
       held: true,
       expectedVersion: 0,

@@ -1,4 +1,3 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -88,7 +87,11 @@ import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
-import { ownerDecidesEveryGrant, recordFixtureOwner } from './support/owner-decision.js';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+  ownerGrant,
+} from './support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -575,7 +578,7 @@ const withOperations = async <A>(
             );
             const replaced = await Effect.runPromise(
               runRouteChange({
-                grant: NO_DISPATCHED_GRANT,
+                grant: ownerGrant('human-1', 'fixture.grant'),
                 routeTransaction: sessions.resource,
                 access,
                 mutation,

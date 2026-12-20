@@ -1,4 +1,4 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -644,7 +644,7 @@ describe('agent card approval settings', () => {
       await expect(
         Effect.runPromise(
           authorityPrograms(harness).setAgentCardApprovals({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: enrolledHuman,
             credentialId: harness.agent.credentialId,
             request: { kind: 'off' },
@@ -671,7 +671,7 @@ describe('agent card approval settings', () => {
       await expect(
         Effect.runPromise(
           authorityPrograms(harness).setAgentCardApprovals({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: enrolledHuman,
             credentialId: harness.agentNeverSet.credentialId,
             request: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },

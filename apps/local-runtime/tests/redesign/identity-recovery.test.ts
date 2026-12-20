@@ -1,4 +1,7 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import {
+  ownerGrant,
+  recordFixtureOwnerOn,
+} from '../../../../control/tests/support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -234,6 +237,7 @@ const withRecovery = async <A>(
                 createdAt: '2026-09-23T00:00:00.000Z',
               },
             });
+            recordFixtureOwnerOn(resource, context, enrolledHuman);
             resource
               .writeTransaction(context)
               .execute(
@@ -417,7 +421,7 @@ const replaceSet = async (
   });
   const replaced = await Effect.runPromise(
     input.owner.replaceRecoveryCodeSet({
-      grant: NO_DISPATCHED_GRANT,
+      grant: ownerGrant('human-1', 'fixture.grant'),
       humanId: enrolledHuman,
       sessionId: authenticated.session.sessionId,
       expectedVersion,
@@ -968,7 +972,7 @@ describe('recovery-code sets', () => {
       const authenticated = await authenticate(sessions);
       const missing = await Effect.runPromise(
         owner.replaceRecoveryCodeSet({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: enrolledHuman,
           sessionId: authenticated.session.sessionId,
           expectedVersion: 1,
@@ -987,7 +991,7 @@ describe('recovery-code sets', () => {
       });
       const replaced = await Effect.runPromise(
         owner.replaceRecoveryCodeSet({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: enrolledHuman,
           sessionId: authenticated.session.sessionId,
           expectedVersion: 1,
@@ -1083,7 +1087,7 @@ describe('recovery-code sets', () => {
       const present = (expectedVersion: number) =>
         Effect.runPromise(
           owner.replaceRecoveryCodeSet({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: enrolledHuman,
             sessionId: authenticated.session.sessionId,
             expectedVersion,
@@ -1531,7 +1535,7 @@ describe('recovery-code sets', () => {
       await expect(
         Effect.runPromise(
           owner.replaceRecoveryCodeSet({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: enrolledHuman,
             sessionId: authenticated.session.sessionId,
             expectedVersion: 1,

@@ -1,5 +1,5 @@
-import type { GrantCommitEvidence } from '../../contracts/operation-contract.js';
-import { confirmGrantWhenGiven } from '../owner/assembly.js';
+import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import { confirmGrantInTransaction } from '../owner/assembly.js';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { Effect } from 'effect';
@@ -1175,11 +1175,11 @@ export const createRecoveryCodeOwner = (input: {
       readonly expectedVersion: number;
       readonly challengeId: string;
       readonly signature: Uint8Array;
-      readonly grant: GrantCommitEvidence;
+      readonly grant: OperationGrantEvidence;
     }): Effect.Effect<RecoveryCodeSetChange, StorageTransactionError> =>
       input.sessions.resource.write((context, refuse) =>
         Effect.sync((): RecoveryCodeSetChange => {
-          confirmGrantWhenGiven(context, { access: input.access, grant });
+          confirmGrantInTransaction(context, { access: input.access, grant });
           const consumed = input.sessions.consumeDecisionChallenge(
             context,
             challengeConsumption({

@@ -1,4 +1,4 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { readSync, writeSync } from 'node:fs';
 import { Effect } from 'effect';
@@ -184,7 +184,7 @@ await Effect.runPromise(
       if (challenge.kind !== 'challenge')
         throw new Error(`expected decision challenge ${JSON.stringify(challenge)}`);
       const replaced = yield* owner.replaceRecoveryCodeSet({
-        grant: NO_DISPATCHED_GRANT,
+        grant: ownerGrant('human-1', 'fixture.grant'),
         humanId: enrolledHuman,
         sessionId: completed.session.sessionId,
         expectedVersion: 1,

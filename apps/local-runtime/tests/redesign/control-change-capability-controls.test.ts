@@ -1,4 +1,3 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -95,7 +94,11 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
-import { ownerDecidesEveryGrant } from '../../../../control/tests/support/owner-decision.js';
+import {
+  ownerDecidesEveryGrant,
+  ownerGrant,
+  recordFixtureOwnerOn,
+} from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -292,6 +295,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
             ]) {
               resource.writeTransaction(context).execute(statement);
             }
+            recordFixtureOwnerOn(resource, context, 'human-1');
           }),
         );
         const identity = createIdentityOwner({ resource, access, derivation, clock, admission });
@@ -524,7 +528,7 @@ const decide = async (
   );
   return Effect.runPromise(
     decisions.decide({
-      grant: NO_DISPATCHED_GRANT,
+      grant: ownerGrant('human-1', 'fixture.grant'),
       principal: harness.principal,
       requestId: request.id,
       sessionId: harness.session.sessionId,

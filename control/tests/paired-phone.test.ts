@@ -1,6 +1,5 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
-import { recordFixtureOwner } from './support/owner-decision.js';
+import { recordFixtureOwner, ownerGrant } from './support/owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -199,6 +198,7 @@ const pair = (owner: Owner, index = 0, who = human) =>
   run(
     owner.programs.storePairedPhone({
       humanId: who,
+      grant: ownerGrant(who, 'relay.pairing.start'),
       name: PairedPhoneNameSchema.parse(`Phone ${String(index)}`),
       phoneKey: phoneKey(index),
       deviceTokenHash: deviceTokenHash(index),
@@ -373,6 +373,24 @@ describe('paired phone records', () => {
               owner.access.execute(
                 context,
                 "UPDATE stendar_identity_humans SET authority_state = 'inactive', authority_epoch = authority_epoch + 1 WHERE id = ?",
+                [human],
+              ),
+            ),
+          ),
+        );
+        return owner;
+      },
+      human,
+    ],
+    [
+      'the owner whose authority changed after the pairing started',
+      async (owner: Owner) => {
+        await run(
+          owner.resource.write((context) =>
+            Effect.sync(() =>
+              owner.access.execute(
+                context,
+                'UPDATE stendar_identity_humans SET authority_epoch = authority_epoch + 1 WHERE id = ?',
                 [human],
               ),
             ),
@@ -590,7 +608,7 @@ describe('relay settings', () => {
       await expect(
         run(
           owner.programs.enableRelay({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: human,
             endpoint: selfHosted,
             admission: admissionSecret,
@@ -619,7 +637,7 @@ describe('relay settings', () => {
       } as const;
       await run(
         owner.programs.enableRelay({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: human,
           endpoint: hosted,
           admission: 'admission-token-two',
@@ -695,7 +713,7 @@ describe('what a paired phone reads', () => {
   const relayOn = (owner: Owner) =>
     run(
       owner.programs.enableRelay({
-        grant: NO_DISPATCHED_GRANT,
+        grant: ownerGrant('human-1', 'fixture.grant'),
         humanId: human,
         endpoint: selfHosted,
         admission: null,

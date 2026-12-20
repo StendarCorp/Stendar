@@ -1,6 +1,6 @@
-import type { GrantCommitEvidence } from '@stendar/control/contracts';
+import type { OperationGrantEvidence } from '@stendar/control/contracts';
 import {
-  confirmGrantWhenGiven,
+  confirmGrantInTransaction,
   OwnerGrantWithdrawn,
 } from '@stendar/control/identity/owner/assembly';
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
@@ -66,7 +66,7 @@ import { markSecretEffectAbandoned, markSecretEffectApplied } from './secret-eff
 type FulfillmentFailure = (typeof FULFILLMENT_FAILURES)[number];
 
 export interface FulfillInput {
-  readonly grant: GrantCommitEvidence;
+  readonly grant: OperationGrantEvidence;
   readonly principal: ConnectionsPrincipal;
   readonly requestId: string;
   readonly claimId: string;
@@ -254,7 +254,7 @@ export const makeFulfillment = (dependencies: {
   ) =>
     Effect.map(
       Effect.andThen(
-        Effect.sync(() => confirmGrantWhenGiven(context, { access, grant: input.grant })),
+        Effect.sync(() => confirmGrantInTransaction(context, { access, grant: input.grant })),
         trustedTime(context),
       ),
       (now): Admission => {
@@ -647,7 +647,7 @@ export const makeFulfillment = (dependencies: {
     const settlement = settle(attempt, intent, (context, now): Settlement => {
       withdrawn = undefined;
       try {
-        confirmGrantWhenGiven(context, { access, grant: attempt.input.grant });
+        confirmGrantInTransaction(context, { access, grant: attempt.input.grant });
       } catch (error) {
         if (!(error instanceof OwnerGrantWithdrawn)) throw error;
         withdrawn = error;

@@ -1,4 +1,4 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import type { OperationGrantEvidence } from '@stendar/control/contracts';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes, randomInt } from 'node:crypto';
 import {
@@ -324,6 +324,7 @@ const pairingStateCell = (initial: PairingState): PairingStateCell => {
 interface Pairing {
   readonly pairingId: RelayPairingId;
   readonly humanId: HumanId;
+  readonly grant: OperationGrantEvidence;
   readonly name: PairedPhoneName;
   readonly expiresAt: number;
   readonly state: PairingStateCell;
@@ -1081,7 +1082,6 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             event: reason,
             pairingId: pairing.pairingId,
             expiresAt: isoAt(pairing.expiresAt),
-            grant: NO_DISPATCHED_GRANT,
           })
           .pipe(
             Effect.catchTag('StorageTransactionError', (error) =>
@@ -1160,6 +1160,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         Effect.gen(function* () {
           const stored = yield* programs.storePairedPhone({
             humanId,
+            grant: pairing.grant,
             name,
             phoneKey: PairedPhoneKeySchema.parse(
               Buffer.from(entered.initiatorKey).toString('base64url'),
@@ -1508,6 +1509,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         const pairing: Pairing = {
           pairingId,
           humanId,
+          grant,
           name,
           expiresAt,
           state: pairingStateCell({ kind: 'waiting', responder: minted.responder }),
@@ -1663,7 +1665,6 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           event: 'cancelled',
           pairingId,
           expiresAt: isoAt(pairing.expiresAt),
-          grant: NO_DISPATCHED_GRANT,
         });
         return { kind: 'cancelled' as const };
       }),

@@ -1,5 +1,5 @@
-import type { GrantCommitEvidence } from '../../contracts/operation-contract.js';
-import { confirmGrantWhenGiven } from '../owner/assembly.js';
+import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import { confirmGrantInTransaction } from '../owner/assembly.js';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { Cause, Effect, Exit, type Scope } from 'effect';
 import { canonicalJsonBytes, canonicalJsonStringify } from '../../contracts/index.js';
@@ -363,7 +363,7 @@ export interface HumanSessionService {
     readonly expectedVersion: number;
     readonly challengeId: string;
     readonly signature: Uint8Array;
-    readonly grant: GrantCommitEvidence;
+    readonly grant: OperationGrantEvidence;
   }) => Effect.Effect<LifetimeChange, ResourceUnavailable | StorageTransactionError>;
   readonly readSessionLifetime: () => Effect.Effect<
     | { readonly kind: 'lifetime'; readonly minutes: number; readonly version: number }
@@ -1579,7 +1579,7 @@ const createHumanSessions = (input: {
           }
           return yield* resource.write((context) =>
             Effect.sync(() => {
-              confirmGrantWhenGiven(context, { access: input.access, grant: request.grant });
+              confirmGrantInTransaction(context, { access: input.access, grant: request.grant });
               const consumed = consumeDecisionChallenge(context, {
                 challengeId: request.challengeId,
                 signature: request.signature,

@@ -1,4 +1,7 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import {
+  ownerGrant,
+  recordFixtureOwnerOn,
+} from '../../../../control/tests/support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -246,6 +249,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               .execute(
                 "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('human-1', 'Avery', 'active', 1, '2026-10-08T00:00:00.000Z')",
               );
+            recordFixtureOwnerOn(resource, context, 'human-1');
             resource
               .writeTransaction(context)
               .execute(
@@ -448,7 +452,7 @@ const accept = async (harness: Harness, request: ControlChangeRequestV2) => {
   );
   const decided = await Effect.runPromise(
     decisions.decide({
-      grant: NO_DISPATCHED_GRANT,
+      grant: ownerGrant('human-1', 'fixture.grant'),
       principal: harness.principal,
       requestId: request.id,
       sessionId: harness.session.sessionId,

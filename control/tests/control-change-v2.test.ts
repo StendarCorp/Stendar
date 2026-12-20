@@ -1,4 +1,3 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,7 +75,11 @@ import { observeTrustedTime } from '@stendar/control/lifecycle';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
-import { ownerDecidesEveryGrant, recordFixtureOwner } from './support/owner-decision.js';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+  ownerGrant,
+} from './support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -507,7 +510,7 @@ const decide = async (
   return (owner: ReturnType<typeof decisionOwner>) =>
     Effect.runPromise(
       owner.decide({
-        grant: NO_DISPATCHED_GRANT,
+        grant: ownerGrant('human-1', 'fixture.grant'),
         principal: harness.principal,
         requestId: request.id,
         sessionId: harness.session.sessionId,

@@ -1,4 +1,3 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
 import { Deferred, Effect, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -463,7 +462,6 @@ const executingWithOpenCancellation = async (
 const holdUnstartedWork = async (harness: FinancialHarness) => {
   const held = await Effect.runPromise(
     makeRestartHoldPrograms(dependencies(harness)).set({
-      grant: NO_DISPATCHED_GRANT,
       humanId: enrolledHuman,
       held: true,
       expectedVersion: 0,

@@ -1,5 +1,5 @@
-import type { GrantCommitEvidence } from '@stendar/control/contracts';
-import { confirmGrantWhenGiven } from '@stendar/control/identity/owner/assembly';
+import type { OperationGrantEvidence } from '@stendar/control/contracts';
+import { confirmGrantInTransaction } from '@stendar/control/identity/owner/assembly';
 import { Effect } from 'effect';
 import type {
   ProductDatabaseResource,
@@ -34,7 +34,7 @@ import { endActiveClaim, expireRequest, requesterOf, type TrustedNow } from './r
 import { attachEnrollmentClaim, readEnrollmentRequest } from './requests.js';
 
 export interface ClaimInput {
-  readonly grant: GrantCommitEvidence;
+  readonly grant: OperationGrantEvidence;
   readonly principal: ConnectionsPrincipal;
   readonly requestId: string;
   readonly idempotencyKey: string;
@@ -195,7 +195,7 @@ export const makeEnrollmentClaims = (dependencies: {
     resource.write((context) =>
       Effect.map(
         Effect.andThen(
-          Effect.sync(() => confirmGrantWhenGiven(context, { access, grant: input.grant })),
+          Effect.sync(() => confirmGrantInTransaction(context, { access, grant: input.grant })),
           trustedTime(context),
         ),
         (now): ClaimResult => {

@@ -1,4 +1,7 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import {
+  ownerGrant,
+  recordFixtureOwnerWithMember,
+} from '../../../../control/tests/support/owner-decision.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -394,6 +397,7 @@ const withOwner = async <A>(
             ]) {
               access.execute(context, definition.createStatement);
             }
+            recordFixtureOwnerWithMember(resource, context, 'human-1');
           }),
         );
         const transport = telegramTransport(world, configured.custody);
@@ -510,7 +514,11 @@ const productText = (owner: Owner): Promise<string> =>
 
 const connected = async (owner: Owner, token = botToken) => {
   const result = await run(
-    owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken: token }),
+    owner.programs.connect({
+      grant: ownerGrant('human-1', 'fixture.grant'),
+      humanId: human,
+      botToken: token,
+    }),
   );
   if (result.kind !== 'started') throw new Error(`expected a started connect, got ${result.kind}`);
   return result;
@@ -599,7 +607,11 @@ describe('messaging channel connect', () => {
       await withOwner(installation, { world }, async (owner) => {
         expect(
           await run(
-            owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+            owner.programs.connect({
+              grant: ownerGrant('human-1', 'fixture.grant'),
+              humanId: human,
+              botToken,
+            }),
           ),
         ).toEqual({
           kind: expected,
@@ -625,7 +637,13 @@ describe('messaging channel connect', () => {
     const installation = await createInstallation();
     await withOwner(installation, { failing: new Set(['importBearer']) }, async (owner) => {
       expect(
-        await run(owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken })),
+        await run(
+          owner.programs.connect({
+            grant: ownerGrant('human-1', 'fixture.grant'),
+            humanId: human,
+            botToken,
+          }),
+        ),
       ).toEqual({
         kind: 'custody_unavailable',
       });
@@ -647,7 +665,11 @@ describe('messaging channel connect', () => {
       { halting: new Map([['importBearer', Effect.die(defect)]]) },
       async (owner) => {
         const exit = await Effect.runPromiseExit(
-          owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+          owner.programs.connect({
+            grant: ownerGrant('human-1', 'fixture.grant'),
+            humanId: human,
+            botToken,
+          }),
         );
         expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect);
       },
@@ -659,7 +681,11 @@ describe('messaging channel connect', () => {
     await withOwner(installation, {}, async (owner) => {
       await executeInOwnWrite(owner, failingInsertTrigger(secretEffectsTable));
       const exit = await Effect.runPromiseExit(
-        owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+        owner.programs.connect({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: human,
+          botToken,
+        }),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       expect(await listedHandles(owner)).toEqual([]);
@@ -676,7 +702,11 @@ describe('messaging channel connect', () => {
     await withOwner(installation, {}, async (owner) => {
       await executeInOwnWrite(owner, failingInsertTrigger(channelsTable));
       const exit = await Effect.runPromiseExit(
-        owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+        owner.programs.connect({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: human,
+          botToken,
+        }),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       expect(await listedHandles(owner)).toEqual([]);
@@ -694,7 +724,11 @@ describe('messaging channel connect', () => {
       await executeInOwnWrite(owner, failingInsertTrigger(channelsTable));
       await executeInOwnWrite(owner, failingUpdateTrigger(secretEffectsTable));
       const exit = await Effect.runPromiseExit(
-        owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+        owner.programs.connect({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: human,
+          botToken,
+        }),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       expect(await listedHandles(owner)).toHaveLength(1);
@@ -723,7 +757,11 @@ describe('messaging channel connect', () => {
     world.acceptedTokens.clear();
     await withOwner(installation, { world, failing: new Set(['deleteHandle']) }, async (owner) => {
       const { result, logs } = await runRecordingLogs(
-        owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+        owner.programs.connect({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: human,
+          botToken,
+        }),
       );
       expect(result).toEqual({ kind: 'token_rejected' });
       expect(await listedHandles(owner)).toHaveLength(1);
@@ -763,7 +801,13 @@ describe('messaging channel connect', () => {
     await withOwner(installation, {}, async (owner) => {
       await makeTrustedTimeUncertain(owner);
       expect(
-        await run(owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken })),
+        await run(
+          owner.programs.connect({
+            grant: ownerGrant('human-1', 'fixture.grant'),
+            humanId: human,
+            botToken,
+          }),
+        ),
       ).toEqual({
         kind: 'clock_uncertain',
       });
@@ -786,7 +830,7 @@ describe('messaging channel connect', () => {
       await pollOnce(owner);
       await run(
         owner.programs.confirm({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: human,
           channelId: first.channelId,
           platformUserId: TelegramUserIdSchema.parse(enrolledUser.id),
@@ -795,7 +839,7 @@ describe('messaging channel connect', () => {
       expect(
         await run(
           owner.programs.connect({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: human,
             botToken: otherToken,
           }),
@@ -836,7 +880,7 @@ describe('messaging channel connect', () => {
       [firstHandle = ''] = await listedHandles(owner);
       const { result, logs } = await runRecordingLogs(
         owner.programs.connect({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: human,
           botToken: otherToken,
         }),
@@ -881,7 +925,7 @@ describe('messaging channel connect', () => {
       const first = await connected(owner);
       const second = await run(
         owner.programs.connect({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: otherHuman,
           botToken: otherToken,
         }),
@@ -1055,7 +1099,7 @@ describe('messaging start code', () => {
       readings.wallClockMilliseconds = start + tenMinutes / 2;
       const live = await run(
         owner.programs.connect({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: otherHuman,
           botToken: otherToken,
         }),
@@ -1166,7 +1210,7 @@ describe('messaging channel confirmation and cancel', () => {
       expect(
         await run(
           owner.programs.confirm({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: human,
             channelId: started.channelId,
             platformUserId: TelegramUserIdSchema.parse(enrolledUser.id),
@@ -1208,7 +1252,7 @@ describe('messaging channel confirmation and cancel', () => {
       expect(
         await run(
           owner.programs.confirm({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: human,
             channelId: started.channelId,
             platformUserId: TelegramUserIdSchema.parse(strangerUser.id),
@@ -1218,7 +1262,7 @@ describe('messaging channel confirmation and cancel', () => {
       expect(
         await run(
           owner.programs.confirm({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: otherHuman,
             channelId: started.channelId,
             platformUserId: TelegramUserIdSchema.parse(enrolledUser.id),
@@ -1260,7 +1304,7 @@ describe('messaging channel confirmation and cancel', () => {
       const started = await awaitingConfirmation(owner, world);
       await run(
         owner.programs.confirm({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: human,
           channelId: started.channelId,
           platformUserId: TelegramUserIdSchema.parse(enrolledUser.id),
@@ -1441,7 +1485,11 @@ describe('the messaging runtime sweep of removable secret effects', () => {
     const failing = new Set<CustodyCall>(['deleteHandle']);
     await withOwner(installation, { world, failing }, async (owner) => {
       await runRecordingLogs(
-        owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+        owner.programs.connect({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: human,
+          botToken,
+        }),
       );
       const [abandoned] = await unfinishedEffects(owner);
       expect(abandoned).toMatchObject({ kind: 'import', state: 'abandoned' });
@@ -1592,7 +1640,11 @@ describe('the messaging runtime sweep of removable secret effects', () => {
         : Effect.void;
     await withOwner(installation, { world }, async (owner) => {
       const connecting = run(
-        owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+        owner.programs.connect({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: human,
+          botToken,
+        }),
       );
       const beforeRelease = await Promise.race([
         gateReached.then(() => ({ kind: 'waiting at the bot check' })),
@@ -1772,7 +1824,11 @@ describe('messaging startup recovery', () => {
       await executeInOwnWrite(owner, failingInsertTrigger(channelsTable));
       await executeInOwnWrite(owner, failingUpdateTrigger(secretEffectsTable));
       await Effect.runPromiseExit(
-        owner.programs.connect({ grant: NO_DISPATCHED_GRANT, humanId: human, botToken }),
+        owner.programs.connect({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: human,
+          botToken,
+        }),
       );
       await executeInOwnWrite(owner, `DROP TRIGGER fail_${channelsTable}`);
       await executeInOwnWrite(owner, `DROP TRIGGER fail_update_${secretEffectsTable}`);
@@ -1798,7 +1854,7 @@ const activeChannel = async (owner: Owner, world: TelegramWorld) => {
   await pollOnce(owner);
   const confirmed = await run(
     owner.programs.confirm({
-      grant: NO_DISPATCHED_GRANT,
+      grant: ownerGrant('human-1', 'fixture.grant'),
       humanId: human,
       channelId: started.channelId,
       platformUserId: TelegramUserIdSchema.parse(enrolledUser.id),
@@ -1843,7 +1899,7 @@ const replace = (
   requestId = replaceRequestId('a'),
 ) =>
   owner.programs.replaceCredential({
-    grant: NO_DISPATCHED_GRANT,
+    grant: ownerGrant('human-1', 'fixture.grant'),
     humanId: human,
     channelId,
     botToken: token,
@@ -2034,7 +2090,7 @@ describe('messaging credential replace', () => {
       expect(
         await run(
           owner.programs.replaceCredential({
-            grant: NO_DISPATCHED_GRANT,
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: otherHuman,
             channelId: started.channelId,
             botToken: otherToken,
@@ -2301,7 +2357,7 @@ describe('messaging channel disconnect', () => {
       await pollOnce(owner);
       await run(
         owner.programs.confirm({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: human,
           channelId: started.channelId,
           platformUserId: TelegramUserIdSchema.parse(enrolledUser.id),

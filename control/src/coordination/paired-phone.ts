@@ -1,5 +1,4 @@
-import type { GrantCommitEvidence } from '../contracts/operation-contract.js';
-import { confirmOwnerInTransaction } from '../identity/owner/assembly.js';
+import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
@@ -74,7 +73,11 @@ import {
   type TrustedClockResource,
 } from '../resources/index.js';
 import type { MessagingCoordinationAccess } from './messaging-channel.js';
-import { makeSingleOwnerWrite } from './owner-programs.js';
+import {
+  makeSingleOwnerGrantWrite,
+  makeSingleOwnerWrite,
+  type SingleOwnerWrite,
+} from './owner-programs.js';
 
 export interface PairedPhoneDependencies {
   readonly resource: ProductDatabaseResource;
@@ -150,18 +153,21 @@ export interface PairedPhonePrograms extends PairedPhoneReadPort {
     readonly humanId: HumanId;
     readonly endpoint: RelayEndpoint;
     readonly admission: string | null;
-    readonly grant: GrantCommitEvidence;
+    readonly grant: OperationGrantEvidence;
   }) => Effect.Effect<RelayEnableResult, StorageTransactionError>;
   readonly disableRelay: (input: {
     readonly humanId: HumanId;
   }) => Effect.Effect<RelayDisableResult, StorageTransactionError>;
-  readonly recordPairingAudit: (input: {
-    readonly humanId: HumanId;
-    readonly event: 'started' | 'cancelled' | 'wrong_code';
-    readonly pairingId: string;
-    readonly expiresAt: string;
-    readonly grant: GrantCommitEvidence;
-  }) => Effect.Effect<void, StorageTransactionError>;
+  readonly recordPairingAudit: (
+    input: {
+      readonly humanId: HumanId;
+      readonly pairingId: string;
+      readonly expiresAt: string;
+    } & (
+      | { readonly event: 'started'; readonly grant: OperationGrantEvidence }
+      | { readonly event: 'cancelled' | 'wrong_code' }
+    ),
+  ) => Effect.Effect<void, StorageTransactionError>;
   readonly listOpenPhones: (input: {
     readonly humanId: HumanId;
   }) => Effect.Effect<readonly PairedPhoneChannel[], StorageTransactionError>;
@@ -170,6 +176,7 @@ export interface PairedPhonePrograms extends PairedPhoneReadPort {
   }) => Effect.Effect<number, StorageTransactionError>;
   readonly storePairedPhone: (input: {
     readonly humanId: HumanId;
+    readonly grant: OperationGrantEvidence;
     readonly name: PairedPhoneName;
     readonly phoneKey: PairedPhoneKey;
     readonly deviceTokenHash: PairedPhoneDeviceTokenHash;
@@ -244,6 +251,7 @@ export const makePairedPhonePrograms = (
   const { resource, access, clock, custody } = dependencies;
   const randomBytes = dependencies.randomBytes ?? nodeRandomBytes;
   const runSingleOwnerWrite = makeSingleOwnerWrite({ resource, access, clock });
+  const runSingleOwnerGrantWrite = makeSingleOwnerGrantWrite({ resource, access, clock });
   const hex = (): string => Buffer.from(randomBytes(16)).toString('hex');
 
   const audit = (
@@ -571,7 +579,7 @@ export const makePairedPhonePrograms = (
         return { kind: 'custody_unavailable' as const };
       }
       const admissionHandle = intent?.credentialHandle ?? null;
-      const committed = yield* runSingleOwnerWrite({
+      const committed = yield* runSingleOwnerGrantWrite({
         requireTrustedTime: false,
         grant,
         write: (context, support) => {
@@ -660,11 +668,11 @@ export const makePairedPhonePrograms = (
         actorId: input.humanId,
       });
       if (intent === null) return { kind: 'custody_unavailable' as const };
-      const committed = yield* runSingleOwnerWrite({
+      const committed = yield* runSingleOwnerGrantWrite({
         requireTrustedTime: false,
+        grant: input.grant,
         write: (context, support): PairedPhoneStoreResult => {
           const { recordedAt, appendAudit } = support;
-          confirmOwnerInTransaction(context, { access, memberId: input.humanId });
           if (
             countOpenPairedPhones(context, { access, humanId: input.humanId }) >=
             MAXIMUM_OPEN_PAIRED_PHONES
@@ -828,19 +836,19 @@ export const makePairedPhonePrograms = (
           ),
     enableRelay,
     disableRelay,
-    recordPairingAudit: ({ humanId, event, pairingId, expiresAt, grant }) =>
-      runSingleOwnerWrite({
-        requireTrustedTime: false,
-        grant,
-        write: (context, { recordedAt, appendAudit }) => {
-          audit(appendAudit, context, {
-            eventType: pairingAuditEvents[event],
-            actorId: humanId,
-            evidence: { pairingId, expiresAt },
-            recordedAt,
-          });
-        },
-      }),
+    recordPairingAudit: (input) => {
+      const write: SingleOwnerWrite<void> = (context, { recordedAt, appendAudit }) => {
+        audit(appendAudit, context, {
+          eventType: pairingAuditEvents[input.event],
+          actorId: input.humanId,
+          evidence: { pairingId: input.pairingId, expiresAt: input.expiresAt },
+          recordedAt,
+        });
+      };
+      return input.event === 'started'
+        ? runSingleOwnerGrantWrite({ requireTrustedTime: false, grant: input.grant, write })
+        : runSingleOwnerWrite({ requireTrustedTime: false, write });
+    },
     listOpenPhones: ({ humanId }) =>
       resource.read((context) =>
         Effect.sync(() => listOpenPairedPhones(context, { access, humanId })),

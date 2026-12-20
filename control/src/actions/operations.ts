@@ -11,7 +11,6 @@ import {
   type OperationRegistry,
   type RecordVersionWaitResult,
   requireGrantEvidence,
-  NO_DISPATCHED_GRANT,
 } from '../contracts/assembly.js';
 import {
   DurableRecordReferenceSchema,
@@ -29,7 +28,7 @@ import {
   defineOperation,
   grantsReversedBy,
   reversedBy,
-  type GrantCommitEvidence,
+  type OperationGrantEvidence,
 } from '../contracts/operation-contract.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import {
@@ -572,12 +571,12 @@ export interface ActionsOperationDependencies {
   >;
   readonly restartHold: {
     readonly read: () => Program<RestartHoldSetting>;
-    readonly set: (input: {
-      readonly humanId: string;
-      readonly held: boolean;
-      readonly expectedVersion: number;
-      readonly grant: GrantCommitEvidence;
-    }) => Program<RestartHoldSetResult>;
+    readonly set: (
+      input: { readonly humanId: string; readonly expectedVersion: number } & (
+        | { readonly held: true }
+        | { readonly held: false; readonly grant: OperationGrantEvidence }
+      ),
+    ) => Program<RestartHoldSetResult>;
   };
   readonly now: () => number;
 }
@@ -885,21 +884,10 @@ const actionsOperations = (
     },
   });
 
-  const changeRestartHold = async <Changed extends 'set' | 'cleared'>(
-    context: unknown,
+  const restartHoldOutcome = <Changed extends 'set' | 'cleared'>(
     changed: Changed,
-    expectedVersion: number,
-    grant: GrantCommitEvidence,
+    result: RestartHoldSetResult,
   ) => {
-    const human = humanSession(context);
-    const result = await Effect.runPromise(
-      dependencies.restartHold.set({
-        humanId: String(human.humanId),
-        held: changed === 'set',
-        expectedVersion,
-        grant,
-      }),
-    );
     const hold = { held: result.hold.held, version: result.hold.version };
     return result.kind === 'version_conflict'
       ? { kind: result.kind, hold }
@@ -909,13 +897,32 @@ const actionsOperations = (
   const setRestartHold = defineOperation({
     contract: actionRestartHoldSetContract,
     handler: async (input, context) =>
-      changeRestartHold(context, 'set', input.expectedVersion, NO_DISPATCHED_GRANT),
+      restartHoldOutcome(
+        'set',
+        await Effect.runPromise(
+          dependencies.restartHold.set({
+            humanId: String(humanSession(context).humanId),
+            held: true,
+            expectedVersion: input.expectedVersion,
+          }),
+        ),
+      ),
   });
 
   const clearRestartHold = defineOperation({
     contract: actionRestartHoldClearContract,
     handler: async (input, context, grant) =>
-      changeRestartHold(context, 'cleared', input.expectedVersion, requireGrantEvidence(grant)),
+      restartHoldOutcome(
+        'cleared',
+        await Effect.runPromise(
+          dependencies.restartHold.set({
+            humanId: String(humanSession(context).humanId),
+            held: false,
+            expectedVersion: input.expectedVersion,
+            grant: requireGrantEvidence(grant),
+          }),
+        ),
+      ),
   });
 
   return [propose, read, list, cancel, withdraw, readRestartHold, setRestartHold, clearRestartHold];

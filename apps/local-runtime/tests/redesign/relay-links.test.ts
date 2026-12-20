@@ -1,4 +1,4 @@
-import { NO_DISPATCHED_GRANT } from '@stendar/control/contracts';
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { Buffer } from 'node:buffer';
 import { Deferred, Effect, Fiber } from 'effect';
 import * as fc from 'fast-check';
@@ -472,7 +472,7 @@ const pairToCode = async (
 ) => {
   const started = await Effect.runPromise(
     links.startPairing({
-      grant: NO_DISPATCHED_GRANT,
+      grant: ownerGrant('human-1', 'fixture.grant'),
       humanId: owner,
       name: PairedPhoneNameSchema.parse('Ada phone'),
     }),
@@ -896,7 +896,7 @@ describe('entering the terminal code on the phone', () => {
     for (let started = 0; started < 17; started += 1) {
       const next = await Effect.runPromise(
         links.startPairing({
-          grant: NO_DISPATCHED_GRANT,
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: owner,
           name: PairedPhoneNameSchema.parse('Ada phone'),
         }),

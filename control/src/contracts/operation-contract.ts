@@ -288,10 +288,6 @@ export interface OperationGrantEvidence {
   readonly inputDigest: string;
 }
 
-export const NO_DISPATCHED_GRANT = 'no-dispatched-grant' as const;
-
-export type GrantCommitEvidence = OperationGrantEvidence | typeof NO_DISPATCHED_GRANT;
-
 export const requireGrantEvidence = (
   grant: OperationGrantEvidence | undefined,
 ): OperationGrantEvidence => {

@@ -1,11 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import {
-  makeOperationRegistry,
-  requireGrantEvidence,
-  NO_DISPATCHED_GRANT,
-} from '../contracts/assembly.js';
+import { makeOperationRegistry, requireGrantEvidence } from '../contracts/assembly.js';
 import { DecimalSchema, canonicalJsonSha256 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
 import {
@@ -22,7 +18,7 @@ import {
   kindsWithShape,
   reversedBy,
   reversedBySelf,
-  type GrantCommitEvidence,
+  type OperationGrantEvidence,
   type ResultShapes,
 } from '../contracts/operation-contract.js';
 import {
@@ -1414,6 +1410,10 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
   }),
 ];
 
+export type SelfStopChange =
+  | { readonly enabled: true; readonly grant: OperationGrantEvidence }
+  | { readonly enabled: false };
+
 export interface FinancialAuthorityOperationDependencies {
   readonly emergencyStop: (input: {
     readonly principal: unknown;
@@ -1438,7 +1438,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly idempotencyKey: string;
     readonly callerRequestId: string;
     readonly operationContractDigest: string;
-    readonly grant: GrantCommitEvidence;
+    readonly grant: OperationGrantEvidence;
   }) => ProgramResult<
     | {
         readonly kind: 'resumed';
@@ -1463,14 +1463,14 @@ export interface FinancialAuthorityOperationDependencies {
     }[];
     readonly selfStop: { readonly enabled: boolean } | null;
   }>;
-  readonly configureSelfStop: (input: {
-    readonly humanId: HumanId;
-    readonly principalKind: EmergencySelfScope['principalKind'];
-    readonly principalId: string;
-    readonly enabled: boolean;
-    readonly expectedVersion: number;
-    readonly grant: GrantCommitEvidence;
-  }) => ProgramResult<
+  readonly configureSelfStop: (
+    input: {
+      readonly humanId: HumanId;
+      readonly principalKind: EmergencySelfScope['principalKind'];
+      readonly principalId: string;
+      readonly expectedVersion: number;
+    } & SelfStopChange,
+  ) => ProgramResult<
     | {
         readonly kind: 'set' | 'version_conflict';
         readonly setting: {
@@ -1497,7 +1497,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly settingKey: string;
     readonly value: ApprovalSettingValue;
     readonly expectedVersion: number;
-    readonly grant: GrantCommitEvidence;
+    readonly grant: OperationGrantEvidence;
   }) => ProgramResult<
     | { readonly kind: 'set' | 'version_conflict'; readonly setting: ApprovalSettingView }
     | { readonly kind: 'invalid_key' }
@@ -1569,7 +1569,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly humanId: HumanId;
     readonly cap: CardApprovalCap;
     readonly expectedVersion: number;
-    readonly grant: GrantCommitEvidence;
+    readonly grant: OperationGrantEvidence;
   }) => ProgramResult<{
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
@@ -1583,7 +1583,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
     readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
-    readonly grant: GrantCommitEvidence;
+    readonly grant: OperationGrantEvidence;
   }) => ProgramResult<AgentCardApprovalsSetResult>;
   readonly now: () => number;
 }
@@ -1710,16 +1710,14 @@ const configureSelfStopWith = async (
   dependencies: FinancialAuthorityOperationDependencies,
   context: unknown,
   input: z.infer<typeof emergencySelfStopEnableContract.input>,
-  enabled: boolean,
-  grant: GrantCommitEvidence,
+  change: SelfStopChange,
 ) => {
   const result = await Effect.runPromise(
     dependencies.configureSelfStop({
-      grant,
+      ...change,
       humanId: humanCallerId(context),
       principalKind: input.principalKind,
       principalId: input.principalId,
-      enabled,
       expectedVersion: input.expectedVersion,
     }),
   );
@@ -1816,12 +1814,15 @@ export const createFinancialAuthorityOperations = (
   defineOperation({
     contract: emergencySelfStopEnableContract,
     handler: async (input, context, grant) =>
-      configureSelfStopWith(dependencies, context, input, true, requireGrantEvidence(grant)),
+      configureSelfStopWith(dependencies, context, input, {
+        enabled: true,
+        grant: requireGrantEvidence(grant),
+      }),
   }),
   defineOperation({
     contract: emergencySelfStopDisableContract,
     handler: async (input, context) =>
-      configureSelfStopWith(dependencies, context, input, false, NO_DISPATCHED_GRANT),
+      configureSelfStopWith(dependencies, context, input, { enabled: false }),
   }),
   defineOperation({
     contract: approvalSettingsReadContract,
