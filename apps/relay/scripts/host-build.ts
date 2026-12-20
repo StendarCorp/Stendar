@@ -41,7 +41,12 @@ const stepEnvironment = (own: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
-  return { ...env, PATH: `${toolBin}${delimiter}${process.env.PATH ?? ''}`, ...own };
+  return {
+    ...env,
+    PATH: `${toolBin}${delimiter}${process.env.PATH ?? ''}`,
+    NODE_V8_COVERAGE: undefined,
+    ...own,
+  };
 };
 
 const run = (command: string, args: readonly string[], env: NodeJS.ProcessEnv): void => {

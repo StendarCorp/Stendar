@@ -62,7 +62,7 @@ function hostWithReadOnlySystemCorepack(pinnedIntegrity: string) {
   const calls = join(host, 'calls.log');
   writeFileSync(calls, '');
   const log = `>> ${posixWord(calls)}`;
-  const probe = `probe=\${HOST_BUILD_PROBE-absent}`;
+  const probe = `probe=\${HOST_BUILD_PROBE-absent} coverage=\${NODE_V8_COVERAGE-absent}`;
   const registry = join(host, 'registry-bin');
   mkdirSync(registry);
   executable(
@@ -93,6 +93,7 @@ chmod 755 "$npm_config_prefix/bin/corepack"
       HOME: host,
       TMPDIR: temporary,
       HOST_BUILD_PROBE: 'unrelated',
+      NODE_V8_COVERAGE: join(host, 'coverage'),
       PATH: [registry, system, '/usr/bin', '/bin'].join(delimiter),
     },
   });
@@ -117,19 +118,19 @@ describe('the relay host build', () => {
 
     expect(host.build.status, host.build.stderr).toBe(0);
     expect(host.calls.filter((call) => !call.startsWith('npm '))).toEqual([
-      `pinned pnpm install --frozen-lockfile ${relayAndPage} probe=absent prefix=absent`,
-      `pinned pnpm ${relayAndPage} run build probe=absent prefix=absent`,
+      `pinned pnpm install --frozen-lockfile ${relayAndPage} probe=absent coverage=absent prefix=absent`,
+      `pinned pnpm ${relayAndPage} run build probe=absent coverage=absent prefix=absent`,
     ]);
     expect(host.system).toEqual(['corepack', 'pnpm']);
     expect(host.leftInTemporary).toEqual([]);
   });
 
-  it("gives its steps none of the host's other variables while the build succeeds", () => {
+  it("gives its steps none of the host's other variables, Node's coverage setting included, while the build succeeds", () => {
     const host = hostWithReadOnlySystemCorepack(integrityOf(fakeTarball));
 
     expect(host.build.status, host.build.stderr).toBe(0);
     expect(host.calls).toHaveLength(4);
-    expect(host.calls.filter((call) => !call.includes('probe=absent'))).toEqual([]);
+    expect(host.calls.filter((call) => !call.includes('probe=absent coverage=absent'))).toEqual([]);
   });
 
   it('stops before installing packages when the registry serves a Corepack other than the pinned one', () => {
@@ -137,7 +138,7 @@ describe('the relay host build', () => {
 
     expect(host.build.status).not.toBe(0);
     expect(host.build.stderr).toContain('not the');
-    expect(host.calls).toEqual(['npm pack probe=absent']);
+    expect(host.calls).toEqual(['npm pack probe=absent coverage=absent']);
     expect(host.leftInTemporary).toEqual([]);
   });
 });
