@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
+
 import {
   browserTestTimeoutIssues,
   type DiscoveredRun,
@@ -515,7 +517,11 @@ describe('loading the browser test timeout check', () => {
         'importer',
         '--plan',
       ],
-      { cwd: dirname(fileURLToPath(import.meta.url)), encoding: 'utf8' },
+      {
+        cwd: dirname(fileURLToPath(import.meta.url)),
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH ?? '' },
+      },
     );
 
     expect(output).toBe('imported');

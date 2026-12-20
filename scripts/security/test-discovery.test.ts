@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
+
 import {
   checkIsolatedHome,
   checkTestDiscovery,
@@ -294,7 +296,11 @@ describe('loading the discovery check', () => {
           'importer',
           flag,
         ],
-        { cwd: dirname(fileURLToPath(import.meta.url)), encoding: 'utf8' },
+        {
+          cwd: dirname(fileURLToPath(import.meta.url)),
+          encoding: 'utf8',
+          env: { ...isolatedChildEnvironment(), PATH: process.env.PATH ?? '' },
+        },
       );
 
       expect(output).toBe('imported');
