@@ -72,8 +72,11 @@ if [ "$1" = pack ]; then printf '%s' '${fakeTarball}' > "$4/corepack-${artifacts
 mkdir -p "$npm_config_prefix/bin"
 cat > "$npm_config_prefix/bin/corepack" <<'SHIM'
 #!/bin/sh
+if [ -z "\${npm_config_prefix+set}" ]; then prefix=absent
+elif [ "$npm_config_prefix/bin/corepack" = "$0" ]; then prefix=own
+else prefix=other; fi
+echo "pinned $* ${probe} prefix=$prefix" ${log}
 if [ "$1" = --version ]; then echo ${artifacts.corepack.version}; exit 0; fi
-echo "pinned $* ${probe} prefix=\${npm_config_prefix-absent}" ${log}
 SHIM
 chmod 755 "$npm_config_prefix/bin/corepack"
 `,
@@ -87,19 +90,26 @@ chmod 755 "$npm_config_prefix/bin/corepack"
 
   const temporary = join(host, 'tmp');
   mkdirSync(temporary);
+  const coverage = join(host, 'coverage');
   const build = spawnSync(process.execPath, [join(checkout, 'apps/relay/scripts/host-build.ts')], {
     encoding: 'utf8',
     env: {
       HOME: host,
       TMPDIR: temporary,
       HOST_BUILD_PROBE: 'unrelated',
-      NODE_V8_COVERAGE: join(host, 'coverage'),
+      NODE_V8_COVERAGE: coverage,
       PATH: [registry, system, '/usr/bin', '/bin'].join(delimiter),
     },
   });
   return {
     build,
     calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean),
+    coverageFrom: readdirSync(coverage).map((file) => {
+      const report = readFileSync(join(coverage, file), 'utf8');
+      if (report.includes('/scripts/ci/install-corepack.ts')) return 'the Corepack installer';
+      if (report.includes('/apps/relay/scripts/host-build.ts')) return 'the build script';
+      return 'another Node process';
+    }),
     leftInTemporary: readdirSync(temporary),
     system: readdirSync(system),
   };
@@ -118,6 +128,7 @@ describe('the relay host build', () => {
 
     expect(host.build.status, host.build.stderr).toBe(0);
     expect(host.calls.filter((call) => !call.startsWith('npm '))).toEqual([
+      'pinned --version probe=absent coverage=absent prefix=own',
       `pinned pnpm install --frozen-lockfile ${relayAndPage} probe=absent coverage=absent prefix=absent`,
       `pinned pnpm ${relayAndPage} run build probe=absent coverage=absent prefix=absent`,
     ]);
@@ -125,12 +136,13 @@ describe('the relay host build', () => {
     expect(host.leftInTemporary).toEqual([]);
   });
 
-  it("gives its steps none of the host's other variables, Node's coverage setting included, while the build succeeds", () => {
+  it("gives every step and every process they start none of the host's other variables, Node's coverage setting included, while the build succeeds", () => {
     const host = hostWithReadOnlySystemCorepack(integrityOf(fakeTarball));
 
     expect(host.build.status, host.build.stderr).toBe(0);
-    expect(host.calls).toHaveLength(4);
+    expect(host.calls).toHaveLength(5);
     expect(host.calls.filter((call) => !call.includes('probe=absent coverage=absent'))).toEqual([]);
+    expect(host.coverageFrom).toEqual(['the build script']);
   });
 
   it('stops before installing packages when the registry serves a Corepack other than the pinned one', () => {
