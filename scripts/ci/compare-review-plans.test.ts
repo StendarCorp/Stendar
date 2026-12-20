@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -1024,6 +1024,124 @@ describe('uncoupled main refresh', { timeout: 60_000 }, () => {
       eligible: false,
       reason:
         'The net target change is coupled to the reviewed change: the imports of apps/runtime/src/loader.ts could not be classified in the prospective tree',
+    });
+  });
+
+  it('requires a clean refresh of the reviewed head whenever main changed', () => {
+    const { repo, git, write, commit, base, head } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write(freezeTest, 'export const frozen = 1;\n');
+    const advanced = commit('main advances');
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+      eligible: false,
+      reason: `The proposed head is not a clean refresh: Head ${head} does not extend the last reviewed head ${head}`,
+    });
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
+    expect(
+      compareReviewPlans(['carry', repo, base, head, advanced, git('rev-parse', 'HEAD')]),
+    ).toMatchObject({ eligible: true });
+    git('switch', '--quiet', '--detach', advanced);
+    git('revert', '--no-edit', advanced);
+    expect(
+      compareReviewPlans(['carry', repo, base, head, git('rev-parse', 'HEAD'), head]),
+    ).toMatchObject({ eligible: true });
+  });
+
+  it.each([
+    [
+      'a path reference',
+      'apps/runtime/tests/redesign/labels.d.ts',
+      '/// <reference path="../../../cli/src/label.ts" />\nexport type Label = string;\n',
+    ],
+    [
+      'a types reference',
+      'apps/runtime/tests/redesign/labels.d.ts',
+      '/// <reference types="kv" />\nexport type Label = string;\n',
+    ],
+    [
+      'global script declarations',
+      'apps/runtime/tests/redesign/labels.d.ts',
+      'declare const label: string;\n',
+    ],
+    [
+      'an ambient module declaration',
+      'apps/runtime/tests/redesign/labels.ts',
+      "declare module 'kv' {\n  export const label: string;\n}\nexport const labels = 1;\n",
+    ],
+  ])(
+    'requires fresh review when main adds %s that the resolver does not follow',
+    (_, path, source) => {
+      const { write, land, carry } = workspaceFixture();
+      const refresh = land(() => {
+        write(freezeTest, 'export const frozen = 1;\n');
+        write(path, source);
+      });
+      expect(carry(refresh)).toEqual({
+        eligible: false,
+        reason: `The net target change is coupled to the reviewed change: the imports of ${path} could not be classified in the prospective tree`,
+      });
+    },
+  );
+
+  it('requires fresh review when a file that main reaches augments another module', () => {
+    const { write, commit, git, repo, base } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write(
+      'apps/runtime/src/augment.ts',
+      'declare global {\n  var label: string;\n}\nexport const augmented = 1;\n',
+    );
+    const start = commit('runtime: declare a global label');
+    write('apps/cli/src/label.ts', 'export const label = "all orders";\n');
+    const head = commit('cli: widen the label');
+    git('switch', '--quiet', '--detach', start);
+    write(
+      freezeTest,
+      "import { augmented } from '../../src/augment.ts';\nexport const frozen = augmented;\n",
+    );
+    const advanced = commit('redesign: read the augmentation');
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
+    expect(
+      compareReviewPlans(['carry', repo, start, head, advanced, git('rev-parse', 'HEAD')]),
+    ).toEqual({
+      eligible: false,
+      reason:
+        'The net target change is coupled to the reviewed change: the imports of apps/runtime/src/augment.ts could not be classified in the prospective tree',
+    });
+  });
+
+  it('requires fresh review when main adds a symbolic link where source is expected', () => {
+    const { repo, write, land, carry } = workspaceFixture();
+    const link = 'apps/runtime/tests/redesign/label.ts';
+    const refresh = land(() => {
+      write(freezeTest, 'export const frozen = 1;\n');
+      symlinkSync('../../../cli/src/label.ts', join(repo, link));
+    });
+    expect(carry(refresh)).toEqual({
+      eligible: false,
+      reason: `The net target change is coupled to the reviewed change: ${link} is not a regular file in Git in the prospective tree`,
+    });
+  });
+
+  it('requires fresh review when main reaches a symbolic link through an import', () => {
+    const { write, commit, git, repo, base } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    symlinkSync('clock.ts', join(repo, 'apps/runtime/src/shim.ts'));
+    const start = commit('runtime: alias the clock');
+    write('apps/cli/src/label.ts', 'export const label = "all orders";\n');
+    const head = commit('cli: widen the label');
+    git('switch', '--quiet', '--detach', start);
+    write(freezeTest, "import '../../src/shim.ts';\nexport const frozen = 1;\n");
+    const advanced = commit('redesign: use the clock alias');
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
+    expect(
+      compareReviewPlans(['carry', repo, start, head, advanced, git('rev-parse', 'HEAD')]),
+    ).toEqual({
+      eligible: false,
+      reason:
+        'The net target change is coupled to the reviewed change: apps/runtime/src/shim.ts is not a regular file in Git in the prospective tree',
     });
   });
 

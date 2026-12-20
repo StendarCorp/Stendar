@@ -8,6 +8,7 @@ import { contains, readModules } from './modules.ts';
 import { repositoryImports } from './money-path.ts';
 import { deriveWorkspacePackages } from './repository-facts.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
+import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 
 type Pair = { readonly base: string; readonly head: string };
 
@@ -121,6 +122,33 @@ function owners(
   return { owned };
 }
 
+const regularEntry = /^100(?:644|755)$/;
+
+function declarationReferences(checkout: string, file: string) {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(join(checkout, file), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const references = [
+    ...source.referencedFiles.map(({ fileName }) => `reference path ${fileName}`),
+    ...source.typeReferenceDirectives.map(({ fileName }) => `reference types ${fileName}`),
+    ...source.libReferenceDirectives.map(({ fileName }) => `reference lib ${fileName}`),
+  ];
+  if (!ts.isExternalModule(source)) references.push('global script declarations');
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isModuleDeclaration(node) &&
+      (ts.isStringLiteral(node.name) || (node.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
+    )
+      references.push(`ambient module ${node.name.text}`);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return references;
+}
+
 function syntaxError(checkout: string, file: string) {
   const text = readFileSync(join(checkout, file), 'utf8');
   const { diagnostics = [] } = ts.transpileModule(text, {
@@ -155,17 +183,39 @@ function couplingInTree(
     if (other) return `${path} and ${other} share the ${owner}`;
   }
 
-  const files = new Set(scratchGit(checkout, 'ls-files', '-z').split('\0').filter(Boolean));
+  const modes = new Map(
+    scratchGit(checkout, 'ls-files', '--stage', '-z')
+      .split('\0')
+      .filter(Boolean)
+      .map((entry) => {
+        const tab = entry.indexOf('\t');
+        return [entry.slice(tab + 1), entry.slice(0, 6)] as const;
+      }),
+  );
   const importsOf = repositoryImports(checkout, {
     dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
+    createResolver: (options) => {
+      const resolver = createTypeScriptImportResolver(options);
+      return {
+        resolve: (file) => [
+          ...resolver.resolve(file),
+          ...declarationReferences(checkout, file).map((specifier) => ({
+            kind: 'unresolved' as const,
+            specifier,
+            typeOnly: true,
+          })),
+        ],
+      };
+    },
   });
   const reach = (from: readonly string[], to: ReadonlySet<string>) => {
-    const pending = from.filter((file) => files.has(file)).map((file) => [file, file] as const);
+    const pending = from.filter((file) => modes.has(file)).map((file) => [file, file] as const);
     const visited = new Set<string>();
     while (pending.length) {
       const [file, root] = pending.pop()!;
       if (visited.has(file)) continue;
       visited.add(file);
+      if (!regularEntry.test(modes.get(file) ?? '')) return `${file} is not a regular file in Git`;
       if (unscannedSource.test(file))
         return `${file} can import code that the resolver does not read`;
       if (!scannedSource.test(file)) continue;
@@ -174,7 +224,7 @@ function couplingInTree(
       if (imports.uncertain) return `the imports of ${file} could not be classified`;
       for (const dependency of imports.files) {
         if (to.has(dependency)) return `${root} imports ${dependency}`;
-        if (!files.has(dependency))
+        if (!modes.has(dependency))
           return `${file} imports ${dependency}, which is not in the tree`;
         pending.push([dependency, root]);
       }

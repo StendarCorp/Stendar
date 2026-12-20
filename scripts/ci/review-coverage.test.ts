@@ -55,7 +55,8 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
     : fix
       ? 'docs/src/demo.ts'
       : 'docs/src/content/docs/reference/demo.md';
-  const reviewed = commit(guide, 'guide', fix ? 'fix(docs): correct the example' : 'guide');
+  const guideText = guide.endsWith('.ts') ? 'export const guide = 1;\n' : 'guide';
+  const reviewed = commit(guide, guideText, fix ? 'fix(docs): correct the example' : 'guide');
   git('switch', '--detach', original);
   const base = commit(overlap ? guide : 'notes/formatting.md', 'target');
   git('switch', '--detach', reviewed);
@@ -227,7 +228,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   function queue(targetPath = 'notes/other.md') {
     git('switch', '--detach', base);
     const next = commit(targetPath, 'other');
-    const candidate = commit(guide, 'guide');
+    const candidate = commit(guide, guideText);
     api('commits/main', { sha: next });
     api('commits/' + candidate, {
       sha: candidate,
