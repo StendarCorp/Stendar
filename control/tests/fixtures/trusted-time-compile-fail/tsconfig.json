@@ -1,0 +1,16 @@
+{
+  "extends": "@stendar/typescript-config/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "uncertain-clock-permits-transitions.ts",
+    "uncertainty-without-reason.ts",
+    "valid-sessions-after-resume.ts",
+    "trusted-time-with-uncertain-checkpoint.ts",
+    "uncertain-time-with-trusted-checkpoint.ts",
+    "write-failed-read-fallback.ts",
+    "valid-trusted-time.ts"
+  ]
+}

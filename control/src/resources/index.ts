@@ -160,25 +160,28 @@ export interface PassphraseDerivationResource {
   }) => Effect.Effect<PassphraseDerivationResult>;
 }
 
-export interface TrustedClockCheckpoint {
+export type TrustedClockStatus = 'trusted' | 'clock_uncertain';
+
+export interface TrustedClockCheckpoint<Status extends TrustedClockStatus = TrustedClockStatus> {
   readonly wallClockMilliseconds: number;
   readonly monotonicMilliseconds: number;
   readonly monotonicEpoch: MonotonicEpoch;
-  readonly status: 'trusted' | 'clock_uncertain';
+  readonly status: Status;
   readonly lastTrustedWallClockMilliseconds: number;
 }
 
 declare const observedTrustedClockCheckpointBrand: unique symbol;
 const observedTrustedClockCheckpoints = new WeakSet<TrustedClockCheckpoint>();
 
-export type ObservedTrustedClockCheckpoint = TrustedClockCheckpoint & {
-  readonly [observedTrustedClockCheckpointBrand]: true;
-};
+export type ObservedTrustedClockCheckpoint<Status extends TrustedClockStatus = TrustedClockStatus> =
+  TrustedClockCheckpoint<Status> & {
+    readonly [observedTrustedClockCheckpointBrand]: true;
+  };
 
-export const observedTrustedClockCheckpoint = (
-  checkpoint: TrustedClockCheckpoint,
-): ObservedTrustedClockCheckpoint => {
-  const observed = {
+export const observedTrustedClockCheckpoint = <Status extends TrustedClockStatus>(
+  checkpoint: TrustedClockCheckpoint<Status>,
+): ObservedTrustedClockCheckpoint<Status> => {
+  const observed: TrustedClockCheckpoint<Status> = {
     wallClockMilliseconds: checkpoint.wallClockMilliseconds,
     monotonicMilliseconds: checkpoint.monotonicMilliseconds,
     monotonicEpoch: checkpoint.monotonicEpoch,
@@ -192,9 +195,9 @@ export const observedTrustedClockCheckpoint = (
   return observed;
 };
 
-export function isObservedTrustedClockCheckpoint(
-  checkpoint: TrustedClockCheckpoint,
-): checkpoint is ObservedTrustedClockCheckpoint {
+export function isObservedTrustedClockCheckpoint<Status extends TrustedClockStatus>(
+  checkpoint: TrustedClockCheckpoint<Status>,
+): checkpoint is ObservedTrustedClockCheckpoint<Status> {
   return observedTrustedClockCheckpoints.has(checkpoint);
 }
 

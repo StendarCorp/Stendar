@@ -163,6 +163,7 @@
         "control/tests/operation-registry.test.ts",
         "control/tests/publish-built-output.test.ts",
         "control/tests/fixtures/dispatcher-interface.ts",
+        "control/tests/fixtures/trusted-time-compile-fail",
         "control/tests/fixtures/tsconfig.json"
       ]
     },

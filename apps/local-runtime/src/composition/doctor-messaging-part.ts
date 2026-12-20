@@ -136,13 +136,11 @@ export const makeDoctorMessagingPart = (input: {
       reverses: false,
     },
   },
-  read: async (principal, time) => {
+  read: async (principal, _time, nowMilliseconds) => {
     if (principal.kind !== 'human-session') return [];
     const channels = await Effect.runPromise(
       input.readMessagingChannels({ humanId: humanId(principal.humanId) }),
     );
-    const nowMilliseconds =
-      time.uncertainty === null ? time.checkpoint.wallClockMilliseconds : null;
     return channels.flatMap((channel) => {
       if (channel.channelKind !== 'telegram') return [];
       const observation = observationOf(channel, nowMilliseconds);
