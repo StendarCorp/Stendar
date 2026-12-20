@@ -1,10 +1,17 @@
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Exit } from 'effect';
-import { describe, expect, it } from 'vitest';
-import { observeTrustedTime, readTrustedTime } from '../src/lifecycle/index.js';
+import { beforeAll, describe, expect, it } from 'vitest';
+import {
+  observeTrustedTime,
+  readTrustedTime,
+  trustedWallClockMilliseconds,
+} from '../src/lifecycle/index.js';
 import {
   ResourceUnavailable,
+  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
   type TrustedClockResource,
 } from '../src/resources/index.js';
@@ -165,6 +172,55 @@ describe('lifecycle trusted time', () => {
         monotonicEpoch: monotonicEpoch('epoch-one'),
       }).hostResumed,
     ).toBe(false);
+  });
+
+  it('keeps sessions valid after matching progress of exactly sixty seconds and ends them one millisecond later', () => {
+    const previous = {
+      wallClockMilliseconds: 10_000,
+      monotonicMilliseconds: 2_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+      status: 'trusted' as const,
+      lastTrustedWallClockMilliseconds: 10_000,
+    };
+    const after = (progress: number) =>
+      observeTrustedTime({
+        previous,
+        wallClockMilliseconds: previous.wallClockMilliseconds + progress,
+        monotonicMilliseconds: previous.monotonicMilliseconds + progress,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      });
+
+    expect(after(60_000)).toEqual({
+      status: 'trusted',
+      checkpoint: {
+        wallClockMilliseconds: 70_000,
+        monotonicMilliseconds: 62_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 70_000,
+      },
+      hostResumed: false,
+      timeDrivenAuthorityTransitionsAllowed: true,
+      sessionsAndChallengesValid: true,
+      uncertainty: null,
+      retryAfterMilliseconds: 0,
+    });
+    expect(after(60_001)).toEqual({
+      status: 'trusted',
+      checkpoint: {
+        wallClockMilliseconds: 70_001,
+        monotonicMilliseconds: 62_001,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 70_001,
+      },
+      hostResumed: true,
+      timeDrivenAuthorityTransitionsAllowed: true,
+      sessionsAndChallengesValid: false,
+      uncertainty: null,
+      retryAfterMilliseconds: 0,
+    });
+    expect(trustedWallClockMilliseconds(after(60_001))).toBe(70_001);
   });
 
   it('starts a new monotonic epoch after restart in clock uncertainty', () => {
@@ -421,7 +477,23 @@ describe('lifecycle trusted time', () => {
         ),
       ),
     );
-    expect(unreadable.status).toBe('clock_uncertain');
+    expect(unreadable).toEqual({
+      status: 'clock_uncertain',
+      checkpoint: {
+        wallClockMilliseconds: 0,
+        monotonicMilliseconds: 0,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'clock_uncertain',
+        lastTrustedWallClockMilliseconds: 0,
+      },
+      hostResumed: false,
+      timeDrivenAuthorityTransitionsAllowed: false,
+      sessionsAndChallengesValid: false,
+      uncertainty: 'stabilizing',
+      retryAfterMilliseconds: 60_000,
+    });
+    expect(isObservedTrustedClockCheckpoint(unreadable.checkpoint)).toBe(false);
+    expect(trustedWallClockMilliseconds(unreadable)).toBeNull();
 
     const defect = new Error('defect while reading the checkpoint');
     const exit = await Effect.runPromiseExit(
@@ -479,4 +551,69 @@ describe('lifecycle trusted time', () => {
       ).toThrow(TypeError);
     },
   );
+});
+
+const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const compileFailDirectory = 'tests/fixtures/trusted-time-compile-fail';
+
+describe('trusted time states the compiler refuses', () => {
+  let compilerStatus: number | null = null;
+  let compilerOutput = '';
+  const diagnosticsIn = (fixture: string): string =>
+    compilerOutput
+      .split(/\n(?=\S)/)
+      .filter((diagnostic) => diagnostic.startsWith(`${compileFailDirectory}/${fixture}(`))
+      .join('\n');
+
+  beforeAll(() => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.resolve(packageRoot, '../node_modules/typescript/bin/tsc'),
+        '-p',
+        path.resolve(packageRoot, compileFailDirectory, 'tsconfig.json'),
+        '--pretty',
+        'false',
+      ],
+      { cwd: packageRoot, encoding: 'utf8', timeout: 60_000 },
+    );
+    if (result.error !== undefined) throw result.error;
+    compilerStatus = result.status;
+    compilerOutput = result.stdout;
+  }, 65_000);
+
+  it.each([
+    {
+      fixture: 'uncertain-clock-permits-transitions.ts',
+      diagnostic: "Types of property 'timeDrivenAuthorityTransitionsAllowed' are incompatible.",
+    },
+    {
+      fixture: 'uncertainty-without-reason.ts',
+      diagnostic: "Types of property 'uncertainty' are incompatible.",
+    },
+    {
+      fixture: 'valid-sessions-after-resume.ts',
+      diagnostic: "Types of property 'sessionsAndChallengesValid' are incompatible.",
+    },
+    {
+      fixture: 'trusted-time-with-uncertain-checkpoint.ts',
+      diagnostic: `Type '"clock_uncertain"' is not assignable to type '"trusted"'.`,
+    },
+    {
+      fixture: 'uncertain-time-with-trusted-checkpoint.ts',
+      diagnostic: `Type '"trusted"' is not assignable to type '"clock_uncertain"'.`,
+    },
+    {
+      fixture: 'write-failed-read-fallback.ts',
+      diagnostic: "Property '[observedTrustedClockCheckpointBrand]' is missing",
+    },
+  ])('refuses $fixture', ({ fixture, diagnostic }) => {
+    expect(compilerStatus).not.toBe(0);
+    expect(diagnosticsIn(fixture)).toContain(diagnostic);
+  });
+
+  it('accepts continuous trusted time, a trusted resume, uncertainty with a reason, the failed-read fallback and a write of an observed checkpoint', () => {
+    expect(compilerOutput).toContain(compileFailDirectory);
+    expect(diagnosticsIn('valid-trusted-time.ts')).toBe('');
+  });
 });
