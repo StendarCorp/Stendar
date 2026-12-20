@@ -1,7 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Exit } from 'effect';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { observeTrustedTime, readTrustedTime } from '../src/lifecycle/index.js';
 import {
   ResourceUnavailable,
@@ -479,4 +481,69 @@ describe('lifecycle trusted time', () => {
       ).toThrow(TypeError);
     },
   );
+});
+
+const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const compileFailDirectory = 'tests/fixtures/trusted-time-compile-fail';
+
+describe('trusted time states the compiler refuses', () => {
+  let compilerStatus: number | null = null;
+  let compilerOutput = '';
+  const diagnosticsIn = (fixture: string): string =>
+    compilerOutput
+      .split(/\n(?=\S)/)
+      .filter((diagnostic) => diagnostic.startsWith(`${compileFailDirectory}/${fixture}(`))
+      .join('\n');
+
+  beforeAll(() => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.resolve(packageRoot, '../node_modules/typescript/bin/tsc'),
+        '-p',
+        path.resolve(packageRoot, compileFailDirectory, 'tsconfig.json'),
+        '--pretty',
+        'false',
+      ],
+      { cwd: packageRoot, encoding: 'utf8', timeout: 60_000 },
+    );
+    if (result.error !== undefined) throw result.error;
+    compilerStatus = result.status;
+    compilerOutput = result.stdout;
+  }, 65_000);
+
+  it.each([
+    {
+      fixture: 'uncertain-clock-permits-transitions.ts',
+      diagnostic: "Types of property 'timeDrivenAuthorityTransitionsAllowed' are incompatible.",
+    },
+    {
+      fixture: 'uncertainty-without-reason.ts',
+      diagnostic: "Types of property 'uncertainty' are incompatible.",
+    },
+    {
+      fixture: 'valid-sessions-after-resume.ts',
+      diagnostic: "Types of property 'sessionsAndChallengesValid' are incompatible.",
+    },
+    {
+      fixture: 'trusted-time-with-uncertain-checkpoint.ts',
+      diagnostic: `Type '"clock_uncertain"' is not assignable to type '"trusted"'.`,
+    },
+    {
+      fixture: 'uncertain-time-with-trusted-checkpoint.ts',
+      diagnostic: `Type '"trusted"' is not assignable to type '"clock_uncertain"'.`,
+    },
+    {
+      fixture: 'write-failed-read-fallback.ts',
+      diagnostic: "Property '[observedTrustedClockCheckpointBrand]' is missing",
+    },
+  ])('refuses $fixture', ({ fixture, diagnostic }) => {
+    expect(compilerStatus).not.toBe(0);
+    expect(diagnosticsIn(fixture)).toContain(diagnostic);
+  });
+
+  it('accepts continuous trusted time, a trusted resume, uncertainty with a reason, the failed-read fallback and a write of an observed checkpoint', () => {
+    expect(compilerOutput).toContain(compileFailDirectory);
+    expect(diagnosticsIn('valid-trusted-time.ts')).toBe('');
+  });
 });
