@@ -1,16 +1,75 @@
 import { describe, expect, it } from 'vitest';
 
-import { lintWorkspaceFixture } from '../workspace-fixture.js';
+import { lintWorkspaceCases, lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const rule = 'entry-point-policy(import-meta-main)';
 
+const entrySource = (source: string, imports = '') =>
+  `${imports}import { realpathSync } from 'node:fs';\nimport { pathToFileURL } from 'node:url';\nexport const tools = [realpathSync, pathToFileURL];\n${source}\nexport const run = (): void => undefined;\n`;
+
 const lintEntry = (parent: string, source: string) =>
-  lintWorkspaceFixture({
-    parent,
-    files: {
-      'entry.ts': `import { realpathSync } from 'node:fs';\nimport { pathToFileURL } from 'node:url';\nexport const tools = [realpathSync, pathToFileURL];\n${source}\nexport const run = (): void => undefined;\n`,
-    },
-  });
+  lintWorkspaceFixture({ parent, files: { 'entry.ts': entrySource(source) } });
+
+const invokedPathForms: readonly (readonly [string, string, string?])[] = [
+  [
+    'argv imported from node:process',
+    'if (import.meta.url === pathToFileURL(String(argv[1])).href) run();',
+    "import { argv } from 'node:process';\n",
+  ],
+  [
+    'the default export of node:process',
+    'if (import.meta.url === pathToFileURL(String(nodeProcess.argv[1])).href) run();',
+    "import nodeProcess from 'node:process';\n",
+  ],
+  [
+    'process reached through globalThis',
+    'if (import.meta.url === pathToFileURL(String(globalThis.process.argv[1])).href) run();',
+  ],
+  [
+    'argv held in a constant',
+    'const args = process.argv;\nif (import.meta.url === pathToFileURL(String(args[1])).href) run();',
+  ],
+  [
+    'a slice that starts at the invoked path, destructured',
+    'const [invoked] = process.argv.slice(1);\nif (import.meta.url === pathToFileURL(String(invoked)).href) run();',
+  ],
+  [
+    'a slice that starts at the invoked path, indexed',
+    'if (import.meta.url === pathToFileURL(String(process.argv.slice(1)[0])).href) run();',
+  ],
+  [
+    'a string index',
+    "if (import.meta.url === pathToFileURL(String(process.argv['1'])).href) run();",
+  ],
+  [
+    'argv read with a computed name',
+    "if (import.meta.url === pathToFileURL(String(process['argv'][1])).href) run();",
+  ],
+  [
+    'an assignment that destructures argv',
+    'let invoked: string | undefined;\n[, invoked] = process.argv;\nif (import.meta.url === pathToFileURL(String(invoked)).href) run();',
+  ],
+  [
+    'an object pattern with the index as its key',
+    'const { 1: invoked } = process.argv;\nif (import.meta.url === pathToFileURL(String(invoked)).href) run();',
+  ],
+  [
+    'the rest of argv after the program',
+    'const [, ...rest] = process.argv;\nif (import.meta.url === pathToFileURL(String(rest[0])).href) run();',
+  ],
+];
+
+const unrelatedForms: readonly (readonly [string, string])[] = [
+  [
+    'a local object named process',
+    "const process = { argv: ['node', 'entry'] };\nexport const second = process.argv[1];",
+  ],
+  ['a parameter named argv', 'export const second = (argv: readonly string[]) => argv[1];'],
+  [
+    'the arguments after the entry path',
+    'const [base] = process.argv.slice(2);\nexport const head = process.argv.slice(2)[1];\nexport const first = process.argv.at(2) ?? base;',
+  ],
+];
 
 describe('integration: a script decides that it is the entry point with import.meta.main', () => {
   it.each([
@@ -49,4 +108,27 @@ describe('integration: a script decides that it is the entry point with import.m
 
     expect(result.status, result.output).toBe(0);
   });
+});
+
+describe('integration: the entry point rule follows bindings of process and argv', () => {
+  let batch: ReturnType<typeof lintWorkspaceCases> | undefined;
+  const sources = [
+    ...invokedPathForms.map(([, source, imports]) => entrySource(source, imports)),
+    ...unrelatedForms.map(([, source]) => entrySource(source)),
+  ];
+  const lintAll = () => (batch ??= lintWorkspaceCases('scripts/ci', 'entry.ts', sources));
+
+  it.each(invokedPathForms.map(([name], index) => [name, index] as const))(
+    'rejects the invoked path read through %s',
+    (_name, index) => {
+      expect(lintAll().errors[index], lintAll().output).toContain(rule);
+    },
+  );
+
+  it.each(unrelatedForms.map(([name], index) => [name, invokedPathForms.length + index] as const))(
+    'leaves alone %s',
+    (_name, index) => {
+      expect(lintAll().errors[index], lintAll().output).not.toContain(rule);
+    },
+  );
 });
