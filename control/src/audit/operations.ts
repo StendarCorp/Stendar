@@ -204,13 +204,19 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
             afterOrdinal,
             limit: input.limit,
             principal:
-              principal.kind === 'human-session' || principal.representing !== undefined
+              principal.kind === 'human-session'
                 ? { kind: 'human', workspaceId: principal.workspaceId }
-                : {
-                    kind: 'non-human',
-                    principalId: principal.principalId,
-                    credentialIds: [principal.credentialId],
-                  },
+                : principal.representing !== undefined
+                  ? {
+                      kind: 'human',
+                      workspaceId: principal.workspaceId,
+                      omitActorId: principal.representing.associationId,
+                    }
+                  : {
+                      kind: 'non-human',
+                      principalId: principal.principalId,
+                      credentialIds: [principal.credentialId],
+                    },
             profile: binding.profile === 'owner-association' ? 'human-workspace' : binding.profile,
           }),
         );

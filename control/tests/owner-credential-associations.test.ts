@@ -1,6 +1,10 @@
 import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it } from 'vitest';
-import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
+import {
+  appendAuditRecord,
+  makeAuditPersistence,
+  makeAuditService,
+} from '@stendar/control/audit/assembly';
 import {
   HumanSessionPrincipalContextSchema,
   NonHumanCredentialPrincipalContextSchema,
@@ -14,6 +18,8 @@ import {
   revokeOwnerCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-association-programs';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
+import { makeAuditReadOperation } from '@stendar/control/audit/operations';
+import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
 import {
   createOwnerAssociationOperations,
   ownerAssociationsListContract,
@@ -357,6 +363,67 @@ describe('owner credential associations', () => {
         association: { state: 'revoked', effectiveScopes: [], sharedAccess: [], version: 2 },
       });
       expect(await resolve(harness, associated, ['action:read'])).toBeNull();
+    });
+  });
+
+  it("lets an associated credential page the owner's view of the audit log one record at a time to its end, without its own reads pushing the end away, while each read stays in the owner's view", async () => {
+    await withAssociations(async (harness) => {
+      await seedCredential(harness, 'cred-agent', { scopes: ['audit:read'] });
+      const created = await create(harness, { credentialId: 'cred-agent', scopes: ['audit:read'] });
+      if (created.kind !== 'created') throw new Error('expected an association');
+      const representation = makeOwnerCredentialAssociations({
+        resource: harness.resource,
+        access: harness.access,
+        clock: harness.clock,
+        ownerViewOperations: () => ownerView,
+      }).representation;
+      const service = makeAuditService({
+        resource: harness.resource,
+        persistence: makeAuditPersistence({ resource: harness.resource, access: harness.access }),
+      });
+      const auditRead = makeAuditReadOperation({
+        cursorKey: new Uint8Array(32).fill(9),
+        now: () => financialStart,
+        service,
+      });
+      const handler = auditRead.handler as (input: unknown, context: unknown) => Promise<unknown>;
+      const agent = agentPrincipal('cred-agent', ['audit:read']);
+      const readPage = async (cursor: string | undefined) => {
+        const representing = await representation({
+          principal: agent,
+          operationId: 'audit.read',
+          requiredScopes: ['audit:read'],
+        });
+        if (representing === null) throw new Error('expected the owner view');
+        const page = (await handler(
+          { limit: 1, ...(cursor === undefined ? {} : { cursor }) },
+          { ...agent, representing },
+        )) as {
+          readonly records: readonly { readonly actorId: string | null }[];
+          readonly nextCursor: string | null;
+        };
+        return page;
+      };
+      const before = await harness.query('SELECT COUNT(*) AS count FROM stendar_audit_records');
+      const recordsBefore = Number(before[0]?.count);
+      const seen: (string | null)[] = [];
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        const page = await readPage(cursor);
+        seen.push(...page.records.map((record) => record.actorId));
+        cursor = page.nextCursor ?? undefined;
+        pages += 1;
+      } while (cursor !== undefined && pages <= recordsBefore + 5);
+
+      expect(cursor).toBeUndefined();
+      expect(pages).toBeLessThanOrEqual(recordsBefore + 1);
+      expect(seen).not.toContain(created.association.associationId);
+      expect(
+        (await associationAudits(harness)).filter(
+          (row) => row.event_type === 'identity.owner.association.used',
+        ),
+      ).toHaveLength(pages);
     });
   });
 
