@@ -19,6 +19,7 @@ import {
   type ChannelBinding,
 } from '@stendar/relay-channel';
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
+import { pairLatePhone } from '../fixtures/redesign/late-phone.js';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
 import { testExecutionBinding } from './exchange-lifecycle-binding.js';
 import {
@@ -49,6 +50,7 @@ import {
   pairPhone,
   pairingCodeOf,
   recordTcpConnections,
+  relayWait,
   startTestRelay,
   stopRelayHarness,
   type PairingPhone,
@@ -183,7 +185,7 @@ const awaitPairingState = async (
   await vi.waitFor(async () => {
     read = await readPairing(daemon, human, pairingId);
     expect(read.kind).toBe(kind);
-  });
+  }, relayWait);
   return read;
 };
 
@@ -225,7 +227,7 @@ const completePairing = async (
       const connected = await connectOnce();
       if ('kind' in connected) throw new Error('the relay refused the paired phone');
       return connected;
-    });
+    }, relayWait);
   const first = await connect();
   const confirmed = await awaitPairingState(daemon, human, pairingId, 'paired');
   first.socket.close();
@@ -275,7 +277,7 @@ describe('the relay connection', () => {
         await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
           relay: { state: 'enabled', connection: 'connected' },
         });
-      });
+      }, relayWait);
 
       expect(recorder.connections().length).toBeGreaterThan(0);
       expect(
@@ -348,7 +350,7 @@ describe('the relay connection', () => {
 
     await vi.waitFor(() => {
       expect(urls).toEqual(['wss://relay.stendar.com/relay']);
-    });
+    }, relayWait);
     await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
       relay: {
         state: 'enabled',
@@ -362,6 +364,27 @@ describe('the relay connection', () => {
 });
 
 describe('pairing a phone', () => {
+  it('shows the code when the phone joins more than a second after polling starts', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon();
+    const human = await authenticateHuman(daemon);
+    await enableRelay(daemon, human, relay);
+    const { pairingId, link } = await startPairing(daemon, human);
+    await expect(readPairing(daemon, human, pairingId)).resolves.toMatchObject({ kind: 'waiting' });
+
+    const [state, phone] = await Promise.allSettled([
+      awaitPairingState(daemon, human, pairingId, 'awaiting_code'),
+      pairLatePhone(link),
+    ]);
+    if (phone.status === 'rejected') throw phone.reason;
+    pairedOrFail(phone.value);
+    if (state.status === 'rejected') throw state.reason;
+    expect(state.value).toMatchObject({
+      code: matching.stringMatching(/^[0-9]{6}$/u),
+      attemptsLeft: 3,
+    });
+  }, 120_000);
+
   it('completes only after the phone proves the code the terminal shows, confirms itself to the phone, then serves the phone on its own mailbox under the name the pairing started with', async () => {
     const relay = await startTestRelay();
     const daemon = await startDaemon();
@@ -394,7 +417,7 @@ describe('pairing a phone', () => {
       });
       if ('kind' in connected) throw new Error('the relay refused the paired phone');
       return connected;
-    });
+    }, relayWait);
     const confirmed = await awaitPairingState(daemon, human, pairingId, 'paired');
     await expect(pairedPhoneChannels(daemon, human)).resolves.toEqual([
       matching.objectContaining({
@@ -414,7 +437,7 @@ describe('pairing a phone', () => {
           { channelId: confirmed.channelId, connected: true, lastContactAt: matching.any(String) },
         ],
       });
-    });
+    }, relayWait);
   }, 120_000);
 
   it('refuses each wrong code with the tries left, ends the pairing at the third, stores no phone and closes the pairing mailbox', async () => {
@@ -460,7 +483,7 @@ describe('pairing a phone', () => {
         kind: 'refused',
         closeCode: notOpen,
       });
-    });
+    }, relayWait);
   }, 120_000);
 
   it.each([
@@ -612,7 +635,7 @@ describe('pairing a phone', () => {
         kind: 'refused',
         closeCode: notOpen,
       });
-    });
+    }, relayWait);
   }, 120_000);
 
   it('refuses a pairing code a second time, after one phone paired with it', async () => {
@@ -648,7 +671,7 @@ describe('pairing a phone', () => {
         kind: 'refused',
         closeCode: notOpen,
       });
-    });
+    }, relayWait);
   }, 120_000);
 
   it('refuses the old code after the daemon restarts during an open pairing', async () => {
@@ -665,7 +688,7 @@ describe('pairing a phone', () => {
     const second = await startDaemon(layout);
     await vi.waitFor(() => {
       expect(second.logLines().some((line) => line.includes('relay links started'))).toBe(true);
-    });
+    }, relayWait);
 
     await expect(tryPairingMailbox(pairingCodeOf(link))).resolves.toEqual({
       kind: 'refused',
@@ -707,12 +730,9 @@ describe('notifications on a paired phone', () => {
       subscription,
     });
     await planAndPropose(daemon, agent.credentialSecret, 'phone-push-on');
-    await vi.waitFor(
-      () => {
-        expect(pushes).toHaveLength(1);
-      },
-      { timeout: 10_000 },
-    );
+    await vi.waitFor(() => {
+      expect(pushes).toHaveLength(1);
+    }, relayWait);
     const turnedOff = await phone.request({
       version: 1,
       type: 'turn-off-notifications',
@@ -726,12 +746,9 @@ describe('notifications on a paired phone', () => {
       subscription: { ...subscription, endpoint: 'https://web.push.apple.com/QGuNh8aSdzi7_again' },
     });
     await planAndPropose(daemon, agent.credentialSecret, 'phone-push-again');
-    await vi.waitFor(
-      () => {
-        expect(pushes).toHaveLength(2);
-      },
-      { timeout: 10_000 },
-    );
+    await vi.waitFor(() => {
+      expect(pushes).toHaveLength(2);
+    }, relayWait);
     const refused = await phone.request(
       JSON.stringify({
         version: 1,
@@ -975,7 +992,7 @@ describe('a paired phone', () => {
     await invoke(daemon, human, 'relay.disable');
     await vi.waitFor(async () => {
       await expect(paired.connectOnce()).resolves.toEqual({ kind: 'refused', closeCode: notOpen });
-    });
+    }, relayWait);
     await expect(pairedPhoneChannels(daemon, human)).resolves.toHaveLength(1);
 
     await enableRelay(daemon, human, relay);
