@@ -1,3 +1,4 @@
+import { enrollmentRequestDeclineContract } from '@stendar/connections/assembly';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
@@ -1736,6 +1737,22 @@ describe('stendar connections fulfill', () => {
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
   });
 
+  it('reports a visible read that lacks its request as a malformed answer and exits 3 without claiming it', async () => {
+    const result = await runWithDescriptorKey(
+      ['connections', 'fulfill', requestId, '--key-name', keyName],
+      (operationId) => {
+        if (operationId === 'connections.enrollment-request.read') return { kind: 'visible' };
+        throw new Error(`unexpected operation ${operationId}`);
+      },
+    );
+
+    expect(result.exitCode).toBe(3);
+    expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
   it('prints the failure reason of a failed fulfillment, exits non-zero, and leaves the request pending for a retry', async () => {
     const failure = failedFulfillment('credential_rejected');
     const result = await runWithDescriptorKey(
@@ -2001,6 +2018,27 @@ describe('stendar connections requests and decline', () => {
     version: { ...created.version, value: 2 },
     request: declinedRequest,
     replayed,
+  });
+
+  it('exits 0 or 2 for each decline kind as connections.enrollment-request.decline declares it', async () => {
+    const answers: Readonly<Record<string, unknown>> = {
+      accepted: declineAnswer(false),
+      rejected: { kind: 'rejected', reason: 'not_pending' },
+    };
+    const table = enrollmentRequestDeclineContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await run({
+        argv: ['connections', 'decline', requestId],
+        scene: world(() => answers[kind]),
+      });
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
   });
 
   it.each([false, true])(

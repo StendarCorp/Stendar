@@ -1126,6 +1126,44 @@ describe('stendar mcp setup credential file', () => {
     expect(stderr).toContain('stendar routes set global --primary self');
   });
 
+  it('writes no file and exits 2 with the answer when the runtime refuses the acceptance', async () => {
+    const stale = { kind: 'assignment_stale', reason: 'the request was routed again' };
+    const { exitCode, result } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon({ accept: () => stale }),
+    );
+
+    expect(exitCode).toBe(2);
+    expect(existsSync(credentialPath('claude-code'))).toBe(false);
+    expect(result).toEqual(stale);
+  });
+
+  it('writes no file and reports a malformed response when the acceptance carries no kind', async () => {
+    const { exitCode, daemon } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon({ accept: () => ({ outcome: 'accepted', credentialId: newId }) }),
+    );
+
+    expect(exitCode).toBe(3);
+    expect(existsSync(credentialPath('claude-code'))).toBe(false);
+    expect(daemon.invoked.map((call) => call.operationId)).not.toContain(
+      'authority.issuance-secret.reveal',
+    );
+  });
+
+  it('writes no file and reports a malformed response when a decided acceptance names no credential', async () => {
+    const { exitCode, daemon } = await setUp(
+      commandFor('claude-code'),
+      fakeDaemon({ accept: () => ({ kind: 'decided', outcome: 'accepted', credentialId: null }) }),
+    );
+
+    expect(exitCode).toBe(3);
+    expect(existsSync(credentialPath('claude-code'))).toBe(false);
+    expect(daemon.invoked.map((call) => call.operationId)).not.toContain(
+      'authority.issuance-secret.reveal',
+    );
+  });
+
   it('writes no file and names the revoke command when the secret cannot be revealed', async () => {
     const { exitCode, stderr } = await setUp(
       commandFor('claude-code'),

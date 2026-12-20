@@ -626,6 +626,14 @@ describe('stendar messaging telegram connect', () => {
     expect(harness.world.events.some((event) => event.startsWith('wait:'))).toBe(false);
   });
 
+  it('reports a started connect that lacks its start code as a malformed answer, exits 3 and never waits', async () => {
+    const { startCode: _dropped, ...withoutStartCode } = started;
+    const harness = messagingWorld({ connectResult: withoutStartCode });
+    expect(await harness.run(connectCommand(platformUserId))).toBe(3);
+    expect(harness.stdout()).toContain('MALFORMED_RESPONSE');
+    expect(harness.world.events.some((event) => event.startsWith('wait:'))).toBe(false);
+  });
+
   it('invokes nothing when the bot token cannot be read', async () => {
     const harness = messagingWorld({ tokenRead: 'rejected' });
     expect(await harness.run(connectCommand(platformUserId))).toBe(2);

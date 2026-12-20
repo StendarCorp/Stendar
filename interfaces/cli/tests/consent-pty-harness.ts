@@ -342,7 +342,10 @@ const answers = (operationId: string, input: unknown): unknown => {
       return {
         kind: 'decided',
         outcome: 'accepted',
-        credentialId: site === 'mcp-setup-attendance' ? issuedCredentialId : null,
+        credentialId:
+          site === 'mcp-setup-attendance' || site === 'credential-issue'
+            ? issuedCredentialId
+            : null,
       };
     case 'authority.issuance-secret.reveal':
       return {

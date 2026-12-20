@@ -13,6 +13,7 @@ import {
   type CuratedConnection,
 } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
+import { capabilityControlsNarrowContract } from '@stendar/control/authority/provider-operations';
 import { registerCapabilityControlsCommands } from '../src/integration/curated-capability-controls.js';
 import { readProtectedLine } from '../src/integration/secret-input.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -33,6 +34,7 @@ import {
   requestedByAgentRow,
   requestedByAgentRows,
 } from './request-requester-fixture.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 
 const bindingId = `con_${'b'.repeat(32)}`;
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -533,6 +535,17 @@ describe('stendar capability-controls show', () => {
     expect(result.stderr).toContain('weakRecovery: refused\n');
   });
 
+  it('reports a malformed response when the read answer has no kind', async () => {
+    const shown = world(() => ({ controls: [] }));
+
+    const result = await run(['capability-controls', 'show', bindingId], shown.client);
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
   it('exits 2 with the none entry when the binding is not a connection binding', async () => {
     const none = { kind: 'controls', controls: [{ kind: 'none', bindingId: 'static-venue' }] };
     const shown = world(() => none);
@@ -1004,6 +1017,45 @@ describe('stendar capability-controls request', () => {
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
   });
 
+  it.each(runtimeRefusals('authority.control-change.create'))(
+    'prints %s at the create step and exits 2',
+    async (_, refusal) => {
+      const requested = world((operationId) =>
+        operationId === 'authority.capability-controls.read'
+          ? controlsRead(defaultDocument, 2)
+          : refusal,
+      );
+      const path = documentFile(JSON.stringify(enabledDocument));
+
+      const result = await run(
+        ['capability-controls', 'request', bindingId, '--document', path],
+        requested.client,
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+    },
+  );
+
+  it('reports a malformed response when the create answer has no kind', async () => {
+    const requested = world((operationId) =>
+      operationId === 'authority.capability-controls.read'
+        ? controlsRead(defaultDocument, 2)
+        : { reason: 'clock-uncertain' },
+    );
+    const path = documentFile(JSON.stringify(enabledDocument));
+
+    const result = await run(
+      ['capability-controls', 'request', bindingId, '--document', path],
+      requested.client,
+    );
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
   it.each([
     ['a missing file', undefined],
     ['a file that is not JSON', 'not json'],
@@ -1086,6 +1138,36 @@ describe('stendar capability-controls narrow', () => {
       expect(result.stderr).toBe('');
     },
   );
+
+  it('exits 0 or 2 for each narrow kind as authority.capability-controls.narrow declares it', async () => {
+    const narrower = { ...enabledDocument, liveOrderTypes: [], weakRecovery: 'refused' };
+    const answers: Readonly<Record<string, unknown>> = {
+      narrowed: { kind: 'narrowed', document: narrower, version: 6 },
+      version_conflict: { kind: 'version_conflict', document: enabledDocument, version: 5 },
+      not_narrower: { kind: 'not_narrower', document: enabledDocument, version: 5 },
+    };
+    const table = capabilityControlsNarrowContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const narrowing = narrowWorld(enabledDocument, 5, answers[kind]);
+      const result = await run(
+        [
+          'capability-controls',
+          'narrow',
+          bindingId,
+          '--document',
+          documentFile(JSON.stringify(narrower)),
+        ],
+        narrowing.client,
+      );
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
+  });
 
   it.each(['narrowed', 'not_narrower'])(
     'reports a malformed runtime response when a %s answer breaks the contract',
