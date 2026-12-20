@@ -395,6 +395,10 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
         'Emergency exception history could not be confirmed again during the review policy checks: it lists no exception where it listed exception run 40 (run number 40)',
       ],
       [
+        { ...judged, emergency: { id: 40, sequence: 41 } },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists exception run 40 (run number 41) where it listed exception run 40 (run number 40)',
+      ],
+      [
         { ...judged, emergency: { id: 41, sequence: 39 } },
         'Emergency exception history could not be confirmed again during the review policy checks: it lists exception run 41 (run number 39) where it listed exception run 40 (run number 40)',
       ],

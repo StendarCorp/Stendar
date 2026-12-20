@@ -286,6 +286,7 @@ fi
     api(`actions/runs/${id}`, {
       ...run,
       id,
+      run_number: id,
       path: '.github/workflows/emergency-review.yml',
       head_sha: base,
       created_at: createdAt,

@@ -2312,6 +2312,14 @@ describe('nightly and stable release contracts', () => {
           },
         ],
         [
+          'an exception run listed with a conclusion GitHub does not use',
+          () => {
+            const f = excepted40();
+            f.api(f.emergencyHistory, relist(f, f.emergencyHistory, { conclusion: 'mystery' }));
+            return f;
+          },
+        ],
+        [
           'an exception run listed without its actor',
           () => {
             const f = excepted40();

@@ -600,6 +600,75 @@ describe('private emergency incident', { timeout: 60_000 }, () => {
     expect(step().stdout).toContain('Send this notice only');
   });
 
+  it('reads the comparison again after the exception and stops on history that contradicts it', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const opened = fixtureRecord(fixture);
+    const check = () =>
+      fixture.spawn('scripts/ci/emergency-incident.ts', {
+        STENDAR_EMERGENCY_INCIDENT: JSON.stringify(opened.incident),
+      });
+    const step = () => runStep(fixture, JSON.stringify(opened), recordDigest(opened));
+    const [run] = emergencyRuns(fixture);
+    const pull = JSON.parse(readFileSync(join(fixture.root, 'pulls/7.response'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    const reset = () => {
+      for (const path of ['pulls/7', 'commits/main', fixture.emergencyHistory])
+        for (const next of ['next', 'later'])
+          rmSync(join(fixture.root, `${path}.${next}.response`), { force: true });
+      fixture.pullRequestAt(fixture.head);
+      fixture.api('commits/main', { sha: fixture.base });
+      fixture.publishEmergency();
+    };
+    const refusedWith = (outcome: { status: number | null; stdout: string; stderr: string }) => {
+      expect(outcome.status, outcome.stdout).toBe(1);
+      expect(outcome.stdout).toBe('');
+      return outcome.stderr;
+    };
+    for (const [change, reason] of [
+      [
+        () =>
+          fixture.later('pulls/7', {
+            ...pull,
+            head: { sha: fixture.reviewed, repo: { id: 1, full_name: 'org/app' } },
+          }),
+        'A changed head ends the exception',
+      ],
+      [() => fixture.later('commits/main', { sha: fixture.original }), 'This checkout is at'],
+    ] as const)
+      for (const runIt of [check, step]) {
+        reset();
+        change();
+        expect(refusedWith(runIt())).toContain(reason);
+      }
+    const unconfirmed =
+      'Emergency exception history could not be confirmed again during the private incident check: ';
+    for (const [listing, fact] of [
+      [{ total_count: 0, workflow_runs: [] }, 'it lists no exception'],
+      [
+        { total_count: 1, workflow_runs: [{ ...run, id: 41, run_number: 39 }] },
+        'it lists exception run 41 (run number 39)',
+      ],
+      [
+        { total_count: 1, workflow_runs: [{ ...run, run_number: 41 }] },
+        'it lists exception run 40 (run number 41)',
+      ],
+    ] as const) {
+      const reason = `${unconfirmed}${fact} where it listed exception run 40 (run number 40)`;
+      reset();
+      fixture.later(fixture.emergencyHistory, listing);
+      expect(refusedWith(check())).toContain(reason);
+      reset();
+      fixture.api(fixture.emergencyHistory, listing);
+      expect(refusedWith(step())).toContain(reason);
+    }
+    reset();
+    expect(check().status).toBe(0);
+    expect(step().stdout).toContain('Send this notice only');
+  });
+
   it('stops at the deadline when it passes during the last reads', () => {
     const lastRead = 'commits/main';
     function lapsing() {

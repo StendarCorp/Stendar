@@ -115,6 +115,14 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
         'its runs are not in a single newest-first order',
       ],
       [
+        { total_count: 1, workflow_runs: [{ ...exception, conclusion: 'mystery' }] },
+        'run 40 is listed with a state it cannot confirm (completed, mystery)',
+      ],
+      [
+        { total_count: 1, workflow_runs: [{ ...exception, status: 'mystery', conclusion: null }] },
+        'run 40 is listed with a state it cannot confirm (mystery, null)',
+      ],
+      [
         { total_count: 2, workflow_runs: [{ ...newer, id: 40 }, exception] },
         'its runs are not in a single newest-first order',
       ],
