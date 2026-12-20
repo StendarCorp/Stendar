@@ -70,6 +70,22 @@ const invokedPathForms: readonly (readonly [string, string, string?])[] = [
     'const { argv } = globalThis.process;\nif (import.meta.url === pathToFileURL(String(argv.at(1))).href) run();',
   ],
   [
+    'argv destructured from process with a default',
+    'const { argv = [] } = process;\nif (import.meta.url === pathToFileURL(String(argv[1])).href) run();',
+  ],
+  [
+    'a pattern with a default nested inside argv destructured from process',
+    'const { argv: [, entry] = [] } = process;\nif (import.meta.url === pathToFileURL(String(entry)).href) run();',
+  ],
+  [
+    'a binding assigned argv after its declaration',
+    'let args: readonly string[];\nargs = process.argv;\nif (import.meta.url === pathToFileURL(String(args[1])).href) run();',
+  ],
+  [
+    'a binding assigned argv by destructuring process',
+    'let argv: readonly string[];\n({ argv } = process);\nif (import.meta.url === pathToFileURL(String(argv[1])).href) run();',
+  ],
+  [
     'an index held in a numeric constant',
     'const entryIndex = 1;\nif (import.meta.url === pathToFileURL(String(process.argv[entryIndex])).href) run();',
   ],
@@ -88,6 +104,14 @@ const unrelatedForms: readonly (readonly [string, string])[] = [
   [
     'argv destructured from a local object',
     "const options = { argv: ['node', 'entry'] };\nconst { argv } = options;\nexport const second = argv[1];",
+  ],
+  [
+    'argv destructured from process and then overwritten',
+    "let { argv } = process;\nargv = ['node', 'tool'];\nexport const second = argv[1];",
+  ],
+  [
+    'argv with a default destructured from a local object',
+    'const options: { argv?: readonly string[] } = {};\nconst { argv = [] } = options;\nexport const second = argv[1];',
   ],
   [
     'an index constant past the entry path',
