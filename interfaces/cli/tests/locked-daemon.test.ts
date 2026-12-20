@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { createServer, type Socket } from 'node:net';
 import {
   chmodSync,
   existsSync,
@@ -340,6 +341,42 @@ const inertProcess = (): ChildProcess =>
 const removeSecretFile = (installed: Installation): void => {
   rmSync(installed.env.STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE, { force: true });
 };
+
+const trustRecordOf = (installed: Installation): string =>
+  path.join(installed.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, 'installation-trust.json');
+
+interface SocketListener {
+  readonly contacts: () => number;
+  readonly close: () => Promise<void>;
+}
+
+const listenOnDaemonSocket = (
+  installed: Installation,
+  answer: 'silent' | 'closes',
+): Promise<SocketListener> =>
+  new Promise((resolve, reject) => {
+    rmSync(installed.socketPath, { force: true });
+    const held: Socket[] = [];
+    let contacts = 0;
+    const server = createServer((socket) => {
+      contacts += 1;
+      if (answer === 'closes') socket.destroy();
+      else held.push(socket);
+    });
+    server.once('error', reject);
+    server.listen(installed.socketPath, () => {
+      resolve({
+        contacts: () => contacts,
+        close: () =>
+          new Promise((closed) => {
+            for (const socket of held) socket.destroy();
+            server.close(() => {
+              closed();
+            });
+          }),
+      });
+    });
+  });
 
 describe('stendar daemon start --locked', () => {
   it.each(['same-user', 'agent-computer'] as const)(
@@ -714,6 +751,47 @@ describe('stendar daemon unlock on a user profile', () => {
     });
     expect(existsSync(installed.markerPath)).toBe(false);
     expect(await startLockIsFree(installed)).toBe(true);
+  }, 180_000);
+
+  it('does not claim nothing runs when the last check never reached a listening socket because the trust record is missing', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    const notAFolder = path.join(installed.root, 'not-a-folder');
+    writeFileSync(notAFolder, '');
+    let listener: SocketListener | undefined;
+
+    try {
+      const result = await unlockWithWrongPassphrase(installed, (input) =>
+        spawnEnrollmentDaemonAs(undefined)({
+          ...input,
+          stateDirectory: path.join(notAFolder, 'state'),
+        }).pipe(
+          Effect.ensuring(
+            Effect.promise(async () => {
+              rmSync(trustRecordOf(installed));
+              listener = await listenOnDaemonSocket(installed, 'silent');
+            }),
+          ),
+        ),
+      );
+
+      expect(listener?.contacts()).toBe(0);
+      expect(result).toEqual({
+        kind: 'unlock-failed',
+        reason: 'unlock_passphrase_rejected',
+        detail: 'unlock passphrase rejected',
+        relocked: false,
+        relockReason: 'unavailable',
+        relockDetail: 'the daemon launch could not create the state folder (ENOTDIR)',
+        runState: 'unknown',
+        runStateDetail:
+          'the installation trust record could not be read, so the daemon socket was not checked',
+        nothingRuns: false,
+      });
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      await listener?.close();
+    }
   }, 180_000);
 
   it('keeps both reasons and reports the run state as unknown when checking processes afterwards fails', async () => {
