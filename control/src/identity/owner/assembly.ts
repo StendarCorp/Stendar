@@ -4,6 +4,7 @@ import type {
   HumanSessionPrincipalContext,
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
+import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
@@ -289,4 +290,60 @@ export const decideAsOwner = (
     operationId: input.operationId,
     inputDigest: input.inputDigest,
   });
+};
+
+export class OwnerGrantWithdrawn extends Error {
+  readonly reason: OwnerDecisionRefusal;
+  constructor(reason: OwnerDecisionRefusal) {
+    super(`the owner decision no longer holds (${reason})`);
+    this.name = 'OwnerGrantWithdrawn';
+    this.reason = reason;
+  }
+}
+
+export const confirmOwnerInTransaction = (
+  context: TransactionContext,
+  input: { readonly access: IdentityPersistenceAccess; readonly memberId: HumanId },
+): void => {
+  const ownership = readOwnership(context, input.access);
+  if (ownership.kind === 'not-enrolled') throw new OwnerGrantWithdrawn('not-enrolled');
+  if (ownership.kind === 'unresolved') throw new OwnerGrantWithdrawn('ownership-unresolved');
+  if (String(ownership.ownerId) !== String(input.memberId)) {
+    throw new OwnerGrantWithdrawn('not-the-owner');
+  }
+  const member = input.access.queryRows(
+    context,
+    `SELECT authority_state FROM ${humansTable} WHERE id = ?`,
+    [input.memberId],
+  )[0];
+  if (member?.authority_state !== 'active') throw new OwnerGrantWithdrawn('authority-stale');
+};
+
+export const confirmGrantInTransaction = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly grant: OperationGrantEvidence;
+  },
+): OwnerDecision => {
+  const decision = decideAsOwner(context, {
+    access: input.access,
+    principal: input.grant.principal,
+    operationId: input.grant.operationId,
+    inputDigest: input.grant.inputDigest,
+  });
+  if (decision.kind === 'refused') throw new OwnerGrantWithdrawn(decision.reason);
+  return decision;
+};
+
+export const confirmGrantWhenGiven = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly grant: OperationGrantEvidence | undefined;
+  },
+): void => {
+  if (input.grant !== undefined) {
+    confirmGrantInTransaction(context, { access: input.access, grant: input.grant });
+  }
 };

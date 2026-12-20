@@ -10,6 +10,7 @@ import {
   type OperationDispatcher,
   type OperationRegistry,
   type RecordVersionWaitResult,
+  requireGrantEvidence,
 } from '../contracts/assembly.js';
 import {
   DECISION_PROMPT_ENVELOPE_REVISION,
@@ -47,6 +48,7 @@ import {
   reversedBy,
   reversedBySelf,
   type OperationContract,
+  type OperationGrantEvidence,
   type OperationReversal,
 } from '../contracts/operation-contract.js';
 import { identityCredentialRevokeContract } from '../identity/operations.js';
@@ -1477,9 +1479,11 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
         readonly outcome: Parameters<typeof dependencies.decisions.decide>[0]['outcome'];
       },
       context: unknown,
+      grant?: OperationGrantEvidence,
     ) => {
       const result = await Effect.runPromise(
         dependencies.decisions.decide({
+          ...(grant === undefined ? {} : { grant }),
           principal: context,
           requestId: input.requestId,
           expectedRecordVersion: input.expectedRecordVersion,
@@ -1530,8 +1534,11 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
     const accept = defineOperation({
       contract: contracts.accept,
-      handler: async (input, context) =>
-        decidedAs('accepted', await decideWith({ ...input, outcome: 'accepted' }, context)),
+      handler: async (input, context, grant) =>
+        decidedAs(
+          'accepted',
+          await decideWith({ ...input, outcome: 'accepted' }, context, requireGrantEvidence(grant)),
+        ),
     });
 
     const decline = defineOperation({
@@ -1605,7 +1612,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
   const replaceRoute = defineOperation({
     contract: routesReplaceContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const caller = principal(context);
       if (caller.kind !== 'human-session' || !(await holdsRoutingGrant(caller))) {
         return { kind: 'forbidden' as const };
@@ -1640,6 +1647,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       const signature = decodeBytes(input.signature);
       const result = await Effect.runPromise(
         runRouteChange({
+          grant: requireGrantEvidence(grant),
           routeTransaction: dependencies.sessions.resource,
           access: dependencies.access,
           mutation,

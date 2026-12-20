@@ -1,3 +1,4 @@
+import { recordFixtureOwner } from './owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -143,6 +144,7 @@ export const withFinancialDatabase = async <A>(
                 createdAt: new Date(financialStart).toISOString(),
               },
             });
+            recordFixtureOwner(context, { access, ownerId: enrolledHuman });
           }),
         );
         return yield* Effect.promise(() =>

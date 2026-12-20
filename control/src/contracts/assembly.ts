@@ -55,7 +55,9 @@ import {
   type InvocationOutcome,
   type OperationContract,
   type OperationDefinition,
+  type OperationGrantEvidence,
 } from './operation-contract.js';
+export { requireGrantEvidence } from './operation-contract.js';
 import { annotateLog, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
 import { defectOnRejection } from '../resources/rejection.js';
 
@@ -1005,6 +1007,8 @@ export type GrantAuthorization = (request: {
   | { readonly kind: 'refused'; readonly reason: string }
 >;
 
+export type GrantEvidence = OperationGrantEvidence;
+
 const refuseEveryGrant: GrantAuthorization = () =>
   Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
 
@@ -1168,42 +1172,52 @@ export const makeOperationDispatcher = (input: {
         message: 'operation input does not match the accepted contract',
       });
     }
-    if (definition.contract.authorityEffect.kind === 'grants') {
-      const operationId = definition.contract.operationId;
-      const inputDigest = canonicalJsonSha256(inputSnapshot);
+    let grant: GrantEvidence | undefined;
+    const ownerRefusal = async (evidence: GrantEvidence) => {
       let authorized: Awaited<ReturnType<GrantAuthorization>>;
       try {
-        authorized = await (input.grantAuthorization ?? refuseEveryGrant)({
-          principal: request.principal,
-          operationId,
-          inputDigest,
-        });
+        authorized = await (input.grantAuthorization ?? refuseEveryGrant)(evidence);
       } catch {
         authorized = { kind: 'refused', reason: 'owner-decision-unavailable' };
       }
       if (
-        authorized.kind !== 'owner-decision' ||
-        authorized.operationId !== operationId ||
-        authorized.inputDigest !== inputDigest
+        authorized.kind === 'owner-decision' &&
+        authorized.operationId === evidence.operationId &&
+        authorized.inputDigest === evidence.inputDigest
       ) {
-        return reject({
-          trace: request.trace,
-          code: 'OPERATION_UNAVAILABLE',
-          path: ['operation'],
-          message:
-            authorized.kind === 'refused'
-              ? `only the installation owner can grant authority (${authorized.reason})`
-              : 'only the installation owner can grant authority',
-        });
+        return undefined;
       }
+      return reject({
+        trace: request.trace,
+        code: 'OPERATION_UNAVAILABLE',
+        path: ['operation'],
+        message:
+          authorized.kind === 'refused'
+            ? `only the installation owner can grant authority (${authorized.reason})`
+            : 'only the installation owner can grant authority',
+      });
+    };
+    if (definition.contract.authorityEffect.kind === 'grants') {
+      grant = Object.freeze({
+        principal: request.principal,
+        operationId: definition.contract.operationId,
+        inputDigest: canonicalJsonSha256(inputSnapshot),
+      });
+      const refused = await ownerRefusal(grant);
+      if (refused !== undefined) return refused;
     }
     let output: unknown;
     try {
       output = await definition.handler(
         parsedInput.data,
         input.handlerContext?.(request) ?? request.principal,
+        grant,
       );
     } catch (thrown) {
+      if (grant !== undefined) {
+        const withdrawn = await ownerRefusal(grant);
+        if (withdrawn !== undefined) return withdrawn;
+      }
       return disclosureFailure({
         request,
         published,

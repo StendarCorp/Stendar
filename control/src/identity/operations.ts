@@ -1,3 +1,5 @@
+import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
+import { requireGrantEvidence } from '../contracts/assembly.js';
 import { GROUPED_RECOVERY_CODE } from '@stendar/core/secret-forms';
 import { Effect } from 'effect';
 import { z } from 'zod';
@@ -425,6 +427,7 @@ export interface IdentityOperationDependencies {
     readonly expectedVersion: number;
     readonly challengeId: string;
     readonly signature: Uint8Array;
+    readonly grant?: OperationGrantEvidence;
   }) => Promise<
     | {
         readonly kind: 'replaced';
@@ -601,13 +604,14 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
     }),
     defineOperation({
       contract: identityRecoveryCodesReplaceContract,
-      handler: async (input, context) => {
+      handler: async (input, context, grant) => {
         const principal = requireHuman(context);
         const challenge = withChallenge(input.challengeId, input.signature);
         if (principal === undefined || challenge === undefined) {
           return { kind: 'authentication_required' as const };
         }
         const replaced = await dependencies.replaceRecoveryCodes({
+          grant: requireGrantEvidence(grant),
           humanId: principal.humanId,
           sessionId: principal.sessionId,
           expectedVersion: input.expectedVersion,
@@ -657,7 +661,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
     }),
     defineOperation({
       contract: identitySessionLifetimeChangeContract,
-      handler: async (input, context) => {
+      handler: async (input, context, grant) => {
         const principal = requireHuman(context);
         const challenge = withChallenge(input.challengeId, input.signature);
         if (principal === undefined || challenge === undefined) {
@@ -665,6 +669,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
         }
         const changed = await Effect.runPromise(
           dependencies.sessions.changeSessionLifetime({
+            grant: requireGrantEvidence(grant),
             humanId: humanId(principal.humanId),
             sessionId: principal.sessionId,
             lifetimeMinutes: input.lifetimeMinutes,

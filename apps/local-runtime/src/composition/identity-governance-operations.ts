@@ -391,6 +391,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
         replaceRecoveryCodes: async (request) => {
           const replaced = await Effect.runPromise(
             recovery.replaceRecoveryCodeSet({
+              ...(request.grant === undefined ? {} : { grant: request.grant }),
               humanId: humanId(request.humanId),
               sessionId: request.sessionId,
               expectedVersion: request.expectedVersion,

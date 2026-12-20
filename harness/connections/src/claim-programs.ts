@@ -1,3 +1,5 @@
+import type { OperationGrantEvidence } from '@stendar/control/contracts';
+import { confirmGrantWhenGiven } from '@stendar/control/identity/owner/assembly';
 import { Effect } from 'effect';
 import type {
   ProductDatabaseResource,
@@ -32,6 +34,7 @@ import { endActiveClaim, expireRequest, requesterOf, type TrustedNow } from './r
 import { attachEnrollmentClaim, readEnrollmentRequest } from './requests.js';
 
 export interface ClaimInput {
+  readonly grant?: OperationGrantEvidence;
   readonly principal: ConnectionsPrincipal;
   readonly requestId: string;
   readonly idempotencyKey: string;
@@ -190,72 +193,79 @@ export const makeEnrollmentClaims = (dependencies: {
 
   const claim: EnrollmentClaims['claim'] = (input) =>
     resource.write((context) =>
-      Effect.map(trustedTime(context), (now): ClaimResult => {
-        if (now.kind === 'clock_uncertain') return { kind: 'rejected', reason: 'clock_uncertain' };
-        const intentDigest = canonicalJsonSha256({ requestId: input.requestId });
-        const prior = priorOutcome(context, input, intentDigest, now);
-        if (prior !== null) return prior;
-        const principal = input.principal;
-        if (principal.kind !== 'human') return { kind: 'rejected', reason: 'unknown' };
-        const requestId = EnrollmentRequestIdSchema.safeParse(input.requestId);
-        if (!requestId.success) return { kind: 'rejected', reason: 'unknown' };
-        const request = readEnrollmentRequest(context, { access, requestId: requestId.data });
-        if (request === null || request.workspaceId !== principal.workspaceId) {
-          return { kind: 'rejected', reason: 'unknown' };
-        }
-        if (request.state !== 'pending') return { kind: 'rejected', reason: 'not_pending' };
-        if (request.expiresAtMilliseconds <= now.nowMilliseconds) {
-          expireRequest(context, { access, appendAudit, request, recordedAt: now.recordedAt });
-          return { kind: 'rejected', reason: 'not_pending' };
-        }
-        if (request.activeClaimId !== null) {
-          const active = readEnrollmentClaim(context, { access, claimId: request.activeClaimId });
-          if (active === null) {
-            throw new TypeError(`enrollment claim ${request.activeClaimId} does not exist`);
+      Effect.map(
+        Effect.andThen(
+          Effect.sync(() => confirmGrantWhenGiven(context, { access, grant: input.grant })),
+          trustedTime(context),
+        ),
+        (now): ClaimResult => {
+          if (now.kind === 'clock_uncertain')
+            return { kind: 'rejected', reason: 'clock_uncertain' };
+          const intentDigest = canonicalJsonSha256({ requestId: input.requestId });
+          const prior = priorOutcome(context, input, intentDigest, now);
+          if (prior !== null) return prior;
+          const principal = input.principal;
+          if (principal.kind !== 'human') return { kind: 'rejected', reason: 'unknown' };
+          const requestId = EnrollmentRequestIdSchema.safeParse(input.requestId);
+          if (!requestId.success) return { kind: 'rejected', reason: 'unknown' };
+          const request = readEnrollmentRequest(context, { access, requestId: requestId.data });
+          if (request === null || request.workspaceId !== principal.workspaceId) {
+            return { kind: 'rejected', reason: 'unknown' };
           }
-          if (effectiveClaim(active, admissionEpoch, now.nowMilliseconds).state === 'active') {
-            return { kind: 'rejected', reason: 'already_claimed' };
+          if (request.state !== 'pending') return { kind: 'rejected', reason: 'not_pending' };
+          if (request.expiresAtMilliseconds <= now.nowMilliseconds) {
+            expireRequest(context, { access, appendAudit, request, recordedAt: now.recordedAt });
+            return { kind: 'rejected', reason: 'not_pending' };
           }
-          expireClaim(context, request, now.recordedAt);
-        }
-        const created = createEnrollmentClaim(context, {
-          access,
-          claimId: generateEnrollmentClaimId(),
-          requestId: request.requestId,
-          humanId: principal.humanId,
-          sessionId: principal.sessionId,
-          admissionEpoch,
-          recordedAt: now.recordedAt,
-          nowMilliseconds: now.nowMilliseconds,
-        });
-        attachEnrollmentClaim(context, {
-          access,
-          requestId: request.requestId,
-          claimId: created.claimId,
-        });
-        insertConnectionsIdempotencyBinding(context, {
-          access,
-          binding: {
-            principal: requesterOf(principal),
-            workspaceId: principal.workspaceId,
-            operationId: ENROLLMENT_REQUEST_CLAIM_OPERATION,
-            operationContractDigest: input.operationContractDigest,
-            idempotencyKey: input.idempotencyKey,
-            intentDigest,
-            target: { kind: 'claim', id: created.claimId },
-            callerRequestId: input.callerRequestId,
-            createdAt: now.recordedAt,
-          },
-        });
-        appendClaimAudit(context, appendAudit, {
-          claim: created,
-          request,
-          eventType: CONNECTIONS_AUDIT_EVENTS.claimCreated,
-          actorId: principal.humanId,
-          recordedAt: now.recordedAt,
-        });
-        return { kind: 'claimed', claim: created };
-      }),
+          if (request.activeClaimId !== null) {
+            const active = readEnrollmentClaim(context, { access, claimId: request.activeClaimId });
+            if (active === null) {
+              throw new TypeError(`enrollment claim ${request.activeClaimId} does not exist`);
+            }
+            if (effectiveClaim(active, admissionEpoch, now.nowMilliseconds).state === 'active') {
+              return { kind: 'rejected', reason: 'already_claimed' };
+            }
+            expireClaim(context, request, now.recordedAt);
+          }
+          const created = createEnrollmentClaim(context, {
+            access,
+            claimId: generateEnrollmentClaimId(),
+            requestId: request.requestId,
+            humanId: principal.humanId,
+            sessionId: principal.sessionId,
+            admissionEpoch,
+            recordedAt: now.recordedAt,
+            nowMilliseconds: now.nowMilliseconds,
+          });
+          attachEnrollmentClaim(context, {
+            access,
+            requestId: request.requestId,
+            claimId: created.claimId,
+          });
+          insertConnectionsIdempotencyBinding(context, {
+            access,
+            binding: {
+              principal: requesterOf(principal),
+              workspaceId: principal.workspaceId,
+              operationId: ENROLLMENT_REQUEST_CLAIM_OPERATION,
+              operationContractDigest: input.operationContractDigest,
+              idempotencyKey: input.idempotencyKey,
+              intentDigest,
+              target: { kind: 'claim', id: created.claimId },
+              callerRequestId: input.callerRequestId,
+              createdAt: now.recordedAt,
+            },
+          });
+          appendClaimAudit(context, appendAudit, {
+            claim: created,
+            request,
+            eventType: CONNECTIONS_AUDIT_EVENTS.claimCreated,
+            actorId: principal.humanId,
+            recordedAt: now.recordedAt,
+          });
+          return { kind: 'claimed', claim: created };
+        },
+      ),
     );
 
   const expireDue: EnrollmentClaims['expireDue'] = () =>

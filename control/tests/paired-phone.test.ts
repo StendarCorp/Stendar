@@ -1,3 +1,5 @@
+import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import { recordFixtureOwner } from './support/owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -142,9 +144,18 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
               ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
               ...PROPOSAL_DECISION_PERSISTENCE_DEFINITIONS,
               ...ACTIONS_PERSISTENCE_DEFINITIONS,
+              ...IDENTITY_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
+            for (const member of [human, otherHuman]) {
+              access.execute(
+                context,
+                "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES (?, 'Avery', 'active', 1, '2026-09-23T00:00:00.000Z')",
+                [member],
+              );
+            }
+            recordFixtureOwner(context, { access, ownerId: human });
           }),
         );
         const custodyValues = new Map<string, string>();

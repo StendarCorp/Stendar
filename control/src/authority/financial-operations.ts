@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { makeOperationRegistry } from '../contracts/assembly.js';
+import { makeOperationRegistry, requireGrantEvidence } from '../contracts/assembly.js';
 import { DecimalSchema, canonicalJsonSha256 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
 import {
@@ -18,6 +18,7 @@ import {
   kindsWithShape,
   reversedBy,
   reversedBySelf,
+  type OperationGrantEvidence,
   type ResultShapes,
 } from '../contracts/operation-contract.js';
 import {
@@ -1433,6 +1434,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly idempotencyKey: string;
     readonly callerRequestId: string;
     readonly operationContractDigest: string;
+    readonly grant?: OperationGrantEvidence;
   }) => ProgramResult<
     | {
         readonly kind: 'resumed';
@@ -1463,6 +1465,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly principalId: string;
     readonly enabled: boolean;
     readonly expectedVersion: number;
+    readonly grant?: OperationGrantEvidence;
   }) => ProgramResult<
     | {
         readonly kind: 'set' | 'version_conflict';
@@ -1490,6 +1493,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly settingKey: string;
     readonly value: ApprovalSettingValue;
     readonly expectedVersion: number;
+    readonly grant?: OperationGrantEvidence;
   }) => ProgramResult<
     | { readonly kind: 'set' | 'version_conflict'; readonly setting: ApprovalSettingView }
     | { readonly kind: 'invalid_key' }
@@ -1561,6 +1565,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly humanId: HumanId;
     readonly cap: CardApprovalCap;
     readonly expectedVersion: number;
+    readonly grant?: OperationGrantEvidence;
   }) => ProgramResult<{
     readonly kind: 'set' | 'version_conflict';
     readonly setting: CardApprovalCapSetting;
@@ -1574,6 +1579,7 @@ export interface FinancialAuthorityOperationDependencies {
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
     readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
+    readonly grant?: OperationGrantEvidence;
   }) => ProgramResult<AgentCardApprovalsSetResult>;
   readonly now: () => number;
 }
@@ -1701,9 +1707,11 @@ const configureSelfStopWith = async (
   context: unknown,
   input: z.infer<typeof emergencySelfStopEnableContract.input>,
   enabled: boolean,
+  grant?: OperationGrantEvidence,
 ) => {
   const result = await Effect.runPromise(
     dependencies.configureSelfStop({
+      ...(grant === undefined ? {} : { grant }),
       humanId: humanCallerId(context),
       principalKind: input.principalKind,
       principalId: input.principalId,
@@ -1752,9 +1760,10 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: emergencyResumeContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const result = await Effect.runPromise(
         dependencies.resumeScope({
+          grant: requireGrantEvidence(grant),
           principal: verifiedCaller(context),
           scope: input.scope,
           idempotencyKey: input.idempotencyKey,
@@ -1802,7 +1811,8 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: emergencySelfStopEnableContract,
-    handler: async (input, context) => configureSelfStopWith(dependencies, context, input, true),
+    handler: async (input, context, grant) =>
+      configureSelfStopWith(dependencies, context, input, true, requireGrantEvidence(grant)),
   }),
   defineOperation({
     contract: emergencySelfStopDisableContract,
@@ -1836,9 +1846,10 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: approvalSettingsSetContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const result = await Effect.runPromise(
         dependencies.setApprovalSetting({
+          grant: requireGrantEvidence(grant),
           humanId: humanCallerId(context),
           settingKey: input.settingKey,
           value: input.value,
@@ -1929,9 +1940,10 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: cardApprovalCapSetContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const result = await Effect.runPromise(
         dependencies.setCardApprovalCap({
+          grant: requireGrantEvidence(grant),
           humanId: humanCallerId(context),
           cap: input.cap,
           expectedVersion: input.expectedVersion,
@@ -1961,9 +1973,10 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: agentCardApprovalsSetContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const result = await Effect.runPromise(
         dependencies.setAgentCardApprovals({
+          grant: requireGrantEvidence(grant),
           humanId: humanCallerId(context),
           credentialId: input.credentialId,
           request: input.approvals,

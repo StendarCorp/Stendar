@@ -9,6 +9,7 @@ import {
   type OperationDispatcher,
   type OperationRegistry,
   type RecordVersionWaitResult,
+  requireGrantEvidence,
 } from '../contracts/assembly.js';
 import {
   DurableRecordReferenceSchema,
@@ -26,6 +27,7 @@ import {
   defineOperation,
   grantsReversedBy,
   reversedBy,
+  type OperationGrantEvidence,
 } from '../contracts/operation-contract.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import {
@@ -878,6 +880,7 @@ const actionsOperations = (
     context: unknown,
     changed: Changed,
     expectedVersion: number,
+    grant?: OperationGrantEvidence,
   ) => {
     const human = humanSession(context);
     const result = await Effect.runPromise(
@@ -885,6 +888,7 @@ const actionsOperations = (
         humanId: String(human.humanId),
         held: changed === 'set',
         expectedVersion,
+        ...(grant === undefined ? {} : { grant }),
       }),
     );
     const hold = { held: result.hold.held, version: result.hold.version };
@@ -900,7 +904,8 @@ const actionsOperations = (
 
   const clearRestartHold = defineOperation({
     contract: actionRestartHoldClearContract,
-    handler: async (input, context) => changeRestartHold(context, 'cleared', input.expectedVersion),
+    handler: async (input, context, grant) =>
+      changeRestartHold(context, 'cleared', input.expectedVersion, requireGrantEvidence(grant)),
   });
 
   return [propose, read, list, cancel, withdraw, readRestartHold, setRestartHold, clearRestartHold];

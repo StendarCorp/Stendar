@@ -143,7 +143,9 @@ const nonHuman = (
   });
 
 const human = humanIn(workspaceId, 'human-1', 'session-621');
-const otherWorkspaceHuman = humanIn(otherWorkspaceId, 'human-2', 'session-621-other');
+// Only the installation's owner can grant a connection, so the connections that
+// another workspace holds are made by the owner's session in that workspace.
+const ownerInOtherWorkspace = humanIn(otherWorkspaceId, 'human-1', 'session-621-other');
 const otherHuman = humanIn(workspaceId, 'human-3', 'session-621-third');
 const agent = nonHuman('agent', 'agent-1', [requestScope, readScope]);
 const otherAgent = nonHuman('agent', 'agent-2', [readScope]);
@@ -788,7 +790,7 @@ describe('connections connection read, list, observe, and disconnect operations'
 
   it('answers connections.read with unknown for a connection in another workspace or one that does not exist, for an agent, an automation, and the human alike', async () => {
     await withHarness(async (harness) => {
-      const elsewhere = await enroll(harness, 2, otherWorkspaceHuman);
+      const elsewhere = await enroll(harness, 2, ownerInOtherWorkspace);
       for (const principal of [agent, automation, human]) {
         for (const connectionId of [elsewhere.connectionId, `con_${'9'.repeat(32)}`]) {
           expect(
@@ -838,7 +840,7 @@ describe('connections connection read, list, observe, and disconnect operations'
       const first = await enroll(harness, 1);
       harness.financial.readings.wallClockMilliseconds += 1_000;
       const second = await enroll(harness, 2);
-      await enroll(harness, 3, otherWorkspaceHuman);
+      await enroll(harness, 3, ownerInOtherWorkspace);
       for (const enrolled of [first, second]) {
         expect(await Effect.runPromise(harness.runs.runOnce(enrolled))).toEqual({
           kind: 'published',
@@ -879,7 +881,7 @@ describe('connections connection read, list, observe, and disconnect operations'
   it("gives the human the human view of each connection in the human's workspace through read and list, with its label, warnings, permissions, and observation status but no key name, handle, or fingerprint", async () => {
     await withHarness(async (harness) => {
       const enrolled = await enroll(harness, 1);
-      await enroll(harness, 2, otherWorkspaceHuman);
+      await enroll(harness, 2, ownerInOtherWorkspace);
       const expected = {
         connectionId: enrolled.connectionId,
         workspaceId,
@@ -1578,7 +1580,7 @@ describe('connections connection read, list, observe, and disconnect operations'
   it("passes the programs' rejections through unchanged: already_disconnected and not_active for a disconnected connection, and unknown for a connection in another workspace or one that does not exist", async () => {
     await withHarness(async (harness) => {
       const enrolled = await enroll(harness, 1);
-      const elsewhere = await enroll(harness, 2, otherWorkspaceHuman);
+      const elsewhere = await enroll(harness, 2, ownerInOtherWorkspace);
       const call = (operationId: string, connectionId: string) =>
         harness.invoke(human, operationId, {
           idempotencyKey: nextKey(operationId),

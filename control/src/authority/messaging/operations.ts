@@ -8,6 +8,7 @@ import {
   makeOperationRegistry,
   type OperationRegistry,
   type RecordVersionWaitResult,
+  requireGrantEvidence,
 } from '../../contracts/assembly.js';
 import {
   DurableRecordReferenceSchema,
@@ -690,16 +691,21 @@ const createMessagingOperations = (
 ) => [
   defineOperation({
     contract: messagingChannelConnectContract,
-    handler: async (input, context) =>
+    handler: async (input, context, grant) =>
       Effect.runPromise(
-        programs.connect({ humanId: humanCaller(context), botToken: input.botToken }),
+        programs.connect({
+          grant: requireGrantEvidence(grant),
+          humanId: humanCaller(context),
+          botToken: input.botToken,
+        }),
       ),
   }),
   defineOperation({
     contract: messagingChannelConfirmContract,
-    handler: async (input, context) =>
+    handler: async (input, context, grant) =>
       Effect.runPromise(
         programs.confirm({
+          grant: requireGrantEvidence(grant),
           humanId: humanCaller(context),
           channelId: input.channelId,
           platformUserId: input.platformUserId,
@@ -718,9 +724,10 @@ const createMessagingOperations = (
   }),
   defineOperation({
     contract: messagingChannelCredentialReplaceContract,
-    handler: async (input, context) =>
+    handler: async (input, context, grant) =>
       Effect.runPromise(
         programs.replaceCredential({
+          grant: requireGrantEvidence(grant),
           humanId: humanCaller(context),
           channelId: input.channelId,
           botToken: input.botToken,
@@ -750,9 +757,12 @@ const createMessagingOperations = (
     ]) =>
       defineOperation({
         contract,
-        handler: async (input, context) =>
+        handler: async (input, context, grant) =>
           Effect.runPromise(
             programs.changeDecisionSettings({
+              ...(operation === MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION
+                ? { grant: requireGrantEvidence(grant) }
+                : {}),
               ...humanSessionCaller(context),
               operation,
               channelId: input.channelId,
@@ -852,17 +862,24 @@ const run = <A, E>(program: Effect.Effect<A, E>): Promise<A> => Effect.runPromis
 const createRelayOperations = (programs: RelayOperationPrograms, readers: StatusReaders) => [
   defineOperation({
     contract: relayEnableContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const humanId = humanCaller(context);
+      const evidence = requireGrantEvidence(grant);
       if (input.relay.kind === 'stendar-operated') {
         return run(
-          programs.enable({ humanId, relay: input.relay, admission: input.admission ?? null }),
+          programs.enable({
+            grant: evidence,
+            humanId,
+            relay: input.relay,
+            admission: input.admission ?? null,
+          }),
         );
       }
       const url = RelayUrlSchema.safeParse(input.relay.url);
       return url.success
         ? run(
             programs.enable({
+              grant: evidence,
               humanId,
               relay: { kind: 'user-operated', url: url.data },
               admission: input.admission ?? null,
@@ -884,8 +901,14 @@ const createRelayOperations = (programs: RelayOperationPrograms, readers: Status
   }),
   defineOperation({
     contract: relayPairingStartContract,
-    handler: async (input, context) =>
-      run(programs.startPairing({ humanId: humanCaller(context), name: input.name })),
+    handler: async (input, context, grant) =>
+      run(
+        programs.startPairing({
+          grant: requireGrantEvidence(grant),
+          humanId: humanCaller(context),
+          name: input.name,
+        }),
+      ),
   }),
   defineOperation({
     contract: relayPairingReadContract,

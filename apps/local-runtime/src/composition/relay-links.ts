@@ -1469,7 +1469,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     return pairing === undefined || pairing.humanId !== humanId ? null : pairing;
   };
 
-  const startPairing: RelayOperationPrograms['startPairing'] = ({ humanId, name }) =>
+  const startPairing: RelayOperationPrograms['startPairing'] = ({ humanId, name, grant }) =>
     locked(
       Effect.gen(function* () {
         const settings = yield* programs.readRelaySettings();
@@ -1497,6 +1497,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         );
         const expiresAt = now() + PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS;
         yield* programs.recordPairingAudit({
+          ...(grant === undefined ? {} : { grant }),
           humanId,
           event: 'started',
           pairingId,
@@ -1586,7 +1587,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       yield* Deferred.succeed(ready, runFork);
       return yield* locked(startLinks);
     }),
-    enable: ({ humanId, relay, admission }) =>
+    enable: ({ humanId, relay, admission, grant }) =>
       locked(
         Effect.gen(function* () {
           const endpoint = relay.kind === 'stendar-operated' ? stendarOperatedEndpoint() : relay;
@@ -1594,7 +1595,12 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             Effect.catchTag('RelayStaticKeyUnavailable', () => Effect.succeed(null)),
           );
           if (key === null) return { kind: 'custody_unavailable' as const };
-          const enabled = yield* programs.enableRelay({ humanId, endpoint, admission });
+          const enabled = yield* programs.enableRelay({
+            humanId,
+            endpoint,
+            admission,
+            ...(grant === undefined ? {} : { grant }),
+          });
           if (enabled.kind !== 'enabled') return enabled;
           closeEverything('cancelled');
           lastRefusal = null;

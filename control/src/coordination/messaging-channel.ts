@@ -1,3 +1,4 @@
+import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
@@ -426,7 +427,7 @@ export const makeMessagingChannelPrograms = (
       { message, record },
     );
 
-  const connect: MessagingChannelPrograms['connect'] = ({ humanId, botToken }) =>
+  const connect: MessagingChannelPrograms['connect'] = ({ humanId, botToken, grant }) =>
     Effect.gen(function* () {
       const open = yield* resource.read((context) =>
         Effect.sync(() => findOpenTelegramChannel(context, { access, humanId })),
@@ -436,6 +437,7 @@ export const makeMessagingChannelPrograms = (
       const credentialHandle = MessagingCredentialHandleSchema.parse(`mcr_${hex()}`);
       const intent = yield* runSingleOwnerWrite({
         requireTrustedTime: false,
+        ...(grant === undefined ? {} : { grant }),
         write: (context, { recordedAt, appendAudit }) => {
           const record = recordMessagingSecretEffectIntent(context, {
             access,
@@ -473,6 +475,7 @@ export const makeMessagingChannelPrograms = (
       }
       const committed = yield* runSingleOwnerWrite({
         requireTrustedTime: true,
+        ...(grant === undefined ? {} : { grant }),
         write: (context, support): ConnectCommit => {
           const current = findOpenTelegramChannel(context, { access, humanId });
           if (current?.status.state === 'active') return { kind: 'channel_exists' };
@@ -541,9 +544,10 @@ export const makeMessagingChannelPrograms = (
       };
     });
 
-  const confirm: MessagingChannelPrograms['confirm'] = (input) =>
+  const confirm: MessagingChannelPrograms['confirm'] = ({ grant, ...input }) =>
     runSingleOwnerWrite({
       requireTrustedTime: false,
+      ...(grant === undefined ? {} : { grant }),
       write: (context, { recordedAt, appendAudit }): MessagingConfirmResult => {
         const confirmed = confirmMessagingChannel(context, { access, ...input, recordedAt });
         if (confirmed.kind !== 'confirmed') return { kind: confirmed.kind };
@@ -693,6 +697,7 @@ export const makeMessagingChannelPrograms = (
     channelId,
     botToken,
     replaceRequestId,
+    grant,
   }) =>
     Effect.gen(function* () {
       const channelRead = yield* resource.read((context) =>
@@ -705,6 +710,7 @@ export const makeMessagingChannelPrograms = (
       const credentialHandle = MessagingCredentialHandleSchema.parse(`mcr_${hex()}`);
       const intent = yield* runSingleOwnerWrite({
         requireTrustedTime: false,
+        ...(grant === undefined ? {} : { grant }),
         write: (context, { recordedAt, appendAudit }) => {
           const record = recordMessagingSecretEffectIntent(context, {
             access,
@@ -740,6 +746,7 @@ export const makeMessagingChannelPrograms = (
       }
       const committed = yield* runSingleOwnerWrite({
         requireTrustedTime: false,
+        ...(grant === undefined ? {} : { grant }),
         write: (context, support) => {
           const confirmed = Unchanged.confirm(context, channelRead);
           const current = confirmed.current;
@@ -1243,6 +1250,13 @@ export const makeMessagingChannelPrograms = (
   const changeDecisionSettings: MessagingChannelPrograms['changeDecisionSettings'] = (input) =>
     sessions.resource.write((context) =>
       Effect.gen(function* () {
+        if (input.grant !== undefined) {
+          const grant = input.grant;
+          yield* Effect.try({
+            try: () => confirmGrantInTransaction(context, { access, grant }),
+            catch: asStorageError,
+          });
+        }
         const now = yield* financialNow(context, { clock, access });
         return yield* Effect.try({
           try: () => settingsChangeOnContext(context, input, now),

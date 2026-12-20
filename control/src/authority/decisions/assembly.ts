@@ -1,3 +1,5 @@
+import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import { confirmGrantWhenGiven } from '../../identity/owner/assembly.js';
 import { Effect } from 'effect';
 import { canonicalJsonBytes } from '../../contracts/index.js';
 import type { ResultShapes } from '../../contracts/operation-contract.js';
@@ -709,6 +711,7 @@ export const createDecisionOwner = (input: {
       readonly challengeId: string;
       readonly challenge: Uint8Array;
       readonly signature: Uint8Array;
+      readonly grant?: OperationGrantEvidence;
     }): Effect.Effect<DecisionResult, Error> =>
       Effect.gen(function* () {
         const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);
@@ -717,8 +720,11 @@ export const createDecisionOwner = (input: {
         if (parsed.kind !== 'human-session') return { kind: 'unknown' as const };
         return yield* input.sessions.resource.write(
           (context, refuse: (value: DecisionResult) => never) =>
-            Effect.sync(() =>
-              decideInTransaction(context, {
+            Effect.sync(() => {
+              if (request.outcome === 'accepted') {
+                confirmGrantWhenGiven(context, { access: input.access, grant: request.grant });
+              }
+              return decideInTransaction(context, {
                 refuse,
                 access: input.access,
                 credentials: input.credentials,
@@ -729,8 +735,8 @@ export const createDecisionOwner = (input: {
                 activeGrants: input.activeGrants,
                 principal: parsed,
                 request,
-              }),
-            ),
+              });
+            }),
         );
       }),
     reassign: (): Effect.Effect<{ readonly kind: 'unsupported' }> =>

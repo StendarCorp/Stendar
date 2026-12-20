@@ -71,6 +71,7 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { matching } from '../../tests/matchers.js';
+import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
 import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -1175,6 +1176,46 @@ describe('actions operation composition over SQLite', () => {
         matching.objectContaining({ kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' }),
       ]);
       expect(JSON.stringify(refusals[2])).toContain('owner-decision-unavailable');
+      expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
+        held: true,
+        version: 1,
+      });
+      expect(await restartHoldAudits(harness)).toHaveLength(1);
+    });
+  });
+
+  it("refuses the restart-hold clear and leaves the hold set when the owner's authority changes after the dispatcher admitted the grant and before the clear commits", async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const wired = compose(harness);
+      await invoke(wired, human, actionRestartHoldSetContract, { expectedVersion: 0 });
+      let admissions = 0;
+      const ownerDecisionsFromTheDatabase: GrantAuthorization = async (request) => {
+        const decision = await harness.write((context) =>
+          decideAsOwner(context, { access: harness.access, ...request }),
+        );
+        admissions += 1;
+        if (admissions === 1) {
+          await harness.execute(
+            'UPDATE stendar_identity_humans SET authority_epoch = authority_epoch + 1 WHERE id = ?',
+            [String(enrolledHuman)],
+          );
+        }
+        return decision;
+      };
+
+      const refused = await dispatch(
+        compose(harness, undefined, ownerDecisionsFromTheDatabase),
+        human,
+        'action.restart-hold.clear',
+        { expectedVersion: 1 },
+      );
+
+      expect(refused).toMatchObject({
+        kind: 'invocation-rejected',
+        code: 'OPERATION_UNAVAILABLE',
+      });
+      expect(JSON.stringify(refused)).toContain('authority-stale');
       expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
         held: true,
         version: 1,
