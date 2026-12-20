@@ -1,18 +1,15 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { isPolicyRootPath } from '../security/policy-root.ts';
-import { manifestDependencySections, parseDependencyConfiguration } from '../security/ioc-rules.ts';
 import { contains, readModules } from './modules.ts';
 import { repositoryImports } from './money-path.ts';
-import { deriveWorkspacePackages, isRecord } from './repository-facts.ts';
+import { deriveWorkspacePackages } from './repository-facts.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
-import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 
 type Pair = { readonly base: string; readonly head: string };
-type Manifest = Readonly<Record<string, unknown>>;
 
 const attempt = <T>(read: () => T) => {
   try {
@@ -97,73 +94,19 @@ const scratchGit = (cwd: string, ...args: string[]) =>
   );
 
 const scannedSource = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-const declarationSource = /\.d\.[cm]?ts$/;
 const unscannedSource = /\.(?:astro|mdx|svelte|vue|html?)$/;
-const packageSpecifier = /^((?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*)(?:\/[^/].*)?$/i;
-const lockedVersion =
-  /^(?:((?:@[^/@]+\/)?[^/@]+)@)?(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)(?:\(|$)/;
-const sha512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
-function field(record: unknown, key: string): unknown {
-  return isRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined;
-}
-
-function workspaceTree(checkout: string) {
-  const packages = ['.', ...deriveWorkspacePackages(checkout).map(({ path }) => path)].map(
-    (path) => {
-      const manifest: unknown = JSON.parse(
-        readFileSync(join(checkout, path, 'package.json'), 'utf8'),
-      );
-      if (!isRecord(manifest)) throw new Error(`${path}/package.json is not an object`);
-      return { path, manifest: manifest as Manifest };
-    },
-  );
-  const lockfile = join(checkout, 'pnpm-lock.yaml');
-  const lock = existsSync(lockfile)
-    ? parseDependencyConfiguration(readFileSync(lockfile, 'utf8'))
-    : undefined;
-  const workspaceNames = new Set(
-    packages.flatMap(({ manifest: { name } }) => (typeof name === 'string' ? [name] : [])),
-  );
-  const owning = (path: string) =>
+function workspacePackages(checkout: string) {
+  const packages = ['.', ...deriveWorkspacePackages(checkout).map(({ path }) => path)];
+  return (path: string) =>
     packages
-      .filter(({ path: directory }) => directory === '.' || contains(directory, path))
-      .reduce((longest, entry) => (entry.path.length > longest.path.length ? entry : longest));
-  const pinned = ({ path, manifest }: (typeof packages)[number], name: string) => {
-    if (field(lock, 'lockfileVersion') !== '9.0') return false;
-    const importer = field(field(lock, 'importers'), path);
-    return manifestDependencySections.some((section) => {
-      const specifier = field(field(manifest, section), name);
-      const locked = field(field(importer, section), name);
-      const version = lockedVersion.exec(String(field(locked, 'version')));
-      const target = version?.[1] ?? name;
-      const resolution = field(
-        field(field(lock, 'packages'), `${target}@${version?.[2]}`),
-        'resolution',
-      );
-      return (
-        typeof specifier === 'string' &&
-        field(locked, 'specifier') === specifier &&
-        version !== null &&
-        !workspaceNames.has(target) &&
-        isRecord(resolution) &&
-        Object.keys(resolution).length === 1 &&
-        typeof field(resolution, 'integrity') === 'string' &&
-        sha512.test(String(field(resolution, 'integrity')))
-      );
-    });
-  };
-  const registryPackage = (file: string, specifier: string) => {
-    const name = packageSpecifier.exec(specifier)?.[1];
-    if (!name || workspaceNames.has(name)) return false;
-    return pinned(owning(file), name) || pinned(packages[0]!, name);
-  };
-  return { owning, registryPackage };
+      .filter((directory) => directory === '.' || contains(directory, path))
+      .reduce((longest, directory) => (directory.length > longest.length ? directory : longest));
 }
 
 function owners(
   modules: ReturnType<typeof readModules>,
-  workspace: ReturnType<typeof workspaceTree>,
+  packageOf: ReturnType<typeof workspacePackages>,
   paths: readonly string[],
 ) {
   const owned = new Map<string, string>();
@@ -173,7 +116,7 @@ function owners(
     );
     if (!containing.length) return { unmapped: path };
     for (const { id } of containing) owned.set(`module ${id}`, path);
-    owned.set(`workspace package ${workspace.owning(path).path}`, path);
+    owned.set(`workspace package ${packageOf(path)}`, path);
   }
   return { owned };
 }
@@ -181,7 +124,7 @@ function owners(
 function syntaxError(checkout: string, file: string) {
   const text = readFileSync(join(checkout, file), 'utf8');
   const { diagnostics = [] } = ts.transpileModule(text, {
-    fileName: file,
+    fileName: file.replace(/\.d(\.[cm]?ts)$/, '$1'),
     reportDiagnostics: true,
     compilerOptions: { allowJs: true, jsx: ts.JsxEmit.Preserve },
   });
@@ -194,9 +137,9 @@ function couplingInTree(
   reviewedPaths: readonly string[],
 ) {
   const modules = readModules(checkout);
-  const workspace = workspaceTree(checkout);
+  const packageOf = workspacePackages(checkout);
   const [target, reviewed] = [landed, reviewedPaths].map((paths) =>
-    owners(modules, workspace, paths),
+    owners(modules, packageOf, paths),
   ) as [ReturnType<typeof owners>, ReturnType<typeof owners>];
   if (!target.owned) return `${target.unmapped} has no module owner`;
   if (!reviewed.owned) return `${reviewed.unmapped} has no module owner`;
@@ -213,43 +156,27 @@ function couplingInTree(
   }
 
   const files = new Set(scratchGit(checkout, 'ls-files', '-z').split('\0').filter(Boolean));
-  for (const path of [...landed, ...reviewedPaths])
-    if (files.has(path) && unscannedSource.test(path))
-      return `${path} can import code that the resolver does not read`;
   const importsOf = repositoryImports(checkout, {
     dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
-    createResolver: (options) => {
-      const resolver = createTypeScriptImportResolver(options);
-      return {
-        resolve: (file) =>
-          resolver.resolve(file).map((edge) =>
-            edge.kind === 'unresolved' &&
-            workspace.registryPackage(edge.reExportChain?.at(-1) ?? file, edge.specifier)
-              ? {
-                  kind: 'external' as const,
-                  specifier: edge.specifier,
-                  packageName: packageSpecifier.exec(edge.specifier)?.[1],
-                  reExportChain: edge.reExportChain ?? [],
-                  typeOnly: edge.typeOnly,
-                }
-              : edge,
-          ),
-      };
-    },
   });
   const reach = (from: readonly string[], to: ReadonlySet<string>) => {
     const pending = from.filter((file) => files.has(file)).map((file) => [file, file] as const);
     const visited = new Set<string>();
     while (pending.length) {
       const [file, root] = pending.pop()!;
-      if (visited.has(file) || !scannedSource.test(file) || declarationSource.test(file)) continue;
+      if (visited.has(file)) continue;
       visited.add(file);
+      if (unscannedSource.test(file))
+        return `${file} can import code that the resolver does not read`;
+      if (!scannedSource.test(file)) continue;
       if (syntaxError(checkout, file)) return `${file} does not parse`;
       const imports = importsOf(file);
       if (imports.uncertain) return `the imports of ${file} could not be classified`;
       for (const dependency of imports.files) {
         if (to.has(dependency)) return `${root} imports ${dependency}`;
-        if (files.has(dependency)) pending.push([dependency, root]);
+        if (!files.has(dependency))
+          return `${file} imports ${dependency}, which is not in the tree`;
+        pending.push([dependency, root]);
       }
     }
     return undefined;

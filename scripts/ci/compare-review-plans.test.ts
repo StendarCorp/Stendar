@@ -98,6 +98,11 @@ function fixture() {
     writeFileSync(path, JSON.stringify(data));
     return path;
   };
+  const refresh = (target: string) => {
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge target', target);
+    return git('rev-parse', 'HEAD');
+  };
   const record = artifact('reviewed.json', reviewed);
   const pr = artifact('pr.json', reviewed);
   const queue = artifact('queue.json', queued);
@@ -119,6 +124,7 @@ function fixture() {
     artifact,
     git,
     guide,
+    refresh,
     subject: [repo, base, head, record, pr],
   };
 }
@@ -297,13 +303,14 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
 
 describe('review carry-over', { timeout: 30_000 }, () => {
   it('classifies the target interval in the reviewed and prospective contexts', () => {
-    const { repo, ancestor, base, head } = fixture();
+    const { repo, ancestor, base, head, refresh } = fixture();
+    const refreshed = refresh(base);
     const targetContext = {
       reviewed: { base: ancestor, head },
-      prospective: { base, head },
+      prospective: { base, head: refreshed },
     };
     const requests: unknown[] = [];
-    const result = compareReviewPlans(['carry', repo, ancestor, head, base, head], {
+    const result = compareReviewPlans(['carry', repo, ancestor, head, base, refreshed], {
       plan: (request) => {
         requests.push(request);
         return { ...planChange(request), targetContext: request.targetContext };
@@ -320,8 +327,8 @@ describe('review carry-over', { timeout: 30_000 }, () => {
     'no plan',
     'unavailable context',
   ])('requires fresh review for intervening classification with %s', (problem) => {
-    const { repo, ancestor, base, head } = fixture();
-    const result = compareReviewPlans(['carry', repo, ancestor, head, base, head], {
+    const { repo, ancestor, base, head, refresh } = fixture();
+    const result = compareReviewPlans(['carry', repo, ancestor, head, base, refresh(base)], {
       plan: (request) => {
         if (!request.targetContext) return planChange(request);
         if (problem === 'unavailable context') throw new Error('Fixture has no prospective tree');
@@ -348,8 +355,8 @@ describe('review carry-over', { timeout: 30_000 }, () => {
   });
 
   it('refuses an extra reviewer obligation even if verification depth stays the same', () => {
-    const { repo, ancestor, base, head } = fixture();
-    const result = compareReviewPlans(['carry', repo, ancestor, head, base, head], {
+    const { repo, ancestor, base, head, refresh } = fixture();
+    const result = compareReviewPlans(['carry', repo, ancestor, head, base, refresh(base)], {
       plan: (request) => {
         const plan = planChange(request);
         return request.base === base ? { ...plan, reviewerCount: 2 } : plan;
@@ -410,11 +417,11 @@ describe('review carry-over', { timeout: 30_000 }, () => {
   });
 
   it('refuses a net target change that changes a financial operation', () => {
-    const { repo, git, base, head, write, commit } = fixture();
+    const { repo, git, base, head, write, commit, refresh } = fixture();
     git('switch', '--detach', base);
     write('src/orders/pay.ts', 'export const pay = true;');
     const advanced = commit('add order');
-    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, refresh(advanced)])).toEqual({
       eligible: false,
       reason:
         'The net target change is coupled to the reviewed change: src/orders/pay.ts changes the money-path or custody module control-actions in the reviewed tree',
@@ -532,11 +539,11 @@ describe('review and verification outcomes', { timeout: 30_000 }, () => {
 
 describe('protected policy changes', { timeout: 30_000 }, () => {
   it('refuses to carry review across a change to agent settings on the target', () => {
-    const { repo, git, base, head, write, commit } = fixture();
+    const { repo, git, base, head, write, commit, refresh } = fixture();
     git('switch', '--detach', base);
     write('.claude/settings.json', '{}');
     const advanced = commit('update agent settings');
-    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, refresh(advanced)])).toEqual({
       eligible: false,
       reason:
         'The net target change updates the repository-wide policy input .claude/settings.json',
@@ -544,22 +551,22 @@ describe('protected policy changes', { timeout: 30_000 }, () => {
   });
 
   it('requires fresh review when the target manifest drops its protected paths', () => {
-    const { repo, git, base, head, write, commit } = fixture();
+    const { repo, git, base, head, write, commit, refresh } = fixture();
     git('switch', '--detach', base);
     write('scripts/security/policy-root.json', JSON.stringify({ version: 1, protectedPaths: [] }));
     const advanced = commit('update policy manifest');
-    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, refresh(advanced)])).toEqual({
       eligible: false,
       reason: 'The protected change planner or an imported policy input changed',
     });
   });
 
   it('refuses to reinterpret earlier receipts under changed planner source dependencies', () => {
-    const { repo, git, base, head, write, commit } = fixture();
+    const { repo, git, base, head, write, commit, refresh } = fixture();
     git('switch', '--detach', base);
     write('tests/isolated-home.ts', 'export const fixture = true;\n');
     const advanced = commit('update imported policy input');
-    expect(compareReviewPlans(['carry', repo, base, head, advanced, head])).toEqual({
+    expect(compareReviewPlans(['carry', repo, base, head, advanced, refresh(advanced)])).toEqual({
       eligible: false,
       reason: 'The protected change planner or an imported policy input changed',
     });
@@ -594,6 +601,7 @@ function workspaceFixture() {
         'local-helper': 'link:../../vendor/helper',
         'cli-alias': 'npm:@fixture/cli@0.0.0',
         unlocked: '^1.0.0',
+        kv: '1.0.0',
       },
     }),
   );
@@ -613,7 +621,15 @@ function workspaceFixture() {
       '      cli-alias:',
       '        specifier: npm:@fixture/cli@0.0.0',
       "        version: '@fixture/cli@0.0.0'",
+      '      kv:',
+      '        specifier: 1.0.0',
+      '        version: 1.0.0',
+      'snapshots:',
+      '  kv@1.0.0: {}',
+      '  better-sqlite3-multiple-ciphers@13.0.3: {}',
       'packages:',
+      '  kv@1.0.0:',
+      `    resolution: {integrity: sha512-${'C'.repeat(86)}==}`,
       '  better-sqlite3-multiple-ciphers@13.0.3:',
       `    resolution: {integrity: sha512-${'A'.repeat(86)}==}`,
       "  '@fixture/cli@0.0.0':",
@@ -922,10 +938,10 @@ describe('uncoupled main refresh', { timeout: 60_000 }, () => {
     });
   });
 
-  it('carries the review when main imports a package installed from the registry under an alias', () => {
+  it('carries the review when main imports a package the lockfile pins to the registry', () => {
     const { write, land, carry } = workspaceFixture();
     const refresh = land(() =>
-      write(freezeTest, "import Database from 'sqlite';\nexport const db = Database;\n"),
+      write(freezeTest, "import store from 'kv';\nexport const db = store;\n"),
     );
     expect(carry(refresh)).toEqual({
       eligible: true,
@@ -933,8 +949,8 @@ describe('uncoupled main refresh', { timeout: 60_000 }, () => {
     });
   });
 
-  it.each(['local-helper', 'cli-alias', 'unlocked', 'undeclared'])(
-    'requires fresh review when main imports the %s package that could resolve inside the repository',
+  it.each(['sqlite', 'local-helper', 'cli-alias', 'unlocked', 'undeclared'])(
+    'requires fresh review when main imports the %s package that the lockfile does not pin to the registry',
     (name) => {
       const { write, land, carry } = workspaceFixture();
       const refresh = land(() =>
@@ -950,11 +966,11 @@ describe('uncoupled main refresh', { timeout: 60_000 }, () => {
   it('requires fresh review when main imports a reviewed path through a package re-export', () => {
     const { write, commit, git, repo, base } = workspaceFixture();
     git('switch', '--quiet', '--detach', base);
-    write('apps/runtime/src/database.ts', "export { default as Database } from 'sqlite';\n");
+    write('apps/runtime/src/database.ts', "export { default as Database } from 'kv';\n");
     const start = commit('runtime: expose the database');
     write(
       'apps/runtime/src/database.ts',
-      "export { default as Database } from 'sqlite';\nexport const kind = 1;\n",
+      "export { default as Database } from 'kv';\nexport const kind = 1;\n",
     );
     const head = commit('runtime: name the database kind');
     git('switch', '--quiet', '--detach', start);
@@ -971,6 +987,43 @@ describe('uncoupled main refresh', { timeout: 60_000 }, () => {
       eligible: false,
       reason:
         'The net target change is coupled to the reviewed change: apps/cli/src/open.ts imports apps/runtime/src/database.ts in the prospective tree',
+    });
+  });
+
+  it('requires fresh review when a declaration file on main imports a reviewed path', () => {
+    const { write, land, carry } = workspaceFixture();
+    const types = 'apps/runtime/tests/redesign/labels.d.ts';
+    const refresh = land(() => {
+      write(freezeTest, 'export const frozen = 1;\n');
+      write(
+        types,
+        "import type { label } from '../../../cli/src/label.ts';\nexport type Label = typeof label;\n",
+      );
+    });
+    expect(carry(refresh)).toEqual({
+      eligible: false,
+      reason: `The net target change is coupled to the reviewed change: ${types} imports apps/cli/src/label.ts in the prospective tree`,
+    });
+  });
+
+  it('requires fresh review when a file that main reaches loads modules it cannot name statically', () => {
+    const { write, commit, git, repo, base } = workspaceFixture();
+    git('switch', '--quiet', '--detach', base);
+    write('apps/runtime/src/loader.ts', 'export const load = (name: string) => import(name);\n');
+    const start = commit('runtime: load plugins by name');
+    write('apps/cli/src/label.ts', 'export const label = "all orders";\n');
+    const head = commit('cli: widen the label');
+    git('switch', '--quiet', '--detach', start);
+    write(freezeTest, "import { load } from '../../src/loader.ts';\nexport const frozen = load;\n");
+    const advanced = commit('redesign: load plugins');
+    git('switch', '--quiet', '--detach', head);
+    git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
+    expect(
+      compareReviewPlans(['carry', repo, start, head, advanced, git('rev-parse', 'HEAD')]),
+    ).toEqual({
+      eligible: false,
+      reason:
+        'The net target change is coupled to the reviewed change: the imports of apps/runtime/src/loader.ts could not be classified in the prospective tree',
     });
   });
 

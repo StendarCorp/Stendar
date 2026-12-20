@@ -69,10 +69,6 @@ function checkComparison(
     (prior.base === current.base || !containedIn(repo, prior.head, current.head))
   )
     throw new ReviewRequired('The proposed head changed outside a target refresh');
-  if (!candidate && prior.head !== current.head) {
-    const problem = mainMergeProblem(repo, current.base, current.head, prior.head);
-    if (problem) throw new ReviewRequired(`The proposed head is not a clean refresh: ${problem}`);
-  }
 
   const interval = { base: prior.base, head: current.base };
   const landed = new Set(
@@ -92,16 +88,18 @@ function checkComparison(
     );
 
   const reviewedDelta = { base: reviewed.mergeBase, head: prior.head };
+  const paths = landed.size
+    ? reviewDiff(repo, reviewedDelta, '--name-only').toString('utf8').split('\0').filter(Boolean)
+    : [];
+  if (paths.some((path) => landed.has(path)))
+    throw new ReviewRequired('The net target change overlaps the reviewed paths');
+  const input = repositoryWideInput(landed);
+  if (input) throw new ReviewRequired(`The net target change updates the repository-wide ${input}`);
+  if (!candidate && (prior.head !== current.head || landed.size)) {
+    const problem = mainMergeProblem(repo, current.base, current.head, prior.head);
+    if (problem) throw new ReviewRequired(`The proposed head is not a clean refresh: ${problem}`);
+  }
   if (landed.size) {
-    const paths = reviewDiff(repo, reviewedDelta, '--name-only')
-      .toString('utf8')
-      .split('\0')
-      .filter(Boolean);
-    if (paths.some((path) => landed.has(path)))
-      throw new ReviewRequired('The net target change overlaps the reviewed paths');
-    const input = repositoryWideInput(landed);
-    if (input)
-      throw new ReviewRequired(`The net target change updates the repository-wide ${input}`);
     const targetContext = { reviewed: prior, prospective: current };
     const unavailable = 'The net target change could not be classified in both contexts';
     let classification: ReviewPlan;
