@@ -80,6 +80,7 @@ import {
 } from '../../../../control/tests/support/coordination-financial-harness.js';
 import { Secret } from '@stendar/control/resources';
 import { matching } from '../../../../tests/matchers.js';
+import { ownerDecidesEveryGrant } from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const passphrase = 'connections-connection-operations-passphrase';
@@ -434,6 +435,7 @@ const withHarness = (
       published.set(entry.operationId, entry.contractDigest);
     }
     const dispatcher = makeOperationDispatcher({
+      grantAuthorization: ownerDecidesEveryGrant,
       registry,
       disclosureProfiles: Object.fromEntries(
         operations.map((entry) => [
