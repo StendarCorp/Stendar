@@ -7,7 +7,7 @@ An installation set up before owners were recorded gets its owner when the daemo
 - A single active member becomes the owner on upgrade
 - A member missing from the default workspace leaves ownership unresolved, with no implicit promotion, and can't select themselves
 - A second member with the same display name leaves ownership unresolved
-- The restart hold and a revoked agent credential stay as they were through every upgrade
+- The restart hold, a global emergency stop and a revoked agent credential stay as they were through every upgrade
 - `stendar owner select --code-fd <fd>` refuses a member who doesn't manage approval routes and a wrong code, accepts an unused code from the member who does, uses up exactly that code, and refuses a second selection
 - The selected owner survives a restart, keeps the same unused codes, and can grant
 
@@ -23,9 +23,9 @@ stendar restart-hold set --off
 
 ## Driving it with the verification helper
 
-The scenario runs in its own installation, so its fixture state never reaches another scenario. After the runner's setup, the helper creates recovery codes with `stendar recovery-codes replace`, issues an agent credential and revokes it, and turns the restart hold on.
+The scenario runs in its own installation, so its fixture state never reaches another scenario. After the runner's setup, the helper creates recovery codes with `stendar recovery-codes replace`, issues an agent credential and revokes it, turns the restart hold on, gives the member stop and resume authority with `stendar emergency authority`, and stops everything with `stendar emergency stop --scope global`.
 
-Each upgrade phase restarts the daemon with a fixture-state hook. While the daemon is stopped, the hook rebuilds the database as it stood before the installation owner units. It removes their migration history and the activation records that name it, then drops their tables, triggers and index. It refuses to run unless those units are the last ones in the history and their checksums match. The daemon then applies the owner units again on start, as it does when it upgrades a released installation. Each phase adds its own fixture edits in the same transaction:
+Each upgrade phase restarts the daemon with a fixture-state hook. While the daemon is stopped, the hook rebuilds the database as it stood before the installation owner units. It removes their migration history, and that of the credential association units after them, and the activation records that name it, then drops their tables, triggers and indexes. It refuses to run unless those units are the last ones in the history and their checksums match. The daemon then applies the owner units again on start, as it does when it upgrades a released installation. Each phase adds its own fixture edits in the same transaction:
 
 1. **Known assignment:** no edit. The one member becomes the owner.
 2. **Missing evidence:** the member's default-workspace membership is removed, so no member is eligible.
@@ -33,13 +33,13 @@ Each upgrade phase restarts the daemon with a fixture-state hook. While the daem
 
 The feature passes when all of these hold:
 
-- After the known-assignment upgrade, Doctor's `owner` part reports `owner_confirmed`, the restart hold is still on, the revoked credential is still refused, and the owner can turn the hold off.
-- After the missing-evidence upgrade, Doctor reports `owner_unreachable` with `approvals-administrator-not-eligible`, because the only member, who holds the routing grant, is outside the default workspace. After the conflicting-evidence upgrade, it reports `owner_unresolved` with `no-owner-recorded`. After both, `stendar restart-hold set --off` fails, the hold stays on, and the revoked credential is still refused.
+- After the known-assignment upgrade, Doctor's `owner` part reports `owner_confirmed`, the restart hold is still on, the global emergency stop is still in place, the revoked credential is still refused, and the owner can turn the hold off.
+- After the missing-evidence upgrade, Doctor reports `owner_unreachable` with `approvals-administrator-not-eligible`, because the only member, who holds the routing grant, is outside the default workspace. After the conflicting-evidence upgrade, it reports `owner_unresolved` with `no-owner-recorded`. After both, `stendar restart-hold set --off` and `stendar emergency resume --scope global` fail, the hold and the stop stay in place, and the revoked credential is still refused.
 - In the missing-evidence phase, the member's selection is refused with `not-eligible` and `stendar recovery-codes show` reports the same unused codes before and after.
 - `stendar owner select` refuses the copied member, who doesn't manage approval routes, with `not-approvals-administrator` and a code from no set with `wrong-code`, accepts the first member's unused code and names that member as the owner, then refuses another selection with `owner-already-recorded`. Exactly one code is used up.
-- After a restart, Doctor reports `owner_confirmed`, the hold is still on, another selection is refused with `owner-already-recorded`, the unused codes are unchanged, the selected owner turns the hold off and it reads as off, and the revoked credential is still refused.
+- After a restart, Doctor reports `owner_confirmed`, the hold is still on, another selection is refused with `owner-already-recorded`, the unused codes are unchanged, the stop is still in place, the selected owner turns the hold off and resumes, both read as lifted, and the revoked credential is still refused.
 
-Evidence: `50-owner-upgrade-recovery-codes.json` to `72-owner-upgrade-restart-hold-cleared.json`.
+Evidence: `50-owner-upgrade-recovery-codes.json` to `81-owner-upgrade-restart-stop-lifted.json`.
 
 ## Focused coverage
 
