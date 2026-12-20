@@ -11,6 +11,7 @@ import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
 import { Effect } from 'effect';
 import {
   changeState,
+  contractExitCode,
   contractResponse,
   type CuratedBinder,
   type CuratedConnection,
@@ -397,7 +398,7 @@ const plan = (
     for (const line of presentationLines(answer.output, input.quoteAsset)) {
       runtime.afterOutput(`${line}\n`);
     }
-    return answer.output.kind === 'planned' ? 0 : 2;
+    return contractExitCode(exchangePlanContract, answer.output);
   });
 
 const propose = (
@@ -420,9 +421,10 @@ const propose = (
     const answer = contractResponse(runtime, response, actionProposeContract);
     if (answer.kind === 'reported') return answer.exitCode;
     output(runtime, answer.output);
-    if (answer.output.kind !== 'accepted') return 2;
-    runtime.afterOutput(`Action ${answer.output.action.id}: ${answer.output.action.state}\n`);
-    return 0;
+    if (answer.output.kind === 'accepted') {
+      runtime.afterOutput(`Action ${answer.output.action.id}: ${answer.output.action.state}\n`);
+    }
+    return contractExitCode(actionProposeContract, answer.output);
   });
 
 export const runExchangeCommand = (

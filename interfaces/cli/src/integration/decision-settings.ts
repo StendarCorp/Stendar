@@ -13,15 +13,21 @@ import {
   type MessagingChannelId,
   type MessagingChannelKind,
   type MessagingDecisionSettings,
+  type MessagingDecisionSettingsOperation,
 } from '@stendar/control/authority/messaging';
+import {
+  messagingDecisionSettingsChangeContract,
+  messagingDecisionSettingsReduceContract,
+} from '@stendar/control/authority/messaging/operations';
 import { consentRefusalText, type ConsentOutcome } from './consent-prompt.js';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   type CuratedConnection,
+  type OutcomeContract,
   record,
   type RecordValue,
-  resultExitCode,
   succeededOrReported,
   text,
 } from './curated-support.js';
@@ -33,6 +39,13 @@ import {
 } from './no-limit-confirmation.js';
 import { integrationExitCodes } from './execute.js';
 import { escaped, joined, literal, type TermsText } from './terminal-terms.js';
+
+export const decisionSettingsContracts: Readonly<
+  Record<MessagingDecisionSettingsOperation, OutcomeContract>
+> = {
+  [MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION]: messagingDecisionSettingsChangeContract,
+  [MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION]: messagingDecisionSettingsReduceContract,
+};
 
 type DecisionSettingsConsentStep =
   | { readonly kind: 'yes-no'; readonly prompt: TermsText }
@@ -188,6 +201,7 @@ export const changeDecisionSettings = (input: {
     const operation = reduction
       ? MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION
       : MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION;
+    const contract = decisionSettingsContracts[operation];
     const weaknessRevision = messagingWeaknessStatementRevision(input.kind);
     const materialVersions = messagingDecisionSettingsMaterial({
       operation,
@@ -225,5 +239,5 @@ export const changeDecisionSettings = (input: {
     );
     if (result === undefined) return malformedResponse(runtime);
     line(runtime, result);
-    return resultExitCode(result, new Set(['changed']));
+    return contractExitCode(contract, result);
   });

@@ -126,7 +126,7 @@ const answers: Readonly<Record<string, unknown>> = {
     challenge: randomBytes(32).toString('base64url'),
     prompt: { requestVersion: 1, revisionDigest: digest, route: { assignmentVersion: 1 } },
   },
-  'authority.decision.accept': { kind: 'decided', credentialId },
+  'authority.decision.accept': { kind: 'decided', outcome: 'accepted', credentialId },
   'connections.enrollment-request.create': {
     kind: 'accepted',
     request: { requestId: enrollmentId },
