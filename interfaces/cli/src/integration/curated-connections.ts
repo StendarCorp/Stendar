@@ -1,18 +1,14 @@
 import {
-  CONNECTIONS_DISCONNECT_OPERATION,
-  CONNECTIONS_LIST_OPERATION,
-  CONNECTIONS_OBSERVE_OPERATION,
-  CONNECTIONS_READ_OPERATION,
-  ENROLLMENT_REQUEST_CLAIM_OPERATION,
-  ENROLLMENT_REQUEST_CREATE_OPERATION,
-  ENROLLMENT_REQUEST_DECLINE_OPERATION,
-  ENROLLMENT_REQUEST_FULFILL_OPERATION,
-  ENROLLMENT_REQUEST_LIST_OPERATION,
-  ENROLLMENT_REQUEST_READ_OPERATION,
-} from '@stendar/connections';
-import {
-  connectionOperationScopeSources,
+  connectionDisconnectContract,
+  connectionListContract,
+  connectionObserveContract,
+  connectionReadContract,
+  enrollmentRequestClaimContract,
+  enrollmentRequestCreateContract,
   enrollmentRequestDeclineContract,
+  enrollmentRequestFulfillContract,
+  enrollmentRequestListContract,
+  enrollmentRequestReadContract,
 } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
@@ -47,10 +43,12 @@ import { askProtectedChoice, type PromptRefusals } from './consent-prompt.js';
 import {
   changeState,
   containsSecretField,
+  contractExitCode,
   contractResponse,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
+  type OutcomeContract,
   descriptor,
   durableIdentity,
   listLimit,
@@ -58,13 +56,14 @@ import {
   output,
   record,
   refused,
-  resultExitCode,
+  refusedByContract,
   secretFd,
   simple,
   succeededOrReported,
   text,
 } from './curated-support.js';
 import { automationRequested, type MarkerGate } from './login-passphrase.js';
+import { integrationExitCodes } from './execute.js';
 import { knowing, lostAmong } from './outcome-unknown.js';
 import { agentComputerBrowserAdvice, onAgentComputer } from './agent-computer.js';
 
@@ -342,23 +341,17 @@ export const registerConnectionsCommands = (
 const connectorId = 'coinbase-advanced-trade';
 const keyByteLimit = 8_192;
 const operations = {
-  create: ENROLLMENT_REQUEST_CREATE_OPERATION,
-  read: ENROLLMENT_REQUEST_READ_OPERATION,
-  list: ENROLLMENT_REQUEST_LIST_OPERATION,
-  claim: ENROLLMENT_REQUEST_CLAIM_OPERATION,
-  fulfill: ENROLLMENT_REQUEST_FULFILL_OPERATION,
-  decline: ENROLLMENT_REQUEST_DECLINE_OPERATION,
-  connectionList: CONNECTIONS_LIST_OPERATION,
-  connectionRead: CONNECTIONS_READ_OPERATION,
-  observe: CONNECTIONS_OBSERVE_OPERATION,
-  disconnect: CONNECTIONS_DISCONNECT_OPERATION,
+  create: enrollmentRequestCreateContract,
+  read: enrollmentRequestReadContract,
+  list: enrollmentRequestListContract,
+  claim: enrollmentRequestClaimContract,
+  fulfill: enrollmentRequestFulfillContract,
+  decline: enrollmentRequestDeclineContract,
+  connectionList: connectionListContract,
+  connectionRead: connectionReadContract,
+  observe: connectionObserveContract,
+  disconnect: connectionDisconnectContract,
 } as const;
-const acceptedKinds: ReadonlySet<string> = new Set(['accepted']);
-const listedKinds: ReadonlySet<string> = new Set(['listed']);
-const visibleKinds: ReadonlySet<string> = new Set(['visible']);
-const disconnectOutput = connectionOperationScopeSources.find(
-  ({ operationId }) => operationId === operations.disconnect,
-)?.output;
 
 const warningLines: Readonly<Record<string, string>> = {
   shared_key_risk:
@@ -878,18 +871,24 @@ const rejectCommand = (
 };
 
 interface DurableCall {
-  readonly operationId: string;
+  readonly contract: OutcomeContract;
   readonly prefix: string;
   readonly fields: Readonly<Record<string, unknown>>;
 }
 
 const durableCall = (
   connection: CuratedConnection,
-  { operationId, prefix, fields }: DurableCall,
+  { contract, prefix, fields }: DurableCall,
 ): Effect.Effect<unknown, unknown> => {
   const identity = durableIdentity(prefix);
   const input = { ...identity, ...fields };
-  const attempt = changeState(connection, succeededOrReported, operationId, input, identity);
+  const attempt = changeState(
+    connection,
+    succeededOrReported,
+    contract.operationId,
+    input,
+    identity,
+  );
   return attempt.pipe(
     Effect.catch((first) =>
       attempt.pipe(Effect.catch((second) => Effect.fail(lostAmong([second, first]) ?? second))),
@@ -897,16 +896,22 @@ const durableCall = (
   );
 };
 
-const printUnaccepted = (runtime: CuratedRuntime, value: unknown): number => {
+const printUnaccepted = (
+  runtime: CuratedRuntime,
+  contract: OutcomeContract,
+  value: unknown,
+): number => {
+  const exitCode = contractExitCode(contract, value);
   if (
     record(value) === undefined ||
     containsSecretField(value) ||
-    resultExitCode(value, acceptedKinds) === 0
+    record(value)?.accepted === true ||
+    exitCode === integrationExitCodes.success
   ) {
     return malformed(runtime);
   }
   output(runtime, value);
-  return 2;
+  return exitCode;
 };
 
 const reportFulfillment = (
@@ -924,13 +929,13 @@ const reportFulfillment = (
       const code = text(warning);
       if (code !== undefined) runtime.afterOutput(`${warningLines[code] ?? code}\n`);
     }
-    return 0;
+    return contractExitCode(operations.fulfill, result);
   }
   output(runtime, result);
   if (result.kind === 'failed') {
     runtime.stderr.write(`${failureLine(retry, result.reason)}\n`);
   }
-  return 2;
+  return contractExitCode(operations.fulfill, result);
 };
 
 const claimAndFulfill = (
@@ -946,7 +951,7 @@ const claimAndFulfill = (
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const claimed = yield* durableCall(connection, {
-      operationId: operations.claim,
+      contract: operations.claim,
       prefix: 'connections-claim',
       fields: {
         requestId: input.requestId,
@@ -954,7 +959,7 @@ const claimAndFulfill = (
     });
     const claimId = text(record(record(claimed)?.claim)?.claimId);
     if (record(claimed)?.kind !== 'accepted' || claimId === undefined) {
-      return printUnaccepted(runtime, claimed);
+      return printUnaccepted(runtime, operations.claim, claimed);
     }
     return yield* fulfillClaim(runtime, connection, { ...input, claimId }).pipe(
       knowing({ known: { kind: 'enrollment-request', requestId: input.requestId } }),
@@ -972,7 +977,7 @@ const fulfillClaim = (
       return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: key.message });
     const settlement = input.answers.settlement;
     const result = yield* durableCall(connection, {
-      operationId: operations.fulfill,
+      contract: operations.fulfill,
       prefix: 'connections-fulfill',
       fields: {
         requestId: input.requestId,
@@ -1008,7 +1013,7 @@ const addCoinbase = (
     if ('message' in answers)
       return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: answers.message });
     const createdResult = yield* durableCall(connection, {
-      operationId: operations.create,
+      contract: operations.create,
       prefix: 'connections-create',
       fields: {
         kind: 'new_connection',
@@ -1023,7 +1028,7 @@ const addCoinbase = (
       if (createdRecord?.kind === 'rejected' && Array.isArray(createdRecord.fieldIssues)) {
         return refused(runtime, createdRecord);
       }
-      return printUnaccepted(runtime, createdResult);
+      return printUnaccepted(runtime, operations.create, createdResult);
     }
     return yield* claimAndFulfill(runtime, connection, {
       requestId,
@@ -1047,12 +1052,12 @@ const fulfillRequest = (
         message: missingKeySourceMessage,
       });
     }
-    const read = yield* changeState(connection, succeededOrReported, operations.read, {
+    const read = yield* changeState(connection, succeededOrReported, operations.read.operationId, {
       requestId: command.requestId,
     });
     const request = record(record(read)?.request);
     if (record(read)?.kind !== 'visible' || request === undefined) {
-      return printUnaccepted(runtime, read);
+      return printUnaccepted(runtime, operations.read, read);
     }
     if (request.kind === 'credential_replacement') {
       return rejectCommand(runtime, {
@@ -1072,12 +1077,16 @@ const fulfillRequest = (
     });
   });
 
-const reportDurableAnswer = (runtime: CuratedRuntime, answer: unknown): number => {
+const reportDurableAnswer = (
+  runtime: CuratedRuntime,
+  contract: OutcomeContract,
+  answer: unknown,
+): number => {
   if (record(answer) === undefined || containsSecretField(answer)) {
     return malformed(runtime);
   }
   output(runtime, answer);
-  return resultExitCode(answer, acceptedKinds);
+  return contractExitCode(contract, answer);
 };
 
 const reportDurableCall = (
@@ -1085,13 +1094,15 @@ const reportDurableCall = (
   connection: CuratedConnection,
   call: DurableCall,
 ): Effect.Effect<number, unknown> =>
-  durableCall(connection, call).pipe(Effect.map((answer) => reportDurableAnswer(runtime, answer)));
+  durableCall(connection, call).pipe(
+    Effect.map((answer) => reportDurableAnswer(runtime, call.contract, answer)),
+  );
 
 const reportDecline = (runtime: CommandRuntime, requestId: string, answer: unknown): number => {
   const response = contractResponse(runtime, answer, enrollmentRequestDeclineContract);
   if (response.kind === 'reported') return response.exitCode;
   const result = response.output;
-  if (result.kind === 'rejected') return refused(runtime, result);
+  if (result.kind === 'rejected') return refusedByContract(runtime, operations.decline, result);
   const { record: reference, version, request, replayed } = result;
   if (
     request.state !== 'declined' ||
@@ -1102,7 +1113,7 @@ const reportDecline = (runtime: CommandRuntime, requestId: string, answer: unkno
     return malformed(runtime);
   }
   output(runtime, { kind: 'declined', record: reference, version, request, replayed });
-  return 0;
+  return contractExitCode(operations.decline, result);
 };
 
 const unlistedActionsLines = (unlisted: number): ReadonlyArray<string> =>
@@ -1133,26 +1144,22 @@ const reportDisconnection = (
   connectionId: string,
   answer: unknown,
 ): number => {
-  const parsed = disconnectOutput?.safeParse(answer);
+  const parsed = operations.disconnect.output.safeParse(answer);
   if (
-    parsed?.success !== true ||
+    !parsed.success ||
     containsSecretField(answer) ||
     ('actions' in parsed.data && parsed.data.openActionCount < parsed.data.actions.length)
   ) {
-    return record(answer)?.kind === 'accepted'
-      ? malformed(runtime)
-      : printUnaccepted(runtime, answer);
+    return printUnaccepted(runtime, operations.disconnect, answer);
   }
   output(runtime, answer);
   const result = parsed.data;
   if (result.kind === 'accepted') {
     runtime.afterOutput(`${revocationLine}\n`);
-    return 0;
-  }
-  if ('actions' in result) {
+  } else if ('actions' in result) {
     runtime.stderr.write(outstandingObligationsLines(connectionId, result));
   }
-  return 2;
+  return contractExitCode(operations.disconnect, result);
 };
 
 const pageInput = (page: {
@@ -1174,44 +1181,31 @@ const connectionsCommandProgram = (
     case 'connections-fulfill':
       return fulfillRequest(command, runtime, connection);
     case 'connections-requests':
-      return simple(
-        runtime,
-        connection,
-        operations.list,
-        { states: ['pending'], ...pageInput(command) },
-        listedKinds,
-      );
+      return simple(runtime, connection, operations.list, {
+        states: ['pending'],
+        ...pageInput(command),
+      });
     case 'connections-decline':
       return durableCall(connection, {
-        operationId: operations.decline,
+        contract: operations.decline,
         prefix: 'connections-decline',
         fields: { requestId: command.requestId },
       }).pipe(Effect.map((answer) => reportDecline(runtime, command.requestId, answer)));
     case 'connections-list':
-      return simple(
-        runtime,
-        connection,
-        operations.connectionList,
-        pageInput(command),
-        listedKinds,
-      );
+      return simple(runtime, connection, operations.connectionList, pageInput(command));
     case 'connections-show':
-      return simple(
-        runtime,
-        connection,
-        operations.connectionRead,
-        { connectionId: command.connectionId },
-        visibleKinds,
-      );
+      return simple(runtime, connection, operations.connectionRead, {
+        connectionId: command.connectionId,
+      });
     case 'connections-refresh':
       return reportDurableCall(runtime, connection, {
-        operationId: operations.observe,
+        contract: operations.observe,
         prefix: 'connections-refresh',
         fields: { connectionId: command.connectionId },
       });
     case 'connections-disconnect':
       return durableCall(connection, {
-        operationId: operations.disconnect,
+        contract: operations.disconnect,
         prefix: 'connections-disconnect',
         fields: {
           connectionId: command.connectionId,

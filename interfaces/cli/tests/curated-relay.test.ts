@@ -220,6 +220,17 @@ const shownQr = (stderr: string): string | undefined => {
 };
 
 describe('stendar relay pair', () => {
+  it('reports a started pairing that lacks its link as a malformed answer and exits 3', async () => {
+    const { link: _dropped, ...withoutLink } = started;
+    const world = pairWith({ answers: { 'relay.pairing.start': withoutLink } });
+
+    const exitCode = await world.run(pair);
+
+    expect(exitCode).toBe(3);
+    expect(world.stdout()).toContain('MALFORMED_RESPONSE');
+    expect(operations(world.calls)).toEqual(['relay.pairing.start']);
+  });
+
   it('shows the pairing link and a QR code of it, then the code to type on the phone once the phone joins, and reports the phone that the daemon paired, never asking a yes or no question', async () => {
     const world = pairWith({ pairingReads: [undefined, awaiting(3), awaiting(3), paired] });
 

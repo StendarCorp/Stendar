@@ -9,6 +9,10 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from '../src/integration/curated.js';
+import {
+  valuationParityDisableContract,
+  valuationSettingsReadContract,
+} from '@stendar/control/authority/provider-operations';
 import { registerValuationCommands } from '../src/integration/curated-valuation.js';
 import { requireLane } from '../../../tests/applicability.js';
 import { failureEnvelope } from './failure-envelope.js';
@@ -259,6 +263,21 @@ describe('stendar valuation show', () => {
     );
   });
 
+  it('exits 0 or 2 for each read kind as authority.valuation-settings.read declares it', async () => {
+    const answers: Readonly<Record<string, unknown>> = { setting: settingRead(true, 4) };
+    const table = valuationSettingsReadContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await run(['valuation', 'show'], valuationDaemon({ read: answers[kind] }));
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
+  });
+
   it('prints the built-in enabled setting at version 0 as on', async () => {
     const result = await run(['valuation', 'show'], valuationDaemon());
 
@@ -388,6 +407,30 @@ describe('stendar valuation parity off', () => {
     expect(result.stderr).toBe(
       'The valuation setting changed after it was read. Nothing changed. Run the command again.\n',
     );
+  });
+
+  it('exits 0 or 2 for each disable kind as authority.valuation-settings.disable-parity declares it', async () => {
+    const declared = valuationParityDisableContract.resultOutcomes;
+    expect(declared.kind).toBe('by-result-kind');
+    const outcomes = declared.kind === 'by-result-kind' ? Object.entries(declared.outcomes) : [];
+    expect(outcomes.map(([, outcome]) => outcome).toSorted()).toEqual([
+      'refused',
+      'succeeded',
+      'succeeded',
+    ]);
+    for (const [kind, outcome] of outcomes) {
+      const result = await run(
+        ['valuation', 'parity', 'off'],
+        valuationDaemon({
+          read: settingRead(true, 4),
+          disable: { kind, setting: setting(true, 5) },
+        }),
+      );
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
   });
 
   it('echoes a rejected disable with exit 2', async () => {
