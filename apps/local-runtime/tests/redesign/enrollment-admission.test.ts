@@ -14,6 +14,7 @@ import { completeFirstEnrollment } from '@stendar/control/coordination/enrollmen
 import { makeGovernanceAcknowledgmentRecords } from '@stendar/control/governance/assembly';
 import { GOVERNANCE_PERSISTENCE_DEFINITIONS } from '@stendar/control/governance/assembly';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import {
   ENROLLMENT_ATTEMPT_LIFETIME_MILLISECONDS,
   enrollmentCompletionPayloadDigest,
@@ -132,6 +133,7 @@ const persistenceDefinitions = [
   ...AUTHORITY_PERSISTENCE_DEFINITIONS,
   ...GOVERNANCE_PERSISTENCE_DEFINITIONS,
   ...AUDIT_PERSISTENCE_DEFINITIONS,
+  ...OWNER_PERSISTENCE_DEFINITIONS,
 ];
 
 const withEnrollment = async <A>(
@@ -946,7 +948,7 @@ describe('first enrollment admission and coordinated completion', () => {
       const enrollmentRecords = page.records.filter(
         (record) => record.eventType !== 'governance.acknowledgment.recorded',
       );
-      expect(enrollmentRecords.map((record) => record.ordinal)).toEqual([1, 2, 3, 4, 5]);
+      expect(enrollmentRecords.map((record) => record.ordinal)).toEqual([1, 2, 3, 4, 5, 6]);
       expect(enrollmentRecords.map((record) => record.evidence)).toEqual([
         matching.objectContaining({
           chainPositionGroup: admitted.attemptId,
@@ -955,6 +957,13 @@ describe('first enrollment admission and coordinated completion', () => {
         matching.objectContaining({
           chainPositionGroup: admitted.attemptId,
           fact: 'identity.authenticators',
+        }),
+        matching.objectContaining({
+          chainPositionGroup: admitted.attemptId,
+          fact: 'identity.owner',
+          ownerId: enrolled.receipt.humanId,
+          establishedBy: 'enrollment',
+          ownerAssociationId: matching.stringMatching(/^oca_[0-9a-f]{32}$/u),
         }),
         matching.objectContaining({
           chainPositionGroup: admitted.attemptId,
@@ -1325,6 +1334,145 @@ describe('first enrollment admission and coordinated completion', () => {
           'SELECT COUNT(*) AS count FROM stendar_identity_passphrase_authenticators',
         ),
       ).toBe(0);
+    });
+  });
+
+  it('records no owner for an interrupted enrollment and exactly one owner and association on its retry', async () => {
+    await withEnrollment(async (harness) => {
+      const key = clientKey();
+      const admitted = await Effect.runPromise(
+        harness.service.admit({ clientPublicKey: key.publicKey }),
+      );
+      if (admitted.kind !== 'admitted') throw new Error('admission failed');
+      const ownerRows = async () => ({
+        owners: await countRows(
+          harness.resource,
+          'SELECT COUNT(*) AS count FROM stendar_identity_owner',
+        ),
+        associations: await countRows(
+          harness.resource,
+          'SELECT COUNT(*) AS count FROM stendar_identity_owner_associations',
+        ),
+      });
+      expect(
+        await complete(
+          {
+            ...harness,
+            derivation: {
+              derive: () =>
+                Effect.succeed({
+                  kind: 'resource-unavailable' as const,
+                  resource: 'passphrase-derivation' as const,
+                  cause: new Error('native allocation failed'),
+                }),
+            },
+          },
+          key,
+          admitted.attemptId,
+          'decline',
+          'decline',
+        ),
+      ).toEqual({ kind: 'dependency-failure' });
+      expect(await ownerRows()).toEqual({ owners: 0, associations: 0 });
+      expect(await complete(harness, key, admitted.attemptId, 'decline', 'decline')).toMatchObject({
+        kind: 'enrolled',
+      });
+      expect(await ownerRows()).toEqual({ owners: 1, associations: 1 });
+      expect(
+        await complete(harness, key, admitted.attemptId, 'decline', 'decline'),
+      ).not.toMatchObject({ kind: 'enrolled' });
+      expect(await ownerRows()).toEqual({ owners: 1, associations: 1 });
+    });
+  });
+
+  it('rolls back the owner and its association when the last enrollment write fails, and its retry records one owner whose association and audit record name each other', async () => {
+    await withEnrollment(async (harness) => {
+      const key = clientKey();
+      const admitted = await Effect.runPromise(
+        harness.service.admit({ clientPublicKey: key.publicKey }),
+      );
+      if (admitted.kind !== 'admitted') throw new Error('admission failed');
+      const rowsOf = (sql: string) =>
+        Effect.runPromise(
+          harness.resource.read((context) =>
+            Effect.sync(() => harness.resource.readTransaction(context).queryRows(sql)),
+          ),
+        );
+      const ownerState = async () => ({
+        owners: await rowsOf('SELECT principal_id, established_by FROM stendar_identity_owner'),
+        associations: await rowsOf(
+          'SELECT id, principal_id, credential_kind, credential_ref, access, created_by FROM stendar_identity_owner_associations',
+        ),
+        ownerAudits: (
+          await rowsOf(
+            "SELECT evidence_json FROM stendar_audit_records WHERE event_type = 'identity.owner.established'",
+          )
+        ).map((row) => JSON.parse(String(row.evidence_json)) as unknown),
+        members: await rowsOf('SELECT id FROM stendar_identity_humans'),
+      });
+      await Effect.runPromise(
+        harness.resource.write((context) =>
+          Effect.sync(() =>
+            harness.access.execute(
+              context,
+              "CREATE TRIGGER fail_last_enrollment_audit BEFORE INSERT ON stendar_audit_records WHEN NEW.event_type = 'identity.enrollment.consumed' BEGIN SELECT RAISE(ABORT, 'storage failed'); END",
+            ),
+          ),
+        ),
+      );
+      await expect(
+        complete(harness, key, admitted.attemptId, 'global', 'decline'),
+      ).rejects.toMatchObject({ _tag: 'StorageTransactionError' });
+      expect(await ownerState()).toEqual({
+        owners: [],
+        associations: [],
+        ownerAudits: [],
+        members: [],
+      });
+      expect(
+        await countRows(
+          harness.resource,
+          "SELECT COUNT(*) AS count FROM stendar_identity_enrollment_attempts WHERE status = 'pending'",
+        ),
+      ).toBe(1);
+      await Effect.runPromise(
+        harness.resource.write((context) =>
+          Effect.sync(() =>
+            harness.access.execute(context, 'DROP TRIGGER fail_last_enrollment_audit'),
+          ),
+        ),
+      );
+
+      const enrolled = await complete(harness, key, admitted.attemptId, 'global', 'decline');
+      if (enrolled.kind !== 'enrolled') throw new Error(JSON.stringify(enrolled));
+      const owner = enrolled.receipt.humanId;
+      const recorded = await ownerState();
+      const association = recorded.associations[0];
+      expect(recorded).toEqual({
+        owners: [{ principal_id: owner, established_by: 'enrollment' }],
+        associations: [
+          {
+            id: matching.stringMatching(/^oca_[0-9a-f]{32}$/u),
+            principal_id: owner,
+            credential_kind: 'passphrase',
+            credential_ref: owner,
+            access: 'unrestricted',
+            created_by: 'enrollment',
+          },
+        ],
+        ownerAudits: [
+          matching.objectContaining({
+            ownerId: owner,
+            ownerAssociationId: association?.id,
+            establishedBy: 'enrollment',
+          }),
+        ],
+        members: [{ id: owner }],
+      });
+      expect(
+        await complete(harness, key, admitted.attemptId, 'global', 'decline'),
+      ).not.toMatchObject({ kind: 'enrolled' });
+      expect(await ownerState()).toEqual(recorded);
     });
   });
 

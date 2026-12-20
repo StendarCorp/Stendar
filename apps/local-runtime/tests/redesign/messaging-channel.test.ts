@@ -17,7 +17,7 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import { humanId } from '@stendar/control/identity';
-import { readTrustedTime } from '@stendar/control/lifecycle';
+import { readTrustedTime, trustedWallClockMilliseconds } from '@stendar/control/lifecycle';
 import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import {
   MESSAGING_AUDIT_EVENTS,
@@ -2588,6 +2588,7 @@ const messagingDoctorParts = async (
     systemInstall: false,
     readAgentCardApprovals: () => Effect.succeed({ kind: 'listed' as const, agents: [] }),
     readEnrollmentState: () => Effect.die(new Error('the messaging part reads no enrollment')),
+    readOwnership: () => Effect.die(new Error('the messaging part reads no owner')),
     activations: [],
     readCurrentConnections: () => Effect.die(new Error('the messaging part reads no connection')),
     countWaitingConnectionRequests: () =>
@@ -2602,7 +2603,10 @@ const messagingDoctorParts = async (
   }).filter((source) => source.rows.some((row) => row.partKind === 'messaging_channel'));
   const parts = [];
   const time = await Effect.runPromise(readTrustedTime(clock));
-  for (const source of sources) parts.push(...(await source.read(principal, time)));
+  const nowMilliseconds = trustedWallClockMilliseconds(time);
+  for (const source of sources) {
+    parts.push(...(await source.read(principal, time, nowMilliseconds)));
+  }
   return parts;
 };
 

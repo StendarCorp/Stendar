@@ -75,6 +75,7 @@ import { observeTrustedTime } from '@stendar/control/lifecycle';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -994,6 +995,7 @@ describe('control-change decisions', () => {
 describe('authority.control-change.create contract', () => {
   const composition = (harness: Harness, acceptanceAppliers?: ControlChangeAcceptanceAppliers) =>
     makeAuthorityOperationComposition({
+      grantAuthorization: ownerDecidesEveryGrant,
       controlChanges: m3Owner(harness),
       decisions: decisionOwner(
         harness,

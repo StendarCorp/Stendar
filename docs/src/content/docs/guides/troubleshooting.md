@@ -83,7 +83,7 @@ Doctor reads this machine and the local daemon. When the relay is on, doctor als
 
 Doctor checks the host first. These checks need no daemon: the install profile, the Node version, the platform, the installation trust record, the state and config directory layout, and the daemon's run state. Under WSL, doctor also reports the distribution, the Linux user, and the WSL keep-alive setting.
 
-When the daemon answers, doctor logs in as the enrolled human and adds the daemon's parts: the clock, enrollment, capability families, each connection, waiting connection and control-change requests, outstanding actions, the global approval route, an open messaging channel, each emergency stop, and the restart hold. When there are too many parts to fit, doctor counts the rest, as [Parts not shown](#parts-not-shown) describes. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
+When the daemon answers, doctor logs in as the member that `stendar setup` or `stendar owner select` last stored for this client, and adds the daemon's parts: the clock, enrollment, the installation owner, capability families, each connection, waiting connection and control-change requests, outstanding actions, the global approval route, an open messaging channel, each emergency stop, and the restart hold. When there are too many parts to fit, doctor counts the rest, as [Parts not shown](#parts-not-shown) describes. The login passphrase comes from the terminal prompt. A login passphrase on the file descriptor that `--secret-fd <fd>` names, or on standard input, needs `--automation`, as [Automation](/guides/cli/#automation) describes.
 
 Doctor changes no product state, apart from what every login writes, such as the login throttle. It deletes no file and never applies a fix.
 
@@ -274,6 +274,24 @@ Doctor reports every refused login as `login_refused`. If no terminal was availa
 | `enrollment_uninitialized`     | Yes          | Run `stendar daemon stop`, then `stendar setup`. | Yes            |
 | `enrollment_pending`           | Yes          | Finish `stendar setup`.                          | Yes            |
 | `enrollment_recovery_required` | Yes          | Run `stendar recover`.                           | Yes            |
+
+### Installation owner
+
+| Cause               | Needs action | Next step                                                                  | Needs a secret |
+| ------------------- | ------------ | -------------------------------------------------------------------------- | -------------- |
+| `owner_confirmed`   | No           | None                                                                       | No             |
+| `owner_unresolved`  | Yes          | Run `stendar owner select --code-fd <fd>` with one of your recovery codes. | Yes            |
+| `owner_unreachable` | Yes          | Run `stendar support-bundle <file>` and ask for support.                   | No             |
+
+Setup records the member who finishes it as the installation's owner. Only the owner can grant authority, such as accepting a control-change request, setting an approval route or resuming after an emergency stop. Each of those operations checks, when it runs, that you are logged in as the owner with the passphrase recorded for the owner.
+
+An installation set up before owners were recorded gets its owner when the daemon upgrades, if it has exactly one member, and that member is active and has a login passphrase. Otherwise ownership stays unresolved: nobody can grant authority, and every restriction, revoked credential and emergency stop stays as it is, and Doctor reports `owner_unresolved` with the state `no-owner-recorded`.
+
+Doctor reports `owner_unreachable` instead when selection can't resolve ownership. Its `state` says why: `owner-inactive` or `owner-association-missing` when an owner is recorded but can no longer act as the owner, because the owner is recorded once and never replaced, `approvals-administrator-missing` when no active member holds the right to manage approval routes, `approvals-administrator-not-eligible` when the member who holds it can't be selected, because they are outside the default workspace or have no login passphrase, or `approvals-administrator-split` when more than one member holds it, or when an active approval route, global or for one category, names a member other than the one who holds it. Ask for support with a [support bundle](#write-a-support-bundle). Nobody can grant authority meanwhile, and every restriction stays as it is.
+
+To resolve it, the member who should own the installation runs `stendar owner select --code-fd <fd>`, adding `--member <id>` when the installation has more than one member. The command logs in with that member's own passphrase and reads one of their unused recovery codes from the descriptor. It accepts the selection only within two minutes of that login, uses up the code, and records the selection in the audit log. It names only the member who logs in and works only while no owner is recorded.
+
+Only the approvals administrator can be selected: the one active member who holds the right to manage approval routes, provided every active approval route, global or for one category, names that member. An installation with no active route yet counts, because setup gives its member that right without setting a route. Otherwise the owner couldn't accept the requests routed to someone else, nor move the route. A member with no recovery codes can't select themselves, and recovers the installation directly instead: set it up again on a fresh state directory, or ask for support with a [support bundle](#write-a-support-bundle). Doctor never picks an owner by order, name, client or operating-system account. Only a passphrase login sees this part.
 
 ### Capability families
 

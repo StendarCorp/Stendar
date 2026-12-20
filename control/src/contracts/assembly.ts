@@ -992,6 +992,22 @@ const asVersion = (value: number | RecordVersion): RecordVersion =>
       }
     : value;
 
+export type GrantAuthorization = (request: {
+  readonly principal: VerifiedPrincipalContext;
+  readonly operationId: string;
+  readonly inputDigest: string;
+}) => Promise<
+  | {
+      readonly kind: 'owner-decision';
+      readonly operationId: string;
+      readonly inputDigest: string;
+    }
+  | { readonly kind: 'refused'; readonly reason: string }
+>;
+
+const refuseEveryGrant: GrantAuthorization = () =>
+  Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
+
 export const makeOperationDispatcher = (input: {
   readonly registry: OperationRegistry;
   readonly waitPollIntervalMs?: number;
@@ -1001,6 +1017,7 @@ export const makeOperationDispatcher = (input: {
   readonly admitsPrincipal?: (principal: VerifiedPrincipalContext) => boolean;
   readonly disclosureProfiles: Readonly<Record<string, DisclosureProfileBuilder>>;
   readonly capabilityActivations?: readonly CapabilityActivationRecord[];
+  readonly grantAuthorization?: GrantAuthorization;
 }): OperationDispatcher => {
   for (const operation of input.registry.snapshot.operations) {
     const definition = input.registry.resolve(operation.operationId);
@@ -1150,6 +1167,35 @@ export const makeOperationDispatcher = (input: {
         path: ['input'],
         message: 'operation input does not match the accepted contract',
       });
+    }
+    if (definition.contract.authorityEffect.kind === 'grants') {
+      const operationId = definition.contract.operationId;
+      const inputDigest = canonicalJsonSha256(inputSnapshot);
+      let authorized: Awaited<ReturnType<GrantAuthorization>>;
+      try {
+        authorized = await (input.grantAuthorization ?? refuseEveryGrant)({
+          principal: request.principal,
+          operationId,
+          inputDigest,
+        });
+      } catch {
+        authorized = { kind: 'refused', reason: 'owner-decision-unavailable' };
+      }
+      if (
+        authorized.kind !== 'owner-decision' ||
+        authorized.operationId !== operationId ||
+        authorized.inputDigest !== inputDigest
+      ) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNAVAILABLE',
+          path: ['operation'],
+          message:
+            authorized.kind === 'refused'
+              ? `only the installation owner can grant authority (${authorized.reason})`
+              : 'only the installation owner can grant authority',
+        });
+      }
     }
     let output: unknown;
     try {
