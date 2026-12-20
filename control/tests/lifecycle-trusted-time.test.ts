@@ -4,9 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Exit } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { observeTrustedTime, readTrustedTime } from '../src/lifecycle/index.js';
+import {
+  observeTrustedTime,
+  readTrustedTime,
+  trustedWallClockMilliseconds,
+} from '../src/lifecycle/index.js';
 import {
   ResourceUnavailable,
+  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
   type TrustedClockResource,
 } from '../src/resources/index.js';
@@ -167,6 +172,55 @@ describe('lifecycle trusted time', () => {
         monotonicEpoch: monotonicEpoch('epoch-one'),
       }).hostResumed,
     ).toBe(false);
+  });
+
+  it('keeps sessions valid after matching progress of exactly sixty seconds and ends them one millisecond later', () => {
+    const previous = {
+      wallClockMilliseconds: 10_000,
+      monotonicMilliseconds: 2_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+      status: 'trusted' as const,
+      lastTrustedWallClockMilliseconds: 10_000,
+    };
+    const after = (progress: number) =>
+      observeTrustedTime({
+        previous,
+        wallClockMilliseconds: previous.wallClockMilliseconds + progress,
+        monotonicMilliseconds: previous.monotonicMilliseconds + progress,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+      });
+
+    expect(after(60_000)).toEqual({
+      status: 'trusted',
+      checkpoint: {
+        wallClockMilliseconds: 70_000,
+        monotonicMilliseconds: 62_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 70_000,
+      },
+      hostResumed: false,
+      timeDrivenAuthorityTransitionsAllowed: true,
+      sessionsAndChallengesValid: true,
+      uncertainty: null,
+      retryAfterMilliseconds: 0,
+    });
+    expect(after(60_001)).toEqual({
+      status: 'trusted',
+      checkpoint: {
+        wallClockMilliseconds: 70_001,
+        monotonicMilliseconds: 62_001,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 70_001,
+      },
+      hostResumed: true,
+      timeDrivenAuthorityTransitionsAllowed: true,
+      sessionsAndChallengesValid: false,
+      uncertainty: null,
+      retryAfterMilliseconds: 0,
+    });
+    expect(trustedWallClockMilliseconds(after(60_001))).toBe(70_001);
   });
 
   it('starts a new monotonic epoch after restart in clock uncertainty', () => {
@@ -423,7 +477,23 @@ describe('lifecycle trusted time', () => {
         ),
       ),
     );
-    expect(unreadable.status).toBe('clock_uncertain');
+    expect(unreadable).toEqual({
+      status: 'clock_uncertain',
+      checkpoint: {
+        wallClockMilliseconds: 0,
+        monotonicMilliseconds: 0,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'clock_uncertain',
+        lastTrustedWallClockMilliseconds: 0,
+      },
+      hostResumed: false,
+      timeDrivenAuthorityTransitionsAllowed: false,
+      sessionsAndChallengesValid: false,
+      uncertainty: 'stabilizing',
+      retryAfterMilliseconds: 60_000,
+    });
+    expect(isObservedTrustedClockCheckpoint(unreadable.checkpoint)).toBe(false);
+    expect(trustedWallClockMilliseconds(unreadable)).toBeNull();
 
     const defect = new Error('defect while reading the checkpoint');
     const exit = await Effect.runPromiseExit(
