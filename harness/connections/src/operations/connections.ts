@@ -116,7 +116,7 @@ const nextCursorSchema = z.string().min(1).max(cursorCharacters).nullable();
 const accepted = <Shape extends z.ZodRawShape>(shape: Shape) =>
   acceptedOutput(recordReferenceTo(CONNECTION_RECORD_TYPE), shape);
 
-const connectionReadContract = {
+export const connectionReadContract = {
   ...contractBase(
     CONNECTIONS_READ_OPERATION,
     'Read one connection in the verified principal workspace, as the agent view for every non-human principal',
@@ -142,7 +142,7 @@ const connectionReadContract = {
   lifecycle: immediateLifecycle('observed-at'),
 };
 
-const connectionListContract = {
+export const connectionListContract = {
   ...contractBase(
     CONNECTIONS_LIST_OPERATION,
     'List connections in the verified principal workspace, oldest first, as agent views for every non-human principal',
@@ -188,7 +188,7 @@ const connectionListContract = {
   },
 };
 
-const connectionObserveContract = {
+export const connectionObserveContract = {
   ...contractBase(
     CONNECTIONS_OBSERVE_OPERATION,
     'Request an observation of an active connection as the human',
@@ -208,7 +208,7 @@ const connectionObserveContract = {
   lifecycle: durableLifecycle('not-applicable'),
 };
 
-const connectionDisconnectContract = {
+export const connectionDisconnectContract = {
   ...contractBase(
     CONNECTIONS_DISCONNECT_OPERATION,
     'Disconnect a connection as the human, removing its stored key and leaving the key to be revoked at the provider',

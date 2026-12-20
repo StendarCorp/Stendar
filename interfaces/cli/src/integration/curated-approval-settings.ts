@@ -1,18 +1,21 @@
 import type { Command } from 'commander';
 import {
   type ApprovalSettingValue,
-  CARD_APPROVAL_CAP_READ_OPERATION,
-  CARD_APPROVAL_CAP_SET_OPERATION,
   type CardApprovalCap,
   CardApprovalCapSchema,
-  APPROVAL_SETTINGS_READ_OPERATION,
-  APPROVAL_SETTINGS_SET_OPERATION,
 } from '@stendar/control/authority/approval-settings';
+import {
+  approvalSettingsReadContract,
+  approvalSettingsSetContract,
+  cardApprovalCapReadContract,
+  cardApprovalCapSetContract,
+} from '@stendar/control/authority/financial-operations';
 import { Effect } from 'effect';
 import {
   approvalValidityFromText,
   changeState,
   containsSecretField,
+  contractExitCode,
   type CuratedBinder,
   type CuratedConnection,
   type CuratedRuntime,
@@ -20,7 +23,6 @@ import {
   malformed,
   output,
   record,
-  resultExitCode,
   secretFd,
   simple,
   succeededOrReported,
@@ -47,10 +49,6 @@ const approvalSettingsCommandKinds: ReadonlySet<string> = new Set<ApprovalSettin
 export const isApprovalSettingsCommand = (command: {
   readonly kind: string;
 }): command is ApprovalSettingsCommand => approvalSettingsCommandKinds.has(command.kind);
-
-const approvalSettingsSuccessKinds: ReadonlySet<string> = new Set(['settings', 'set']);
-
-const cardCapSuccessKinds: ReadonlySet<string> = new Set(['cap', 'set']);
 
 const cardCapFromOptions = (source: Readonly<Record<string, unknown>>): CardApprovalCap => {
   const max = text(source.max);
@@ -127,24 +125,21 @@ const setCardCap = (
     const read = yield* changeState(
       connection,
       succeededOrReported,
-      CARD_APPROVAL_CAP_READ_OPERATION,
+      cardApprovalCapReadContract.operationId,
       {},
     );
     const current = record(read);
     if (current === undefined || containsSecretField(read)) return malformed(runtime);
     if (current.kind !== 'cap') {
       output(runtime, read);
-      return resultExitCode(read, cardCapSuccessKinds);
+      return contractExitCode(cardApprovalCapReadContract, read);
     }
     const expectedVersion = integer(record(current.setting)?.version);
     if (expectedVersion === undefined) return malformed(runtime);
-    return yield* simple(
-      runtime,
-      connection,
-      CARD_APPROVAL_CAP_SET_OPERATION,
-      { cap: command.cap, expectedVersion },
-      cardCapSuccessKinds,
-    );
+    return yield* simple(runtime, connection, cardApprovalCapSetContract, {
+      cap: command.cap,
+      expectedVersion,
+    });
   });
 
 const setApprovalSetting = (
@@ -156,14 +151,14 @@ const setApprovalSetting = (
     const read = yield* changeState(
       connection,
       succeededOrReported,
-      APPROVAL_SETTINGS_READ_OPERATION,
+      approvalSettingsReadContract.operationId,
       {},
     );
     const current = record(read);
     if (current === undefined || containsSecretField(read)) return malformed(runtime);
     if (current.kind !== 'settings') {
       output(runtime, read);
-      return resultExitCode(read, approvalSettingsSuccessKinds);
+      return contractExitCode(approvalSettingsReadContract, read);
     }
     if (!Array.isArray(current.settings)) return malformed(runtime);
     const stored = current.settings
@@ -171,13 +166,11 @@ const setApprovalSetting = (
       .find((entry) => entry?.settingKey === command.settingKey);
     const expectedVersion = stored === undefined ? 0 : integer(stored.version);
     if (expectedVersion === undefined) return malformed(runtime);
-    return yield* simple(
-      runtime,
-      connection,
-      APPROVAL_SETTINGS_SET_OPERATION,
-      { settingKey: command.settingKey, value: command.value, expectedVersion },
-      approvalSettingsSuccessKinds,
-    );
+    return yield* simple(runtime, connection, approvalSettingsSetContract, {
+      settingKey: command.settingKey,
+      value: command.value,
+      expectedVersion,
+    });
   });
 
 export const runApprovalSettingsCommand = (
@@ -187,17 +180,11 @@ export const runApprovalSettingsCommand = (
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
     case 'approval-settings-show':
-      return simple(
-        runtime,
-        connection,
-        APPROVAL_SETTINGS_READ_OPERATION,
-        {},
-        approvalSettingsSuccessKinds,
-      );
+      return simple(runtime, connection, approvalSettingsReadContract, {});
     case 'approval-settings-set':
       return setApprovalSetting(command, runtime, connection);
     case 'card-cap-show':
-      return simple(runtime, connection, CARD_APPROVAL_CAP_READ_OPERATION, {}, cardCapSuccessKinds);
+      return simple(runtime, connection, cardApprovalCapReadContract, {});
     case 'card-cap-set':
       return setCardCap(command, runtime, connection);
   }

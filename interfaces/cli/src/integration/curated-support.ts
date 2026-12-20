@@ -13,7 +13,6 @@ import {
 } from '@stendar/client-protocol';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import {
-  CONTROL_CHANGE_CREATE_OPERATION,
   SECRET_MATERIAL_SHAPED_CODE,
   controlChangeRequestId,
   CONTROL_CHANGE_READ_OPERATION,
@@ -28,7 +27,15 @@ import {
   DECISION_BEGIN_OPERATION,
   DECISION_DECLINE_OPERATION,
 } from '@stendar/control/authority/decisions';
-import { canonicalJsonBytes } from '@stendar/control/contracts';
+import {
+  controlChangeCreateContract,
+  controlChangeRequestContracts,
+} from '@stendar/control/authority/operations';
+import {
+  canonicalJsonBytes,
+  invocationOutcome,
+  type OperationContract,
+} from '@stendar/control/contracts';
 import {
   DisclosureFailureSchema,
   FieldIssueWireSchema,
@@ -319,12 +326,42 @@ export const reportOutcomeUnknownEnvelope = (
   return exitCode;
 };
 
-export const resultExitCode = (value: unknown, successKinds: ReadonlySet<string>): number => {
-  const result = record(value);
-  if (result === undefined) return 3;
-  if ('accepted' in result && result.accepted === true) return 0;
-  const kind = text(result.kind);
-  return kind !== undefined && successKinds.has(kind) ? 0 : 2;
+export type OutcomeContract = Pick<OperationContract, 'operationId' | 'resultOutcomes'>;
+
+const carriesClassifyingField = (contract: OutcomeContract, answer: RecordValue): boolean => {
+  switch (contract.resultOutcomes.kind) {
+    case 'by-result-kind':
+      return typeof answer.kind === 'string';
+    case 'by-accepted-flag':
+      return typeof answer.accepted === 'boolean';
+    case 'always-succeeded':
+      return true;
+  }
+};
+
+export const validatedRefusal = (
+  contract: Pick<OperationContract, 'operationId' | 'resultOutcomes' | 'output'>,
+  value: unknown,
+): boolean => {
+  const answer = record(value);
+  if (answer === undefined) return false;
+  if (runtimeRefusal(answer, contract.operationId) !== undefined) return true;
+  const parsed = contract.output.safeParse(answer);
+  return (
+    parsed.success && invocationOutcome(contract.resultOutcomes, parsed.data).kind === 'refused'
+  );
+};
+
+export const contractExitCode = (contract: OutcomeContract, value: unknown): number => {
+  const answer = record(value);
+  if (answer === undefined) return integrationExitCodes.protocolError;
+  if (runtimeRefusal(answer, contract.operationId) !== undefined) {
+    return integrationExitCodes.rejection;
+  }
+  if (!carriesClassifyingField(contract, answer)) return integrationExitCodes.protocolError;
+  return invocationOutcome(contract.resultOutcomes, answer).kind === 'succeeded'
+    ? integrationExitCodes.success
+    : integrationExitCodes.rejection;
 };
 
 export const durableIdentity = (
@@ -462,18 +499,17 @@ export const collectCursorPages = (
 export const simple = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,
-  operationId: string,
+  contract: OutcomeContract,
   input: unknown,
-  successKinds: ReadonlySet<string>,
   identity?: ReturnType<typeof durableIdentity>,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const result = yield* identity === undefined
-      ? changeState(connection, succeededOrReported, operationId, input)
-      : changeState(connection, succeededOrReported, operationId, input, identity);
+      ? changeState(connection, succeededOrReported, contract.operationId, input)
+      : changeState(connection, succeededOrReported, contract.operationId, input, identity);
     if (record(result) === undefined || containsSecretField(result)) return malformed(runtime);
     output(runtime, result);
-    return resultExitCode(result, successKinds);
+    return contractExitCode(contract, result);
   });
 
 export const assignment = (
@@ -513,16 +549,20 @@ export type RequestDecision =
   | { readonly outcome: 'accepted'; readonly proof: AcceptanceProof }
   | { readonly outcome: 'rejected' };
 
+export type DecisionAnswer =
+  | { readonly kind: 'malformed' }
+  | { readonly kind: 'answered'; readonly contract: OutcomeContract; readonly answer: unknown };
+
 export const decide = (
   connection: CuratedConnection,
   request: RecordValue,
   decision: RequestDecision,
-): Effect.Effect<unknown, unknown> => {
+): Effect.Effect<DecisionAnswer, unknown> => {
   if (
     decision.outcome === 'accepted' &&
     !isDeepStrictEqual(decision.proof.proposal, request.proposal)
   ) {
-    return Effect.succeed({ kind: 'malformed' });
+    return Effect.succeed({ kind: 'malformed' } as const);
   }
   return decideRequest(
     connection,
@@ -551,7 +591,7 @@ const decideRequest = (
   decision:
     | { readonly outcome: 'accepted'; readonly basis: AcceptanceBasis }
     | { readonly outcome: 'rejected' },
-): Effect.Effect<unknown, unknown> =>
+): Effect.Effect<DecisionAnswer, unknown> =>
   Effect.gen(function* () {
     const { outcome } = decision;
     const requestId = text(request.id);
@@ -600,8 +640,11 @@ const decideRequest = (
       sessionId: connection.session.sessionId,
       proof: connection.sessionProof(CHALLENGE_BEGIN_METHOD, proofPayload, proofRequestId),
     });
+    if (record(begun)?.kind !== 'begun') {
+      return { kind: 'answered', contract: controlChangeRequestContracts.begin, answer: begun };
+    }
     const challenge = challengeFacts(begun);
-    if (challenge === undefined) return begun;
+    if (challenge === undefined) return { kind: 'malformed' };
     const promptVersion = integer(challenge.prompt.requestVersion);
     const promptRevisionDigest = text(challenge.prompt.revisionDigest);
     const promptAssignmentVersion = integer(record(challenge.prompt.route)?.assignmentVersion);
@@ -620,7 +663,7 @@ const decideRequest = (
     });
     const issuesCredential =
       outcome === 'accepted' && record(request.proposal)?.kind === 'issue_credential';
-    return yield* changeState(
+    const answer = yield* changeState(
       connection,
       {
         succeeded: Effect.succeed,
@@ -640,6 +683,14 @@ const decideRequest = (
         signature,
       },
     ).pipe(knowing(issuesCredential ? { credentialRequestId: requestId } : {}));
+    return {
+      kind: 'answered',
+      contract:
+        outcome === 'accepted'
+          ? controlChangeRequestContracts.accept
+          : controlChangeRequestContracts.decline,
+      answer,
+    };
   });
 
 export type ControlChangeAcceptance =
@@ -656,7 +707,12 @@ export type ControlChangeAcceptance =
       readonly outcome: SameTermsOutcome;
     }
   | { readonly kind: 'refused-by-human'; readonly exitCode: number }
-  | { readonly kind: 'decided'; readonly requestId: string; readonly decision: unknown };
+  | {
+      readonly kind: 'decided';
+      readonly requestId: string;
+      readonly contract: OutcomeContract;
+      readonly decision: unknown;
+    };
 
 const withdrawCreatedRequest = (
   connection: CuratedConnection,
@@ -774,12 +830,16 @@ export const createAndAcceptControlChange = (
     const created = yield* changeState(
       connection,
       succeededOrReported,
-      CONTROL_CHANGE_CREATE_OPERATION,
+      controlChangeCreateContract.operationId,
       { ...identity, proposal: input.proposal },
       identity,
     ).pipe(knowing({ known: { kind: 'lost-create', create: lostCreate } }));
     const result = record(created);
-    if (result !== undefined && result.kind !== 'accepted') return { kind: 'rejected', result };
+    const createdExitCode = contractExitCode(controlChangeCreateContract, created);
+    if (createdExitCode === integrationExitCodes.protocolError) return { kind: 'malformed' };
+    if (result !== undefined && createdExitCode !== integrationExitCodes.success) {
+      return { kind: 'rejected', result };
+    }
     const request = record(result?.request);
     const requestId = text(request?.id);
     if (request === undefined || requestId === undefined) return { kind: 'malformed' };
@@ -803,7 +863,11 @@ export const createAndAcceptControlChange = (
       outcome: 'accepted',
       basis: new CreatedByThisCommand(requestId),
     }).pipe(knowing({ known: { kind: 'created-request', requestId } }));
-    if (record(decision)?.kind === 'action_stale') {
+    if (decision.kind === 'malformed') return { kind: 'malformed' };
+    if (
+      decision.contract === controlChangeRequestContracts.accept &&
+      record(decision.answer)?.kind === 'action_stale'
+    ) {
       const accepted = yield* readActiveSameTerms(connection, { requestId, kind: proposedKind });
       if (accepted !== undefined) {
         return {
@@ -813,7 +877,7 @@ export const createAndAcceptControlChange = (
         };
       }
     }
-    return { kind: 'decided', requestId, decision };
+    return { kind: 'decided', requestId, contract: decision.contract, decision: decision.answer };
   });
 
 export const declinedForActiveSameTerms = (
@@ -860,6 +924,17 @@ export const refused = (runtime: CuratedOutput, result: RecordValue): number => 
       runtime.stderr.write(`${issue.path.join('.')}: ${issue.message}\n`);
   }
   return 2;
+};
+
+export const refusedByContract = (
+  runtime: CuratedOutput,
+  contract: OutcomeContract,
+  result: RecordValue,
+): number => {
+  const exitCode = contractExitCode(contract, result);
+  if (exitCode === integrationExitCodes.protocolError) return malformed(runtime);
+  const shown = refused(runtime, result);
+  return shown === integrationExitCodes.rejection ? exitCode : shown;
 };
 
 type RuntimeRefusal =
@@ -985,9 +1060,31 @@ export const reportControlChangeAcceptance = (
   }
   const decision = record(acceptance.decision);
   if (decision === undefined || decision.kind === 'malformed') return malformed(runtime);
-  if (decision.kind !== 'decided') return refused(runtime, decision);
+  if (contractExitCode(acceptance.contract, decision) !== integrationExitCodes.success) {
+    return refusedByContract(runtime, acceptance.contract, decision);
+  }
   output(runtime, report.decided(acceptance.requestId));
   return 0;
+};
+
+export type IssuedCredentialDecision =
+  | { readonly kind: 'issued'; readonly credentialId: string }
+  | { readonly kind: 'refused'; readonly result: RecordValue }
+  | { readonly kind: 'malformed' };
+
+export const issuedCredentialDecision = (acceptance: {
+  readonly contract: OutcomeContract;
+  readonly decision: unknown;
+}): IssuedCredentialDecision => {
+  const decided = record(acceptance.decision);
+  if (decided === undefined || decided.kind === 'malformed') return { kind: 'malformed' };
+  const exitCode = contractExitCode(acceptance.contract, decided);
+  if (exitCode === integrationExitCodes.protocolError) return { kind: 'malformed' };
+  if (exitCode !== integrationExitCodes.success) return { kind: 'refused', result: decided };
+  const credentialId = text(decided.credentialId);
+  return credentialId === undefined || decided.outcome !== 'accepted'
+    ? { kind: 'malformed' }
+    : { kind: 'issued', credentialId };
 };
 
 type OperationDescribed = Extract<DescribeResult, { readonly kind: 'operation-described' }>;

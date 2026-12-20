@@ -326,7 +326,15 @@ await createCli().parseAsync(process.argv);
 - `STENDAR_LOCAL_RUNTIME_STATE_DIR`: optional absolute installation state directory.
 - `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`: optional path of the encrypted secret file. A relative value resolves against the state directory.
 
-Without the overrides, the config and state directories follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME`, and `stendar install` follows `XDG_DATA_HOME`, each under `HOME` when unset. The CLI reads these values from its own environment. It does not read a `.env` file from its working directory.
+On Linux, a system install takes precedence over both directory overrides. For a per-user Linux release, the config directory defaults to `$XDG_CONFIG_HOME/stendar` and the state directory to `$XDG_STATE_HOME/stendar`. When unset, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` default to `~/.config` and `~/.local/state`.
+
+If the config directory contains `install-profile.json`, Stendar uses its `stateDirectory` field in place of the default. At runtime, an absolute path in `STENDAR_LOCAL_RUNTIME_STATE_DIR` overrides both the recorded directory and the default. Stendar rejects a profile record without `stateDirectory` even when you set the override.
+
+Unset `STENDAR_LOCAL_RUNTIME_STATE_DIR` before you change profiles with `stendar setup`. With the override set, setup refuses the change and exits `2` without writing `install-profile.json`. This also applies when you select `agent-computer` on a fresh install.
+
+On a fresh install, `stendar setup --profile agent-computer` records `~/stendar/state`. If you already have state, setup keeps it in its current directory.
+
+`stendar install` uses `XDG_DATA_HOME`, which defaults to `~/.local/share`. The CLI reads these values from its own environment. It does not read a `.env` file from its working directory.
 
 ## Client protocol
 
@@ -345,7 +353,9 @@ Add `--login` to establish a human session from a login passphrase prompt. Other
 
 Stdout is an envelope with the request id and, where the command has one, the idempotency key. That envelope is written for success, rejection, protocol error, and connection failure. Stderr is human text. Exit codes are 0 for success, 2 for rejection, 3 for a protocol error, 4 for connection failure, and 6 when a change may still complete. A connection that fails before the request was sent exits 4 and says that the request changed nothing. A connection lost after `stendar invoke` sent a change reports `outcome-unknown` with the code `CONNECTION_LOST` and exits 6. A read whose connection is lost after it was sent exits 4 and says that the connection to the daemon was lost before it answered. A missing or mismatched trust record says to repair the installation trust record. A missing socket says the runtime socket is unavailable. Neither message suggests sending the login passphrase to the endpoint.
 
-On Linux the trust record is `$XDG_CONFIG_HOME/stendar/installation-trust.json` and the socket is `$XDG_STATE_HOME/stendar/ipc/runtime.sock`. When those variables are unset the paths use `~/.config` and `~/.local/state`. Darwin and Windows use the Stendar application directory. Absolute `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` and `STENDAR_LOCAL_RUNTIME_STATE_DIR` replace those directories. When the socket path would pass the system's limit, 107 bytes on Linux and 103 on Darwin, the socket moves to `/tmp/stendar-<uid>/<digest>.sock`, where the digest is the first 16 hex characters of the state directory's SHA-256. That path does not depend on environment variables, so `stendar`, the daemon, and the MCP server find the same socket. The daemon refuses a socket or socket directory that another user owns or others can open, with `socket_not_private`.
+For a per-user Linux install, look for `installation-trust.json` in the [config directory](#configuration) and `ipc/runtime.sock` in the state directory. Darwin and Windows use the Stendar application directory by default. You can override either directory with an absolute path in `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` or `STENDAR_LOCAL_RUNTIME_STATE_DIR`.
+
+If the socket path exceeds 107 bytes on Linux or 103 bytes on Darwin, Stendar uses `/tmp/stendar-<uid>/<digest>.sock`. The root stays `/tmp` regardless of `TMPDIR` or `XDG_RUNTIME_DIR`. The digest is the first 16 hex characters of the SHA-256 hash of the resolved state directory path. To find the same socket, `stendar`, the daemon, and the MCP server must resolve the same state directory. The daemon refuses a socket or socket directory that another user owns or others can open, with `socket_not_private`.
 
 ## Retired local commands
 

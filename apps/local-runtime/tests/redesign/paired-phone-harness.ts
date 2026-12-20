@@ -39,6 +39,8 @@ import {
   startRelayEdgeFixture,
 } from '../../../../tooling/verify-stendar/src/relay-edge-fixture.js';
 
+export const relayWait = { timeout: 10_000 } as const;
+
 const queue = <Item>() => {
   const items: Item[] = [];
   const waiters: ((item: Item) => void)[] = [];
@@ -259,7 +261,7 @@ export const joinOpenPairingMailbox = (
       throw new Error(`the relay refused the phone with ${String(registration.closeCode)}`);
     }
     return registration;
-  });
+  }, relayWait);
 
 export const pairPhone = async (
   link: string,

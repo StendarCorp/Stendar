@@ -186,6 +186,45 @@ function lintTypeAwareFixture(source: string) {
 }
 
 describe('integration: runtime test syntax through root lint', () => {
+  it('requires a timeout for Vitest polling in daemon and pairing tests', () => {
+    const missing = [
+      "import { vi } from 'vitest'; await vi.waitFor(read);",
+      "import { vi as check } from 'vitest'; await check.waitFor(read, {});",
+      "import { vi } from 'vitest'; await vi.waitFor(read, { interval: 50 });",
+      "import { vi } from 'vitest'; const client = vi; await client.waitFor(read);",
+      "import { vitest as vi } from 'vitest'; await vi.waitFor(read);",
+      "import * as suite from 'vitest'; await suite.vi.waitFor(read);",
+      "import * as suite from 'vitest'; const client = suite.vitest; await client.waitFor(read);",
+      "import { vi } from 'vitest'; await vi.waitFor(read, undefined);",
+      "import { vi } from 'vitest'; await vi.waitFor(read, { timeout: undefined });",
+    ];
+    const allowed = [
+      "import { vi } from 'vitest'; await vi.waitFor(read, { timeout: 5_000 });",
+      "import { vi } from 'vitest'; await vi.waitFor(read, 5_000);",
+      "import { vi } from 'vitest'; await vi.waitFor(read, options);",
+      "import { vi } from 'vitest'; await vi.waitFor(read, { ...options, interval: 50 });",
+      "import { vi } from 'vitest'; export const poll = (vi) => vi.waitFor(read); export { vi };",
+      "import { vi } from 'vitest'; let client = vi; client = custom; await client.waitFor(read);",
+      "import { vitest } from './client'; await vitest.waitFor(read);",
+      "import * as suite from 'vitest'; export const poll = (suite) => suite.vitest.waitFor(read); export { suite };",
+      "import { vi } from 'vitest'; await vi.waitFor(read, { timeout: undefined, ...options });",
+    ];
+    const result = lintWorkspaceCases(
+      'apps/local-runtime/tests/redesign',
+      'relay-pairing.test.ts',
+      [
+        ...missing,
+        ...allowed,
+        "import { vi } from 'vitest'; export const poll = async (undefined) => { await vi.waitFor(read, undefined); await vi.waitFor(read, { timeout: undefined }); };",
+      ],
+    );
+    expect(result.errors, result.output).toEqual([
+      ...missing.map(() => 'test-policy(wait-for-timeout)'),
+      ...allowed.map(() => ''),
+      'eslint(no-shadow-restricted-names)',
+    ]);
+  });
+
   runtimeCases([
     [
       'focused alias',

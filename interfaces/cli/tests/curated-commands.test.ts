@@ -26,6 +26,7 @@ import {
 } from '../src/integration/curated-support.js';
 import type { NotPromise } from '../src/integration/execute.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 import {
   checkWith,
   credentialReceiptCheck,
@@ -40,6 +41,8 @@ import {
 import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import { controlChangeRequestContracts } from '@stendar/control/authority/operations';
+import { identityRecoveryCodesReplaceContract } from '@stendar/control/identity/operations';
 import {
   requestedByAgent,
   requestedByAgentRows,
@@ -179,6 +182,7 @@ const assignedIssuanceInvoke = (
   invoked: string[],
   reveal: () => Promise<unknown>,
   outcome: 'accepted' | 'rejected' = 'accepted',
+  answers: { readonly begin?: unknown; readonly decision?: unknown } = {},
 ) =>
   vi.fn(async (operationId: string) => {
     invoked.push(operationId);
@@ -206,6 +210,7 @@ const assignedIssuanceInvoke = (
       };
     }
     if (operationId === 'authority.decision.begin') {
+      if ('begin' in answers) return answers.begin;
       return {
         kind: 'begun',
         challengeId: 'challenge-assigned',
@@ -218,6 +223,7 @@ const assignedIssuanceInvoke = (
       operationId === 'authority.decision.accept' ||
       operationId === 'authority.decision.decline'
     ) {
+      if ('decision' in answers) return answers.decision;
       return {
         kind: 'decided',
         outcome,
@@ -227,6 +233,17 @@ const assignedIssuanceInvoke = (
     if (operationId === 'authority.issuance-secret.reveal') return reveal();
     return { kind: 'unknown' };
   });
+
+const answeringSecondRead = (invoked: string[], read: unknown) => {
+  const assigned = assignedIssuanceInvoke(invoked, async () => ({ kind: 'unknown' }));
+  return vi.fn(async (operationId: string) => {
+    if (operationId === 'authority.control-change.read' && invoked.includes(operationId)) {
+      invoked.push(operationId);
+      return read;
+    }
+    return assigned(operationId);
+  });
+};
 
 const parseCurated = async (argv: readonly string[], env: NodeJS.ProcessEnv = {}) => {
   const connected = vi.fn();
@@ -828,59 +845,78 @@ describe('curated command presentation', () => {
     );
   });
 
-  it.each([
-    ['challenge_limit', { kind: 'challenge_limit' }],
-    [
-      'material_changed',
-      { kind: 'material_changed', request: { id: requestIds.third, recordVersion: 10 } },
-    ],
-  ])('requests decide reports a begin answered %s and decides nothing', async (kind, answer) => {
-    const decisionSignature = vi.fn(() => 'signed');
-    const invoke = vi.fn(async (operationId: string) => {
-      if (operationId === 'authority.control-change.read') {
-        return {
-          kind: 'visible',
-          request: {
-            id: requestIds.third,
-            recordVersion: 9,
-            revisionDigest: 'c'.repeat(64),
-            decisionEpoch: 1,
-            requester: requestedByAgent,
-            assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 1 },
-            proposal: {
-              kind: 'change_credential_scopes',
-              credentialId: 'cred_assigned',
-              scopes: ['audit:read'],
-              expectedCredentialVersion: 1,
+  const beginAnswers = [
+    { kind: 'challenge_limit' },
+    { kind: 'material_changed', request: { id: requestIds.third, recordVersion: 10 } },
+    { kind: 'begun', challengeId: 'challenge-1' },
+    { kind: 'decided', outcome: 'accepted', credentialId: null },
+  ] as const;
+  const beginExitCode = (answer: (typeof beginAnswers)[number]): number => {
+    if (answer.kind === 'begun') return 3;
+    const table = controlChangeRequestContracts.begin.resultOutcomes;
+    const declared: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    return declared[answer.kind] === 'succeeded' ? 0 : 2;
+  };
+
+  it.each(
+    (['accepted', 'rejected'] as const).flatMap((outcome) =>
+      beginAnswers.map((answer) => [outcome, answer.kind, answer] as const),
+    ),
+  )(
+    'requests decide %s reports a begin answered %s with the exit the begin contract declares and decides nothing',
+    async (outcome, kind, answer) => {
+      const decisionSignature = vi.fn(() => 'signed');
+      const invoke = vi.fn(async (operationId: string) => {
+        if (operationId === 'authority.control-change.read') {
+          return {
+            kind: 'visible',
+            request: {
+              id: requestIds.third,
+              recordVersion: 9,
+              revisionDigest: 'c'.repeat(64),
+              decisionEpoch: 1,
+              requester: requestedByAgent,
+              assignment: { version: 1, assignedHumanId: 'human-1', humanAuthorityEpoch: 1 },
+              proposal: {
+                kind: 'change_credential_scopes',
+                credentialId: 'cred_assigned',
+                scopes: ['audit:read'],
+                expectedCredentialVersion: 1,
+              },
             },
-          },
-          prompt: null,
-          sameTerms: null,
-        };
-      }
-      if (operationId === 'authority.decision.begin') return answer;
-      return { kind: 'decided', outcome: 'accepted', credentialId: null };
-    });
-    const result = acceptingRuntime(connection(invoke, { decisionSignature }));
+            prompt: null,
+            sameTerms: null,
+          };
+        }
+        if (operationId === 'authority.decision.begin') return answer;
+        return { kind: 'decided', outcome, credentialId: null };
+      });
+      const result = acceptingRuntime(connection(invoke, { decisionSignature }));
 
-    await executeCuratedCommand(
-      {
-        kind: 'requests-decide',
-        requestId: requestIds.third,
-        outcome: 'accepted',
-        secretOutput: { kind: 'terminal' },
-        confirmedNoLimit: new Set(),
-      },
-      result.value,
-    );
+      const exitCode = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.third,
+          outcome,
+          secretOutput: { kind: 'terminal' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
 
-    expect(JSON.parse(result.stdout.value())).toEqual({
-      requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
-      result: { ...answer, kind },
-    });
-    expect(decisionSignature).not.toHaveBeenCalled();
-    expect(invoke).toHaveBeenLastCalledWith('authority.decision.begin', matching.anything());
-  });
+      expect(exitCode).toBe(beginExitCode(answer));
+      expect(JSON.parse(result.stdout.value())).toEqual({
+        requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
+        result:
+          kind === 'begun'
+            ? { kind: 'command-failed', code: 'MALFORMED_RESPONSE' }
+            : { ...answer, kind },
+      });
+      expect(decisionSignature).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenLastCalledWith('authority.decision.begin', matching.anything());
+    },
+  );
 
   it('requests decide assigns a declined-route pending issuance after routes set and reveals the parked secret once', async () => {
     const secret = 'stendar_secret_pending_complete';
@@ -1588,6 +1624,189 @@ describe('curated command presentation', () => {
     expect(invoked).not.toContain('authority.issuance-secret.reveal');
   });
 
+  it('requests decide --accept reports a malformed response and reveals nothing when the decided acceptance names no credential', async () => {
+    const invoked: string[] = [];
+    const invoke = assignedIssuanceInvoke(invoked, async () => ({ kind: 'unknown' }), 'accepted', {
+      decision: { kind: 'decided', outcome: 'accepted', credentialId: null },
+    });
+    const result = acceptingRuntime(connection(invoke));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'terminal' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(3);
+    expect(invoked).toContain('authority.decision.accept');
+    expect(invoked).not.toContain('authority.issuance-secret.reveal');
+  });
+
+  it.each([
+    ['a visible read without its request', { kind: 'visible', prompt: null, sameTerms: null }],
+    ['a read without a kind', { request: { id: 'ccr_x' } }],
+    ['a read with a kind the read contract does not declare', { kind: 'withdrawn' }],
+    [
+      'an unknown read with a field the read output does not allow',
+      { kind: 'unknown', id: 'ccr_x' },
+    ],
+    [
+      'an invocation rejection missing its required fields',
+      { kind: 'invocation-rejected', code: 'INPUT_INVALID' },
+    ],
+  ])('requests decide reports a malformed response and decides nothing on %s', async (_, read) => {
+    const invoked: string[] = [];
+    const invoke = vi.fn(async (operationId: string) => {
+      invoked.push(operationId);
+      if (operationId === 'authority.control-change.read') return read;
+      return { kind: 'unknown' };
+    });
+    const result = runtime(connection(invoke));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'rejected',
+        secretOutput: { kind: 'unavailable' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(3);
+    expect(invoked).toEqual(['authority.control-change.read']);
+    expect(JSON.parse(result.stdout.value())).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+  });
+
+  it.each<readonly [string, unknown]>([
+    ['a read the read contract calls refused', { kind: 'unknown' }],
+    ...runtimeRefusals('authority.control-change.read'),
+  ])(
+    'requests decide prints %s at the first read, exits 2 and decides nothing',
+    async (_, read) => {
+      const invoked: string[] = [];
+      const invoke = vi.fn(async (operationId: string) => {
+        invoked.push(operationId);
+        if (operationId === 'authority.control-change.read') return read;
+        return { kind: 'unknown' };
+      });
+      const result = runtime(connection(invoke));
+
+      const code = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.assigned,
+          outcome: 'rejected',
+          secretOutput: { kind: 'unavailable' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
+
+      expect(code).toBe(2);
+      expect(invoked).toEqual(['authority.control-change.read']);
+      expect(JSON.parse(result.stdout.value())).toEqual(failureEnvelope(read));
+    },
+  );
+
+  it.each<readonly [string, unknown]>([
+    ['a read the read contract calls refused', { kind: 'unknown' }],
+    ...runtimeRefusals('authority.control-change.read'),
+  ])(
+    'requests decide prints %s at the second read, exits 2 and decides nothing',
+    async (_, read) => {
+      const invoked: string[] = [];
+      const invoke = answeringSecondRead(invoked, read);
+      const result = runtime(connection(invoke));
+
+      const code = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.assigned,
+          outcome: 'rejected',
+          secretOutput: { kind: 'unavailable' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
+
+      expect(code).toBe(2);
+      expect(invoked).toEqual(['authority.control-change.read', 'authority.control-change.read']);
+      expect(JSON.parse(result.stdout.value())).toEqual(failureEnvelope(read));
+    },
+  );
+
+  it.each([
+    ['a visible read without its request', { kind: 'visible', prompt: null, sameTerms: null }],
+    ['a read without a kind', { request: { id: 'ccr_x' } }],
+    ['a read with a kind the read contract does not declare', { kind: 'withdrawn' }],
+    [
+      'an unknown read with a field the read output does not allow',
+      { kind: 'unknown', id: 'ccr_x' },
+    ],
+    [
+      'an invocation rejection missing its required fields',
+      { kind: 'invocation-rejected', code: 'INPUT_INVALID' },
+    ],
+  ])(
+    'requests decide reports a malformed response and decides nothing on %s at the second read',
+    async (_, read) => {
+      const invoked: string[] = [];
+      const invoke = answeringSecondRead(invoked, read);
+      const result = runtime(connection(invoke));
+
+      const code = await executeCuratedCommand(
+        {
+          kind: 'requests-decide',
+          requestId: requestIds.assigned,
+          outcome: 'rejected',
+          secretOutput: { kind: 'unavailable' },
+          confirmedNoLimit: new Set(),
+        },
+        result.value,
+      );
+
+      expect(code).toBe(3);
+      expect(invoked).toEqual(['authority.control-change.read', 'authority.control-change.read']);
+      expect(JSON.parse(result.stdout.value())).toEqual(
+        failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      );
+    },
+  );
+
+  it('requests decide --accept reveals nothing and exits 2 when begin answers decided, which the begin contract calls refused', async () => {
+    const invoked: string[] = [];
+    const answer = { kind: 'decided', outcome: 'accepted', credentialId: 'cred_assigned' };
+    const invoke = assignedIssuanceInvoke(invoked, async () => ({ kind: 'unknown' }), 'accepted', {
+      begin: answer,
+    });
+    const result = acceptingRuntime(connection(invoke));
+
+    const code = await executeCuratedCommand(
+      {
+        kind: 'requests-decide',
+        requestId: requestIds.assigned,
+        outcome: 'accepted',
+        secretOutput: { kind: 'terminal' },
+        confirmedNoLimit: new Set(),
+      },
+      result.value,
+    );
+
+    expect(code).toBe(2);
+    expect(invoked).not.toContain('authority.decision.accept');
+    expect(invoked).not.toContain('authority.issuance-secret.reveal');
+    expect(JSON.parse(result.stdout.value())).toEqual(failureEnvelope(answer));
+  });
+
   it.each(['already_revealed', 'expired', 'unknown'])(
     'requests decide --accept prints the credential ID and its revoke command when the reveal returns %s',
     async (kind) => {
@@ -2182,6 +2401,33 @@ describe('curated command presentation', () => {
     for (const recoveryCode of codes) {
       expect(result.stderr.value()).toContain(recoveryCode);
       expect(result.stdout.value()).not.toContain(recoveryCode);
+    }
+  });
+
+  it('exits 0 or 2 for each replace kind as identity.recovery-codes.replace declares it', async () => {
+    const codes = Array.from({ length: 8 }, (_, index) => `ABCD-EFGH-JKMN-PQRS-TV${index}X`);
+    const answers: Readonly<Record<string, unknown>> = {
+      'recovery-codes-replaced': { kind: 'recovery-codes-replaced', count: 8, codes, version: 2 },
+      rejected: { kind: 'rejected', reason: 'challenge_expired' },
+      authentication_required: { kind: 'authentication_required' },
+    };
+    const table = identityRecoveryCodesReplaceContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = runtime(
+        connection(async (operationId) =>
+          operationId === 'identity.self.read'
+            ? { kind: 'self', recoveryCodeSet: null }
+            : answers[kind],
+        ),
+      );
+      const exitCode = await executeCuratedCommand(
+        { kind: 'recovery-codes-replace' },
+        result.value,
+      );
+      expect({ kind, exitCode }).toEqual({ kind, exitCode: outcome === 'succeeded' ? 0 : 2 });
     }
   });
 

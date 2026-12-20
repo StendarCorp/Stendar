@@ -5,6 +5,7 @@ import {
   CONTROL_CHANGE_GRANT_REFUSED_WHILE_ACTIVE,
   CONTROL_CHANGE_SAME_TERMS_OPERATION,
 } from '@stendar/control/authority/control-changes';
+import { controlChangeRequestContracts } from '@stendar/control/authority/operations';
 import {
   executeCuratedCommand,
   type CuratedCommand,
@@ -15,6 +16,7 @@ import { isGrantKind } from '../src/integration/curated-same-terms.js';
 import { standingRequestCommand } from '../src/integration/curated-standing-authorizations.js';
 import { matching } from '../../../tests/matchers.js';
 import { requestedByAgent } from './request-requester-fixture.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 
 const requestId = `ccr_${'c'.repeat(32)}`;
 const otherRequestId = `ccr_${'e'.repeat(32)}`;
@@ -110,6 +112,7 @@ const withdrawn = {
 interface Answers {
   readonly preview?: unknown;
   readonly created?: unknown;
+  readonly begun?: unknown;
   readonly accepted?: unknown;
   readonly reread?: unknown;
   readonly withdrawal?: unknown;
@@ -168,7 +171,7 @@ const run = async (command: CuratedCommand, answers: Answers) => {
         if ('withdrawalThrows' in answers) throw answers.withdrawalThrows;
         return answers.withdrawal ?? withdrawn;
       case 'authority.decision.begin':
-        return decisionBegun;
+        return answers.begun ?? decisionBegun;
       case 'authority.decision.accept':
         return answers.accepted ?? decided;
       case 'authority.issuance-secret.reveal':
@@ -361,6 +364,145 @@ describe.each(refusingCases)(
     });
   },
 );
+
+describe.each(grantKindCases)('a create-and-accept command for $kind after begin', (subject) => {
+  const beginTable = controlChangeRequestContracts.begin.resultOutcomes;
+  const beginOutcomes: Readonly<Record<string, string>> =
+    beginTable.kind === 'by-result-kind' ? beginTable.outcomes : {};
+
+  it.each([
+    { kind: 'challenge_limit' },
+    { kind: 'decided', outcome: 'accepted', credentialId: issuedCredentialId },
+    staleAcceptance,
+  ])(
+    'reports a begin answered $kind with the exit the begin contract declares and decides nothing',
+    async (answer) => {
+      const result = await run(subject.command, { begun: answer });
+
+      expect(result.exitCode).toBe(beginOutcomes[answer.kind] === 'succeeded' ? 0 : 2);
+      expect(result.steps).toEqual(['preview', 'create']);
+      expect(JSON.parse(result.stdout)).toEqual(matching.objectContaining({ result: answer }));
+    },
+  );
+
+  it('reports a malformed response when begin answers begun without its challenge', async () => {
+    const result = await run(subject.command, {
+      begun: { kind: 'begun', challengeId: 'challenge-1' },
+    });
+
+    expect(result.exitCode).toBe(3);
+    expect(result.steps).toEqual(['preview', 'create']);
+    expect(JSON.parse(result.stdout)).toEqual(
+      matching.objectContaining({
+        result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+      }),
+    );
+  });
+});
+
+describe.each(grantKindCases)(
+  'a create-and-accept command for $kind on an answer without its kind',
+  (subject) => {
+    it('reports a malformed response and decides nothing when the create answer has no kind', async () => {
+      const result = await run(subject.command, {
+        created: { sameTerms: null, request: pendingRequest },
+      });
+
+      expect(result.exitCode).toBe(3);
+      expect(result.steps).toEqual(['preview', 'create']);
+      expect(JSON.parse(result.stdout)).toEqual(
+        matching.objectContaining({
+          result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        }),
+      );
+    });
+
+    it('reports a malformed response when the acceptance has no kind', async () => {
+      const result = await run(subject.command, {
+        accepted: { outcome: 'accepted', credentialId: issuedCredentialId },
+      });
+
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(
+        matching.objectContaining({
+          result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        }),
+      );
+    });
+  },
+);
+
+describe.each(grantKindCases)(
+  'a create-and-accept command for $kind on a runtime refusal',
+  (subject) => {
+    it.each(runtimeRefusals('authority.control-change.create'))(
+      'prints %s at the create step, exits 2 and decides nothing',
+      async (_, refusal) => {
+        const result = await run(subject.command, { created: refusal });
+
+        expect(result.exitCode).toBe(2);
+        expect(result.steps).toEqual(['preview', 'create']);
+        expect(JSON.parse(result.stdout)).toEqual(matching.objectContaining({ result: refusal }));
+      },
+    );
+
+    it.each(runtimeRefusals('authority.decision.accept'))(
+      'prints %s at the acceptance and exits 2',
+      async (_, refusal) => {
+        const result = await run(subject.command, { accepted: refusal });
+
+        expect(result.exitCode).toBe(2);
+        expect(JSON.parse(result.stdout)).toEqual(matching.objectContaining({ result: refusal }));
+      },
+    );
+  },
+);
+
+describe('credential issue after the acceptance answers', () => {
+  const issue = createAndAcceptCommands.issue_credential.command;
+
+  it('exits 2 with the answer when the runtime refuses the acceptance, as the accept contract declares', async () => {
+    const stale = { kind: 'assignment_stale', reason: 'the request was routed again' };
+    const result = await run(issue, { accepted: stale });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.steps).toEqual(['preview', 'create', 'decide']);
+    expect(JSON.parse(result.stdout)).toEqual(matching.objectContaining({ result: stale }));
+  });
+
+  it.each([
+    ['carries no kind', { outcome: 'accepted', credentialId: issuedCredentialId }],
+    [
+      'is decided with another outcome',
+      { kind: 'decided', outcome: 'rejected', credentialId: issuedCredentialId },
+    ],
+  ])(
+    'reports a malformed response and reveals nothing when the acceptance %s',
+    async (_, accepted) => {
+      const result = await run(issue, { accepted });
+
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(
+        matching.objectContaining({
+          result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        }),
+      );
+    },
+  );
+
+  it('reports a malformed response when a decided acceptance names no credential', async () => {
+    const result = await run(issue, {
+      accepted: { kind: 'decided', outcome: 'accepted', credentialId: null },
+    });
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      matching.objectContaining({
+        result: { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+      }),
+    );
+  });
+});
 
 const [standingSubject] = refusingCases;
 
