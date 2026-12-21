@@ -30,10 +30,12 @@ import {
 } from '../src/integration/secret-input.js';
 import { adviceWords } from './advised-commands.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { matching } from '../../../tests/matchers.js';
 import { renderResult } from '../src/integration/result-view.js';
 import {
   connectionLostAnswer,
   expectOutcomeUnknown,
+  lostAnswerStatement,
   checkWith,
   enrollmentRequest,
   lostEnrollment,
@@ -44,6 +46,11 @@ import {
   type WriteFailure,
 } from './outcome-unknown.js';
 import { markerGate, markerNotice } from '../src/integration/login-passphrase.js';
+import {
+  declineOperationId,
+  withDeclineDispatch,
+  type DeclineDispatch,
+} from './decline-dispatch-world.js';
 import {
   cancelledAnswerText,
   cancelledSecretText,
@@ -3880,3 +3887,235 @@ describe.each(stateChangingConnectionsCommands)(
     );
   },
 );
+
+describe('stendar connections decline through the decline operation', () => {
+  const through = (dispatch: DeclineDispatch) =>
+    world((operationId, values) => dispatch.invoke(operationId, values));
+  const submittedBy = (call: InvokeCall | undefined) => {
+    const identity = identityOf(call);
+    return {
+      idempotencyKey: identity.idempotencyKey,
+      callerRequestId: identity.callerRequestId,
+      requestId: call?.input.requestId,
+    };
+  };
+
+  it('declines the asked request, leads with declined, and exits 0 after one committed change', async () => {
+    await withDeclineDispatch(async (dispatch) => {
+      const asked = await dispatch.createRequest('asked');
+      const scene = through(dispatch);
+
+      const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+      expect(dispatch.declineSubmissions()).toEqual([submittedBy(scene.calls[0])]);
+      const declined = { ...asked, state: 'declined', version: asked.version + 1 };
+      expect(JSON.parse(result.stdout)).toEqual({
+        kind: 'declined',
+        record: { ...requestReference, recordId: asked.requestId },
+        version: { revision: 'record-version.v1', kind: 'record-version', value: 2 },
+        request: declined,
+        replayed: false,
+      });
+      expect(await dispatch.persisted(asked.requestId)).toEqual(declined);
+      expect(await dispatch.declineEvents()).toBe(1);
+      expect(dispatch.requestUpdates()).toBe(1);
+    });
+  });
+
+  it('prints a second decline of a declined request as the not_pending refusal and exits 2 without a second change', async () => {
+    await withDeclineDispatch(async (dispatch) => {
+      const asked = await dispatch.createRequest('asked');
+      const firstScene = through(dispatch);
+      const first = await run({
+        argv: ['connections', 'decline', asked.requestId],
+        scene: firstScene,
+      });
+      expect(first.exitCode).toBe(0);
+      const scene = through(dispatch);
+
+      const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({ kind: 'rejected', reason: 'not_pending' }),
+      );
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+      expect(dispatch.declineSubmissions()).toEqual([
+        submittedBy(firstScene.calls[0]),
+        submittedBy(scene.calls[0]),
+      ]);
+      expect(identityOf(scene.calls[0]).idempotencyKey).not.toBe(
+        identityOf(firstScene.calls[0]).idempotencyKey,
+      );
+      expect(await dispatch.declineEvents()).toBe(1);
+      expect(dispatch.requestUpdates()).toBe(1);
+    });
+  });
+
+  for (const replayed of [false, true]) {
+    it(`reports a decline answer that names another request as malformed, exits 3, and prints neither request, replayed ${String(replayed)}`, async () => {
+      await withDeclineDispatch(async (dispatch) => {
+        const asked = await dispatch.createRequest('asked');
+        const other = await dispatch.createRequest('other');
+        const elsewhere = async (
+          operationId: string,
+          values: Readonly<Record<string, unknown>>,
+        ) => {
+          const answer = await dispatch.invoke(operationId, values);
+          const sent = replayed ? await dispatch.invoke(operationId, values) : answer;
+          return {
+            ...(typeof sent === 'object' ? sent : {}),
+            record: { ...requestReference, recordId: other.requestId },
+            request: { ...other, state: 'declined', version: other.version + 1 },
+          };
+        };
+
+        const scene = world(elsewhere);
+
+        const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
+
+        expect(result.exitCode).toBe(3);
+        expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+        expect(dispatch.declineSubmissions()).toEqual(
+          Array.from({ length: replayed ? 2 : 1 }, () => submittedBy(scene.calls[0])),
+        );
+        expect(JSON.parse(result.stdout)).toEqual(
+          failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+        );
+        expect(result.stderr).toBe('malformed runtime response\n');
+        expect(result.stdout).not.toContain(other.requestId);
+        expect(result.stdout).not.toContain(asked.requestId);
+        expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
+        expect(await dispatch.persisted(other.requestId)).toEqual(other);
+        expect(await dispatch.declineEvents()).toBe(1);
+        expect(dispatch.requestUpdates()).toBe(1);
+      });
+    });
+  }
+
+  it('keeps the disclosure failure when the operation program reports another request, and prints neither request', async () => {
+    let other: { readonly requestId: string } | undefined;
+    await withDeclineDispatch(
+      async (dispatch) => {
+        const asked = await dispatch.createRequest('asked');
+        other = await dispatch.createRequest('other');
+        const scene = through(dispatch);
+
+        const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
+
+        expect(result.exitCode).toBe(2);
+        expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+        expect(dispatch.declineSubmissions()).toEqual([submittedBy(scene.calls[0])]);
+        expect(JSON.parse(result.stdout)).toEqual(
+          failureEnvelope(
+            matching.objectContaining({ kind: 'disclosure-failure', code: 'DISCLOSURE_FAILED' }),
+          ),
+        );
+        expect(result.stderr).toMatch(/^Disclosure failed\. Run: stendar diagnostics show \S+\n$/u);
+        expect(result.stdout).not.toContain(other.requestId);
+        expect(result.stdout).not.toContain(asked.requestId);
+        expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
+        expect(dispatch.requestUpdates()).toBe(1);
+      },
+      {
+        requests: (real) => ({
+          ...real,
+          decline: (input) =>
+            Effect.flatMap(real.decline(input), (answer) =>
+              answer.kind === 'rejected' || other === undefined
+                ? Effect.succeed(answer)
+                : Effect.map(
+                    real.read({ principal: input.principal, requestId: other.requestId }),
+                    (found) => ({ ...answer, request: found ?? answer.request }),
+                  ),
+            ),
+        }),
+      },
+    );
+  });
+
+  it('replays a decline whose answer was lost after the change committed with the same identity, prints declined, and exits 0 after one change', async () => {
+    await withDeclineDispatch(async (dispatch) => {
+      const asked = await dispatch.createRequest('asked');
+      let dropped = 0;
+      const dropFirst = async (operationId: string, values: Readonly<Record<string, unknown>>) => {
+        const answer = await dispatch.invoke(operationId, values);
+        if (dropped > 0) return answer;
+        dropped += 1;
+        throw connectionLostAt(operationId, values);
+      };
+      const scene = world(dropFirst);
+
+      const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        kind: 'declined',
+        record: { recordId: asked.requestId },
+        request: { requestId: asked.requestId, state: 'declined', version: 2 },
+        replayed: true,
+      });
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
+      const [first, second] = scene.calls;
+      expect(second?.identity).toEqual(first?.identity);
+      expect(second?.input).toEqual(first?.input);
+      expect(dispatch.declineSubmissions()).toEqual([submittedBy(first), submittedBy(first)]);
+      expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
+      expect(await dispatch.declineEvents()).toBe(1);
+      expect(dispatch.requestUpdates()).toBe(1);
+    });
+  });
+
+  it('reports a decline lost twice after the change committed as outcome unknown with exit 6, not a refusal, and a replay with the same identity reads the committed decline without a second change', async () => {
+    await withDeclineDispatch(async (dispatch) => {
+      const asked = await dispatch.createRequest('asked');
+      const dropAll = async (operationId: string, values: Readonly<Record<string, unknown>>) => {
+        await dispatch.invoke(operationId, values);
+        throw connectionLostAt(operationId, values);
+      };
+      const scene = world(dropAll);
+
+      const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
+
+      expect(result.exitCode).toBe(6);
+      const idempotencyKey = identityOf(scene.calls[0]).idempotencyKey;
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({
+          kind: 'outcome-unknown',
+          code: connectionLostAnswer.code,
+          operationId: declineOperationId,
+          idempotencyKey,
+          requestId: asked.requestId,
+        }),
+      );
+      expect(result.stderr).toContain(
+        lostAnswerStatement(connectionLostAnswer, declineOperationId),
+      );
+      expect(result.stdout).not.toContain('rejected');
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
+      expect(scene.calls[1]?.input).toEqual(scene.calls[0]?.input);
+      const original = submittedBy(scene.calls[0]);
+      expect(dispatch.declineSubmissions()).toEqual([original, original]);
+      expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
+      expect(await dispatch.declineEvents()).toBe(1);
+      expect(dispatch.requestUpdates()).toBe(1);
+
+      const replay = await dispatch.invoke(declineOperationId, scene.calls[0]?.input);
+
+      expect(replay).toMatchObject({
+        kind: 'accepted',
+        record: { recordId: asked.requestId },
+        request: { requestId: asked.requestId, state: 'declined', version: 2 },
+        replayed: true,
+      });
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
+      expect(dispatch.declineSubmissions()).toEqual([original, original, original]);
+      expect(await dispatch.declineEvents()).toBe(1);
+      expect(dispatch.requestUpdates()).toBe(1);
+    });
+  });
+});
