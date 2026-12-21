@@ -30,6 +30,7 @@
     "check:public-intake": "node scripts/security/check-public-intake.ts",
     "check:agent-reads": "node scripts/security/check-agent-reads.ts",
     "check:unused-code": "node scripts/ci/check-unused-code.ts",
+    "check:clock-checkpoint-owners": "node scripts/ci/clock-checkpoint-owners.ts --report",
     "check:advised-commands": "turbo run build --filter=@stendar/cli... && pnpm --filter @stendar/cli exec vitest run tests/advised-commands.test.ts",
     "check:open-source-readiness": "node scripts/open-source/check-readiness-classifications.ts",
     "check:docs-style": "node scripts/open-source/check-docs-style.ts",

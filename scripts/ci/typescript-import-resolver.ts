@@ -528,7 +528,7 @@ function parseTsconfig(
   return parsed;
 }
 
-function workspaceVirtualRoots(repoRoot: string): Map<string, VirtualWorkspace> {
+export function workspaceVirtualRoots(repoRoot: string): Map<string, VirtualWorkspace> {
   const sourceExport = (packageRoot: string, target: string): string => {
     const match = /^\.\/dist\/(.+?)(\.d\.ts|\.js|\.d\.mts|\.mjs|\.d\.cts|\.cjs)$/.exec(target);
     const stem = match?.[1];
@@ -614,7 +614,7 @@ function resolvedVirtualMapping(
   return virtualMapping(virtualRoots, canonical);
 }
 
-function moduleResolutionHost(repoRoot: string, virtualRoots: VirtualRoots): FileSystemHost {
+export function moduleResolutionHost(repoRoot: string, virtualRoots: VirtualRoots): FileSystemHost {
   const virtualDirectories = new Set<string>();
   for (const virtualRoot of virtualRoots.keys()) {
     let directory = virtualRoot;
@@ -2028,7 +2028,7 @@ function entityNameSegments(entityName: ts.EntityName): string[] {
   return segments;
 }
 
-function unaliasSymbol(symbol: ts.Symbol, checker: ts.TypeChecker): ts.Symbol {
+export function unaliasSymbol(symbol: ts.Symbol, checker: ts.TypeChecker): ts.Symbol {
   const seen = new Set<ts.Symbol>();
   let current = symbol;
   while (current.flags & ts.SymbolFlags.Alias) {

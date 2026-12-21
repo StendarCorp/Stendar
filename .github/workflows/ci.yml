@@ -343,6 +343,12 @@ jobs:
       - name: Check for unused files, exports and dependencies
         run: corepack pnpm check:unused-code
 
+      - name: Report which code seals trusted clock checkpoints
+        run: corepack pnpm check:clock-checkpoint-owners
+
+      - name: Test the trusted clock checkpoint owner report
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/ci/clock-checkpoint-owners.test.ts
+
       - name: Lint workspace
         run: node scripts/ci/select-scope.ts --check lint
 
