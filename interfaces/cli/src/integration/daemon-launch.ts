@@ -39,6 +39,7 @@ import {
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import {
+  processMayRun,
   processRunning,
   signalProcess,
   type RecordedProcess,
@@ -1353,9 +1354,7 @@ const recordedProcessOf = (stored: ReadDaemonRunRecord, host: HostFacts): Record
   }
   const startTime = host.processStartTime(record.pid);
   if (startTime === record.startTimeTicks) return { kind: 'may-run' };
-  if (startTime !== undefined || host.processStartTime(process.pid) !== undefined) {
-    return { kind: 'none' };
-  }
+  if (startTime !== undefined || !processMayRun(record.pid)) return { kind: 'none' };
   return {
     kind: 'unconfirmed',
     detail: `the process table could not show whether daemon process ${String(record.pid)} from the run record still runs`,
