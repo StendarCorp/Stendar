@@ -705,7 +705,7 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
   {
     unitId: 'production-composition-116',
     factId: 'identity.credential-associations',
-    definitionChecksum: '8ee126bfcf5b66bf49a5ad67efc5ad615dd3a03972a2d05d7911dc29e51e8334',
+    definitionChecksum: '0fe0f1b2dc774b67f38815cfc62908c5be7dd4a060f2736916f4e2f68c1be301',
   },
   {
     unitId: 'production-composition-117',

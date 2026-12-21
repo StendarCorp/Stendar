@@ -121,4 +121,18 @@ describe('owner selection proof', () => {
     expect(proofs.observeOwnershipForReport('unresolved')).toBe('kept');
     expect(proofs.matches(proofIn(directory))).toBe(true);
   });
+
+  it('never writes a proof again once one is used, even when a read from before the selection still reports ownership unresolved', () => {
+    const directory = stateDirectory();
+    const proofs = makeOwnerSelectionProofs({ stateDirectory: directory });
+    proofs.observeOwnership('unresolved');
+    const used = proofIn(directory);
+
+    proofs.consume();
+    expect(proofs.observeOwnershipForReport('unresolved')).toBe('kept');
+    proofs.observeOwnership('unresolved');
+
+    expect(existsSync(path.join(directory, OWNER_SELECTION_PROOF_FILE))).toBe(false);
+    expect(proofs.matches(used)).toBe(false);
+  });
 });

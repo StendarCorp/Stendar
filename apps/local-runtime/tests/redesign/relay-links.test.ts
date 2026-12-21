@@ -469,10 +469,11 @@ describe('what the relay sends a link', () => {
 const pairToCode = async (
   links: ReturnType<typeof linksWith>['links'],
   connections: readonly FakeConnection[],
+  grant = ownerGrant('human-1', 'relay.pairing.start'),
 ) => {
   const started = await Effect.runPromise(
     links.startPairing({
-      grant: ownerGrant('human-1', 'fixture.grant'),
+      grant,
       humanId: owner,
       name: PairedPhoneNameSchema.parse('Ada phone'),
     }),
@@ -690,6 +691,30 @@ describe('entering the terminal code on the phone', () => {
     expect(whileProving).toEqual([
       matching.objectContaining({ kind: 'awaiting_code', attemptsLeft: 3 }),
     ]);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('stores the phone with the very decision the pairing started with, so the store rechecks the authority the pairing was admitted on', async () => {
+    const decision = ownerGrant('human-1', 'relay.pairing.start');
+    const stores: unknown[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: (input) =>
+          Effect.sync(() => {
+            stores.push(input.grant);
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections, decision);
+
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(() => {
+      expect(stores).toHaveLength(1);
+    });
+    expect(stores[0]).toBe(decision);
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 

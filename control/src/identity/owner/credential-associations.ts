@@ -23,7 +23,7 @@ const table = CREDENTIAL_ASSOCIATION_TABLE;
 const humansTable = 'stendar_identity_humans';
 const credentialsTable = 'stendar_identity_credentials';
 const canonicalTimestamp = (column: string) =>
-  `(length(${column}) = 24 AND ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z')`;
+  `(length(${column}) = 24 AND ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND substr(${column}, 12, 2) <= '23' AND strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) IS ${column})`;
 const scopeArray = (column: string) =>
   `(json_valid(${column}) AND json_type(${column}) = 'array' AND json_array_length(${column}) BETWEEN 1 AND ${String(CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM)})`;
 const widensScopes = `EXISTS (SELECT 1 FROM json_each(NEW.scopes_json) n WHERE n.value NOT IN (SELECT o.value FROM json_each(OLD.scopes_json) o))`;

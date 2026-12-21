@@ -28,6 +28,8 @@ import type { TransactionContext } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialStart,
+  markTrustedTimeBehind,
+  recordTrustedCheckpoint,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -366,6 +368,43 @@ describe('owner credential associations', () => {
     });
   });
 
+  it("answers an agent with no association in its own view while trusted time is uncertain, writing nothing, and refuses an associated agent's owner view until trusted time returns", async () => {
+    await withAssociations(async (harness) => {
+      await seedCredential(harness, 'cred-agent', { scopes: ['audit:read'] });
+      await seedCredential(harness, 'cred-unassociated', { scopes: ['audit:read'] });
+      const created = await create(harness, { credentialId: 'cred-agent', scopes: ['audit:read'] });
+      if (created.kind !== 'created') throw new Error('expected an association');
+      const representation = makeOwnerCredentialAssociations({
+        resource: harness.resource,
+        access: harness.access,
+        clock: harness.clock,
+        ownerViewOperations: () => ownerView,
+      }).representation;
+      const read = (credentialId: string) =>
+        representation({
+          principal: agentPrincipal(credentialId, ['audit:read']),
+          operationId: 'audit.read',
+          requiredScopes: ['audit:read'],
+        });
+      const audited = async () =>
+        (await harness.query('SELECT COUNT(*) AS count FROM stendar_audit_records'))[0]?.count;
+
+      await markTrustedTimeBehind(harness);
+      const before = await audited();
+      await expect(read('cred-unassociated')).resolves.toBeNull();
+      await expect(read('cred-agent')).rejects.toMatchObject({
+        name: 'CredentialAssociationClockUncertain',
+      });
+      expect(await audited()).toBe(before);
+
+      await recordTrustedCheckpoint(harness);
+      await expect(read('cred-agent')).resolves.toMatchObject({
+        associationId: created.association.associationId,
+      });
+      await expect(read('cred-unassociated')).resolves.toBeNull();
+    });
+  });
+
   it("lets an associated credential page the owner's view of the audit log one record at a time to its end, without its own reads pushing the end away, while each read stays in the owner's view", async () => {
     await withAssociations(async (harness) => {
       await seedCredential(harness, 'cred-agent', { scopes: ['audit:read'] });
@@ -636,7 +675,7 @@ describe('owner credential associations', () => {
     });
   });
 
-  it('keeps the table strictly narrowing, final on revocation, one live association per credential, and every row kept, whoever writes it', async () => {
+  it('keeps the table strictly narrowing to real instants, final on revocation, one live association per credential, and every row kept, whoever writes it', async () => {
     await withAssociations(async (harness) => {
       await seedCredential(harness, 'cred-agent');
       const created = await create(harness, {
@@ -650,6 +689,9 @@ describe('owner credential associations', () => {
         `UPDATE stendar_identity_credential_associations SET expires_at = '${iso(financialStart + 2 * day)}', version = 2 WHERE id = '${id}'`,
         `UPDATE stendar_identity_credential_associations SET access = 'unrestricted', scopes_json = NULL, version = 2 WHERE id = '${id}'`,
         `UPDATE stendar_identity_credential_associations SET scopes_json = '["action:read"]' WHERE id = '${id}'`,
+        `UPDATE stendar_identity_credential_associations SET expires_at = '2026-10-08T24:00:00.000Z', version = 2 WHERE id = '${id}'`,
+        `UPDATE stendar_identity_credential_associations SET expires_at = '2026-09-31T00:00:00.000Z', version = 2 WHERE id = '${id}'`,
+        `UPDATE stendar_identity_credential_associations SET revoked_at = '2026-02-30T00:00:00.000Z', version = 2 WHERE id = '${id}'`,
         `DELETE FROM stendar_identity_credential_associations WHERE id = '${id}'`,
         `INSERT INTO stendar_identity_credential_associations (id, principal_id, credential_kind, credential_ref, access, scopes_json, expires_at, created_at, decision_operation_id, decision_input_digest, version, updated_at) VALUES ('cra_${'0'.repeat(32)}', '${String(enrolledHuman)}', 'agent-credential', 'cred-agent', 'limited', '["action:read"]', '${iso(financialStart + day)}', '${iso(financialStart)}', 'identity.owner.association.create', '${'b'.repeat(64)}', 1, '${iso(financialStart)}')`,
         `INSERT INTO stendar_identity_credential_associations (id, principal_id, credential_kind, credential_ref, access, scopes_json, expires_at, created_at, decision_operation_id, decision_input_digest, version, updated_at) VALUES ('cra_${'1'.repeat(32)}', '${String(enrolledHuman)}', 'agent-credential', 'cred-missing', 'limited', '["action:read"]', '${iso(financialStart + day)}', '${iso(financialStart)}', 'identity.owner.association.create', '${'b'.repeat(64)}', 1, '${iso(financialStart)}')`,

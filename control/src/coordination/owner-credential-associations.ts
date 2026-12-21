@@ -9,7 +9,11 @@ import type { OwnerRepresentationCheck } from '../contracts/assembly.js';
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import type { IdentityPersistenceAccess } from '../identity/assembly.js';
 import { readOwnership } from '../identity/owner/assembly.js';
-import type { CredentialAssociationPosition } from '../identity/owner/credential-associations.js';
+import {
+  AGENT_CREDENTIAL_KIND,
+  readLiveCredentialAssociation,
+  type CredentialAssociationPosition,
+} from '../identity/owner/credential-associations.js';
 import {
   createCredentialAssociation,
   listOwnerCredentialAssociations,
@@ -92,6 +96,21 @@ const inTrustedWrite = <A>(
 export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
   const { access } = dependencies;
   const representation: OwnerRepresentationCheck = async (request) => {
+    if (request.principal.principalKind !== 'agent') return null;
+    const credentialId = request.principal.credentialId;
+    const associated = await Effect.runPromise(
+      dependencies.resource.read((context) =>
+        Effect.sync(
+          () =>
+            readLiveCredentialAssociation(context, {
+              access,
+              credentialKind: AGENT_CREDENTIAL_KIND,
+              credentialRef: credentialId,
+            }) !== null,
+        ),
+      ),
+    );
+    if (!associated) return null;
     const resolved = await Effect.runPromise(
       inTrustedWrite(dependencies, (context, now, appendAudit) => {
         const ownership = readOwnership(context, access);

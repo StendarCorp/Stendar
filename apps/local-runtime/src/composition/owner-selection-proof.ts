@@ -39,6 +39,7 @@ export const makeOwnerSelectionProofs = (input: {
   const files = input.files ?? nodeProofFiles;
   let outstanding: Buffer | undefined;
   let fileCleared = false;
+  let resolved = false;
   const remove = () => {
     outstanding = undefined;
     try {
@@ -56,7 +57,8 @@ export const makeOwnerSelectionProofs = (input: {
     outstanding = Buffer.from(ownerSelectionProofDigest(proof), 'hex');
   };
   const observeOwnership = (ownership: 'unresolved' | 'resolved') => {
-    if (ownership === 'resolved') {
+    if (ownership === 'resolved' || resolved) {
+      resolved = true;
       if (outstanding !== undefined || !fileCleared) remove();
       return;
     }
@@ -76,6 +78,9 @@ export const makeOwnerSelectionProofs = (input: {
       const candidate = Buffer.from(ownerSelectionProofDigest(proof), 'hex');
       return outstanding !== undefined && timingSafeEqual(candidate, outstanding);
     },
-    consume: remove,
+    consume: () => {
+      resolved = true;
+      remove();
+    },
   };
 };
