@@ -8,7 +8,7 @@ import { markdownCode, markdownProse } from '../security/markdown.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange, planCheckNames } from './review-plan.ts';
-import { checkMerges } from './review-refresh.ts';
+import { mainMergeProblem } from './main-refresh.ts';
 
 const repository = 'StendarCorp/Stendar';
 const blockTag = 'stendar-review-assignment';
@@ -1089,7 +1089,7 @@ function checkCommits(cwd: string, record: ReviewRecord): Problem[] {
     const field = `assignments[${index}].refreshOf`;
     if (entry.refreshOf === null || missing(field, entry.refreshOf)) return;
     const { base, head: refreshed } = entry.comparison;
-    if (!succeeds(() => checkMerges(cwd, base, refreshed, entry.refreshOf ?? '')))
+    if (mainMergeProblem(cwd, base, refreshed, entry.refreshOf ?? '') !== undefined)
       problems.push({
         field,
         problem:

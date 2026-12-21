@@ -1,3 +1,7 @@
+import {
+  ownerGrant,
+  recordFixtureOwnerWithMember,
+} from '../../../control/tests/support/owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -147,6 +151,7 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
             ]) {
               access.execute(context, definition.createStatement);
             }
+            recordFixtureOwnerWithMember(resource, context, 'human-1');
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -248,6 +253,7 @@ const claimInput = (
   requestId,
   idempotencyKey,
   callerRequestId: 'caller-request-claim',
+  grant: ownerGrant('human-1', 'fixture.grant'),
   operationContractDigest: claimContractDigest,
 });
 
@@ -422,6 +428,7 @@ describe('connections enrollment claim idempotency', () => {
         idempotencyKey: 'claim-upgraded',
         callerRequestId: 'caller-request-claim',
         operationContractDigest: 'f'.repeat(64),
+        grant: ownerGrant('human-1', 'fixture.grant'),
       };
       expect((await Effect.runPromise(owner.claims.claim(first))).kind).toBe('claimed');
       const before = await writtenFacts(owner);

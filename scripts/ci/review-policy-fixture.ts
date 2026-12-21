@@ -46,7 +46,9 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
   }
 
   write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
-  write(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
+  write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
+  for (const name of ['control', 'docs', 'notes'])
+    write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
   write(
     join(repo, 'scripts/security/policy-root.json'),
     '{"version":1,"protectedPaths":["scripts/security/**"]}',
@@ -56,6 +58,7 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
     JSON.stringify({
       modules: [
         { id: 'docs', roots: ['docs'] },
+        { id: 'notes', roots: ['notes'] },
         { id: 'control', roots: ['control'], moneyPath: true },
         { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts', '.github'] },
       ],
@@ -76,7 +79,7 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
       : 'docs/src/content/docs/reference/demo.md';
   const reviewed = commit(change, 'change', fix ? 'fix(docs): correct the example' : 'change');
   git('switch', '--detach', original);
-  const base = commit('docs/src/content/docs/reference/formatting.md', 'target');
+  const base = commit('notes/formatting.md', 'target');
   git('switch', '--detach', reviewed);
   git('merge', '--no-ff', '-m', 'refresh', base);
   const head = git('rev-parse', 'HEAD');
@@ -348,7 +351,7 @@ fi
     publishEmergency();
   }
 
-  function queue({ advance = false, path = 'docs/src/content/docs/reference/other.md' } = {}) {
+  function queue({ advance = false, path = 'notes/other.md' } = {}) {
     git('switch', '--detach', base);
     const next = advance ? commit(path, 'other') : base;
     git('merge', '--no-ff', '-q', '-m', 'queue', head);

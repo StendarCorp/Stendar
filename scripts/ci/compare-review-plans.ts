@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { mainMergeProblem, refreshCoupling, repositoryWideInput } from './main-refresh.ts';
 import { repositoryImports } from './money-path.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewDiff, reviewGit as git } from './review-git.ts';
@@ -87,10 +88,18 @@ function checkComparison(
     );
 
   const reviewedDelta = { base: reviewed.mergeBase, head: prior.head };
+  const paths = landed.size
+    ? reviewDiff(repo, reviewedDelta, '--name-only').toString('utf8').split('\0').filter(Boolean)
+    : [];
+  if (paths.some((path) => landed.has(path)))
+    throw new ReviewRequired('The net target change overlaps the reviewed paths');
+  const input = repositoryWideInput(landed);
+  if (input) throw new ReviewRequired(`The net target change updates the repository-wide ${input}`);
+  if (!candidate && (prior.head !== current.head || landed.size)) {
+    const problem = mainMergeProblem(repo, current.base, current.head, prior.head);
+    if (problem) throw new ReviewRequired(`The proposed head is not a clean refresh: ${problem}`);
+  }
   if (landed.size) {
-    const paths = reviewDiff(repo, reviewedDelta, '--name-only').toString('utf8').split('\0');
-    if (paths.some((path) => landed.has(path)))
-      throw new ReviewRequired('The net target change overlaps the reviewed paths');
     const targetContext = { reviewed: prior, prospective: current };
     const unavailable = 'The net target change could not be classified in both contexts';
     let classification: ReviewPlan;
@@ -107,8 +116,19 @@ function checkComparison(
       typeof classification.requiresFreshReview !== 'boolean'
     )
       throw new ReviewRequired(unavailable);
-    if (classification.requiresFreshReview)
-      throw new ReviewRequired('The net target change requires fresh review');
+    let coupling: string | undefined;
+    try {
+      coupling = refreshCoupling(repo, targetContext, [...landed], paths);
+    } catch (error) {
+      throw new ReviewRequired(
+        'The net target change could not be checked against the reviewed paths',
+        { cause: error },
+      );
+    }
+    if (coupling)
+      throw new ReviewRequired(
+        `The net target change is coupled to the reviewed change: ${coupling}`,
+      );
   }
   const delta = reviewDiff(repo, { base: mergeBase, head: current.head }, '--raw');
   if (!delta.length || !delta.equals(reviewDiff(repo, reviewedDelta, '--raw'))) {

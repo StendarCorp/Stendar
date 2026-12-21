@@ -10,6 +10,7 @@ import {
   type OperationDispatcher,
   type OperationRegistry,
   type RecordVersionWaitResult,
+  requireGrantEvidence,
 } from '../contracts/assembly.js';
 import {
   DECISION_PROMPT_ENVELOPE_REVISION,
@@ -114,6 +115,7 @@ import {
   DECISION_BEGIN_SHAPES,
   discardSecret,
   type createDecisionOwner,
+  type DecisionAuthority,
 } from './decisions/assembly.js';
 import { STANDING_AUTHORIZATION_REVOKE_OPERATION } from './standing-authorizations/index.js';
 
@@ -1473,19 +1475,18 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
     const { acceptInput } = contracts;
     const decideWith = async (
-      input: z.infer<typeof acceptInput> & {
-        readonly outcome: Parameters<typeof dependencies.decisions.decide>[0]['outcome'];
-      },
+      input: z.infer<typeof acceptInput>,
       context: unknown,
+      authority: DecisionAuthority,
     ) => {
       const result = await Effect.runPromise(
         dependencies.decisions.decide({
+          ...authority,
           principal: context,
           requestId: input.requestId,
           expectedRecordVersion: input.expectedRecordVersion,
           expectedRevisionDigest: input.expectedRevisionDigest,
           expectedAssignmentVersion: input.expectedAssignmentVersion,
-          outcome: input.outcome,
           sessionId: input.sessionId,
           challengeId: input.challengeId,
           challenge: contract.challenge.decode(input.challenge),
@@ -1530,13 +1531,20 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
     const accept = defineOperation({
       contract: contracts.accept,
-      handler: async (input, context) =>
-        decidedAs('accepted', await decideWith({ ...input, outcome: 'accepted' }, context)),
+      handler: async (input, context, grant) =>
+        decidedAs(
+          'accepted',
+          await decideWith(input, context, {
+            outcome: 'accepted',
+            grant: requireGrantEvidence(grant),
+          }),
+        ),
     });
 
     const decline = defineOperation({
       contract: contracts.decline,
-      handler: async (input, context) => decidedAs('rejected', await decideWith(input, context)),
+      handler: async (input, context) =>
+        decidedAs('rejected', await decideWith(input, context, { outcome: input.outcome })),
     });
 
     const retry = defineOperation({
@@ -1605,7 +1613,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
 
   const replaceRoute = defineOperation({
     contract: routesReplaceContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const caller = principal(context);
       if (caller.kind !== 'human-session' || !(await holdsRoutingGrant(caller))) {
         return { kind: 'forbidden' as const };
@@ -1640,6 +1648,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       const signature = decodeBytes(input.signature);
       const result = await Effect.runPromise(
         runRouteChange({
+          grant: requireGrantEvidence(grant),
           routeTransaction: dependencies.sessions.resource,
           access: dependencies.access,
           mutation,
