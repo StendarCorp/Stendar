@@ -53,7 +53,7 @@ function succeeds<T>(read: () => T) {
   }
 }
 
-function checkMerges(cwd: string, base: string, head: string, refreshOf: string) {
+export function checkMerges(cwd: string, base: string, head: string, refreshOf: string) {
   const steps = (
     succeeds(() =>
       reviewGitText(cwd, 'rev-list', '--first-parent', '--parents', `${refreshOf}..${head}`),
