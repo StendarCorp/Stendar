@@ -122,60 +122,146 @@ function programScanner(
     return attribution(type.getProperty(key));
   };
   const exportsCanonical = new Map<ts.Symbol, boolean>();
-  const sourceExportsCanonical = (file: ts.SourceFile): boolean =>
-    canonical?.valueDeclaration?.getSourceFile() === file ||
-    file.statements.some((statement) => {
+  const forwarded = new Map<ts.Symbol, Map<string, boolean>>();
+  const hasExportModifier = (statement: ts.Statement): boolean =>
+    ts.canHaveModifiers(statement) &&
+    (ts.getModifiers(statement) ?? []).some(
+      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+    );
+  const hasDefaultModifier = (statement: ts.Statement): boolean =>
+    ts.canHaveModifiers(statement) &&
+    (ts.getModifiers(statement) ?? []).some(
+      (modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword,
+    );
+  const localExport = (
+    statements: readonly ts.Statement[],
+    name: string,
+  ): 'canonical' | 'other' | undefined => {
+    const decided = (isCanonical: boolean): 'canonical' | 'other' =>
+      isCanonical ? 'canonical' : 'other';
+    for (const statement of statements) {
       if (ts.isExportAssignment(statement)) {
-        return (
-          !statement.isExportEquals &&
-          ts.isIdentifier(statement.expression) &&
-          attribution(checker.getSymbolAtLocation(statement.expression)) === 'canonical'
+        if (statement.isExportEquals || name !== 'default') continue;
+        const expression = withoutWrappers(statement.expression);
+        return decided(
+          ts.isIdentifier(expression) &&
+            attribution(checker.getSymbolAtLocation(expression)) === 'canonical',
         );
       }
-      if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) return false;
-      if (!statement.exportClause) {
-        return (
-          statement.moduleSpecifier !== undefined &&
-          moduleExportsCanonical(checker.getSymbolAtLocation(statement.moduleSpecifier))
-        );
+      if (ts.isExportDeclaration(statement)) {
+        if (statement.isTypeOnly || !statement.exportClause) continue;
+        if (ts.isNamespaceExport(statement.exportClause)) {
+          if (statement.exportClause.name.text === name) return 'other';
+          continue;
+        }
+        for (const specifier of statement.exportClause.elements) {
+          if (specifier.isTypeOnly || specifier.name.text !== name) continue;
+          return decided(attribution(checker.getSymbolAtLocation(specifier.name)) === 'canonical');
+        }
+        continue;
       }
-      return (
-        ts.isNamedExports(statement.exportClause) &&
-        statement.exportClause.elements.some(
-          (specifier) => attribution(checker.getSymbolAtLocation(specifier.name)) === 'canonical',
-        )
-      );
+      if (!hasExportModifier(statement)) continue;
+      if (hasDefaultModifier(statement)) {
+        if (name === 'default') return 'other';
+        continue;
+      }
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (ts.isIdentifier(declaration.name) && declaration.name.text === name) {
+            return decided(canonical?.valueDeclaration === declaration);
+          }
+        }
+        continue;
+      }
+      if (
+        (ts.isFunctionDeclaration(statement) ||
+          ts.isClassDeclaration(statement) ||
+          ts.isEnumDeclaration(statement)) &&
+        statement.name?.text === name
+      ) {
+        return 'other';
+      }
+    }
+    return undefined;
+  };
+  const moduleStatements = (declaration: ts.Declaration): readonly ts.Statement[] | undefined => {
+    if (ts.isSourceFile(declaration)) return declaration.statements;
+    if (
+      ts.isModuleDeclaration(declaration) &&
+      declaration.body &&
+      ts.isModuleBlock(declaration.body)
+    ) {
+      return declaration.body.statements;
+    }
+    return undefined;
+  };
+  const starsForwarding = (statements: readonly ts.Statement[], name: string): ts.Symbol[] => {
+    const sources = statements.flatMap((statement) => {
+      if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) return [];
+      if (statement.exportClause || !statement.moduleSpecifier) return [];
+      const target = checker.getSymbolAtLocation(statement.moduleSpecifier);
+      const exported = target && checker.tryGetMemberInModuleExports(name, target);
+      return target && exported ? [{ target, binding: unaliasSymbol(exported, checker) }] : [];
     });
+    if (new Set(sources.map(({ binding }) => binding)).size !== 1) return [];
+    return sources.filter(({ target }) => forwardsValue(target, name)).map(({ target }) => target);
+  };
+  const forwardsValue = (module: ts.Symbol, name: string): boolean => {
+    let names = forwarded.get(module);
+    if (!names) {
+      names = new Map();
+      forwarded.set(module, names);
+    }
+    const known = names.get(name);
+    if (known !== undefined) return known;
+    names.set(name, false);
+    const result = (module.declarations ?? []).some((declaration) => {
+      const statements = moduleStatements(declaration);
+      if (!statements) return true;
+      const local = localExport(statements, name);
+      if (local !== undefined) return local === 'canonical';
+      return starsForwarding(statements, name).length > 0;
+    });
+    names.set(name, result);
+    return result;
+  };
+  const canonicalExportNames = (module: ts.Symbol): string[] =>
+    checker
+      .getExportsOfModule(module)
+      .filter((exported) => attribution(exported) === 'canonical')
+      .map((exported) => exported.name)
+      .filter((name) => forwardsValue(module, name));
   const moduleExportsCanonical = (module: ts.Symbol | undefined): boolean => {
     if (!module || canonical === undefined) return false;
     let known = exportsCanonical.get(module);
     if (known === undefined) {
       exportsCanonical.set(module, false);
-      known = (module.declarations ?? []).some((declaration) =>
-        ts.isSourceFile(declaration)
-          ? sourceExportsCanonical(declaration)
-          : checker
-              .getExportsOfModule(module)
-              .some((exported) => attribution(exported) === 'canonical'),
-      );
+      known = canonicalExportNames(module).length > 0;
       exportsCanonical.set(module, known);
     }
     return known;
   };
+  const starForwardsCanonical = (statement: ts.ExportDeclaration): boolean => {
+    if (canonical === undefined || !statement.moduleSpecifier) return false;
+    const source = statement.getSourceFile();
+    const current = checker.getSymbolAtLocation(source);
+    const target = checker.getSymbolAtLocation(statement.moduleSpecifier);
+    if (!current || !target) return false;
+    return canonicalExportNames(current).some((name) =>
+      starsForwarding(source.statements, name).includes(target),
+    );
+  };
   const exportedNames = new Set([SEALING_FUNCTION]);
-  for (const file of program.getSourceFiles()) {
-    if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) continue;
-    for (const statement of file.statements) {
-      if (!ts.isExportDeclaration(statement) || !statement.exportClause) continue;
-      if (!ts.isNamedExports(statement.exportClause)) continue;
-      for (const specifier of statement.exportClause.elements) {
-        if (attribution(checker.getSymbolAtLocation(specifier.name)) === 'canonical') {
-          exportedNames.add(specifier.name.text);
-        }
-      }
-    }
+  const sourceModules = program
+    .getSourceFiles()
+    .filter((file) => !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file))
+    .flatMap((file) => {
+      const module = checker.getSymbolAtLocation(file);
+      return module ? [module] : [];
+    });
+  for (const module of sourceModules) {
+    for (const name of canonicalExportNames(module)) exportedNames.add(name);
   }
-  const namespaceHolders = new Map<ts.Symbol, boolean>();
   const isDynamicImport = (node: ts.Node): node is ts.CallExpression =>
     ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
   const importsCanonical = (call: ts.CallExpression): boolean => {
@@ -192,11 +278,11 @@ function programScanner(
     }
     return false;
   };
-  const holdsNamespace = (expression: ts.Expression): boolean => {
-    const target = withoutWrappers(expression);
-    if (isDynamicImport(target)) return awaited(target, expression) && importsCanonical(target);
-    if (!ts.isIdentifier(target)) return false;
-    const symbol = checker.getSymbolAtLocation(target);
+  const initializerOf = (pattern: ts.ObjectBindingPattern): ts.Expression | undefined =>
+    ts.isVariableDeclaration(pattern.parent) ? pattern.parent.initializer : undefined;
+  const namespaceNames = new Set<string>();
+  const namespaceHolders = new Map<ts.Symbol, boolean>();
+  const symbolHoldsNamespace = (symbol: ts.Symbol | undefined): boolean => {
     if (!symbol || typeOnly(symbol)) return false;
     const resolved = unaliasSymbol(symbol, checker);
     let known = namespaceHolders.get(resolved);
@@ -205,13 +291,22 @@ function programScanner(
       const declaration = resolved.valueDeclaration ?? resolved.declarations?.[0];
       if (resolved.flags & ts.SymbolFlags.Module) {
         known = moduleExportsCanonical(resolved);
+      } else if (declaration && ts.isVariableDeclaration(declaration)) {
+        known =
+          ts.isIdentifier(declaration.name) &&
+          declaration.initializer !== undefined &&
+          holdsNamespace(declaration.initializer);
       } else if (
         declaration &&
-        ts.isVariableDeclaration(declaration) &&
-        ts.isIdentifier(declaration.name) &&
-        declaration.initializer
+        ts.isBindingElement(declaration) &&
+        ts.isObjectBindingPattern(declaration.parent) &&
+        !declaration.dotDotDotToken
       ) {
-        known = holdsNamespace(declaration.initializer);
+        const key = nameKey(declaration.propertyName ?? declaration.name);
+        known =
+          key !== null &&
+          namespaceNames.has(key) &&
+          symbolHoldsNamespace(checker.getTypeAtLocation(declaration.parent).getProperty(key));
       } else {
         known = false;
       }
@@ -219,8 +314,38 @@ function programScanner(
     }
     return known;
   };
-  const initializerOf = (pattern: ts.ObjectBindingPattern): ts.Expression | undefined =>
-    ts.isVariableDeclaration(pattern.parent) ? pattern.parent.initializer : undefined;
+  const holdsNamespace = (expression: ts.Expression): boolean => {
+    const target = withoutWrappers(expression);
+    if (isDynamicImport(target)) return awaited(target, expression) && importsCanonical(target);
+    if (ts.isIdentifier(target)) return symbolHoldsNamespace(checker.getSymbolAtLocation(target));
+    if (ts.isPropertyAccessExpression(target)) {
+      return (
+        namespaceNames.has(target.name.text) &&
+        symbolHoldsNamespace(checker.getSymbolAtLocation(target.name))
+      );
+    }
+    if (ts.isElementAccessExpression(target)) {
+      const key = expressionKey(target.argumentExpression);
+      return (
+        key !== null &&
+        namespaceNames.has(key) &&
+        symbolHoldsNamespace(checker.getTypeAtLocation(target.expression).getProperty(key))
+      );
+    }
+    return false;
+  };
+  for (let grown = true; grown; ) {
+    grown = false;
+    namespaceHolders.clear();
+    for (const module of sourceModules) {
+      for (const exported of checker.getExportsOfModule(module)) {
+        if (!namespaceNames.has(exported.name) && symbolHoldsNamespace(exported)) {
+          namespaceNames.add(exported.name);
+          grown = true;
+        }
+      }
+    }
+  }
   const outermostWrapper = (node: ts.Expression): ts.Expression => {
     let current = node;
     while (
@@ -285,9 +410,10 @@ function programScanner(
               specifier,
               `TypeScript cannot resolve ${specifier.getText(file)}, so what it binds was not analysed`,
             );
-          } else if (ts.isExportDeclaration(node) && moduleExportsCanonical(module)) {
-            if (!node.exportClause) found(node, 're-exports it through export *');
-            else if (ts.isNamespaceExport(node.exportClause)) {
+          } else if (ts.isExportDeclaration(node)) {
+            if (!node.exportClause) {
+              if (starForwardsCanonical(node)) found(node, 're-exports it through export *');
+            } else if (ts.isNamespaceExport(node.exportClause) && moduleExportsCanonical(module)) {
               found(node, `re-exports it through export * as ${node.exportClause.name.text}`);
             }
           }
@@ -341,6 +467,18 @@ function programScanner(
           `reads it as the member ${node.name.text}`,
           `TypeScript cannot resolve the member ${node.name.text}`,
         );
+      }
+      if (
+        (ts.isPropertyAccessExpression(node) && namespaceNames.has(node.name.text)) ||
+        (ts.isElementAccessExpression(node) &&
+          namespaceNames.has(expressionKey(node.argumentExpression) ?? ''))
+      ) {
+        if (holdsNamespace(node) && !namespaceUse(node)) {
+          unsupported(
+            node,
+            `the module namespace ${node.getText(file)}, which exports it, leaves analysis here`,
+          );
+        }
       }
       if (ts.isElementAccessExpression(node)) {
         const literal = expressionKey(node.argumentExpression);
@@ -430,33 +568,6 @@ function programScanner(
   };
 }
 
-const emitOnlyOptions: ReadonlySet<string> = new Set([
-  'composite',
-  'configFilePath',
-  'declaration',
-  'declarationDir',
-  'declarationMap',
-  'emitDeclarationOnly',
-  'incremental',
-  'inlineSourceMap',
-  'inlineSources',
-  'noEmit',
-  'noEmitOnError',
-  'outDir',
-  'removeComments',
-  'rootDir',
-  'sourceMap',
-  'tsBuildInfoFile',
-]);
-
-function resolutionContext(options: ts.CompilerOptions): string {
-  return JSON.stringify(
-    Object.entries(options)
-      .filter(([name]) => !emitOnlyOptions.has(name))
-      .sort(([left], [right]) => left.localeCompare(right)),
-  );
-}
-
 function canonicalSymbol(
   program: ts.Program,
   checker: ts.TypeChecker,
@@ -490,7 +601,7 @@ function scanSealingReferences({
   const forbidden = new Map<string, Forbidden>();
   const unsupported = new Map<string, Unsupported>();
   const allowedAt = new Set<string>();
-  const analysed = new Map<string, Set<string>>();
+  const analysed = new Set<string>();
   const scanned: string[] = [];
   const parsedFiles = new Map<string, ts.SourceFile | undefined>();
   let declaration: string | null = null;
@@ -518,9 +629,6 @@ function scanSealingReferences({
       });
       continue;
     }
-    const context = resolutionContext(parsed.options);
-    const analysedIn = (path: string): boolean => analysed.get(path)?.has(context) ?? false;
-    if (parsed.fileNames.map(repositoryPath).every(analysedIn)) continue;
     scanned.push(configuration);
     const compilerHost = ts.createCompilerHost(parsed.options, true);
     compilerHost.fileExists = fileExists;
@@ -555,8 +663,8 @@ function scanSealingReferences({
     for (const rootName of parsed.fileNames) {
       const file = program.getSourceFile(rootName);
       const path = repositoryPath(rootName);
-      if (!file || file.isDeclarationFile || analysedIn(path)) continue;
-      analysed.set(path, (analysed.get(path) ?? new Set()).add(context));
+      if (!file || file.isDeclarationFile) continue;
+      analysed.add(path);
       const where = (node: ts.Node): string => {
         const start = file.getLineAndCharacterOfPosition(node.getStart(file));
         return `${path}:${start.line + 1}:${start.character + 1}`;
