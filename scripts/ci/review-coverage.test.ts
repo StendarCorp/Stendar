@@ -110,8 +110,11 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       path: '.github/workflows/ci.yml',
     });
   }
-  function plan(id: number, base: string, head: string) {
-    write(join(root, 'stendar-review-plan.json'), JSON.stringify(planChange({ repo, base, head })));
+  function plan(id: number, base: string, head: string, change: Record<string, unknown> = {}) {
+    write(
+      join(root, 'stendar-review-plan.json'),
+      JSON.stringify({ ...planChange({ repo, base, head }), ...change }),
+    );
     upload(id, 'stendar-review-plan');
   }
   function ci(id: number, base: string, head: string) {
@@ -806,7 +809,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     `do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision. Run this check again, and if the evidence still cannot be confirmed, check ${run} and the review history by hand before recording anything.`;
   const modes = ['advisory', 'enforced'] as const;
   const waitNext = (head: string) =>
-    `wait for the required checks still running at ${head} to finish, then run this check again for that head. The recorded decision still applies to it, so do not record a new decision or review PR 7 again for this.`;
+    `wait for the required checks still running at ${head} to finish, then run this check again for that head. Its review coverage was confirmed, so do not record a new decision or review PR 7 again for this.`;
   const blockedNext =
     'do not hand off or queue PR 7. Resolve the admission reasons above, then run this check again. They do not show that PR 7 needs a new review decision.';
   const holdNext =
@@ -1113,6 +1116,52 @@ describe('review handoff check', { timeout: 60_000 }, () => {
         `${recorded} Next step: hand off PR 7 at ${head}, and whoever queues it runs this check again just before queueing.`,
       );
       expect(existsSync(decisionFile)).toBe(false);
+    },
+  );
+
+  it.each(modes)(
+    'confirms the review before advising a wait for pending CI in %s mode, so a missing second review comes first',
+    (mode) => {
+      const { observe, publish, writeDecision, api, head } = fixture({ risk: true, mode });
+      writeDecision();
+      publish();
+      setCheck(api, head, 'pending');
+      const result = observe('handoff');
+      expect(expectNotReady(result)).toContain('The second reviewer is still required.');
+      expect(result.summary).not.toContain('admission requirements');
+    },
+  );
+
+  it.each(modes)(
+    'reads the history again before advising a wait for pending CI in %s mode, so a newer decision comes first',
+    (mode) => {
+      const { observe, publish, api, head } = fixture({ mode });
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      publish('afterRead');
+      setCheck(api, head, 'pending');
+      const result = observe('handoff');
+      expectNotReady(
+        result,
+        'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
+      );
+      expect(result.summary).not.toContain('Its review coverage was confirmed');
+    },
+  );
+
+  it.each(modes)(
+    'asks for a recheck, not a new decision, when a CI plan artifact conflicts with the protected replay in %s mode',
+    (mode) => {
+      const { observe, publish, plan, base, head } = fixture({ mode });
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      plan(2, base, head, { conflicting: true });
+      const result = observe('handoff');
+      const run = mode === 'advisory' ? 'decision run 3' : 'the decision run';
+      expect(expectNotReady(result, unreadableNext(run))).toContain(
+        `plan differs from the protected replay for ${base}..${head}`,
+      );
+      expectNoRecordAdvice(result);
     },
   );
 

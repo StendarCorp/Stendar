@@ -484,6 +484,35 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(outcome).not.toContain('Emergency exception for PR 7');
   });
 
+  it('asks for current authorized coverage when an exception has expired by handoff, at the first read and at the last', () => {
+    const expiredNext =
+      'Next step: do not hand off or queue PR 7. The emergency exception that covered it expired, so it no longer has current authorized coverage. Verify the review of the current comparison of PR 7 and record its actual decision with Observe review coverage, or record a new exception if one still qualifies, then run this check again.';
+    const expired = reviewPolicyFixture();
+    expired.enforce('enforced');
+    expired.emergency(
+      {},
+      new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    );
+    const lapsing = reviewPolicyFixture();
+    lapsing.enforce('enforced');
+    const issuedSeconds = Math.floor(Date.now() / 1000) - 4 * 60 * 60 + heldReadMarginSeconds;
+    lapsing.emergency({}, new Date(issuedSeconds * 1000).toISOString().replace('.000Z', 'Z'));
+    const lastRead = lapsing.waitBefore(
+      'actions/artifacts/40/zip',
+      0,
+      issuedSeconds + 4 * 60 * 60 + 1,
+    );
+    for (const outcome of [expired.handoff(), lapsing.handoff()]) {
+      expect(outcome.status).toBe(1);
+      expect(outcome.summary).toContain('four hours after it was issued');
+      expect(outcome.summary).toContain(expiredNext);
+      expect(outcome.stdout).toMatch(/^::error title=Not ready to hand off::/);
+      expect(outcome.stdout).toContain(expiredNext);
+    }
+    expect(lastRead()).toBe(true);
+    expect(lastRead.startedAt()).toHaveLength(1);
+  });
+
   it('carries a review to a later queue base but never an emergency', () => {
     const reviewed = reviewPolicyFixture();
     reviewed.decide('primary-ready');

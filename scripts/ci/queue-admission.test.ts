@@ -238,6 +238,21 @@ describe('merge queue admission', () => {
       'blocked',
     ],
     ['nothing reported the check', { checkRuns: [] }, 'blocked'],
+    [
+      'its pinned run passed and another app is still running a check with its name',
+      {
+        checkRuns: [
+          ...ready.checkRuns,
+          { name: 'Pull request checks', appId: 1, conclusion: null },
+        ],
+      },
+      'waiting',
+    ],
+    [
+      'its pinned run passed and a commit status with its name is pending',
+      { statuses: [...ready.statuses, { context: 'Pull request checks', state: 'pending' }] },
+      'waiting',
+    ],
   ] as const)('says a head can pass by waiting only when %s', (_case, change, kind) => {
     expect(admit(request, { ...ready, ...change })).toMatchObject({
       kind: 'refused',
