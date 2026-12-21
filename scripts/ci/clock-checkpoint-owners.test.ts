@@ -475,6 +475,107 @@ export const everything = Object.values(typed);
     expect(result.summary).toBe('Trusted clock checkpoint owners: clean.');
   });
 
+  it('analyses a file in each program that includes it, even when the compiler options match', () => {
+    const result = check(
+      repository(
+        workspace({
+          'consumer/virtual/tsconfig.json': JSON.stringify({
+            compilerOptions,
+            files: ['virtual.d.ts', '../src/virtual-user.ts'],
+          }),
+          'consumer/virtual/virtual.d.ts': `declare module 'virtual:clock' {
+  export { observedTrustedClockCheckpoint as read } from '@fixture/control/resources';
+}
+`,
+          'consumer/src/virtual-user.ts': `
+import { read } from 'virtual:clock';
+export const forged = read(${reading});
+`,
+        }),
+      ),
+    );
+
+    expect(result.forbidden.map((line) => line.replace(/, which.*$/, ''))).toEqual([
+      'consumer/src/virtual-user.ts:2:10 imports it as read',
+      'consumer/src/virtual-user.ts:3:23 refers to it as read',
+    ]);
+    expect(result.unsupported).toEqual([
+      "consumer/src/virtual-user.ts:2:22 TypeScript cannot resolve 'virtual:clock', so what it binds was not analysed.",
+    ]);
+  });
+
+  it('follows a module namespace through members, destructuring and exported variables', () => {
+    const result = check(
+      repository(
+        workspace({
+          'consumer/src/namespace-star.ts': `export * as clock from '@fixture/control/resources';\n`,
+          'consumer/src/held.ts': `
+import * as resources from '@fixture/control/resources';
+export const held = resources;
+`,
+          'consumer/src/members.ts': `
+import * as star from './namespace-star.js';
+import * as holder from './held.js';
+const kept = star.clock;
+export const pick = (name: string) => star.clock[name as keyof typeof star.clock];
+export const everything = [Object.values(star.clock), Object.values(kept), Object.values(holder.held)];
+export const later = async () => {
+  const { clock } = await import('./namespace-star.js');
+  return Object.values(clock);
+};
+`,
+        }),
+      ),
+    );
+
+    expect(result.forbidden.map((line) => line.replace(/, which.*$/, ''))).toEqual([
+      'consumer/src/namespace-star.ts:1:1 re-exports it through export * as clock',
+    ]);
+    expect(result.unsupported).toEqual([
+      'consumer/src/members.ts:5:39 a computed member reads a module namespace that exports it.',
+      'consumer/src/members.ts:6:42 the module namespace star.clock, which exports it, leaves analysis here.',
+      'consumer/src/members.ts:6:69 the module namespace kept, which exports it, leaves analysis here.',
+      'consumer/src/members.ts:6:90 the module namespace holder.held, which exports it, leaves analysis here.',
+      'consumer/src/members.ts:9:24 the module namespace clock, which exports it, leaves analysis here.',
+    ]);
+  });
+
+  it('follows what export * forwards at run time', () => {
+    const result = check(
+      repository(
+        workspace({
+          'consumer/src/default-barrel.ts': `
+import { observedTrustedClockCheckpoint } from '@fixture/control/resources';
+export default observedTrustedClockCheckpoint;
+`,
+          'consumer/src/star-of-default.ts': `export * from './default-barrel.js';\n`,
+          'consumer/src/other.ts': `export const observedTrustedClockCheckpoint = (value: unknown) => value;\n`,
+          'consumer/src/ambiguous.ts': `
+export * from '@fixture/control/resources';
+export * from './other.js';
+`,
+          'consumer/src/shadow.ts': `
+export * from '@fixture/control/resources';
+export const observedTrustedClockCheckpoint = (value: unknown) => value;
+`,
+          'consumer/src/forwarded-users.ts': `
+import { observedTrustedClockCheckpoint as shadowed } from './shadow.js';
+import * as defaults from './default-barrel.js';
+export const values = [shadowed(1), Object.values(defaults)];
+`,
+        }),
+      ),
+    );
+
+    expect(result.forbidden.map((line) => line.replace(/, which.*$/, ''))).toEqual([
+      'consumer/src/default-barrel.ts:2:10 imports it as observedTrustedClockCheckpoint',
+      'consumer/src/default-barrel.ts:3:16 refers to it as observedTrustedClockCheckpoint',
+    ]);
+    expect(result.unsupported).toEqual([
+      'consumer/src/forwarded-users.ts:4:51 the module namespace defaults, which exports it, leaves analysis here.',
+    ]);
+  });
+
   it('passes a workspace where only the owner seals a checkpoint', () => {
     const result = check(repository(workspace(acceptedFixtures)));
 
