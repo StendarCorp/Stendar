@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { describeAuthorization } from './emergency-review.ts';
 import {
+  compareExceptions,
   NoEmergency,
   observeEmergency,
   readLiveComparison,
@@ -10,6 +11,7 @@ import {
   verifyEmergency,
   type EmergencyObservation,
   type EvidenceTime,
+  type ListedException,
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
@@ -20,6 +22,7 @@ import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
   compareRecords,
+  knownConclusion,
   UnavailableEvidence,
   type Candidate,
   type ReviewRecord,
@@ -73,15 +76,8 @@ export type JudgedState = {
   readonly merged: boolean;
   readonly main: string | undefined;
   readonly record: ReviewRecord | undefined;
-  readonly emergency: Exception | undefined;
+  readonly emergency: ListedException | undefined;
 };
-
-type Exception = { readonly id: number; readonly sequence: number };
-
-const exceptionRun = (exception: Exception | undefined) =>
-  exception === undefined
-    ? 'no exception'
-    : `exception run ${exception.id} (run number ${exception.sequence})`;
 
 export function confirmJudged(
   judged: JudgedState,
@@ -107,27 +103,21 @@ export function confirmJudged(
       'Review decision changed during comparison. A new decision, including a hold, needs a new judgment',
     );
   if (authorization === undefined) return;
-  const was = judged.emergency;
-  const listed = current.emergency;
-  if (was !== undefined && listed !== undefined && listed.sequence > was.sequence)
+  const was = judged.emergency?.id === authorization.run ? judged.emergency : undefined;
+  const exception = compareExceptions(was, current.emergency);
+  if (exception.kind === 'later')
     throw new JudgmentStop('changed', 'Emergency exception changed during comparison');
-  if (
-    was === undefined ||
-    was.id !== authorization.run ||
-    listed === undefined ||
-    listed.sequence !== was.sequence ||
-    listed.id !== was.id
-  )
+  if (exception.kind === 'unconfirmed')
     throw new JudgmentStop(
       'unconfirmed',
-      `Emergency exception history ${again}: it lists ${exceptionRun(listed)} where it listed ${exceptionRun(was)}`,
+      `Emergency exception history ${again}: ${exception.fact}`,
     );
   requireUnexpired(authorization, now);
 }
 
-function latestException(repo: string, pullRequest: number) {
+function latestException(repo: string, pullRequest: number, openedAt: string) {
   try {
-    return observeEmergency(repo, pullRequest);
+    return observeEmergency(repo, pullRequest, openedAt);
   } catch (error) {
     if (error instanceof NoEmergency) return undefined;
     throw error;
@@ -175,7 +165,7 @@ export type Evaluation = {
   readonly actor: string;
   readonly coverage: string;
   readonly authorization: EmergencyAuthorization | undefined;
-  readonly exception: Exception | undefined;
+  readonly exception: ListedException | undefined;
 };
 
 function evaluate(
@@ -236,7 +226,7 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
       context,
       live,
       confirmed(() => observedRecord(repo, pullRequest, openedAt)),
-      () => observeEmergency(repo, pullRequest),
+      () => observeEmergency(repo, pullRequest, openedAt),
     ),
   );
   const judged = first.evidence;
@@ -252,7 +242,14 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
-    const listed = authorization ? confirmed(() => latestException(repo, pullRequest)) : undefined;
+    const listed = authorization
+      ? confirmed(() => {
+          const now = latestException(repo, pullRequest, openedAt);
+          if (now !== undefined && now.id !== authorization.run)
+            knownConclusion(now.run, 'Emergency exception history', now.id);
+          return now;
+        })
+      : undefined;
     const current: JudgedState = {
       head: now.head,
       merged: now.merged,
@@ -261,7 +258,7 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
       emergency: listed && { id: listed.id, sequence: listed.sequence },
     };
     const observe = () => {
-      if (!authorization) return observeEmergency(repo, pullRequest);
+      if (!authorization) return observeEmergency(repo, pullRequest, openedAt);
       if (!listed)
         throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
       return listed;

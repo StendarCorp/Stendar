@@ -9,10 +9,15 @@ import {
   utcInstant,
   type EmergencyAuthorization,
 } from './emergency-review.ts';
-import { githubJson, readArtifact } from './review-artifacts.ts';
+import { githubJson, githubPages, readArtifact } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
-import { incompleteRunFields, UnavailableEvidence, UnconfirmedHistory } from './review-run.ts';
+import {
+  incompleteRunFields,
+  knownConclusion,
+  newestRunSinceOpened,
+  UnavailableEvidence,
+} from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const history = (repo: string) =>
@@ -20,40 +25,69 @@ const history = (repo: string) =>
 
 export class NoEmergency extends Error {}
 
-export function newestEmergencyRun(repo: string, pullRequest: number): unknown {
-  const runs = fieldOf(githubJson(history(repo)), 'workflow_runs');
-  if (!Array.isArray(runs))
-    throw new UnconfirmedHistory('Could not read emergency exception history');
-  const matching: unknown[] = runs.filter(
-    (run: unknown) => fieldOf(run, 'display_title') === emergencyTitle(pullRequest),
-  );
-  const numbers = matching.map((run) => fieldOf(run, 'run_number'));
-  if (
-    !numbers.every(
-      (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0,
-    ) ||
-    new Set(numbers).size !== numbers.length
-  )
-    throw new UnconfirmedHistory('Ambiguous emergency exception history');
-  const [run] = matching.toSorted(
-    (a, b) => Number(fieldOf(b, 'run_number')) - Number(fieldOf(a, 'run_number')),
-  );
-  if (!run) throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
-  return run;
+export type ListedException = { readonly id: number; readonly sequence: number };
+
+export type EmergencyObservation = ListedException & { readonly run: unknown };
+
+const listedAs = (exception: ListedException | undefined) =>
+  exception === undefined
+    ? 'no exception'
+    : `exception run ${exception.id} (run number ${exception.sequence})`;
+
+export type ExceptionChange<Listed extends ListedException> =
+  | { readonly kind: 'unchanged'; readonly now: Listed }
+  | { readonly kind: 'later'; readonly now: Listed }
+  | { readonly kind: 'unconfirmed'; readonly fact: string };
+
+export function compareExceptions<Listed extends ListedException>(
+  read: ListedException | undefined,
+  now: Listed | undefined,
+): ExceptionChange<Listed> {
+  if (read !== undefined && now !== undefined) {
+    if (now.id === read.id && now.sequence === read.sequence) return { kind: 'unchanged', now };
+    if (now.id !== read.id && now.sequence > read.sequence) return { kind: 'later', now };
+  }
+  return {
+    kind: 'unconfirmed',
+    fact: `it lists ${listedAs(now)} where it listed ${listedAs(read)}`,
+  };
 }
 
-export type EmergencyObservation = {
-  readonly run: unknown;
-  readonly id: number;
-  readonly sequence: number;
-};
+export function observeEmergency(
+  repo: string,
+  pullRequest: number,
+  openedAt: string,
+): EmergencyObservation {
+  const newest = newestRunSinceOpened(
+    githubPages(history(repo)),
+    { name: 'Emergency exception history', title: emergencyTitle(pullRequest) },
+    pullRequest,
+    openedAt,
+  );
+  if (newest === undefined)
+    throw new NoEmergency(`No emergency exception is recorded for PR ${pullRequest}`);
+  return { run: newest.row, id: newest.id, sequence: newest.sequence };
+}
 
-export function observeEmergency(repo: string, pullRequest: number): EmergencyObservation {
-  const run = newestEmergencyRun(repo, pullRequest);
-  const id = fieldOf(run, 'id');
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)
-    throw new UnconfirmedHistory('Emergency exception history lists a run without a valid id');
-  return { run, id, sequence: Number(fieldOf(run, 'run_number')) };
+const runFacts = {
+  run_number: (run: unknown) => fieldOf(run, 'run_number'),
+  run_attempt: (run: unknown) => fieldOf(run, 'run_attempt'),
+  status: (run: unknown) => fieldOf(run, 'status'),
+  conclusion: (run: unknown) => fieldOf(run, 'conclusion'),
+  head_sha: (run: unknown) => fieldOf(run, 'head_sha'),
+  head_branch: (run: unknown) => fieldOf(run, 'head_branch'),
+  path: (run: unknown) => fieldOf(run, 'path'),
+  event: (run: unknown) => fieldOf(run, 'event'),
+  actor: (run: unknown) => fieldOf(fieldOf(run, 'actor'), 'login'),
+  repository: (run: unknown) => fieldOf(fieldOf(run, 'repository'), 'full_name'),
+  head_repository: (run: unknown) => fieldOf(fieldOf(run, 'head_repository'), 'full_name'),
+  created_at: (run: unknown) => utcInstant(fieldOf(run, 'created_at')),
+} as const;
+
+export function differingRunFacts(read: unknown, now: unknown): readonly string[] {
+  return Object.entries(runFacts)
+    .filter(([, fact]) => !Object.is(fact(read), fact(now)))
+    .map(([name]) => name);
 }
 
 export function gitSucceeds(cwd: string, ...args: string[]) {
@@ -82,10 +116,10 @@ export function verifyEmergency(input: {
   readonly pullRequest: number;
   readonly policy: string;
   readonly cwd: string;
-  readonly observed?: EmergencyObservation;
+  readonly observed: EmergencyObservation;
 }): EmergencyAuthorization {
   const { repo, pullRequest, policy, cwd, observed } = input;
-  const run = observed ? observed.run : newestEmergencyRun(repo, pullRequest);
+  const { run } = observed;
   const incomplete = [
     ...incompleteRunFields(run),
     ...(typeof fieldOf(run, 'head_branch') === 'string' && fieldOf(run, 'head_branch') !== ''
@@ -112,11 +146,12 @@ export function verifyEmergency(input: {
     throw new Error(
       `Emergency run ${String(id)} ran from ${String(branch)}, not refs/heads/main. Only a run on main can record an exception, even with an identical workflow`,
     );
+  const conclusion = knownConclusion(run, 'Emergency exception history', id);
   if (fieldOf(run, 'status') !== 'completed')
     throw new UnavailableEvidence(
       `Emergency run ${String(id)} did not complete successfully: it has not finished`,
     );
-  if (fieldOf(run, 'conclusion') !== 'success')
+  if (conclusion !== 'success')
     throw new Error(`Emergency run ${String(id)} did not complete successfully`);
   if (fieldOf(run, 'run_attempt') !== 1)
     throw new Error(
