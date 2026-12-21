@@ -74,14 +74,18 @@ describe.each(assignmentForms)('sanitizeErrorText on a $form assignment', ({ lin
   });
 });
 
-const assertProperty = <Values>(property: fc.IProperty<Values>, runs?: number): void => {
-  fc.assert(
-    property,
-    propertyRunParameters(
+const assertProperty = <Values>(
+  property: fc.IProperty<Values>,
+  runs?: number,
+  examples: readonly Values[] = [],
+): void => {
+  fc.assert(property, {
+    ...propertyRunParameters(
       process.env[SEED_SETTING],
       runs === undefined ? undefined : { seeded: runs, random: runs },
     ),
-  );
+    examples: [...examples],
+  });
 };
 
 const plantedLeaf = 'planted-leaf-7';
@@ -231,7 +235,17 @@ describe('sanitizeErrorText on any unquoted value', () => {
           );
         },
       ),
+      undefined,
+      [
+        ['token', ':'],
+        ['seedPhrase', '::`x'],
+      ],
     );
+  });
+
+  it('reads a colon glued to the equals sign as part of the operator and removes the word after it', () => {
+    expect(sanitizeErrorText('token=: next1')).toBe('token=[REDACTED] [REDACTED]');
+    expect(sanitizeErrorText('passphrase=: next1')).toBe('passphrase=: [REDACTED]');
   });
 
   it('leaves a value that is only the two slashes that open a comment', () => {
