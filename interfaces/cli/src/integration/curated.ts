@@ -115,9 +115,9 @@ import {
   stopRecordedDaemon,
   unlockRecordedDaemon,
   type StartLockReleaseFailed,
-  type RunStateAfterRelock,
   type StartLockUnavailable,
 } from './daemon-launch.js';
+import { unlockFailedStopped } from './unlock-failure.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
 import { describeMountRefusal, hostFactsOf, windowsMountedLocations } from './host-platform.js';
@@ -969,23 +969,6 @@ const runningUnlocked =
 const unlockFailedRelocked =
   'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
 
-const unlockFailedStopped = (
-  failed: {
-    readonly relockDetail: string;
-    readonly nothingRuns: boolean;
-  } & RunStateAfterRelock,
-): string => {
-  const failure = `The daemon did not unlock, and it did not start locked again: ${failed.relockDetail}`;
-  if (failed.nothingRuns) {
-    return `${failure}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`;
-  }
-  const checked =
-    failed.runState === 'unknown'
-      ? `checking for one failed: ${failed.runStateDetail}`
-      : `run state: ${failed.runState}`;
-  return `${failure}\nStendar could not confirm that no daemon process runs (${checked}). Run \`stendar doctor\` for the next step.`;
-};
-
 const unlockNotResponding =
   'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
 
@@ -1831,6 +1814,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             confirm: false,
             automation: false,
           }),
+          ...(runtime.spawnRelockedDaemon === undefined
+            ? {}
+            : { dependencies: { spawnLockedDaemon: runtime.spawnRelockedDaemon } }),
         }),
       );
       switch (result.kind) {
