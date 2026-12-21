@@ -1050,14 +1050,26 @@ describe('review handoff check', { timeout: 60_000 }, () => {
   });
 
   it.each(modes)(
-    'refuses a decision whose CI run plans another comparison in %s mode, without calling it missing or stale',
+    'asks for a new decision when the recorded decision names a CI run that plans another comparison in %s mode',
     (mode) => {
       const { observe, publish, writeDecision } = fixture({ mode });
       writeDecision({ prRun: 1 });
       publish();
-      const result = observe('handoff');
-      expect(expectNotReady(result, otherNext)).toContain(
+      expect(expectNotReady(observe('handoff'))).toContain(
         'The current PR plan does not cover the requested base and head.',
+      );
+    },
+  );
+
+  it.each(modes)(
+    'gives a cause it does not recognize its own step in %s mode, never asking for a new decision',
+    (mode) => {
+      const { observe, publish, writeDecision } = fixture({ mode });
+      writeDecision();
+      publish();
+      const result = observe('handoff', { GITHUB_REF: 'refs/heads/feature' });
+      expect(expectNotReady(result, otherNext)).toContain(
+        'Not ready to hand off: The decision must match the requested PR head and protected main.',
       );
       expectNoRecordAdvice(result);
     },
