@@ -1,4 +1,5 @@
 import type { RelayTransport } from '../../src/adapters/relay-websocket.js';
+import type { OwnerSelectionProofFiles } from '../../src/composition/owner-selection-proof.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import {
@@ -464,6 +465,7 @@ export const startInProcessDaemon = async (input: {
   };
   readonly verificationTransports?: ReadonlyMap<string, ProviderHttpTransport>;
   readonly relayTransport?: RelayTransport;
+  readonly ownerSelectionProofFiles?: OwnerSelectionProofFiles;
   readonly messagingTransport?: ProviderHttpTransport;
   readonly admission?: AdmissionTiming;
 }): Promise<InProcessDaemon> => {
@@ -510,6 +512,9 @@ export const startInProcessDaemon = async (input: {
         additionalSnapshotEntries: verificationLineageSnapshotEntries(input.lineagePosture),
         ...(input.controlledTime === undefined ? {} : { clock: input.controlledTime.readings }),
         ...(input.relayTransport === undefined ? {} : { relayTransport: input.relayTransport }),
+        ...(input.ownerSelectionProofFiles === undefined
+          ? {}
+          : { ownerSelectionProofFiles: input.ownerSelectionProofFiles }),
         ...(input.messagingTransport === undefined
           ? {}
           : { messagingTransport: fixedTransport(input.messagingTransport) }),

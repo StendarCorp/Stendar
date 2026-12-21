@@ -65,7 +65,10 @@ import {
 } from '../../src/composition/identity-governance-operations.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
-import { ownerDecidesEveryGrant } from '../../../../control/tests/support/owner-decision.js';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+} from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -221,6 +224,7 @@ const withSurface = async <A>(
               access,
               human: { id: humanId('human-1'), displayName: 'Avery', createdAt: issuedAt },
             });
+            recordFixtureOwner(context, { access, ownerId: humanId('human-1') });
           }),
         );
         const admission = yield* acquireAuthenticationAdmissionController();

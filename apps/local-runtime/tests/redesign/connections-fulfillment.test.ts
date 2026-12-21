@@ -1,3 +1,7 @@
+import {
+  ownerGrant,
+  recordFixtureOwnerWithMember,
+} from '../../../../control/tests/support/owner-decision.js';
 import { createHash, generateKeyPairSync, verify, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -291,6 +295,7 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
             ]) {
               access.execute(context, entry.createStatement);
             }
+            recordFixtureOwnerWithMember(resource, context, 'human-1');
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -432,6 +437,7 @@ const claimRequest = async (
 ): Promise<string> => {
   const result = await Effect.runPromise(
     owner.claims.claim({
+      grant: ownerGrant('human-1', 'fixture.grant'),
       principal,
       requestId,
       idempotencyKey: nextKey('claim'),
@@ -446,6 +452,7 @@ const claimRequest = async (
 const fulfillInput = (
   input: Partial<FulfillInput> & Pick<FulfillInput, 'requestId' | 'claimId' | 'privateKeyPem'>,
 ): FulfillInput => ({
+  grant: ownerGrant('human-1', 'fixture.grant'),
   principal: human,
   keyName,
   idempotencyKey: 'fulfill-1',

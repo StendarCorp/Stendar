@@ -44,7 +44,12 @@ import {
   type SqliteTestDatabase,
 } from '../../../control/tests/support/sqlite-test-database.js';
 import { matching } from '../../../tests/matchers.js';
-import { ownerDecidesEveryGrant } from '../../../control/tests/support/owner-decision.js';
+import { humanId } from '@stendar/control/identity';
+import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+} from '../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const workspaceId = 'default';
@@ -88,7 +93,7 @@ const agent = (principalId: string, scopes: readonly string[] = [requestScope]) 
   });
 
 const humanA = human('human-1', sessionSentinel);
-const humanB = human('human-2', 'session-other-9c1d');
+const ownerElsewhere = human('human-1', 'session-other-9c1d');
 const agentA = agent('agent-a');
 const agentB = agent('agent-b');
 const unscopedAgent = agent('agent-unscoped', []);
@@ -157,6 +162,7 @@ const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess =
 
 const withHarness = async <A>(
   operation: (harness: Harness) => Promise<A>,
+  owner = 'human-1',
   options: { readonly requests?: (real: EnrollmentRequests) => EnrollmentRequests } = {},
 ): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-request-operations-'));
@@ -172,9 +178,18 @@ const withHarness = async <A>(
             for (const definition of [
               ...CONNECTIONS_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
+              ...IDENTITY_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
+            for (const member of new Set(['human-1', 'human-2', owner])) {
+              access.execute(
+                context,
+                "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES (?, 'Avery', 'active', 1, '2026-09-23T00:00:00.000Z')",
+                [member],
+              );
+            }
+            recordFixtureOwner(context, { access, ownerId: humanId(owner) });
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -877,7 +892,7 @@ describe('connections enrollment request and claim operations', () => {
     });
   });
 
-  it('passes already_claimed through unchanged when another human session claims an actively claimed request', async () => {
+  it('passes already_claimed through unchanged when another session of the owner claims an actively claimed request', async () => {
     await withHarness(async (harness) => {
       const request = await createRequest(harness, agentA, 'contested-1');
       outputOf(
@@ -890,7 +905,7 @@ describe('connections enrollment request and claim operations', () => {
       expect(
         outputOf(
           await harness.invoke(
-            humanB,
+            ownerElsewhere,
             operationIds.claim,
             decisionInput('claim-b', request.requestId),
           ),
@@ -1173,60 +1188,63 @@ describe('connections enrollment request and claim operations', () => {
   });
 
   it('ends a page early when its requests would exceed the output bound and continues it with a cursor', async () => {
-    await withHarness(async (harness) => {
-      const largeWorkspace = `w${'2'.repeat(127)}`;
-      const largeHuman = human(`h${'1'.repeat(127)}`, 'session-large-4b2e', largeWorkspace);
-      const targetConnectionId = `con_${'c'.repeat(32)}`;
-      await insertConnection(harness, {
-        connectionId: targetConnectionId,
-        workspaceId: largeWorkspace,
-        connectorId: longConnectorId,
-      });
-      const created: string[] = [];
-      for (let index = 0; index < 50; index += 1) {
-        const requestId = CreatedRequestSchema.parse(
+    await withHarness(
+      async (harness) => {
+        const largeWorkspace = `w${'2'.repeat(127)}`;
+        const largeHuman = human(`h${'1'.repeat(127)}`, 'session-large-4b2e', largeWorkspace);
+        const targetConnectionId = `con_${'c'.repeat(32)}`;
+        await insertConnection(harness, {
+          connectionId: targetConnectionId,
+          workspaceId: largeWorkspace,
+          connectorId: longConnectorId,
+        });
+        const created: string[] = [];
+        for (let index = 0; index < 50; index += 1) {
+          const requestId = CreatedRequestSchema.parse(
+            outputOf(
+              await harness.invoke(
+                largeHuman,
+                operationIds.create,
+                createInput(`large-${index}`, {
+                  kind: 'credential_replacement',
+                  connectorId: longConnectorId,
+                  targetConnectionId,
+                  label: '\u0001'.repeat(80),
+                }),
+              ),
+            ),
+          ).request.requestId;
           outputOf(
             await harness.invoke(
               largeHuman,
-              operationIds.create,
-              createInput(`large-${index}`, {
-                kind: 'credential_replacement',
-                connectorId: longConnectorId,
-                targetConnectionId,
-                label: '\u0001'.repeat(80),
-              }),
+              operationIds.claim,
+              decisionInput(`large-claim-${index}`, requestId),
             ),
-          ),
-        ).request.requestId;
-        outputOf(
-          await harness.invoke(
-            largeHuman,
-            operationIds.claim,
-            decisionInput(`large-claim-${index}`, requestId),
-          ),
-        );
-        created.push(requestId);
-      }
-      const listed: string[] = [];
-      let cursor: string | undefined;
-      let pages = 0;
-      do {
-        const page = ListedSchema.parse(
-          outputOf(
-            await harness.invoke(
-              largeHuman,
-              operationIds.list,
-              cursor === undefined ? {} : { cursor },
+          );
+          created.push(requestId);
+        }
+        const listed: string[] = [];
+        let cursor: string | undefined;
+        let pages = 0;
+        do {
+          const page = ListedSchema.parse(
+            outputOf(
+              await harness.invoke(
+                largeHuman,
+                operationIds.list,
+                cursor === undefined ? {} : { cursor },
+              ),
             ),
-          ),
-        );
-        pages += 1;
-        listed.push(...page.items.map((item) => item.requestId));
-        cursor = page.nextCursor ?? undefined;
-      } while (cursor !== undefined);
-      expect(pages).toBeGreaterThan(1);
-      expect(listed.sort()).toEqual([...created].sort());
-    });
+          );
+          pages += 1;
+          listed.push(...page.items.map((item) => item.requestId));
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor !== undefined);
+        expect(pages).toBeGreaterThan(1);
+        expect(listed.sort()).toEqual([...created].sort());
+      },
+      `h${'1'.repeat(127)}`,
+    );
   });
 });
 
@@ -1310,6 +1328,7 @@ describe('connections decline answers at the operation boundary', () => {
             );
             expect(declines).toHaveLength(1);
           },
+          'human-1',
           { requests: substitutingDecline(substitute) },
         );
       });
@@ -1416,6 +1435,7 @@ describe('connections decline answers at the operation boundary', () => {
             );
             expect(declines).toHaveLength(1);
           },
+          'human-1',
           { requests: substitutingDecline(substitute) },
         );
       });

@@ -46,7 +46,9 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
   }
 
   write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
-  write(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
+  write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
+  for (const name of ['control', 'docs', 'notes'])
+    write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
   write(
     join(repo, 'scripts/security/policy-root.json'),
     '{"version":1,"protectedPaths":["scripts/security/**"]}',
@@ -56,6 +58,7 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
     JSON.stringify({
       modules: [
         { id: 'docs', roots: ['docs'] },
+        { id: 'notes', roots: ['notes'] },
         { id: 'control', roots: ['control'], moneyPath: true },
         { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts', '.github'] },
       ],
@@ -76,7 +79,7 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
       : 'docs/src/content/docs/reference/demo.md';
   const reviewed = commit(change, 'change', fix ? 'fix(docs): correct the example' : 'change');
   git('switch', '--detach', original);
-  const base = commit('docs/src/content/docs/reference/formatting.md', 'target');
+  const base = commit('notes/formatting.md', 'target');
   git('switch', '--detach', reviewed);
   git('merge', '--no-ff', '-m', 'refresh', base);
   const head = git('rev-parse', 'HEAD');
@@ -100,14 +103,16 @@ cat "$path.response" || exit 1
 if [ -f "$path.next.response" ]; then
   mv "$path.next.response" "$path.response"
   if [ -f "$path.later.response" ]; then mv "$path.later.response" "$path.next.response"; fi
+  if [ -f "$path.last.response" ]; then mv "$path.last.response" "$path.later.response"; fi
 fi
 `,
     { mode: 0o700 },
   );
   function later(path: string, ...responses: readonly unknown[]) {
-    const [next, after] = responses;
+    const [next, after, last] = responses;
     write(join(root, path + '.next.response'), JSON.stringify(next));
     if (responses.length > 1) write(join(root, path + '.later.response'), JSON.stringify(after));
+    if (responses.length > 2) write(join(root, path + '.last.response'), JSON.stringify(last));
   }
   function waitBefore(path: string, ...untilSeconds: readonly number[]) {
     const latest = Math.floor(Date.now() / 1000) + githubReadTimeoutMs / 1000 - 5;
@@ -207,7 +212,7 @@ fi
   }
   requiredCheck('success');
   api(pilotHistory, { total_count: 0, workflow_runs: [] });
-  api(emergencyHistory, { workflow_runs: [] });
+  api(emergencyHistory, { total_count: 0, workflow_runs: [] });
 
   function decide(
     verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency',
@@ -286,7 +291,10 @@ fi
     api(`actions/runs/${id}`, {
       ...run,
       id,
+      run_number: id,
+      event: 'workflow_dispatch',
       path: '.github/workflows/emergency-review.yml',
+      head_branch: 'main',
       head_sha: base,
       created_at: createdAt,
     });
@@ -319,6 +327,7 @@ fi
   function publishEmergency(runChanges: Record<string, unknown> = {}, id = 40) {
     const recorded = authorization();
     api(emergencyHistory, {
+      total_count: 1,
       workflow_runs: [
         {
           ...run,
@@ -342,7 +351,7 @@ fi
     publishEmergency();
   }
 
-  function queue({ advance = false, path = 'docs/src/content/docs/reference/other.md' } = {}) {
+  function queue({ advance = false, path = 'notes/other.md' } = {}) {
     git('switch', '--detach', base);
     const next = advance ? commit(path, 'other') : base;
     git('merge', '--no-ff', '-q', '-m', 'queue', head);
