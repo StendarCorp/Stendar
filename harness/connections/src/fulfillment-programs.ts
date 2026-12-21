@@ -1,3 +1,8 @@
+import type { OperationGrantEvidence } from '@stendar/control/contracts';
+import {
+  confirmGrantInTransaction,
+  OwnerGrantWithdrawn,
+} from '@stendar/control/identity/owner/assembly';
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { Effect } from 'effect';
 import type { ConnectorDefinition } from '@stendar/control/connectors';
@@ -61,6 +66,7 @@ import { markSecretEffectAbandoned, markSecretEffectApplied } from './secret-eff
 type FulfillmentFailure = (typeof FULFILLMENT_FAILURES)[number];
 
 export interface FulfillInput {
+  readonly grant: OperationGrantEvidence;
   readonly principal: ConnectionsPrincipal;
   readonly requestId: string;
   readonly claimId: string;
@@ -246,52 +252,58 @@ export const makeFulfillment = (dependencies: {
     fingerprint: string | null,
     intentDigest: string,
   ) =>
-    Effect.map(trustedTime(context), (now): Admission => {
-      if (now.kind === 'clock_uncertain') return rejected('clock_uncertain');
-      const prior = priorOutcome(context, input, intentDigest);
-      if (prior !== null) return prior;
-      const principal = input.principal;
-      if (principal.kind !== 'human') return rejected('unknown');
-      const requestId = EnrollmentRequestIdSchema.safeParse(input.requestId);
-      if (!requestId.success) return rejected('unknown');
-      const request = readEnrollmentRequest(context, { access, requestId: requestId.data });
-      if (request === null || request.workspaceId !== principal.workspaceId) {
-        return rejected('unknown');
-      }
-      if (request.state !== 'pending') return rejected('not_pending');
-      if (isOverdue(request, now)) {
-        expireRequest(context, { access, appendAudit, request, recordedAt: now.recordedAt });
-        return rejected('not_pending');
-      }
-      if (!KeyNameSchema.safeParse(input.keyName).success) return rejected('unknown');
-      if (request.kind !== 'new_connection') return rejected('wrong_request_kind');
-      if (!lineageRails.includes(request.rail)) return rejected('rail_not_allowed_in_lineage');
-      const claim = validateEnrollmentClaim(context, {
-        access,
-        claimId: input.claimId,
-        requestId: request.requestId,
-        principal,
-        admissionEpoch,
-        nowMilliseconds: now.nowMilliseconds,
-      });
-      if (claim.kind === 'invalid') return rejected(claim.reason);
-      const definition = definitions.find((entry) => entry.connectorId === request.connectorId);
-      const verifier = verifiers.find((entry) => entry.connectorId === request.connectorId);
-      if (definition === undefined || verifier === undefined) {
-        throw new TypeError(`connector ${request.connectorId} has no definition and verifier`);
-      }
-      const subject: Subject = {
-        input,
-        principal,
-        request,
-        claim: claim.claim,
-        intentDigest,
-      };
-      if (fingerprint === null) {
-        return settled(commitFailure(context, subject, null, 'unsupported_key_algorithm', now));
-      }
-      return { kind: 'admitted', attempt: { ...subject, fingerprint, definition, verifier } };
-    });
+    Effect.map(
+      Effect.andThen(
+        Effect.sync(() => confirmGrantInTransaction(context, { access, grant: input.grant })),
+        trustedTime(context),
+      ),
+      (now): Admission => {
+        if (now.kind === 'clock_uncertain') return rejected('clock_uncertain');
+        const prior = priorOutcome(context, input, intentDigest);
+        if (prior !== null) return prior;
+        const principal = input.principal;
+        if (principal.kind !== 'human') return rejected('unknown');
+        const requestId = EnrollmentRequestIdSchema.safeParse(input.requestId);
+        if (!requestId.success) return rejected('unknown');
+        const request = readEnrollmentRequest(context, { access, requestId: requestId.data });
+        if (request === null || request.workspaceId !== principal.workspaceId) {
+          return rejected('unknown');
+        }
+        if (request.state !== 'pending') return rejected('not_pending');
+        if (isOverdue(request, now)) {
+          expireRequest(context, { access, appendAudit, request, recordedAt: now.recordedAt });
+          return rejected('not_pending');
+        }
+        if (!KeyNameSchema.safeParse(input.keyName).success) return rejected('unknown');
+        if (request.kind !== 'new_connection') return rejected('wrong_request_kind');
+        if (!lineageRails.includes(request.rail)) return rejected('rail_not_allowed_in_lineage');
+        const claim = validateEnrollmentClaim(context, {
+          access,
+          claimId: input.claimId,
+          requestId: request.requestId,
+          principal,
+          admissionEpoch,
+          nowMilliseconds: now.nowMilliseconds,
+        });
+        if (claim.kind === 'invalid') return rejected(claim.reason);
+        const definition = definitions.find((entry) => entry.connectorId === request.connectorId);
+        const verifier = verifiers.find((entry) => entry.connectorId === request.connectorId);
+        if (definition === undefined || verifier === undefined) {
+          throw new TypeError(`connector ${request.connectorId} has no definition and verifier`);
+        }
+        const subject: Subject = {
+          input,
+          principal,
+          request,
+          claim: claim.claim,
+          intentDigest,
+        };
+        if (fingerprint === null) {
+          return settled(commitFailure(context, subject, null, 'unsupported_key_algorithm', now));
+        }
+        return { kind: 'admitted', attempt: { ...subject, fingerprint, definition, verifier } };
+      },
+    );
 
   const bindingFor = (
     subject: Subject,
@@ -630,8 +642,23 @@ export const makeFulfillment = (dependencies: {
     attempt: Attempt,
     intent: ImportIntent,
     verified: Extract<EnrollmentVerification, { readonly kind: 'verified' }>,
-  ) =>
-    settle(attempt, intent, (context, now): Settlement => {
+  ) => {
+    let withdrawn: OwnerGrantWithdrawn | undefined;
+    const settlement = settle(attempt, intent, (context, now): Settlement => {
+      withdrawn = undefined;
+      try {
+        confirmGrantInTransaction(context, { access, grant: attempt.input.grant });
+      } catch (error) {
+        if (!(error instanceof OwnerGrantWithdrawn)) throw error;
+        withdrawn = error;
+        releaseCurrentClaim(context, attempt, now.recordedAt);
+        markSecretEffectAbandoned(context, {
+          access,
+          secretEffectId: intent.secretEffectId,
+          recordedAt: now.recordedAt,
+        });
+        return { result: { kind: 'rejected', reason: 'unknown' }, removeHandle: true };
+      }
       if (verified.permissions.canTransfer === true && !attempt.input.acceptWithdrawalRisk) {
         return failureSettlement(context, {
           attempt,
@@ -659,6 +686,10 @@ export const makeFulfillment = (dependencies: {
         removeHandle: false,
       };
     });
+    return Effect.flatMap(settlement, (result) =>
+      withdrawn === undefined ? Effect.succeed(result) : Effect.die(withdrawn),
+    );
+  };
 
   const verifyImported = (attempt: Attempt, intent: ImportIntent) =>
     Effect.matchEffect(

@@ -1,3 +1,4 @@
+import { requireGrantEvidence } from '@stendar/control/contracts';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
@@ -140,13 +141,14 @@ export const createFulfillmentOperations = (dependencies: {
 
   const fulfill = defineOperation({
     contract: enrollmentRequestFulfillContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const principal = connectionsPrincipal(VerifiedPrincipalContextSchema.parse(context));
       if (principal.kind !== 'human') {
         throw new TypeError('enrollment request fulfillment is a human operation');
       }
       const result = await Effect.runPromise(
         fulfillment.fulfill({
+          grant: requireGrantEvidence(grant),
           principal,
           requestId: input.requestId,
           claimId: input.claimId,

@@ -1,3 +1,4 @@
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { Buffer } from 'node:buffer';
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
@@ -247,6 +248,7 @@ const withHarness = <A>(test: (harness: Harness) => Promise<A>): Promise<A> =>
     });
     const enabled = await run(
       phones.enableRelay({
+        grant: ownerGrant('human-1', 'fixture.grant'),
         humanId: enrolledHuman,
         endpoint: relayEndpoint,
         admission: base64url32(),
@@ -256,6 +258,7 @@ const withHarness = <A>(test: (harness: Harness) => Promise<A>): Promise<A> =>
     const paired = await run(
       phones.storePairedPhone({
         humanId: enrolledHuman,
+        grant: ownerGrant('human-1', 'relay.pairing.start'),
         name: PairedPhoneNameSchema.parse(phoneName),
         phoneKey: PairedPhoneKeySchema.parse(base64url32()),
         deviceTokenHash: PairedPhoneDeviceTokenHashSchema.parse(base64url32()),
@@ -2050,6 +2053,7 @@ describe('pushing to a paired phone when a proposal starts waiting', () => {
       const whileOff = service.sent.length;
       await run(
         harness.phones.enableRelay({
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: enrolledHuman,
           endpoint: relayEndpoint,
           admission: base64url32(),
