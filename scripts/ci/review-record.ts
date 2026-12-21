@@ -1,29 +1,13 @@
-import { githubJson, readArtifact } from './review-artifacts.ts';
+import { githubPages, readArtifact } from './review-artifacts.ts';
 import { parseDecision } from './review-decision.ts';
-import {
-  earlierRun,
-  latestRecord,
-  observeRecord,
-  UnconfirmedHistory,
-  type ReviewRecord,
-} from './review-run.ts';
+import { earlierRun, latestRecord, observeRecord, type ReviewRecord } from './review-run.ts';
 
 const history = (repo: string) =>
   'repos/' +
   repo +
   '/actions/workflows/review-coverage.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
 
-const historyPage = (repo: string) => (page: number) => {
-  try {
-    return githubJson(history(repo) + (page === 1 ? '' : '&page=' + page));
-  } catch (error) {
-    if (error instanceof SyntaxError)
-      throw new UnconfirmedHistory(
-        `Review history could not be confirmed: GitHub returned page ${page} as text that is not valid JSON`,
-      );
-    throw error;
-  }
-};
+const historyPage = (repo: string) => githubPages(history(repo));
 
 export function earlierDecisionRun(repo: string, pullRequest: number, running: number) {
   return earlierRun(historyPage(repo), repo, pullRequest, running);

@@ -921,6 +921,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       const { observe, publishRuns, api, base, head } = fixture({ mode });
       publishRuns();
       api('actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100', {
+        total_count: 0,
         workflow_runs: [],
       });
       expect(expectNotReady(observe('handoff'))).toContain(

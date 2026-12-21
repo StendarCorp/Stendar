@@ -191,9 +191,27 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       ? (runs as { workflow_runs: Record<string, unknown>[] }).workflow_runs
       : [];
     renewed.later(renewed.emergencyHistory, {
-      workflow_runs: [run, { ...run, id: 41, run_number: 41 }],
+      total_count: 2,
+      workflow_runs: [{ ...run, id: 41, run_number: 41 }, run],
     });
     changed(renewed, 'Emergency exception changed during comparison');
+
+    const unsettled = reviewPolicyFixture();
+    unsettled.emergency();
+    const [settled] = (
+      response(unsettled, unsettled.emergencyHistory) as {
+        workflow_runs: Record<string, unknown>[];
+      }
+    ).workflow_runs;
+    unsettled.later(unsettled.emergencyHistory, {
+      total_count: 2,
+      workflow_runs: [{ ...settled, id: 41, run_number: 41, conclusion: 'mystery' }, settled],
+    });
+    const unsettledOutcome = refused(unsettled.admission());
+    expect(unsettledOutcome).toContain(
+      'Emergency exception history could not be confirmed: run 41 is listed with a state it cannot confirm (completed, mystery)',
+    );
+    expect(unsettledOutcome).not.toContain('Emergency exception changed during comparison');
 
     for (const [ineligible, reason] of [
       [{ run_attempt: 2 }, 'Emergency run 40 was rerun'],
@@ -206,6 +224,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
         workflow_runs: Record<string, unknown>[];
       };
       lapsed.later(lapsed.emergencyHistory, {
+        ...listed,
         workflow_runs: listed.workflow_runs.map((run) => ({ ...run, ...ineligible })),
       });
       const outcome = refused(lapsed.admission());
@@ -391,6 +410,10 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       [
         { ...judged, emergency: undefined },
         'Emergency exception history could not be confirmed again during the review policy checks: it lists no exception where it listed exception run 40 (run number 40)',
+      ],
+      [
+        { ...judged, emergency: { id: 40, sequence: 41 } },
+        'Emergency exception history could not be confirmed again during the review policy checks: it lists exception run 40 (run number 41) where it listed exception run 40 (run number 40)',
       ],
       [
         { ...judged, emergency: { id: 41, sequence: 39 } },
