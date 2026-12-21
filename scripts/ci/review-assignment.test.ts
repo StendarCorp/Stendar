@@ -1,0 +1,715 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+import { matching } from '../../tests/matchers.ts';
+import type { ReviewRecord } from './review-assignment.ts';
+
+const script = fileURLToPath(new URL('./review-assignment.ts', import.meta.url));
+const auditCases = JSON.parse(
+  readFileSync(
+    fileURLToPath(
+      new URL('../../tests/fixtures/review-assignment/audit-cases.json', import.meta.url),
+    ),
+    'utf8',
+  ),
+) as {
+  cases: Array<{
+    change: number;
+    reviewers: Role[];
+    findings: string[];
+    withoutDemonstration: string[];
+    omitted: { copy: Role; finding: string; result: Side } | null;
+  }>;
+};
+
+type Mutable<T> = T extends readonly (infer U)[]
+  ? Mutable<U>[]
+  : T extends object
+    ? { -readonly [K in keyof T]: Mutable<T[K]> }
+    : T;
+type Input = Mutable<ReviewRecord>;
+type Role = Input['reviewers'][number]['role'];
+type Side = 'faultyResult' | 'correctedResult';
+type Demonstration = Input['demonstrations'][number];
+type Finding = Input['findings'][number];
+type Result = Demonstration['faultyResult'];
+type Comparison = Input['assignments'][number]['comparison'];
+interface Problem {
+  finding?: string;
+  demonstration?: string;
+  field: string;
+  problem: string;
+}
+interface Report {
+  status: string;
+  round: number;
+  pending: Array<{ demonstration: string; field: string }>;
+  problems: Problem[];
+  repairs: unknown[];
+  missingDemonstrations: number;
+  omittedResults: number;
+  rerunsAvoided: number;
+}
+interface Block {
+  assignment: { session: string };
+  evidence: { demonstrations: Array<Record<string, unknown>> } & Record<string, unknown>;
+}
+
+const at = <T>(list: readonly T[], index: number): T => {
+  const item = list[index];
+  if (item === undefined) throw new Error(`no item ${index}`);
+  return item;
+};
+
+function observed(result: Result) {
+  if (result.status !== 'observed') throw new Error('expected an observed result');
+  return result;
+}
+
+function confirmedOf(finding: Finding | undefined) {
+  if (finding?.disposition.kind !== 'confirmed') throw new Error('expected a confirmed finding');
+  return finding.disposition;
+}
+
+const directories: string[] = [];
+afterEach(() => {
+  for (const directory of directories.splice(0))
+    rmSync(directory, { recursive: true, force: true });
+});
+
+function scratch(prefix: string) {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  directories.push(directory);
+  return directory;
+}
+
+function checkout() {
+  const repo = scratch('review-assignment-repo-');
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=fixture',
+        '-c',
+        'user.email=fixture@localhost',
+        '-c',
+        'commit.gpgSign=false',
+        ...args,
+      ],
+      {
+        cwd: repo,
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      },
+    ).trim();
+  const commit = (path: string, text: string, message: string) => {
+    writeFileSync(join(repo, path), text);
+    git('add', '.');
+    git('commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '-b', 'main');
+  const base = commit('limit.txt', 'limit 10\n', 'base');
+  git('checkout', '-qb', 'change');
+  const faulty = commit('limit.txt', 'limit 10\nskip check\n', 'change');
+  const head = commit('limit.txt', 'limit 10\ncheck\n', 'fix: check the limit');
+  git('checkout', '-q', 'main');
+  const mainTip = commit('other.txt', 'other\n', 'unrelated');
+  git('checkout', '-q', 'change');
+  git('merge', '-q', '--no-edit', 'main');
+  const refreshed = git('rev-parse', 'HEAD');
+  return { repo, base, faulty, head, mainTip, refreshed, git };
+}
+
+type Checkout = ReturnType<typeof checkout>;
+
+function run(repo: string, args: string[]) {
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+  });
+  const report = result.stdout ? (JSON.parse(result.stdout) as Report) : null;
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, report };
+}
+
+function demonstration(c: Checkout, id: string, findings: string[]): Demonstration {
+  const assertion = { file: 'tests/limit.test.ts', test: `limit ${id} holds` };
+  return {
+    id,
+    faulty: { kind: 'revision', commit: c.faulty },
+    input: 'a request over the limit',
+    command: 'pnpm vitest run tests/limit.test.ts',
+    assertion,
+    expected: findings.map((finding) => ({ finding, failure: `limit ${finding} was skipped` })),
+    faultyResult: {
+      status: 'observed',
+      outcome: 'assertion-failed',
+      assertion,
+      message: `AssertionError: ${findings.map((finding) => `limit ${finding} was skipped`).join('; ')}`,
+      run: { kind: 'actions', run: 501, attempt: 1, commit: c.faulty },
+      confirmedBy: 'implementer',
+    },
+    correctedResult: {
+      status: 'observed',
+      outcome: 'passed',
+      assertion,
+      message: '',
+      run: { kind: 'actions', run: 502, attempt: 1, commit: c.head },
+      confirmedBy: 'implementer',
+    },
+  };
+}
+
+function confirmed(id: string, demonstrations: string[]): Finding {
+  return {
+    id,
+    summary: `finding ${id}`,
+    disposition: {
+      kind: 'confirmed',
+      cause: 'the check was skipped',
+      similarLocations: ['every caller of the limit check'],
+      demonstrations,
+      judgment: null,
+    },
+  };
+}
+
+function plan(comparison: Comparison, reviewerCount: 1 | 2): Input['plan'] {
+  return {
+    version: 2,
+    ...comparison,
+    verificationDepth: 2,
+    reviewerCount,
+    requiresFreshReview: true,
+    checks: ['fix-proof', 'script-tests'],
+    models: [],
+    reasons: [],
+  };
+}
+
+function record(c: Checkout, options: { reviewers?: Role[]; findings?: string[] } = {}): Input {
+  const reviewers = options.reviewers ?? ['primary'];
+  const findings = options.findings ?? ['A'];
+  const current = { base: c.base, head: c.head, mergeBase: c.base };
+  return {
+    version: 1,
+    repository: 'StendarCorp/Stendar',
+    pullRequest: 300,
+    scope: 'check the limit on every request',
+    assignments: [
+      {
+        kind: 'full',
+        comparison: { base: c.base, head: c.faulty, mergeBase: c.base },
+        refreshOf: null,
+      },
+      { kind: 'follow-up', comparison: current, refreshOf: null },
+    ],
+    plan: plan(current, reviewers.includes('second') ? 2 : 1),
+    escalation: null,
+    reviewers: reviewers.map((role) => ({ role, session: `session-${role}` })),
+    verification: {
+      run: { kind: 'actions', run: 500, attempt: 1, commit: c.head },
+      fixProof: null,
+    },
+    queue: null,
+    findings: findings.map((id, index) => confirmed(id, [`D${index + 1}`])),
+    demonstrations: findings.map((id, index) => demonstration(c, `D${index + 1}`, [id])),
+  };
+}
+
+function save(value: Input) {
+  const path = join(scratch('review-assignment-input-'), 'record.json');
+  writeFileSync(path, JSON.stringify(value));
+  return path;
+}
+
+function prepare(c: Checkout, value: Input) {
+  const output = scratch('review-assignment-output-');
+  return { ...run(c.repo, ['prepare', save(value), output]), output };
+}
+
+function check(c: Checkout, value: Input, copies: Partial<Record<Role, string>>) {
+  const directory = scratch('review-assignment-copies-');
+  const args = Object.entries(copies).map(([role, text]) => {
+    const path = join(directory, `${role}.md`);
+    writeFileSync(path, text);
+    return `${role}=${path}`;
+  });
+  return run(c.repo, ['check', save(value), ...args]);
+}
+
+function prepared(c: Checkout, value: Input) {
+  const result = prepare(c, value);
+  expect(result.report?.problems).toEqual([]);
+  expect(result.status).toBe(0);
+  return Object.fromEntries(
+    value.reviewers.map((reviewer) => [
+      reviewer.role,
+      readFileSync(join(result.output, `${reviewer.role}.md`), 'utf8'),
+    ]),
+  ) as Record<Role, string>;
+}
+
+function blockOf(copy: string) {
+  const lines = copy.split('\n');
+  const start = lines.indexOf('```stendar-review-assignment');
+  const end = lines.indexOf('```', start + 1);
+  return { lines, start, end, body: JSON.parse(lines.slice(start + 1, end).join('\n')) as Block };
+}
+
+function editBlock(copy: string, edit: (body: Block) => void) {
+  const { lines, start, end, body } = blockOf(copy);
+  edit(body);
+  return [...lines.slice(0, start + 1), JSON.stringify(body, null, 2), ...lines.slice(end)].join(
+    '\n',
+  );
+}
+
+function omitResult(copy: string, demonstrationId: string, side: Side) {
+  return editBlock(copy, (body) => {
+    const target = body.evidence.demonstrations.find((item) => item['id'] === demonstrationId);
+    if (!target) throw new Error(`no ${demonstrationId} in the copy`);
+    Reflect.deleteProperty(target, side);
+  });
+}
+
+const problemsOf = (result: ReturnType<typeof run>) => result.report?.problems ?? [];
+
+const uncovered = (finding: string): Problem => ({
+  finding,
+  field: 'disposition.demonstrations',
+  problem:
+    'missing demonstration: add a failing example on the faulty revision and a corrected pass',
+});
+
+describe('proof for each correction', () => {
+  it('leaves a second finding uncovered when one portable proof covers the first', () => {
+    const c = checkout();
+    const value = record(c, { findings: ['A', 'B'] });
+    confirmedOf(at(value.findings, 1)).demonstrations = [];
+    value.demonstrations = [at(value.demonstrations, 0)];
+    value.verification.fixProof = {
+      base: c.base,
+      head: c.head,
+      fixCommits: [c.head],
+      exemptions: [],
+      verdict: 'proven',
+      assertion: {
+        file: 'tests/limit.test.ts',
+        test: 'limit D1 holds',
+        base: ['assertion-failed', 'assertion-failed'],
+        head: 'passed',
+      },
+    };
+    const result = prepare(c, value);
+    expect(result.status).toBe(1);
+    expect(result.report?.status).toBe('needs-repair');
+    expect(problemsOf(result)).toEqual([uncovered('B')]);
+    expect(readdirSync(result.output)).toEqual([]);
+  });
+
+  const refusals: Array<[string, (value: Demonstration, c: Checkout) => void, string]> = [
+    [
+      'missing assertion',
+      (proof) => {
+        proof.assertion = null;
+      },
+      'missing assertion: name the test file and test',
+    ],
+    [
+      'unrelated assertion',
+      (proof) => {
+        observed(proof.faultyResult).assertion = {
+          file: 'tests/limit.test.ts',
+          test: 'another test',
+        };
+      },
+      'unrelated assertion: the reported assertion is not the named one',
+    ],
+    [
+      'setup error',
+      (proof) => {
+        observed(proof.faultyResult).outcome = 'error';
+      },
+      'outcome error: a setup error, skip or timeout proves nothing',
+    ],
+    [
+      'stale comparison',
+      (proof, c) => {
+        observed(proof.correctedResult).run.commit = c.faulty;
+      },
+      'stale comparison: the corrected result was not run at the current head',
+    ],
+    [
+      'unconfirmed result',
+      (proof) => {
+        observed(proof.correctedResult).confirmedBy = null;
+      },
+      'unconfirmed: name the operator who ran the command or read the run',
+    ],
+    [
+      'failure that does not show the finding',
+      (proof) => {
+        observed(proof.faultyResult).message = 'AssertionError: some other value';
+      },
+      'the actual failure does not show the expected failure for this finding',
+    ],
+  ];
+
+  it.each(refusals)('refuses a %s', (_, spoil, problem) => {
+    const c = checkout();
+    const value = record(c);
+    spoil(at(value.demonstrations, 0), c);
+    const result = prepare(c, value);
+    expect(result.status).toBe(1);
+    expect(problemsOf(result).map((item) => item.problem)).toContain(problem);
+    expect(
+      problemsOf(result).every((item) => item.demonstration === 'D1' || item.finding === 'A'),
+    ).toBe(true);
+  });
+
+  it('refuses an exemption alone as proof of a confirmed finding', () => {
+    const c = checkout();
+    const value = record(c);
+    confirmedOf(at(value.findings, 0)).demonstrations = [];
+    value.demonstrations = [];
+    value.verification.fixProof = {
+      base: c.base,
+      head: c.head,
+      fixCommits: [c.head],
+      exemptions: ['documentation only'],
+      verdict: 'exempt',
+      assertion: null,
+    };
+    const result = prepare(c, value);
+    expect(result.status).toBe(1);
+    expect(problemsOf(result)).toEqual([
+      {
+        finding: 'A',
+        field: 'disposition.demonstrations',
+        problem:
+          'an exemption alone does not demonstrate a correction: add a failing example on the faulty revision and a corrected pass',
+      },
+    ]);
+  });
+
+  it('accepts one verified demonstration shared by two findings only when it shows each failure', () => {
+    const c = checkout();
+    const value = record(c, { findings: ['A', 'B'] });
+    confirmedOf(at(value.findings, 1)).demonstrations = ['D1'];
+    const shared = demonstration(c, 'D1', ['A', 'B']);
+    value.demonstrations = [shared];
+    const covered = prepare(c, value);
+    expect(covered.report?.status).toBe('complete');
+    expect(covered.status).toBe(0);
+
+    at(shared.expected, 1).failure = 'limit A was skipped';
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        demonstration: 'D1',
+        field: 'expected',
+        problem: 'a shared demonstration needs a distinct expected failure for each finding',
+      },
+    ]);
+
+    at(shared.expected, 1).failure = 'limit B was skipped';
+    observed(shared.faultyResult).message = 'AssertionError: limit A was skipped';
+    const partial = prepare(c, value);
+    expect(partial.status).toBe(1);
+    expect(problemsOf(partial)).toEqual([
+      {
+        finding: 'B',
+        demonstration: 'D1',
+        field: 'expected[1]',
+        problem: 'the actual failure does not show the expected failure for this finding',
+      },
+    ]);
+  });
+
+  it('never counts consistent commits as a run test', () => {
+    const c = checkout();
+    const value = record(c);
+    const proof = at(value.demonstrations, 0);
+    proof.faultyResult = { status: 'pending', reason: 'waiting for the faulty run' };
+    proof.correctedResult = { status: 'pending', reason: 'waiting for the corrected run' };
+    const result = prepare(c, value);
+    expect(result.status).toBe(0);
+    expect(result.report?.status).toBe('pending');
+    expect(result.report?.pending).toEqual([
+      { demonstration: 'D1', field: 'faultyResult' },
+      { demonstration: 'D1', field: 'correctedResult' },
+    ]);
+  });
+
+  it('refuses commits that sit outside the change or a wrong merge base', () => {
+    const c = checkout();
+    const value = record(c);
+    const proof = at(value.demonstrations, 0);
+    proof.faulty = { kind: 'reversal', of: c.base };
+    observed(proof.faultyResult).run.commit = c.head;
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        demonstration: 'D1',
+        field: 'faulty',
+        problem: 'the reversed commit is not part of this change',
+      },
+    ]);
+
+    proof.faulty = { kind: 'reversal', of: c.head };
+    expect(prepare(c, value).report?.status).toBe('complete');
+
+    at(value.assignments, 0).comparison.mergeBase = c.faulty;
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'assignments[0].comparison.mergeBase',
+        problem: 'is not the merge base of base and head',
+      },
+    ]);
+  });
+});
+
+describe('the seven audited handoffs', () => {
+  it.each(auditCases.cases)('reconstructs change $change', (audit) => {
+    const c = checkout();
+    const value = record(c, { reviewers: audit.reviewers, findings: audit.findings });
+    const demonstrationOf = (finding: string) => `D${audit.findings.indexOf(finding) + 1}`;
+    const findingOf = (id: string) => value.findings.find((item) => item.id === id);
+    for (const finding of audit.withoutDemonstration) {
+      confirmedOf(findingOf(finding)).demonstrations = [];
+      value.demonstrations = value.demonstrations.filter(
+        (item) => item.id !== demonstrationOf(finding),
+      );
+    }
+    if (audit.withoutDemonstration.length) {
+      const missing = prepare(c, value);
+      expect(missing.status).toBe(1);
+      expect(problemsOf(missing)).toEqual(audit.withoutDemonstration.map(uncovered));
+      expect(missing.report?.missingDemonstrations).toBe(audit.withoutDemonstration.length);
+      for (const finding of audit.withoutDemonstration) {
+        confirmedOf(findingOf(finding)).demonstrations = [demonstrationOf(finding)];
+        value.demonstrations.push(demonstration(c, demonstrationOf(finding), [finding]));
+      }
+    }
+    const copies = prepared(c, value);
+    expect(check(c, value, copies).report?.status).toBe('complete');
+    if (!audit.omitted) return;
+
+    const { copy, finding, result } = audit.omitted;
+    const delivered = {
+      ...copies,
+      [copy]: omitResult(copies[copy], demonstrationOf(finding), result),
+    };
+    const checked = check(c, value, delivered);
+    expect(checked.status).toBe(1);
+    expect(checked.report?.repairs).toEqual([
+      {
+        copy,
+        finding,
+        demonstration: demonstrationOf(finding),
+        field: `evidence.demonstrations.${result}`,
+        problem: 'missing',
+        action:
+          'restore the recorded results from Actions run 501 attempt 1 and Actions run 502 attempt 1; do not rerun',
+      },
+    ]);
+    expect(checked.report?.omittedResults).toBe(1);
+    expect(checked.report?.rerunsAvoided).toBe(1);
+    expect(check(c, value, copies).report?.status).toBe('complete');
+  });
+});
+
+describe('delivery to each reviewer', () => {
+  it('gives two reviewers the same evidence with their own assignment', () => {
+    const c = checkout();
+    const value = record(c, { reviewers: ['primary', 'second'] });
+    const copies = prepared(c, value);
+    expect(blockOf(copies.primary).body.evidence).toEqual(blockOf(copies.second).body.evidence);
+    expect(blockOf(copies.primary).body.assignment.session).toBe('session-primary');
+    expect(blockOf(copies.second).body.assignment.session).toBe('session-second');
+
+    const swapped = check(c, value, { primary: copies.primary, second: copies.primary });
+    expect(swapped.report?.repairs).toEqual([
+      matching.objectContaining({ copy: 'second', field: 'text', problem: 'missing' }),
+      matching.objectContaining({ copy: 'second', field: 'text', problem: 'unexpected' }),
+      matching.objectContaining({ copy: 'second', field: 'assignment', problem: 'differs' }),
+    ]);
+  });
+
+  it('keeps other current-round reports out of every copy', () => {
+    const c = checkout();
+    const value = record(c, { reviewers: ['primary', 'second'] });
+    const copies = prepared(c, value);
+    const withProse = check(c, value, {
+      ...copies,
+      second: `${copies.second}\nPrimary reviewer report: ready, no findings.\n`,
+    });
+    expect(withProse.report?.repairs).toEqual([
+      matching.objectContaining({ copy: 'second', field: 'text', problem: 'unexpected' }),
+    ]);
+    const withField = check(c, value, {
+      ...copies,
+      primary: editBlock(copies.primary, (body) => {
+        body.evidence['reports'] = [{ role: 'second', verdict: 'ready' }];
+      }),
+    });
+    expect(withField.report?.repairs).toEqual([
+      matching.objectContaining({
+        copy: 'primary',
+        field: 'evidence.reports',
+        problem: 'unexpected',
+      }),
+    ]);
+    expect(withField.stdout).not.toContain('verdict');
+    const withBlock = check(c, value, {
+      ...copies,
+      second: `${copies.second}\n~~~\nPrimary reviewer report: ready.\n~~~\n`,
+    });
+    expect(withBlock.report?.repairs).toEqual([
+      matching.objectContaining({ copy: 'second', field: 'text', problem: 'unexpected' }),
+    ]);
+  });
+
+  it('never reports a delivery complete while a copy or a result is missing', () => {
+    const c = checkout();
+    const value = record(c, { reviewers: ['primary', 'second'] });
+    const copies = prepared(c, value);
+    expect(check(c, value, { primary: copies.primary }).report).toMatchObject({
+      status: 'needs-repair',
+      repairs: [matching.objectContaining({ copy: 'second', problem: 'no-copy' })],
+    });
+
+    const proof = at(value.demonstrations, 0);
+    const corrected = proof.correctedResult;
+    proof.correctedResult = { status: 'pending', reason: 'waiting for CI' };
+    const pendingCopies = prepared(c, value);
+    const pending = check(c, value, pendingCopies);
+    expect(pending.status).toBe(0);
+    expect(pending.report?.status).toBe('pending');
+
+    proof.correctedResult = corrected;
+    const stale = check(c, value, pendingCopies);
+    expect(stale.report?.status).toBe('needs-repair');
+    expect(stale.report?.repairs).toEqual(
+      (['primary', 'second'] as const).flatMap((copy) => [
+        matching.objectContaining({ copy, field: 'text', problem: 'missing' }),
+        matching.objectContaining({ copy, field: 'text', problem: 'unexpected' }),
+        matching.objectContaining({
+          copy,
+          field: 'evidence.findings',
+          finding: 'A',
+          problem: 'differs',
+        }),
+        {
+          copy,
+          finding: 'A',
+          demonstration: 'D1',
+          field: 'evidence.demonstrations.correctedResult',
+          problem: 'differs',
+          action:
+            'update this copy in place with the recorded results from Actions run 501 attempt 1 and Actions run 502 attempt 1; do not rerun',
+        },
+      ]),
+    );
+  });
+
+  it('carries results through a refresh-only round and refuses them after a new correction', () => {
+    const c = checkout();
+    const value = record(c);
+    const refreshed = { base: c.mainTip, head: c.refreshed, mergeBase: c.mainTip };
+    const refresh: Input['assignments'][number] = {
+      kind: 'refresh-only',
+      comparison: refreshed,
+      refreshOf: c.head,
+    };
+    value.assignments.push(refresh);
+    value.plan = plan(refreshed, 1);
+    value.verification.run = { kind: 'actions', run: 503, attempt: 1, commit: c.refreshed };
+    const carried = prepare(c, value);
+    expect(carried.report).toMatchObject({ status: 'complete', round: 2 });
+    expect(readFileSync(join(carried.output, 'pr-summary.md'), 'utf8')).toContain(
+      'round 2 (refresh-only)',
+    );
+
+    refresh.kind = 'follow-up';
+    refresh.refreshOf = null;
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        demonstration: 'D1',
+        field: 'correctedResult',
+        problem: 'stale comparison: the corrected result was not run at the current head',
+      },
+    ]);
+  });
+
+  it('refuses a fourth counted round', () => {
+    const c = checkout();
+    const value = record(c);
+    const current = at(value.assignments, 1);
+    value.assignments.push(current, current);
+    expect(problemsOf(prepare(c, value))).toContainEqual({
+      field: 'assignments',
+      problem: 'more than three counted rounds: escalate instead of assigning another',
+    });
+  });
+});
+
+describe('public output', () => {
+  it('keeps record text out of the report and the PR summary', () => {
+    const c = checkout();
+    const value = record(c, { reviewers: ['primary', 'second'], findings: ['A', 'B'] });
+    const secret = 'PRIVATE-REVIEW-TEXT';
+    value.scope = `${secret} scope`;
+    for (const reviewer of value.reviewers) reviewer.session = `${secret} ${reviewer.role}`;
+    for (const finding of value.findings) {
+      finding.summary = `${secret} summary`;
+      confirmedOf(finding).cause = `${secret} cause`;
+    }
+    for (const proof of value.demonstrations) proof.input = `${secret} input`;
+    const result = prepare(c, value);
+    expect(result.report?.status).toBe('complete');
+    const summary = readFileSync(join(result.output, 'pr-summary.md'), 'utf8');
+    for (const text of [result.stdout, result.stderr, summary]) expect(text).not.toContain(secret);
+    expect(summary).toBe(
+      `Review assignment: base ${c.base}, head ${c.head}, depth 2, round 2, 2 reviewer slots.\n` +
+        'Verification: https://github.com/StendarCorp/Stendar/actions/runs/500/attempts/1\n',
+    );
+
+    confirmedOf(at(value.findings, 1)).demonstrations = [];
+    value.demonstrations.pop();
+    const refused = check(c, value, { primary: 'tampered', second: 'tampered' });
+    expect(refused.report?.status).toBe('needs-repair');
+    for (const text of [refused.stdout, refused.stderr]) expect(text).not.toContain(secret);
+  });
+
+  it('refuses local-only and private-workspace references as evidence', () => {
+    const c = checkout();
+    const value = record(c);
+    at(value.demonstrations, 0).input = 'the log at /home/operator/run.log';
+    at(value.reviewers, 0).session = 'https://workspace.example/private/session-7';
+    const result = prepare(c, value);
+    const leak =
+      'local-only or private-workspace reference: cite a reachable commit or shared CI run';
+    expect(problemsOf(result)).toEqual([
+      { field: 'reviewers[0].session', problem: leak },
+      { field: 'demonstrations[0].input', problem: leak },
+    ]);
+    for (const text of [result.stdout, result.stderr]) {
+      expect(text).not.toContain('/home/operator');
+      expect(text).not.toContain('workspace.example');
+    }
+  });
+
+  it('runs only from a clean checkout', () => {
+    const c = checkout();
+    writeFileSync(join(c.repo, 'limit.txt'), 'edited\n');
+    const result = prepare(c, record(c));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe('Run this from a clean checkout of protected main\n');
+  });
+});

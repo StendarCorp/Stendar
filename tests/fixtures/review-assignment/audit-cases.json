@@ -1,0 +1,54 @@
+{
+  "about": "Sanitized shapes of seven reviewed changes whose handoff missed proof. Each keeps only the reviewer count, the confirmed findings and which proof was missing. Findings carry neutral labels and no review text.",
+  "cases": [
+    {
+      "change": 247,
+      "reviewers": ["primary"],
+      "findings": ["A", "B"],
+      "withoutDemonstration": [],
+      "omitted": { "copy": "primary", "finding": "B", "result": "correctedResult" }
+    },
+    {
+      "change": 249,
+      "reviewers": ["primary", "second"],
+      "findings": ["A"],
+      "withoutDemonstration": [],
+      "omitted": { "copy": "second", "finding": "A", "result": "faultyResult" }
+    },
+    {
+      "change": 263,
+      "reviewers": ["primary", "second"],
+      "findings": ["A", "B"],
+      "withoutDemonstration": [],
+      "omitted": { "copy": "primary", "finding": "A", "result": "correctedResult" }
+    },
+    {
+      "change": 256,
+      "reviewers": ["primary"],
+      "findings": ["A"],
+      "withoutDemonstration": ["A"],
+      "omitted": null
+    },
+    {
+      "change": 261,
+      "reviewers": ["primary"],
+      "findings": ["A", "B"],
+      "withoutDemonstration": ["B"],
+      "omitted": null
+    },
+    {
+      "change": 273,
+      "reviewers": ["primary", "second"],
+      "findings": ["A", "B"],
+      "withoutDemonstration": ["A"],
+      "omitted": null
+    },
+    {
+      "change": 279,
+      "reviewers": ["primary", "second"],
+      "findings": ["A", "B"],
+      "withoutDemonstration": ["A"],
+      "omitted": { "copy": "second", "finding": "B", "result": "faultyResult" }
+    }
+  ]
+}

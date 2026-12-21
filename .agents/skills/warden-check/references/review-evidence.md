@@ -24,6 +24,32 @@ Show the expected failure on the faulty revision and a pass on the corrected hea
 
 For a claim that requires judgment, explain what a deterministic check cannot establish and how you assessed it. Each assigned reviewer checks the evidence in the normal follow-up. Missing proof keeps the finding open.
 
+### Prepare and check each assignment
+
+Keep a private review record for the PR outside the checkout and update it in place for each assignment. Run both commands from a clean checkout of protected main that holds every commit the record names.
+
+```sh
+node scripts/ci/review-assignment.ts prepare record.json assignments/
+node scripts/ci/review-assignment.ts check record.json primary=primary.md second=second.md
+```
+
+Both commands check the record and the commits it names. `prepare` writes one assignment per reviewer and a public `pr-summary.md`. Every assignment carries the same evidence block and differs only in its reviewer's role, session and duty. Post each assignment to the private review task as written. `check` reads the copies actually delivered and names each copy, finding and demonstration to repair. It reports `complete` only when every result is observed and confirmed and every reviewer's copy matches the record. Pending results report `pending`. Both commands print only roles, IDs, field names, commits and run numbers, never record text.
+
+The record is JSON with exactly these fields:
+
+- `version` is `1`, `repository` is `StendarCorp/Stendar` and `pullRequest` is the PR number.
+- `scope` is the approved scope.
+- `assignments` lists every assignment in order, starting with the full first review. Each has a `kind` (`full`, `follow-up` or `refresh-only`), the `comparison` (`base`, `head`, `mergeBase`) and `refreshOf`, the earlier head a refresh-only assignment carries, or `null`. The first entry is the original reviewed comparison and the last is the current one. Refresh-only assignments do not count toward the round limit.
+- `plan` is the protected planner's JSON for the current comparison. `escalation` is `null` or the `reason` a second reviewer was added.
+- `reviewers` lists each assigned `role` (`primary`, or `standards` and `correctness` for a split primary, plus `second`) and its `session` reference.
+- `verification` holds the verifier's `run` and the PR's `fixProof` JSON or `null`. `queue` is `null` or the `candidate`, `queueBase` and `run` of the queue evidence.
+- `findings` lists each finding by `id` (`A`, `B2`) with a `summary` and a `disposition`: `confirmed` with its `cause`, `similarLocations`, `demonstrations` and any `judgment` (`why`, `checkedBy`, `how`); `rejected` with its `evidence`; or `duplicate` `of` another finding.
+- `demonstrations` lists each demonstration by `id` (`D1`) with the `faulty` revision (`revision` and its `commit`, or `reversal` `of` the correction commit, run on the current head), the `input`, the `command`, the named `assertion` (`file`, `test`), the `expected` failure for each finding it claims, and a `faultyResult` and `correctedResult`.
+
+A result is `pending` with a `reason`, or `observed` with the `outcome`, the reported `assertion`, the actual failure `message`, the `run` and `confirmedBy`, the operator who ran the command or read the run. A run is a shared GitHub Actions `run` and `attempt` at a `commit`, or an `operator` run at a `commit`.
+
+A confirmed finding needs a demonstration or a recorded judgment. An exemption alone covers no finding. The faulty result must fail on the named assertion with each expected failure in its message, and the corrected result must pass at the current head. A refresh-only assignment carries results from the head it refreshes. A missing or unrelated assertion, a setup error, skip or timeout, an unconfirmed result, a stale comparison or a local-only reference keeps the finding open. Git confirms the commits and their ancestry. It never shows that a test ran.
+
 ## Resolve findings in at most three rounds
 
 Count rounds per PR across pushes, retries, task handoffs and restarts. Both reviewers on the same assignment count as one round. A duplicate delivery, a pending reviewer, a CI retry or an eligible base refresh consumes no additional round. A refresh-only round consumes none either. In such a round, the new head adds only clean automatic merges of protected main to the last head that every reviewer reported ready, with no other commits or conflict edits, and every assigned reviewer reports ready at the new head. A refresh review that reports findings counts as a normal round.
