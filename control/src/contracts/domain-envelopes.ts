@@ -299,6 +299,15 @@ export const HumanSessionPrincipalContextSchema = z
 
 export const OsAccountUidSchema = z.number().int().min(1).max(4_294_967_294);
 
+export const OwnerRepresentationSchema = z
+  .object({
+    kind: z.literal('owner-association'),
+    associationId: safeIdentifier,
+    ownerId: safeIdentifier,
+    version: z.number().int().positive(),
+  })
+  .strict();
+
 export const NonHumanCredentialPrincipalContextSchema = z
   .object({
     kind: z.literal('non-human-credential'),
@@ -310,6 +319,7 @@ export const NonHumanCredentialPrincipalContextSchema = z
     workspaceId: WorkspaceIdSchema,
     scopes: z.array(PrincipalScopeSchema).max(128),
     osAccountUid: OsAccountUidSchema.optional(),
+    representing: OwnerRepresentationSchema.optional(),
   })
   .strict();
 
@@ -347,6 +357,7 @@ export type NonHumanCredentialPrincipalContext = z.infer<
   typeof NonHumanCredentialPrincipalContextSchema
 >;
 export type VerifiedPrincipalContext = z.infer<typeof VerifiedPrincipalContextSchema>;
+export type OwnerRepresentation = z.infer<typeof OwnerRepresentationSchema>;
 export type NormalizedInvocationResult = z.infer<typeof NormalizedInvocationResultSchema>;
 
 export const verifiedPrincipalId = (principal: VerifiedPrincipalContext): string =>

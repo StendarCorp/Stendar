@@ -1,3 +1,7 @@
+import {
+  ownerGrant,
+  recordFixtureOwnerOn,
+} from '../../../../control/tests/support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -261,6 +265,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               context,
               "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('human-1', 'Avery', 'active', 1, '2026-10-08T00:00:00.000Z')",
             );
+            recordFixtureOwnerOn(resource, context, 'human-1');
             access.execute(
               context,
               "INSERT INTO stendar_identity_workspaces (id, state) VALUES ('default', 'open')",
@@ -565,6 +570,7 @@ const decideRequest = async (
   if (begun.kind !== 'begun') throw new Error(`expected a decision challenge: ${begun.kind}`);
   return Effect.runPromise(
     decisions.decide({
+      grant: ownerGrant('human-1', 'fixture.grant'),
       principal: harness.principal,
       requestId: request.id,
       sessionId: harness.session.sessionId,
