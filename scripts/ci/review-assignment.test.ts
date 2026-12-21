@@ -1,12 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import type { ReviewRecord } from './review-assignment.ts';
+import { planChange } from './review-plan.ts';
 
 const script = fileURLToPath(new URL('./review-assignment.ts', import.meta.url));
 const auditCases = JSON.parse(
@@ -47,7 +48,7 @@ interface Problem {
 interface Report {
   status: string;
   round: number;
-  pending: Array<{ demonstration: string; field: string }>;
+  pending: Array<{ demonstration?: string; field: string }>;
   problems: Problem[];
   repairs: unknown[];
   missingDemonstrations: number;
@@ -107,23 +108,54 @@ function checkout() {
         env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
       },
     ).trim();
-  const commit = (path: string, text: string, message: string) => {
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
+  };
+  const commit = (message: string) => {
     git('add', '.');
     git('commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   };
   git('init', '-q', '-b', 'main');
-  const base = commit('limit.txt', 'limit 10\n', 'base');
+  write('package.json', '{"name":"fixture","private":true}');
+  write('pnpm-workspace.yaml', 'packages: []\n');
+  write(
+    'scripts/security/policy-root.json',
+    JSON.stringify({ version: 1, protectedPaths: ['scripts/security/**'] }),
+  );
+  write(
+    'scripts/ci/modules.json',
+    JSON.stringify({
+      modules: [
+        {
+          id: 'root',
+          roots: ['package.json', 'pnpm-workspace.yaml', 'scripts/ci', 'scripts/security'],
+        },
+        { id: 'limits', roots: ['src'] },
+        { id: 'orders', roots: ['orders'], moneyPath: true },
+      ],
+    }),
+  );
+  write('src/limit.ts', 'export const limit = (n: number) => n;\n');
+  const base = commit('base');
   git('checkout', '-qb', 'change');
-  const faulty = commit('limit.txt', 'limit 10\nskip check\n', 'change');
-  const head = commit('limit.txt', 'limit 10\ncheck\n', 'fix: check the limit');
+  write('src/limit.ts', 'export const limit = (n: number) => n + 1;\n');
+  const faulty = commit('feat: change the limit');
+  write('src/limit.ts', 'export const limit = (n: number) => Math.min(n, 10);\n');
+  write('src/limit.test.ts', 'import { limit } from "./limit.ts";\nvoid limit;\n');
+  const head = commit('fix: check the limit');
   git('checkout', '-q', 'main');
-  const mainTip = commit('other.txt', 'other\n', 'unrelated');
+  write('scripts/ci/notes.txt', 'unrelated\n');
+  const mainTip = commit('unrelated');
   git('checkout', '-q', 'change');
   git('merge', '-q', '--no-edit', 'main');
   const refreshed = git('rev-parse', 'HEAD');
-  return { repo, base, faulty, head, mainTip, refreshed, git };
+  git('checkout', '-q', '--detach', mainTip);
+  git('merge', '-q', '--squash', 'change');
+  const candidate = commit('fix: check the limit (squashed)');
+  git('checkout', '-q', 'change');
+  return { repo, base, faulty, head, mainTip, refreshed, candidate, git, write, commit };
 }
 
 type Checkout = ReturnType<typeof checkout>;
@@ -138,15 +170,22 @@ function run(repo: string, args: string[]) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, report };
 }
 
+const judgment = {
+  why: 'one assertion checks every limit',
+  checkedBy: 'implementer',
+  how: 'read the assertion against each finding',
+};
+
 function demonstration(c: Checkout, id: string, findings: string[]): Demonstration {
-  const assertion = { file: 'tests/limit.test.ts', test: `limit ${id} holds` };
+  const assertion = { file: 'src/limit.test.ts', test: `limit ${id} holds` };
   return {
     id,
     faulty: { kind: 'revision', commit: c.faulty },
     input: 'a request over the limit',
-    command: 'pnpm vitest run tests/limit.test.ts',
+    command: 'pnpm vitest run src/limit.test.ts',
     assertion,
     expected: findings.map((finding) => ({ finding, failure: `limit ${finding} was skipped` })),
+    ...(findings.length > 1 ? { judgment: { ...judgment } } : {}),
     faultyResult: {
       status: 'observed',
       outcome: 'assertion-failed',
@@ -180,16 +219,27 @@ function confirmed(id: string, demonstrations: string[]): Finding {
   };
 }
 
-function plan(comparison: Comparison, reviewerCount: 1 | 2): Input['plan'] {
+function plan(c: Checkout, comparison: Comparison): Input['plan'] {
+  const planned = planChange({ repo: c.repo, base: comparison.base, head: comparison.head });
+  return JSON.parse(JSON.stringify(planned)) as Input['plan'];
+}
+
+function fixProof(
+  comparison: Comparison,
+  head: string,
+): NonNullable<Input['verification']['fixProof']> {
   return {
-    version: 2,
-    ...comparison,
-    verificationDepth: 2,
-    reviewerCount,
-    requiresFreshReview: true,
-    checks: ['fix-proof', 'script-tests'],
-    models: [],
-    reasons: [],
+    base: comparison.base,
+    head: comparison.head,
+    fixCommits: [head],
+    exemptions: [],
+    verdict: 'proven',
+    assertion: {
+      file: 'src/limit.test.ts',
+      test: 'limit D1 holds',
+      base: ['assertion-failed', 'assertion-failed'],
+      head: 'passed',
+    },
   };
 }
 
@@ -210,17 +260,31 @@ function record(c: Checkout, options: { reviewers?: Role[]; findings?: string[] 
       },
       { kind: 'follow-up', comparison: current, refreshOf: null },
     ],
-    plan: plan(current, reviewers.includes('second') ? 2 : 1),
-    escalation: null,
+    plan: plan(c, current),
+    escalation: reviewers.includes('second') ? { reason: 'moves an order limit' } : null,
     reviewers: reviewers.map((role) => ({ role, session: `session-${role}` })),
     verification: {
       run: { kind: 'actions', run: 500, attempt: 1, commit: c.head },
-      fixProof: null,
+      fixProof: fixProof(current, c.head),
     },
     queue: null,
     findings: findings.map((id, index) => confirmed(id, [`D${index + 1}`])),
     demonstrations: findings.map((id, index) => demonstration(c, `D${index + 1}`, [id])),
   };
+}
+
+function refresh(c: Checkout, value: Input) {
+  const comparison = { base: c.mainTip, head: c.refreshed, mergeBase: c.mainTip };
+  const entry: Input['assignments'][number] = {
+    kind: 'refresh-only',
+    comparison,
+    refreshOf: c.head,
+  };
+  value.assignments.push(entry);
+  value.plan = plan(c, comparison);
+  value.verification.run = { kind: 'actions', run: 503, attempt: 1, commit: c.refreshed };
+  value.verification.fixProof = fixProof(comparison, c.head);
+  return entry;
 }
 
 function save(value: Input) {
@@ -288,25 +352,13 @@ const uncovered = (finding: string): Problem => ({
     'missing demonstration: add a failing example on the faulty revision and a corrected pass',
 });
 
-describe('proof for each correction', () => {
+describe('proof for each correction', { timeout: 60_000 }, () => {
   it('leaves a second finding uncovered when one portable proof covers the first', () => {
     const c = checkout();
     const value = record(c, { findings: ['A', 'B'] });
     confirmedOf(at(value.findings, 1)).demonstrations = [];
     value.demonstrations = [at(value.demonstrations, 0)];
-    value.verification.fixProof = {
-      base: c.base,
-      head: c.head,
-      fixCommits: [c.head],
-      exemptions: [],
-      verdict: 'proven',
-      assertion: {
-        file: 'tests/limit.test.ts',
-        test: 'limit D1 holds',
-        base: ['assertion-failed', 'assertion-failed'],
-        head: 'passed',
-      },
-    };
+    expect(value.verification.fixProof?.assertion?.test).toBe('limit D1 holds');
     const result = prepare(c, value);
     expect(result.status).toBe(1);
     expect(result.report?.status).toBe('needs-repair');
@@ -474,7 +526,7 @@ describe('proof for each correction', () => {
   });
 });
 
-describe('the seven audited handoffs', () => {
+describe('the seven audited handoffs', { timeout: 60_000 }, () => {
   it.each(auditCases.cases)('reconstructs change $change', (audit) => {
     const c = checkout();
     const value = record(c, { reviewers: audit.reviewers, findings: audit.findings });
@@ -524,7 +576,7 @@ describe('the seven audited handoffs', () => {
   });
 });
 
-describe('delivery to each reviewer', () => {
+describe('delivery to each reviewer', { timeout: 60_000 }, () => {
   it('gives two reviewers the same evidence with their own assignment', () => {
     const c = checkout();
     const value = record(c, { reviewers: ['primary', 'second'] });
@@ -559,11 +611,7 @@ describe('delivery to each reviewer', () => {
       }),
     });
     expect(withField.report?.repairs).toEqual([
-      matching.objectContaining({
-        copy: 'primary',
-        field: 'evidence.reports',
-        problem: 'unexpected',
-      }),
+      matching.objectContaining({ copy: 'primary', field: 'evidence', problem: 'unexpected' }),
     ]);
     expect(withField.stdout).not.toContain('verdict');
     const withBlock = check(c, value, {
@@ -621,23 +669,15 @@ describe('delivery to each reviewer', () => {
   it('carries results through a refresh-only round and refuses them after a new correction', () => {
     const c = checkout();
     const value = record(c);
-    const refreshed = { base: c.mainTip, head: c.refreshed, mergeBase: c.mainTip };
-    const refresh: Input['assignments'][number] = {
-      kind: 'refresh-only',
-      comparison: refreshed,
-      refreshOf: c.head,
-    };
-    value.assignments.push(refresh);
-    value.plan = plan(refreshed, 1);
-    value.verification.run = { kind: 'actions', run: 503, attempt: 1, commit: c.refreshed };
+    const entry = refresh(c, value);
     const carried = prepare(c, value);
     expect(carried.report).toMatchObject({ status: 'complete', round: 2 });
     expect(readFileSync(join(carried.output, 'pr-summary.md'), 'utf8')).toContain(
-      'round 2 (refresh-only)',
+      'refresh-only after round 2',
     );
 
-    refresh.kind = 'follow-up';
-    refresh.refreshOf = null;
+    entry.kind = 'follow-up';
+    entry.refreshOf = null;
     expect(problemsOf(prepare(c, value))).toEqual([
       {
         demonstration: 'D1',
@@ -659,7 +699,7 @@ describe('delivery to each reviewer', () => {
   });
 });
 
-describe('public output', () => {
+describe('public output', { timeout: 60_000 }, () => {
   it('keeps record text out of the report and the PR summary', () => {
     const c = checkout();
     const value = record(c, { reviewers: ['primary', 'second'], findings: ['A', 'B'] });
@@ -711,5 +751,177 @@ describe('public output', () => {
     const result = prepare(c, record(c));
     expect(result.status).toBe(1);
     expect(result.stderr).toBe('Run this from a clean checkout of protected main\n');
+  });
+});
+
+describe('round 1 corrections', { timeout: 60_000 }, () => {
+  it('requires current verification in a refresh-only round while results carry', () => {
+    const c = checkout();
+    const value = record(c);
+    refresh(c, value);
+    value.verification.run = { kind: 'actions', run: 500, attempt: 1, commit: c.head };
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'verification.run',
+        problem: 'stale comparison: the verification run is not at the current head',
+      },
+    ]);
+  });
+
+  it('refuses a refresh-only round that adds more than a clean merge of main', () => {
+    const c = checkout();
+    const value = record(c);
+    c.write('src/limit.ts', 'export const limit = (n: number) => Math.min(n, 9);\n');
+    const edited = c.commit('chore: change the limit again');
+    const entry = refresh(c, value);
+    entry.comparison.head = edited;
+    value.plan = plan(c, entry.comparison);
+    value.verification.run.commit = edited;
+    value.verification.fixProof = fixProof(entry.comparison, c.head);
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'assignments[2].refreshOf',
+        problem:
+          'the refreshed head adds more than clean merges of the current main: assign a counted round',
+      },
+    ]);
+  });
+
+  it('says a refresh-only review counts as the next round if it finds anything', () => {
+    const c = checkout();
+    const value = record(c);
+    refresh(c, value);
+    const copy = prepared(c, value).primary;
+    expect(blockOf(copy).body.evidence).toMatchObject({ round: 2, roundIfFindings: 3 });
+    expect(copy).toContain('If any reviewer reports a finding, this review counts as round 3.');
+  });
+
+  it('binds queue evidence to its candidate and the candidate base', () => {
+    const c = checkout();
+    const value = record(c);
+    const queueRun = { kind: 'actions' as const, run: 504, attempt: 1, commit: c.candidate };
+    value.queue = { candidate: c.candidate, queueBase: c.mainTip, run: queueRun };
+    expect(prepare(c, value).report?.status).toBe('complete');
+
+    value.queue.run = { ...queueRun, commit: c.head };
+    expect(problemsOf(prepare(c, value))).toEqual([
+      { field: 'queue.run', problem: 'the queue run is not at the queue candidate' },
+    ]);
+
+    value.queue = { candidate: c.candidate, queueBase: c.base, run: queueRun };
+    expect(problemsOf(prepare(c, value))).toEqual([
+      { field: 'queue.queueBase', problem: 'is not the parent of the queue candidate' },
+    ]);
+  });
+
+  it("binds the plan to the protected planner's plan for the comparison", () => {
+    const c = checkout();
+    const value = record(c);
+    value.plan.checks = value.plan.checks.filter((check) => check !== 'secret-scan');
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'plan',
+        problem: "differs from the protected planner's plan for the current comparison",
+      },
+    ]);
+  });
+
+  it('keeps a required fix proof pending until it is recorded and checks it against Git', () => {
+    const c = checkout();
+    const value = record(c);
+    value.verification.fixProof = null;
+    const pending = prepare(c, value);
+    expect(pending.status).toBe(0);
+    expect(pending.report?.status).toBe('pending');
+    expect(pending.report?.pending).toEqual([{ field: 'verification.fixProof' }]);
+
+    const current = at(value.assignments, 1).comparison;
+    value.verification.fixProof = { ...fixProof(current, c.head), fixCommits: [c.faulty] };
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'verification.fixProof',
+        problem: 'does not satisfy the fix-proof obligation for the current comparison',
+      },
+    ]);
+  });
+
+  it('refuses two reviewers that name the same session', () => {
+    const c = checkout();
+    const value = record(c, { reviewers: ['primary', 'second'] });
+    at(value.reviewers, 0).session = 'Review session 7';
+    at(value.reviewers, 1).session = '  review   SESSION 7 ';
+    expect(problemsOf(prepare(c, value))).toEqual([
+      { field: 'reviewers[1].session', problem: 'each reviewer needs a session of its own' },
+    ]);
+  });
+
+  it('finds a repeated or unnamed entry in a delivered copy', () => {
+    const c = checkout();
+    const value = record(c);
+    const copies = prepared(c, value);
+    const repeated = editBlock(copies.primary, (body) => {
+      body.evidence.demonstrations.push({ ...at(body.evidence.demonstrations, 0) });
+    });
+    expect(check(c, value, { primary: repeated }).report?.repairs).toEqual([
+      {
+        copy: 'primary',
+        demonstration: 'D1',
+        field: 'evidence.demonstrations',
+        problem: 'unexpected',
+        action: 'remove the repeated entry',
+      },
+    ]);
+
+    const unnamed = editBlock(copies.primary, (body) => {
+      Reflect.deleteProperty(at(body.evidence.demonstrations, 0), 'id');
+    });
+    expect(check(c, value, { primary: unnamed }).report?.repairs).toEqual([
+      {
+        copy: 'primary',
+        field: 'evidence.demonstrations',
+        problem: 'unreadable',
+        action: 'restore the list from the record: every entry needs its id',
+      },
+    ]);
+  });
+
+  it('needs a recorded judgment when one observation supports several findings', () => {
+    const c = checkout();
+    const value = record(c, { findings: ['A', 'B'] });
+    confirmedOf(at(value.findings, 1)).demonstrations = ['D1'];
+    const shared = demonstration(c, 'D1', ['A', 'B']);
+    Reflect.deleteProperty(shared, 'judgment');
+    value.demonstrations = [shared];
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        demonstration: 'D1',
+        field: 'judgment',
+        problem:
+          'one observation supports several findings: record why it proves each, who checked it and how',
+      },
+    ]);
+  });
+
+  it('keeps malformed identifiers and delivered field names out of the output', () => {
+    const c = checkout();
+    const secret = 'PRIVATE-REVIEW-TEXT';
+    const value = record(c);
+    at(value.findings, 0).id = secret;
+    const refused = prepare(c, value);
+    for (const output of [refused.stdout, refused.stderr]) expect(output).not.toContain(secret);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toBe(
+      'Name every finding like A or B2 and every demonstration like D1, wherever the record refers to one\n',
+    );
+    expect(refused.stdout).toBe('');
+
+    const valid = record(c);
+    const copies = prepared(c, valid);
+    const extra = editBlock(copies.primary, (body) => {
+      body.evidence[secret] = 'x';
+    });
+    const checked = check(c, valid, { primary: extra });
+    expect(checked.report?.status).toBe('needs-repair');
+    for (const output of [checked.stdout, checked.stderr]) expect(output).not.toContain(secret);
   });
 });
