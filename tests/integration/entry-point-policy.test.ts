@@ -140,6 +140,10 @@ const allowedForms: readonly (readonly [string, string])[] = [
   ],
   ['a dynamic import of another module', "export const loaded = await import('node:path');"],
   [
+    'a dynamic import of a file URL from node:url',
+    'export const load = (path: string) => import(pathToFileURL(path).href);',
+  ],
+  [
     'a local object named process',
     "const process = { argv: ['node', 'entry'] };\nexport const second = process.argv[1];",
   ],

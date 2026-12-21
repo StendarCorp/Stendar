@@ -1,6 +1,7 @@
 import type { Node, NodeOf, Plugin, SourceCode } from './plugin-api.ts';
 import {
   binding,
+  fileUrl,
   globalIdentifier,
   memberName,
   outermost,
@@ -165,6 +166,7 @@ const plugin: Plugin = {
           },
           ImportExpression(node) {
             const source = unwrapped(node.source);
+            if (fileUrl(source, sourceCode)) return;
             if (source?.type !== 'Literal' || processModules.has(source.value))
               context.report({
                 node,
