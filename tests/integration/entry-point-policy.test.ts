@@ -102,6 +102,22 @@ const invokedPathForms: readonly (readonly [string, string, string?])[] = [
     'let args: readonly string[] = process.argv;\nif (args.length > 4) args = [];\nif (import.meta.url === pathToFileURL(String(args[1])).href) run();',
   ],
   [
+    'argv destructured from process and then overwritten',
+    "let { argv } = process;\nargv = ['node', 'tool'];\nexport const second = argv[1];",
+  ],
+  [
+    'argv sliced in place after two constants',
+    'const first = process.argv;\nconst second = first;\nlet args: readonly string[] = second;\nargs = args.slice(1);\nif (import.meta.url === pathToFileURL(String(args[0])).href) run();',
+  ],
+  [
+    'a function that reads a constant declared after it',
+    'export const check = (): boolean => import.meta.url === pathToFileURL(String(args[1])).href;\nconst args = process.argv;',
+  ],
+  [
+    'a class field that reads a constant declared after it',
+    'class Entry {\n  readonly invoked = args[1];\n}\nconst args = process.argv;\nexport const make = (): Entry => new Entry();',
+  ],
+  [
     'an index held in a numeric constant',
     'const entryIndex = 1;\nif (import.meta.url === pathToFileURL(String(process.argv[entryIndex])).href) run();',
   ],
@@ -122,8 +138,12 @@ const unrelatedForms: readonly (readonly [string, string])[] = [
     "const options = { argv: ['node', 'entry'] };\nconst { argv } = options;\nexport const second = argv[1];",
   ],
   [
-    'argv destructured from process and then overwritten',
-    "let { argv } = process;\nargv = ['node', 'tool'];\nexport const second = argv[1];",
+    'a slice past the entry path kept in a binding that is reassigned',
+    'let rest = process.argv.slice(2);\nrest = rest.slice(1);\nexport const second = rest[1];',
+  ],
+  [
+    'a local array that a branch reassigns',
+    "let local: readonly string[] = ['node', 'tool'];\nif (local.length > 4) local = ['node', 'other'];\nexport const second = local[1];",
   ],
   [
     'argv with a default destructured from a local object',
