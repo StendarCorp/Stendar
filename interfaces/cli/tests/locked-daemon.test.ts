@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
+import { createServer as createTlsServer } from 'node:tls';
 import {
   chmodSync,
   existsSync,
@@ -41,7 +42,9 @@ import { defaultHostFacts, type HostFacts } from '../src/integration/host-platfo
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import { matching } from '../../../tests/matchers.js';
+import { CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL } from '@stendar/client-protocol';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { tlsIdentity, writeTrust } from './owned-human-harness.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
 import { compileDiagnostics } from './type-probe.js';
 
@@ -323,15 +326,19 @@ const childThatNeverExits = (): ChildProcess => {
 const childThatExited = (): ChildProcess =>
   Object.assign(childThatNeverExits(), { exitCode: 1 }) as unknown as ChildProcess;
 
-const hostThatLosesTheProcessTable = (): { readonly host: HostFacts; readonly arm: () => void } => {
-  let armed = false;
+const hostThatCannotReadAProcess = (): {
+  readonly host: HostFacts;
+  readonly hide: (pid: number) => void;
+} => {
+  const hidden = new Set<number>();
   return {
     host: {
       ...defaultHostFacts,
-      processStartTime: (pid) => (armed ? undefined : defaultHostFacts.processStartTime(pid)),
+      processStartTime: (pid) =>
+        hidden.has(pid) ? undefined : defaultHostFacts.processStartTime(pid),
     },
-    arm: () => {
-      armed = true;
+    hide: (pid) => {
+      hidden.add(pid);
     },
   };
 };
@@ -437,6 +444,57 @@ const listenOnDaemonSocket = (
       });
     });
   });
+
+const protocolErrorMessage = 'the installation trust is unavailable to this test daemon';
+
+interface ProtocolErrorListener {
+  readonly contacts: () => number;
+  readonly close: () => Promise<void>;
+}
+
+const answerWithProtocolError = async (installed: Installation): Promise<ProtocolErrorListener> => {
+  const identity = await tlsIdentity();
+  await writeTrust(installed.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, identity);
+  rmSync(installed.socketPath, { force: true });
+  const body = JSON.stringify({
+    kind: 'protocol-error',
+    code: 'INSTALLATION_TRUST_UNAVAILABLE',
+    message: protocolErrorMessage,
+  });
+  let contacts = 0;
+  const server = createTlsServer(
+    {
+      SNICallback: (_serverName, callback) => {
+        callback(null, identity.secureContext);
+      },
+      minVersion: 'TLSv1.3',
+      ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
+    },
+    (socket) => {
+      contacts += 1;
+      socket.once('data', () => {
+        socket.end(
+          `HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${body}`,
+        );
+      });
+    },
+  );
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(installed.socketPath, () => {
+      resolve();
+    });
+  });
+  return {
+    contacts: () => contacts,
+    close: () =>
+      new Promise((closed) => {
+        server.close(() => {
+          closed();
+        });
+      }),
+  };
+};
 
 const leaveStaleDaemonSocket = async (installed: Installation): Promise<void> => {
   rmSync(installed.socketPath, { force: true });
@@ -1054,68 +1112,125 @@ describe('stendar daemon unlock on a user profile', () => {
   }, 180_000);
 
   it.each([
-    { source: 'the record left by the unlock', named: 'after-unlock', procfs: 'readable' },
-    { source: 'the record left by the unlock', named: 'after-unlock', procfs: 'unavailable' },
-    { source: 'the last record', named: 'latest', procfs: 'readable' },
-    { source: 'the last record', named: 'latest', procfs: 'unavailable' },
+    {
+      source: 'the record left by the unlock',
+      named: 'after-unlock',
+      process: 'exited',
+      table: 'readable',
+    },
+    {
+      source: 'the record left by the unlock',
+      named: 'after-unlock',
+      process: 'exited',
+      table: 'unreadable',
+    },
+    {
+      source: 'the record left by the unlock',
+      named: 'after-unlock',
+      process: 'still runs',
+      table: 'unreadable',
+    },
+    { source: 'the last record', named: 'latest', process: 'exited', table: 'readable' },
+    { source: 'the last record', named: 'latest', process: 'exited', table: 'unreadable' },
+    { source: 'the last record', named: 'latest', process: 'still runs', table: 'unreadable' },
   ] as const)(
-    'when $source names an exited process and the process table is $procfs, says nothing runs only if the table confirms the exit',
-    async ({ named, procfs }) => {
+    'when $source names a process that $process and its process table entry is $table, says nothing runs only once the process is gone',
+    async ({ named, process: target, table }) => {
       const installed = await startedAndStopped();
       expect((await startLocked(installed)).code).toBe(0);
-      const exited = await exitedProcessRecord();
-      const { host, arm } = hostThatLosesTheProcessTable();
-      const lose = (): void => {
-        if (procfs === 'unavailable') arm();
-      };
+      const running = target === 'still runs' ? await runningProcess() : undefined;
+      const record = running === undefined ? await exitedProcessRecord() : recordNaming(running);
+      const { host, hide } = hostThatCannotReadAProcess();
 
-      const result = await Effect.runPromise(
-        unlockRecordedDaemon({
-          platform: 'linux',
-          env: installed.env,
-          host,
-          readUnlockPassphrase: Effect.succeed({
-            kind: 'unlock',
-            bytes: Buffer.from(unlockPassphrase, 'utf8'),
-          }),
-          dependencies: {
-            spawnDaemon: unstartableLaunch(installed, () => {
-              writeDaemonRunRecord(
-                installed.state,
-                named === 'after-unlock' ? exited : unlaunchedRecord(),
-              );
+      try {
+        const result = await Effect.runPromise(
+          unlockRecordedDaemon({
+            platform: 'linux',
+            env: installed.env,
+            host,
+            readUnlockPassphrase: Effect.succeed({
+              kind: 'unlock',
+              bytes: Buffer.from(unlockPassphrase, 'utf8'),
             }),
-            spawnLockedDaemon: unstartableLaunch(installed, () => {
-              writeDaemonRunRecord(
-                installed.state,
-                named === 'latest' ? exited : unlaunchedRecord(),
-              );
-              lose();
-            }),
-          },
-        }),
-      );
-
-      expect(result).toMatchObject(
-        procfs === 'readable'
-          ? {
-              kind: 'unlock-failed',
-              relocked: false,
-              runState: named === 'latest' ? 'exited_unexpectedly' : 'failed_to_start',
-              nothingRuns: true,
-            }
-          : {
-              kind: 'unlock-failed',
-              relocked: false,
-              runState: 'unknown',
-              runStateDetail: `the process table could not show whether daemon process ${String(exited.pid)} from the run record still runs`,
-              nothingRuns: false,
+            dependencies: {
+              spawnDaemon: unstartableLaunch(installed, () => {
+                writeDaemonRunRecord(
+                  installed.state,
+                  named === 'after-unlock' ? record : unlaunchedRecord(),
+                );
+              }),
+              spawnLockedDaemon: unstartableLaunch(installed, () => {
+                writeDaemonRunRecord(
+                  installed.state,
+                  named === 'latest' ? record : unlaunchedRecord(),
+                );
+                if (table === 'unreadable') hide(record.pid);
+              }),
             },
-      );
-      expect(await startLockIsFree(installed)).toBe(true);
+          }),
+        );
+
+        expect(result).toMatchObject(
+          target === 'exited'
+            ? {
+                kind: 'unlock-failed',
+                relocked: false,
+                runState: named === 'latest' ? 'exited_unexpectedly' : 'failed_to_start',
+                nothingRuns: true,
+              }
+            : {
+                kind: 'unlock-failed',
+                relocked: false,
+                runState: 'unknown',
+                runStateDetail: `the process table could not show whether daemon process ${String(record.pid)} from the run record still runs`,
+                nothingRuns: false,
+              },
+        );
+        expect(await startLockIsFree(installed)).toBe(true);
+      } finally {
+        running?.kill('SIGKILL');
+      }
     },
     180_000,
   );
+
+  it('sends the person to doctor and names the answer when the daemon socket answers the last check with a protocol error', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    let answering: ProtocolErrorListener | undefined;
+
+    try {
+      const failed = await unlockAtTerminalAndRelock(
+        installed,
+        unstartableLaunch(installed, async () => {
+          answering = await answerWithProtocolError(installed);
+        }),
+      );
+
+      expect(answering?.contacts()).toBe(1);
+      expect(failed.code).toBe(2);
+      expect(failed.result).toEqual({
+        kind: 'unlock-failed',
+        reason: 'unlock_passphrase_rejected',
+        detail: 'unlock passphrase rejected',
+        relocked: false,
+        relockReason: 'unavailable',
+        relockDetail: 'the daemon launch could not create the state folder (ENOTDIR)',
+        runState: 'unknown',
+        runStateDetail: `the daemon socket answered with INSTALLATION_TRUST_UNAVAILABLE: ${protocolErrorMessage}`,
+        nothingRuns: false,
+      });
+      expect(failed.err).toContain(
+        `could not confirm that no daemon process runs (checking for one failed: the daemon socket answered with INSTALLATION_TRUST_UNAVAILABLE: ${protocolErrorMessage})`,
+      );
+      expect(failed.err).toContain('stendar doctor');
+      expect(failed.err).not.toContain('Nothing runs now.');
+      expect(failed.err).not.toContain('was not checked');
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      await answering?.close();
+    }
+  }, 180_000);
 
   it.each([
     { attempt: 'unlocked start', launch: 'unlocked', child: 'still runs', nothingRuns: false },
