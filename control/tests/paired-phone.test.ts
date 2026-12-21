@@ -1,3 +1,5 @@
+import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import { recordFixtureOwner, ownerGrant } from './support/owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +51,7 @@ import {
   type PairedPhonePrograms,
 } from '@stendar/control/coordination/paired-phone';
 import {
+  StorageTransactionError,
   monotonicEpoch,
   ResourceUnavailable,
   type TransactionContext,
@@ -142,9 +145,18 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
               ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
               ...PROPOSAL_DECISION_PERSISTENCE_DEFINITIONS,
               ...ACTIONS_PERSISTENCE_DEFINITIONS,
+              ...IDENTITY_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
+            for (const member of [human, otherHuman]) {
+              access.execute(
+                context,
+                "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES (?, 'Avery', 'active', 1, '2026-09-23T00:00:00.000Z')",
+                [member],
+              );
+            }
+            recordFixtureOwner(context, { access, ownerId: human });
           }),
         );
         const custodyValues = new Map<string, string>();
@@ -186,6 +198,7 @@ const pair = (owner: Owner, index = 0, who = human) =>
   run(
     owner.programs.storePairedPhone({
       humanId: who,
+      grant: ownerGrant(who, 'relay.pairing.start'),
       name: PairedPhoneNameSchema.parse(`Phone ${String(index)}`),
       phoneKey: phoneKey(index),
       deviceTokenHash: deviceTokenHash(index),
@@ -348,6 +361,79 @@ describe('paired phone records', () => {
       ]);
     });
   });
+
+  it.each([
+    ['a member who is not the owner', (owner: Owner) => Promise.resolve(owner), otherHuman],
+    [
+      'the owner after their authority ended',
+      async (owner: Owner) => {
+        await run(
+          owner.resource.write((context) =>
+            Effect.sync(() =>
+              owner.access.execute(
+                context,
+                "UPDATE stendar_identity_humans SET authority_state = 'inactive', authority_epoch = authority_epoch + 1 WHERE id = ?",
+                [human],
+              ),
+            ),
+          ),
+        );
+        return owner;
+      },
+      human,
+    ],
+    [
+      'the owner whose authority changed after the pairing started',
+      async (owner: Owner) => {
+        await run(
+          owner.resource.write((context) =>
+            Effect.sync(() =>
+              owner.access.execute(
+                context,
+                'UPDATE stendar_identity_humans SET authority_epoch = authority_epoch + 1 WHERE id = ?',
+                [human],
+              ),
+            ),
+          ),
+        );
+        return owner;
+      },
+      human,
+    ],
+  ] as const)(
+    'stores no phone for %s when the pairing commits, and removes the relay token it took into custody',
+    async (_case, prepare, who) => {
+      await withOwner(async (owner) => {
+        await prepare(owner);
+
+        const outcome = await pair(owner, 0, who).then(
+          (stored) => ({ kind: 'answered' as const, stored }),
+          (error: unknown) => ({
+            kind: 'refused' as const,
+            cause:
+              error instanceof StorageTransactionError && error.cause instanceof Error
+                ? error.cause.name
+                : String(error),
+          }),
+        );
+
+        expect(outcome).toEqual({
+          kind: 'refused',
+          cause: 'OwnerGrantWithdrawn',
+        });
+        expect(
+          await tableRows(owner, 'SELECT * FROM stendar_authority_messaging_channels'),
+        ).toEqual([]);
+        expect(relayHandles(owner)).toEqual([]);
+        await expect(unfinishedRelayEffects(owner)).resolves.toEqual([]);
+        expect((await owner.auditRecords()).map((record) => record.eventType)).toEqual([
+          MESSAGING_AUDIT_EVENTS.secretEffectIntended,
+          MESSAGING_AUDIT_EVENTS.secretEffectAbandoned,
+          MESSAGING_AUDIT_EVENTS.secretEffectRemoved,
+        ]);
+      });
+    },
+  );
 
   it("revokes a phone at once: ends its channel, drops its link and passkey, deletes its relay token, and leaves another human's request unknown", async () => {
     await withOwner(async (owner) => {
@@ -522,6 +608,7 @@ describe('relay settings', () => {
       await expect(
         run(
           owner.programs.enableRelay({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: human,
             endpoint: selfHosted,
             admission: admissionSecret,
@@ -550,6 +637,7 @@ describe('relay settings', () => {
       } as const;
       await run(
         owner.programs.enableRelay({
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: human,
           endpoint: hosted,
           admission: 'admission-token-two',
@@ -623,7 +711,14 @@ describe('relay settings', () => {
 
 describe('what a paired phone reads', () => {
   const relayOn = (owner: Owner) =>
-    run(owner.programs.enableRelay({ humanId: human, endpoint: selfHosted, admission: null }));
+    run(
+      owner.programs.enableRelay({
+        grant: ownerGrant('human-1', 'fixture.grant'),
+        humanId: human,
+        endpoint: selfHosted,
+        admission: null,
+      }),
+    );
 
   it('reads nothing for a paired phone while the relay is off', async () => {
     await withOwner(async (owner) => {

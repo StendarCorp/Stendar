@@ -9,8 +9,15 @@ import {
 import { Effect } from 'effect';
 import { afterEach, expect, it } from 'vitest';
 import { rememberSelectedOwner, type RememberedOwner } from '../src/integration/enrolled-human.js';
-import { selectOwner } from '../src/integration/owner-select.js';
+import { readOwnerSelectionProofFile, selectOwner } from '../src/integration/owner-select.js';
+import {
+  OWNER_SELECT_METHOD,
+  ownerSelectionPayload,
+  ownerSelectionProofDigest,
+  type OwnerSelectionSecret,
+} from '@stendar/control/identity';
 import { streams } from './owned-human-harness.js';
+import { matching } from '../../../tests/matchers.js';
 
 const session = {
   humanId: 'hum_selector',
@@ -34,8 +41,16 @@ const clientConfig = () => {
   };
 };
 
-const selectWith = async (answer: unknown, saved: RememberedOwner = 'stored') => {
+const selectWith = async (
+  answer: unknown,
+  saved: RememberedOwner = 'stored',
+  secret: OwnerSelectionSecret = {
+    kind: 'recovery-code',
+    code: '0123456789ABCDEFGHJK',
+  },
+) => {
   const remembered: string[] = [];
+  const sent: unknown[] = [];
   const captured = streams();
   const exit = await Effect.runPromise(
     selectOwner(
@@ -43,16 +58,19 @@ const selectWith = async (answer: unknown, saved: RememberedOwner = 'stored') =>
       {
         session,
         sessionProof: (methodId) => ({ use: { kind: 'method', methodId } }),
-        code: '0123456789ABCDEFGHJK',
+        secret,
         rememberOwner: (ownerId) => {
           remembered.push(ownerId);
           return saved;
         },
-        ceremony: () => Promise.resolve(answer),
+        ceremony: (body) => {
+          sent.push(body);
+          return Promise.resolve(answer);
+        },
       },
     ),
   );
-  return { exit, remembered, ...captured.text() };
+  return { exit, remembered, sent, ...captured.text() };
 };
 
 it('stores the selected owner as this client login when the daemon selects the member who logged in', async () => {
@@ -105,6 +123,29 @@ it('sends a member who cannot be selected to direct recovery', async () => {
   expect(refused.exit).toBe(2);
   expect(refused.err).toContain('so you cannot select yourself');
   expect(refused.err).toContain('Recover the installation directly instead');
+});
+
+it('sends a member to direct recovery when the approvals administrator cannot be selected', async () => {
+  const refused = await selectWith({
+    kind: 'rejected',
+    reason: 'approvals-administrator-not-eligible',
+  });
+
+  expect(refused.exit).toBe(2);
+  expect(refused.err).toBe(
+    'The member who manages approval routes cannot become the owner, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.\n',
+  );
+});
+
+it.each([
+  ['no kind', { reason: 'not-eligible' }],
+  ['an unknown kind', { kind: 'refused', reason: 'not-eligible' }],
+  ['a rejection with no reason', { kind: 'rejected' }],
+])('reports an answer with %s as a malformed response, not a refusal', async (_case, answer) => {
+  const reported = await selectWith(answer);
+
+  expect(reported.exit).toBe(3);
+  expect(reported.err).toBe('malformed runtime response\n');
 });
 
 it('stores the selected owner over the earlier login and keeps the rest of the client record', () => {
@@ -180,4 +221,67 @@ it('keeps this client login when the daemon refuses or names a member other than
   expect(refused.remembered).toEqual([]);
   expect(refused.err).toContain('Only the member who manages approval routes');
   expect(elsewhere.remembered).toEqual([]);
+});
+
+it('sends the selection proof in place of a recovery code, signs over its digest, and never prints it', async () => {
+  const proof = 'selection-proof-'.padEnd(43, 'q');
+  const selected = await selectWith(
+    { kind: 'selected', ownerId: session.humanId, ownerAssociationId: 'opa_1' },
+    'stored',
+    { kind: 'state-proof', proof },
+  );
+  expect(selected.exit).toBe(0);
+  expect(selected.sent).toEqual([
+    {
+      method: OWNER_SELECT_METHOD,
+      payload: {
+        payload: Buffer.from(
+          ownerSelectionPayload({
+            memberId: session.humanId,
+            stateProofDigest: ownerSelectionProofDigest(proof),
+          }),
+        ).toString('base64url'),
+        proof: { methodId: OWNER_SELECT_METHOD },
+        stateProof: proof,
+      },
+    },
+  ]);
+  expect(`${selected.out}${selected.err}`).not.toContain(proof);
+});
+
+it.each([
+  ['recovery-codes-exist', '--code-fd'],
+  ['wrong-proof', 'Restart the daemon'],
+])(
+  'explains the %s refusal of a selection proof without printing the proof',
+  async (reason, advice) => {
+    const proof = 'selection-proof-'.padEnd(43, 'r');
+    const refused = await selectWith({ kind: 'rejected', reason }, 'stored', {
+      kind: 'state-proof',
+      proof,
+    });
+    expect(refused.exit).toBe(2);
+    expect(refused.err).toContain(advice);
+    expect(`${refused.out}${refused.err}`).not.toContain(proof);
+  },
+);
+
+it('reads the selection proof file, and names the next step when it is missing, unreadable to this account, or damaged', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'owner-select-proof-'));
+  roots.push(root);
+  const proofPath = path.join(root, 'owner-selection-proof');
+  expect(readOwnerSelectionProofFile(proofPath)).toEqual({
+    kind: 'unavailable',
+    detail: matching.stringContaining('stendar doctor'),
+  });
+  writeFileSync(proofPath, 'abc-proof\n', { mode: 0o600 });
+  expect(readOwnerSelectionProofFile(proofPath)).toEqual({
+    kind: 'read',
+    proof: 'abc-proof',
+  });
+  writeFileSync(proofPath, '\n');
+  expect(readOwnerSelectionProofFile(proofPath)).toEqual({
+    kind: 'unavailable',
+    detail: matching.stringContaining('damaged'),
+  });
 });

@@ -1,3 +1,4 @@
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { readSync, writeSync } from 'node:fs';
 import { Effect } from 'effect';
@@ -185,6 +186,7 @@ await Effect.runPromise(
       );
       const persistence = makeAuditPersistence({ resource, access });
       yield* runRouteChange({
+        grant: ownerGrant('human-1', 'fixture.grant'),
         routeTransaction: sessions.resource,
         access,
         mutation,
