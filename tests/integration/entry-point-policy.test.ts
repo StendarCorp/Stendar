@@ -118,6 +118,46 @@ const invokedPathForms: readonly (readonly [string, string, string?])[] = [
     'class Entry {\n  readonly invoked = args[1];\n}\nconst args = process.argv;\nexport const make = (): Entry => new Entry();',
   ],
   [
+    'an entry-path slice kept in a reassignable binding',
+    'let args: readonly string[] = process.argv.slice(1);\nif (args.length > 4) args = [];\nif (import.meta.url === pathToFileURL(String(args[0])).href) run();',
+  ],
+  [
+    'a rest element kept in a reassignable binding',
+    'let [, ...rest] = process.argv;\nif (rest.length > 4) rest = [];\nif (import.meta.url === pathToFileURL(String(rest[0])).href) run();',
+  ],
+  [
+    'argv with a default kept in a reassignable binding',
+    'let { argv = [] } = process;\nif (argv.length > 4) argv = [];\nif (import.meta.url === pathToFileURL(String(argv[1])).href) run();',
+  ],
+  [
+    'argv put in a binding by a logical assignment',
+    'let args: readonly string[] | undefined;\nargs ??= process.argv;\nif (import.meta.url === pathToFileURL(String(args[1])).href) run();',
+  ],
+  [
+    'argv as the default of a destructured constant',
+    'const options: { args?: readonly string[] } = {};\nconst { args = process.argv } = options;\nif (import.meta.url === pathToFileURL(String(args[1])).href) run();',
+  ],
+  [
+    'argv as the default of a reassignable binding',
+    'const options: { args?: readonly string[] } = {};\nlet { args = process.argv } = options;\nif (args.length > 4) args = [];\nif (import.meta.url === pathToFileURL(String(args[1])).href) run();',
+  ],
+  [
+    'argv as the default of a parameter',
+    'export const check = (args: readonly string[] = process.argv): boolean =>\n  import.meta.url === pathToFileURL(String(args[1])).href;',
+  ],
+  [
+    'argv assigned through a type assertion',
+    'let target: unknown = [];\n(target as string[]) = process.argv;\nif (import.meta.url === pathToFileURL(String((target as string[])[1])).href) run();',
+  ],
+  [
+    'a slice that ends after the entry path',
+    'let head: readonly string[] = process.argv.slice(0, 2);\nif (head.length > 4) head = [];\nif (import.meta.url === pathToFileURL(String(head[1])).href) run();',
+  ],
+  [
+    'two slices that start at the entry path',
+    'let tail: readonly string[] = process.argv.slice(0).slice(1);\nif (tail.length > 4) tail = [];\nif (import.meta.url === pathToFileURL(String(tail[0])).href) run();',
+  ],
+  [
     'an index held in a numeric constant',
     'const entryIndex = 1;\nif (import.meta.url === pathToFileURL(String(process.argv[entryIndex])).href) run();',
   ],
@@ -152,6 +192,34 @@ const unrelatedForms: readonly (readonly [string, string])[] = [
   [
     'a local array passed through three constants',
     "const first = ['node', 'tool'];\nconst second = first;\nconst third = second;\nexport const entry = third[1];",
+  ],
+  [
+    'argv kept in a constant and read past the entry path',
+    'const args = process.argv;\nexport const tail = args[2];',
+  ],
+  [
+    'a slice of the executable alone in a reassignable binding',
+    'let executable = process.argv.slice(0, 1);\nexecutable = [...executable];\nexport const node = executable[0];',
+  ],
+  [
+    'an empty slice in a reassignable binding',
+    'let none = process.argv.slice(1, 1);\nnone = [...none];\nexport const count = none.length;',
+  ],
+  [
+    'two slices that start past the entry path',
+    'let rest = process.argv.slice(1).slice(1);\nrest = rest.slice(1);\nexport const first = rest[0];',
+  ],
+  [
+    'a rest element past the entry path in a reassignable binding',
+    'let [, , ...rest] = process.argv;\nrest = rest.slice(1);\nexport const first = rest[0];',
+  ],
+  [
+    'a logical assignment of a slice past the entry path',
+    'let rest: readonly string[] | undefined;\nrest ??= process.argv.slice(2);\nexport const first = rest[0];',
+  ],
+  [
+    'a parameter whose default is a local array',
+    "export const second = (args: readonly string[] = ['node', 'tool']): string | undefined => args[1];",
   ],
   [
     'an index constant past the entry path',
