@@ -103,14 +103,16 @@ cat "$path.response" || exit 1
 if [ -f "$path.next.response" ]; then
   mv "$path.next.response" "$path.response"
   if [ -f "$path.later.response" ]; then mv "$path.later.response" "$path.next.response"; fi
+  if [ -f "$path.last.response" ]; then mv "$path.last.response" "$path.later.response"; fi
 fi
 `,
     { mode: 0o700 },
   );
   function later(path: string, ...responses: readonly unknown[]) {
-    const [next, after] = responses;
+    const [next, after, last] = responses;
     write(join(root, path + '.next.response'), JSON.stringify(next));
     if (responses.length > 1) write(join(root, path + '.later.response'), JSON.stringify(after));
+    if (responses.length > 2) write(join(root, path + '.last.response'), JSON.stringify(last));
   }
   function waitBefore(path: string, ...untilSeconds: readonly number[]) {
     const latest = Math.floor(Date.now() / 1000) + githubReadTimeoutMs / 1000 - 5;
@@ -210,7 +212,7 @@ fi
   }
   requiredCheck('success');
   api(pilotHistory, { total_count: 0, workflow_runs: [] });
-  api(emergencyHistory, { workflow_runs: [] });
+  api(emergencyHistory, { total_count: 0, workflow_runs: [] });
 
   function decide(
     verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency',
@@ -289,7 +291,10 @@ fi
     api(`actions/runs/${id}`, {
       ...run,
       id,
+      run_number: id,
+      event: 'workflow_dispatch',
       path: '.github/workflows/emergency-review.yml',
+      head_branch: 'main',
       head_sha: base,
       created_at: createdAt,
     });
@@ -322,6 +327,7 @@ fi
   function publishEmergency(runChanges: Record<string, unknown> = {}, id = 40) {
     const recorded = authorization();
     api(emergencyHistory, {
+      total_count: 1,
       workflow_runs: [
         {
           ...run,
