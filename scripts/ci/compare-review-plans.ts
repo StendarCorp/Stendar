@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { repositoryImports } from './money-path.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewDiff, reviewGit as git } from './review-git.ts';
+import { RefusedEvidence } from './review-run.ts';
 import { planChange, type ReviewPlan } from './review-plan.ts';
 
 type Pair = Pick<ReviewPlan, 'base' | 'head'>;
@@ -34,7 +35,7 @@ function withinPlan(current: ReviewPlan, reviewed: ReviewPlan) {
   );
 }
 
-class ReviewRequired extends Error {}
+class ReviewRequired extends RefusedEvidence {}
 class CandidateMismatch extends Error {}
 
 function changedPlannerInput(paths: ReadonlySet<string>) {

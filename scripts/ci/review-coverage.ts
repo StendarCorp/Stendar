@@ -1,7 +1,7 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readLiveComparison } from './emergency-evidence.ts';
+import { ExceptionExpired, readLiveComparison } from './emergency-evidence.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
 import { githubJson } from './review-artifacts.ts';
@@ -44,7 +44,7 @@ type CoverageStopKind =
   | 'changed';
 
 type Stop =
-  | { readonly kind: CoverageStopKind | DecisionRefusal['kind'] | 'other' }
+  | { readonly kind: CoverageStopKind | DecisionRefusal['kind'] | 'expired' | 'other' }
   | { readonly kind: 'admission'; readonly reasons: readonly [Refusal, ...Refusal[]] };
 
 class CoverageStop extends Error {
@@ -62,6 +62,16 @@ function judged<Result>(read: () => Result): Result {
     if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
     throw error;
   }
+}
+
+function simulationOnly(assess: () => string): never {
+  try {
+    assess();
+  } catch (error) {
+    if (error instanceof Error) throw new CoverageStop('stale', error.message);
+    throw error;
+  }
+  throw new CoverageStop('stale', 'An emergency simulation never authorizes a merge');
 }
 
 const admissionStop = (reasons: readonly [Refusal, ...Refusal[]]) =>
@@ -433,10 +443,7 @@ async function observe(facts: HandoffFacts) {
       'during the check',
     );
   const result = admit(request, queueFacts);
-  if (result.kind !== 'admitted') {
-    if (handoff && verdict === 'hold') throw new DecisionRefusal('hold', 'Review is on hold');
-    throw admissionStop(result.reasons);
-  }
+  if (result.kind !== 'admitted' && !handoff) throw admissionStop(result.reasons);
   if (openedAt !== undefined) {
     if (record !== undefined) confirmLatest(facts, repo, pullRequest, openedAt, record);
     const now = comparisonOf(repo, pullRequest, readPull(repo, pullRequest));
@@ -453,8 +460,9 @@ async function observe(facts: HandoffFacts) {
       : phase === 'record' && verdict === 'emergency'
         ? simulateEmergency(decision, process.env.REVIEW_EXCEPTION, Date.now())
         : handoff && verdict === 'emergency'
-          ? judged(() => coveredBy(assess))
+          ? simulationOnly(assess)
           : assess();
+  if (result.kind !== 'admitted') throw admissionStop(result.reasons);
   if (phase === 'record')
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
   const comparison =
@@ -511,10 +519,12 @@ function nextStep(facts: HandoffFacts, stop: Stop) {
       return `do not hand off or queue ${pr}. Confirm its current comparison ${current} and run this check with that head. Record a fresh decision only after verifying the review of that comparison`;
     case 'admission':
       return stop.reasons.every(({ kind }) => kind === 'waiting')
-        ? `wait for the required checks still running at ${facts.expected?.head ?? 'the expected head'} to finish, then run this check again for that head. The recorded decision still applies to it, so do not record a new decision or review ${pr} again for this`
+        ? `wait for the required checks still running at ${facts.expected?.head ?? 'the expected head'} to finish, then run this check again for that head. Its review coverage was confirmed, so do not record a new decision or review ${pr} again for this`
         : `do not hand off or queue ${pr}. Resolve the admission reasons above, then run this check again. They do not show that ${pr} needs a new review decision`;
     case 'hold':
       return `do not hand off or queue ${pr}. Its latest review decision is a hold, which stays in force until the hold is resolved and a new decision replaces it. Resolve the hold, then run this check again`;
+    case 'expired':
+      return `do not hand off or queue ${pr}. The emergency exception that covered it expired, so it no longer has current authorized coverage. Verify the review of ${current} and record its actual decision with Observe review coverage, or record a new exception if one still qualifies, then run this check again`;
     case 'other':
       return `do not hand off or queue ${pr}. Resolve the reason above, then run this check again. It does not show that ${pr} needs a new review decision`;
     case 'missing':
@@ -527,6 +537,7 @@ function nextStep(facts: HandoffFacts, stop: Stop) {
 function stopOf(error: Error, evidence: boolean): Stop {
   if (error instanceof CoverageStop) return error.stop;
   if (error instanceof DecisionRefusal) return { kind: error.kind };
+  if (error instanceof ExceptionExpired) return { kind: 'expired' };
   return { kind: evidence || unavailable(error) ? 'unconfirmed' : 'other' };
 }
 

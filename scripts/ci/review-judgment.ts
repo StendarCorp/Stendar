@@ -20,6 +20,7 @@ import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
   compareRecords,
+  RefusedEvidence,
   UnavailableEvidence,
   type Candidate,
   type ReviewRecord,
@@ -62,7 +63,11 @@ export function coveredBy<Plans>(read: () => Plans): Plans {
     return classified(read);
   } catch (error) {
     if (error instanceof JudgmentStop || unread(error) || !(error instanceof Error)) throw error;
-    throw new JudgmentStop('stale', error.message, { cause: error });
+    throw new JudgmentStop(
+      error instanceof RefusedEvidence ? 'stale' : 'unconfirmed',
+      error.message,
+      { cause: error },
+    );
   }
 }
 
@@ -218,8 +223,10 @@ function evaluate(
     requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
   } catch (error) {
     const message = `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`;
-    if (unavailable(error) || unread(error))
+    if (!(error instanceof NoEmergency || error instanceof RefusedEvidence)) {
+      if (unread(error)) throw error;
       throw new JudgmentStop('unconfirmed', message, { cause: error });
+    }
     throw new JudgmentStop(review.seen === undefined ? 'missing' : 'stale', message, {
       cause: error,
     });
@@ -279,8 +286,6 @@ export async function judgeCoverage(
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
   const request = { pullRequest, head, actor };
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
-  if (result.kind !== 'admitted')
-    return { kind: 'blocked', evaluation: judged, reasons: result.reasons };
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
@@ -331,5 +336,7 @@ export async function judgeCoverage(
       'unconfirmed',
       'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
     );
+  if (result.kind !== 'admitted')
+    return { kind: 'blocked', evaluation: judged, reasons: result.reasons };
   return { kind: 'ready', evaluation: judged, count, needsFixProof };
 }

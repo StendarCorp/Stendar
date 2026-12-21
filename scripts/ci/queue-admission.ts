@@ -73,10 +73,7 @@ function checkState(check: RequiredCheck, facts: QueueFacts): 'passed' | 'waitin
   ];
   if (results.some((result) => result !== null && result !== 'success')) return 'blocked';
   if (qualifying.length > 0 && results.every((result) => result === 'success')) return 'passed';
-  const running = qualifying.some((candidate) =>
-    'state' in candidate ? candidate.state === 'pending' : candidate.conclusion === null,
-  );
-  return running ? 'waiting' : 'blocked';
+  return qualifying.length > 0 && results.includes(null) ? 'waiting' : 'blocked';
 }
 
 export function admit(request: QueueRequest, facts: QueueFacts): Admission {
