@@ -11,6 +11,8 @@ import {
 const messages = {
   invokedPath:
     'Found {{what}}. A script that compares the invoked path with its own module to decide whether it is the entry point does nothing and exits 0 when it is run through a symlink, because Node loads the main module from its real path. Decide with import.meta.main, which Node sets on the module it loaded as the entry point. A suppression comment is not the fix.',
+  mutableArgv:
+    'Found process.argv, or a slice of it that still holds the invoked path, kept in a binding that can be reassigned. This rule follows argv only through const bindings, so a later read of the invoked path through this binding could decide the entry point unseen and exit 0 when the script is run through a symlink. Keep it in a const, or slice off the entry path first with process.argv.slice(2). A suppression comment is not the fix.',
 };
 
 const processModules: ReadonlySet<unknown> = new Set(['process', 'node:process']);
@@ -124,101 +126,33 @@ function targetArgvIndex(target: Node, sourceCode: SourceCode, depth: number): n
   return offset === undefined ? undefined : offset + position;
 }
 
-const functionTypes: ReadonlySet<Node['type']> = new Set([
-  'FunctionDeclaration',
-  'FunctionExpression',
-  'ArrowFunctionExpression',
-]);
-const loopTypes: ReadonlySet<Node['type']> = new Set([
-  'ForStatement',
-  'ForInStatement',
-  'ForOfStatement',
-  'WhileStatement',
-  'DoWhileStatement',
-]);
-const blockTypes: ReadonlySet<Node['type']> = new Set(['Program', 'BlockStatement', 'StaticBlock']);
-const writeCarriers: ReadonlySet<Node['type']> = new Set([
-  'Property',
-  'ObjectPattern',
-  'ArrayPattern',
-  'RestElement',
-  'VariableDeclaration',
-  'ExpressionStatement',
-  'ExportNamedDeclaration',
-  'ParenthesizedExpression',
-]);
-
-function owningFunction(node: Node): Node | undefined {
-  for (let current = node.parent; current; current = current.parent)
-    if (functionTypes.has(current.type)) return current;
-  return undefined;
-}
-
-function contains(outer: Node, inner: Node): boolean {
-  return outer.start <= inner.start && inner.end <= outer.end;
-}
-
-function sharesLoop(write: Node, read: Node): boolean {
-  for (
-    let current = read.parent;
-    current && !functionTypes.has(current.type);
-    current = current.parent
-  )
-    if (loopTypes.has(current.type) && contains(current, write)) return true;
-  return false;
-}
-
-function carriesWrite(parent: Node, child: Node): boolean {
-  if (writeCarriers.has(parent.type)) return true;
-  if (parent.type === 'AssignmentPattern') return parent.left === child;
-  if (parent.type === 'AssignmentExpression') return parent.left === child;
-  return parent.type === 'VariableDeclarator' && parent.id === child;
-}
-
-function settlesBefore(write: Node, read: Node): boolean {
-  let statement = write;
-  while (statement.parent && !blockTypes.has(statement.parent.type)) {
-    if (!carriesWrite(statement.parent, statement)) return false;
-    statement = statement.parent;
-  }
-  return (
-    statement.parent !== null &&
-    statement.parent !== undefined &&
-    statement.end <= read.start &&
-    contains(statement.parent, read)
-  );
-}
-
-function reachingWrites(
-  writes: readonly NodeOf<'Identifier'>[],
-  read: NodeOf<'Identifier'>,
-): readonly NodeOf<'Identifier'>[] {
-  const owner = owningFunction(read);
-  if (writes.some((write) => owningFunction(write) !== owner)) return writes;
-  const ordered = [...writes].toSorted((left, right) => left.start - right.start);
-  const before = ordered.filter((write) => write.end <= read.start);
-  const settled = before.findLastIndex((write) => settlesBefore(write, read));
-  const later = ordered.filter((write) => write.start > read.start && sharesLoop(write, read));
-  return [...before.slice(Math.max(settled, 0)), ...later];
-}
-
-function writtenArgvIndex(
+function constArgvIndex(
   node: NodeOf<'Identifier'>,
   sourceCode: SourceCode,
   depth: number,
 ): number | undefined {
-  const variable = binding(node, sourceCode);
-  if (variable?.defs[0]?.type !== 'Variable') return undefined;
-  const writes = variable.references
-    .filter((reference) => reference.isWrite())
-    .map((reference) => reference.identifier);
-  const offsets = new Set(
-    reachingWrites(writes, node)
-      .map((write) => targetArgvIndex(write, sourceCode, depth))
-      .filter((offset) => offset !== undefined),
-  );
-  const [offset] = offsets;
-  return offsets.size === 1 ? offset : undefined;
+  const definition = binding(node, sourceCode)?.defs[0];
+  if (
+    definition?.type !== 'Variable' ||
+    definition.parent?.type !== 'VariableDeclaration' ||
+    definition.parent.kind !== 'const'
+  )
+    return undefined;
+  return targetArgvIndex(definition.name, sourceCode, depth);
+}
+
+function boundNames(pattern: Node | null | undefined): NodeOf<'Identifier'>[] {
+  if (!pattern) return [];
+  if (pattern.type === 'Identifier') return [pattern];
+  if (pattern.type === 'ObjectPattern')
+    return pattern.properties.flatMap((property) =>
+      boundNames(property.type === 'Property' ? property.value : property.argument),
+    );
+  if (pattern.type === 'ArrayPattern')
+    return pattern.elements.flatMap((element) => boundNames(element));
+  if (pattern.type === 'RestElement') return boundNames(pattern.argument);
+  if (pattern.type === 'AssignmentPattern') return boundNames(pattern.left);
+  return [];
 }
 
 function argvIndexOfFirstElement(
@@ -234,7 +168,7 @@ function argvIndexOfFirstElement(
       : undefined;
   if (current.type === 'Identifier') {
     if (importFromProcess(current, sourceCode) === 'argv') return 0;
-    return writtenArgvIndex(current, sourceCode, depth + 1);
+    return constArgvIndex(current, sourceCode, depth + 1);
   }
   if (current.type !== 'CallExpression') return undefined;
   const callee = unwrapped(current.callee);
@@ -259,7 +193,21 @@ const plugin: Plugin = {
         const report = (node: Node, what: string): void => {
           context.report({ node, messageId: 'invokedPath', data: { what } });
         };
+        const reportMutable = (names: readonly NodeOf<'Identifier'>[]): void => {
+          for (const name of names) {
+            const offset = targetArgvIndex(name, sourceCode, 0);
+            if (offset !== undefined && offset <= 1)
+              context.report({ node: name, messageId: 'mutableArgv' });
+          }
+        };
         return {
+          VariableDeclaration(node) {
+            if (node.kind === 'const') return;
+            for (const declarator of node.declarations) reportMutable(boundNames(declarator.id));
+          },
+          AssignmentExpression(node) {
+            if (node.operator === '=') reportMutable(boundNames(node.left));
+          },
           MemberExpression(node) {
             if (
               node.computed &&
