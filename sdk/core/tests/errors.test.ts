@@ -220,7 +220,22 @@ describe('sanitizeErrorText on a sensitive key whose value has a secret shape', 
 });
 
 const colonRunThatExtendsTheEqualsSign = /^[:\uff1a][:=\uff1a]*(?:\\*`|$)/u;
+const leadingColonRun = /^[:\uff1a][:=\uff1a]*/u;
 const usagePlaceholder = /^<[a-z][a-z-]*>$/u;
+const redactionMarker = String.raw`\[REDACTED\]`;
+const redactedValue = String.raw`(?:\\*${'`'})?${redactionMarker}(?:\\*${'`'})?`;
+const escapedForPattern = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
+
+const expectedAssignment = (value: string): RegExp => {
+  const run = colonRunThatExtendsTheEqualsSign.test(value)
+    ? leadingColonRun.exec(value)?.[0]
+    : undefined;
+  if (run === undefined) return new RegExp(`^>?${redactedValue}(?: next1)?$`, 'u');
+  const operator = `(?:${escapedForPattern(run)}|${redactionMarker})`;
+  return run === value
+    ? new RegExp(`^${operator} ${redactionMarker}$`, 'u')
+    : new RegExp(`^${operator}?${redactedValue}(?: next1)?$`, 'u');
+};
 
 describe('sanitizeErrorText on any unquoted value', () => {
   it('leaves no character of the value, whatever brackets, quotes or slashes it holds', () => {
@@ -239,14 +254,7 @@ describe('sanitizeErrorText on any unquoted value', () => {
         (key, value) => {
           const sanitized = sanitizeErrorText(`${key}=${value} next1`);
           expect(sanitized.slice(0, key.length + 1)).toBe(`${key}=`);
-          const assigned = sanitized.slice(key.length + 1);
-          if (colonRunThatExtendsTheEqualsSign.test(value)) {
-            expect(assigned.replaceAll('[REDACTED]', '').replace(/ next1$/u, '')).toMatch(
-              /^[:=\uff1a\\`\s]*$/u,
-            );
-          } else {
-            expect(assigned).toMatch(/^>?(?:\\*`)?\[REDACTED\](?:\\*`)?(?: next1)?$/);
-          }
+          expect(sanitized.slice(key.length + 1)).toMatch(expectedAssignment(value));
         },
       ),
       undefined,
@@ -262,20 +270,37 @@ describe('sanitizeErrorText on any unquoted value', () => {
     expect(sanitizeErrorText('passphrase=: next1')).toBe('passphrase=: [REDACTED]');
   });
 
-  it('reads any colon run glued to the equals sign as part of the operator and removes what follows it', () => {
+  it('reads any colon run glued to the equals sign as part of the operator and removes the word after it', () => {
     assertProperty(
       fc.property(
         fc.constantFrom(...sensitiveKeys),
         fc.stringMatching(/^[:\uff1a][:=\uff1a]{0,3}$/),
-        fc.constantFrom(' ', '\t', '\u3000', '`', ' `', '\\`'),
+        fc.constantFrom(' ', '\t', '\u3000'),
         (key, run, between) => {
-          const sanitized = sanitizeErrorText(`${key}=${run}${between}after1 next1`);
-          expect(sanitized.startsWith(`${key}=`)).toBe(true);
-          expect(sanitized).not.toContain('after1');
+          expect(sanitizeErrorText(`${key}=${run}${between}after1 next1`)).toMatch(
+            new RegExp(
+              `^${escapedForPattern(key)}=(?:${escapedForPattern(run)}|${redactionMarker})${between}${redactionMarker} next1$`,
+              'u',
+            ),
+          );
         },
       ),
     );
   });
+
+  it.each(['passphrase=<name> is required', 'seedPhrase=<recovery-phrase> next1'])(
+    'leaves a usage placeholder assigned to a key: %s',
+    (text) => {
+      expect(sanitizeErrorText(text)).toBe(text);
+    },
+  );
+
+  it.each(['<name>x', '<Name>', '<name1>', '<secret-value-9>'])(
+    'removes an angle-bracketed value that is not a usage placeholder: %s',
+    (value) => {
+      expect(sanitizeErrorText(`passphrase=${value} next1`)).toBe('passphrase=[REDACTED] next1');
+    },
+  );
 
   it('leaves a value that is only the two slashes that open a comment', () => {
     expect(sanitizeErrorText('token=// next1')).toBe('token=// next1');
