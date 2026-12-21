@@ -420,6 +420,23 @@ export const classifyClientProtocolFailure = (cause: unknown): ClientProtocolFai
 
 const connectionLossCodes: ReadonlySet<string | undefined> = new Set(['ECONNRESET', 'EPIPE']);
 
+const absentEndpointCodes: ReadonlySet<string | undefined> = new Set(['ENOENT', 'ECONNREFUSED']);
+
+export const nothingListensAt = (socketPath: string, cause: unknown): boolean => {
+  if (!(cause instanceof ClientProtocolTransportNotSent) || cause.reason !== 'connect') {
+    return false;
+  }
+  const refused = cause.cause;
+  return (
+    absentEndpointCodes.has(cause.code) &&
+    refused instanceof Error &&
+    'syscall' in refused &&
+    refused.syscall === 'connect' &&
+    'address' in refused &&
+    refused.address === socketPath
+  );
+};
+
 type ExchangePhase = 'connecting' | 'handshaking' | 'sent';
 
 const transportFailure = (
