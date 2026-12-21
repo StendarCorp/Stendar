@@ -90,19 +90,51 @@ function destructuresProcess(pattern: Node, sourceCode: SourceCode, depth: numbe
   return false;
 }
 
-function patternArgvIndex(
+interface ArgvRange {
+  readonly start: number;
+  readonly end: number | undefined;
+}
+
+const wholeArgv: ArgvRange = { start: 0, end: undefined };
+const assigningOperators: ReadonlySet<string> = new Set(['=', '||=', '&&=', '??=']);
+const targetWrappers: ReadonlySet<Node['type']> = new Set([
+  'TSAsExpression',
+  'TSNonNullExpression',
+  'TSSatisfiesExpression',
+  'TSTypeAssertion',
+  'ParenthesizedExpression',
+]);
+
+function shifted(range: ArgvRange | undefined, by: number): ArgvRange | undefined {
+  return range === undefined ? undefined : { start: range.start + by, end: range.end };
+}
+
+function holds(range: ArgvRange | undefined, position: number): boolean {
+  return (
+    range !== undefined &&
+    range.start <= position &&
+    (range.end === undefined || position < range.end)
+  );
+}
+
+function patternArgvRange(
   pattern: Node,
   sourceCode: SourceCode,
   depth: number,
-): number | undefined {
+): ArgvRange | undefined {
   const parent = pattern.parent;
   if (!parent || depth > aliasDepth) return undefined;
   if (parent.type === 'AssignmentPattern' && parent.left === pattern)
-    return patternArgvIndex(parent, sourceCode, depth);
+    return patternArgvRange(parent, sourceCode, depth);
+  if (targetWrappers.has(parent.type)) return patternArgvRange(parent, sourceCode, depth);
   if (parent.type === 'VariableDeclarator' && parent.id === pattern)
-    return argvIndexOfFirstElement(parent.init, sourceCode, depth);
-  if (parent.type === 'AssignmentExpression' && parent.left === pattern && parent.operator === '=')
-    return argvIndexOfFirstElement(parent.right, sourceCode, depth);
+    return argvRange(parent.init, sourceCode, depth);
+  if (
+    parent.type === 'AssignmentExpression' &&
+    parent.left === pattern &&
+    assigningOperators.has(parent.operator)
+  )
+    return argvRange(parent.right, sourceCode, depth);
   if (
     parent.type === 'Property' &&
     parent.value === pattern &&
@@ -110,27 +142,31 @@ function patternArgvIndex(
     propertyName(parent, sourceCode) === 'argv' &&
     destructuresProcess(parent.parent, sourceCode, depth)
   )
-    return 0;
+    return wholeArgv;
   return undefined;
 }
 
-function targetArgvIndex(target: Node, sourceCode: SourceCode, depth: number): number | undefined {
+function targetArgvRange(
+  target: Node,
+  sourceCode: SourceCode,
+  depth: number,
+): ArgvRange | undefined {
   const parent = target.parent;
   if (!parent || depth > aliasDepth) return undefined;
+  if (targetWrappers.has(parent.type)) return targetArgvRange(parent, sourceCode, depth);
   if (parent.type === 'AssignmentPattern' && parent.left === target)
-    return targetArgvIndex(parent, sourceCode, depth);
-  if (parent.type !== 'RestElement') return patternArgvIndex(target, sourceCode, depth);
+    return targetArgvRange(parent, sourceCode, depth) ?? argvRange(parent.right, sourceCode, depth);
+  if (parent.type !== 'RestElement') return patternArgvRange(target, sourceCode, depth);
   if (parent.parent?.type !== 'ArrayPattern') return undefined;
   const position = parent.parent.elements.findIndex((element) => element === parent);
-  const offset = patternArgvIndex(parent.parent, sourceCode, depth);
-  return offset === undefined ? undefined : offset + position;
+  return shifted(patternArgvRange(parent.parent, sourceCode, depth), position);
 }
 
-function constArgvIndex(
+function constArgvRange(
   node: NodeOf<'Identifier'>,
   sourceCode: SourceCode,
   depth: number,
-): number | undefined {
+): ArgvRange | undefined {
   const definition = binding(node, sourceCode)?.defs[0];
   if (
     definition?.type !== 'Variable' ||
@@ -138,12 +174,13 @@ function constArgvIndex(
     definition.parent.kind !== 'const'
   )
     return undefined;
-  return targetArgvIndex(definition.name, sourceCode, depth);
+  return targetArgvRange(definition.name, sourceCode, depth);
 }
 
 function boundNames(pattern: Node | null | undefined): NodeOf<'Identifier'>[] {
   if (!pattern) return [];
   if (pattern.type === 'Identifier') return [pattern];
+  if (targetWrappers.has(pattern.type)) return boundNames(unwrapped(pattern));
   if (pattern.type === 'ObjectPattern')
     return pattern.properties.flatMap((property) =>
       boundNames(property.type === 'Property' ? property.value : property.argument),
@@ -155,30 +192,54 @@ function boundNames(pattern: Node | null | undefined): NodeOf<'Identifier'>[] {
   return [];
 }
 
-function argvIndexOfFirstElement(
+function sliced(
+  range: ArgvRange,
+  call: NodeOf<'CallExpression'>,
+  sourceCode: SourceCode,
+): ArgvRange | undefined {
+  const [first, second] = call.arguments;
+  if (first === undefined) return range;
+  const begin = staticIndex(first, sourceCode);
+  if (begin === undefined) return undefined;
+  const start = range.start + begin;
+  if (second === undefined) return { start, end: range.end };
+  const stop = staticIndex(second, sourceCode);
+  if (stop === undefined) return { start, end: range.end };
+  const end = range.start + stop;
+  return { start, end: range.end === undefined ? end : Math.min(end, range.end) };
+}
+
+function argvRange(
   node: Node | null | undefined,
   sourceCode: SourceCode,
   depth = 0,
-): number | undefined {
+): ArgvRange | undefined {
   const current = unwrapped(node);
   if (!current || depth > aliasDepth) return undefined;
   if (current.type === 'MemberExpression')
     return memberName(current, sourceCode) === 'argv' && isProcess(current.object, sourceCode)
-      ? 0
+      ? wholeArgv
       : undefined;
   if (current.type === 'Identifier') {
-    if (importFromProcess(current, sourceCode) === 'argv') return 0;
-    return constArgvIndex(current, sourceCode, depth + 1);
+    if (importFromProcess(current, sourceCode) === 'argv') return wholeArgv;
+    return constArgvRange(current, sourceCode, depth + 1);
   }
   if (current.type !== 'CallExpression') return undefined;
   const callee = unwrapped(current.callee);
   if (callee?.type !== 'MemberExpression' || memberName(callee, sourceCode) !== 'slice')
     return undefined;
-  const offset = argvIndexOfFirstElement(callee.object, sourceCode, depth + 1);
-  if (offset === undefined) return undefined;
-  if (current.arguments.length === 0) return offset;
-  const start = staticIndex(current.arguments[0], sourceCode);
-  return start === undefined ? undefined : offset + start;
+  const range = argvRange(callee.object, sourceCode, depth + 1);
+  return range === undefined ? undefined : sliced(range, current, sourceCode);
+}
+
+function isParameterDefault(node: NodeOf<'AssignmentPattern'>): boolean {
+  const owner = node.parent;
+  return (
+    (owner?.type === 'FunctionDeclaration' ||
+      owner?.type === 'FunctionExpression' ||
+      owner?.type === 'ArrowFunctionExpression') &&
+    owner.params.some((parameter) => parameter === node)
+  );
 }
 
 const plugin: Plugin = {
@@ -188,17 +249,18 @@ const plugin: Plugin = {
       meta: { type: 'problem', schema: [], messages },
       create(context) {
         const sourceCode = context.sourceCode;
-        const reads = (offset: number | undefined, index: number | undefined): boolean =>
-          offset !== undefined && index !== undefined && offset + index === 1;
+        const reads = (range: ArgvRange | undefined, index: number | undefined): boolean =>
+          range !== undefined &&
+          index !== undefined &&
+          range.start + index === 1 &&
+          holds(range, 1);
         const report = (node: Node, what: string): void => {
           context.report({ node, messageId: 'invokedPath', data: { what } });
         };
         const reportMutable = (names: readonly NodeOf<'Identifier'>[]): void => {
-          for (const name of names) {
-            const offset = targetArgvIndex(name, sourceCode, 0);
-            if (offset !== undefined && offset <= 1)
+          for (const name of names)
+            if (holds(targetArgvRange(name, sourceCode, 0), 1))
               context.report({ node: name, messageId: 'mutableArgv' });
-          }
         };
         return {
           VariableDeclaration(node) {
@@ -206,15 +268,15 @@ const plugin: Plugin = {
             for (const declarator of node.declarations) reportMutable(boundNames(declarator.id));
           },
           AssignmentExpression(node) {
-            if (node.operator === '=') reportMutable(boundNames(node.left));
+            if (assigningOperators.has(node.operator)) reportMutable(boundNames(node.left));
+          },
+          AssignmentPattern(node) {
+            if (isParameterDefault(node)) reportMutable(boundNames(node.left));
           },
           MemberExpression(node) {
             if (
               node.computed &&
-              reads(
-                argvIndexOfFirstElement(node.object, sourceCode),
-                staticIndex(node.property, sourceCode),
-              )
+              reads(argvRange(node.object, sourceCode), staticIndex(node.property, sourceCode))
             )
               report(node, 'a read of process.argv[1]');
           },
@@ -224,28 +286,28 @@ const plugin: Plugin = {
               callee?.type === 'MemberExpression' &&
               memberName(callee, sourceCode) === 'at' &&
               reads(
-                argvIndexOfFirstElement(callee.object, sourceCode),
+                argvRange(callee.object, sourceCode),
                 staticIndex(node.arguments[0], sourceCode),
               )
             )
               report(node, 'a read of process.argv[1]');
           },
           ArrayPattern(node) {
-            const offset = patternArgvIndex(node, sourceCode, 0);
-            if (offset === undefined) return;
+            const range = patternArgvRange(node, sourceCode, 0);
+            if (range === undefined) return;
             node.elements.forEach((element, index) => {
-              if (element !== null && element.type !== 'RestElement' && offset + index === 1)
+              if (element !== null && element.type !== 'RestElement' && reads(range, index))
                 report(element, 'a binding of process.argv[1]');
             });
           },
           ObjectPattern(node) {
-            const offset = patternArgvIndex(node, sourceCode, 0);
-            if (offset === undefined) return;
+            const range = patternArgvRange(node, sourceCode, 0);
+            if (range === undefined) return;
             for (const property of node.properties)
               if (
                 property.type === 'Property' &&
                 (property.computed || property.key.type !== 'Identifier') &&
-                reads(offset, staticIndex(property.key, sourceCode))
+                reads(range, staticIndex(property.key, sourceCode))
               )
                 report(property, 'a binding of process.argv[1]');
           },
