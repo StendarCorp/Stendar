@@ -2,11 +2,11 @@
 
 # Stendar
 
-Stendar is open-source financial infrastructure for agents in AI clients such as Codex and Claude Code. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
+Stendar is open-source financial infrastructure for agents in AI clients such as ChatGPT and Claude. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
 
-**We're starting with trading.** In the beta, your agent proposes market orders for your Coinbase Advanced Trade account. Your funds stay with Coinbase. Your exchange API key stays on a device you control.
+**We're starting with trading.** In the beta, you connect an account on a supported trading platform. Your funds stay in that account. Stendar keeps the platform's API key on a device you control.
 
-Stendar runs on that device. It checks each proposal against your limits and approval rules, sends eligible orders to Coinbase, and records what happened in a local audit log.
+Your agent uses its own Stendar credential to propose trade orders. Stendar checks each proposal against your limits and approval rules, sends eligible orders to the platform, and records what happened in a local audit log.
 
 > **Warning.** If you enable live trading, Stendar can place real orders using your funds. A filled order is final. Read [Risks](#risks) before you connect an account. Nothing in Stendar is financial, investment, legal, or tax advice.
 
@@ -33,15 +33,15 @@ The [documentation](https://docs.stendar.com) covers setup and daily use. During
 
 ## Where we're going
 
-Our goal is to let you set one spending limit across financial institutions. That limit should hold even if you switch AI clients or let one agent delegate to another.
+We're building a way to keep permissions, budgets, and history with a financial identity you control. You choose which agents can use that identity and for how long.
 
-Suppose two agents share a \$1,000 limit. One submits an order that could cost up to \$600, including fees. The exchange's reply never arrives. The other agent should have only \$400 left to spend while the order is unresolved, even if you replace the first agent.
+Imagine you appoint an agent to manage your portfolio. You let it delegate trading to two agents on different platforms under one \$1,000 limit. You separately authorize a reporting agent to track those orders without seeing your account balance or placing trades.
 
-## Engineering and verification
+One trader submits an order that could cost up to \$600, including fees. The platform's reply never arrives. You revoke the manager's access and appoint a replacement.
 
-Stendar checks your rules on your device, independently of the AI model that proposed the order. Our [Coinbase verification tests](https://github.com/StendarCorp/Stendar/blob/main/tooling/verify-stendar/src/scenarios/coinbase-exchange-lifecycle.ts) use a simulated exchange and no real funds.
-
-In one test, the exchange accepts an order, but its reply never reaches Stendar. After a restart, the test checks that Stendar finds the original order and records the fill once without submitting the order again.
+- Both traders should immediately lose the permissions the previous manager gave them.
+- The reporting agent should still be able to tell you if the order fills.
+- While the order is unresolved, the new manager should see \$400 left to spend across both platforms. A preview of a \$500 order should explain why Stendar would block it.
 
 ## Who builds Stendar
 
