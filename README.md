@@ -2,7 +2,11 @@
 
 # Stendar
 
-Stendar runs on a device you control and connects your agent to your trading account. Your agent proposes market orders. You keep the exchange API key on your device, set trading limits, and decide which orders need your approval. Stendar checks each proposal against your rules, sends eligible orders to your trading venue, and records what happened in a local audit log.
+Stendar is open-source financial infrastructure for agents in AI clients such as Codex and Claude Code. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
+
+**We're starting with trading.** In the beta, your agent proposes market orders for your Coinbase Advanced Trade account. Your funds stay with Coinbase. Your exchange API key stays on a device you control.
+
+Stendar runs on that device. It checks each proposal against your limits and approval rules, sends eligible orders to Coinbase, and records what happened in a local audit log.
 
 > **Warning.** If you enable live trading, Stendar can place real orders using your funds. A filled order is final. Read [Risks](#risks) before you connect an account. Nothing in Stendar is financial, investment, legal, or tax advice.
 
@@ -26,6 +30,18 @@ Stendar runs on a device you control and connects your agent to your trading acc
 The beta supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. The beta has no paper trading mode.
 
 The [documentation](https://docs.stendar.com) covers setup and daily use. During prelaunch, use the installation steps below and `stendar --help` for the command list.
+
+## Where we're going
+
+Our goal is to let you set one spending limit across financial institutions. That limit should hold even if you switch AI clients or let one agent delegate to another.
+
+Suppose two agents share a \$1,000 limit. One submits an order that could cost up to \$600, including fees. The exchange's reply never arrives. The other agent should have only \$400 left to spend while the order is unresolved, even if you replace the first agent.
+
+## Engineering and verification
+
+Stendar checks your rules on your device, independently of the AI model that proposed the order. Our [Coinbase verification tests](https://github.com/StendarCorp/Stendar/blob/main/tooling/verify-stendar/src/scenarios/coinbase-exchange-lifecycle.ts) use a simulated exchange and no real funds.
+
+In one test, the exchange accepts an order, but its reply never reaches Stendar. After a restart, the test checks that Stendar finds the original order and records the fill once without submitting the order again.
 
 ## Who builds Stendar
 
