@@ -219,6 +219,9 @@ describe('sanitizeErrorText on a sensitive key whose value has a secret shape', 
   });
 });
 
+const colonRunThatExtendsTheEqualsSign = /^[:\uff1a][:=\uff1a]*(?:\\*`|$)/u;
+const usagePlaceholder = /^<[a-z][a-z-]*>$/u;
+
 describe('sanitizeErrorText on any unquoted value', () => {
   it('leaves no character of the value, whatever brackets, quotes or slashes it holds', () => {
     assertProperty(
@@ -226,13 +229,24 @@ describe('sanitizeErrorText on any unquoted value', () => {
         fc.constantFrom(...sensitiveKeys),
         fc
           .stringMatching(/^[^\s&;,"'][^\s&;,"']{0,15}$/)
-          .filter((value) => value !== '//' && !/^[)\]}]+$/u.test(value) && !value.startsWith('>')),
+          .filter(
+            (value) =>
+              value !== '//' &&
+              !/^[)\]}]+$/u.test(value) &&
+              !value.startsWith('>') &&
+              !usagePlaceholder.test(value),
+          ),
         (key, value) => {
           const sanitized = sanitizeErrorText(`${key}=${value} next1`);
           expect(sanitized.slice(0, key.length + 1)).toBe(`${key}=`);
-          expect(sanitized.slice(key.length + 1)).toMatch(
-            /^>?(?:\\*`)?\[REDACTED\](?:\\*`)?(?: next1)?$/,
-          );
+          const assigned = sanitized.slice(key.length + 1);
+          if (colonRunThatExtendsTheEqualsSign.test(value)) {
+            expect(assigned.replaceAll('[REDACTED]', '').replace(/ next1$/u, '')).toMatch(
+              /^[:=\uff1a\\`\s]*$/u,
+            );
+          } else {
+            expect(assigned).toMatch(/^>?(?:\\*`)?\[REDACTED\](?:\\*`)?(?: next1)?$/);
+          }
         },
       ),
       undefined,
@@ -246,6 +260,21 @@ describe('sanitizeErrorText on any unquoted value', () => {
   it('reads a colon glued to the equals sign as part of the operator and removes the word after it', () => {
     expect(sanitizeErrorText('token=: next1')).toBe('token=[REDACTED] [REDACTED]');
     expect(sanitizeErrorText('passphrase=: next1')).toBe('passphrase=: [REDACTED]');
+  });
+
+  it('reads any colon run glued to the equals sign as part of the operator and removes what follows it', () => {
+    assertProperty(
+      fc.property(
+        fc.constantFrom(...sensitiveKeys),
+        fc.stringMatching(/^[:\uff1a][:=\uff1a]{0,3}$/),
+        fc.constantFrom(' ', '\t', '\u3000', '`', ' `', '\\`'),
+        (key, run, between) => {
+          const sanitized = sanitizeErrorText(`${key}=${run}${between}after1 next1`);
+          expect(sanitized.startsWith(`${key}=`)).toBe(true);
+          expect(sanitized).not.toContain('after1');
+        },
+      ),
+    );
   });
 
   it('leaves a value that is only the two slashes that open a comment', () => {
