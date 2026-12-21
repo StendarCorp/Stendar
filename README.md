@@ -2,7 +2,11 @@
 
 # Stendar
 
-Stendar runs on a device you control and connects your agent to your trading account. Your agent proposes market orders. You keep the exchange API key on your device, set trading limits, and decide which orders need your approval. Stendar checks each proposal against your rules, sends eligible orders to your trading venue, and records what happened in a local audit log.
+Stendar is open-source financial infrastructure for agents in AI clients such as ChatGPT and Claude. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
+
+**We're starting with trading.** In the beta, you connect an account on a supported trading platform. Your funds stay in that account. Stendar keeps the platform's API key on a device you control.
+
+Your agent uses its own Stendar credential to propose trade orders. Stendar checks each proposal against your limits and approval rules, sends eligible orders to the platform, and records what happened in a local audit log.
 
 > **Warning.** If you enable live trading, Stendar can place real orders using your funds. A filled order is final. Read [Risks](#risks) before you connect an account. Nothing in Stendar is financial, investment, legal, or tax advice.
 
@@ -26,6 +30,18 @@ Stendar runs on a device you control and connects your agent to your trading acc
 The beta supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. The beta has no paper trading mode.
 
 The [documentation](https://docs.stendar.com) covers setup and daily use. During prelaunch, use the installation steps below and `stendar --help` for the command list.
+
+## Where we're going
+
+We're building a way to keep permissions, budgets, and history with a financial identity you control. You choose which agents can use that identity and for how long.
+
+Imagine you appoint an agent to manage your portfolio. You let it delegate trading to two agents on different platforms under one \$1,000 limit. You separately authorize a reporting agent to track those orders without seeing your account balance or placing trades.
+
+One trader submits an order that could cost up to \$600, including fees. The platform's reply never arrives. You revoke the manager's access and appoint a replacement.
+
+- Both traders should immediately lose the permissions the previous manager gave them.
+- The reporting agent should still be able to tell you if the order fills.
+- While the order is unresolved, the new manager should see \$400 left to spend across both platforms. A preview of a \$500 order should explain why Stendar would block it.
 
 ## Who builds Stendar
 
