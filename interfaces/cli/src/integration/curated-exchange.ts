@@ -37,7 +37,9 @@ type OrderShape =
   | { readonly orderType: 'limit'; readonly limitPrice: string }
   | { readonly orderType: 'market'; readonly worstPrice?: string };
 
-type PlanInput = (typeof exchangePlanContract.input)['_zod']['input'];
+type PlanFlags = (typeof exchangePlanContract.input)['_zod']['input'];
+
+type PlanInput = ReturnType<typeof exchangePlanContract.input.parse>;
 
 type PlanOutput = ReturnType<typeof exchangePlanContract.output.parse>;
 
@@ -100,7 +102,7 @@ const orderShapeFrom = (source: RecordValue): OrderShape => {
   }
 };
 
-type PlanInputKey = PlanInput extends infer Branch
+type PlanInputKey = PlanFlags extends infer Branch
   ? Branch extends unknown
     ? keyof Branch
     : never
@@ -132,14 +134,14 @@ const decimalFlags: ReadonlySet<string> = new Set([
 const flagOf = (key: PropertyKey): string | undefined =>
   Object.entries(planInputFlags).find(([field]) => field === key)?.[1];
 
-const targetedBranch = (input: PlanInput) =>
+const targetedBranch = (input: PlanFlags) =>
   exchangePlanContract.input.options.find(
     (branch) =>
       branch.shape.orderType.value === input.orderType &&
       'quantity' in branch.shape === 'quantity' in input,
   );
 
-const invalidPlanFlags = (input: PlanInput): string[] => {
+const invalidPlanFlags = (input: PlanFlags): string[] => {
   const issues = targetedBranch(input)?.safeParse(input).error?.issues ?? [];
   return [
     ...new Set(
@@ -151,8 +153,9 @@ const invalidPlanFlags = (input: PlanInput): string[] => {
   ];
 };
 
-const checkedPlanInput = (input: PlanInput): PlanInput => {
-  if (exchangePlanContract.input.safeParse(input).success) return input;
+const checkedPlanInput = (input: PlanFlags): PlanInput => {
+  const parsed = exchangePlanContract.input.safeParse(input);
+  if (parsed.success) return parsed.data;
   const flags = invalidPlanFlags(input);
   if (flags.length === 0) throw new Error('The plan options are not valid for an exchange plan.');
   const decimalHint = flags.some((flag) => decimalFlags.has(flag))
