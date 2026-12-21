@@ -6,8 +6,18 @@ import {
 } from '../audit/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import type { OwnerRepresentationCheck } from '../contracts/assembly.js';
+import type { NonHumanCredentialPrincipalContext } from '../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import type { IdentityPersistenceAccess } from '../identity/assembly.js';
+import {
+  acceptOfferForCredential,
+  createAssociationOffer,
+  inspectOfferForCredential,
+  previewAssociationOffer,
+  readOwnerAssociationOffer,
+  withdrawAssociationOffer,
+} from '../identity/owner/association-offer-programs.js';
+import type { AssociationOfferConfirmation } from '../identity/owner/association-offers.js';
 import { readOwnership } from '../identity/owner/assembly.js';
 import {
   AGENT_CREDENTIAL_KIND,
@@ -186,6 +196,62 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
     }) =>
       inTrustedWrite(dependencies, (context, now, appendAudit) =>
         revokeOwnerCredentialAssociation(context, {
+          ...input,
+          access,
+          appendAudit,
+          now,
+          ownerViewOperations: dependencies.ownerViewOperations(),
+        }),
+      ),
+    previewOffer: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly credentialId: string;
+      readonly expiresAt: string | null;
+    }) =>
+      inTrustedWrite(dependencies, (context, now) =>
+        previewAssociationOffer(context, {
+          ...input,
+          access,
+          now,
+          ownerViewOperations: dependencies.ownerViewOperations(),
+        }),
+      ),
+    createOffer: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly credentialId: string;
+      readonly expiresAt: string | null;
+      readonly termsDigest: string;
+      readonly confirmation: AssociationOfferConfirmation;
+    }) =>
+      inTrustedWrite(dependencies, (context, now, appendAudit) =>
+        createAssociationOffer(context, {
+          ...input,
+          access,
+          appendAudit,
+          now,
+          ownerViewOperations: dependencies.ownerViewOperations(),
+        }),
+      ),
+    readOffer: (input: { readonly grant: OperationGrantEvidence; readonly offerId: string }) =>
+      inTrustedWrite(dependencies, (context, now) =>
+        readOwnerAssociationOffer(context, { ...input, access, now }),
+      ),
+    withdrawOffer: (input: { readonly grant: OperationGrantEvidence; readonly offerId: string }) =>
+      inTrustedWrite(dependencies, (context, now, appendAudit) =>
+        withdrawAssociationOffer(context, { ...input, access, appendAudit, now }),
+      ),
+    inspectOffer: (input: { readonly principal: NonHumanCredentialPrincipalContext }) =>
+      inTrustedWrite(dependencies, (context, now) => ({
+        kind: 'inspected' as const,
+        offer: inspectOfferForCredential(context, { ...input, access, now }),
+      })),
+    acceptOffer: (input: {
+      readonly principal: NonHumanCredentialPrincipalContext;
+      readonly offerId: string;
+      readonly termsDigest: string;
+    }) =>
+      inTrustedWrite(dependencies, (context, now, appendAudit) =>
+        acceptOfferForCredential(context, {
           ...input,
           access,
           appendAudit,

@@ -175,6 +175,12 @@ const listPage = (harness: FinancialHarness) => {
     create: unused,
     restrict: unused,
     revoke: unused,
+    previewOffer: unused,
+    createOffer: unused,
+    readOffer: unused,
+    withdrawOffer: unused,
+    inspectOffer: unused,
+    acceptOffer: unused,
     list: (input) =>
       harness.write((context) => ({
         kind: 'listed' as const,

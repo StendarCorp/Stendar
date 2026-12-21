@@ -4,6 +4,7 @@ import { requireGrantEvidence } from '../../contracts/assembly.js';
 import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
+  type NonHumanCredentialPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import { CREDENTIAL_ID_PATTERN } from '../../contracts/index.js';
 import {
@@ -18,6 +19,12 @@ import {
   type OperationGrantEvidence,
 } from '../../contracts/operation-contract.js';
 import { signedCursors } from '../../contracts/signed-cursor.js';
+import {
+  UnrestrictedAssociationTermsSchema,
+  type AssociationOfferView,
+  type UnrestrictedAssociationTerms,
+} from './association-offer-programs.js';
+import { ASSOCIATION_OFFER_STATES } from './association-offers.js';
 import type {
   CredentialAssociationListEntry,
   CredentialAssociationView,
@@ -28,8 +35,18 @@ export const OWNER_ASSOCIATION_CREATE_OPERATION = 'identity.owner.association.cr
 export const OWNER_ASSOCIATIONS_LIST_OPERATION = 'identity.owner.associations.list';
 export const OWNER_ASSOCIATION_RESTRICT_OPERATION = 'identity.owner.association.restrict';
 export const OWNER_ASSOCIATION_REVOKE_OPERATION = 'identity.owner.association.revoke';
+export const OWNER_ASSOCIATION_OFFER_PREVIEW_OPERATION = 'identity.owner.association.offer.preview';
+export const OWNER_ASSOCIATION_OFFER_CREATE_OPERATION = 'identity.owner.association.offer.create';
+export const OWNER_ASSOCIATION_OFFER_READ_OPERATION = 'identity.owner.association.offer.read';
+export const OWNER_ASSOCIATION_OFFER_WITHDRAW_OPERATION =
+  'identity.owner.association.offer.withdraw';
+export const OWNER_ASSOCIATION_OFFER_INSPECT_OPERATION = 'identity.owner.association.offer.inspect';
+export const OWNER_ASSOCIATION_OFFER_ACCEPT_OPERATION = 'identity.owner.association.offer.accept';
+export const OWNER_ASSOCIATION_OFFER_CONFIRMATIONS = ['same-computer'] as const;
 
 const associationIdSchema = z.string().regex(/^cra_[0-9a-f]{32}$/u);
+const offerIdSchema = z.string().regex(/^cao_[0-9a-f]{32}$/u);
+const digestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const timestamp = z.iso.datetime({ offset: true });
 const scopesSchema = z
   .array(OperationScopeSchema)
@@ -60,18 +77,38 @@ const rejectedOutput = z
   .object({ kind: z.literal('rejected'), reason: z.string().min(1).max(64) })
   .strict();
 
+export const AssociationOfferViewSchema = z
+  .object({
+    offerId: offerIdSchema,
+    terms: UnrestrictedAssociationTermsSchema,
+    termsDigest: digestSchema,
+    confirmation: z.enum(['same-computer', 'paired-device']),
+    state: z.enum(ASSOCIATION_OFFER_STATES),
+    createdAt: timestamp,
+    offerExpiresAt: timestamp,
+    resolvedAt: timestamp.nullable(),
+    associationId: associationIdSchema.nullable(),
+  })
+  .strict();
+
 const accessFor = (
   disclosureProfile: string,
   ownerDecision: boolean,
   presence: 'fresh-human-presence' | 'none',
 ) => ({
-  audience: 'human' as const,
-  principalClass: 'human-session' as const,
+  audience: 'human' as 'human' | 'non-human',
+  principalClass: 'human-session' as 'human-session' | 'agent-or-automation',
   requiredScopes: [] as string[],
   presence,
   disclosureProfile,
   sizeBounds: { inputBytes: 8192, outputBytes: 262144 },
   ...(ownerDecision ? { ownerDecision: 'required' as const } : {}),
+});
+
+const agentAccessFor = (disclosureProfile: string) => ({
+  ...accessFor(disclosureProfile, false, 'none'),
+  audience: 'non-human' as const,
+  principalClass: 'agent-or-automation' as const,
 });
 
 const lifecycleWith = (
@@ -99,7 +136,7 @@ const contractFor = <Input, Output>(contract: {
   readonly output: z.ZodType<Output>;
   readonly stateEffect: 'read' | 'mutation' | 'authority-change';
   readonly authorityEffect: OperationContract['authorityEffect'];
-  readonly access: ReturnType<typeof accessFor>;
+  readonly access: ReturnType<typeof accessFor> | ReturnType<typeof agentAccessFor>;
   readonly outcomes: KindOutcomes<Output>;
   readonly paginated?: true;
 }) => ({
@@ -214,6 +251,126 @@ export const ownerAssociationRevokeContract = contractFor({
   outcomes: { revoked: 'succeeded', rejected: 'refused' },
 });
 
+const offerExpirySchema = timestamp.nullable();
+
+export const ownerAssociationOfferPreviewContract = contractFor({
+  operationId: OWNER_ASSOCIATION_OFFER_PREVIEW_OPERATION,
+  description:
+    'Show the terms of an unrestricted owner association for an agent credential, with everything it would let the credential do, before the owner confirms an offer',
+  input: z
+    .object({
+      credentialId: z.string().regex(CREDENTIAL_ID_PATTERN),
+      expiresAt: offerExpirySchema,
+    })
+    .strict(),
+  output: z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('previewed'),
+        terms: UnrestrictedAssociationTermsSchema,
+        termsDigest: digestSchema,
+        confirmations: z.array(z.enum(OWNER_ASSOCIATION_OFFER_CONFIRMATIONS)).min(1),
+      })
+      .strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'read',
+  authorityEffect: { kind: 'neither' },
+  access: accessFor('identity.owner.association.offer.previewed', true, 'none'),
+  outcomes: { previewed: 'succeeded', rejected: 'refused' },
+});
+
+export const ownerAssociationOfferCreateContract = contractFor({
+  operationId: OWNER_ASSOCIATION_OFFER_CREATE_OPERATION,
+  description:
+    'Offer an agent credential an unrestricted owner association on the confirmed terms; it takes effect only when that credential accepts the same terms within ten minutes',
+  input: z
+    .object({
+      credentialId: z.string().regex(CREDENTIAL_ID_PATTERN),
+      expiresAt: offerExpirySchema,
+      termsDigest: digestSchema,
+      confirmation: z.enum(OWNER_ASSOCIATION_OFFER_CONFIRMATIONS),
+    })
+    .strict(),
+  output: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('offered'), offer: AssociationOfferViewSchema }).strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'authority-change',
+  authorityEffect: grantsReversedBy(
+    reversedBy(OWNER_ASSOCIATION_OFFER_WITHDRAW_OPERATION),
+    reversedBy(OWNER_ASSOCIATION_REVOKE_OPERATION),
+  ),
+  access: accessFor('identity.owner.association.offer.created', false, 'fresh-human-presence'),
+  outcomes: { offered: 'succeeded', rejected: 'refused' },
+});
+
+export const ownerAssociationOfferReadContract = contractFor({
+  operationId: OWNER_ASSOCIATION_OFFER_READ_OPERATION,
+  description: "Read one of the owner's association offers and where it stands",
+  input: z.object({ offerId: offerIdSchema }).strict(),
+  output: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('found'), offer: AssociationOfferViewSchema }).strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'read',
+  authorityEffect: { kind: 'neither' },
+  access: accessFor('identity.owner.association.offer.read', true, 'none'),
+  outcomes: { found: 'succeeded', rejected: 'refused' },
+});
+
+export const ownerAssociationOfferWithdrawContract = contractFor({
+  operationId: OWNER_ASSOCIATION_OFFER_WITHDRAW_OPERATION,
+  description: 'Withdraw a pending association offer before the credential accepts it',
+  input: z.object({ offerId: offerIdSchema }).strict(),
+  output: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('withdrawn'), offer: AssociationOfferViewSchema }).strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'mutation',
+  authorityEffect: { kind: 'reduces' },
+  access: accessFor('identity.owner.association.offer.withdrawn', true, 'none'),
+  outcomes: { withdrawn: 'succeeded', rejected: 'refused' },
+});
+
+export const ownerAssociationOfferInspectContract = contractFor({
+  operationId: OWNER_ASSOCIATION_OFFER_INSPECT_OPERATION,
+  description:
+    "Read the owner's pending association offer to the calling agent credential, with its exact terms and their digest",
+  input: z.object({}).strict(),
+  output: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('offered'), offer: AssociationOfferViewSchema }).strict(),
+    z.object({ kind: z.literal('none') }).strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'read',
+  authorityEffect: { kind: 'neither' },
+  access: agentAccessFor('identity.owner.association.offer.inspected'),
+  outcomes: { offered: 'succeeded', none: 'succeeded', rejected: 'refused' },
+});
+
+export const ownerAssociationOfferAcceptContract = contractFor({
+  operationId: OWNER_ASSOCIATION_OFFER_ACCEPT_OPERATION,
+  description:
+    "Accept the owner's pending association offer to the calling agent credential, quoting the digest of the exact terms the owner confirmed",
+  input: z.object({ offerId: offerIdSchema, termsDigest: digestSchema }).strict(),
+  output: z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('accepted'),
+        offerId: offerIdSchema,
+        associationId: associationIdSchema,
+        expiresAt: timestamp.nullable(),
+      })
+      .strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'mutation',
+  authorityEffect: { kind: 'uses' },
+  access: agentAccessFor('identity.owner.association.offer.accepted'),
+  outcomes: { accepted: 'succeeded', rejected: 'refused' },
+});
+
 type Refused = { readonly kind: 'refused'; readonly reason: string };
 type ClockUncertain = { readonly kind: 'clock-uncertain' };
 
@@ -258,6 +415,58 @@ export interface OwnerAssociationDependencies {
     | Refused
     | ClockUncertain
   >;
+  readonly previewOffer: (input: {
+    readonly grant: OperationGrantEvidence;
+    readonly credentialId: string;
+    readonly expiresAt: string | null;
+  }) => Promise<
+    | {
+        readonly kind: 'previewed';
+        readonly terms: UnrestrictedAssociationTerms;
+        readonly termsDigest: string;
+      }
+    | Refused
+    | ClockUncertain
+  >;
+  readonly createOffer: (input: {
+    readonly grant: OperationGrantEvidence;
+    readonly credentialId: string;
+    readonly expiresAt: string | null;
+    readonly termsDigest: string;
+    readonly confirmation: (typeof OWNER_ASSOCIATION_OFFER_CONFIRMATIONS)[number];
+  }) => Promise<
+    { readonly kind: 'offered'; readonly offer: AssociationOfferView } | Refused | ClockUncertain
+  >;
+  readonly readOffer: (input: {
+    readonly grant: OperationGrantEvidence;
+    readonly offerId: string;
+  }) => Promise<
+    { readonly kind: 'found'; readonly offer: AssociationOfferView } | Refused | ClockUncertain
+  >;
+  readonly withdrawOffer: (input: {
+    readonly grant: OperationGrantEvidence;
+    readonly offerId: string;
+  }) => Promise<
+    { readonly kind: 'withdrawn'; readonly offer: AssociationOfferView } | Refused | ClockUncertain
+  >;
+  readonly inspectOffer: (input: {
+    readonly principal: NonHumanCredentialPrincipalContext;
+  }) => Promise<
+    { readonly kind: 'inspected'; readonly offer: AssociationOfferView | null } | ClockUncertain
+  >;
+  readonly acceptOffer: (input: {
+    readonly principal: NonHumanCredentialPrincipalContext;
+    readonly offerId: string;
+    readonly termsDigest: string;
+  }) => Promise<
+    | {
+        readonly kind: 'accepted';
+        readonly offer: AssociationOfferView;
+        readonly associationId: string;
+      }
+    | Refused
+    | ClockUncertain
+  >;
 }
 
 const rejectedFor = (result: Refused | ClockUncertain) =>
@@ -270,6 +479,18 @@ const memberSession = (context: unknown) => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(context);
   if (!parsed.success || parsed.data.kind !== 'human-session') {
     throw new TypeError('an owner association operation runs only for a member session');
+  }
+  return parsed.data;
+};
+
+const agentCredential = (context: unknown): NonHumanCredentialPrincipalContext => {
+  const parsed = VerifiedPrincipalContextSchema.safeParse(context);
+  if (
+    !parsed.success ||
+    parsed.data.kind !== 'non-human-credential' ||
+    parsed.data.principalKind !== 'agent'
+  ) {
+    throw new TypeError('an association offer is read or accepted only by an agent credential');
   }
   return parsed.data;
 };
@@ -367,6 +588,84 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
         return revoked.kind === 'revoked' ? revoked : rejectedFor(revoked);
       },
     }),
+    defineOperation({
+      contract: ownerAssociationOfferPreviewContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const previewed = await dependencies.previewOffer({
+          ...input,
+          grant: requireGrantEvidence(grant),
+        });
+        return previewed.kind === 'previewed'
+          ? {
+              kind: 'previewed' as const,
+              terms: previewed.terms,
+              termsDigest: previewed.termsDigest,
+              confirmations: [...OWNER_ASSOCIATION_OFFER_CONFIRMATIONS],
+            }
+          : rejectedFor(previewed);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationOfferCreateContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const offered = await dependencies.createOffer({
+          ...input,
+          grant: requireGrantEvidence(grant),
+        });
+        return offered.kind === 'offered' ? offered : rejectedFor(offered);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationOfferReadContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const found = await dependencies.readOffer({
+          ...input,
+          grant: requireGrantEvidence(grant),
+        });
+        return found.kind === 'found' ? found : rejectedFor(found);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationOfferWithdrawContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const withdrawn = await dependencies.withdrawOffer({
+          ...input,
+          grant: requireGrantEvidence(grant),
+        });
+        return withdrawn.kind === 'withdrawn' ? withdrawn : rejectedFor(withdrawn);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationOfferInspectContract,
+      handler: async (_input, context) => {
+        const inspected = await dependencies.inspectOffer({ principal: agentCredential(context) });
+        if (inspected.kind !== 'inspected') return rejectedFor(inspected);
+        return inspected.offer === null
+          ? ({ kind: 'none' } as const)
+          : ({ kind: 'offered', offer: inspected.offer } as const);
+      },
+    }),
+    defineOperation({
+      contract: ownerAssociationOfferAcceptContract,
+      handler: async (input, context) => {
+        const accepted = await dependencies.acceptOffer({
+          ...input,
+          principal: agentCredential(context),
+        });
+        return accepted.kind === 'accepted'
+          ? ({
+              kind: 'accepted',
+              offerId: accepted.offer.offerId,
+              associationId: accepted.associationId,
+              expiresAt: accepted.offer.terms.expiresAt,
+            } as const)
+          : rejectedFor(accepted);
+      },
+    }),
   ];
 };
 
@@ -375,4 +674,10 @@ export const ownerAssociationOperationScopeSources = [
   ownerAssociationsListContract,
   ownerAssociationRestrictContract,
   ownerAssociationRevokeContract,
+  ownerAssociationOfferPreviewContract,
+  ownerAssociationOfferCreateContract,
+  ownerAssociationOfferReadContract,
+  ownerAssociationOfferWithdrawContract,
+  ownerAssociationOfferInspectContract,
+  ownerAssociationOfferAcceptContract,
 ] as const;

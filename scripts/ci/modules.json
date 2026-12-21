@@ -191,6 +191,7 @@
         "control/tests/identity-credentials.test.ts",
         "control/tests/identity-operations.test.ts",
         "control/tests/identity-sessions.test.ts",
+        "control/tests/owner-association-offers.test.ts",
         "control/tests/owner-credential-associations.test.ts",
         "control/tests/support/enrolled-passphrase.ts"
       ],
@@ -264,6 +265,42 @@
         },
         {
           "namespace": "identity.owner.association.revoke",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.offer.preview",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.offer.create",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.offer.read",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.offer.withdraw",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.offer.inspect",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.offer.accept",
           "sourcePath": "control/src/identity/owner/operations.ts",
           "targetInterface": "control/src/identity/index.ts",
           "registeredByModuleId": "local-runtime-composition"

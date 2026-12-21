@@ -101,6 +101,10 @@ The value of an order in money. `quoteNotional` sizes an order in the quote asse
 
 The member who owns the installation. Setup records the member who finishes it, and only the owner can grant authority, such as accepting a control-change request or setting an approval route. An installation from before owners were recorded gets its owner on upgrade when the choice is certain, and otherwise reports it in [Troubleshooting](/guides/troubleshooting/#installation-owner) until a member selects themselves with `stendar owner select` and one of their recovery codes, or the daemon's selection proof when they have none.
 
+## Owner association
+
+A link from the owner to one agent credential that lets the credential read the owner's view of records, such as the whole audit log, instead of only its own. A limited association covers the scopes the owner lists. An unrestricted one covers every owner-view operation the credential's own scopes reach, and takes effect only when the agent accepts the owner's offer within ten minutes. Neither lets the agent make an owner decision. See [Let an agent credential read the owner's view](/guides/cli/#let-an-agent-credential-read-the-owners-view).
+
 ## Paired phone
 
 A phone that you link to the daemon with `stendar relay pair`. It shows waiting proposals and can stop everything. After you register its passkey and turn its decisions on, it can approve up to a cap you choose. See [Approve from your phone](/guides/paired-phones/).

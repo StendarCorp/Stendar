@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
+import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { z } from 'zod';
 
@@ -75,9 +76,16 @@ const historyRowSchema = z.object({
 const ownerAndLaterUnits = [
   ...OWNER_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
 ] as const;
 
 const ownerSchemaObjects = [
+  ['TRIGGER', 'stendar_identity_owner_association_offers_kept'],
+  ['TRIGGER', 'stendar_identity_owner_association_offers_settles_once'],
+  ['TRIGGER', 'stendar_identity_owner_association_offers_pending_insert'],
+  ['TRIGGER', 'stendar_identity_owner_association_offers_existing_credential'],
+  ['INDEX', 'stendar_identity_owner_association_offers_pending_credential'],
+  ['TABLE', 'stendar_identity_owner_association_offers'],
   ['TRIGGER', 'stendar_identity_credential_associations_kept'],
   ['TRIGGER', 'stendar_identity_credential_associations_narrow_only'],
   ['TRIGGER', 'stendar_identity_credential_associations_agent_credential'],

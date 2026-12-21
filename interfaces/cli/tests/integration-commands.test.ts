@@ -4176,6 +4176,15 @@ describe('every CLI command in the command registry, classified by what a lost a
       '--association',
       'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     ),
+    'owner associations offers show': read,
+    'owner associations offers withdraw': fixed(
+      'owner',
+      'associations',
+      'offers',
+      'withdraw',
+      '--offer',
+      'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    ),
     'messaging telegram connect': {
       kind: 'change',
       argv: async (root, descriptors) => [
@@ -4715,6 +4724,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       },
     },
     'owner associations add': { change: 'identity.owner.association.create' },
+    'owner associations offers withdraw': { change: 'identity.owner.association.offer.withdraw' },
     'owner associations restrict': {
       change: 'identity.owner.association.restrict',
       reads: {

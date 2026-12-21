@@ -39,6 +39,7 @@ import {
   proposalCardAnswerContract,
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
+import { ownerAssociationOfferAcceptContract } from '@stendar/control/identity/owner/operations';
 import {
   invocationOutcome,
   isPostHandlerInvocationRejectionCode,
@@ -151,6 +152,7 @@ const CONTROL_REQUEST_TOOL = 'stendar_control_request_create';
 const CONNECTION_REQUEST_TOOL = 'stendar_connection_request_create';
 const ACTION_CANCEL_TOOL = 'stendar_action_cancel';
 const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
+const OWNER_OFFER_ACCEPT_TOOL = 'stendar_owner_association_accept';
 const TRUST_FAILURE_CODES: readonly unknown[] = [
   'INSTALLATION_TRUST_UNAVAILABLE',
   'INSTALLATION_IDENTITY_MISMATCH',
@@ -165,6 +167,7 @@ const ToolNameSchema = z.enum([
   CONNECTION_REQUEST_TOOL,
   ACTION_CANCEL_TOOL,
   EMERGENCY_STOP_TOOL,
+  OWNER_OFFER_ACCEPT_TOOL,
 ]);
 
 type ToolName = z.infer<typeof ToolNameSchema>;
@@ -580,6 +583,16 @@ const ExchangePlanEnvelopeSchema = z.discriminatedUnion('outcome', [
   UnkeyedLostSchema.extend(exchangePlanIdentity),
 ]);
 
+const ownerOfferAcceptIdentity = operationIdentity(
+  OWNER_OFFER_ACCEPT_TOOL,
+  ownerAssociationOfferAcceptContract.operationId,
+);
+
+const OwnerOfferAcceptEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(ownerOfferAcceptIdentity, ownerAssociationOfferAcceptContract),
+  UnkeyedLostSchema.extend(ownerOfferAcceptIdentity),
+]);
+
 const planProposeIdentity = operationIdentity(PLAN_PROPOSE_TOOL, actionProposeContract.operationId);
 
 const [planProposeSucceeded, ...planProposeOtherVariants] = operationVariants(
@@ -763,6 +776,14 @@ const EMERGENCY_STOP_DESCRIPTION = [
   'Follow the stop with stendar_query of authority.emergency.list.',
 ].join(' ');
 
+const OWNER_OFFER_ACCEPT_DESCRIPTION = [
+  "Accept the owner's pending offer of an unrestricted owner association for this agent's credential, named by its offerId and the termsDigest of the exact terms.",
+  'Read the offer first with stendar_query of identity.owner.association.offer.inspect, and accept only terms you were told to expect.',
+  'The association takes effect when this call succeeds and lets this credential use every owner view the terms list. The owner can narrow or revoke it at any time.',
+  'An offer lasts ten minutes. A wrong termsDigest leaves the offer pending. Any other refusal ends it, and the owner offers again.',
+  'Repeating the same call after it succeeded returns the same association, so after a lost response repeat it unchanged.',
+].join(' ');
+
 type NextStep = z.infer<typeof NextStepSchema>;
 type BlockerError = z.infer<typeof BlockerErrorSchema>;
 type RejectionError = z.infer<typeof RejectionErrorSchema>;
@@ -818,6 +839,7 @@ export const operationToolEntries = [
   [CONNECTION_REQUEST_TOOL, enrollmentRequestCreateContract.operationId],
   [ACTION_CANCEL_TOOL, actionCancelContract.operationId],
   [EMERGENCY_STOP_TOOL, emergencyStopContract.operationId],
+  [OWNER_OFFER_ACCEPT_TOOL, ownerAssociationOfferAcceptContract.operationId],
 ] as const;
 
 const operationEntry = (
@@ -2061,6 +2083,38 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
         },
       ],
     }),
+  );
+  server.registerTool(
+    OWNER_OFFER_ACCEPT_TOOL,
+    {
+      description: OWNER_OFFER_ACCEPT_DESCRIPTION,
+      inputSchema: ownerAssociationOfferAcceptContract.input,
+      outputSchema: OwnerOfferAcceptEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runOperation({
+          tool: OWNER_OFFER_ACCEPT_TOOL,
+          client,
+          described,
+          contract: ownerAssociationOfferAcceptContract,
+          invocation: () => ({ kind: 'unkeyed', input }),
+          next: () => null,
+        }),
+      );
+      const envelope = {
+        tool: OWNER_OFFER_ACCEPT_TOOL,
+        operation: ownerAssociationOfferAcceptContract.operationId,
+        ...outcome,
+      };
+      return toolResult(envelope, operationText(envelope));
+    },
   );
   server.registerTool(
     APP_CARD_ANSWER_TOOL,

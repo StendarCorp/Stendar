@@ -1,6 +1,11 @@
 import type { Command } from 'commander';
+import { UnrestrictedAssociationTermsSchema } from '@stendar/control/identity/owner/association-offer-programs';
 import {
   ownerAssociationCreateContract,
+  ownerAssociationOfferCreateContract,
+  ownerAssociationOfferPreviewContract,
+  ownerAssociationOfferReadContract,
+  ownerAssociationOfferWithdrawContract,
   ownerAssociationRestrictContract,
   ownerAssociationRevokeContract,
   ownerAssociationsListContract,
@@ -22,6 +27,19 @@ import {
   succeededOrReported,
   text,
 } from './curated-support.js';
+import {
+  associationOfferTerms,
+  noExpiryPhrase,
+  offerPrompt,
+  noExpiryPrompt,
+  sameComputerDisclosure,
+} from './association-offer-terms.js';
+import {
+  confirmationPhrase,
+  confirmTerms,
+  reportDeclined,
+  type TermsConfirmationRuntime,
+} from './terms-confirmation.js';
 
 export type OwnerAssociationsCommand =
   | { readonly kind: 'owner-associations-list'; readonly cursor: string | undefined }
@@ -37,13 +55,27 @@ export type OwnerAssociationsCommand =
       readonly scopes?: readonly string[];
       readonly expiresAt?: string;
     }
-  | { readonly kind: 'owner-associations-revoke'; readonly associationId: string };
+  | { readonly kind: 'owner-associations-revoke'; readonly associationId: string }
+  | {
+      readonly kind: 'owner-associations-offer';
+      readonly credentialId: string;
+      readonly expiry:
+        | { readonly kind: 'at'; readonly expiresAt: string }
+        | { readonly kind: 'never' };
+    }
+  | { readonly kind: 'owner-associations-offer-show'; readonly offerId: string }
+  | { readonly kind: 'owner-associations-offer-withdraw'; readonly offerId: string };
+
+const DEFAULT_UNRESTRICTED_ASSOCIATION_DAYS = 30;
 
 const commandKinds: ReadonlySet<string> = new Set<OwnerAssociationsCommand['kind']>([
   'owner-associations-list',
   'owner-associations-add',
   'owner-associations-restrict',
   'owner-associations-revoke',
+  'owner-associations-offer',
+  'owner-associations-offer-show',
+  'owner-associations-offer-withdraw',
 ]);
 
 export const isOwnerAssociationsCommand = (command: {
@@ -100,18 +132,49 @@ export const registerOwnerAssociationsCommands = (
     associations
       .command('add')
       .description(
-        'Associate an agent credential with you, the owner. Needs a login from the last two minutes.',
+        `Associate an agent credential with you, the owner. Needs a login from the last two minutes. With --unrestricted, the agent may read your owner view in every operation its own scopes reach: you read each one and type ${confirmationPhrase}, it ends after ${String(DEFAULT_UNRESTRICTED_ASSOCIATION_DAYS)} days unless you give --expires or --no-expiry, and it takes effect only when the agent accepts it within ten minutes.`,
       )
       .requiredOption('--credential <id>')
-      .requiredOption('--scopes <scopes>')
-      .requiredOption('--expires <time>')
+      .option('--scopes <scopes>')
+      .option('--expires <time>')
+      .option('--unrestricted')
+      .option('--no-expiry')
       .option('--secret-fd <fd>'),
     (options) => {
       const source = record(options) ?? {};
       const scopes = scopesFrom(source.scopes);
       const expiresAt = expiryFrom(source.expires);
+      if (source.unrestricted === true) {
+        if (scopes !== undefined) {
+          throw new Error(
+            '--unrestricted takes no --scopes. Leave out --unrestricted to give scopes.',
+          );
+        }
+        if (source.expiry === false && expiresAt !== undefined) {
+          throw new Error('Give --expires or --no-expiry, not both.');
+        }
+        return {
+          command: {
+            kind: 'owner-associations-offer',
+            credentialId: text(source.credential) ?? '',
+            expiry:
+              source.expiry === false
+                ? { kind: 'never' }
+                : {
+                    kind: 'at',
+                    expiresAt:
+                      expiresAt ??
+                      new Date(
+                        Date.now() + DEFAULT_UNRESTRICTED_ASSOCIATION_DAYS * 86_400_000,
+                      ).toISOString(),
+                  },
+          },
+          secretFd: secretFd(options),
+        };
+      }
+      if (source.expiry === false) throw new Error('--no-expiry needs --unrestricted.');
       if (scopes === undefined || expiresAt === undefined) {
-        throw new Error('Give --credential, --scopes and --expires.');
+        throw new Error('Give --credential, --scopes and --expires, or --unrestricted.');
       }
       return {
         command: {
@@ -164,6 +227,37 @@ export const registerOwnerAssociationsCommands = (
       secretFd: secretFd(options),
     }),
   );
+  const offers = associations
+    .command('offers')
+    .description('Read or withdraw an unrestricted association you offered to an agent');
+  bind(
+    offers
+      .command('show')
+      .description('Show an offer, its terms and where it stands')
+      .requiredOption('--offer <id>')
+      .option('--secret-fd <fd>'),
+    (options) => ({
+      command: {
+        kind: 'owner-associations-offer-show',
+        offerId: text((record(options) ?? {}).offer) ?? '',
+      },
+      secretFd: secretFd(options),
+    }),
+  );
+  bind(
+    offers
+      .command('withdraw')
+      .description('Withdraw an offer before the agent accepts it')
+      .requiredOption('--offer <id>')
+      .option('--secret-fd <fd>'),
+    (options) => ({
+      command: {
+        kind: 'owner-associations-offer-withdraw',
+        offerId: text((record(options) ?? {}).offer) ?? '',
+      },
+      secretFd: secretFd(options),
+    }),
+  );
 };
 
 const changeListed = (
@@ -201,9 +295,85 @@ const changeListed = (
     return yield* change(expectedVersion);
   });
 
+const offerAssociation = (
+  command: Extract<OwnerAssociationsCommand, { readonly kind: 'owner-associations-offer' }>,
+  runtime: TermsConfirmationRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const expiresAt = command.expiry.kind === 'at' ? command.expiry.expiresAt : null;
+    const previewed = yield* changeState(
+      connection,
+      succeededOrReported,
+      ownerAssociationOfferPreviewContract.operationId,
+      { credentialId: command.credentialId, expiresAt },
+    );
+    const preview = record(previewed);
+    if (preview === undefined || containsSecretField(previewed)) return malformed(runtime);
+    if (preview.kind !== 'previewed') {
+      output(runtime, previewed);
+      return contractExitCode(ownerAssociationOfferPreviewContract, previewed);
+    }
+    const terms = UnrestrictedAssociationTermsSchema.safeParse(preview.terms);
+    const termsDigest = text(preview.termsDigest);
+    if (!terms.success || termsDigest === undefined) return malformed(runtime);
+    const notDone = 'No association was offered.';
+    if (command.expiry.kind === 'never') {
+      const neverEnds = yield* confirmTerms(runtime, {
+        kind: 'one-screen',
+        terms: [],
+        disclosures: [],
+        prompt: noExpiryPrompt,
+        phrase: noExpiryPhrase,
+      });
+      if (neverEnds !== 'confirmed') {
+        return reportDeclined(runtime, {
+          result: { kind: 'not-offered', credentialId: command.credentialId },
+          notDone,
+          confirmation: neverEnds,
+          phrase: noExpiryPhrase,
+        });
+      }
+    }
+    const confirmed = yield* confirmTerms(runtime, {
+      ...associationOfferTerms(terms.data),
+      disclosures: [sameComputerDisclosure],
+      prompt: offerPrompt,
+      phrase: confirmationPhrase,
+    });
+    if (confirmed !== 'confirmed') {
+      return reportDeclined(runtime, {
+        result: { kind: 'not-offered', credentialId: command.credentialId },
+        notDone,
+        confirmation: confirmed,
+        phrase: confirmationPhrase,
+      });
+    }
+    const offered = yield* changeState(
+      connection,
+      succeededOrReported,
+      ownerAssociationOfferCreateContract.operationId,
+      {
+        credentialId: command.credentialId,
+        expiresAt,
+        termsDigest,
+        confirmation: 'same-computer',
+      },
+    );
+    const created = record(offered);
+    if (created === undefined || containsSecretField(offered)) return malformed(runtime);
+    output(runtime, offered);
+    if (created.kind === 'offered') {
+      runtime.afterOutput(
+        'The agent has ten minutes to accept this offer with the stendar_owner_association_accept tool, quoting the offerId and termsDigest above. Until then it has no owner access.\n',
+      );
+    }
+    return contractExitCode(ownerAssociationOfferCreateContract, offered);
+  });
+
 export const runOwnerAssociationsCommand = (
   command: OwnerAssociationsCommand,
-  runtime: CuratedRuntime,
+  runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> => {
   switch (command.kind) {
@@ -236,5 +406,15 @@ export const runOwnerAssociationsCommand = (
           expectedVersion,
         }),
       );
+    case 'owner-associations-offer':
+      return offerAssociation(command, runtime, connection);
+    case 'owner-associations-offer-show':
+      return simple(runtime, connection, ownerAssociationOfferReadContract, {
+        offerId: command.offerId,
+      });
+    case 'owner-associations-offer-withdraw':
+      return simple(runtime, connection, ownerAssociationOfferWithdrawContract, {
+        offerId: command.offerId,
+      });
   }
 };
