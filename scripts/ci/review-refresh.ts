@@ -1,6 +1,6 @@
 import { reviewedHead } from './review-coverage-plans.ts';
 import type { ReviewDecision } from './review-decision.ts';
-import { reviewGit, reviewGitText } from './review-git.ts';
+import { mainMergeProblem } from './main-refresh.ts';
 import { earlierDecisionRun, readDecision } from './review-record.ts';
 
 const counts = 'so this round counts toward the limit. Record it with the next round number';
@@ -45,40 +45,9 @@ function checkLatest(
     );
 }
 
-function succeeds<T>(read: () => T) {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
-}
-
 function checkMerges(cwd: string, base: string, head: string, refreshOf: string) {
-  const steps = (
-    succeeds(() =>
-      reviewGitText(cwd, 'rev-list', '--first-parent', '--parents', `${refreshOf}..${head}`),
-    ) ?? ''
-  )
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => line.split(' '));
-  if (steps.length === 0 || steps.at(-1)?.[1] !== refreshOf)
-    throw new Error(`Head ${head} does not extend the last reviewed head ${refreshOf}, ${counts}`);
-  for (const [commit, first, second, ...extra] of steps) {
-    if (
-      !commit ||
-      !first ||
-      !second ||
-      extra.length > 0 ||
-      succeeds(() => reviewGit(cwd, 'merge-base', '--is-ancestor', second, base)) === undefined
-    )
-      throw new Error(`Commit ${String(commit)} is not a merge of main, ${counts}`);
-    const merged = succeeds(() => reviewGitText(cwd, 'merge-tree', '--write-tree', first, second));
-    if (merged?.trim() !== reviewGitText(cwd, 'rev-parse', `${commit}^{tree}`).trim())
-      throw new Error(`Merge ${commit} differs from a clean automatic merge of main, ${counts}`);
-  }
-  if (steps[0]?.[2] !== base)
-    throw new Error(`Head ${head} does not merge the current main ${base}, ${counts}`);
+  const problem = mainMergeProblem(cwd, base, head, refreshOf);
+  if (problem) throw new Error(`${problem}, ${counts}`);
 }
 
 export function checkRefresh(
