@@ -408,7 +408,9 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
     for (const outcome of bothPaths(fixture))
       expect(refused(outcome)).toContain('four hours after it was issued');
     fixture.emergency({}, at(Date.now() + 120_000));
-    expect(refused(fixture.admission())).toContain('expired');
+    const early = refused(fixture.admission());
+    expect(early).toContain('so its time cannot be confirmed');
+    expect(early).not.toContain('expired');
     fixture.emergency();
     fixture.forge({ expiresAt: at(Date.now() + 2 * fourHours) });
     fixture.publishEmergency();

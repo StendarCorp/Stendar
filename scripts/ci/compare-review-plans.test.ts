@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { compareReviewPlans } from './compare-review-plans.ts';
+import { coveredBy, JudgmentStop } from './review-judgment.ts';
 import { planChange } from './review-plan.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 
@@ -340,6 +341,58 @@ describe('review carry-over', { timeout: 30_000 }, () => {
       reason: 'The net target change could not be classified in both contexts',
     });
   });
+
+  it.each([
+    'missing context',
+    'different context',
+    'different interval',
+    'no plan',
+    'unavailable context',
+    'fresh review',
+  ])(
+    'tells handoff whether an intervening change with %s needs a recheck or a new decision',
+    (problem) => {
+      const { repo, ancestor, base, head, record, pr } = fixture();
+      const compare = () =>
+        compareReviewPlans(['pr', repo, base, head, record, pr, '--reviewed', ancestor, head], {
+          plan: (request) => {
+            if (!request.targetContext) return planChange(request);
+            if (problem === 'unavailable context')
+              throw new Error('Fixture has no prospective tree');
+            if (problem === 'no plan') return undefined;
+            const plan = planChange(request);
+            if (problem === 'fresh review') return { ...plan, requiresFreshReview: true };
+            if (problem === 'missing context') {
+              const { targetContext: _, ...incomplete } = plan;
+              return incomplete;
+            }
+            if (problem === 'different interval') return { ...plan, head: ancestor };
+            return {
+              ...plan,
+              targetContext: {
+                ...request.targetContext,
+                prospective: request.targetContext.reviewed,
+              },
+            };
+          },
+        });
+      let stop: unknown;
+      try {
+        coveredBy(compare);
+      } catch (error) {
+        stop = error;
+      }
+      expect(stop).toBeInstanceOf(JudgmentStop);
+      expect(stop).toMatchObject(
+        problem === 'fresh review'
+          ? { kind: 'stale', message: 'The net target change requires fresh review' }
+          : {
+              kind: 'unconfirmed',
+              message: 'The net target change could not be classified in both contexts',
+            },
+      );
+    },
+  );
 
   it('refuses an extra reviewer obligation even if verification depth stays the same', () => {
     const { repo, ancestor, base, head } = fixture();

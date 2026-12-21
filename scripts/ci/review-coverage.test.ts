@@ -1097,6 +1097,22 @@ describe('review handoff check', { timeout: 60_000 }, () => {
   );
 
   it.each(modes)(
+    'keeps an active hold ahead of a refused CI run in %s mode, in both outputs',
+    (mode) => {
+      const { observe, publish, writeDecision } = fixture({ mode });
+      writeDecision({ verdict: 'hold', prRun: 1 });
+      publish();
+      const result = observe('handoff');
+      expect(expectNotReady(result, holdNext)).toContain(
+        mode === 'advisory'
+          ? 'Not ready to hand off: Review is on hold.'
+          : 'Not ready to hand off: Review of PR 7 is on hold.',
+      );
+      expect(result.summary + result.stdout).not.toContain('does not cover');
+    },
+  );
+
+  it.each(modes)(
     'asks the operator to wait while required CI is pending in %s mode, then hands off the same decision once it passes',
     (mode) => {
       const { observe, publish, api, base, head, decisionFile } = fixture({ mode });

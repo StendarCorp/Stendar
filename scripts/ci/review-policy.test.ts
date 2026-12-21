@@ -399,9 +399,11 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(() => confirmJudged(judged, judged, authorization, readAt(issued + 4 * hour))).toThrow(
       'four hours after it was issued',
     );
-    expect(() => confirmJudged(judged, judged, authorization, readAt(issued - 1))).toThrow(
-      'expired',
+    const early = () => confirmJudged(judged, judged, authorization, readAt(issued - 1));
+    expect(early).toThrow(
+      `The emergency exception from run ${String(authorization.run)} was issued at ${authorization.issuedAt}, after this check read the clock at ${new Date(issued - 1).toISOString()}, so its time cannot be confirmed`,
     );
+    expect(early).not.toThrow('expired');
     for (const [current, reason] of [
       [
         { ...judged, emergency: { id: 41, sequence: 41 } },
@@ -534,6 +536,24 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     }
     expect(lastRead()).toBe(true);
     expect(lastRead.startedAt()).toHaveLength(1);
+  });
+
+  it('asks for a recheck, not new coverage, when the clock reads before an exception was issued', () => {
+    const early = reviewPolicyFixture();
+    early.enforce('enforced');
+    early.emergency(
+      {},
+      new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    );
+    const outcome = early.handoff();
+    expect(outcome.status).toBe(1);
+    for (const text of [outcome.summary, outcome.stdout]) {
+      expect(text).toContain('so its time cannot be confirmed');
+      expect(text).toContain(
+        'Next step: do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision.',
+      );
+      expect(text).not.toContain('expired');
+    }
   });
 
   it('carries a review to a later queue base but never an emergency', () => {
