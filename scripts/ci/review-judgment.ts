@@ -57,6 +57,15 @@ function classified<Evidence>(read: () => Evidence): Evidence {
   }
 }
 
+export function coveredBy<Plans>(read: () => Plans): Plans {
+  try {
+    return classified(read);
+  } catch (error) {
+    if (error instanceof JudgmentStop || unread(error) || !(error instanceof Error)) throw error;
+    throw new JudgmentStop('stale', error.message, { cause: error });
+  }
+}
+
 function confirmed<Evidence>(read: () => Evidence): Evidence {
   try {
     return read();
@@ -211,11 +220,9 @@ function evaluate(
     const message = `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`;
     if (unavailable(error) || unread(error))
       throw new JudgmentStop('unconfirmed', message, { cause: error });
-    if (error instanceof NoEmergency)
-      throw new JudgmentStop(review.seen === undefined ? 'missing' : 'stale', message, {
-        cause: error,
-      });
-    throw new Error(message, { cause: error });
+    throw new JudgmentStop(review.seen === undefined ? 'missing' : 'stale', message, {
+      cause: error,
+    });
   }
   return {
     record: review.seen,
@@ -267,7 +274,7 @@ export async function judgeCoverage(
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
-  const { count, needsFixProof } = classified(() => checkPlans(repo, decision, candidate));
+  const { count, needsFixProof } = coveredBy(() => checkPlans(repo, decision, candidate));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
   const request = { pullRequest, head, actor };

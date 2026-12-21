@@ -16,6 +16,7 @@ import {
 import { readEnforcement } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
 import {
+  coveredBy,
   judgeCoverage,
   JudgmentStop,
   notAdmitted,
@@ -51,6 +52,15 @@ class CoverageStop extends Error {
   constructor(stop: Stop | CoverageStopKind, message: string) {
     super(message);
     this.stop = typeof stop === 'string' ? { kind: stop } : stop;
+  }
+}
+
+function judged<Result>(read: () => Result): Result {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
+    throw error;
   }
 }
 
@@ -295,14 +305,14 @@ async function trustedHandoff(facts: HandoffFacts, repo: string, pullRequest: nu
     'when the check started',
   );
   const context = { cwd: process.cwd(), repo, policy: base, pullRequest, head, base };
-  let judged: Judgment;
+  let judgment: Judgment;
   try {
-    judged = await judgeCoverage({ ...context, candidate: undefined }, live, openedAt);
+    judgment = await judgeCoverage({ ...context, candidate: undefined }, live, openedAt);
   } catch (error) {
     if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
     throw error;
   }
-  const { evaluation } = judged;
+  const { evaluation } = judgment;
   const { authorization, record } = evaluation;
   if (authorization)
     facts.exception = {
@@ -315,8 +325,8 @@ async function trustedHandoff(facts: HandoffFacts, repo: string, pullRequest: nu
     if (record) facts.decisionRun = record.id;
   }
   expectedRun(pullRequest, authorization?.run ?? record?.id);
-  if (judged.kind === 'blocked') throw admissionStop(judged.reasons);
-  const { count, needsFixProof } = judged;
+  if (judgment.kind === 'blocked') throw admissionStop(judgment.reasons);
+  const { count, needsFixProof } = judgment;
   const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
   return `${evaluation.coverage}. PR ${pullRequest}, current ${base}..${head}, required reviewers ${count}, policy ${base}.${proof}`;
 }
@@ -398,7 +408,9 @@ async function observe(facts: HandoffFacts) {
       decision.refreshOf,
       Number(required('GITHUB_RUN_ID')),
     );
-  const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
+  const { count, reviewed, needsFixProof } = handoff
+    ? judged(() => coveredBy(() => checkPlans(repo, decision, candidate)))
+    : checkPlans(repo, decision, candidate);
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
@@ -434,12 +446,15 @@ async function observe(facts: HandoffFacts) {
     if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== (candidate?.base ?? base))
       throw new Error('Main moved during review coverage checks');
   }
+  const assess = () => assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   const message =
     phase === 'record' && verdict === 'hold'
       ? 'Hold recorded'
       : phase === 'record' && verdict === 'emergency'
         ? simulateEmergency(decision, process.env.REVIEW_EXCEPTION, Date.now())
-        : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
+        : handoff && verdict === 'emergency'
+          ? judged(() => coveredBy(assess))
+          : assess();
   if (phase === 'record')
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
   const comparison =
