@@ -15,6 +15,7 @@ import {
   type OperationDefinition,
   type ResultOutcomes,
 } from '@stendar/control/contracts';
+import { auditReadContract } from '@stendar/control/audit/operations';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
   OperationRegistryValidationError,
@@ -626,6 +627,23 @@ describe('operation registry', () => {
     expect(error.message).toContain('not an output kind: gone');
   });
 
+  it.each([
+    ['leaves a kind out', { found: 'succeeded' }, 'unclassified: blocked'],
+    [
+      'names a kind the output never has',
+      { found: 'succeeded', blocked: 'refused', gone: 'refused' },
+      'not an output kind: gone',
+    ],
+  ] as const)(
+    'rejects a result outcome map supplied through a variable that %s',
+    (_mismatch, outcomes, detail) => {
+      const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
+        makeOperationRegistry([kindedRead(outcomes)]),
+      );
+      expect(error.message).toContain(detail);
+    },
+  );
+
   it('rejects an output whose kind is not a literal, so every result can be classified', () => {
     const operation = immediateRead();
     const error = expectRule('fixture.account.read', 'result-outcomes-mismatch', () =>
@@ -743,6 +761,22 @@ describe('operation registry', () => {
           outcomesAlwaysSucceeded(),
         ),
       ]),
+    );
+    expect(error.message).toContain('must be classified by its accepted flag');
+  });
+
+  it('admits the audit read contract as declared and rejects it declared to always succeed, so a refused audit read cannot read as success', () => {
+    const auditRead = defineOperation({
+      contract: auditReadContract,
+      handler: async () => ({ accepted: false, records: [], nextCursor: null }),
+    });
+
+    expect(
+      makeOperationRegistry([auditRead]).resolve(auditReadContract.operationId)?.contract
+        .operationId,
+    ).toBe(auditReadContract.operationId);
+    const error = expectRule(auditReadContract.operationId, 'result-outcomes-mismatch', () =>
+      makeOperationRegistry([declaring(auditRead, outcomesAlwaysSucceeded())]),
     );
     expect(error.message).toContain('must be classified by its accepted flag');
   });
