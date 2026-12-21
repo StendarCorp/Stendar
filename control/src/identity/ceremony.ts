@@ -17,6 +17,7 @@ import {
   AUTHENTICATOR_RECOVERY_OPERATION,
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
   OWNER_SELECT_METHOD,
+  type OwnerSelectionSecret,
 } from './index.js';
 
 export const identityCeremonyMethods = [
@@ -102,7 +103,7 @@ export interface IdentityCeremonyDependencies {
     readonly caller: VerifiedPrincipalContext | undefined;
     readonly proof: SessionProof;
     readonly payload: Uint8Array;
-    readonly code: string;
+    readonly secret: OwnerSelectionSecret;
   }) => Promise<unknown>;
   readonly readAuthenticatorRecoveryReceipt: (request: {
     readonly humanId: HumanId;
@@ -520,14 +521,19 @@ export const createIdentityCeremonyHandler = (dependencies: IdentityCeremonyDepe
       const proof = proofFrom(record?.proof);
       const payload = boundedBytes(record?.payload, 4096);
       const code = text(record?.code, 64);
+      const stateProof = text(record?.stateProof, 128);
       if (
         record === undefined ||
         proof === undefined ||
         payload === undefined ||
-        code === undefined
+        (code === undefined) === (stateProof === undefined)
       ) {
         return rejected(method, 'malformed');
       }
+      const secret: OwnerSelectionSecret =
+        code === undefined
+          ? { kind: 'state-proof', proof: stateProof ?? '' }
+          : { kind: 'recovery-code', code };
       try {
         return {
           method,
@@ -535,7 +541,7 @@ export const createIdentityCeremonyHandler = (dependencies: IdentityCeremonyDepe
             caller: request.caller,
             proof,
             payload,
-            code,
+            secret,
           }),
         };
       } catch {

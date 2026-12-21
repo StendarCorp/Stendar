@@ -4,6 +4,7 @@ import type {
   HumanSessionPrincipalContext,
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
+import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
@@ -289,4 +290,30 @@ export const decideAsOwner = (
     operationId: input.operationId,
     inputDigest: input.inputDigest,
   });
+};
+
+export class OwnerGrantWithdrawn extends Error {
+  readonly reason: OwnerDecisionRefusal;
+  constructor(reason: OwnerDecisionRefusal) {
+    super(`the owner decision no longer holds (${reason})`);
+    this.name = 'OwnerGrantWithdrawn';
+    this.reason = reason;
+  }
+}
+
+export const confirmGrantInTransaction = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly grant: OperationGrantEvidence;
+  },
+): OwnerDecision => {
+  const decision = decideAsOwner(context, {
+    access: input.access,
+    principal: input.grant.principal,
+    operationId: input.grant.operationId,
+    inputDigest: input.grant.inputDigest,
+  });
+  if (decision.kind === 'refused') throw new OwnerGrantWithdrawn(decision.reason);
+  return decision;
 };
