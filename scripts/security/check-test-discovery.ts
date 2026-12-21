@@ -343,8 +343,8 @@ export const trackedVitestConfigs = (
     .filter((file) => vitestConfig.test(file))
     .map((file) => ({ path: file, text: readFileSync(join(repoRoot, file), 'utf8') }));
 
-function requiredArgument(index: number): string {
-  const value = process.argv[index];
+function requiredArgument(position: number): string {
+  const value = process.argv.slice(3)[position];
   if (value === undefined) {
     throw new TypeError(
       'check-test-discovery: --discover takes a repository root and a JSON argument list, and --report takes a repository root.',
@@ -451,13 +451,13 @@ if (import.meta.main) {
     process.stdout.write(
       JSON.stringify(
         await discoverVitest({
-          repoRoot: requiredArgument(3),
-          args: Schema.decodeUnknownSync(strings)(JSON.parse(requiredArgument(4))),
+          repoRoot: requiredArgument(0),
+          args: Schema.decodeUnknownSync(strings)(JSON.parse(requiredArgument(1))),
         }),
       ),
     );
   } else if (process.argv[2] === '--report') {
-    const repoRoot = realpathSync(resolve(requiredArgument(3)));
+    const repoRoot = realpathSync(resolve(requiredArgument(0)));
     process.stdout.write(
       JSON.stringify(await checkTestDiscovery({ repoRoot, trackedFiles: trackedFiles(repoRoot) })),
     );

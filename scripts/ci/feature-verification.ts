@@ -786,7 +786,7 @@ export function runFeatureVerificationCheck({
 }
 
 if (import.meta.main) {
-  const [, , base, head] = process.argv;
+  const [base, head] = process.argv.slice(2);
   if (!base || !head)
     throw new Error('usage: node scripts/ci/feature-verification.ts <base> <head>');
   const cwd = process.cwd();

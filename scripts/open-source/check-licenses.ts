@@ -669,7 +669,7 @@ export function licenseCheck({
 if (import.meta.main) {
   const failures = licenseCheck({
     repositoryRoot: fileURLToPath(new URL('../../', import.meta.url)),
-    write: process.argv.includes('--write'),
+    write: process.argv.slice(2).includes('--write'),
   });
   for (const failure of failures) process.stderr.write(`${failure}\n`);
   if (failures.length > 0) process.exitCode = 1;

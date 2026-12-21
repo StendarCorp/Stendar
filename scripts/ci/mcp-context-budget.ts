@@ -152,7 +152,7 @@ const compare = (base: string, head: string, queuedSquash: boolean): Verdict => 
 };
 
 if (import.meta.main) {
-  const [, , base, head] = process.argv;
+  const [base, head] = process.argv.slice(2);
   if (!base || !head) throw new Error('usage: node scripts/ci/mcp-context-budget.ts <base> <head>');
   const queuedSquash = process.env.GITHUB_EVENT_NAME === 'merge_group';
   for (const range of changeRanges(process.cwd(), base, head, queuedSquash)) {

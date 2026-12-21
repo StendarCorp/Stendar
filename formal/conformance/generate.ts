@@ -277,9 +277,10 @@ export const generate = async (): Promise<Walk[]> => {
 };
 
 const main = async (): Promise<void> => {
-  const changed = process.argv.indexOf('--if-changed');
+  const args = process.argv.slice(2);
+  const changed = args.indexOf('--if-changed');
   if (changed !== -1) {
-    const [base, head] = process.argv.slice(changed + 1);
+    const [base, head] = args.slice(changed + 1);
     if (base === undefined || head === undefined) {
       throw new Error(
         'usage: node formal/conformance/generate.ts --check --if-changed <base> <head>',
@@ -291,7 +292,7 @@ const main = async (): Promise<void> => {
     }
   }
   const traces = { seed: SEED, walks: await generate() };
-  if (process.argv.includes('--check')) {
+  if (args.includes('--check')) {
     const committed = await readFile(output, 'utf8')
       .then((text) => {
         const parsed: unknown = JSON.parse(text);

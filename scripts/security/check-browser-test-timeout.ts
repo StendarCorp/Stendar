@@ -416,8 +416,8 @@ export async function browserTestTimeoutIssues({
   return { issues, checked };
 }
 
-const requiredArgument = (index: number): string => {
-  const value = process.argv[index];
+const requiredArgument = (position: number): string => {
+  const value = process.argv.slice(3)[position];
   if (value === undefined)
     throw new Error(
       'check-browser-test-timeout: --plan takes a repository root, a test root and a Vitest config.',
@@ -429,7 +429,7 @@ if (import.meta.main) {
   if (process.argv[2] === '--plan') {
     process.stdout.write(
       JSON.stringify(
-        await discoverInProcess(requiredArgument(3), requiredArgument(4), requiredArgument(5)),
+        await discoverInProcess(requiredArgument(0), requiredArgument(1), requiredArgument(2)),
       ),
     );
   } else {
