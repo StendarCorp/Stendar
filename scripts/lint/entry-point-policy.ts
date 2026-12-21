@@ -96,17 +96,17 @@ function patternArgvIndex(
   const parent = pattern.parent;
   if (!parent || depth > aliasDepth) return undefined;
   if (parent.type === 'AssignmentPattern' && parent.left === pattern)
-    return patternArgvIndex(parent, sourceCode, depth + 1);
+    return patternArgvIndex(parent, sourceCode, depth);
   if (parent.type === 'VariableDeclarator' && parent.id === pattern)
-    return argvIndexOfFirstElement(parent.init, sourceCode, depth + 1);
+    return argvIndexOfFirstElement(parent.init, sourceCode, depth);
   if (parent.type === 'AssignmentExpression' && parent.left === pattern && parent.operator === '=')
-    return argvIndexOfFirstElement(parent.right, sourceCode, depth + 1);
+    return argvIndexOfFirstElement(parent.right, sourceCode, depth);
   if (
     parent.type === 'Property' &&
     parent.value === pattern &&
     parent.parent?.type === 'ObjectPattern' &&
     propertyName(parent, sourceCode) === 'argv' &&
-    destructuresProcess(parent.parent, sourceCode, depth + 1)
+    destructuresProcess(parent.parent, sourceCode, depth)
   )
     return 0;
   return undefined;
@@ -116,12 +116,90 @@ function targetArgvIndex(target: Node, sourceCode: SourceCode, depth: number): n
   const parent = target.parent;
   if (!parent || depth > aliasDepth) return undefined;
   if (parent.type === 'AssignmentPattern' && parent.left === target)
-    return targetArgvIndex(parent, sourceCode, depth + 1);
+    return targetArgvIndex(parent, sourceCode, depth);
   if (parent.type !== 'RestElement') return patternArgvIndex(target, sourceCode, depth);
   if (parent.parent?.type !== 'ArrayPattern') return undefined;
   const position = parent.parent.elements.findIndex((element) => element === parent);
   const offset = patternArgvIndex(parent.parent, sourceCode, depth);
   return offset === undefined ? undefined : offset + position;
+}
+
+const functionTypes: ReadonlySet<Node['type']> = new Set([
+  'FunctionDeclaration',
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+]);
+const loopTypes: ReadonlySet<Node['type']> = new Set([
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'WhileStatement',
+  'DoWhileStatement',
+]);
+const blockTypes: ReadonlySet<Node['type']> = new Set(['Program', 'BlockStatement', 'StaticBlock']);
+const writeCarriers: ReadonlySet<Node['type']> = new Set([
+  'Property',
+  'ObjectPattern',
+  'ArrayPattern',
+  'RestElement',
+  'VariableDeclaration',
+  'ExpressionStatement',
+  'ExportNamedDeclaration',
+  'ParenthesizedExpression',
+]);
+
+function owningFunction(node: Node): Node | undefined {
+  for (let current = node.parent; current; current = current.parent)
+    if (functionTypes.has(current.type)) return current;
+  return undefined;
+}
+
+function contains(outer: Node, inner: Node): boolean {
+  return outer.start <= inner.start && inner.end <= outer.end;
+}
+
+function sharesLoop(write: Node, read: Node): boolean {
+  for (
+    let current = read.parent;
+    current && !functionTypes.has(current.type);
+    current = current.parent
+  )
+    if (loopTypes.has(current.type) && contains(current, write)) return true;
+  return false;
+}
+
+function carriesWrite(parent: Node, child: Node): boolean {
+  if (writeCarriers.has(parent.type)) return true;
+  if (parent.type === 'AssignmentPattern') return parent.left === child;
+  if (parent.type === 'AssignmentExpression') return parent.left === child;
+  return parent.type === 'VariableDeclarator' && parent.id === child;
+}
+
+function settlesBefore(write: Node, read: Node): boolean {
+  let statement = write;
+  while (statement.parent && !blockTypes.has(statement.parent.type)) {
+    if (!carriesWrite(statement.parent, statement)) return false;
+    statement = statement.parent;
+  }
+  return (
+    statement.parent !== null &&
+    statement.parent !== undefined &&
+    statement.end <= read.start &&
+    contains(statement.parent, read)
+  );
+}
+
+function reachingWrites(
+  writes: readonly NodeOf<'Identifier'>[],
+  read: NodeOf<'Identifier'>,
+): readonly NodeOf<'Identifier'>[] {
+  const owner = owningFunction(read);
+  if (writes.some((write) => owningFunction(write) !== owner)) return writes;
+  const ordered = [...writes].toSorted((left, right) => left.start - right.start);
+  const before = ordered.filter((write) => write.end <= read.start);
+  const settled = before.findLastIndex((write) => settlesBefore(write, read));
+  const later = ordered.filter((write) => write.start > read.start && sharesLoop(write, read));
+  return [...before.slice(Math.max(settled, 0)), ...later];
 }
 
 function writtenArgvIndex(
@@ -131,10 +209,13 @@ function writtenArgvIndex(
 ): number | undefined {
   const variable = binding(node, sourceCode);
   if (variable?.defs[0]?.type !== 'Variable') return undefined;
-  const writes = variable.references.filter((reference) => reference.isWrite());
-  if (writes.length === 0) return undefined;
+  const writes = variable.references
+    .filter((reference) => reference.isWrite())
+    .map((reference) => reference.identifier);
   const offsets = new Set(
-    writes.map((reference) => targetArgvIndex(reference.identifier, sourceCode, depth + 1)),
+    reachingWrites(writes, node)
+      .map((write) => targetArgvIndex(write, sourceCode, depth))
+      .filter((offset) => offset !== undefined),
   );
   const [offset] = offsets;
   return offsets.size === 1 ? offset : undefined;
