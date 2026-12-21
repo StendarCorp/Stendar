@@ -12,6 +12,7 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   type OperationContract,
+  type ResultOutcomes,
 } from '../contracts/operation-contract.js';
 import {
   AUDIT_EXPORT_OPERATION,
@@ -149,7 +150,9 @@ export const auditReadContract = {
   sharedEnvelopeRevisions: ['operation-reference.v1', 'pagination.v1'],
   compatibility: { kind: 'exact' },
   execution: { kind: 'immediate' },
-  resultOutcomes: outcomesByAcceptedFlag('rejected'),
+  resultOutcomes: outcomesByAcceptedFlag('rejected') satisfies ResultOutcomes<
+    z.output<typeof readOutputSchema>
+  >,
   stateEffect: { kind: 'read' },
   authorityEffect: { kind: 'neither' },
   access: readAccess('any', 'verified', 'audit.read.scoped', [AUDIT_READ_SCOPE]),
