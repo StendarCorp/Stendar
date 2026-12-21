@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 import {
@@ -16,6 +17,15 @@ function notRecorded(outcome: Outcome) {
   expect(outcome.status, outcome.stdout).not.toBe(0);
   expect(outcome.summary).toBe('No emergency exception was recorded.\n');
   return outcome.stderr;
+}
+
+function publishedException(fixture: ReturnType<typeof reviewPolicyFixture>) {
+  const listing = JSON.parse(
+    readFileSync(join(fixture.root, fixture.emergencyHistory + '.response'), 'utf8'),
+  ) as { workflow_runs: Record<string, unknown>[] };
+  const [run] = listing.workflow_runs;
+  if (!run) throw new Error('No emergency exception is published');
+  return run;
 }
 
 function bothPaths(fixture: ReturnType<typeof reviewPolicyFixture>) {
@@ -69,6 +79,85 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
       );
       expect(summary).toContain('retrospective review is due within 24 hours of merge');
     }
+  });
+
+  it('stops when it cannot confirm the emergency exception history', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const exception = publishedException(fixture);
+    const newer = {
+      ...exception,
+      id: 41,
+      run_number: 41,
+      display_title: 'Emergency review for PR 8',
+    };
+    for (const [listing, fact] of [
+      [{ total_count: 2, workflow_runs: [exception] }, 'page 1 lists 1 of the 2 runs'],
+      [{ total_count: 1, workflow_runs: [newer, exception] }, 'page 1 lists 2 of the 1 runs'],
+      [
+        { total_count: 2, workflow_runs: [{ ...newer, display_title: ' ' }, exception] },
+        'a run on page 1 has no valid id, number or title',
+      ],
+      [
+        { total_count: 2, workflow_runs: [{ ...newer, display_title: null }, exception] },
+        'a run on page 1 has no valid id, number or title',
+      ],
+      [
+        { total_count: 2, workflow_runs: [{ ...newer, id: null }, exception] },
+        'a run on page 1 has no valid id, number or title',
+      ],
+      [
+        { total_count: 2, workflow_runs: [{ ...newer, run_number: 0 }, exception] },
+        'a run on page 1 has no valid id, number or title',
+      ],
+      [
+        { total_count: 2, workflow_runs: [exception, newer] },
+        'its runs are not in a single newest-first order',
+      ],
+      [
+        { total_count: 1, workflow_runs: [{ ...exception, conclusion: 'mystery' }] },
+        'run 40 is listed with a state it cannot confirm (completed, mystery)',
+      ],
+      [
+        { total_count: 1, workflow_runs: [{ ...exception, status: 'mystery', conclusion: null }] },
+        'run 40 is listed with a state it cannot confirm (mystery, null)',
+      ],
+      [
+        { total_count: 2, workflow_runs: [{ ...newer, id: 40 }, exception] },
+        'its runs are not in a single newest-first order',
+      ],
+    ] as const) {
+      fixture.api(fixture.emergencyHistory, listing);
+      for (const outcome of bothPaths(fixture)) {
+        const stopped = refused(outcome);
+        expect(stopped).toContain(`Emergency exception history could not be confirmed: ${fact}`);
+        expect(stopped).not.toContain('Emergency exception for PR 7');
+      }
+    }
+  });
+
+  it('reads emergency exception history back to when the PR opened', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const exception = publishedException(fixture);
+    const newer = Array.from({ length: 100 }, (_, index) => ({
+      ...exception,
+      id: 141 - index,
+      run_number: 141 - index,
+      display_title: 'Emergency review for PR 8',
+    }));
+    fixture.api(fixture.emergencyHistory, { total_count: 101, workflow_runs: newer });
+    fixture.api(`${fixture.emergencyHistory}&page=2`, {
+      total_count: 101,
+      workflow_runs: [exception],
+    });
+    for (const outcome of bothPaths(fixture))
+      expect(passed(outcome)).toContain('recorded by run 40');
+    fixture.api(`${fixture.emergencyHistory}&page=2`, { total_count: 101, workflow_runs: [] });
+    for (const outcome of bothPaths(fixture))
+      expect(refused(outcome)).toContain(
+        'Emergency exception history could not be confirmed: page 2 lists 0 of the 1 runs',
+      );
   });
 
   it('rejects non-main run even with identical workflow', () => {
