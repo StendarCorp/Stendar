@@ -118,6 +118,7 @@ export type AuditDisclosurePrincipal =
   | {
       readonly kind: 'human';
       readonly workspaceId: string;
+      readonly omitActorId?: string;
     }
   | {
       readonly kind: 'non-human';
@@ -132,7 +133,11 @@ export const selectDisclosedAuditRecords = <Candidate extends AuditDisclosureRec
 ): readonly Candidate[] => {
   if (profile === 'human-workspace') {
     return principal.kind === 'human'
-      ? records.filter((record) => record.scope === principal.workspaceId)
+      ? records.filter(
+          (record) =>
+            record.scope === principal.workspaceId &&
+            (principal.omitActorId === undefined || record.actorId !== principal.omitActorId),
+        )
       : [];
   }
   if (principal.kind !== 'non-human') {
