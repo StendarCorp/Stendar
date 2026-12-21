@@ -1,3 +1,4 @@
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { readSync, writeSync } from 'node:fs';
 import { Effect } from 'effect';
@@ -239,6 +240,7 @@ await Effect.runPromise(
         privateKey,
       );
       yield* decisions.decide({
+        grant: ownerGrant('human-1', 'fixture.grant'),
         principal,
         requestId,
         sessionId: session.sessionId,

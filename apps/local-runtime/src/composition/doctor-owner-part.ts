@@ -28,7 +28,7 @@ export const makeDoctorOwnerPart = (input: {
       cause: 'owner_unresolved',
       needsAction: true,
       step: {
-        text: 'Run `stendar owner select --code-fd <fd>` with one of your recovery codes.',
+        text: 'Run `stendar owner select --code-fd <fd>` with one of your recovery codes, or `--state-proof` with none.',
         secret: true,
         reverses: false,
       },

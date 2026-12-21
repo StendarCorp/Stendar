@@ -35,6 +35,7 @@ import {
   OperationIdSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import { DAEMON_CLIENT_PROTOCOL_LIMITS } from '../../src/composition/daemon.js';
+import { GRANT_COMMIT_WRITES, GRANT_SETTLEMENT_WRITES } from './grant-commit-writes.js';
 import {
   authedClient,
   authenticateHuman,
@@ -410,6 +411,22 @@ describe('operation authority effects', () => {
       );
     }
     expect(violations).toEqual([]);
+  }, 180_000);
+});
+
+describe('grant commit evidence', () => {
+  it('every production operation that grants authority commits, and settles any later write, through a program whose input requires the owner decision the dispatcher admitted, and no other operation is listed', async () => {
+    const { described, coverageViolations } = await describedProductionOperations('grant-writes');
+    const granting = described
+      .filter(
+        ({ artifact }) =>
+          ClassifiedContractSchema.parse(artifact).authorityEffect.kind === 'grants',
+      )
+      .map(({ operationId }) => operationId)
+      .sort();
+    expect(coverageViolations).toEqual([]);
+    expect(granting).toEqual(Object.keys(GRANT_COMMIT_WRITES).sort());
+    expect(Object.keys(GRANT_SETTLEMENT_WRITES).filter((id) => !granting.includes(id))).toEqual([]);
   }, 180_000);
 });
 

@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { getCallSites } from 'node:util';
 import { z } from 'zod';
-import { OperationIdSchema } from './domain-envelopes.js';
+import { OperationIdSchema, type VerifiedPrincipalContext } from './domain-envelopes.js';
 
 export const OperationOwnerSchema = z
   .string()
@@ -143,6 +143,8 @@ export const OperationAccessSchema = z
       .max(8)
       .refine((names) => new Set(names).size === names.length)
       .optional(),
+    ownerDecision: z.literal('required').optional(),
+    ownerView: z.literal('workspace').optional(),
   })
   .strict();
 
@@ -280,13 +282,29 @@ export const OperationContractBoundarySchema = z
   .strict();
 
 export type OperationContract = z.infer<typeof OperationContractBoundarySchema>;
+export interface OperationGrantEvidence {
+  readonly principal: VerifiedPrincipalContext;
+  readonly operationId: string;
+  readonly inputDigest: string;
+}
+
+export const requireGrantEvidence = (
+  grant: OperationGrantEvidence | undefined,
+): OperationGrantEvidence => {
+  if (grant === undefined) {
+    throw new TypeError('a grant handler runs only with the owner decision it was admitted by');
+  }
+  return grant;
+};
+
 export type OperationHandler<Input = unknown, Output = unknown, Context = undefined> = (
   input: Input,
   context: Context,
+  grant?: OperationGrantEvidence,
 ) => Promise<Output>;
 
 type RegisteredHandler<Input, Output, Context> = {
-  register(input: Input, context: Context): Promise<Output>;
+  register(input: Input, context: Context, grant?: OperationGrantEvidence): Promise<Output>;
 }['register'];
 
 export interface OperationDefinition<Input = unknown, Output = unknown, Context = unknown> {

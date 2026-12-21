@@ -1,3 +1,5 @@
+import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import { confirmGrantInTransaction } from '../../identity/owner/assembly.js';
 import { Effect } from 'effect';
 import { canonicalJsonBytes } from '../../contracts/index.js';
 import type { ResultShapes } from '../../contracts/operation-contract.js';
@@ -57,6 +59,10 @@ import {
 } from './index.js';
 
 export type DecisionOutcome = 'accepted' | 'rejected' | 'changes_requested';
+
+export type DecisionAuthority =
+  | { readonly outcome: 'accepted'; readonly grant: OperationGrantEvidence }
+  | { readonly outcome: Exclude<DecisionOutcome, 'accepted'> };
 
 export type ControlChangeAcceptanceKind = Exclude<ControlChangeKindV2, ControlChangeKind>;
 
@@ -698,18 +704,19 @@ export const createDecisionOwner = (input: {
           prompt: controlChangeDecisionPrompt(opened, begun.expiresAt, baseline),
         };
       }),
-    decide: (request: {
-      readonly principal: unknown;
-      readonly requestId: string;
-      readonly expectedRecordVersion: number;
-      readonly expectedRevisionDigest: string;
-      readonly expectedAssignmentVersion: number;
-      readonly outcome: DecisionOutcome;
-      readonly sessionId: string;
-      readonly challengeId: string;
-      readonly challenge: Uint8Array;
-      readonly signature: Uint8Array;
-    }): Effect.Effect<DecisionResult, Error> =>
+    decide: (
+      request: {
+        readonly principal: unknown;
+        readonly requestId: string;
+        readonly expectedRecordVersion: number;
+        readonly expectedRevisionDigest: string;
+        readonly expectedAssignmentVersion: number;
+        readonly sessionId: string;
+        readonly challengeId: string;
+        readonly challenge: Uint8Array;
+        readonly signature: Uint8Array;
+      } & DecisionAuthority,
+    ): Effect.Effect<DecisionResult, Error> =>
       Effect.gen(function* () {
         const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);
         if (!principal.success) return { kind: 'unknown' as const };
@@ -717,8 +724,11 @@ export const createDecisionOwner = (input: {
         if (parsed.kind !== 'human-session') return { kind: 'unknown' as const };
         return yield* input.sessions.resource.write(
           (context, refuse: (value: DecisionResult) => never) =>
-            Effect.sync(() =>
-              decideInTransaction(context, {
+            Effect.sync(() => {
+              if (request.outcome === 'accepted') {
+                confirmGrantInTransaction(context, { access: input.access, grant: request.grant });
+              }
+              return decideInTransaction(context, {
                 refuse,
                 access: input.access,
                 credentials: input.credentials,
@@ -729,8 +739,8 @@ export const createDecisionOwner = (input: {
                 activeGrants: input.activeGrants,
                 principal: parsed,
                 request,
-              }),
-            ),
+              });
+            }),
         );
       }),
     reassign: (): Effect.Effect<{ readonly kind: 'unsupported' }> =>

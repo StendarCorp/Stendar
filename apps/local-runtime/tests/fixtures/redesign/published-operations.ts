@@ -35,6 +35,7 @@ import { OperationReferenceSchema } from '@stendar/control/contracts/domain-enve
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { governanceOperationScopeSources } from '@stendar/control/governance/operations';
 import { identityOperationScopeSources } from '@stendar/control/identity/operations';
+import { ownerAssociationOperationScopeSources } from '@stendar/control/identity/owner/operations';
 import { lifecyclePlaceholderOperations } from '@stendar/control/lifecycle/assembly';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { makeDoctorPartSources } from '../../../src/composition/daemon.js';
@@ -109,6 +110,7 @@ const contracts: readonly OperationContract[] = [
   doctorContract,
   ...lifecyclePlaceholderOperations.map((operation) => operation.contract),
   ...identityOperationScopeSources,
+  ...ownerAssociationOperationScopeSources,
   ...governanceOperationScopeSources,
   ...auditOperationScopeSources(),
   ...booksBalanceOperationScopeSources,
