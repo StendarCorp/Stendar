@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { createServer, type Socket } from 'node:net';
+import { createServer as createTlsServer } from 'node:tls';
 import {
   chmodSync,
   existsSync,
@@ -16,9 +19,13 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  readHostBootIdentity,
   readProcessStartTime,
   recordEncryptedFileCustody,
+  writeDaemonRunRecord,
   writeEnrollmentClient,
+  type LaunchedDaemonRunRecord,
+  type UnlaunchedDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import { signalProcess } from '@stendar/control/resources/process-signal';
 import cliPackage from '../package.json' with { type: 'json' };
@@ -28,11 +35,46 @@ import {
   unlockRecordedDaemon,
   type LockedSpawnInput,
   type SpawnedDaemon,
+  type SpawnInput,
+  type SpawnLockedDaemon,
 } from '../src/integration/daemon-launch.js';
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
+import { matching } from '../../../tests/matchers.js';
+import { CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL } from '@stendar/client-protocol';
+import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
+import { tlsIdentity, writeTrust } from './owned-human-harness.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
+import { compileDiagnostics } from './type-probe.js';
+
+const unlockFailures = compileDiagnostics(
+  `import type { Effect } from 'effect';
+import { unlockFailedStopped } from './unlock-failure.js';
+import { unlockRecordedDaemon } from './daemon-launch.js';
+type NotRelocked = Extract<
+  Effect.Success<ReturnType<typeof unlockRecordedDaemon>>,
+  { readonly kind: 'unlock-failed'; readonly relocked: false }
+>;
+const failure = {
+  kind: 'unlock-failed',
+  reason: 'unlock_passphrase_rejected',
+  detail: 'unlock passphrase rejected',
+  relocked: false,
+  relockReason: 'unavailable',
+  relockDetail: 'the locked relaunch failed',
+} as const;`,
+  {
+    returnedAbsent: `export const result: NotRelocked = { ...failure, runState: 'failed_to_start', nothingRuns: true };`,
+    returnedRunningUnconfirmed: `export const result: NotRelocked = { ...failure, runState: 'running', nothingRuns: false };`,
+    returnedUnknownUnconfirmed: `export const result: NotRelocked = { ...failure, runState: 'unknown', runStateDetail: 'no answer', nothingRuns: false };`,
+    returnedRunning: `export const result: NotRelocked = { ...failure, runState: 'running', nothingRuns: true };`,
+    returnedUnknown: `export const result: NotRelocked = { ...failure, runState: 'unknown', runStateDetail: 'no answer', nothingRuns: true };`,
+    renderedAbsent: `export const text = unlockFailedStopped({ relockDetail: 'the locked relaunch failed', runState: 'stopped', nothingRuns: true });`,
+    renderedRunning: `export const text = unlockFailedStopped({ relockDetail: 'the locked relaunch failed', runState: 'running', nothingRuns: true });`,
+    renderedUnknown: `export const text = unlockFailedStopped({ relockDetail: 'the locked relaunch failed', runState: 'unknown', runStateDetail: 'no answer', nothingRuns: true });`,
+  },
+);
 
 const roots: string[] = [];
 const recordPaths: string[] = [];
@@ -130,6 +172,7 @@ const run = async (
     readonly stdinIsTTY?: boolean;
     readonly systemHost?: SystemHost;
     readonly host?: HostFacts;
+    readonly spawnRelockedDaemon?: SpawnLockedDaemon;
   },
 ) => {
   let out = '';
@@ -158,6 +201,9 @@ const run = async (
     stdinIsTTY: input.stdinIsTTY ?? false,
     ...(input.systemHost === undefined ? {} : { systemHost: input.systemHost }),
     ...(input.host === undefined ? {} : { host: input.host }),
+    ...(input.spawnRelockedDaemon === undefined
+      ? {}
+      : { spawnRelockedDaemon: input.spawnRelockedDaemon }),
     nodeEngineRange: cliPackage.engines.node,
   });
   const lines = out.trim().split('\n');
@@ -277,6 +323,26 @@ const childThatNeverExits = (): ChildProcess => {
   return child as unknown as ChildProcess;
 };
 
+const childThatExited = (): ChildProcess =>
+  Object.assign(childThatNeverExits(), { exitCode: 1 }) as unknown as ChildProcess;
+
+const hostThatCannotReadAProcess = (): {
+  readonly host: HostFacts;
+  readonly hide: (pid: number) => void;
+} => {
+  const hidden = new Set<number>();
+  return {
+    host: {
+      ...defaultHostFacts,
+      processStartTime: (pid) =>
+        hidden.has(pid) ? undefined : defaultHostFacts.processStartTime(pid),
+    },
+    hide: (pid) => {
+      hidden.add(pid);
+    },
+  };
+};
+
 const hostThatNeverSeesAnExit = (known: number, startedIndex: number): HostFacts => {
   const started: number[] = [];
   let remembered: { pid: number; startTime: string } | undefined;
@@ -340,6 +406,194 @@ const inertProcess = (): ChildProcess =>
 const removeSecretFile = (installed: Installation): void => {
   rmSync(installed.env.STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE, { force: true });
 };
+
+const trustRecordOf = (installed: Installation): string =>
+  path.join(installed.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, 'installation-trust.json');
+
+interface SocketListener {
+  readonly contacts: () => number;
+  readonly close: () => Promise<void>;
+}
+
+const listenOnDaemonSocket = (
+  installed: Installation,
+  answer: 'silent' | 'closes',
+  onContact: () => Promise<void> = async () => undefined,
+): Promise<SocketListener> =>
+  new Promise((resolve, reject) => {
+    rmSync(installed.socketPath, { force: true });
+    const held: Socket[] = [];
+    let contacts = 0;
+    const server = createServer((socket) => {
+      contacts += 1;
+      if (answer === 'closes') socket.destroy();
+      else held.push(socket);
+      void onContact();
+    });
+    server.once('error', reject);
+    server.listen(installed.socketPath, () => {
+      resolve({
+        contacts: () => contacts,
+        close: () =>
+          new Promise((closed) => {
+            for (const socket of held) socket.destroy();
+            server.close(() => {
+              closed();
+            });
+          }),
+      });
+    });
+  });
+
+const protocolErrorMessage = 'the installation trust is unavailable to this test daemon';
+
+interface ProtocolErrorListener {
+  readonly contacts: () => number;
+  readonly close: () => Promise<void>;
+}
+
+const answerWithProtocolError = async (installed: Installation): Promise<ProtocolErrorListener> => {
+  const identity = await tlsIdentity();
+  await writeTrust(installed.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, identity);
+  rmSync(installed.socketPath, { force: true });
+  const body = JSON.stringify({
+    kind: 'protocol-error',
+    code: 'INSTALLATION_TRUST_UNAVAILABLE',
+    message: protocolErrorMessage,
+  });
+  let contacts = 0;
+  const server = createTlsServer(
+    {
+      SNICallback: (_serverName, callback) => {
+        callback(null, identity.secureContext);
+      },
+      minVersion: 'TLSv1.3',
+      ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
+    },
+    (socket) => {
+      contacts += 1;
+      socket.once('data', () => {
+        socket.end(
+          `HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${body}`,
+        );
+      });
+    },
+  );
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(installed.socketPath, () => {
+      resolve();
+    });
+  });
+  return {
+    contacts: () => contacts,
+    close: () =>
+      new Promise((closed) => {
+        server.close(() => {
+          closed();
+        });
+      }),
+  };
+};
+
+const leaveStaleDaemonSocket = async (installed: Installation): Promise<void> => {
+  rmSync(installed.socketPath, { force: true });
+  const holder = spawn(
+    process.execPath,
+    [
+      '-e',
+      `require('node:net').createServer().listen(${JSON.stringify(installed.socketPath)}, () => process.stdout.write('up'))`,
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  await new Promise<void>((resolve) => {
+    holder.stdout.once('data', () => {
+      resolve();
+    });
+  });
+  holder.kill('SIGKILL');
+  await new Promise<void>((resolve) => {
+    holder.once('exit', () => {
+      resolve();
+    });
+  });
+};
+
+const unstartableLaunch = (
+  installed: Installation,
+  then: () => void | Promise<void>,
+): ((input: SpawnInput | LockedSpawnInput) => Effect.Effect<SpawnedDaemon, unknown>) => {
+  const notAFolder = path.join(installed.root, `not-a-folder-${randomUUID()}`);
+  writeFileSync(notAFolder, '');
+  return (input) =>
+    spawnEnrollmentDaemonAs(undefined)({
+      ...input,
+      stateDirectory: path.join(notAFolder, 'state'),
+    }).pipe(Effect.ensuring(Effect.promise(async () => then())));
+};
+
+const unlockAtTerminalAndRelock = (installed: Installation, relock: SpawnLockedDaemon) =>
+  run(['daemon', 'unlock'], {
+    env: installed.env,
+    stdin: new TypedTerminal(['a-wrong-unlock-passphrase']),
+    stdinIsTTY: true,
+    spawnRelockedDaemon: relock,
+  });
+
+const runningProcess = async (): Promise<ChildProcess> => {
+  const child = inertProcess();
+  await vi.waitFor(() => {
+    expect(readProcessStartTime(child.pid ?? 0)).toBeDefined();
+  });
+  return child;
+};
+
+const recordNaming = (
+  child: ChildProcess,
+  identity: { readonly startTimeTicks?: string; readonly bootId?: string } = {},
+): LaunchedDaemonRunRecord => {
+  const pid = child.pid ?? 0;
+  return {
+    version: 'daemon-process.v1',
+    boot:
+      identity.bootId === undefined
+        ? readHostBootIdentity()
+        : { kind: 'known', id: identity.bootId },
+    pid,
+    startTimeTicks: identity.startTimeTicks ?? readProcessStartTime(pid) ?? '0',
+    startedAt: new Date().toISOString(),
+    end: { kind: 'started' },
+  };
+};
+
+const exitedProcessRecord = async (): Promise<LaunchedDaemonRunRecord> => {
+  const child = await runningProcess();
+  const record = recordNaming(child);
+  const exited = new Promise<void>((resolve) => {
+    child.once('exit', () => {
+      resolve();
+    });
+  });
+  child.kill('SIGKILL');
+  await exited;
+  return record;
+};
+
+const unlaunchedRecord = (): UnlaunchedDaemonRunRecord => ({
+  version: 'daemon-process.v1',
+  boot: readHostBootIdentity(),
+  startedAt: new Date().toISOString(),
+  end: { kind: 'failed_to_start', reason: 'untyped' },
+});
+
+const stoppedRecord = (): LaunchedDaemonRunRecord => ({
+  version: 'daemon-process.v1',
+  boot: readHostBootIdentity(),
+  pid: 4_194_303,
+  startTimeTicks: '1',
+  startedAt: new Date().toISOString(),
+  end: { kind: 'stopped' },
+});
 
 describe('stendar daemon start --locked', () => {
   it.each(['same-user', 'agent-computer'] as const)(
@@ -716,6 +970,455 @@ describe('stendar daemon unlock on a user profile', () => {
     expect(await startLockIsFree(installed)).toBe(true);
   }, 180_000);
 
+  it('does not claim nothing runs when the last check never reached a listening socket because the trust record is missing', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    let listener: SocketListener | undefined;
+
+    try {
+      const result = await unlockWithWrongPassphrase(
+        installed,
+        unstartableLaunch(installed, async () => {
+          rmSync(trustRecordOf(installed));
+          listener = await listenOnDaemonSocket(installed, 'silent');
+        }),
+      );
+
+      expect(listener?.contacts()).toBe(0);
+      expect(result).toEqual({
+        kind: 'unlock-failed',
+        reason: 'unlock_passphrase_rejected',
+        detail: 'unlock passphrase rejected',
+        relocked: false,
+        relockReason: 'unavailable',
+        relockDetail: 'the daemon launch could not create the state folder (ENOTDIR)',
+        runState: 'unknown',
+        runStateDetail:
+          'the installation trust record could not be read (ENOENT), so the daemon socket was not checked',
+        nothingRuns: false,
+      });
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      await listener?.close();
+    }
+  }, 180_000);
+
+  it.each([
+    {
+      socket: 'a listener it never reached because the trust record is missing',
+      answer: 'silent',
+      trust: 'missing',
+      contacts: 0,
+      checked:
+        'the installation trust record could not be read (ENOENT), so the daemon socket was not checked',
+    },
+    {
+      socket: 'a listener it never reached because the trust record does not parse',
+      answer: 'silent',
+      trust: 'malformed',
+      contacts: 0,
+      checked:
+        'the installation trust record could not be read (malformed-record), so the daemon socket was not checked',
+    },
+    {
+      socket: 'a listener that never answers',
+      answer: 'silent',
+      trust: 'present',
+      contacts: 1,
+      checked: 'the daemon socket did not answer within 5 seconds',
+    },
+    {
+      socket: 'a listener that closes at once',
+      answer: 'closes',
+      trust: 'present',
+      contacts: 1,
+      checked: matching.stringMatching(/^the daemon socket gave no answer: \S/u),
+    },
+  ] as const)(
+    'after the relock fails, sends the person to doctor and never says nothing runs when the daemon socket holds $socket',
+    async ({ answer, trust, contacts, checked }) => {
+      const installed = await startedAndStopped();
+      expect((await startLocked(installed)).code).toBe(0);
+      let listener: SocketListener | undefined;
+
+      try {
+        const failed = await unlockAtTerminalAndRelock(
+          installed,
+          unstartableLaunch(installed, async () => {
+            if (trust === 'missing') rmSync(trustRecordOf(installed));
+            if (trust === 'malformed') writeFileSync(trustRecordOf(installed), 'not a record\n');
+            listener = await listenOnDaemonSocket(installed, answer);
+          }),
+        );
+
+        expect(listener?.contacts()).toBe(contacts);
+        expect(failed.code).toBe(2);
+        expect(failed.result).toEqual({
+          kind: 'unlock-failed',
+          reason: 'unlock_passphrase_rejected',
+          detail: 'unlock passphrase rejected',
+          relocked: false,
+          relockReason: 'unavailable',
+          relockDetail: 'the daemon launch could not create the state folder (ENOTDIR)',
+          runState: 'unknown',
+          runStateDetail: checked,
+          nothingRuns: false,
+        });
+        expect(failed.err).toContain('unlock passphrase rejected');
+        expect(failed.err).toContain(
+          'did not start locked again: the daemon launch could not create the state folder (ENOTDIR)',
+        );
+        expect(failed.err).toContain('could not confirm that no daemon process runs');
+        expect(failed.err).toContain('stendar doctor');
+        expect(failed.err).not.toContain('Nothing runs now.');
+        expect(await startLockIsFree(installed)).toBe(true);
+      } finally {
+        await listener?.close();
+      }
+    },
+    180_000,
+  );
+
+  it('holds the start lock while the last check waits on the daemon socket and frees it afterwards', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    let listener: SocketListener | undefined;
+    const lockDuringCheck: string[] = [];
+
+    try {
+      const failed = await unlockAtTerminalAndRelock(
+        installed,
+        unstartableLaunch(installed, async () => {
+          listener = await listenOnDaemonSocket(installed, 'silent', async () => {
+            const attempt = await attemptComposedDaemonStartLock(installed.state);
+            lockDuringCheck.push(attempt.kind);
+            if (attempt.kind === 'held') await attempt.lock.release();
+          });
+        }),
+      );
+
+      expect(listener?.contacts()).toBe(1);
+      expect(lockDuringCheck).toEqual(['busy']);
+      expect(failed.result).toMatchObject({
+        kind: 'unlock-failed',
+        runState: 'unknown',
+        runStateDetail: 'the daemon socket did not answer within 5 seconds',
+        nothingRuns: false,
+      });
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      await listener?.close();
+    }
+  }, 180_000);
+
+  it.each([
+    {
+      source: 'the record left by the unlock',
+      named: 'after-unlock',
+      process: 'exited',
+      table: 'readable',
+    },
+    {
+      source: 'the record left by the unlock',
+      named: 'after-unlock',
+      process: 'exited',
+      table: 'unreadable',
+    },
+    {
+      source: 'the record left by the unlock',
+      named: 'after-unlock',
+      process: 'still runs',
+      table: 'unreadable',
+    },
+    { source: 'the last record', named: 'latest', process: 'exited', table: 'readable' },
+    { source: 'the last record', named: 'latest', process: 'exited', table: 'unreadable' },
+    { source: 'the last record', named: 'latest', process: 'still runs', table: 'unreadable' },
+  ] as const)(
+    'when $source names a process that $process and its process table entry is $table, says nothing runs only once the process is gone',
+    async ({ named, process: target, table }) => {
+      const installed = await startedAndStopped();
+      expect((await startLocked(installed)).code).toBe(0);
+      const running = target === 'still runs' ? await runningProcess() : undefined;
+      const record = running === undefined ? await exitedProcessRecord() : recordNaming(running);
+      const { host, hide } = hostThatCannotReadAProcess();
+
+      try {
+        const result = await Effect.runPromise(
+          unlockRecordedDaemon({
+            platform: 'linux',
+            env: installed.env,
+            host,
+            readUnlockPassphrase: Effect.succeed({
+              kind: 'unlock',
+              bytes: Buffer.from(unlockPassphrase, 'utf8'),
+            }),
+            dependencies: {
+              spawnDaemon: unstartableLaunch(installed, () => {
+                writeDaemonRunRecord(
+                  installed.state,
+                  named === 'after-unlock' ? record : unlaunchedRecord(),
+                );
+              }),
+              spawnLockedDaemon: unstartableLaunch(installed, () => {
+                writeDaemonRunRecord(
+                  installed.state,
+                  named === 'latest' ? record : unlaunchedRecord(),
+                );
+                if (table === 'unreadable') hide(record.pid);
+              }),
+            },
+          }),
+        );
+
+        expect(result).toMatchObject(
+          target === 'exited'
+            ? {
+                kind: 'unlock-failed',
+                relocked: false,
+                runState: named === 'latest' ? 'exited_unexpectedly' : 'failed_to_start',
+                nothingRuns: true,
+              }
+            : {
+                kind: 'unlock-failed',
+                relocked: false,
+                runState: 'unknown',
+                runStateDetail: `the process table could not show whether daemon process ${String(record.pid)} from the run record still runs`,
+                nothingRuns: false,
+              },
+        );
+        expect(await startLockIsFree(installed)).toBe(true);
+      } finally {
+        running?.kill('SIGKILL');
+      }
+    },
+    180_000,
+  );
+
+  it('sends the person to doctor and names the answer when the daemon socket answers the last check with a protocol error', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    let answering: ProtocolErrorListener | undefined;
+
+    try {
+      const failed = await unlockAtTerminalAndRelock(
+        installed,
+        unstartableLaunch(installed, async () => {
+          answering = await answerWithProtocolError(installed);
+        }),
+      );
+
+      expect(answering?.contacts()).toBe(1);
+      expect(failed.code).toBe(2);
+      expect(failed.result).toEqual({
+        kind: 'unlock-failed',
+        reason: 'unlock_passphrase_rejected',
+        detail: 'unlock passphrase rejected',
+        relocked: false,
+        relockReason: 'unavailable',
+        relockDetail: 'the daemon launch could not create the state folder (ENOTDIR)',
+        runState: 'unknown',
+        runStateDetail: `the daemon socket answered with INSTALLATION_TRUST_UNAVAILABLE: ${protocolErrorMessage}`,
+        nothingRuns: false,
+      });
+      expect(failed.err).toContain(
+        `could not confirm that no daemon process runs (checking for one failed: the daemon socket answered with INSTALLATION_TRUST_UNAVAILABLE: ${protocolErrorMessage})`,
+      );
+      expect(failed.err).toContain('stendar doctor');
+      expect(failed.err).not.toContain('Nothing runs now.');
+      expect(failed.err).not.toContain('was not checked');
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      await answering?.close();
+    }
+  }, 180_000);
+
+  it.each([
+    { attempt: 'unlocked start', launch: 'unlocked', child: 'still runs', nothingRuns: false },
+    { attempt: 'unlocked start', launch: 'unlocked', child: 'exited', nothingRuns: true },
+    { attempt: 'locked restart', launch: 'locked', child: 'still runs', nothingRuns: false },
+    { attempt: 'locked restart', launch: 'locked', child: 'exited', nothingRuns: true },
+  ] as const)(
+    'when only the $attempt left a process it could not identify and that process $child, says nothing runs only after it exited',
+    async ({ launch, child, nothingRuns }) => {
+      const installed = await startedAndStopped();
+      expect((await startLocked(installed)).code).toBe(0);
+      const unidentified = (): Effect.Effect<SpawnedDaemon, unknown> =>
+        Effect.succeed({
+          child: child === 'exited' ? childThatExited() : childThatNeverExits(),
+          startupFailure: Effect.succeed(undefined),
+        });
+
+      const result = await Effect.runPromise(
+        unlockRecordedDaemon({
+          platform: 'linux',
+          env: installed.env,
+          readUnlockPassphrase: Effect.succeed({
+            kind: 'unlock',
+            bytes: Buffer.from(unlockPassphrase, 'utf8'),
+          }),
+          dependencies: {
+            spawnDaemon:
+              launch === 'unlocked' ? unidentified : unstartableLaunch(installed, () => undefined),
+            spawnLockedDaemon:
+              launch === 'locked' ? unidentified : unstartableLaunch(installed, () => undefined),
+          },
+        }),
+      );
+
+      expect(result).toMatchObject({
+        kind: 'unlock-failed',
+        relocked: false,
+        runState: 'stopped',
+        nothingRuns,
+      });
+      expect(await startLockIsFree(installed)).toBe(true);
+    },
+    180_000,
+  );
+
+  it.each([
+    { socket: 'no socket file', leave: (_installed: Installation) => undefined },
+    { socket: 'a socket file nothing listens on', leave: leaveStaleDaemonSocket },
+  ])(
+    'after the relock fails and the daemon socket holds $socket, says nothing runs and how to start again',
+    async ({ leave }) => {
+      const installed = await startedAndStopped();
+      expect((await startLocked(installed)).code).toBe(0);
+
+      const failed = await unlockAtTerminalAndRelock(
+        installed,
+        unstartableLaunch(installed, async () => {
+          rmSync(installed.socketPath, { force: true });
+          await leave(installed);
+        }),
+      );
+
+      expect(failed.code).toBe(2);
+      expect(failed.result).toEqual({
+        kind: 'unlock-failed',
+        reason: 'unlock_passphrase_rejected',
+        detail: 'unlock passphrase rejected',
+        relocked: false,
+        relockReason: 'unavailable',
+        relockDetail: 'the daemon launch could not create the state folder (ENOTDIR)',
+        runState: 'failed_to_start',
+        nothingRuns: true,
+      });
+      expect(failed.err).toContain('Nothing runs now.');
+      expect(failed.err).toContain('stendar daemon start --locked');
+      expect(failed.err).not.toContain('stendar doctor');
+      expect(await startLockIsFree(installed)).toBe(true);
+    },
+    180_000,
+  );
+
+  it('does not claim nothing runs when the run record after the unlock named a running process that a later record replaced', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    const named = await runningProcess();
+
+    try {
+      const result = await Effect.runPromise(
+        unlockRecordedDaemon({
+          platform: 'linux',
+          env: installed.env,
+          readUnlockPassphrase: Effect.succeed({
+            kind: 'unlock',
+            bytes: Buffer.from(unlockPassphrase, 'utf8'),
+          }),
+          dependencies: {
+            spawnDaemon: unstartableLaunch(installed, () => {
+              writeDaemonRunRecord(installed.state, recordNaming(named));
+            }),
+            spawnLockedDaemon: unstartableLaunch(installed, () => {
+              writeDaemonRunRecord(installed.state, stoppedRecord());
+            }),
+          },
+        }),
+      );
+
+      expect(result).toMatchObject({
+        kind: 'unlock-failed',
+        relocked: false,
+        runState: 'stopped',
+        nothingRuns: false,
+      });
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      named.kill('SIGKILL');
+    }
+  }, 180_000);
+
+  it('does not claim nothing runs when the last run record names a process that still runs', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    const named = await runningProcess();
+
+    try {
+      const failed = await unlockAtTerminalAndRelock(
+        installed,
+        unstartableLaunch(installed, () => {
+          writeDaemonRunRecord(installed.state, recordNaming(named));
+        }),
+      );
+
+      expect(failed.code).toBe(2);
+      expect(failed.result).toMatchObject({
+        kind: 'unlock-failed',
+        relocked: false,
+        runState: 'not_responding',
+        nothingRuns: false,
+      });
+      expect(failed.err).toContain('stendar doctor');
+      expect(failed.err).not.toContain('Nothing runs now.');
+      expect(await startLockIsFree(installed)).toBe(true);
+    } finally {
+      named.kill('SIGKILL');
+    }
+  }, 180_000);
+
+  it.each([
+    {
+      recorded: 'a reused process ID',
+      identity: { startTimeTicks: '1' },
+      runState: 'exited_unexpectedly',
+    },
+    {
+      recorded: 'a process from an earlier boot',
+      identity: { bootId: randomUUID() },
+      runState: 'not_started_since_restart',
+    },
+  ])(
+    'says nothing runs when the last run record names $recorded and nothing answers',
+    async ({ identity, runState }) => {
+      const installed = await startedAndStopped();
+      expect((await startLocked(installed)).code).toBe(0);
+      const other = await runningProcess();
+
+      try {
+        const failed = await unlockAtTerminalAndRelock(
+          installed,
+          unstartableLaunch(installed, () => {
+            writeDaemonRunRecord(installed.state, recordNaming(other, identity));
+          }),
+        );
+
+        expect(failed.code).toBe(2);
+        expect(failed.result).toMatchObject({
+          kind: 'unlock-failed',
+          relocked: false,
+          runState,
+          nothingRuns: true,
+        });
+        expect(failed.err).toContain('Nothing runs now.');
+        expect(await startLockIsFree(installed)).toBe(true);
+      } finally {
+        other.kill('SIGKILL');
+      }
+    },
+    180_000,
+  );
+
   it('keeps both reasons and reports the run state as unknown when checking processes afterwards fails', async () => {
     const installed = await startedAndStopped();
     expect((await startLocked(installed)).code).toBe(0);
@@ -820,13 +1523,13 @@ describe('stendar daemon unlock on a user profile', () => {
     expect(await startLockIsFree(installed)).toBe(true);
   }, 180_000);
 
-  it('does not claim nothing runs when a daemon answers after the failed relaunch', async () => {
+  it('sends the person to doctor when a daemon answers after the failed relaunch', async () => {
     const installed = await startedAndStopped();
     expect((await startLocked(installed)).code).toBe(0);
     let answering: ChildProcess | undefined;
 
     try {
-      const result = await unlockWithWrongPassphrase(installed, (input) =>
+      const failed = await unlockAtTerminalAndRelock(installed, (input) =>
         spawnEnrollmentDaemonAs(undefined)({
           env: input.env,
           stateDirectory: input.stateDirectory,
@@ -847,14 +1550,22 @@ describe('stendar daemon unlock on a user profile', () => {
         ),
       );
 
-      expect(result).toMatchObject({
+      expect(failed.code).toBe(2);
+      expect(failed.result).toEqual({
         kind: 'unlock-failed',
         reason: 'unlock_passphrase_rejected',
+        detail: 'unlock passphrase rejected',
         relocked: false,
+        relockReason: 'unavailable',
         relockDetail: 'the locked relaunch broke for this test',
         runState: 'running',
         nothingRuns: false,
       });
+      expect(failed.err).toContain('unlock passphrase rejected');
+      expect(failed.err).toContain('run state: running');
+      expect(failed.err).toContain('stendar doctor');
+      expect(failed.err).not.toContain('Nothing runs now.');
+      expect(await startLockIsFree(installed)).toBe(true);
     } finally {
       answering?.kill('SIGKILL');
     }
@@ -987,5 +1698,32 @@ describe('stendar daemon unlock on a user profile', () => {
     expect(refused.err).not.toContain('Unlock passphrase: ');
     expect(terminal.rawModes).toEqual([]);
     expect(await startLockIsFree(installed)).toBe(true);
+  });
+});
+
+describe('the result of an unlock that could not lock the daemon again', () => {
+  it('compiles a result and its text that say nothing runs only beside a state with no process', () => {
+    expect(unlockFailures.returnedAbsent).toStrictEqual([]);
+    expect(unlockFailures.returnedRunningUnconfirmed).toStrictEqual([]);
+    expect(unlockFailures.returnedUnknownUnconfirmed).toStrictEqual([]);
+    expect(unlockFailures.renderedAbsent).toStrictEqual([]);
+  });
+
+  it('refuses to compile a result that says nothing runs beside a running or unknown state', () => {
+    expect(codesOf(unlockFailures.returnedRunning)).toStrictEqual([
+      diagnosticCodes.typeNotAssignable,
+    ]);
+    expect(codesOf(unlockFailures.returnedUnknown)).toStrictEqual([
+      diagnosticCodes.typeNotAssignable,
+    ]);
+  });
+
+  it('refuses to render text that says nothing runs beside a running or unknown state', () => {
+    expect(codesOf(unlockFailures.renderedRunning)).toStrictEqual([
+      diagnosticCodes.argumentNotAssignable,
+    ]);
+    expect(codesOf(unlockFailures.renderedUnknown)).toStrictEqual([
+      diagnosticCodes.argumentNotAssignable,
+    ]);
   });
 });

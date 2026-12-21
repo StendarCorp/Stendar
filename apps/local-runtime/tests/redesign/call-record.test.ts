@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { ClientProtocolTransportUncertain } from '@stendar/client-protocol';
 import { callRecordPath, previousCallRecordPath } from '@stendar/client-protocol/installation';
 import {
   OperationIdSchema,
@@ -24,6 +26,8 @@ import {
   type InProcessDaemon,
 } from './composition-harness.js';
 import { matching } from '../../../../tests/matchers.js';
+import { executeCuratedCommand } from '../../../../interfaces/cli/src/integration/curated.ts';
+import type { CuratedConnection } from '../../../../interfaces/cli/src/integration/curated-support.ts';
 
 afterEach(() => cleanupCompositionHarness());
 
@@ -101,6 +105,78 @@ const humanGuess = async (
     Buffer.from(JSON.stringify(invocation)),
     proofRequestId,
   ).invoke(invocation);
+};
+
+const humanCli = (
+  daemon: InProcessDaemon,
+  human: Awaited<ReturnType<typeof authenticateHuman>>,
+  requestPrefix: string,
+  delivery: 'delivered' | 'lost-after-answer' = 'delivered',
+): CuratedConnection => {
+  let lastRequestId: string | undefined;
+  let calls = 0;
+  const unused = (): never => {
+    throw new Error('stendar audit read asks for no challenge or session proof');
+  };
+  return {
+    session: { humanId: human.humanId, ...human.session },
+    lastRequestId: () => lastRequestId,
+    capabilities: unused,
+    beginFreshChallenge: unused,
+    decisionSignature: unused,
+    sessionProof: unused,
+    invoke: async (operationId, input = {}) => {
+      calls += 1;
+      const requestId = `${requestPrefix}-${String(calls)}`;
+      lastRequestId = requestId;
+      const result = await invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        operationId,
+        input,
+        requestId,
+        { requestId },
+      );
+      if (delivery === 'lost-after-answer') {
+        throw new ClientProtocolTransportUncertain({
+          reason: 'reset',
+          cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+        });
+      }
+      const envelope = recordOf(result);
+      return envelope !== undefined && 'output' in envelope ? envelope.output : result;
+    },
+  };
+};
+
+const cliAuditRead = async (connection: CuratedConnection, cursor?: string) => {
+  const printed: string[] = [];
+  const exitCode = await executeCuratedCommand(
+    { kind: 'audit-read', limit: 7, cursor },
+    {
+      stdout: {
+        write: (text: string) => {
+          printed.push(text);
+        },
+      },
+      stderr: new Writable({
+        write(_chunk, _encoding, done) {
+          done();
+        },
+      }),
+      connect: () => connection,
+      writeDescriptor: () => undefined,
+    },
+  );
+  return {
+    exitCode,
+    printed: printed
+      .join('')
+      .split('\n')
+      .filter((line) => line.length > 0)
+      .map((line): unknown => JSON.parse(line)),
+  };
 };
 
 describe('the daemon call record', () => {
@@ -204,6 +280,66 @@ describe('the daemon call record', () => {
     expect(invocationsOf(daemon, 'audit.read').map((call) => call.outcome)).toEqual([
       'ok',
       'rejected',
+    ]);
+  }, 180_000);
+
+  it('gives a permitted and a refused audit read the same meaning in the call record and in the CLI', async () => {
+    const daemon = await start();
+    const human = await authenticateHuman(daemon, 'global');
+    const cli = humanCli(daemon, human, 'cli-audit-read');
+
+    const permitted = await cliAuditRead(cli);
+    const refused = await cliAuditRead(cli, 'not-a-cursor-this-daemon-sealed');
+
+    expect(permitted).toEqual({
+      exitCode: 0,
+      printed: [matching.objectContaining({ accepted: true })],
+    });
+    expect(refused).toEqual({
+      exitCode: 2,
+      printed: [
+        {
+          requestId: 'cli-audit-read-2',
+          result: { accepted: false, records: [], nextCursor: null },
+        },
+      ],
+    });
+    await expect.poll(() => invocationsOf(daemon, 'audit.read')).toHaveLength(2);
+    expect(
+      invocationsOf(daemon, 'audit.read').map((call) => [call.requestId, call.outcome]),
+    ).toEqual([
+      ['cli-audit-read-1', 'ok'],
+      ['cli-audit-read-2', 'rejected'],
+    ]);
+  }, 180_000);
+
+  it('keeps the audit read result in the call record when the CLI loses the answer, and the CLI reports a lost connection, not the page or a refusal', async () => {
+    const daemon = await start();
+    const human = await authenticateHuman(daemon, 'global');
+
+    const permitted = await cliAuditRead(
+      humanCli(daemon, human, 'lost-permitted', 'lost-after-answer'),
+    );
+    const refused = await cliAuditRead(
+      humanCli(daemon, human, 'lost-refused', 'lost-after-answer'),
+      'not-a-cursor-this-daemon-sealed',
+    );
+
+    expect([permitted, refused]).toEqual(
+      ['lost-permitted-1', 'lost-refused-1'].map((requestId) => ({
+        exitCode: 4,
+        printed: [{ requestId, result: { kind: 'command-failed', code: 'ECONNRESET' } }],
+      })),
+    );
+    await expect.poll(() => invocationsOf(daemon, 'audit.read')).toHaveLength(2);
+    expect(
+      invocationsOf(daemon, 'audit.read').map((call) => [
+        call.outcome,
+        call.clientReceived ?? 'delivered',
+      ]),
+    ).toEqual([
+      ['ok', 'delivered'],
+      ['rejected', 'delivered'],
     ]);
   }, 180_000);
 

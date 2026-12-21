@@ -78,7 +78,10 @@ import {
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
-import { createAuthorityOwner } from '@stendar/control/authority/assembly';
+import {
+  createAuthorityOwner,
+  readApprovalsAdministrator,
+} from '@stendar/control/authority/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
   CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
@@ -115,6 +118,22 @@ import type { ActionsOperationComposition } from '@stendar/control/actions/opera
 import { GOVERNANCE_PERSISTENCE_DEFINITIONS } from '@stendar/control/governance/assembly';
 import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import {
+  OWNER_PERSISTENCE_DEFINITIONS,
+  decideAsOwner,
+  ownerSelectionCandidacy,
+  readOwnership,
+  type Ownership,
+} from '@stendar/control/identity/owner/assembly';
+import {
+  makeOwnerSelectionProofs,
+  type OwnerSelectionProofFiles,
+} from './owner-selection-proof.js';
+import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
+import type { OwnerViewOperation } from '@stendar/control/identity/owner/credential-association-programs';
+import { createOwnerAssociationOperations } from '@stendar/control/identity/owner/operations';
+import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
+import { makeUpgradeOwnerRecording } from '@stendar/control/coordination/owner-upgrade-record';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS,
@@ -249,6 +268,7 @@ import {
   observeLifecycleTime,
 } from './lifecycle-activation.js';
 import { makeDoctorPartSources } from './doctor-part-sources.js';
+import type { DoctorOwnership } from './doctor-owner-part.js';
 import { reconcileInstallationIdentity } from './installation-identity.js';
 import {
   createIdentityGovernanceSurface,
@@ -504,6 +524,8 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
   ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_PENDING_INDEX_PERSISTENCE_DEFINITION,
+  ...OWNER_PERSISTENCE_DEFINITIONS,
+  ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -987,6 +1009,7 @@ export interface ProductionDaemonInput {
   readonly protectedSecretCustody?: typeof configuredProtectedSecretCustody;
   readonly messagingTransport?: MessagingTransportAssembly;
   readonly relayTransport?: RelayTransport;
+  readonly ownerSelectionProofFiles?: OwnerSelectionProofFiles;
   readonly verificationTransports?: ReadonlyMap<string, ProviderHttpTransport>;
   readonly enrollmentAdmission?: Socket;
   readonly layout?: DaemonLayout;
@@ -1487,6 +1510,7 @@ export const productionDaemon = (
     }
     const persistence = makeAuditPersistence({ resource, access });
     yield* recordBuiltInConnectorRevisions({ resource, access, clock: clocks.disclosed });
+    yield* makeUpgradeOwnerRecording({ resource, access, clock: clocks.disclosed });
     yield* recoverConnectionSecretEffects({
       resource,
       access,
@@ -1523,6 +1547,30 @@ export const productionDaemon = (
     ) => {
       appendAuditRecord(context, { persistence, record });
     };
+    const ownerSelectionProofs = makeOwnerSelectionProofs({
+      stateDirectory: layout.stateDirectory,
+      ...(input.ownerSelectionProofFiles === undefined
+        ? {}
+        : { files: input.ownerSelectionProofFiles }),
+    });
+    const observeOwnerSelectionProof = (ownership: Ownership) =>
+      ownerSelectionProofs.observeOwnership(
+        ownership.kind === 'unresolved' ? 'unresolved' : 'resolved',
+      );
+    yield* resource
+      .read((context) => Effect.sync(() => readOwnership(context, access)))
+      .pipe(
+        Effect.flatMap((ownership) =>
+          Effect.try({
+            try: () => observeOwnerSelectionProof(ownership),
+            catch: (cause) =>
+              new DaemonStartupFailed({
+                reason: 'owner-selection-proof',
+                cause,
+              }),
+          }),
+        ),
+      );
     const controlChangeInput = {
       resource,
       access,
@@ -1550,6 +1598,7 @@ export const productionDaemon = (
       ...(configured.kind === 'encrypted-file'
         ? { matchesUnlockPassphrase: configured.matchesUnlockPassphrase }
         : {}),
+      ownerSelectionProofs,
       authorityScopeSources: [
         ...EXCHANGE_LIFECYCLE_SCOPE_SOURCES,
         ...CONNECTION_LIFECYCLE_SCOPE_SOURCES,
@@ -1744,8 +1793,26 @@ export const productionDaemon = (
         stateLineage: installationIdentity.installationId,
       }),
     ];
+    let ownerViewOperations: readonly OwnerViewOperation[] = [];
+    const ownerAssociations = makeOwnerCredentialAssociations({
+      resource,
+      access,
+      clock: clocks.disclosed,
+      ownerViewOperations: () => ownerViewOperations,
+    });
+    const ownerAssociationOperation =
+      <Input, Result>(program: (input: Input) => Effect.Effect<Result, unknown>) =>
+      (input: Input) =>
+        Effect.runPromise(program(input));
     const candidates: readonly unknown[] = [
       ...registeredOperations(sessionsForAuthority.registry),
+      ...createOwnerAssociationOperations({
+        create: ownerAssociationOperation(ownerAssociations.create),
+        list: ownerAssociationOperation(ownerAssociations.list),
+        restrict: ownerAssociationOperation(ownerAssociations.restrict),
+        revoke: ownerAssociationOperation(ownerAssociations.revoke),
+        now: () => Date.now(),
+      }),
       ...registeredOperations(authorityComposition.registry),
       ...registeredOperations(messagingComposition.registry),
       ...registeredOperations(relayRegistry),
@@ -1778,6 +1845,40 @@ export const productionDaemon = (
       clock: clocks.stored,
       sources: makeDoctorPartSources({
         readEnrollmentState: () => sessionsForAuthority.enrollment.readState(),
+        readOwnership: () =>
+          resource
+            .read((context) =>
+              Effect.sync((): DoctorOwnership => {
+                const ownership = readOwnership(context, access);
+                if (ownership.kind !== 'unresolved' || ownership.reason !== 'no-owner-recorded') {
+                  return ownership;
+                }
+                const administrator = readApprovalsAdministrator(context, access);
+                if (administrator.kind === 'none') {
+                  return { kind: 'unresolved', reason: 'approvals-administrator-missing' };
+                }
+                if (administrator.kind === 'split') {
+                  return { kind: 'unresolved', reason: 'approvals-administrator-split' };
+                }
+                return ownerSelectionCandidacy(context, access, humanId(administrator.memberId))
+                  .kind === 'eligible'
+                  ? ownership
+                  : { kind: 'unresolved', reason: 'approvals-administrator-not-eligible' };
+              }),
+            )
+            .pipe(
+              Effect.tap((ownership) =>
+                ownerSelectionProofs.observeOwnershipForReport(
+                  ownership.kind === 'unresolved' ? 'unresolved' : 'resolved',
+                ) === 'kept'
+                  ? Effect.void
+                  : Effect.sync(() => {
+                      Effect.runForkWith(relayContext)(
+                        Effect.logWarning('the owner selection proof could not be written'),
+                      );
+                    }),
+              ),
+            ),
         activations: capabilityActivations,
         readCurrentConnections: connectionPrograms.reads.listCurrent,
         countWaitingConnectionRequests: connectionPrograms.requests.countWaiting,
@@ -1814,6 +1915,12 @@ export const productionDaemon = (
     const registry = makeOperationRegistry(registeredDefinitions, {
       mintCatalogRevision: () => 'catalog_production_composition',
     });
+    ownerViewOperations = registeredDefinitions
+      .filter((definition) => definition.contract.access.ownerView === 'workspace')
+      .map((definition) => ({
+        operationId: definition.contract.operationId,
+        requiredScopes: definition.contract.access.requiredScopes,
+      }));
     const disclosureProfiles = Object.fromEntries(
       registry.snapshot.operations.flatMap((operation) => {
         const resolved = registry.resolve(operation.operationId);
@@ -1827,6 +1934,13 @@ export const productionDaemon = (
       registry,
       disclosureProfiles,
       capabilityActivations,
+      grantAuthorization: (request) =>
+        Effect.runPromise(
+          resource.read((context) =>
+            Effect.sync(() => decideAsOwner(context, { access, ...request })),
+          ),
+        ),
+      ownerRepresentation: ownerAssociations.representation,
     });
     const { executionGeneration } = activated;
     if (executionGeneration === null) {
@@ -1922,12 +2036,16 @@ export const productionDaemon = (
             restoringUnit: operation.restoringUnit,
             blocker: operation.blocker,
           })),
-        ceremony: async (request) => {
+        ceremony: async (request, principal) => {
           await Effect.runPromise(refreshTrustedTime());
           return {
             kind: 'ceremony-result' as const,
             method: request.method,
-            payload: (await sessionsForAuthority.ceremony(request)).payload,
+            payload: (
+              await sessionsForAuthority.ceremony(
+                principal === undefined ? request : { ...request, caller: principal },
+              )
+            ).payload,
           };
         },
         describe: (operationId, principal) => {

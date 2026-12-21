@@ -1036,6 +1036,27 @@ export const makeAuditPersistence = ({
   };
 };
 
+export const auditRecordNames = (
+  context: TransactionContext,
+  input: {
+    readonly access: AuditPersistenceAccess;
+    readonly eventType: string;
+    readonly evidenceField: string;
+    readonly value: string;
+  },
+): boolean => {
+  if (!/^[a-zA-Z]+$/u.test(input.evidenceField)) {
+    throw new TypeError('evidence field must be a plain field name');
+  }
+  return (
+    input.access.queryRows(
+      context,
+      `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, '$.${input.evidenceField}') = ? LIMIT 1`,
+      [input.eventType, input.value],
+    ).length > 0
+  );
+};
+
 export const appendAuditRecord = (
   context: TransactionContext,
   input: AppendAuditRecordInput,

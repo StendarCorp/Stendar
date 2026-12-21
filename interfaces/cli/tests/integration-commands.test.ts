@@ -4068,6 +4068,15 @@ describe('every CLI command in the command registry, classified by what a lost a
         opened(root, descriptors, 'replacement', 'replacement-login-passphrase\n'),
       ],
     },
+    'owner select': {
+      kind: 'change',
+      argv: async (root, descriptors) => [
+        'owner',
+        'select',
+        '--code-fd',
+        opened(root, descriptors, 'owner-code', 'ABCD-EFGH-JKMN-PQRS-TVWX\n'),
+      ],
+    },
     'audit read': read,
     'audit verify': read,
     'audit export': {
@@ -4139,6 +4148,34 @@ describe('every CLI command in the command registry, classified by what a lost a
     ),
     'approval-settings card-cap show': read,
     'approval-settings card-cap set': fixed('approval-settings', 'card-cap', 'set', '--max', '100'),
+    'owner associations list': read,
+    'owner associations add': fixed(
+      'owner',
+      'associations',
+      'add',
+      '--credential',
+      'ncr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      '--scopes',
+      'audit:read',
+      '--expires',
+      '2030-01-01T00:00:00Z',
+    ),
+    'owner associations restrict': fixed(
+      'owner',
+      'associations',
+      'restrict',
+      '--association',
+      'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      '--scopes',
+      'audit:read',
+    ),
+    'owner associations revoke': fixed(
+      'owner',
+      'associations',
+      'revoke',
+      '--association',
+      'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    ),
     'messaging telegram connect': {
       kind: 'change',
       argv: async (root, descriptors) => [
@@ -4617,6 +4654,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       },
     },
     recover: { change: 'identity.authenticator.recover' },
+    'owner select': { change: 'identity.owner.select' },
     'audit export': { change: 'audit.export' },
     'actions cancel': { change: 'action.cancel' },
     'restart-hold set': {
@@ -4673,6 +4711,61 @@ describe('every CLI command in the command registry, classified by what a lost a
             },
           ],
           defaultMilliseconds: 900_000,
+        },
+      },
+    },
+    'owner associations add': { change: 'identity.owner.association.create' },
+    'owner associations restrict': {
+      change: 'identity.owner.association.restrict',
+      reads: {
+        'identity.owner.associations.list': {
+          kind: 'listed',
+          associations: [
+            {
+              associationId: 'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              credentialId: 'ncr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              agentId: 'agent-1',
+              access: 'limited',
+              scopes: ['audit:read'],
+              effectiveScopes: ['audit:read'],
+              expiresAt: '2030-01-01T00:00:00.000Z',
+              effectiveExpiresAt: '2030-01-01T00:00:00.000Z',
+              state: 'active',
+              sharedAccess: ['audit.read'],
+              revocationRoute: 'stendar owner associations revoke',
+              version: 1,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+              revokedAt: null,
+            },
+          ],
+        },
+      },
+    },
+    'owner associations revoke': {
+      change: 'identity.owner.association.revoke',
+      reads: {
+        'identity.owner.associations.list': {
+          kind: 'listed',
+          associations: [
+            {
+              associationId: 'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              credentialId: 'ncr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              agentId: 'agent-1',
+              access: 'limited',
+              scopes: ['audit:read'],
+              effectiveScopes: ['audit:read'],
+              expiresAt: '2030-01-01T00:00:00.000Z',
+              effectiveExpiresAt: '2030-01-01T00:00:00.000Z',
+              state: 'active',
+              sharedAccess: ['audit.read'],
+              revocationRoute: 'stendar owner associations revoke',
+              version: 1,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+              revokedAt: null,
+            },
+          ],
         },
       },
     },
@@ -5070,6 +5163,7 @@ describe('every CLI command in the command registry, classified by what a lost a
           'identity.session.end',
           'authority.decision-challenge.begin',
           ...recoveryCeremonies,
+          'identity.owner.select',
         ],
         ceremony: async (request, ...rest) => {
           if (request.method === 'identity.authenticator.recovery.begin') {
@@ -5097,7 +5191,10 @@ describe('every CLI command in the command registry, classified by what a lost a
               },
             };
           }
-          if (request.method === 'identity.authenticator.recover') {
+          if (
+            request.method === 'identity.authenticator.recover' ||
+            request.method === 'identity.owner.select'
+          ) {
             changed.push(request.method);
             return input.onChange(request.method, proxied()) as never;
           }
@@ -5514,7 +5611,10 @@ describe('every CLI command in the command registry, classified by what a lost a
   it.each(
     changes.filter(
       (row) =>
-        row.change !== undefined && !recoveryCeremonies.some((ceremony) => ceremony === row.change),
+        row.change !== undefined &&
+        ![...recoveryCeremonies, 'identity.owner.select'].some(
+          (ceremony) => ceremony === row.change,
+        ),
     ),
   )(
     '$command reports a failed lookup of its first change before sending it as a failure that changed nothing, never as an outcome-unknown change',

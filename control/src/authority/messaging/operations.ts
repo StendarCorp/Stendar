@@ -8,6 +8,7 @@ import {
   makeOperationRegistry,
   type OperationRegistry,
   type RecordVersionWaitResult,
+  requireGrantEvidence,
 } from '../../contracts/assembly.js';
 import {
   DurableRecordReferenceSchema,
@@ -40,7 +41,6 @@ import {
   MessagingChannelIdSchema,
   MessagingReplaceRequestIdSchema,
   MessagingDecisionSettingsSchema,
-  type MessagingDecisionSettingsOperation,
   MessagingDisplayNameSchema,
   MessagingStartCodeSchema,
   TelegramBotUsernameSchema,
@@ -673,6 +673,19 @@ const humanSessionCaller = (
 
 const humanCaller = (context: unknown): HumanId => humanSessionCaller(context).humanId;
 
+const decisionSettingsRequest = (
+  input: z.infer<typeof decisionSettingsInput>,
+  context: unknown,
+) => ({
+  ...humanSessionCaller(context),
+  channelId: input.channelId,
+  expectedVersion: input.expectedVersion,
+  settings: input.settings,
+  weaknessRevision: input.weaknessRevision,
+  challengeId: input.challengeId,
+  signature: new Uint8Array(Buffer.from(input.signature, 'base64url')),
+});
+
 export interface StatusReaders {
   readonly decidingHumanOf: (principal: NonHumanCredentialPrincipalContext) => Promise<HumanId>;
 }
@@ -690,16 +703,21 @@ const createMessagingOperations = (
 ) => [
   defineOperation({
     contract: messagingChannelConnectContract,
-    handler: async (input, context) =>
+    handler: async (input, context, grant) =>
       Effect.runPromise(
-        programs.connect({ humanId: humanCaller(context), botToken: input.botToken }),
+        programs.connect({
+          grant: requireGrantEvidence(grant),
+          humanId: humanCaller(context),
+          botToken: input.botToken,
+        }),
       ),
   }),
   defineOperation({
     contract: messagingChannelConfirmContract,
-    handler: async (input, context) =>
+    handler: async (input, context, grant) =>
       Effect.runPromise(
         programs.confirm({
+          grant: requireGrantEvidence(grant),
           humanId: humanCaller(context),
           channelId: input.channelId,
           platformUserId: input.platformUserId,
@@ -718,9 +736,10 @@ const createMessagingOperations = (
   }),
   defineOperation({
     contract: messagingChannelCredentialReplaceContract,
-    handler: async (input, context) =>
+    handler: async (input, context, grant) =>
       Effect.runPromise(
         programs.replaceCredential({
+          grant: requireGrantEvidence(grant),
           humanId: humanCaller(context),
           channelId: input.channelId,
           botToken: input.botToken,
@@ -735,36 +754,27 @@ const createMessagingOperations = (
         programs.disconnect({ humanId: humanCaller(context), channelId: input.channelId }),
       ),
   }),
-  ...(
-    [
-      [messagingDecisionSettingsChangeContract, MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION],
-      [messagingDecisionSettingsReduceContract, MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION],
-    ] as const
-  ).map(
-    ([contract, operation]: readonly [
-      (
-        | typeof messagingDecisionSettingsChangeContract
-        | typeof messagingDecisionSettingsReduceContract
+  defineOperation({
+    contract: messagingDecisionSettingsChangeContract,
+    handler: async (input, context, grant) =>
+      Effect.runPromise(
+        programs.changeDecisionSettings({
+          operation: MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION,
+          grant: requireGrantEvidence(grant),
+          ...decisionSettingsRequest(input, context),
+        }),
       ),
-      MessagingDecisionSettingsOperation,
-    ]) =>
-      defineOperation({
-        contract,
-        handler: async (input, context) =>
-          Effect.runPromise(
-            programs.changeDecisionSettings({
-              ...humanSessionCaller(context),
-              operation,
-              channelId: input.channelId,
-              expectedVersion: input.expectedVersion,
-              settings: input.settings,
-              weaknessRevision: input.weaknessRevision,
-              challengeId: input.challengeId,
-              signature: new Uint8Array(Buffer.from(input.signature, 'base64url')),
-            }),
-          ),
-      }),
-  ),
+  }),
+  defineOperation({
+    contract: messagingDecisionSettingsReduceContract,
+    handler: async (input, context) =>
+      Effect.runPromise(
+        programs.changeDecisionSettings({
+          operation: MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
+          ...decisionSettingsRequest(input, context),
+        }),
+      ),
+  }),
   defineOperation({
     contract: messagingChannelsReadContract,
     handler: async (input, context) => ({
@@ -852,17 +862,24 @@ const run = <A, E>(program: Effect.Effect<A, E>): Promise<A> => Effect.runPromis
 const createRelayOperations = (programs: RelayOperationPrograms, readers: StatusReaders) => [
   defineOperation({
     contract: relayEnableContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const humanId = humanCaller(context);
+      const evidence = requireGrantEvidence(grant);
       if (input.relay.kind === 'stendar-operated') {
         return run(
-          programs.enable({ humanId, relay: input.relay, admission: input.admission ?? null }),
+          programs.enable({
+            grant: evidence,
+            humanId,
+            relay: input.relay,
+            admission: input.admission ?? null,
+          }),
         );
       }
       const url = RelayUrlSchema.safeParse(input.relay.url);
       return url.success
         ? run(
             programs.enable({
+              grant: evidence,
               humanId,
               relay: { kind: 'user-operated', url: url.data },
               admission: input.admission ?? null,
@@ -884,8 +901,14 @@ const createRelayOperations = (programs: RelayOperationPrograms, readers: Status
   }),
   defineOperation({
     contract: relayPairingStartContract,
-    handler: async (input, context) =>
-      run(programs.startPairing({ humanId: humanCaller(context), name: input.name })),
+    handler: async (input, context, grant) =>
+      run(
+        programs.startPairing({
+          grant: requireGrantEvidence(grant),
+          humanId: humanCaller(context),
+          name: input.name,
+        }),
+      ),
   }),
   defineOperation({
     contract: relayPairingReadContract,

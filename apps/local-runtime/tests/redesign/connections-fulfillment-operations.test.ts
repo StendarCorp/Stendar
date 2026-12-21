@@ -57,6 +57,10 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { matching } from '../../../../tests/matchers.js';
+import { humanId } from '@stendar/control/identity';
+import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
+import { recordFixtureOwner } from '../../../../control/tests/support/owner-decision.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type CustodyCall = keyof ProtectedSecretHandleCustody;
@@ -174,6 +178,7 @@ interface Harness {
   readonly unavailableCustody: Set<CustodyCall>;
   readonly verifierCalls: VerifierCall[];
   readonly setVerifierOutcome: (outcome: EnrollmentVerification) => void;
+  readonly duringVerification: (step: Effect.Effect<void>) => void;
   readonly logLines: string[];
   readonly diagnostics: readonly DisclosureDiagnostic[];
   readonly invoke: (
@@ -241,6 +246,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
   const unavailableCustody = new Set<CustodyCall>();
   const custody = withUnavailableCalls(configured.custody, unavailableCustody);
   let outcome: EnrollmentVerification = viewAndTrade;
+  let verificationStep: Effect.Effect<void> = Effect.void;
   const verifierCalls: VerifierCall[] = [];
   const verifier: ConnectionEnrollmentVerifier = {
     connectorId,
@@ -249,7 +255,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
         keyName: input.keyName,
         confirmedSettlementAsset: input.confirmedSettlementAsset,
       });
-      return Effect.as(input.sign(signedPayload), outcome);
+      return Effect.as(Effect.andThen(input.sign(signedPayload), verificationStep), outcome);
     },
   };
   return Effect.runPromise(
@@ -263,9 +269,15 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
             for (const entry of [
               ...CONNECTIONS_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
+              ...IDENTITY_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, entry.createStatement);
             }
+            access.execute(
+              context,
+              "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('human-1', 'Avery', 'active', 1, '2026-09-23T00:00:00.000Z')",
+            );
+            recordFixtureOwner(context, { access, ownerId: humanId('human-1') });
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -323,6 +335,12 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
           published.set(entry.operationId, entry.contractDigest);
         }
         const dispatcher = makeOperationDispatcher({
+          grantAuthorization: (request) =>
+            Effect.runPromise(
+              resource.read((context) =>
+                Effect.sync(() => decideAsOwner(context, { access, ...request })),
+              ),
+            ),
           registry,
           disclosureProfiles: Object.fromEntries(
             operations.map((entry) => [
@@ -379,6 +397,9 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
             verifierCalls,
             setVerifierOutcome: (next) => {
               outcome = next;
+            },
+            duringVerification: (step) => {
+              verificationStep = step;
             },
             logLines,
             diagnostics,
@@ -981,6 +1002,39 @@ describe('connections enrollment request fulfillment operation', () => {
     });
   });
 
+  it("refuses a fulfillment with OPERATION_UNAVAILABLE and commits no connection when the owner's authority changes while the provider verifies the key, leaving the request pending with its claim released and no handle stored", async () => {
+    await withHarness(async (harness) => {
+      const key = generatedP256Key();
+      const { requestId, claimId } = await claimedRequest(harness);
+      harness.duringVerification(
+        Effect.orDie(
+          harness.resource.write((context) =>
+            Effect.sync(() => {
+              harness.resource
+                .writeTransaction(context)
+                .execute(
+                  "UPDATE stendar_identity_humans SET authority_epoch = 2 WHERE id = 'human-1'",
+                );
+            }),
+          ),
+        ),
+      );
+      const result = await harness.invoke(
+        human,
+        operationIds.fulfill,
+        fulfillInput({ requestId, claimId, privateKeyPem: key.pem }),
+      );
+      expect(result).toMatchObject({ code: 'OPERATION_UNAVAILABLE' });
+      expect(harness.verifierCalls).toHaveLength(1);
+      expect(await rows(harness, 'stendar_connections_records')).toEqual([]);
+      expect(await readRequest(harness, requestId)).toMatchObject({
+        state: 'pending',
+        activeClaimId: null,
+      });
+      expect(await listedHandles(harness)).toEqual([]);
+    });
+  });
+
   it('hides fulfillment from agent and automation discovery and answers their dispatch with OPERATION_UNKNOWN without reading the submitted key', async () => {
     await withHarness(async (harness) => {
       const { requestId, claimId } = await claimedRequest(harness);
@@ -1120,7 +1174,11 @@ describe('connections enrollment request fulfillment operation', () => {
       const { requestId, claimId } = await claimedRequest(harness);
       await failCommitOfConnectionRecords(harness);
       const thrown = await fulfillDefinition(harness)
-        .handler(fulfillInput({ requestId, claimId, privateKeyPem: key.pem }), human)
+        .handler(fulfillInput({ requestId, claimId, privateKeyPem: key.pem }), human, {
+          principal: human,
+          operationId: fulfillDefinition(harness).contract.operationId,
+          inputDigest: '0'.repeat(64),
+        })
         .then(
           () => null,
           (error: unknown) => error,

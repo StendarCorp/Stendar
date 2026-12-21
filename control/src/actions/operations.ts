@@ -3,11 +3,14 @@ import { Effect } from 'effect';
 import { z } from 'zod';
 import {
   makeOperationDispatcher,
+  type GrantAuthorization,
+  type OwnerRepresentationCheck,
   makeOperationRegistry,
   type DisclosureProfileBuilder,
   type OperationDispatcher,
   type OperationRegistry,
   type RecordVersionWaitResult,
+  requireGrantEvidence,
 } from '../contracts/assembly.js';
 import {
   DurableRecordReferenceSchema,
@@ -25,6 +28,7 @@ import {
   defineOperation,
   grantsReversedBy,
   reversedBy,
+  type OperationGrantEvidence,
 } from '../contracts/operation-contract.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import {
@@ -307,7 +311,10 @@ export const actionReadContract = {
   }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(ACTION_READ_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+  access: {
+    ...accessFor(ACTION_READ_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+    ownerView: 'workspace' as const,
+  },
   lifecycle: immediateLifecycle('observed-at'),
 };
 
@@ -341,7 +348,10 @@ export const actionListContract = {
   }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(ACTION_LIST_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+  access: {
+    ...accessFor(ACTION_LIST_OPERATION, 'any', 'verified', [ACTIONS_READ_SCOPE]),
+    ownerView: 'workspace' as const,
+  },
   lifecycle: {
     ...immediateLifecycle('observed-at'),
     pagination: {
@@ -561,11 +571,12 @@ export interface ActionsOperationDependencies {
   >;
   readonly restartHold: {
     readonly read: () => Program<RestartHoldSetting>;
-    readonly set: (input: {
-      readonly humanId: string;
-      readonly held: boolean;
-      readonly expectedVersion: number;
-    }) => Program<RestartHoldSetResult>;
+    readonly set: (
+      input: { readonly humanId: string; readonly expectedVersion: number } & (
+        | { readonly held: true }
+        | { readonly held: false; readonly grant: OperationGrantEvidence }
+      ),
+    ) => Program<RestartHoldSetResult>;
   };
   readonly now: () => number;
 }
@@ -873,19 +884,10 @@ const actionsOperations = (
     },
   });
 
-  const changeRestartHold = async <Changed extends 'set' | 'cleared'>(
-    context: unknown,
+  const restartHoldOutcome = <Changed extends 'set' | 'cleared'>(
     changed: Changed,
-    expectedVersion: number,
+    result: RestartHoldSetResult,
   ) => {
-    const human = humanSession(context);
-    const result = await Effect.runPromise(
-      dependencies.restartHold.set({
-        humanId: String(human.humanId),
-        held: changed === 'set',
-        expectedVersion,
-      }),
-    );
     const hold = { held: result.hold.held, version: result.hold.version };
     return result.kind === 'version_conflict'
       ? { kind: result.kind, hold }
@@ -894,12 +896,33 @@ const actionsOperations = (
 
   const setRestartHold = defineOperation({
     contract: actionRestartHoldSetContract,
-    handler: async (input, context) => changeRestartHold(context, 'set', input.expectedVersion),
+    handler: async (input, context) =>
+      restartHoldOutcome(
+        'set',
+        await Effect.runPromise(
+          dependencies.restartHold.set({
+            humanId: String(humanSession(context).humanId),
+            held: true,
+            expectedVersion: input.expectedVersion,
+          }),
+        ),
+      ),
   });
 
   const clearRestartHold = defineOperation({
     contract: actionRestartHoldClearContract,
-    handler: async (input, context) => changeRestartHold(context, 'cleared', input.expectedVersion),
+    handler: async (input, context, grant) =>
+      restartHoldOutcome(
+        'cleared',
+        await Effect.runPromise(
+          dependencies.restartHold.set({
+            humanId: String(humanSession(context).humanId),
+            held: false,
+            expectedVersion: input.expectedVersion,
+            grant: requireGrantEvidence(grant),
+          }),
+        ),
+      ),
   });
 
   return [propose, read, list, cancel, withdraw, readRestartHold, setRestartHold, clearRestartHold];
@@ -937,7 +960,10 @@ export interface ActionsOperationComposition {
 }
 
 export const makeActionsOperationComposition = (
-  dependencies: ActionsOperationDependencies,
+  dependencies: ActionsOperationDependencies & {
+    readonly grantAuthorization?: GrantAuthorization;
+    readonly ownerRepresentation?: OwnerRepresentationCheck;
+  },
 ): ActionsOperationComposition => {
   const publishedDigests = new Map<RecoverableOperation, string>();
   const operations = actionsOperations({
@@ -967,6 +993,12 @@ export const makeActionsOperationComposition = (
     registry,
     disclosureProfiles,
     waitPollIntervalMs: 5,
+    ...(dependencies.grantAuthorization === undefined
+      ? {}
+      : { grantAuthorization: dependencies.grantAuthorization }),
+    ...(dependencies.ownerRepresentation === undefined
+      ? {}
+      : { ownerRepresentation: dependencies.ownerRepresentation }),
   });
   const recover: ActionsOperationComposition['recover'] = (caller, operationId, idempotencyKey) =>
     Effect.gen(function* () {

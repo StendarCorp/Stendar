@@ -94,6 +94,11 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import {
+  ownerDecidesEveryGrant,
+  ownerGrant,
+  recordFixtureOwnerOn,
+} from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -290,6 +295,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
             ]) {
               resource.writeTransaction(context).execute(statement);
             }
+            recordFixtureOwnerOn(resource, context, 'human-1');
           }),
         );
         const identity = createIdentityOwner({ resource, access, derivation, clock, admission });
@@ -522,6 +528,7 @@ const decide = async (
   );
   return Effect.runPromise(
     decisions.decide({
+      grant: ownerGrant('human-1', 'fixture.grant'),
       principal: harness.principal,
       requestId: request.id,
       sessionId: harness.session.sessionId,
@@ -1072,6 +1079,7 @@ describe('change_capability_controls decision material', () => {
 describe('change_capability_controls through the authority operations', () => {
   const composition = (harness: Harness) =>
     makeAuthorityOperationComposition({
+      grantAuthorization: ownerDecidesEveryGrant,
       controlChanges: controlChangeOwner(harness),
       decisions: decisionOwner(harness),
       authority: createAuthorityOwner({ resource: harness.resource, access: harness.access }),

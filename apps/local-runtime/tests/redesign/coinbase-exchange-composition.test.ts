@@ -35,6 +35,9 @@ const TABLES_AFTER_M4_IN_APPEND_ORDER = [
   'stendar_authority_relay_settings',
   'stendar_authority_paired_phone_challenges',
   'stendar_authority_agent_card_approvals',
+  'stendar_identity_owner',
+  'stendar_identity_owner_associations',
+  'stendar_identity_credential_associations',
 ];
 
 const MIGRATION_UNIT_IDS_AFTER_M4 = FROZEN_MIGRATION_UNITS.slice(POST_M4_MIGRATION_COUNT).map(

@@ -87,6 +87,11 @@ import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+  ownerGrant,
+} from './support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -352,6 +357,7 @@ const withOperations = async <A>(
                 .execute(
                   "INSERT INTO stendar_identity_memberships (workspace_id, human_id) VALUES ('default', 'human-1')",
                 );
+              recordFixtureOwner(context, { access, ownerId: enrolledHuman });
               resource
                 .writeTransaction(context)
                 .execute(
@@ -472,6 +478,7 @@ const withOperations = async <A>(
         });
         const authority = createAuthorityOwner({ resource, access });
         const composition = makeAuthorityOperationComposition({
+          grantAuthorization: ownerDecidesEveryGrant,
           controlChanges,
           decisions: {
             ...decisions,
@@ -571,6 +578,7 @@ const withOperations = async <A>(
             );
             const replaced = await Effect.runPromise(
               runRouteChange({
+                grant: ownerGrant('human-1', 'fixture.grant'),
                 routeTransaction: sessions.resource,
                 access,
                 mutation,

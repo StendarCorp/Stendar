@@ -34,6 +34,7 @@ interface ScenarioApplicability {
 
 export type ScenarioDaemon =
   | { readonly kind: 'production-entry' }
+  | { readonly kind: 'production-entry-own-installation' }
   | {
       readonly kind: 'production-entry-fake-coinbase';
       readonly coinbaseConfiguration: CoinbaseFixtureConfigurationInput;
@@ -80,6 +81,14 @@ export interface InstalledRelease {
 interface DaemonRestart {
   readonly launchToReadyMilliseconds: number;
 }
+
+interface StoppedInstallation {
+  readonly stateDirectory: string;
+}
+
+interface DaemonRestartOptions {
+  readonly seedState?: (installation: StoppedInstallation) => void | Promise<void>;
+}
 export interface ScenarioContext {
   readonly root: string;
   readonly scratchRoot: string;
@@ -94,7 +103,7 @@ export interface ScenarioContext {
   readonly cli: ProductLaunch;
   readonly mcp: ProductLaunch;
   readonly installedRelease?: InstalledRelease;
-  restartDaemon(): Promise<DaemonRestart>;
+  restartDaemon(options?: DaemonRestartOptions): Promise<DaemonRestart>;
   enrollThroughDescriptor?(): Promise<string>;
   runCli(args: readonly string[], input?: string): Promise<string>;
   runCliWithOutputDescriptor(

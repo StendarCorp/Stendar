@@ -24,8 +24,13 @@ import {
   EnrollmentRejected,
 } from '../identity/enrollment/assembly.js';
 import { commitEnrollmentAuthenticator, commitEnrollmentHuman } from '../identity/assembly.js';
+import {
+  OWNER_ESTABLISHED_EVENT_TYPE,
+  OWNER_FACT_ID,
+  establishOwner,
+} from '../identity/owner/assembly.js';
 import { humanId, type PassphraseEncodingResult } from '../identity/index.js';
-import { clockUncertaintyReport } from '../lifecycle/index.js';
+import { clockUncertaintyReport, trustedWallClockMilliseconds } from '../lifecycle/index.js';
 import { readTrustedTimeOnContext } from '../lifecycle/assembly.js';
 import type { AuthenticationAdmissionController } from '../identity/throttle/assembly.js';
 import {
@@ -187,10 +192,7 @@ export const completeFirstEnrollment = (input: {
             clock: input.clock,
             access: input.access,
           });
-          const now =
-            observation.status === 'trusted' && observation.timeDrivenAuthorityTransitionsAllowed
-              ? observation.checkpoint.wallClockMilliseconds
-              : null;
+          const now = trustedWallClockMilliseconds(observation);
           if (now === null) {
             return yield* Effect.fail(
               new EnrollmentRejected('clock-uncertain', clockUncertaintyReport(observation)),
@@ -225,6 +227,12 @@ export const completeFirstEnrollment = (input: {
                 salt: prepared.salt,
                 verifier: prepared.verifier,
               });
+              const ownerAssociation = establishOwner(context, {
+                access: input.access,
+                ownerId: enrolledHuman,
+                establishedBy: 'enrollment',
+                establishedAt: recordedAt,
+              });
               commitInitialRoutingGrant(context, {
                 access: input.access,
                 grantId: enrolledGrant,
@@ -247,6 +255,7 @@ export const completeFirstEnrollment = (input: {
               const auditRecords = [
                 ['identity.human.enrolled', 'identity.humans'],
                 ['identity.authenticator.enrolled', 'identity.authenticators'],
+                [OWNER_ESTABLISHED_EVENT_TYPE, OWNER_FACT_ID],
                 ['authority.grant.created', 'authority.grants'],
                 ...(input.request.routeChoice === 'global'
                   ? [['authority.route.created', 'authority.routes'] as const]
@@ -266,7 +275,13 @@ export const completeFirstEnrollment = (input: {
                       chainPositionGroup: attempt.id,
                       attemptId: attempt.id,
                       fact,
-                      humanId: enrolledHuman,
+                      ...(eventType === OWNER_ESTABLISHED_EVENT_TYPE
+                        ? {
+                            ownerId: enrolledHuman,
+                            ownerAssociationId: ownerAssociation.id,
+                            establishedBy: 'enrollment',
+                          }
+                        : { humanId: enrolledHuman }),
                     },
                   },
                 });

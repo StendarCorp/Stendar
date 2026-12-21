@@ -39,7 +39,10 @@ import { applyAcceptedPolicyChange } from '@stendar/control/authority/policy/ass
 import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
 import { VALUATION_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/valuation-settings/assembly';
 import { DecimalSchema, EffectFactsSchema } from '@stendar/control/contracts';
-import { assessOperationAvailability } from '@stendar/control/contracts/assembly';
+import {
+  assessOperationAvailability,
+  type GrantAuthorization,
+} from '@stendar/control/contracts/assembly';
 import {
   HumanSessionPrincipalContextSchema,
   NonHumanCredentialPrincipalContextSchema,
@@ -68,6 +71,15 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { matching } from '../../tests/matchers.js';
+import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
+import { ownerDecidesEveryGrant } from './support/owner-decision.js';
+import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
+import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
+import {
+  createCredentialAssociation,
+  revokeOwnerCredentialAssociation,
+} from '@stendar/control/identity/owner/credential-association-programs';
+import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -176,9 +188,11 @@ const coordination = (harness: FinancialHarness) => ({
 const compose = (
   harness: FinancialHarness,
   liveControls?: { readonly factsFor: () => LiveControlFacts },
+  grantAuthorization: GrantAuthorization | 'absent' = ownerDecidesEveryGrant,
 ) => {
   const cancellation = makeCancellation(coordination(harness));
   return makeActionsOperationComposition({
+    ...(grantAuthorization === 'absent' ? {} : { grantAuthorization }),
     owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
     acceptProposal: makeProposalAcceptance({
       ...coordination(harness),
@@ -806,6 +820,7 @@ describe('actions operation composition over SQLite', () => {
         runtimeInstanceId: runtime,
       });
       const composition = makeActionsOperationComposition({
+        grantAuthorization: ownerDecidesEveryGrant,
         owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
         acceptProposal: (request) =>
           Effect.flatMap(acceptance.acceptProposal(request), (result) =>
@@ -965,6 +980,159 @@ describe('actions operation composition over SQLite', () => {
     });
   });
 
+  it("lets the owner's associated agent credential list and read every agent's action in the workspace, audited as the association, leaves an unrelated credential its own view, and returns the associated one to its own view once revoked", async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      await allowVenueAccountOne(harness);
+      const credentialFor = (letter: string) => `ncr_${letter.repeat(32)}`;
+      const readerFor = (principalId: string, letter: string) =>
+        NonHumanCredentialPrincipalContextSchema.parse({
+          kind: 'non-human-credential',
+          principalId,
+          principalKind: 'agent',
+          credentialId: credentialFor(letter),
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          revocationVersion: 1,
+          workspaceId: 'default',
+          scopes: ['actions:read'],
+        });
+      const associated = readerFor('agent-reader', 'c');
+      const unrelated = readerFor('agent-other', 'd');
+      await harness.write((context) => {
+        for (const definition of CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS) {
+          harness.access.execute(context, definition.createStatement);
+        }
+        for (const [principalId, letter] of [
+          ['agent-reader', 'c'],
+          ['agent-other', 'd'],
+        ] as const) {
+          harness.access.execute(
+            context,
+            "INSERT INTO stendar_identity_non_human_principals (id, kind, display_name, deciding_human_id, decision_reference, created_at, revocation_version, workspace_id) VALUES (?, 'agent', 'Reader', ?, 'decision-seeded', ?, 1, 'default')",
+            [principalId, enrolledHuman, iso(financialStart)],
+          );
+          harness.access.execute(
+            context,
+            'INSERT INTO stendar_identity_credentials (id, principal_id, verifier, scopes_json, expires_at, issued_at, revocation_version, revoked_at) VALUES (?, ?, zeroblob(32), ?, ?, ?, 1, NULL)',
+            [
+              credentialFor(letter),
+              principalId,
+              JSON.stringify(['actions:read']),
+              '2027-01-01T00:00:00.000Z',
+              iso(financialStart),
+            ],
+          );
+        }
+      });
+      const ownerViewOperations = [
+        { operationId: 'action.list', requiredScopes: ['actions:read'] },
+        { operationId: 'action.read', requiredScopes: ['actions:read'] },
+      ];
+      const audit = makeAuditPersistence({ resource: harness.resource, access: harness.access });
+      const appendAudit = (
+        context: TransactionContext,
+        record: Parameters<typeof appendAuditRecord>[1]['record'],
+      ) => {
+        appendAuditRecord(context, { persistence: audit, record });
+      };
+      const at = () => ({
+        milliseconds: harness.readings.wallClockMilliseconds,
+        recordedAt: iso(harness.readings.wallClockMilliseconds),
+      });
+      const ownerNow = HumanSessionPrincipalContextSchema.parse({
+        ...human,
+        authenticatedAt: iso(harness.readings.wallClockMilliseconds),
+      });
+      const association = await harness.write((context) =>
+        createCredentialAssociation(context, {
+          access: harness.access,
+          grant: {
+            principal: ownerNow,
+            operationId: 'identity.owner.association.create',
+            inputDigest: 'a'.repeat(64),
+          },
+          appendAudit,
+          now: at(),
+          credentialId: associated.kind === 'non-human-credential' ? associated.credentialId : '',
+          scopes: ['actions:read'],
+          expiresAt: iso(harness.readings.wallClockMilliseconds + 3_600_000),
+          ownerViewOperations,
+        }),
+      );
+      if (association.kind !== 'created') throw new Error(`expected an association`);
+      const composition = makeActionsOperationComposition({
+        grantAuthorization: ownerDecidesEveryGrant,
+        ownerRepresentation: makeOwnerCredentialAssociations({
+          resource: harness.resource,
+          access: harness.access,
+          clock: harness.clock,
+          ownerViewOperations: () => ownerViewOperations,
+        }).representation,
+        owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
+        acceptProposal: makeProposalAcceptance({
+          ...coordination(harness),
+          materialBuilders: { exchange: exchangeMaterial },
+          runtimeInstanceId: runtime,
+        }).acceptProposal,
+        requestCancellation: makeCancellation(coordination(harness)).requestCancellation,
+        withdrawProposal: makeCancellation(coordination(harness)).withdrawProposal,
+        restartHold: makeRestartHoldPrograms(coordination(harness)),
+        now: () => harness.readings.wallClockMilliseconds,
+      });
+      const first = await proposed(harness, composition, agentA, orders.routed, 'proposal-a');
+      const second = await proposed(harness, composition, agentB, orders.routed, 'proposal-b');
+      const listedIds = async (reader: VerifiedPrincipalContext) => {
+        const listed = await invoke(composition, reader, actionListContract, {});
+        if (listed.kind !== 'listed') throw new Error(`expected a list, got ${listed.kind}`);
+        return listed.actions.map((action) => action.id).sort();
+      };
+      const usedRecords = () =>
+        harness.query(
+          "SELECT actor_id, subject_credential_ids_json FROM stendar_audit_records WHERE event_type = 'identity.owner.association.used' ORDER BY ordinal",
+        );
+
+      expect(await listedIds(associated)).toEqual([first.actionId, second.actionId].sort());
+      expect(
+        await invoke(composition, associated, actionReadContract, { actionId: second.actionId }),
+      ).toEqual({ kind: 'visible', action: second.output.action });
+      expect(await listedIds(unrelated)).toEqual([]);
+      expect(
+        await invoke(composition, unrelated, actionReadContract, { actionId: first.actionId }),
+      ).toEqual({ kind: 'unknown' });
+      expect(await usedRecords()).toEqual([
+        {
+          actor_id: association.association.associationId,
+          subject_credential_ids_json: JSON.stringify([credentialFor('c')]),
+        },
+        {
+          actor_id: association.association.associationId,
+          subject_credential_ids_json: JSON.stringify([credentialFor('c')]),
+        },
+      ]);
+
+      await harness.write((context) =>
+        revokeOwnerCredentialAssociation(context, {
+          access: harness.access,
+          grant: {
+            principal: ownerNow,
+            operationId: 'identity.owner.association.revoke',
+            inputDigest: 'a'.repeat(64),
+          },
+          appendAudit,
+          now: at(),
+          associationId: association.association.associationId,
+          expectedVersion: 1,
+          ownerViewOperations,
+        }),
+      );
+      expect(await listedIds(associated)).toEqual([]);
+      expect(
+        await invoke(composition, associated, actionReadContract, { actionId: second.actionId }),
+      ).toEqual({ kind: 'unknown' });
+      expect(await usedRecords()).toHaveLength(2);
+    });
+  });
+
   it('listing with states scheduled returns only the caller scheduled actions and reusing its cursor without states is an invalid request', async () => {
     await withActions(async (harness, composition) => {
       const older = await proposed(harness, composition, agentA, orders.allowed, 'proposal-1');
@@ -1100,6 +1268,119 @@ describe('actions operation composition over SQLite', () => {
         version: 2,
       });
       expect(await restartHoldAudits(harness)).toHaveLength(2);
+    });
+  });
+
+  it('refuses the restart-hold clear, which grants, when no owner decision is wired into the composition, and leaves the hold set', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const wired = compose(harness);
+      await invoke(wired, human, actionRestartHoldSetContract, { expectedVersion: 0 });
+      const unwired = compose(harness, undefined, 'absent');
+
+      const refused = await dispatch(unwired, human, 'action.restart-hold.clear', {
+        expectedVersion: 1,
+      });
+
+      expect(refused).toMatchObject({
+        kind: 'invocation-rejected',
+        code: 'OPERATION_UNAVAILABLE',
+      });
+      expect(JSON.stringify(refused)).toContain('no-owner-decision');
+      expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
+        held: true,
+        version: 1,
+      });
+      expect(await restartHoldAudits(harness)).toHaveLength(1);
+    });
+  });
+
+  it('refuses the restart-hold clear when the owner decision names another operation or another input, or cannot be read, and leaves the hold set', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const wired = compose(harness);
+      await invoke(wired, human, actionRestartHoldSetContract, { expectedVersion: 0 });
+      const decisions: readonly GrantAuthorization[] = [
+        (request) =>
+          Promise.resolve({
+            kind: 'owner-decision',
+            operationId: 'authority.emergency.resume',
+            inputDigest: request.inputDigest,
+          }),
+        (request) =>
+          Promise.resolve({
+            kind: 'owner-decision',
+            operationId: request.operationId,
+            inputDigest: createHash('sha256').update('another input').digest('hex'),
+          }),
+        () => Promise.reject(new Error('owner record unreadable')),
+      ];
+
+      const refusals = [];
+      for (const decision of decisions) {
+        refusals.push(
+          await dispatch(
+            compose(harness, undefined, decision),
+            human,
+            'action.restart-hold.clear',
+            {
+              expectedVersion: 1,
+            },
+          ),
+        );
+      }
+
+      expect(refusals).toEqual([
+        matching.objectContaining({ kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' }),
+        matching.objectContaining({ kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' }),
+        matching.objectContaining({ kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' }),
+      ]);
+      expect(JSON.stringify(refusals[2])).toContain('owner-decision-unavailable');
+      expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
+        held: true,
+        version: 1,
+      });
+      expect(await restartHoldAudits(harness)).toHaveLength(1);
+    });
+  });
+
+  it("refuses the restart-hold clear and leaves the hold set when the owner's authority changes after the dispatcher admitted the grant and before the clear commits", async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const wired = compose(harness);
+      await invoke(wired, human, actionRestartHoldSetContract, { expectedVersion: 0 });
+      let admissions = 0;
+      const ownerDecisionsFromTheDatabase: GrantAuthorization = async (request) => {
+        const decision = await harness.write((context) =>
+          decideAsOwner(context, { access: harness.access, ...request }),
+        );
+        admissions += 1;
+        if (admissions === 1) {
+          await harness.execute(
+            'UPDATE stendar_identity_humans SET authority_epoch = authority_epoch + 1 WHERE id = ?',
+            [String(enrolledHuman)],
+          );
+        }
+        return decision;
+      };
+
+      const refused = await dispatch(
+        compose(harness, undefined, ownerDecisionsFromTheDatabase),
+        human,
+        'action.restart-hold.clear',
+        { expectedVersion: 1 },
+      );
+
+      expect(refused).toMatchObject({
+        kind: 'invocation-rejected',
+        code: 'OPERATION_UNAVAILABLE',
+      });
+      expect(JSON.stringify(refused)).toContain('authority-stale');
+      expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
+        held: true,
+        version: 1,
+      });
+      expect(await restartHoldAudits(harness)).toHaveLength(1);
     });
   });
 

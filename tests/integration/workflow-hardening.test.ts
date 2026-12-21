@@ -2232,7 +2232,7 @@ describe('nightly and stable release contracts', () => {
         unconfirmed(`${label} on a review decision`, fixture);
       }
       for (const [label, change] of [
-        ['an exception that disappears', { workflow_runs: [] }],
+        ['an exception that disappears', { total_count: 0, workflow_runs: [] }],
         ['an exception run listed again as failed', undefined],
       ] as const) {
         const fixture = enforced();
@@ -2259,7 +2259,8 @@ describe('nightly and stable release contracts', () => {
       renewed.emergency();
       const [first] = (listed(renewed, renewed.emergencyHistory) as Listing).workflow_runs;
       renewed.later(renewed.emergencyHistory, {
-        workflow_runs: [first, { ...first, id: 41, run_number: 41 }],
+        total_count: 2,
+        workflow_runs: [{ ...first, id: 41, run_number: 41 }, first],
       });
       const renewal = notReady(renewed.handoff());
       expect(renewal).toContain('Emergency exception changed during comparison');
@@ -2307,6 +2308,14 @@ describe('nightly and stable release contracts', () => {
               f.emergencyHistory,
               relist(f, f.emergencyHistory, { status: 'in_progress', conclusion: null }),
             );
+            return f;
+          },
+        ],
+        [
+          'an exception run listed with a conclusion GitHub does not use',
+          () => {
+            const f = excepted40();
+            f.api(f.emergencyHistory, relist(f, f.emergencyHistory, { conclusion: 'mystery' }));
             return f;
           },
         ],
@@ -2362,7 +2371,8 @@ describe('nightly and stable release contracts', () => {
       const reordered = excepted40();
       const [judgedRun] = (listed(reordered, reordered.emergencyHistory) as Listing).workflow_runs;
       reordered.later(reordered.emergencyHistory, {
-        workflow_runs: [judgedRun, { ...judgedRun, id: 39, run_number: 41 }],
+        total_count: 2,
+        workflow_runs: [{ ...judgedRun, id: 39, run_number: 41 }, judgedRun],
       });
       const laterSequence = notReady(reordered.handoff());
       expect(laterSequence).toContain('Emergency exception changed during comparison');
@@ -2370,6 +2380,7 @@ describe('nightly and stable release contracts', () => {
       const earlier = excepted40();
       const [earlierRun] = (listed(earlier, earlier.emergencyHistory) as Listing).workflow_runs;
       earlier.later(earlier.emergencyHistory, {
+        total_count: 1,
         workflow_runs: [{ ...earlierRun, id: 41, run_number: 39 }],
       });
       const earlierSequence = notReady(earlier.handoff());

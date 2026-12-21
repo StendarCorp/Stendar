@@ -8,8 +8,8 @@ import {
 import {
   clockUncertaintyReport,
   readTrustedTime,
+  trustedWallClockMilliseconds,
   type ClockUncertaintyReport,
-  type TrustedTimeObservation,
 } from '../../lifecycle/index.js';
 import { readEnrollmentBinding, type EnrollmentBinding } from '../../lifecycle/assembly.js';
 import {
@@ -28,6 +28,7 @@ import {
   type HumanId,
   type PassphraseEncodingResult,
 } from '../index.js';
+import { readOwnership } from '../owner/assembly.js';
 import type { AuthenticationAdmissionController } from '../throttle/assembly.js';
 
 declare const EnrollmentAttemptIdTypeId: unique symbol;
@@ -101,7 +102,8 @@ export type EnrollmentAdmissionResult =
         | 'recovery-required'
         | 'attempt-pending'
         | 'binding-unavailable'
-        | 'invalid-client-key';
+        | 'invalid-client-key'
+        | 'member-ambiguous';
     }
   | {
       readonly kind: 'rejected';
@@ -376,19 +378,34 @@ export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
 const enrolledHumanId = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
-): HumanId => {
-  const id = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 1')[0]?.id;
-  if (typeof id !== 'string') throw new TypeError('invalid enrolled human');
-  return humanId(id);
+): HumanId | null => {
+  const ownership = readOwnership(context, access);
+  if (ownership.kind === 'confirmed') return ownership.ownerId;
+  const finishedSetup = access
+    .queryRows(
+      context,
+      "SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE status = 'consumed' AND receipt_json IS NOT NULL",
+    )
+    .map((row) => parseEnrollmentReceipt(String(row.receipt_json)).humanId);
+  if (finishedSetup.length === 1) return humanId(finishedSetup[0]!);
+  const members = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 2');
+  const only = members.length === 1 ? members[0]?.id : undefined;
+  return typeof only === 'string' ? humanId(only) : null;
 };
 
 const initializedAdmission = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
-): { readonly kind: 'initialized'; readonly humanId: HumanId } | null =>
-  readEnrollmentState(context, access).kind === 'initialized'
-    ? { kind: 'initialized', humanId: enrolledHumanId(context, access) }
-    : null;
+):
+  | { readonly kind: 'initialized'; readonly humanId: HumanId }
+  | { readonly kind: 'rejected'; readonly reason: 'member-ambiguous' }
+  | null => {
+  if (readEnrollmentState(context, access).kind !== 'initialized') return null;
+  const enrolled = enrolledHumanId(context, access);
+  return enrolled === null
+    ? { kind: 'rejected', reason: 'member-ambiguous' }
+    : { kind: 'initialized', humanId: enrolled };
+};
 
 const countQuery = (
   context: TransactionContext,
@@ -466,11 +483,6 @@ export const readEnrollmentState = (
   }
   return { kind: 'uninitialized' };
 };
-
-const enrollmentNow = (observation: TrustedTimeObservation): number | null =>
-  observation.status === 'trusted' && observation.timeDrivenAuthorityTransitionsAllowed
-    ? observation.checkpoint.wallClockMilliseconds
-    : null;
 
 const clientKey = (value: Uint8Array): Buffer | null =>
   value.byteLength === 32 ? Buffer.from(value) : null;
@@ -552,7 +564,7 @@ export const createEnrollmentService = (input: {
         );
         if (initialized !== null) return initialized;
         const observation = yield* readTrustedTime(input.clock);
-        const now = enrollmentNow(observation);
+        const now = trustedWallClockMilliseconds(observation);
         if (now === null) {
           return {
             kind: 'rejected',
@@ -708,7 +720,7 @@ export const createEnrollmentService = (input: {
         const encoding = encodePassphrase(request.secret);
         if (encoding.kind !== 'encoded') return encoding;
         const observation = yield* readTrustedTime(input.clock);
-        const now = enrollmentNow(observation);
+        const now = trustedWallClockMilliseconds(observation);
         if (now === null) {
           return {
             kind: 'rejected',

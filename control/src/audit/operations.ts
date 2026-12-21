@@ -12,6 +12,7 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   type OperationContract,
+  type ResultOutcomes,
 } from '../contracts/operation-contract.js';
 import {
   AUDIT_EXPORT_OPERATION,
@@ -101,7 +102,7 @@ const CursorClaimsSchema = z
     credentialId: z.string().nullable(),
     expiresAt: z.number().int(),
     principalId: z.string(),
-    profile: z.enum(['human-workspace', 'non-human-self']),
+    profile: z.enum(['human-workspace', 'non-human-self', 'owner-association']),
     workspaceId: z.string(),
   })
   .strict();
@@ -127,12 +128,19 @@ const principalBinding = (
         profile: 'human-workspace',
         workspaceId: principal.workspaceId,
       }
-    : {
-        credentialId: principal.credentialId,
-        principalId: principal.principalId,
-        profile: 'non-human-self',
-        workspaceId: principal.workspaceId,
-      };
+    : principal.representing !== undefined
+      ? {
+          credentialId: principal.credentialId,
+          principalId: principal.representing.associationId,
+          profile: 'owner-association',
+          workspaceId: principal.workspaceId,
+        }
+      : {
+          credentialId: principal.credentialId,
+          principalId: principal.principalId,
+          profile: 'non-human-self',
+          workspaceId: principal.workspaceId,
+        };
 
 export const auditReadContract = {
   operationId: OperationIdSchema.parse(AUDIT_READ_OPERATION),
@@ -149,10 +157,15 @@ export const auditReadContract = {
   sharedEnvelopeRevisions: ['operation-reference.v1', 'pagination.v1'],
   compatibility: { kind: 'exact' },
   execution: { kind: 'immediate' },
-  resultOutcomes: outcomesByAcceptedFlag('rejected'),
+  resultOutcomes: outcomesByAcceptedFlag('rejected') satisfies ResultOutcomes<
+    z.output<typeof readOutputSchema>
+  >,
   stateEffect: { kind: 'read' },
   authorityEffect: { kind: 'neither' },
-  access: readAccess('any', 'verified', 'audit.read.scoped', [AUDIT_READ_SCOPE]),
+  access: {
+    ...readAccess('any', 'verified', 'audit.read.scoped', [AUDIT_READ_SCOPE]),
+    ownerView: 'workspace' as const,
+  },
   lifecycle: immediateLifecycle('opaque-cursor'),
   capabilityFamily: 'audit',
 } satisfies OperationContract;
@@ -196,12 +209,18 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
             principal:
               principal.kind === 'human-session'
                 ? { kind: 'human', workspaceId: principal.workspaceId }
-                : {
-                    kind: 'non-human',
-                    principalId: principal.principalId,
-                    credentialIds: [principal.credentialId],
-                  },
-            profile: binding.profile,
+                : principal.representing !== undefined
+                  ? {
+                      kind: 'human',
+                      workspaceId: principal.workspaceId,
+                      omitActorId: principal.representing.associationId,
+                    }
+                  : {
+                      kind: 'non-human',
+                      principalId: principal.principalId,
+                      credentialIds: [principal.credentialId],
+                    },
+            profile: binding.profile === 'owner-association' ? 'human-workspace' : binding.profile,
           }),
         );
         const lastOrdinal = page.nextAfterOrdinal;

@@ -88,6 +88,11 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import {
+  ownerDecidesEveryGrant,
+  ownerGrant,
+  recordFixtureOwnerOn,
+} from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -224,6 +229,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               .execute(
                 "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('human-1', 'Avery', 'active', 1, '2026-10-08T00:00:00.000Z')",
               );
+            recordFixtureOwnerOn(resource, context, 'human-1');
             resource
               .writeTransaction(context)
               .execute(
@@ -449,6 +455,7 @@ const accept = async (
   );
   return Effect.runPromise(
     decisions.decide({
+      grant: ownerGrant('human-1', 'fixture.grant'),
       principal: harness.principal,
       requestId: request.id,
       sessionId: harness.session.sessionId,
@@ -684,6 +691,7 @@ describe('change_valuation_settings control-change requests', () => {
 describe('authority.control-change.create contract with change_valuation_settings', () => {
   const composition = (harness: Harness) =>
     makeAuthorityOperationComposition({
+      grantAuthorization: ownerDecidesEveryGrant,
       controlChanges: controlChangeOwner(harness),
       decisions: decisionOwner(harness, m5AcceptanceAppliers(harness.append)),
       authority: createAuthorityOwner({ resource: harness.resource, access: harness.access }),

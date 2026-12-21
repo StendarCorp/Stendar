@@ -1,3 +1,5 @@
+import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import { confirmGrantInTransaction } from '../owner/assembly.js';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { Effect } from 'effect';
@@ -797,6 +799,70 @@ const insertReceipt = (
   );
 };
 
+export type OwnerSelectionCodeUse =
+  | { readonly kind: 'consumed'; readonly setId: RecoveryCodeSetId; readonly ordinal: number }
+  | {
+      readonly kind: 'refused';
+      readonly reason: 'wrong-code' | 'no-recovery-codes' | 'admission-limited';
+    };
+
+export const useRecoveryCodeForOwnerSelection = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly memberId: HumanId;
+    readonly compactCode: string;
+    readonly now: number;
+  },
+): OwnerSelectionCodeUse => {
+  if (recordRecoveryAttempt(context, input.access, input.memberId, input.now).kind === 'limited') {
+    return { kind: 'refused', reason: 'admission-limited' };
+  }
+  const active = readActiveSet(context, input.access, input.memberId);
+  if (active === undefined) {
+    compareAbsentSet(input.compactCode);
+    return { kind: 'refused', reason: 'no-recovery-codes' };
+  }
+  const ordinal = matchUnconsumedCode(
+    readStoredCodes(context, input.access, active.setId),
+    input.compactCode,
+  );
+  if (ordinal === undefined) return { kind: 'refused', reason: 'wrong-code' };
+  input.access.execute(
+    context,
+    'UPDATE stendar_identity_recovery_codes SET consumed = 1 WHERE set_id = ? AND ordinal = ? AND consumed = 0',
+    [active.setId, ordinal],
+  );
+  if (changesCount(context, input.access) !== 1) return { kind: 'refused', reason: 'wrong-code' };
+  return { kind: 'consumed', setId: active.setId, ordinal };
+};
+
+export type OwnerSelectionStateProofUse =
+  | { readonly kind: 'accepted' }
+  | {
+      readonly kind: 'refused';
+      readonly reason: 'recovery-codes-exist' | 'wrong-proof' | 'admission-limited';
+    };
+
+export const useStateProofForOwnerSelection = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly memberId: HumanId;
+    readonly proofMatches: boolean;
+    readonly now: number;
+  },
+): OwnerSelectionStateProofUse => {
+  if (recordRecoveryAttempt(context, input.access, input.memberId, input.now).kind === 'limited') {
+    return { kind: 'refused', reason: 'admission-limited' };
+  }
+  if (countRemaining(context, input.access, input.memberId) > 0) {
+    return { kind: 'refused', reason: 'recovery-codes-exist' };
+  }
+  if (!input.proofMatches) return { kind: 'refused', reason: 'wrong-proof' };
+  return { kind: 'accepted' };
+};
+
 export const consumeRecoveryCode = (
   context: TransactionContext,
   input: RecoveryCodeConsumption,
@@ -1100,15 +1166,20 @@ export const createRecoveryCodeOwner = (input: {
           };
         }),
       ),
-    replaceRecoveryCodeSet: (request: {
+    replaceRecoveryCodeSet: ({
+      grant,
+      ...request
+    }: {
       readonly humanId: HumanId;
       readonly sessionId: string;
       readonly expectedVersion: number;
       readonly challengeId: string;
       readonly signature: Uint8Array;
+      readonly grant: OperationGrantEvidence;
     }): Effect.Effect<RecoveryCodeSetChange, StorageTransactionError> =>
       input.sessions.resource.write((context, refuse) =>
         Effect.sync((): RecoveryCodeSetChange => {
+          confirmGrantInTransaction(context, { access: input.access, grant });
           const consumed = input.sessions.consumeDecisionChallenge(
             context,
             challengeConsumption({

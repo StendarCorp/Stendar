@@ -54,6 +54,7 @@ const doctorLoginSupportAdvice =
 const loginDescriptor = 7;
 const unlockDescriptor = 8;
 const codeDescriptor = 9;
+const ownerCodeDescriptor = 10;
 const actionId = `act_${'7'.repeat(32)}`;
 const bindingId = `con_${'1'.repeat(32)}`;
 const digest = 'a'.repeat(64);
@@ -272,6 +273,7 @@ const loginCommands: readonly LoginCommand[] = [
     typedPassphraseRefusal: { code: 2, message: 'Recovery input is invalid.' },
     provesTheReadPath: true,
   },
+  enrolled(['owner', 'select'], () => ['--code-fd', String(ownerCodeDescriptor)]),
   enrolled(['audit', 'read']),
   enrolled(['audit', 'verify']),
   enrolled(['audit', 'export']),
@@ -311,6 +313,25 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['approval-settings', 'set'], () => ['--key', 'proposal', '--validity', '1h']),
   enrolled(['approval-settings', 'card-cap', 'show']),
   enrolled(['approval-settings', 'card-cap', 'set'], () => ['--max', '100']),
+  enrolled(['owner', 'associations', 'list']),
+  enrolled(['owner', 'associations', 'add'], () => [
+    '--credential',
+    'ncr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    '--scopes',
+    'audit:read',
+    '--expires',
+    '2030-01-01T00:00:00Z',
+  ]),
+  enrolled(['owner', 'associations', 'restrict'], () => [
+    '--association',
+    'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    '--scopes',
+    'audit:read',
+  ]),
+  enrolled(['owner', 'associations', 'revoke'], () => [
+    '--association',
+    'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
   enrolled(['messaging', 'telegram', 'connect']),
   enrolled(['messaging', 'telegram', 'decisions'], () => ['--mode', 'notify']),
   enrolled(['messaging', 'telegram', 'token', 'replace']),
@@ -668,6 +689,7 @@ it('retains Doctor support guidance when a terminal fails to enter raw mode', as
 const descriptors: ReadonlyMap<number, string> = new Map([
   [unlockDescriptor, unlockPassphrase],
   [codeDescriptor, 'table-recovery-code'],
+  [ownerCodeDescriptor, '0123-4567-89AB-CDEF-GHJK'],
 ]);
 
 const withChannel = (command: LoginCommand, channel: 'stdin' | 'descriptor'): readonly string[] => {

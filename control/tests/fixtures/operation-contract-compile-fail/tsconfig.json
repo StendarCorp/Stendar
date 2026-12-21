@@ -4,5 +4,9 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["grant-without-reversal.ts", "grant-with-no-reversals.ts"]
+  "include": [
+    "grant-without-reversal.ts",
+    "grant-with-no-reversals.ts",
+    "result-outcome-kind-keys.ts"
+  ]
 }

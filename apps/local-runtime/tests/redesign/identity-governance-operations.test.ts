@@ -65,6 +65,10 @@ import {
 } from '../../src/composition/identity-governance-operations.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+} from '../../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -220,6 +224,7 @@ const withSurface = async <A>(
               access,
               human: { id: humanId('human-1'), displayName: 'Avery', createdAt: issuedAt },
             });
+            recordFixtureOwner(context, { access, ownerId: humanId('human-1') });
           }),
         );
         const admission = yield* acquireAuthenticationAdmissionController();
@@ -239,6 +244,7 @@ const withSurface = async <A>(
           runtimeInstanceId: runtime,
           admissionEpoch: { epoch: 1, instanceId: runtime },
           now: () => new Date(wallClockMilliseconds).toISOString(),
+          grantAuthorization: ownerDecidesEveryGrant,
           prepareEvidenceSigningLineage: async () => ({
             keyId: 'a'.repeat(64),
             purpose: 'evidence-signing' as const,

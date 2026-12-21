@@ -12,6 +12,8 @@ import {
   AUTHENTICATOR_RECOVERY_OPERATION,
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
   DECISION_CHALLENGE_BEGIN_METHOD,
+  OWNER_SELECT_METHOD,
+  type OwnerSelectionSecret,
 } from '@stendar/control/identity';
 import {
   ROUTE_REPLACE_OPERATION,
@@ -87,7 +89,7 @@ import {
   type LostAnswerAdvice,
   type LostCreate,
 } from './outcome-unknown.js';
-import { readValidatedStoredHumanId } from './enrolled-human.js';
+import { readValidatedStoredHumanId, rememberSelectedOwner } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
 import { unreadableProfileRecordText, type AgentCredentialName } from '@stendar/control/lifecycle';
 import {
@@ -101,6 +103,7 @@ import {
   refusedSystemCommand,
 } from './system-install.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
+import { readOwnerSelectionProof, selectOwner } from './owner-select.js';
 import {
   answersLiveness,
   reportRecordedDaemonRun,
@@ -112,9 +115,9 @@ import {
   stopRecordedDaemon,
   unlockRecordedDaemon,
   type StartLockReleaseFailed,
-  type RunStateAfterRelock,
   type StartLockUnavailable,
 } from './daemon-launch.js';
+import { unlockFailedStopped } from './unlock-failure.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
 import { describeMountRefusal, hostFactsOf, windowsMountedLocations } from './host-platform.js';
@@ -251,6 +254,12 @@ import {
   runApprovalSettingsCommand,
   type ApprovalSettingsCommand,
 } from './curated-approval-settings.js';
+import {
+  isOwnerAssociationsCommand,
+  registerOwnerAssociationsCommands,
+  runOwnerAssociationsCommand,
+  type OwnerAssociationsCommand,
+} from './curated-owner-associations.js';
 import {
   cardApprovalsOnCommand,
   cardApprovalsViewOf,
@@ -406,6 +415,7 @@ export type CuratedCommand =
   | ProposalsCommand
   | EmergencyCommand
   | ApprovalSettingsCommand
+  | OwnerAssociationsCommand
   | AgentCardApprovalsCommand
   | StandingAuthorizationsCommand
   | PolicyCommand
@@ -458,6 +468,7 @@ export const connectCuratedRuntime = (
   secretFd: number | undefined,
   automation: boolean,
   gate: MarkerGate,
+  namedMember?: string,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
@@ -465,10 +476,10 @@ export const connectCuratedRuntime = (
       return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
     }
     const stored = readValidatedStoredHumanId(endpoint);
-    if (stored.kind !== 'present' || stored.record.humanId === undefined) {
+    const humanId = namedMember ?? (stored.kind === 'present' ? stored.record.humanId : undefined);
+    if (humanId === undefined) {
       return yield* Effect.fail(new CuratedLoginRejected('enrolled human unavailable'));
     }
-    const humanId = stored.record.humanId;
     const challenge = yield* beginHumanAuthentication({
       endpoint,
       key,
@@ -916,6 +927,8 @@ const reportCuratedFailure = (runtime: IntegrationRuntime, cause: Cause.Cause<un
       });
 };
 
+const ownerSelectionCheck: LostAnswerAdvice = { kind: 'check-state', check: 'stendar doctor' };
+
 const lostRecoveryCheck = (input: {
   readonly human: string;
   readonly attemptId: string;
@@ -955,23 +968,6 @@ const runningUnlocked =
 
 const unlockFailedRelocked =
   'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
-
-const unlockFailedStopped = (
-  failed: {
-    readonly relockDetail: string;
-    readonly nothingRuns: boolean;
-  } & RunStateAfterRelock,
-): string => {
-  const failure = `The daemon did not unlock, and it did not start locked again: ${failed.relockDetail}`;
-  if (failed.nothingRuns) {
-    return `${failure}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`;
-  }
-  const checked =
-    failed.runState === 'unknown'
-      ? `checking for one failed: ${failed.runStateDetail}`
-      : `run state: ${failed.runState}`;
-  return `${failure}\nStendar could not confirm that no daemon process runs (${checked}). Run \`stendar doctor\` for the next step.`;
-};
 
 const unlockNotResponding =
   'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
@@ -1539,6 +1535,136 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       );
     });
   registerAuditCommands(program, bind, () => auditExportDirectoryOf(runtime));
+  const owner = program.command('owner').description('Manage the installation owner');
+  registerOwnerAssociationsCommands(owner, bind);
+  owner
+    .command('select')
+    .description(
+      "Make yourself the owner of an installation whose owner is unresolved, with a fresh login and one of your recovery codes, or with the daemon's selection proof when you have no unused codes",
+    )
+    .option('--code-fd <fd>')
+    .option('--state-proof')
+    .option('--member <id>')
+    .option('--secret-fd <fd>')
+    .addOption(automationOption())
+    .action(async (options) => {
+      const source = record(options) ?? {};
+      const secretText = text(source.secretFd);
+      const secretFd = descriptor(secretText);
+      if (secretText !== undefined && secretFd === undefined) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          '--secret-fd must be a file descriptor number.',
+        );
+        return;
+      }
+      const codeFd = descriptor(text(source.codeFd));
+      const useStateProof = source.stateProof === true;
+      if ((codeFd === undefined) === !useStateProof) {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.rejection,
+          "Owner selection reads one of your recovery codes from --code-fd, or the daemon's selection proof with --state-proof. Give exactly one.",
+        );
+        return;
+      }
+      let secret: OwnerSelectionSecret;
+      if (codeFd === undefined) {
+        const proof = readOwnerSelectionProof({
+          platform: runtime.platform,
+          env: runtime.env,
+        });
+        if (proof.kind !== 'read') {
+          reportCommandFailure(runtime, integrationExitCodes.rejection, proof.detail);
+          return;
+        }
+        secret = { kind: 'state-proof', proof: proof.proof };
+      } else {
+        const codeBuffer = runtime.readFileDescriptor({
+          fd: codeFd,
+          limit: 256,
+        });
+        const code = canonicalRecoveryCode(codeBuffer.toString('utf8').trim());
+        codeBuffer.fill(0);
+        if (code === undefined) {
+          reportCommandFailure(
+            runtime,
+            integrationExitCodes.rejection,
+            'The recovery code is not in the form `stendar recovery-codes` shows.',
+          );
+          return;
+        }
+        secret = { kind: 'recovery-code', code };
+      }
+      await runCurated(
+        withProcessSessionKey((key) =>
+          Effect.gen(function* () {
+            const connection = yield* connectCuratedRuntime(
+              runtime,
+              key,
+              secretFd,
+              automationRequested(options),
+              markerGate(),
+              text(source.member),
+            );
+            const endpoint = locateInstallationEndpoint({
+              platform: runtime.platform,
+              env: runtime.env,
+            });
+            if (endpoint.kind !== 'located') {
+              return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
+            }
+            return yield* selectOwner(runtime, {
+              session: connection.session,
+              sessionProof: connection.sessionProof,
+              secret,
+              rememberOwner: (ownerId) => rememberSelectedOwner(endpoint, ownerId),
+              ceremony: async (body) => {
+                const sent = beginChange({ operationId: OWNER_SELECT_METHOD }, ({ unknown }) => {
+                  reportOutcomeUnknownFailure(runtime, {
+                    requestId: generatedRequestId(),
+                    unknown,
+                    advice: ownerSelectionCheck,
+                  });
+                });
+                return (
+                  await openInstallationClient(
+                    endpoint,
+                    humanSessionCredential({
+                      key,
+                      runtimeInstanceId: connection.session.runtimeInstanceId,
+                      sessionId: connection.session.sessionId,
+                      method: body.method,
+                      body,
+                      requestId: `owner-select-envelope-${randomBytes(12).toString('hex')}`,
+                    }),
+                  )
+                    .ceremony(body)
+                    .catch((cause: unknown) => {
+                      throw sent.lostAfter(cause) ?? cause;
+                    })
+                    .finally(() => sent.answered())
+                ).payload;
+              },
+            }).pipe(
+              Effect.catchIf(
+                (cause): cause is InvocationOutcomeUnknown =>
+                  cause instanceof InvocationOutcomeUnknown,
+                (unknown) =>
+                  Effect.sync(() =>
+                    reportOutcomeUnknownFailure(runtime, {
+                      requestId: generatedRequestId(),
+                      unknown,
+                      advice: ownerSelectionCheck,
+                    }),
+                  ),
+              ),
+            );
+          }).pipe(Effect.scoped),
+        ),
+      );
+    });
   const humanLogin: DoctorLogin = (key, secretFd, automation) =>
     connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
   registerDoctorCommand(program, runtime, (key, secretFd, automation) =>
@@ -1688,6 +1814,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             confirm: false,
             automation: false,
           }),
+          ...(runtime.spawnRelockedDaemon === undefined
+            ? {}
+            : { dependencies: { spawnLockedDaemon: runtime.spawnRelockedDaemon } }),
         }),
       );
       switch (result.kind) {
@@ -2584,6 +2713,9 @@ const run = (
   if (isApprovalSettingsCommand(command)) {
     return runApprovalSettingsCommand(command, runtime, connection);
   }
+  if (isOwnerAssociationsCommand(command)) {
+    return runOwnerAssociationsCommand(command, runtime, connection);
+  }
   if (isAgentCardApprovalsCommand(command)) {
     return runAgentCardApprovalsCommand(command, runtime, connection);
   }
@@ -2696,6 +2828,10 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
       return checkState(['stendar', 'approval-settings', 'show']);
     case 'card-cap-set':
       return checkState(['stendar', 'approval-settings', 'card-cap', 'show']);
+    case 'owner-associations-add':
+    case 'owner-associations-restrict':
+    case 'owner-associations-revoke':
+      return checkState(['stendar', 'owner', 'associations', 'list']);
     case 'agent-card-approvals-set':
       return checkState(['stendar', 'credential', 'list']);
     case 'standing-authorizations-revoke':
@@ -2722,6 +2858,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'actions-show':
     case 'approval-settings-show':
     case 'card-cap-show':
+    case 'owner-associations-list':
     case 'recovery-codes-show':
     case 'audit-read':
     case 'audit-verify':

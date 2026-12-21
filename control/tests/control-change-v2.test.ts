@@ -75,6 +75,11 @@ import { observeTrustedTime } from '@stendar/control/lifecycle';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+  ownerGrant,
+} from './support/owner-decision.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -228,6 +233,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               .execute(
                 "INSERT INTO stendar_identity_memberships (workspace_id, human_id) VALUES ('default', 'human-1')",
               );
+            recordFixtureOwner(context, { access, ownerId: humanId('human-1') });
           }),
         );
         yield* Effect.promise(applyV2Definitions);
@@ -504,6 +510,7 @@ const decide = async (
   return (owner: ReturnType<typeof decisionOwner>) =>
     Effect.runPromise(
       owner.decide({
+        grant: ownerGrant('human-1', 'fixture.grant'),
         principal: harness.principal,
         requestId: request.id,
         sessionId: harness.session.sessionId,
@@ -994,6 +1001,7 @@ describe('control-change decisions', () => {
 describe('authority.control-change.create contract', () => {
   const composition = (harness: Harness, acceptanceAppliers?: ControlChangeAcceptanceAppliers) =>
     makeAuthorityOperationComposition({
+      grantAuthorization: ownerDecidesEveryGrant,
       controlChanges: m3Owner(harness),
       decisions: decisionOwner(
         harness,
