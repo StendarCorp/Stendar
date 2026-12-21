@@ -372,6 +372,8 @@ async function observe(facts: HandoffFacts) {
         : handoffRecord(facts, repo, pullRequest, openedAt);
   facts.decision = decision;
   if (recordId !== undefined) facts.decisionRun = recordId;
+  if (handoff && decision.verdict === 'hold')
+    throw new DecisionRefusal('hold', 'Review is on hold');
   if (handoff) expectedRun(pullRequest, recordId);
   const live = handoff ? comparisonOf(repo, pullRequest, pull) : undefined;
   const { base, head, verdict } = decision;

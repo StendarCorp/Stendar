@@ -212,7 +212,11 @@ export class ExceptionExpired extends Error {}
 
 export function requireUnexpired(authorization: EmergencyAuthorization, now: EvidenceTime) {
   const issued = utcInstant(authorization.issuedAt);
-  if (!(issued <= now && now < issued + emergencyLifetime))
+  if (!(issued <= now))
+    throw new UnavailableEvidence(
+      `The emergency exception from run ${authorization.run} was issued at ${authorization.issuedAt}, after this check read the clock at ${new Date(now).toISOString()}, so its time cannot be confirmed`,
+    );
+  if (!(now < issued + emergencyLifetime))
     throw new ExceptionExpired(
       `The emergency exception from run ${authorization.run} expired at ${authorization.expiresAt}, four hours after it was issued`,
     );
