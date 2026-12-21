@@ -1,3 +1,4 @@
+import { ownerGrant } from './support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -542,6 +543,7 @@ const changeSettings = async (
   await options.afterSigning?.(harness);
   return run(
     harness.channels.changeDecisionSettings({
+      grant: ownerGrant('human-1', 'fixture.grant'),
       humanId: enrolledHuman,
       sessionId: harness.session.sessionId,
       operation,

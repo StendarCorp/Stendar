@@ -1,3 +1,4 @@
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { createHash } from 'node:crypto';
 import { Cause, Clock, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -1685,6 +1686,7 @@ describe('messaging deliveries after a token replace', () => {
       expect(
         await run(
           harness.channels.replaceCredential({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId(enrolledHuman),
             channelId: harness.channelId,
             botToken: `7000001:AAH${'n'.repeat(32)}`,
@@ -1725,6 +1727,7 @@ describe('messaging delivery failures that land after the channel changed', () =
       const action = await harness.propose('proposal-1');
       await run(
         harness.channels.replaceCredential({
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: humanId(enrolledHuman),
           channelId: harness.channelId,
           botToken: `7000001:AAH${'n'.repeat(32)}`,

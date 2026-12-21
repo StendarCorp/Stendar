@@ -1,3 +1,4 @@
+import { requireGrantEvidence } from '@stendar/control/contracts';
 import {
   ENROLLMENT_REQUEST_CREATE_OPERATION,
   ENROLLMENT_REQUEST_READ_OPERATION,
@@ -446,10 +447,14 @@ export const createEnrollmentRequestOperations = (dependencies: {
 
   const claim = defineOperation({
     contract: enrollmentRequestClaimContract,
-    handler: async (input, context) => {
+    handler: async (input, context, grant) => {
       const command = durable(ENROLLMENT_REQUEST_CLAIM_OPERATION, input, humanOf(context));
       const result = await Effect.runPromise(
-        claims.claim({ ...command, requestId: input.requestId }),
+        claims.claim({
+          ...command,
+          requestId: input.requestId,
+          grant: requireGrantEvidence(grant),
+        }),
       );
       if (result.kind === 'rejected') return { kind: 'rejected' as const, reason: result.reason };
       const current = await Effect.runPromise(

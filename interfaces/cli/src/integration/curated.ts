@@ -13,6 +13,7 @@ import {
   AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
   DECISION_CHALLENGE_BEGIN_METHOD,
   OWNER_SELECT_METHOD,
+  type OwnerSelectionSecret,
 } from '@stendar/control/identity';
 import {
   ROUTE_REPLACE_OPERATION,
@@ -102,7 +103,7 @@ import {
   refusedSystemCommand,
 } from './system-install.js';
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
-import { selectOwner } from './owner-select.js';
+import { readOwnerSelectionProof, selectOwner } from './owner-select.js';
 import {
   answersLiveness,
   reportRecordedDaemonRun,
@@ -253,6 +254,12 @@ import {
   runApprovalSettingsCommand,
   type ApprovalSettingsCommand,
 } from './curated-approval-settings.js';
+import {
+  isOwnerAssociationsCommand,
+  registerOwnerAssociationsCommands,
+  runOwnerAssociationsCommand,
+  type OwnerAssociationsCommand,
+} from './curated-owner-associations.js';
 import {
   cardApprovalsOnCommand,
   cardApprovalsViewOf,
@@ -408,6 +415,7 @@ export type CuratedCommand =
   | ProposalsCommand
   | EmergencyCommand
   | ApprovalSettingsCommand
+  | OwnerAssociationsCommand
   | AgentCardApprovalsCommand
   | StandingAuthorizationsCommand
   | PolicyCommand
@@ -1544,14 +1552,15 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       );
     });
   registerAuditCommands(program, bind, () => auditExportDirectoryOf(runtime));
-  program
-    .command('owner')
-    .description('Manage the installation owner')
+  const owner = program.command('owner').description('Manage the installation owner');
+  registerOwnerAssociationsCommands(owner, bind);
+  owner
     .command('select')
     .description(
-      'Make yourself the owner of an installation whose owner is unresolved, with a fresh login and one of your recovery codes',
+      "Make yourself the owner of an installation whose owner is unresolved, with a fresh login and one of your recovery codes, or with the daemon's selection proof when you have no unused codes",
     )
     .option('--code-fd <fd>')
+    .option('--state-proof')
     .option('--member <id>')
     .option('--secret-fd <fd>')
     .addOption(automationOption())
@@ -1568,24 +1577,42 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         return;
       }
       const codeFd = descriptor(text(source.codeFd));
-      if (codeFd === undefined) {
+      const useStateProof = source.stateProof === true;
+      if ((codeFd === undefined) === !useStateProof) {
         reportCommandFailure(
           runtime,
           integrationExitCodes.rejection,
-          'Owner selection reads one of your recovery codes from --code-fd.',
+          "Owner selection reads one of your recovery codes from --code-fd, or the daemon's selection proof with --state-proof. Give exactly one.",
         );
         return;
       }
-      const codeBuffer = runtime.readFileDescriptor({ fd: codeFd, limit: 256 });
-      const code = canonicalRecoveryCode(codeBuffer.toString('utf8').trim());
-      codeBuffer.fill(0);
-      if (code === undefined) {
-        reportCommandFailure(
-          runtime,
-          integrationExitCodes.rejection,
-          'The recovery code is not in the form `stendar recovery-codes` shows.',
-        );
-        return;
+      let secret: OwnerSelectionSecret;
+      if (codeFd === undefined) {
+        const proof = readOwnerSelectionProof({
+          platform: runtime.platform,
+          env: runtime.env,
+        });
+        if (proof.kind !== 'read') {
+          reportCommandFailure(runtime, integrationExitCodes.rejection, proof.detail);
+          return;
+        }
+        secret = { kind: 'state-proof', proof: proof.proof };
+      } else {
+        const codeBuffer = runtime.readFileDescriptor({
+          fd: codeFd,
+          limit: 256,
+        });
+        const code = canonicalRecoveryCode(codeBuffer.toString('utf8').trim());
+        codeBuffer.fill(0);
+        if (code === undefined) {
+          reportCommandFailure(
+            runtime,
+            integrationExitCodes.rejection,
+            'The recovery code is not in the form `stendar recovery-codes` shows.',
+          );
+          return;
+        }
+        secret = { kind: 'recovery-code', code };
       }
       await runCurated(
         withProcessSessionKey((key) =>
@@ -1608,7 +1635,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             return yield* selectOwner(runtime, {
               session: connection.session,
               sessionProof: connection.sessionProof,
-              code,
+              secret,
               rememberOwner: (ownerId) => rememberSelectedOwner(endpoint, ownerId),
               ceremony: async (body) => {
                 const sent = beginChange({ operationId: OWNER_SELECT_METHOD }, ({ unknown }) => {
@@ -2700,6 +2727,9 @@ const run = (
   if (isApprovalSettingsCommand(command)) {
     return runApprovalSettingsCommand(command, runtime, connection);
   }
+  if (isOwnerAssociationsCommand(command)) {
+    return runOwnerAssociationsCommand(command, runtime, connection);
+  }
   if (isAgentCardApprovalsCommand(command)) {
     return runAgentCardApprovalsCommand(command, runtime, connection);
   }
@@ -2812,6 +2842,10 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
       return checkState(['stendar', 'approval-settings', 'show']);
     case 'card-cap-set':
       return checkState(['stendar', 'approval-settings', 'card-cap', 'show']);
+    case 'owner-associations-add':
+    case 'owner-associations-restrict':
+    case 'owner-associations-revoke':
+      return checkState(['stendar', 'owner', 'associations', 'list']);
     case 'agent-card-approvals-set':
       return checkState(['stendar', 'credential', 'list']);
     case 'standing-authorizations-revoke':
@@ -2838,6 +2872,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'actions-show':
     case 'approval-settings-show':
     case 'card-cap-show':
+    case 'owner-associations-list':
     case 'recovery-codes-show':
     case 'audit-read':
     case 'audit-verify':

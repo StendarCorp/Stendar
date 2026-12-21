@@ -72,6 +72,7 @@ const productionAdmissionDispatcher = makeAuthenticatedOperationDispatcher({
   registry,
   disclosureProfiles: { 'fixture.account.summary': (output: unknown) => output },
   grantAuthorization: async () => ({ kind: 'refused', reason: 'no grant operations' }),
+  ownerRepresentation: async () => null,
 });
 
 const accountRead = (): OperationReference => {
@@ -337,6 +338,7 @@ const durableRecordFixture = (
     registry: recoverableRegistry,
     disclosureProfiles: recoveryDisclosure,
     grantAuthorization: async () => ({ kind: 'refused', reason: 'no grant operations' }),
+    ownerRepresentation: async () => null,
   }),
 ) => {
   const reached: string[] = [];
