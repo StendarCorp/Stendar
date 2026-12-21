@@ -1432,7 +1432,7 @@ describe('outcome recording transition', () => {
     });
   });
 
-  it('a later fill that only raises notional on a cancelled action whose usage count is already 1 adds that notional and no further rolling count', async () => {
+  it('a later fill that only raises notional on a cancelled action whose usage count is already 1 adds that notional and no further rolling count, and a replay of either fill charges nothing again', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await prepareWorld(harness);
       const grant = await createGrant(harness, '20');
@@ -1458,8 +1458,20 @@ describe('outcome recording transition', () => {
         harness,
         outcomeInput(late, fence, [fill(4, 'v-count-f2', '1', '1', '0.01', 'v-count')]),
       );
+      const cancelled = await actionRow(harness, late.action.record.id);
+      const replays = [
+        await commitOutcome(
+          harness,
+          outcomeInput(late, fence, [fill(3, 'v-count-f1', '2', '1', '0.01', 'v-count')]),
+        ),
+        await commitOutcome(
+          harness,
+          outcomeInput(late, fence, [fill(4, 'v-count-f2', '1', '1', '0.01', 'v-count')]),
+        ),
+      ];
 
       expect(result.kind).toBe('unchanged');
+      expect(replays.map((replay) => replay.kind)).toEqual(['unchanged', 'unchanged']);
       expect(await usageRows(harness, late.action.record.id)).toEqual([
         {
           capacity_kind: 'standing_authorization',
@@ -1476,7 +1488,14 @@ describe('outcome recording transition', () => {
           source: 'contradiction',
         },
       ]);
-      expect(await standingWindowCount(harness, grant)).toBe(1);
+      expect(await standingWindow(harness, grant)).toMatchObject({ notional: '3.02', count: 1 });
+      expect(await actionRow(harness, late.action.record.id)).toEqual(cancelled);
+      expect(cancelled).toMatchObject({ state: 'cancelled' });
+      expect(
+        (await reservationRows(harness, late.action.record.id)).filter(
+          (row) => row.status === 'active',
+        ),
+      ).toEqual([]);
     });
   });
 

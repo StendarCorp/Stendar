@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { daemonLogs } from './daemon-logs.js';
 import {
   ExecutionUncertain,
+  attemptId,
   type ActionCoverage,
   type ActionScopedAccess,
   type EffectExecutionPort,
@@ -20,11 +21,18 @@ import {
   appendOutcomeEvidence,
   createActionRecord,
   recordCancellationRequest,
+  transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/standing-authorizations';
 import { applyAcceptedStandingAuthorization } from '@stendar/control/authority/standing-authorizations/assembly';
-import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
+import {
+  ControlChangeProposalV2Schema,
+  controlChangeDisclosureDigest,
+  controlChangeRequestId,
+  controlChangeRevisionDigest,
+} from '@stendar/control/authority/control-changes';
+import { applyAcceptedPolicyChange } from '@stendar/control/authority/policy/assembly';
 import { BOOKS_PERSISTENCE_DEFINITIONS } from '@stendar/control/books/assembly';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { makeActionWorker } from '@stendar/control/coordination/action-worker';
@@ -41,6 +49,7 @@ import {
   type InFlightPortCalls,
 } from '@stendar/control/coordination/outcome-recording';
 import { makeRestartHoldPrograms } from '@stendar/control/coordination/owner-programs';
+import { makeRestartClassification } from '@stendar/control/coordination/restart-classification';
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import type { ExpiryResult } from '@stendar/control/coordination/expiry';
 import {
@@ -876,6 +885,105 @@ const twoExecutingInOrder = async (world: World) => {
   return { first, second };
 };
 
+const acceptVenueBudget = (harness: FinancialHarness) =>
+  harness.write((context) => {
+    const proposal = ControlChangeProposalV2Schema.parse({
+      kind: 'change_policy',
+      expectedRevision: 1,
+      document: {
+        defaultDecision: 'approval_required',
+        rules: [
+          {
+            kind: 'rolling_budget',
+            name: 'venue-budget',
+            match: {
+              effectTypes: { kind: 'any' },
+              accounts: { kind: 'list', values: ['venue-account-1'] },
+              instruments: { kind: 'any' },
+              sides: { kind: 'any' },
+              executionPostures: { kind: 'any' },
+            },
+            windowMilliseconds: day,
+            maximumNotional: '1000',
+            onExceed: 'approval_required',
+          },
+        ],
+      },
+    });
+    if (proposal.kind !== 'change_policy') throw new Error('expected a policy change proposal');
+    applyAcceptedPolicyChange(context, {
+      appendAudit: () => undefined,
+      access: harness.access,
+      humanId: enrolledHuman,
+      recordedAt: iso(financialStart),
+      request: {
+        id: controlChangeRequestId(`ccr_${'7'.repeat(32)}`),
+        requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
+        workspaceId: 'default',
+        category: 'policy',
+        proposal,
+        revisionDigest: controlChangeRevisionDigest(proposal),
+        disclosureDigest: controlChangeDisclosureDigest(proposal),
+        expiresAt: iso(financialStart + 900_000),
+        state: 'accepted',
+        pendingReason: null,
+        decisionEpoch: 1,
+        recordVersion: 2,
+        callerRequestId: 'caller-policy-budget',
+        assignment: null,
+      },
+    });
+  });
+
+const recordTerminalApproval = (harness: FinancialHarness, pending: ActionRow) =>
+  harness.write((context) =>
+    transitionAction(context, {
+      access: harness.access,
+      actionId: pending.record.id,
+      expectedVersion: pending.record.version,
+      next: {
+        state: 'scheduled',
+        terminalCause: null,
+        pendingReason: null,
+        approvalValidity: { kind: 'expires', validUntil: iso(financialStart + 600_000) },
+        pinnedPolicyRevision: null,
+      },
+      recordedAt: iso(financialStart),
+    }),
+  );
+
+const restartedRuntime = async (world: World) => {
+  const fence = await world.harness.write((context) => ({
+    admissionEpoch: commitAdmissionEpoch(context, {
+      access: lifecycleAccess(world.harness),
+      instanceId: 'worker-instance-2',
+      recordedAt: iso(financialStart),
+    }).epoch,
+    executionGeneration: advanceExecutionGeneration(context, {
+      access: lifecycleAccess(world.harness),
+      ownerId: runtimeInstanceId('worker-instance-2'),
+      recordedAt: iso(financialStart),
+    }),
+  }));
+  const classified = await Effect.runPromise(
+    makeRestartClassification(dependencies(world.harness)).classifyAtStartup({
+      executionGeneration: fence.executionGeneration,
+    }),
+  );
+  return { world: { ...world, fence, inFlight: makeInFlightPortCalls() }, classified };
+};
+
+interface InterruptedEntry {
+  readonly step: readonly [string, ...(string | readonly string[])[]];
+  readonly state: string;
+  readonly budget: string;
+}
+
+const interruptedWalk = JSON.parse(
+  readFileSync(new URL('../../../../formal/conformance/interrupted.json', import.meta.url), 'utf8'),
+) as { readonly seed: string; readonly walk: readonly InterruptedEntry[] };
+
 afterEach(() => {
   removeFinancialDatabases();
 });
@@ -904,6 +1012,124 @@ describe('reconciliation after a submission attempt', () => {
       expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
       expect(venue.lookups).toEqual([{ bindingId, correlationId: actionId }]);
       expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+    });
+  });
+
+  it(`replays the model's human-approved walk (seed ${interruptedWalk.seed}) that restarts with its submit outstanding: the restarted worker sends nothing, the original attempt is looked up after the restart, an unconfirmed lookup keeps the budget reserved, the six-of-ten terminal fill is charged once, and stale evidence and a second pass change nothing`, async () => {
+    await withWorld(async (initial) => {
+      const { harness, venue } = initial;
+      await acceptVenueBudget(harness);
+      let world = initial;
+      let actionId = '';
+      let pending: ActionRow | undefined;
+      let pass: Fiber.Fiber<unknown, unknown> | undefined;
+      let classified: Awaited<ReturnType<typeof restartedRuntime>>['classified'] | undefined;
+      let inPass = false;
+      const submitted = Effect.runSync(Deferred.make<void>());
+      const observed: string[] = [];
+      const expected: string[] = [];
+      for (const [index, entry] of interruptedWalk.walk.entries()) {
+        const [label, outcome] = entry.step;
+        if (label === 'Propose') {
+          pending = (await exchangeAwaitingApproval(harness, 'caller-interrupted')).action;
+          actionId = pending.record.id;
+        } else if (label === 'Decide') {
+          if (pending === undefined) throw new Error('a decision before the proposal');
+          await recordTerminalApproval(harness, pending);
+        } else if (label === 'Start') {
+          venue.queueSubmit(Effect.andThen(Deferred.succeed(submitted, undefined), Effect.never));
+          pass = Effect.runFork(programs(world).worker.runActionWorkerPass(workerPassInput(world)));
+          inPass = true;
+        } else if (label === 'Submit') {
+          await Effect.runPromise(Deferred.await(submitted));
+        } else if (label === 'Restart') {
+          if (pass === undefined) throw new Error('a restart without a worker pass');
+          await Effect.runPromise(Fiber.interrupt(pass));
+          ({ world, classified } = await restartedRuntime(world));
+          await Effect.runPromise(
+            programs(world).worker.runActionWorkerPass({
+              ...workerPassInput(world),
+              instanceId: 'worker-instance-2',
+            }),
+          );
+          inPass = false;
+        } else if (label === 'Lookup') {
+          const [kind, detail] = outcome as readonly string[];
+          venue.queueLookup(
+            kind === 'not_found'
+              ? { kind: 'not_found', acceptanceClosed: detail === 'closed' }
+              : detail === 'uncertain'
+                ? { kind: 'unavailable' }
+                : {
+                    kind: 'found',
+                    evidence:
+                      detail === 'partially_succeeded'
+                        ? sixOfTenTerminal(actionId)
+                        : reportEvidence(actionId, String(detail), () => 10, 'submit'),
+                  },
+          );
+          await reconcileOnce(world);
+        }
+        if (inPass) continue;
+        const where = `step ${index} ${JSON.stringify(entry.step)}`;
+        observed.push(
+          `${where}: ${String(await actionState(harness, actionId))} budget=${(await reservationStatuses(harness, actionId)).at(-1) ?? 'none'}`,
+        );
+        expected.push(`${where}: ${entry.state} budget=${entry.budget}`);
+      }
+      const original = await submissionAttempts(harness, actionId);
+      const usage = await usageRows(harness, actionId);
+      const recorded = await auditsOf(harness, 'action.outcome.recorded');
+      const [attempt] = original;
+      if (attempt === undefined) throw new Error('the walk recorded no submission attempt');
+
+      const stale = await Effect.runPromise(
+        makeOutcomeRecording({
+          ...dependencies(harness),
+          ports: [venue.port],
+        }).commitOutcome({
+          actionId,
+          attemptId: attemptId(String(attempt.id)),
+          evidence: fullTen(actionId),
+          uncertain: false,
+          executionGeneration: initial.fence.executionGeneration,
+        }),
+      );
+      const repeat = await reconcileOnce(world);
+
+      expect(observed).toEqual(expected);
+      expect(interruptedWalk.walk.map((entry) => entry.step[0])).toEqual(
+        matching.arrayContaining(['Decide', 'Commit', 'Submit', 'Restart', 'Lookup']),
+      );
+      expect(world.fence.executionGeneration).toBeGreaterThan(initial.fence.executionGeneration);
+      expect(classified).toMatchObject({ reconciliationRequired: 1, releasedClaims: 1 });
+      expect(await auditsOf(harness, 'action.restart.reconciliation-required')).toEqual([
+        {
+          scope: 'default',
+          actor_id: 'kernel',
+          evidence: matching.objectContaining({
+            actionId,
+            executionGeneration: world.fence.executionGeneration,
+          }),
+        },
+      ]);
+      expect(original).toHaveLength(1);
+      expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+      expect(venue.lookups).toEqual(
+        interruptedWalk.walk
+          .filter((entry) => entry.step[0] === 'Lookup')
+          .map(() => ({ bindingId, correlationId: actionId })),
+      );
+      expect(await actionState(harness, actionId)).toBe('partially_succeeded');
+      expect(usage).toEqual([
+        { capacity_kind: 'policy_rule', notional: '5.94', count: 1, source: 'outcome' },
+      ]);
+      expect(stale).toEqual({ kind: 'stale_generation' });
+      expect(repeat).toEqual({ lookups: 0, recorded: 0, refused: 0, skipped: 0 });
+      expect(await submissionAttempts(harness, actionId)).toEqual(original);
+      expect(await usageRows(harness, actionId)).toEqual(usage);
+      expect(await auditsOf(harness, 'action.outcome.recorded')).toEqual(recorded);
+      expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
     });
   });
 
