@@ -113,6 +113,18 @@ export function markdownCode(source: string): MarkdownCode[] {
   return code.sort((left, right) => left.line - right.line);
 }
 
+const withoutPositions = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(withoutPositions);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== 'position')
+      .map(([key, item]) => [key, withoutPositions(item)]),
+  );
+};
+
+export const markdownTree = (source: string): unknown => withoutPositions(parse(source));
+
 export interface MarkdownSegment {
   readonly kind: 'text' | 'code';
   readonly value: string;

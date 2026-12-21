@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { Schema } from 'effect';
 
-import { markdownCode, markdownProse } from '../security/markdown.ts';
+import { markdownCode, markdownProse, markdownTree } from '../security/markdown.ts';
+import { compareReviewPlans } from './compare-review-plans.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange, planCheckNames } from './review-plan.ts';
@@ -81,6 +82,13 @@ const findingSchema = Schema.Struct({
 });
 
 const pairSchema = Schema.Struct({ base: text, head: text });
+const readyVerdicts = ['primary-ready', 'both-ready'] as const;
+const decisionSchema = Schema.Struct({
+  run: Schema.Int,
+  verdict: Schema.Literals([...readyVerdicts, 'hold', 'emergency']),
+  head: text,
+  round: Schema.Int,
+});
 const planSchema = Schema.Struct({
   version: Schema.Literal(2),
   base: text,
@@ -137,12 +145,17 @@ const recordSchema = Schema.Struct({
       kind: Schema.Literals(['full', 'follow-up', 'refresh-only']),
       comparison: commitPair,
       refreshOf: Schema.NullOr(text),
+      decision: Schema.NullOr(decisionSchema),
     }),
   ),
   plan: planSchema,
   escalation: Schema.NullOr(Schema.Struct({ reason: text })),
   reviewers: Schema.Array(Schema.Struct({ role: Schema.Literals(roles), session: text })),
-  verification: Schema.Struct({ run: runSchema, fixProof: Schema.NullOr(fixProofSchema) }),
+  verification: Schema.Struct({
+    comparison: pairSchema,
+    run: runSchema,
+    fixProof: Schema.NullOr(fixProofSchema),
+  }),
   queue: Schema.NullOr(Schema.Struct({ candidate: text, queueBase: text, run: runSchema })),
   findings: Schema.Array(findingSchema),
   demonstrations: Schema.Array(demonstrationSchema),
@@ -294,6 +307,15 @@ function checkResult(
             : 'stale comparison: the reversal was not run on the current head',
         ),
       );
+    const corrected = demonstration.correctedResult;
+    if (
+      faulty.kind === 'reversal' &&
+      corrected.status === 'observed' &&
+      corrected.run.commit !== result.run.commit
+    )
+      problems.push(
+        at('stale comparison: the reversal was not run on the commit of the corrected result'),
+      );
     demonstration.expected.forEach((claim, index) => {
       if (!result.message.includes(claim.failure))
         problems.push({
@@ -375,6 +397,26 @@ function checkDemonstration(record: ReviewRecord, demonstration: Demonstration):
     ...checkResult(record, demonstration, 'faultyResult'),
     ...checkResult(record, demonstration, 'correctedResult'),
   ];
+}
+
+function checkObservations(record: ReviewRecord): Problem[] {
+  const observations = new Map<string, Demonstration[]>();
+  for (const demonstration of record.demonstrations) {
+    const key = JSON.stringify([demonstration.faulty, demonstration.assertion]);
+    observations.set(key, [...(observations.get(key) ?? []), demonstration]);
+  }
+  return [...observations.values()].flatMap((group) => {
+    const findings = new Set(group.flatMap((item) => item.expected.map((claim) => claim.finding)));
+    if (group.length < 2 || findings.size < 2) return [];
+    return group
+      .filter((item) => !judgmentComplete(item.judgment))
+      .map((item) => ({
+        demonstration: item.id,
+        field: 'judgment',
+        problem:
+          'records the same observation as another demonstration for another finding: record why it proves each, who checked it and how',
+      }));
+  });
 }
 
 function checkRun(run: Run, field: string): Problem[] {
@@ -478,14 +520,31 @@ function checkAssignments(record: ReviewRecord): Problem[] {
     const field = `assignments[${index}]`;
     const { base, head, mergeBase } = entry.comparison;
     if (![base, head, mergeBase].every(isSha)) at(`${field}.comparison`, 'expected full commits');
-    const earlierHeads = record.assignments.slice(0, index).map((item) => item.comparison.head);
-    if (
-      entry.kind === 'refresh-only' &&
-      !(entry.refreshOf && earlierHeads.includes(entry.refreshOf))
-    )
-      at(`${field}.refreshOf`, 'name the earlier head this refresh carries');
-    if (entry.kind !== 'refresh-only' && entry.refreshOf !== null)
-      at(`${field}.refreshOf`, 'only a refresh-only assignment refreshes an earlier head');
+    const previous = record.assignments[index - 1];
+    if (entry.kind !== 'refresh-only') {
+      if (entry.refreshOf !== null)
+        at(`${field}.refreshOf`, 'only a refresh-only assignment refreshes an earlier head');
+      if (entry.decision !== null)
+        at(`${field}.decision`, 'only a refresh-only assignment carries a review decision');
+      return;
+    }
+    if (!previous || entry.refreshOf !== previous.comparison.head)
+      at(`${field}.refreshOf`, 'name the head of the latest review, which this refresh carries');
+    const { decision } = entry;
+    if (decision === null) {
+      at(`${field}.decision`, 'record the latest review decision this refresh carries');
+      return;
+    }
+    if (decision.run <= 0) at(`${field}.decision.run`, 'expected the review decision run');
+    if (!(readyVerdicts as readonly string[]).includes(decision.verdict))
+      at(`${field}.decision`, 'the latest review decision is not ready: assign a counted round');
+    if (decision.head !== entry.refreshOf)
+      at(
+        `${field}.decision`,
+        'the latest review decision covers another head: assign a counted round',
+      );
+    if (decision.round !== countedRound(record, index))
+      at(`${field}.decision`, 'the latest review decision is for another round');
   });
   if (countedRound(record) > maxCountedRounds)
     at('assignments', 'more than three counted rounds: escalate instead of assigning another');
@@ -503,6 +562,12 @@ function checkAssignments(record: ReviewRecord): Problem[] {
   if (blank(record.scope)) at('scope', 'record the approved scope');
   problems.push(...checkReviewers(record));
   problems.push(...checkRun(record.verification.run, 'verification.run'));
+  const verified = record.verification.comparison;
+  if (comparison && (verified.base !== comparison.base || verified.head !== comparison.head))
+    at(
+      'verification.comparison',
+      'stale comparison: the verifier ran on another base or head than the current comparison',
+    );
   if (comparison && record.verification.run.commit !== comparison.head)
     at('verification.run', 'stale comparison: the verification run is not at the current head');
   const proof = record.verification.fixProof;
@@ -553,6 +618,7 @@ function checkRecord(record: ReviewRecord): Problem[] {
       'demonstrations',
     ),
     ...checkAssignments(record),
+    ...checkObservations(record),
     ...record.findings.flatMap((finding) => checkFinding(record, finding)),
     ...record.demonstrations.flatMap((demonstration) => checkDemonstration(record, demonstration)),
   ];
@@ -658,7 +724,9 @@ function renderAssignment(record: ReviewRecord, role: Role): string {
 const runText = (run: Run) =>
   run.kind === 'actions'
     ? `Actions run ${run.run} attempt ${run.attempt}`
-    : `the operator run at ${run.commit}`;
+    : isSha(run.commit)
+      ? `the operator run at ${run.commit}`
+      : 'the recorded operator run';
 
 function publicSummary(record: ReviewRecord): string {
   const evidence = evidenceOf(record);
@@ -745,6 +813,30 @@ function normalized(body: unknown) {
       demonstrations: byIdOrder(evidence['demonstrations']),
     },
   };
+}
+
+function parsedJson(value: string): unknown {
+  try {
+    return JSON.parse(value) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) return value;
+    throw error;
+  }
+}
+
+function outline(source: string) {
+  const tags: unknown[] = [];
+  const visit = (node: unknown): unknown => {
+    if (Array.isArray(node)) return (node as unknown[]).map(visit);
+    if (!isObject(node)) return node;
+    const copy = Object.fromEntries(Object.entries(node).map(([key, item]) => [key, visit(item)]));
+    if (copy['type'] !== 'code') return copy;
+    tags.push(copy['lang']);
+    return copy['lang'] === blockTag && typeof copy['value'] === 'string'
+      ? { ...copy, value: normalized(parsedJson(copy['value'])) }
+      : copy;
+  };
+  return { tree: visit(markdownTree(source)), tags };
 }
 
 function restoreAction(demonstration: Demonstration, delivered: unknown) {
@@ -879,11 +971,15 @@ function compareCopy(record: ReviewRecord, role: Role, copy: string | undefined)
   const add = (repair: Omit<Repair, 'copy'>) => {
     repairs.push({ copy: role, ...repair });
   };
-  const expectedProse = new Set(paragraphs(renderAssignment(record, role)));
-  const delivered = new Set(parsed.prose.filter(Boolean));
-  if ([...expectedProse].some((line) => !delivered.has(line)))
+  const delivered = outline(copy);
+  if (!isDeepStrictEqual(delivered.tags, [blockTag]))
+    add({ field: 'text', problem: 'differs', action: 'restore the evidence fence and its tag' });
+  const rendered = renderAssignment(record, role);
+  const expectedProse = new Set(paragraphs(rendered));
+  const deliveredProse = new Set(parsed.prose.filter(Boolean));
+  if ([...expectedProse].some((line) => !deliveredProse.has(line)))
     add({ field: 'text', problem: 'missing', action: 'restore the prepared assignment text' });
-  if ([...delivered].some((line) => !expectedProse.has(line)))
+  if ([...deliveredProse].some((line) => !expectedProse.has(line)))
     add({
       field: 'text',
       problem: 'unexpected',
@@ -931,6 +1027,13 @@ function compareCopy(record: ReviewRecord, role: Role, copy: string | undefined)
   compareListed(record, evidence, add);
   if (!repairs.length && !isDeepStrictEqual(normalized(expected), normalized(body)))
     add({ field: 'copy', problem: 'differs', action: 'deliver the prepared assignment unchanged' });
+  if (!repairs.length && !isDeepStrictEqual(delivered.tree, outline(rendered).tree))
+    add({
+      field: 'text',
+      problem: 'differs',
+      action:
+        'deliver the prepared assignment unchanged: its Markdown differs from the prepared one',
+    });
   return repairs;
 }
 
@@ -1021,6 +1124,21 @@ function checkQueue(
     });
   if (!isAncestor(cwd, comparison.base, queueBase))
     problems.push({ field: 'queue.queueBase', problem: 'is behind the current comparison base' });
+  if (problems.length) return problems;
+  const args = ['candidate', cwd, comparison.base, comparison.head, queueBase, candidate];
+  let carried = false;
+  try {
+    const result = compareReviewPlans(args);
+    carried = 'eligible' in result && result.eligible;
+  } catch {
+    carried = false;
+  }
+  if (!carried)
+    problems.push({
+      field: 'queue.candidate',
+      problem:
+        'the protected candidate comparison does not carry the reviewed change to this candidate',
+    });
   return problems;
 }
 
@@ -1101,16 +1219,26 @@ function checkCommits(cwd: string, record: ReviewRecord): Problem[] {
       problems.push({ demonstration: demonstration.id, field, problem });
     const { faulty } = demonstration;
     const faultyCommit = faulty.kind === 'revision' ? faulty.commit : faulty.of;
+    const fetched = (['faultyResult', 'correctedResult'] as const).every((side) => {
+      const result = demonstration[side];
+      return (
+        result.status !== 'observed' ||
+        !missing(`demonstrations.${demonstration.id}.${side}.run`, result.run.commit)
+      );
+    });
     if (!missing(`demonstrations.${demonstration.id}.faulty`, faultyCommit)) {
+      const corrected = demonstration.correctedResult;
       if (!isAncestor(cwd, faultyCommit, head.head))
         at('faulty', 'is not in the history of the current head');
       else if (faulty.kind === 'reversal' && isAncestor(cwd, faultyCommit, head.mergeBase))
         at('faulty', 'the reversed commit is not part of this change');
-    }
-    for (const side of ['faultyResult', 'correctedResult'] as const) {
-      const result = demonstration[side];
-      if (result.status === 'observed')
-        missing(`demonstrations.${demonstration.id}.${side}.run`, result.run.commit);
+      else if (
+        fetched &&
+        corrected.status === 'observed' &&
+        (!isAncestor(cwd, faultyCommit, corrected.run.commit) ||
+          (faulty.kind === 'revision' && faultyCommit === corrected.run.commit))
+      )
+        at('faulty', 'is not in the history of the commit the corrected result ran on');
     }
   }
   missing('verification.run', record.verification.run.commit);

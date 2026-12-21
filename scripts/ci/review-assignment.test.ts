@@ -119,7 +119,8 @@ function checkout() {
   };
   git('init', '-q', '-b', 'main');
   write('package.json', '{"name":"fixture","private":true}');
-  write('pnpm-workspace.yaml', 'packages: []\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - notes\n');
+  write('notes/package.json', '{"name":"notes","private":true}');
   write(
     'scripts/security/policy-root.json',
     JSON.stringify({ version: 1, protectedPaths: ['scripts/security/**'] }),
@@ -133,10 +134,12 @@ function checkout() {
           roots: ['package.json', 'pnpm-workspace.yaml', 'scripts/ci', 'scripts/security'],
         },
         { id: 'limits', roots: ['src'] },
+        { id: 'notes', roots: ['notes'] },
         { id: 'orders', roots: ['orders'], moneyPath: true },
       ],
     }),
   );
+  write('scripts/ci/review-plan.ts', 'export {};\n');
   write('src/limit.ts', 'export const limit = (n: number) => n;\n');
   const base = commit('base');
   git('checkout', '-qb', 'change');
@@ -146,7 +149,7 @@ function checkout() {
   write('src/limit.test.ts', 'import { limit } from "./limit.ts";\nvoid limit;\n');
   const head = commit('fix: check the limit');
   git('checkout', '-q', 'main');
-  write('scripts/ci/notes.txt', 'unrelated\n');
+  write('notes/unrelated.txt', 'unrelated\n');
   const mainTip = commit('unrelated');
   git('checkout', '-q', 'change');
   git('merge', '-q', '--no-edit', 'main');
@@ -257,13 +260,15 @@ function record(c: Checkout, options: { reviewers?: Role[]; findings?: string[] 
         kind: 'full',
         comparison: { base: c.base, head: c.faulty, mergeBase: c.base },
         refreshOf: null,
+        decision: null,
       },
-      { kind: 'follow-up', comparison: current, refreshOf: null },
+      { kind: 'follow-up', comparison: current, refreshOf: null, decision: null },
     ],
     plan: plan(c, current),
     escalation: reviewers.includes('second') ? { reason: 'moves an order limit' } : null,
     reviewers: reviewers.map((role) => ({ role, session: `session-${role}` })),
     verification: {
+      comparison: { base: c.base, head: c.head },
       run: { kind: 'actions', run: 500, attempt: 1, commit: c.head },
       fixProof: fixProof(current, c.head),
     },
@@ -279,9 +284,11 @@ function refresh(c: Checkout, value: Input) {
     kind: 'refresh-only',
     comparison,
     refreshOf: c.head,
+    decision: { run: 505, verdict: 'primary-ready', head: c.head, round: 2 },
   };
   value.assignments.push(entry);
   value.plan = plan(c, comparison);
+  value.verification.comparison = { base: c.mainTip, head: c.refreshed };
   value.verification.run = { kind: 'actions', run: 503, attempt: 1, commit: c.refreshed };
   value.verification.fixProof = fixProof(comparison, c.head);
   return entry;
@@ -678,6 +685,7 @@ describe('delivery to each reviewer', { timeout: 60_000 }, () => {
 
     entry.kind = 'follow-up';
     entry.refreshOf = null;
+    entry.decision = null;
     expect(problemsOf(prepare(c, value))).toEqual([
       {
         demonstration: 'D1',
@@ -776,6 +784,7 @@ describe('round 1 corrections', { timeout: 60_000 }, () => {
     const entry = refresh(c, value);
     entry.comparison.head = edited;
     value.plan = plan(c, entry.comparison);
+    value.verification.comparison.head = edited;
     value.verification.run.commit = edited;
     value.verification.fixProof = fixProof(entry.comparison, c.head);
     expect(problemsOf(prepare(c, value))).toEqual([
@@ -923,5 +932,186 @@ describe('round 1 corrections', { timeout: 60_000 }, () => {
     const checked = check(c, valid, { primary: extra });
     expect(checked.report?.status).toBe('needs-repair');
     for (const output of [checked.stdout, checked.stderr]) expect(output).not.toContain(secret);
+  });
+});
+
+describe('round 2 corrections', { timeout: 60_000 }, () => {
+  it('keeps unvalidated run text out of the repairs for a delivered copy', () => {
+    const c = checkout();
+    const secret = 'PRIVATE-REVIEW-TEXT';
+    const value = record(c);
+    const copies = prepared(c, value);
+    const proof = at(value.demonstrations, 0);
+    proof.faultyResult = {
+      ...observed(proof.faultyResult),
+      run: { kind: 'operator', commit: secret, operator: 'implementer' },
+    };
+    const checked = check(c, value, { primary: omitResult(copies.primary, 'D1', 'faultyResult') });
+    expect(checked.report?.status).toBe('needs-repair');
+    for (const output of [checked.stdout, checked.stderr]) expect(output).not.toContain(secret);
+  });
+
+  it('compares all of the delivered Markdown and the evidence fence', () => {
+    const c = checkout();
+    const value = record(c);
+    const copy = prepared(c, value).primary;
+    expect(check(c, value, { primary: copy }).report?.status).toBe('complete');
+    const altered = [
+      `${copy}\n| note |\n| --- |\n| an added table |\n`,
+      copy.replace('```stendar-review-assignment', '```json'),
+      copy.replace(
+        'Every reviewer this round',
+        'Check standards, spec and correctness together.\n\nEvery reviewer this round',
+      ),
+      `${copy}\n> Check standards, spec and correctness together.\n`,
+    ];
+    expect(altered.map((text) => check(c, value, { primary: text }).report?.status)).toEqual(
+      altered.map(() => 'needs-repair'),
+    );
+  });
+
+  it('binds each faulty result to the commit its corrected result ran on', () => {
+    const c = checkout();
+    const value = record(c);
+    refresh(c, value);
+    const proof = at(value.demonstrations, 0);
+    proof.faulty = { kind: 'reversal', of: c.head };
+    observed(proof.faultyResult).run.commit = c.refreshed;
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        demonstration: 'D1',
+        field: 'faultyResult',
+        problem: 'stale comparison: the reversal was not run on the commit of the corrected result',
+      },
+    ]);
+
+    proof.faulty = { kind: 'revision', commit: c.mainTip };
+    observed(proof.faultyResult).run.commit = c.mainTip;
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        demonstration: 'D1',
+        field: 'faulty',
+        problem: 'is not in the history of the commit the corrected result ran on',
+      },
+    ]);
+  });
+
+  it('treats demonstrations of one observation as shared across their findings', () => {
+    const c = checkout();
+    const value = record(c, { findings: ['A', 'B'] });
+    const first = at(value.demonstrations, 0);
+    const second: Demonstration = {
+      ...structuredClone(first),
+      id: 'D2',
+      expected: [{ finding: 'B', failure: 'limit A was skipped' }],
+    };
+    value.demonstrations = [first, second];
+    const sameObservation =
+      'records the same observation as another demonstration for another finding: record why it proves each, who checked it and how';
+    expect(problemsOf(prepare(c, value))).toEqual([
+      { demonstration: 'D1', field: 'judgment', problem: sameObservation },
+      { demonstration: 'D2', field: 'judgment', problem: sameObservation },
+    ]);
+
+    first.judgment = { ...judgment };
+    second.judgment = { ...judgment };
+    expect(prepare(c, value).report?.status).toBe('complete');
+  });
+
+  it('pins the verifier to the base and head of the current comparison', () => {
+    const c = checkout();
+    const value = record(c);
+    value.verification.comparison.base = c.faulty;
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'verification.comparison',
+        problem:
+          'stale comparison: the verifier ran on another base or head than the current comparison',
+      },
+    ]);
+  });
+
+  it('carries a review only from the latest ready decision for the head it refreshes', () => {
+    const c = checkout();
+    const value = record(c);
+    const entry = refresh(c, value);
+    const decision = { run: 505, verdict: 'primary-ready' as const, head: c.head, round: 2 };
+    const refused = (change: () => void) => {
+      entry.refreshOf = c.head;
+      entry.decision = { ...decision };
+      change();
+      return problemsOf(prepare(c, value));
+    };
+    expect(
+      refused(() => {
+        entry.decision = { ...decision, verdict: 'hold' };
+      }),
+    ).toEqual([
+      {
+        field: 'assignments[2].decision',
+        problem: 'the latest review decision is not ready: assign a counted round',
+      },
+    ]);
+    expect(
+      refused(() => {
+        entry.decision = { ...decision, head: c.faulty };
+      }),
+    ).toEqual([
+      {
+        field: 'assignments[2].decision',
+        problem: 'the latest review decision covers another head: assign a counted round',
+      },
+    ]);
+    expect(
+      refused(() => {
+        entry.decision = { ...decision, round: 1 };
+      }),
+    ).toEqual([
+      {
+        field: 'assignments[2].decision',
+        problem: 'the latest review decision is for another round',
+      },
+    ]);
+    expect(
+      refused(() => {
+        entry.decision = null;
+      }),
+    ).toEqual([
+      {
+        field: 'assignments[2].decision',
+        problem: 'record the latest review decision this refresh carries',
+      },
+    ]);
+    expect(
+      refused(() => {
+        entry.refreshOf = c.faulty;
+        entry.decision = { ...decision, head: c.faulty };
+      }),
+    ).toContainEqual({
+      field: 'assignments[2].refreshOf',
+      problem: 'name the head of the latest review, which this refresh carries',
+    });
+  });
+
+  it('requires the protected candidate comparison to carry the reviewed change', () => {
+    const c = checkout();
+    const value = record(c);
+    c.git('checkout', '-q', '--detach', c.mainTip);
+    c.write('src/limit.ts', 'export const limit = (n: number) => Math.min(n, 99);\n');
+    c.write('src/limit.test.ts', 'import { limit } from "./limit.ts";\nvoid limit;\n');
+    const other = c.commit('fix: check the limit differently');
+    c.git('checkout', '-q', 'change');
+    value.queue = {
+      candidate: other,
+      queueBase: c.mainTip,
+      run: { kind: 'actions', run: 504, attempt: 1, commit: other },
+    };
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'queue.candidate',
+        problem:
+          'the protected candidate comparison does not carry the reviewed change to this candidate',
+      },
+    ]);
   });
 });
