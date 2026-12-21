@@ -45,7 +45,7 @@ const withPullRequest = (changes: Partial<QueueFacts['pullRequest']>): QueueFact
 
 const reasons = (facts: QueueFacts): readonly string[] => {
   const decision = admit(request, facts);
-  return decision.kind === 'refused' ? decision.reasons : [];
+  return decision.kind === 'refused' ? decision.reasons.map(({ reason }) => reason) : [];
 };
 
 describe('merge queue admission', () => {
@@ -199,6 +199,62 @@ describe('merge queue admission', () => {
       });
     },
   );
+
+  it.each([
+    [
+      'its pinned run is still running',
+      { checkRuns: [{ name: 'Pull request checks', appId: actionsApp, conclusion: null }] },
+      'waiting',
+    ],
+    [
+      'its commit status is pending',
+      { statuses: [{ context: 'license/cla', state: 'pending' }] },
+      'waiting',
+    ],
+    [
+      'one run is still running and another failed',
+      {
+        checkRuns: [
+          { name: 'Pull request checks', appId: actionsApp, conclusion: null },
+          { name: 'Pull request checks', appId: actionsApp, conclusion: 'failure' },
+        ],
+      },
+      'blocked',
+    ],
+    [
+      'its status is pending but a check run with its name failed',
+      {
+        statuses: [{ context: 'license/cla', state: 'pending' }],
+        checkRuns: [
+          ...ready.checkRuns,
+          { name: 'license/cla', appId: actionsApp, conclusion: 'failure' },
+        ],
+      },
+      'blocked',
+    ],
+    [
+      'only another app is still running the pinned check',
+      { checkRuns: [{ name: 'Pull request checks', appId: 1, conclusion: null }] },
+      'blocked',
+    ],
+    ['nothing reported the check', { checkRuns: [] }, 'blocked'],
+  ] as const)('says a head can pass by waiting only when %s', (_case, change, kind) => {
+    expect(admit(request, { ...ready, ...change })).toMatchObject({
+      kind: 'refused',
+      reasons: [{ kind }],
+    });
+  });
+
+  it('marks every refusal other than an unfinished check as one that waiting cannot clear', () => {
+    const decision = admit(request, {
+      ...withPullRequest({ draft: true }),
+      checkRuns: [{ name: 'Pull request checks', appId: actionsApp, conclusion: null }],
+    });
+    expect(decision.kind === 'refused' && decision.reasons.map(({ kind }) => kind)).toEqual([
+      'blocked',
+      'waiting',
+    ]);
+  });
 
   it.each([
     ['failed', 'failure'],

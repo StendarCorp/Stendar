@@ -10,7 +10,12 @@ import { enforcementFile } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
 
-function fixture({ overlap = false, fix = false, risk = false } = {}) {
+function fixture({
+  overlap = false,
+  fix = false,
+  risk = false,
+  mode = 'advisory' as 'advisory' | 'enforced',
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'coverage-flow-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
@@ -44,7 +49,7 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
       ],
     }),
   );
-  write(join(repo, enforcementFile), '{"version":1,"mode":"advisory"}\n');
+  write(join(repo, enforcementFile), JSON.stringify({ version: 1, mode }) + '\n');
   git('init', '-q');
   const original = commit('scripts/ci/review-plan.ts', 'planner');
   const guide = risk
@@ -799,6 +804,26 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     'Resolve the reason, verify the review of the current comparison of PR 7, record its actual decision with Observe review coverage, then run this check again.';
   const unreadableNext = (run: string) =>
     `do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision. Run this check again, and if the evidence still cannot be confirmed, check ${run} and the review history by hand before recording anything.`;
+  const modes = ['advisory', 'enforced'] as const;
+  const waitNext = (head: string) =>
+    `wait for the required checks still running at ${head} to finish, then run this check again for that head. The recorded decision still applies to it, so do not record a new decision or review PR 7 again for this.`;
+  const blockedNext =
+    'do not hand off or queue PR 7. Resolve the admission reasons above, then run this check again. They do not show that PR 7 needs a new review decision.';
+  const holdNext =
+    'do not hand off or queue PR 7. Its latest review decision is a hold, which stays in force until the hold is resolved and a new decision replaces it. Resolve the hold, then run this check again.';
+  const otherNext =
+    'do not hand off or queue PR 7. Resolve the reason above, then run this check again. It does not show that PR 7 needs a new review decision.';
+  function expectNoRecordAdvice(result: ReturnType<ReturnType<typeof fixture>['observe']>) {
+    for (const text of [result.summary, result.stdout])
+      for (const advice of ['record its actual decision', 'Record a fresh', 'Record one with'])
+        expect(text).not.toContain(advice);
+  }
+  function setCheck(api: ReturnType<typeof fixture>['api'], head: string, state: string) {
+    api(`commits/${head}/status?per_page=100&page=1`, {
+      total_count: 1,
+      statuses: [{ context: 'ci', state }],
+    });
+  }
   function expectNotReady(
     result: ReturnType<ReturnType<typeof fixture>['observe']>,
     next = `do not hand off or queue PR 7. ${recordNext}`,
@@ -887,13 +912,21 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     );
   });
 
-  it('never treats green CI as a decision when none is recorded', () => {
-    const { observe, publishRuns, base, head } = fixture();
-    publishRuns();
-    expect(expectNotReady(observe('handoff'))).toContain(
-      `No recent review decision from main for PR 7. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand. Repository org/app, PR 7, expected ${base}..${head}, recorded none.`,
-    );
-  });
+  it.each(modes)(
+    'never treats green CI as a decision when none is recorded in %s mode, and asks for one',
+    (mode) => {
+      const { observe, publishRuns, api, base, head } = fixture({ mode });
+      publishRuns();
+      api('actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100', {
+        workflow_runs: [],
+      });
+      expect(expectNotReady(observe('handoff'))).toContain(
+        mode === 'advisory'
+          ? `No recent review decision from main for PR 7. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand. Repository org/app, PR 7, expected ${base}..${head}, recorded none.`
+          : `No review decision is recorded for PR 7. No emergency exception applies either. Repository org/app, PR 7, expected ${base}..${head}, recorded none.`,
+      );
+    },
+  );
 
   it.each([{ conclusion: 'failure' }, { status: 'in_progress', conclusion: null }])(
     'never falls back to an older pass under a newer %o dispatch',
@@ -1016,15 +1049,75 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     );
   });
 
-  it.each([
-    [{ verdict: 'hold' }, 'Review is on hold.'],
-    [{ prRun: 1 }, 'The current PR plan does not cover the requested base and head.'],
-  ])('refuses a recorded %o decision', (change, why) => {
-    const { observe, publish, writeDecision } = fixture();
-    writeDecision(change);
-    publish();
-    expect(expectNotReady(observe('handoff'))).toContain(why);
-  });
+  it.each(modes)(
+    'refuses a decision whose CI run plans another comparison in %s mode, without calling it missing or stale',
+    (mode) => {
+      const { observe, publish, writeDecision } = fixture({ mode });
+      writeDecision({ prRun: 1 });
+      publish();
+      const result = observe('handoff');
+      expect(expectNotReady(result, otherNext)).toContain(
+        'The current PR plan does not cover the requested base and head.',
+      );
+      expectNoRecordAdvice(result);
+    },
+  );
+
+  it.each(modes.flatMap((mode) => [[mode, 'success'] as const, [mode, 'pending'] as const]))(
+    'puts an active hold ahead of everything else in %s mode while the required check is %s',
+    (mode, state) => {
+      const { observe, publish, writeDecision, api, head } = fixture({ mode });
+      writeDecision({ verdict: 'hold' });
+      publish();
+      setCheck(api, head, state);
+      const result = observe('handoff');
+      expect(expectNotReady(result, holdNext)).toContain(
+        mode === 'advisory'
+          ? 'Not ready to hand off: Review is on hold.'
+          : 'Not ready to hand off: Review of PR 7 is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it.',
+      );
+      expect(result.summary).not.toContain('admission requirements');
+    },
+  );
+
+  it.each(modes)(
+    'asks the operator to wait while required CI is pending in %s mode, then hands off the same decision once it passes',
+    (mode) => {
+      const { observe, publish, api, base, head, decisionFile } = fixture({ mode });
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      rmSync(decisionFile);
+      const recorded = `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1.`;
+
+      setCheck(api, head, 'pending');
+      const waiting = observe('handoff');
+      expect(expectNotReady(waiting, waitNext(head))).toContain(
+        `Not ready to hand off: PR admission requirements are not met: required check ci has not passed at ${head}; wait for it to succeed, or fix the change and review the new head. Repository org/app, PR 7, expected ${base}..${head}, ${recorded} Next step`,
+      );
+      expectNoRecordAdvice(waiting);
+
+      setCheck(api, head, 'success');
+      expect(expectReady(observe('handoff'))).toContain(
+        `${recorded} Next step: hand off PR 7 at ${head}, and whoever queues it runs this check again just before queueing.`,
+      );
+      expect(existsSync(decisionFile)).toBe(false);
+    },
+  );
+
+  it.each(modes)(
+    'names admission as the reason when a required check failed in %s mode',
+    (mode) => {
+      const { observe, publish, api, base, head } = fixture({ mode });
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      setCheck(api, head, 'failure');
+      const result = observe('handoff');
+      expect(expectNotReady(result, blockedNext)).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+      expectNoRecordAdvice(result);
+    },
+  );
 
   it('reports a decision that does not match its recording run as unverified, not as one to replace', () => {
     const { observe, publish, writeDecision } = fixture();
@@ -1418,12 +1511,17 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     expect(result.summary).not.toContain('review-decision.json');
   });
 
-  it('refuses a primary pass when the plan requires a second reviewer', () => {
-    const { observe, publish, writeDecision } = fixture({ risk: true });
-    writeDecision();
-    publish();
-    expect(expectNotReady(observe('handoff'))).toContain('The second reviewer is still required.');
-  });
+  it.each(modes)(
+    'refuses a primary pass when the plan requires a second reviewer in %s mode',
+    (mode) => {
+      const { observe, publish, writeDecision } = fixture({ risk: true, mode });
+      writeDecision();
+      publish();
+      expect(expectNotReady(observe('handoff'))).toContain(
+        'The second reviewer is still required.',
+      );
+    },
+  );
 
   it('refuses when the head, main or the decision changes during the check', () => {
     const { observe, publish, api, pullRequestAt, original, base, head } = fixture();
