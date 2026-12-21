@@ -369,6 +369,35 @@ describe('stendar exchange plan', () => {
     ]);
   });
 
+  it('sends a limit plan with --quote-notional as quoteNotional and limitPrice with no quantity', async () => {
+    const exchange = world(() => planned());
+
+    const result = await run(
+      [...limitBuy, '--quote-notional', '250', '--posture', 'paper_mode'],
+      exchange.client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(exchange.calls).toEqual([
+      {
+        operationId: 'exchange.plan',
+        input: {
+          bindingId,
+          accountId: 'coinbase:portfolio-1',
+          side: 'buy',
+          baseAsset: 'BTC',
+          quoteAsset: 'USD',
+          quoteNotional: '250',
+          orderType: 'limit',
+          limitPrice: '101',
+          timeInForce: 'immediate_or_cancel',
+          executionPosture: 'paper_mode',
+        },
+        identity: undefined,
+      },
+    ]);
+  });
+
   it.each([
     [
       'both sizings',

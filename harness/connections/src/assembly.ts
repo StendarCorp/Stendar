@@ -111,6 +111,7 @@ export {
   connectionsPrincipal,
 } from './operations/shared.js';
 export {
+  acceptsDeclineOf,
   createEnrollmentRequestOperations,
   enrollmentRequestClaimContract,
   enrollmentRequestCreateContract,
