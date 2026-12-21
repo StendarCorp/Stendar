@@ -340,6 +340,141 @@ export const forged = seal;
     ]);
   });
 
+  it('follows a module namespace through re-exports, alias chains, rest properties and dynamic imports', () => {
+    const aliases = Array.from(
+      { length: 10 },
+      (_, index) => `const alias${index + 1} = ${index === 0 ? 'resources' : `alias${index}`};`,
+    ).join('\n');
+    const result = check(
+      repository(
+        workspace({
+          'consumer/src/namespace-export.ts': `
+import * as resources from '@fixture/control/resources';
+export { resources };
+`,
+          'consumer/src/namespace-export-use.ts': `
+import { resources } from './namespace-export.js';
+export const everything = Object.values(resources);
+`,
+          'consumer/src/namespace-star.ts': `export * as clock from '@fixture/control/resources';\n`,
+          'consumer/src/namespace-star-use.ts': `
+import { clock } from './namespace-star.js';
+export const forged = clock.observedTrustedClockCheckpoint(${reading});
+export const pick = (name: string) => clock[name as keyof typeof clock];
+`,
+          'consumer/src/rest.ts': `
+import * as resources from '@fixture/control/resources';
+const { isObservedTrustedClockCheckpoint, ...rest } = resources;
+export const remaining = [isObservedTrustedClockCheckpoint, rest];
+`,
+          'consumer/src/alias-chain.ts': `
+import * as resources from '@fixture/control/resources';
+${aliases}
+export const everything = Object.values(alias10);
+`,
+          'consumer/src/dynamic.ts': `
+export const pick = (name: string) =>
+  import('@fixture/control/resources').then((loaded) => loaded[name as keyof typeof loaded]);
+`,
+        }),
+      ),
+    );
+
+    expect(result.forbidden.map((line) => line.replace(/, which.*$/, ''))).toEqual([
+      'consumer/src/namespace-export.ts:3:10 re-exports a module namespace that exports it as resources',
+      'consumer/src/namespace-star-use.ts:3:29 reads it as the member observedTrustedClockCheckpoint',
+      'consumer/src/namespace-star.ts:1:1 re-exports it through export * as clock',
+    ]);
+    expect(result.unsupported).toEqual([
+      'consumer/src/alias-chain.ts:13:41 the module namespace alias10, which exports it, leaves analysis here.',
+      'consumer/src/dynamic.ts:3:3 the module namespace from this dynamic import, which exports it, leaves analysis here.',
+      'consumer/src/namespace-export-use.ts:3:41 the module namespace resources, which exports it, leaves analysis here.',
+      'consumer/src/namespace-star-use.ts:4:39 a computed member reads a module namespace that exports it.',
+      'consumer/src/rest.ts:3:43 a rest property collects members of a module namespace that exports it.',
+    ]);
+  });
+
+  it('reports a candidate reference it cannot attribute instead of treating it as unrelated', () => {
+    const result = check(
+      repository(
+        workspace({
+          'consumer/src/empty.ts': `export const nothing = 0;\n`,
+          'consumer/src/unattributed.ts': `
+import { observedTrustedClockCheckpoint as missing } from './empty.js';
+export const member = (value: unknown) => (value as any)['observedTrustedClockCheckpoint'];
+export const unpack = (value: unknown) => {
+  const { observedTrustedClockCheckpoint: unpacked } = value as any;
+  return unpacked;
+};
+export const forged = missing;
+`,
+        }),
+      ),
+    );
+
+    expect(result.forbidden).toEqual([]);
+    expect(result.unsupported).toEqual([
+      'consumer/src/unattributed.ts:2:10 TypeScript cannot resolve what this imports as missing.',
+      'consumer/src/unattributed.ts:3:43 TypeScript cannot resolve the member "observedTrustedClockCheckpoint".',
+      'consumer/src/unattributed.ts:5:11 TypeScript cannot resolve what this destructures as unpacked.',
+    ]);
+  });
+
+  it('reports a reference in every TypeScript context that analyses its file', () => {
+    const paths = (target: string) =>
+      JSON.stringify({
+        compilerOptions: { ...compilerOptions, paths: { '#clock': [target] } },
+        include: ['src'],
+      });
+    const result = check(
+      repository(
+        workspace({
+          'consumer/tsconfig.json': paths('../control/src/resources/index.ts'),
+          'consumer/alternate/tsconfig.json': JSON.stringify({
+            compilerOptions: { ...compilerOptions, paths: { '#clock': ['./harmless.ts'] } },
+            files: ['harmless.ts', '../src/contexts.ts'],
+          }),
+          'consumer/alternate/harmless.ts': `export const observedTrustedClockCheckpoint = (value: unknown) => value;\n`,
+          'consumer/src/contexts.ts': `
+import { observedTrustedClockCheckpoint as read } from '#clock';
+export const forged = read(${reading});
+`,
+        }),
+      ),
+    );
+
+    expect(result.forbidden.map((line) => line.replace(/, which.*$/, ''))).toEqual([
+      'consumer/src/contexts.ts:2:10 imports it as read',
+      'consumer/src/contexts.ts:3:23 refers to it as read',
+    ]);
+    expect(result.unsupported).toEqual([]);
+  });
+
+  it('accepts type-only re-exports and their downstream use', () => {
+    const result = check(
+      repository(
+        workspace({
+          'consumer/src/type-barrel.ts': `export type { observedTrustedClockCheckpoint as typedSeal } from '@fixture/control/resources';\n`,
+          'consumer/src/type-star.ts': `export type * from '@fixture/control/resources';\n`,
+          'consumer/src/star-of-type-barrel.ts': `export * from './type-barrel.js';\n`,
+          'consumer/src/star-of-type-star.ts': `export * from './type-star.js';\n`,
+          'consumer/src/type-users.ts': `
+import { typedSeal } from './type-barrel.js';
+import { observedTrustedClockCheckpoint } from './type-star.js';
+import * as typed from './type-star.js';
+export type Seals = [typeof typedSeal, typeof observedTrustedClockCheckpoint];
+export const everything = Object.values(typed);
+`,
+        }),
+      ),
+    );
+
+    expect(result.stdout).toContain('Analysed 7 files');
+    expect(result.forbidden).toEqual([]);
+    expect(result.unsupported).toEqual([]);
+    expect(result.summary).toBe('Trusted clock checkpoint owners: clean.');
+  });
+
   it('passes a workspace where only the owner seals a checkpoint', () => {
     const result = check(repository(workspace(acceptedFixtures)));
 
