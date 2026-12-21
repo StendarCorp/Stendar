@@ -1,4 +1,4 @@
-import type { UnrestrictedAssociationTerms } from '@stendar/control/identity/owner/association-offer-programs';
+import type { UnrestrictedAssociationTerms } from '@stendar/control/identity/owner/operations';
 import {
   confirmationPhrase,
   stopPagingAnswer,

@@ -24,6 +24,8 @@ import {
   type AssociationOfferView,
   type UnrestrictedAssociationTerms,
 } from './association-offer-programs.js';
+
+export type { UnrestrictedAssociationTerms };
 import { ASSOCIATION_OFFER_STATES } from './association-offers.js';
 import type {
   CredentialAssociationListEntry,

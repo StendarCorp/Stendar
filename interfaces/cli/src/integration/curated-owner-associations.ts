@@ -1,5 +1,4 @@
 import type { Command } from 'commander';
-import { UnrestrictedAssociationTermsSchema } from '@stendar/control/identity/owner/association-offer-programs';
 import {
   ownerAssociationCreateContract,
   ownerAssociationOfferCreateContract,
@@ -314,9 +313,9 @@ const offerAssociation = (
       output(runtime, previewed);
       return contractExitCode(ownerAssociationOfferPreviewContract, previewed);
     }
-    const terms = UnrestrictedAssociationTermsSchema.safeParse(preview.terms);
-    const termsDigest = text(preview.termsDigest);
-    if (!terms.success || termsDigest === undefined) return malformed(runtime);
+    const answer = ownerAssociationOfferPreviewContract.output.safeParse(previewed);
+    if (!answer.success || answer.data.kind !== 'previewed') return malformed(runtime);
+    const { terms, termsDigest } = answer.data;
     const notDone = 'No association was offered.';
     if (command.expiry.kind === 'never') {
       const neverEnds = yield* confirmTerms(runtime, {
@@ -336,7 +335,7 @@ const offerAssociation = (
       }
     }
     const confirmed = yield* confirmTerms(runtime, {
-      ...associationOfferTerms(terms.data),
+      ...associationOfferTerms(terms),
       disclosures: [sameComputerDisclosure],
       prompt: offerPrompt,
       phrase: confirmationPhrase,
