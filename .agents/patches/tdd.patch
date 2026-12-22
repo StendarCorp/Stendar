@@ -1,10 +1,10 @@
 diff --git a/.agents/skills/poteto-mode/playbooks/bug-fix.md b/.agents/skills/poteto-mode/playbooks/bug-fix.md
-index 7c54c59..4729929 100644
+index bfeab50..b745e05 100644
 --- a/.agents/skills/poteto-mode/playbooks/bug-fix.md
 +++ b/.agents/skills/poteto-mode/playbooks/bug-fix.md
 @@ -8,7 +8,7 @@ Be scientific. Every shipped line traces to runtime evidence. Belt-and-suspender
  2. Binary-search the cause. Form the candidate hypotheses, then rule them out until one survives. Seed them with a trace of the affected subsystem and the **why** skill for regression history. Each pass, take the split that cuts the most remaining problem space, get runtime evidence, eliminate. When program state is unclear, add instrumentation or logging and read it as the code runs. Don't guess. Drive a long or stubborn hunt with Cursor's `/loop` command. Confirm the surviving _mechanism_ with runtime evidence before step 3's `architect` or an `interrogate` fan-out.
- 3. Plan the fix. If it crosses a function boundary, `architect` first. Write the fix to a specific scope. Delegate it only when it splits into independent slices, on your configured bug-fix model (default `claude-opus-5-5-xhigh-fast`).
+ 3. Plan the fix. If it crosses a function boundary, `architect` first. Write the fix to a specific scope. Delegate it only when it splits into independent slices.
  4. Verify on the same surface. The original repro now passes. "Inconclusive" or wrong-surface is not a pass. Flag it. Unit tests show branch behavior, not bug absence.
 -5. Stage the commits so the failing repro lands before the fix in git history. See the **tdd** skill for the failing-test-first cadence when the bug has a cheap local test path. Skip it when the test would be expensive, integration-heavy, or unclear.
 +5. Stage the commits so the failing repro lands before the fix in git history. Follow the **tdd** skill for the failing-test-first cadence.

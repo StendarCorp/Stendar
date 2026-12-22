@@ -9,7 +9,11 @@ import {
   parseJsonAnySpelling,
 } from '../../contracts/index.js';
 import { signedCursors } from '../../contracts/signed-cursor.js';
-import { generatedIdCheck, sqlList } from '../../contracts/persistence-checks.js';
+import {
+  canonicalTimestampCheck,
+  generatedIdCheck,
+  sqlList,
+} from '../../contracts/persistence-checks.js';
 import { readHumanAuthority } from '../../identity/assembly.js';
 import { humanId, type HumanId } from '../../identity/index.js';
 import {
@@ -177,6 +181,41 @@ export const PROPOSAL_DECISION_TABLE_DEFINITIONS = [
   ...PROPOSAL_DECISION_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_CARD_DECISION_PERSISTENCE_DEFINITIONS,
 ] as const;
+
+const realInstantTriggers = <FactId extends string>(
+  factId: FactId,
+  table: string,
+  columns: readonly string[],
+) => {
+  const written = (column: string): string =>
+    `(NEW.${column} IS NOT NULL AND NOT ${canonicalTimestampCheck(`NEW.${column}`)})`;
+  const changed = (column: string): string =>
+    `(NEW.${column} IS NOT OLD.${column} AND ${written(column)})`;
+  const trigger = (event: 'insert' | 'update', refused: (column: string) => string) => {
+    const tableName = `${table}_real_instants_${event}`;
+    return {
+      factId,
+      tableName,
+      createStatement: `CREATE TRIGGER IF NOT EXISTS ${tableName} BEFORE ${event.toUpperCase()} ON ${table} WHEN ${columns.map(refused).join(' OR ')} BEGIN SELECT RAISE(ABORT, 'a proposal timestamp is a real UTC instant'); END`,
+    };
+  };
+  return [trigger('insert', written), trigger('update', changed)];
+};
+
+export const PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS = [
+  ...realInstantTriggers(PROPOSAL_ASSIGNMENT_FACT_ID, assignmentsTable, [
+    'assigned_at',
+    'resolved_at',
+  ]),
+  ...realInstantTriggers(PROPOSAL_DECISION_FACT_ID, decisionsTable, [
+    'approval_valid_until',
+    'recorded_at',
+  ]),
+  ...realInstantTriggers(PROPOSAL_CARD_DECISION_FACT_ID, cardDecisionsTable, [
+    'approval_valid_until',
+    'recorded_at',
+  ]),
+];
 
 export interface ProposalPersistenceAccess {
   readonly queryRows: (
