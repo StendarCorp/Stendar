@@ -13,7 +13,7 @@ import {
 import type { Socket } from 'node:net';
 import path from 'node:path';
 import { setFlagsFromString } from 'node:v8';
-import { Cause, Data, Effect, Fiber, Logger, References } from 'effect';
+import { Cause, Data, Effect, Exit, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { z } from 'zod';
 import {
@@ -771,7 +771,7 @@ export const durableRecordFacilities = (input: {
         version: recovered.version,
       });
     },
-    wait: async (request, principal) => {
+    wait: async (request, principal, signal) => {
       if (!input.dispatcher.admits(principal)) {
         return WaitResultSchema.parse({
           revision: 'invocation-rejected.v1',
@@ -796,13 +796,21 @@ export const durableRecordFacilities = (input: {
         recordId: request.record.recordId,
       };
       const lastObservedVersion = { value: request.lastObservedVersion.value };
-      const waited = await Effect.runPromise(
+      const ended = await Effect.runPromiseExit(
         record.recordType === 'action'
           ? input.actions.wait(principal, record, lastObservedVersion, request.durationMs)
           : isConnectionsRecordType(record.recordType)
             ? input.connections.wait(principal, record, lastObservedVersion, request.durationMs)
             : input.authority.wait(principal, record, lastObservedVersion, request.durationMs),
+        { signal },
       );
+      const waited = Exit.match(ended, {
+        onSuccess: (result) => result,
+        onFailure: (cause) => {
+          if (signal.aborted && Cause.hasInterruptsOnly(cause)) return { kind: 'unknown' as const };
+          throw Cause.squash(cause);
+        },
+      });
       if (waited.kind !== 'record-changed') {
         return WaitResultSchema.parse({
           kind: 'record-unchanged',
