@@ -1136,6 +1136,77 @@ describe('outcome recording transition', () => {
     });
   });
 
+  it.each(
+    (['source_sequence', 'provider_timestamp'] as const).flatMap((ordering) =>
+      [
+        { newer: 'a repeated acceptance', filled: '0', settled: 'cancelled', usage: [] },
+        {
+          newer: 'a late partial fill',
+          filled: '6',
+          settled: 'partially_succeeded',
+          usage: [['6.01', 1]],
+        },
+      ].map((shape) => ({ ordering, ...shape })),
+    ),
+  )(
+    'an ended order beside a not-found lookup keeps its reservation when $newer follows, and the next status settles it once, under $ordering ordering',
+    async ({ ordering, filled, settled, usage }) => {
+      await withFinancialDatabase(async (harness) => {
+        const { executing, fence, actionId } = await timestampAction(harness, 'caller-ended');
+        const at = ordering === 'source_sequence' ? item : unsequenced;
+        const record = (evidence: readonly ProviderEvidence[]) =>
+          Effect.runPromise(
+            recording(harness, [], ordering).commitOutcome(
+              outcomeInput(executing, fence, evidence),
+            ),
+          );
+        const recorded = async () => ({
+          state: (await actionRow(harness, actionId))?.state,
+          reservations: (await reservationRows(harness, actionId)).map((row) => row.status),
+          usage: (await usageRows(harness, actionId)).map((row) => [row.notional, row.count]),
+          books: (await booksOrder(harness, actionId)).map((row) => row.status),
+        });
+        const acceptance = { orderRef: 'v-1', correlationId: actionId } as const;
+        const ended = {
+          orderRef: 'v-1',
+          status: 'cancelled',
+          filledQuantity: filled,
+          remainingQuantity: filled === '0' ? '10' : '4',
+        } as const;
+        const open = {
+          state: 'reconciliation_required',
+          reservations: ['active'],
+          usage: [],
+          books: ['working'],
+        };
+
+        await record([
+          at('submission_accepted', 1, acceptance),
+          at('order_status', 3, ended),
+          at('lookup_not_found', 3, { acceptanceClosed: true }),
+        ]);
+        expect(await recorded()).toEqual(open);
+
+        await record(
+          filled === '0'
+            ? [at('submission_accepted', 4, acceptance)]
+            : [at('fill', 4, { ...timedPartialFill, quantity: filled })],
+        );
+        expect(await recorded()).toEqual(open);
+
+        for (const position of [5, 6]) {
+          await record([at('order_status', position, ended)]);
+          expect(await recorded()).toEqual({
+            state: settled,
+            reservations: [filled === '0' ? 'released' : 'consumed'],
+            usage,
+            books: [filled === '0' ? 'cancelled' : 'partially_filled_terminal'],
+          });
+        }
+      });
+    },
+  );
+
   it('an order the venue cancelled closes and releases its reservation while its conflicting cancellation answers leave the request ambiguous', async () => {
     await withFinancialDatabase(async (harness) => {
       const { executing, fence, actionId, record } = await timestampAction(

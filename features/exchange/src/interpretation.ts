@@ -643,12 +643,22 @@ const interpretParsedEvidence = ({
     filled,
     envelope.quantity,
   );
+  const filledInFull = compareDecimal(filled, envelope.quantity) === 0;
+  const orderEnded =
+    filledInFull ||
+    (latestStatus.kind === 'agreed' && terminalVenueStatuses.has(latestStatus.value));
+  const endingFacts = [...rejected, ...statuses, ...(filledInFull ? fills : [])];
   const outcomeUnknown =
     doubtNotSuperseded(
       ofKind(parsed, 'lookup_not_found'),
-      [...accepted, ...rejected, ...statuses, ...fills],
+      orderEnded ? endingFacts : [...accepted, ...rejected, ...statuses, ...fills],
       order,
-    ) || doubtNotSuperseded(ofKind(parsed, 'uncertain'), [...statuses, ...fills], order);
+    ) ||
+    doubtNotSuperseded(
+      ofKind(parsed, 'uncertain'),
+      orderEnded ? endingFacts : [...statuses, ...fills],
+      order,
+    );
   const finishedDisagree =
     finishedStatusReopened(latestStatus, statuses) ||
     (replayPrefixes &&
