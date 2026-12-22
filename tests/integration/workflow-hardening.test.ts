@@ -744,9 +744,6 @@ describe('workflow security and required CI contracts', () => {
       writeFileSync(join(repo, '.nvmrc'), process.versions.node);
       mkdirSync(join(repo, 'scripts/ci'), { recursive: true });
       writeFileSync(join(repo, 'scripts/ci/job-time-budget.ts'), '');
-      mkdirSync(join(repo, 'scripts/security'));
-      for (const file of ['pinned-download.ts', 'download-limits.json'])
-        writeFileSync(join(repo, 'scripts/security', file), '');
       const formal = join(repo, 'formal');
       mkdirSync(join(formal, 'conformance'), { recursive: true });
       const drivers = ['drift.ts', 'check.ts', 'conformance/generate.ts'];

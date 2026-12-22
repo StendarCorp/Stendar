@@ -56,7 +56,7 @@ const droppedConnectionCodes: ReadonlySet<unknown> = new Set([
 class PassingFailure extends Error {}
 
 const causeOf = (failure: unknown): unknown =>
-  failure instanceof Error && failure.cause !== undefined ? failure.cause : failure;
+  failure instanceof Error && failure.cause !== undefined ? causeOf(failure.cause) : failure;
 
 const codeOf = (failure: unknown): unknown => {
   const cause = causeOf(failure);
@@ -68,19 +68,27 @@ const reasonOf = (failure: unknown): string => {
   return cause instanceof Error ? cause.message || String(codeOf(failure)) : String(cause);
 };
 
+const refusedTunnel = /^Proxy response \((?<status>\d{3})\)/u;
+
+const refusalFrom = (sender: string, status: number): Error => {
+  const refusal = `the ${sender} answered HTTP ${status}`;
+  return passingStatus(status) ? new PassingFailure(refusal) : new Error(refusal);
+};
+
 const receive = async (
   url: string,
   stallSeconds: number,
   deadline: AbortSignal,
 ): Promise<Buffer> => {
-  const stall = new AbortController();
-  const timer = setTimeout(() => stall.abort(), milliseconds(stallSeconds));
+  const request = new AbortController();
+  let stalled = false;
+  const timer = setTimeout(() => {
+    stalled = true;
+    request.abort();
+  }, milliseconds(stallSeconds));
   try {
-    const response = await fetch(url, { signal: AbortSignal.any([stall.signal, deadline]) });
-    if (!response.ok) {
-      const refusal = `the server answered HTTP ${response.status}`;
-      throw passingStatus(response.status) ? new PassingFailure(refusal) : new Error(refusal);
-    }
+    const response = await fetch(url, { signal: AbortSignal.any([request.signal, deadline]) });
+    if (!response.ok) throw refusalFrom('server', response.status);
     const chunks: Uint8Array[] = [];
     for await (const chunk of response.body ?? []) {
       timer.refresh();
@@ -88,13 +96,17 @@ const receive = async (
     }
     return Buffer.concat(chunks);
   } catch (failure) {
-    if (stall.signal.aborted) {
+    if (stalled) {
       throw new PassingFailure(`the server sent nothing for ${stallSeconds} seconds`);
     }
-    if (droppedConnectionCodes.has(codeOf(failure))) throw new PassingFailure(reasonOf(failure));
+    const reason = reasonOf(failure);
+    const status = refusedTunnel.exec(reason)?.groups?.status;
+    if (status !== undefined) throw refusalFrom('proxy', Number(status));
+    if (droppedConnectionCodes.has(codeOf(failure))) throw new PassingFailure(reason);
     throw failure;
   } finally {
     clearTimeout(timer);
+    request.abort();
   }
 };
 
@@ -175,16 +187,42 @@ export const savePinned = async (
   });
 };
 
+const proxyFor = (env: NodeJS.ProcessEnv, scheme: 'http' | 'https'): string | undefined => {
+  const names = [`${scheme}_proxy`, `${scheme.toUpperCase()}_PROXY`, 'all_proxy', 'ALL_PROXY'];
+  const name = names.find((candidate) => env[candidate]);
+  if (name === undefined) return undefined;
+  const value = String(env[name]);
+  const proxy = (value.includes('://') ? value : `http://${value}`).replace(
+    /^socks5h:/iu,
+    'socks5:',
+  );
+  if (!/^(?:https?|socks5):/iu.test(proxy) || !URL.canParse(proxy)) {
+    throw new Error(
+      `${name} names a proxy that cannot be used here. Set it to an http://, https:// or socks5:// address`,
+    );
+  }
+  return proxy;
+};
+
+const useNetworkSettings = (env: NodeJS.ProcessEnv): void => {
+  setGlobalProxyFromEnv({
+    http_proxy: proxyFor(env, 'http'),
+    https_proxy: proxyFor(env, 'https'),
+    no_proxy: env.no_proxy || env.NO_PROXY,
+  });
+  setDefaultCACertificates([
+    ...new Set([...getCACertificates('default'), ...getCACertificates('system')]),
+    ...(env.CURL_CA_BUNDLE ? [readFileSync(env.CURL_CA_BUNDLE, 'utf8')] : []),
+  ]);
+};
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [url, sha256, destination] = process.argv.slice(2);
   if (url === undefined || sha256 === undefined || destination === undefined) {
     throw new Error('Usage: pinned-download.ts <url> <sha256> <destination>');
   }
-  setGlobalProxyFromEnv();
-  setDefaultCACertificates([
-    ...new Set([...getCACertificates('default'), ...getCACertificates('system')]),
-  ]);
   try {
+    useNetworkSettings(process.env);
     writeFileSync(destination, await downloadPinned({ url, sha256 }), { flag: 'wx' });
   } catch (failure) {
     process.stderr.write(`${failure instanceof Error ? failure.message : String(failure)}\n`);

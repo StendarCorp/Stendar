@@ -45,9 +45,14 @@ export const cachedJar = async (env: NodeJS.ProcessEnv = process.env): Promise<s
   }
   if (override !== undefined) throw new Error(`STENDAR_TLA2TOOLS_JAR names a missing file`);
   await mkdir(dirname(path), { recursive: true });
-  const partial = `${path}.${process.pid}.partial`;
-  await savePinned(TLA2TOOLS, partial, env);
-  await rename(partial, path);
+  const staging = await mkdtemp(`${path}.`);
+  try {
+    const received = join(staging, basename(path));
+    await savePinned(TLA2TOOLS, received, env);
+    await rename(received, path);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
   return path;
 };
 

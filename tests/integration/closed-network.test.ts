@@ -38,6 +38,18 @@ describe('a test run has no outside network', () => {
     await expect(once(connect(443, outside), 'connect')).rejects.toThrow(refusal);
   });
 
+  it('refuses another computer that the caller looked up itself', async () => {
+    const socket = connect({
+      host: 'release.invalid',
+      port: 443,
+      lookup: (_host, _options, answer) => answer(null, [{ address: outside, family: 4 }]),
+    });
+
+    await expect(once(socket, 'connect')).rejects.toThrow(
+      'This test tried to reach release.invalid:443, but tests have no outside network.',
+    );
+  });
+
   it.each([
     ['inherits the whole environment', process.env],
     [

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+import { noProxies, releaseHost } from '../../tests/release-host.ts';
 import { type DownloadLimits, downloadPinned, savePinned } from './pinned-download.ts';
 
 const release = 'the pinned release';
@@ -65,7 +66,10 @@ async function serve(...answers: readonly [Answer, ...Answer[]]) {
   });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
-  return { url: `http://127.0.0.1:${address.port}/release`, requests: () => requests };
+  return {
+    url: `http://127.0.0.1:${address.port}/release`,
+    requests: () => requests,
+  };
 }
 
 describe('pinned download', () => {
@@ -142,20 +146,20 @@ describe('pinned download', () => {
     expect(server.requests()).toBe(1);
   });
 
-  const savedTo = async (expected: string) => {
-    const server = await serve(giveRelease);
+  const savedTo = async (
+    url: string,
+    { expected = sha256, settings = {} }: { expected?: string; settings?: NodeJS.ProcessEnv } = {},
+  ) => {
     const directory = mkdtempSync(join(tmpdir(), 'stendar-pinned-download-'));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
     const destination = join(directory, 'release');
-    const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH };
-    return {
-      destination,
-      saving: savePinned({ url: server.url, sha256: expected }, destination, env),
-    };
+    const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH, ...settings };
+    return { destination, saving: savePinned({ url, sha256: expected }, destination, env) };
   };
 
   it('saves the release once it matches', async () => {
-    const { destination, saving } = await savedTo(sha256);
+    const server = await serve(giveRelease);
+    const { destination, saving } = await savedTo(server.url);
 
     await saving;
 
@@ -163,9 +167,124 @@ describe('pinned download', () => {
   });
 
   it('saves nothing when the release does not match, and says why', async () => {
-    const { destination, saving } = await savedTo('0'.repeat(64));
+    const server = await serve(giveRelease);
+    const { destination, saving } = await savedTo(server.url, { expected: '0'.repeat(64) });
 
     await expect(saving).rejects.toThrow(`not the pinned ${'0'.repeat(64)}`);
     expect(existsSync(destination)).toBe(false);
+  });
+
+  it('ends at once after a refusal whose body never ends', async () => {
+    const server = await serve((response) => {
+      response.writeHead(404).write('no release here');
+    });
+    const { saving } = await savedTo(server.url);
+
+    await expect(saving).rejects.toThrow('the server answered HTTP 404');
+  });
+
+  describe('with the network settings of the computer', () => {
+    const url = 'https://release.invalid/release';
+
+    const savedWith = async (settings: NodeJS.ProcessEnv, from = url) => {
+      const { destination, saving } = await savedTo(from, {
+        settings: { ...noProxies, ...settings },
+      });
+      return { saving, saved: () => readFileSync(destination, 'utf8') };
+    };
+
+    it.each([
+      ['https_proxy', 'http://'],
+      ['HTTPS_PROXY', 'http://'],
+      ['HTTPS_PROXY', ''],
+      ['https_proxy', 'user:word@'],
+      ['all_proxy', 'http://'],
+      ['ALL_PROXY', ''],
+    ])('goes through the HTTP proxy that %s=%shost:port names', async (name, prefix) => {
+      const host = await releaseHost('release.invalid', release);
+      const proxy = await host.httpProxy();
+      const { saved, saving } = await savedWith({
+        CURL_CA_BUNDLE: host.certificate,
+        [name]: `${prefix}${proxy.address}`,
+      });
+
+      await saving;
+
+      expect(saved()).toBe(release);
+      expect(proxy.asked).toEqual(['release.invalid:443']);
+    });
+
+    it.each(['socks5', 'socks5h'])('goes through a %s proxy', async (scheme) => {
+      const host = await releaseHost('release.invalid', release);
+      const proxy = await host.socksProxy();
+      const { saved, saving } = await savedWith({
+        CURL_CA_BUNDLE: host.certificate,
+        ALL_PROXY: `${scheme}://${proxy.address}`,
+      });
+
+      await saving;
+
+      expect(saved()).toBe(release);
+      expect(proxy.asked).toEqual(['release.invalid:443']);
+    });
+
+    it('stays off the proxy for a host that NO_PROXY names', async () => {
+      const host = await releaseHost('release.invalid', release);
+      const proxy = await host.httpProxy();
+      const { saved, saving } = await savedWith(
+        { CURL_CA_BUNDLE: host.certificate, ALL_PROXY: proxy.address, NO_PROXY: 'localhost' },
+        host.localUrl,
+      );
+
+      await saving;
+
+      expect(saved()).toBe(release);
+      expect(proxy.asked).toEqual([]);
+    });
+
+    it('names a proxy setting it cannot use in one line, without its value', async () => {
+      const { saving } = await savedWith({ HTTPS_PROXY: 'socks4://user:word@127.0.0.1:9' });
+
+      await expect(saving).rejects.toThrow(
+        /^HTTPS_PROXY names a proxy that cannot be used here\. Set it to an http:\/\/, https:\/\/ or socks5:\/\/ address$/u,
+      );
+    });
+
+    it('tries again after a proxy that is overloaded', async () => {
+      const host = await releaseHost('release.invalid', release);
+      const proxy = await host.httpProxy([503]);
+      const { saved, saving } = await savedWith({
+        CURL_CA_BUNDLE: host.certificate,
+        HTTPS_PROXY: proxy.address,
+      });
+
+      await saving;
+
+      expect(saved()).toBe(release);
+      expect(proxy.asked).toHaveLength(2);
+    });
+
+    it('stops at a proxy that refuses, and says that the proxy did', async () => {
+      const host = await releaseHost('release.invalid', release);
+      const proxy = await host.httpProxy([407]);
+      const { saving } = await savedWith({ HTTPS_PROXY: proxy.address });
+
+      await expect(saving).rejects.toThrow('the proxy answered HTTP 407');
+      expect(proxy.asked).toHaveLength(1);
+    });
+
+    it.each(['CURL_CA_BUNDLE', 'SSL_CERT_FILE'])(
+      'trusts the certificates that %s names, and no others',
+      async (name) => {
+        const host = await releaseHost('release.invalid', release);
+        const refused = await savedWith({ [name]: '' }, host.localUrl);
+        const trusted = await savedWith({ [name]: host.certificate }, host.localUrl);
+
+        await expect(refused.saving).rejects.toThrow('unable to verify the first certificate');
+        await trusted.saving;
+
+        expect(trusted.saved()).toBe(release);
+      },
+    );
   });
 });

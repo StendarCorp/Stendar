@@ -83,6 +83,31 @@ describe('CI pinned gitleaks acquisition', () => {
     expect(checkout.installed()).toEqual([]);
   });
 
+  it('installs the verified scanner through a proxy named without a scheme', async () => {
+    const checkout = await gitleaksCheckout({});
+    const proxied = `export http_proxy=${checkout.release.address} no_proxy= NO_PROXY=`;
+
+    const result = await checkout.bash(`${proxied}\n${gitleaksInstallStep().script}`);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(checkout.installed()).toHaveLength(1);
+  });
+
+  it('says in plain words that it cannot use a proxy setting', async () => {
+    const checkout = await gitleaksCheckout({});
+
+    const result = await checkout.bash(
+      'export http_proxy=socks4://localhost:9; source .githooks/pre-commit; install_gitleaks',
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr.trimEnd().split('\n')).toEqual([
+      'http_proxy names a proxy that cannot be used here. Set it to an http://, https:// or socks5:// address',
+      'gitleaks pre-commit: gitleaks fixture-version could not be installed, so nothing was scanned',
+    ]);
+    expect(checkout.release.requests()).toBe(0);
+  });
+
   it('stops at a failed checksum when the caller handles the failure itself', async () => {
     const checkout = await gitleaksCheckout({ archiveSha256: '0'.repeat(64) });
 

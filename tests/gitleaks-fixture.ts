@@ -74,6 +74,7 @@ export async function gitleaksRelease({
     programSha256 ?? digestOf(program),
   ].join('\n');
   return {
+    address: `localhost:${address.port}`,
     requests: () => requests,
     useIn: (repository: string, limits?: DownloadLimits) => {
       const security = join(repository, 'scripts', 'security');
