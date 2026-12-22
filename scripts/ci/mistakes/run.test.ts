@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -11,7 +19,9 @@ import {
 } from '../../security/verify-change-fixture.ts';
 import { matching } from '../../../tests/matchers.js';
 import type { MistakeCase } from './cases.ts';
-import { judgeMistakes } from './run.ts';
+import { planMistakes } from './plan.ts';
+import { concludeMistakes } from './report.ts';
+import { runMistakes } from './run.ts';
 
 const registry = 'scripts/ci/mistakes/cases.json';
 const state = 'src/state.ts';
@@ -47,7 +57,7 @@ const mistakeCase = (fields: Partial<MistakeCase> & Pick<MistakeCase, 'id'>): Mi
 
 function fixture(cases: readonly MistakeCase[], files: Readonly<Record<string, string>> = {}) {
   const repo = repository();
-  repo.write('.gitignore', 'node_modules\n');
+  repo.write('.gitignore', 'node_modules\ndist\n');
   repo.write(
     'package.json',
     `${JSON.stringify({
@@ -81,26 +91,46 @@ const linkModules = ({ tree }: { readonly tree: string }) => {
 
 async function run(
   repo: ReturnType<typeof repository> & { readonly base: string; readonly head: string },
-  steps: Pick<Parameters<typeof judgeMistakes>[0], 'install' | 'build'> = {},
+  steps: Pick<Parameters<typeof runMistakes>[0], 'install' | 'build' | 'stopped'> = {},
 ) {
   const directory = join(repo.evidenceParent, 'change-1', 'mistake-cases');
   mkdirSync(directory, { recursive: true });
-  const report = await judgeMistakes({
-    cwd: repo.cwd,
-    base: repo.base,
-    head: repo.head,
-    merged: repo.head,
-    directory,
+  const comparison = { base: repo.base, head: repo.head, merged: repo.head };
+  const where = { cwd: repo.cwd, directory, base: repo.base, merged: repo.head };
+  const planned = planMistakes(where);
+  const problem = await runMistakes({
+    ...where,
     install: linkModules,
     build: () => ({ status: 0 }),
     ...steps,
+  }).then(() => null, String);
+  const report = concludeMistakes({
+    ...comparison,
+    planned,
+    directory,
+    problem,
+    milliseconds: 1,
   });
   return {
     report,
     directory,
-    judged: report.cases.map(({ id, judgment }) => [id, judgment.outcome, judgment.detail]),
+    judged: report.cases.map(({ id, outcome, detail }) => [id, outcome, detail]),
   };
 }
+
+const pid = 'process.env.STENDAR_MISTAKE_REPORT + ".pid"';
+const startedBy = (directory: string, run: string): number =>
+  Number(readFileSync(join(directory, `${run}.tests.json.pid`), 'utf8'));
+const endlessSource = `import { writeFileSync } from "node:fs";\nvoid writeFileSync;\n${stateSource}`;
+const endless = (secondsPerRun: number): MistakeCase =>
+  mistakeCase({
+    id: 'endless',
+    edit: {
+      find: '(): string[] => ["open", "closed"]',
+      replace: `(): string[] => { writeFileSync(${pid}, String(process.pid)); for (;;); }`,
+    },
+    secondsPerRun,
+  });
 
 describe(
   'a registered mistake is caught only by its named assertion between clean runs',
@@ -146,28 +176,31 @@ describe(
         selectedBy: ['case'],
         command:
           "corepack pnpm run test:integration tests/integration/state.test.ts -t '^(?:lists the states in order)$'",
-        judgment: {
-          outcome: 'caught',
-          runs: {
-            clean: { outcome: 'passed', commit: repo.head, implementation: blob },
-            edited: {
-              outcome: 'assertion-failed',
-              failures: [
+        outcome: 'caught',
+        runs: {
+          clean: { exitCode: 0, commit: repo.head, implementation: blob },
+          edited: {
+            exitCode: 1,
+            report: {
+              tests: [
                 {
-                  name: 'AssertionError',
-                  expected: '[\n  "open",\n  "closed",\n]',
-                  actual: '[\n  "closed",\n  "open",\n]',
+                  state: 'failed',
+                  failures: [
+                    {
+                      name: 'AssertionError',
+                      expected: '[\n  "open",\n  "closed",\n]',
+                      actual: '[\n  "closed",\n  "open",\n]',
+                    },
+                  ],
                 },
               ],
             },
-            restored: { outcome: 'passed', commit: repo.head, implementation: blob },
           },
+          restored: { exitCode: 0, commit: repo.head, implementation: blob },
         },
       });
-      expect(survivor).toMatchObject({
-        judgment: { outcome: 'survived', runs: { edited: { outcome: 'passed' } } },
-      });
-      expect(focused).toMatchObject({ judgment: { outcome: 'caught' } });
+      expect(survivor).toMatchObject({ outcome: 'survived', runs: { edited: { exitCode: 0 } } });
+      expect(focused).toMatchObject({ outcome: 'caught' });
       expect(repo.git('status', '--porcelain')).toBe('');
       expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gmu)).toHaveLength(1);
     });
@@ -207,11 +240,6 @@ describe(
           mistakeCase({ id: 'ambiguous-edit', edit: { find: 'export', replace: '' } }),
           mistakeCase({ id: 'absent-edit', edit: { find: 'missing', replace: '' } }),
           mistakeCase({ id: 'removed-file', implementation: 'src/gone.ts' }),
-          mistakeCase({
-            id: 'other-package',
-            implementation: 'packages/other/index.ts',
-            edit: { find: '1', replace: '2' },
-          }),
         ],
         {
           [broken]: testFile(order, 'it("is unrelated", () => { expect(size()).toBe(3); });'),
@@ -246,32 +274,67 @@ describe(
           'inconclusive',
           'src/gone.ts is not a regular file in the commit under test',
         ],
+      ]);
+    });
+
+    it('claims nothing when a test outside the mistake runs beside it', async () => {
+      const repo = fixture([mistakeCase({ id: 'crowded' })], {
+        [`copy/${stateTests}`]: [
+          'import { expect, it } from "vitest";',
+          'it("lists the states in order", () => { expect("elsewhere").toBe("broken"); });',
+          '',
+        ].join('\n'),
+      });
+
+      const { judged } = await run(repo);
+
+      expect(judged).toEqual([
         [
-          'other-package',
+          'crowded',
           'inconclusive',
-          'the edit is in another package than the test, which loads the built copy',
+          `copy/${stateTests} > lists the states in order also ran in the clean run`,
         ],
       ]);
     });
 
-    it('stops a mistake that never ends, with every process it started', async () => {
-      const pid = 'process.env.STENDAR_MISTAKE_REPORT + ".pid"';
+    it('builds each commit it tests, for a test that loads the built copy', async () => {
+      const built = 'tests/integration/built.test.ts';
       const repo = fixture(
         [
           mistakeCase({
-            id: 'endless',
-            edit: {
-              find: '(): string[] => ["open", "closed"]',
-              replace: `(): string[] => { writeFileSync(${pid}, String(process.pid)); for (;;); }`,
-            },
-            secondsPerRun: 15,
+            id: 'built',
+            implementation: 'packages/other/index.ts',
+            edit: { find: '1', replace: '2' },
+            assertion: { file: built, test: 'reads the built copy' },
+            difference: { expected: '1', actual: '2' },
           }),
-          mistakeCase({ id: 'after' }),
         ],
         {
-          [state]: `import { writeFileSync } from "node:fs";\nvoid writeFileSync;\n${stateSource}`,
+          [built]: [
+            'import { expect, it } from "vitest";',
+            'import { other } from "../../packages/other/dist/index.ts";',
+            'it("reads the built copy", () => { expect(other).toBe(1); });',
+            '',
+          ].join('\n'),
         },
       );
+
+      const { judged } = await run(repo, {
+        build: ({ tree }) => {
+          const other = join(tree, 'packages/other');
+          mkdirSync(join(other, 'dist'), { recursive: true });
+          copyFileSync(join(other, 'index.ts'), join(other, 'dist/index.ts'));
+          return { status: 0 };
+        },
+      });
+
+      expect(judged).toEqual([
+        ['built', 'caught', 'the named test fails with exactly the registered difference'],
+      ]);
+    });
+
+    it('stops a mistake that never ends, with every process it started', async () => {
+      const repo = fixture([endless(15), mistakeCase({ id: 'after' })], { [state]: endlessSource });
 
       const { judged, directory } = await run(repo);
 
@@ -279,8 +342,7 @@ describe(
         ['endless', 'inconclusive', 'the edited run passed its 15 second budget'],
         ['after', 'caught', 'the named test fails with exactly the registered difference'],
       ]);
-      const worker = Number(readFileSync(join(directory, 'endless-edited.json.pid'), 'utf8'));
-      expect(processRunning(worker)).toBe(false);
+      expect(processRunning(startedBy(directory, 'endless-edited'))).toBe(false);
     });
 
     it('stops claiming results once a run leaves the checkout changed', async () => {
@@ -299,6 +361,8 @@ describe(
           )}`,
         },
       );
+
+      repo.git('config', 'status.showUntrackedFiles', 'no');
 
       const { judged } = await run(repo);
 
@@ -410,16 +474,56 @@ describe(
       ]);
     });
 
-    it('reports every selected case as inconclusive when the checkout cannot be set up', async () => {
-      const repo = fixture([mistakeCase({ id: 'asserted' })]);
+    it('ends the test and removes the checkout when it is told to stop', async () => {
+      const repo = fixture([endless(600)], { [state]: endlessSource });
+      const stop = new AbortController();
+      const started = join(
+        repo.evidenceParent,
+        'change-1/mistake-cases/endless-edited.tests.json.pid',
+      );
 
-      const { judged, directory } = await run(repo, { build: () => ({ status: 1 }) });
+      const running = run(repo, { stopped: stop.signal });
+      await vi.waitFor(() => expect(existsSync(started)).toBe(true), 60_000);
+      stop.abort();
+      const { judged, directory } = await running;
 
-      expect(judged).toEqual([
-        ['asserted', 'inconclusive', 'the workspace build failed in the isolated checkout'],
-      ]);
+      expect(judged).toEqual([['endless', 'inconclusive', matching.stringContaining('abort')]]);
+      expect(processRunning(startedBy(directory, 'endless-edited'))).toBe(false);
       expect(existsSync(join(directory, 'checkout'))).toBe(false);
     });
+
+    it.each([
+      [
+        'set up',
+        { install: () => ({ status: 1 }) },
+        'Error: pnpm install --frozen-lockfile failed in the isolated checkout',
+      ],
+      [
+        'removed',
+        {
+          install: ({ tree }: { readonly tree: string }) => {
+            execFileSync('git', ['worktree', 'lock', tree], { cwd: tree });
+            return linkModules({ tree });
+          },
+        },
+        matching.stringContaining('worktree remove'),
+      ],
+    ])(
+      'reports every selected mistake as inconclusive when the checkout cannot be %s',
+      async (_step, steps, detail) => {
+        const repo = fixture([
+          mistakeCase({ id: 'first' }),
+          mistakeCase({ id: 'second', unaffected: ['is absent'] }),
+        ]);
+
+        const { judged } = await run(repo, steps);
+
+        expect(judged).toEqual([
+          ['first', 'inconclusive', detail],
+          ['second', 'inconclusive', detail],
+        ]);
+      },
+    );
   },
 );
 

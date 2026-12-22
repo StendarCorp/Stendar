@@ -21,12 +21,9 @@ export type MistakeCase = typeof mistakeCaseSchema.Type;
 
 const selectionTriggers = ['implementation', 'test', 'case', 'runner'] as const;
 
-export const selectedCaseSchema = Schema.Struct({
-  ...mistakeCaseSchema.fields,
-  selectedBy: Schema.Array(Schema.Literals(selectionTriggers)),
-});
-
-export type SelectedCase = typeof selectedCaseSchema.Type;
+export type SelectedCase = MistakeCase & {
+  readonly selectedBy: readonly (typeof selectionTriggers)[number][];
+};
 
 export function decodeCases(json: string): readonly MistakeCase[] {
   const { cases } = Schema.decodeUnknownSync(registrySchema, { onExcessProperty: 'error' })(

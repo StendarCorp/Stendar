@@ -1592,29 +1592,41 @@ describe(
   'change verification reports registered mistakes without judging the change by them',
   { timeout: 60_000 },
   () => {
-    const survivor = { id: 'counted', outcome: 'survived', detail: 'passes with the mistake' };
+    const survivor = {
+      id: 'counted',
+      outcome: 'survived',
+      detail: 'the named test passes with the mistake in place',
+    };
     const changeWithRunner = (...changes: readonly string[]) => {
       const repo = repository();
-      repo.write('scripts/ci/mistakes/cases.json', '{"cases":[]}\n');
+      repo.write('package.json', '{"name":"fixture","private":true}');
+      repo.write('pnpm-workspace.yaml', 'packages: []\n');
+      const mistake = {
+        id: 'counted',
+        implementation: 'runtime.ts',
+        edit: { find: '1', replace: '2' },
+        assertion: { file: 'runtime.test.ts', test: 'counts' },
+        difference: { expected: '1', actual: '2' },
+        unaffected: [],
+        secondsPerRun: 1,
+      };
+      repo.write('scripts/ci/mistakes/cases.json', JSON.stringify({ cases: [mistake] }));
       repo.write(
         'scripts/ci/mistakes/run.ts',
         [
           "import { mkdirSync, writeFileSync } from 'node:fs';",
-          'const [base, head, merged, directory] = process.argv.slice(2);',
-          'mkdirSync(directory);',
-          'const run = (commit, implementation) =>',
-          "  ({ outcome: 'passed', commit, implementation, failures: [], milliseconds: 1, report: '' });",
-          "const runs = { clean: run(merged, 'a'), edited: run('mistaken', 'b'), restored: run(merged, 'a') };",
-          "const judgment = { outcome: 'survived', detail: 'passes with the mistake', runs };",
-          'const mistake = {',
-          "  id: 'counted', implementation: 'runtime.ts', edit: { find: '1', replace: '2' },",
-          "  assertion: { file: 'runtime.test.ts', test: 'counts' }, difference: { expected: '1', actual: '2' },",
-          "  unaffected: [], secondsPerRun: 1, selectedBy: ['test'], command: '', judgment,",
-          '};',
-          'const report = { base, head, merged, setupMilliseconds: 1, cases: [mistake] };',
+          `const { planMistakes } = await import('${join(workspaceRoot, 'scripts/ci/mistakes/plan.ts')}');`,
+          'const [base, merged, directory] = process.argv.slice(2);',
+          'const [{ plan }] = planMistakes({ cwd: process.cwd(), directory, base, merged });',
+          "const tests = [{ file: 'runtime.test.ts', test: 'counts', state: 'passed', failures: [] }];",
+          "const passed = { milliseconds: 1, exitCode: 0, report: { reason: 'passed', tests, errors: [] } };",
+          'const runs = Object.fromEntries(',
+          '  Object.entries(plan.runs).map(([phase, run]) => [phase, { ...run, ...passed }]),',
+          ');',
           'writeFileSync(`${directory}/variables.json`, JSON.stringify(Object.keys(process.env)));',
           ...changes,
-          'writeFileSync(`${directory}/report.json`, JSON.stringify(report));',
+          'for (const [phase, run] of Object.entries(runs))',
+          '  writeFileSync(`${directory}/counted-${phase}.json`, JSON.stringify(run));',
           '',
         ].join('\n'),
       );
@@ -1646,40 +1658,77 @@ describe(
     });
 
     it.each([
-      ['exits', 'process.exitCode = 3;', /^the mistake cases exited 3; read /u],
-      [
-        'reports nothing readable',
-        "report.cases = 'none';",
-        /^the mistake cases left no report of this comparison; read /u,
-      ],
-      [
-        'reports another base',
-        'report.base = head;',
-        /^the mistake cases left no report of this comparison; read /u,
-      ],
-      [
-        'reports a survivor with no last clean run',
-        'delete runs.restored;',
-        /^the mistake cases left no report of this comparison; read /u,
-      ],
-      [
-        'reports a survivor that ran without its mistake',
-        "runs.edited = run(merged, 'a');",
-        /^the mistake cases left no report of this comparison; read /u,
-      ],
+      ['exits', 'process.exitCode = 3;', /^the mistake runner exited 3; read /u],
       [
         'leaves its checkout',
         'mkdirSync(`${directory}/checkout`);',
-        /^the mistake cases left their checkout behind; read /u,
+        /^the mistake runner left its checkout behind$/u,
       ],
-    ])('passes a change and claims nothing when the run %s', (_failure, change, problem) => {
+      [
+        'records nothing readable',
+        "runs.clean = 'none';",
+        /^the clean run left no readable record$/u,
+      ],
+      [
+        'records no last clean run',
+        'delete runs.restored;',
+        /^the restored run left no readable record$/u,
+      ],
+      [
+        'tests the change without its mistake',
+        'runs.edited = runs.clean;',
+        /^the edited run did not test its planned commit$/u,
+      ],
+      [
+        'tests another mistake in the planned file',
+        'runs.edited.implementation = runs.clean.implementation;',
+        /^the edited run did not test its planned commit$/u,
+      ],
+    ])('keeps the mistake and claims nothing when the run %s', (_failure, change, detail) => {
       const repo = changeWithRunner(change);
 
       const result = verifyChange({ ...repo, runner: passingRunner(repo) });
 
       expect(result).toMatchObject({
         status: 'passed',
-        mistakes: { problem: matching.stringMatching(problem), report: null, cases: [] },
+        mistakes: {
+          problem: null,
+          cases: [
+            { id: 'counted', outcome: 'inconclusive', detail: matching.stringMatching(detail) },
+          ],
+        },
+      });
+    });
+
+    it('keeps the mistake when its report cannot be written', () => {
+      const repo = changeWithRunner('mkdirSync(`${directory}/report.json`);');
+
+      const result = verifyChange({ ...repo, runner: passingRunner(repo) });
+
+      const problem = matching.stringContaining('report.json');
+      expect(result).toMatchObject({
+        status: 'passed',
+        mistakes: {
+          problem,
+          report: null,
+          cases: [{ id: 'counted', outcome: 'inconclusive', detail: problem }],
+        },
+      });
+    });
+
+    it('passes a change whose registered mistakes cannot be read and says so', () => {
+      const repo = changeWithRunner();
+      repo.write('scripts/ci/mistakes/cases.json', '{"cases":[{"id":"counted"}]}');
+
+      const result = verifyChange({
+        ...repo,
+        head: repo.commit(),
+        runner: passingRunner(repo),
+      });
+
+      expect(result).toMatchObject({
+        status: 'passed',
+        mistakes: { problem: matching.stringContaining('implementation'), report: null, cases: [] },
       });
     });
   },
