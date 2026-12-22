@@ -173,14 +173,14 @@ describe('markdown reading', () => {
     ).toEqual([]);
   });
 
-  it('reports code spans and the first content line of each code block', () => {
+  it('reports code spans, and the first content line and language of each code block', () => {
     expect(
       markdownCode(
         'Run `gh issue list`.\n\n```sh\ngh pr view \\\n  --json state\n```\n\n    indented',
       ),
     ).toEqual([
       { line: 1, lines: ['gh issue list'] },
-      { line: 4, lines: ['gh pr view \\', '  --json state'], block: true },
+      { line: 4, lines: ['gh pr view \\', '  --json state'], block: true, language: 'sh' },
       { line: 8, lines: ['indented'], block: true },
     ]);
   });
