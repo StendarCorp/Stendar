@@ -8,6 +8,7 @@ import {
   transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
+import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import {
@@ -372,7 +373,12 @@ const grantHumanResume = (harness: FinancialHarness, scope: EmergencyScope) =>
     }),
   );
 
-const resumeAnswer = (harness: FinancialHarness, scope: EmergencyScope, idempotencyKey: string) =>
+const resumeAnswer = (
+  harness: FinancialHarness,
+  scope: EmergencyScope,
+  idempotencyKey: string,
+  appendAudit: Parameters<typeof resumeScope>[1]['appendAudit'] = () => undefined,
+) =>
   harness.write((context) =>
     resumeScope(context, {
       access: harness.access,
@@ -385,7 +391,7 @@ const resumeAnswer = (harness: FinancialHarness, scope: EmergencyScope, idempote
         callerRequestId: `caller-${idempotencyKey}`,
       },
       recordedAt: iso(financialStart),
-      appendAudit: () => undefined,
+      appendAudit,
     }),
   );
 
@@ -1213,6 +1219,70 @@ describe('emergency stop transition', () => {
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });
+});
+
+describe('stops lifted by one resume', () => {
+  const connectorA: EmergencyScope = { kind: 'connector', bindingId: 'binding-a' };
+  const connectorB: EmergencyScope = { kind: 'connector', bindingId: 'binding-b' };
+
+  it('leaves the audit record of every lifted stop between the previous resume of the scope and this one, with the listed 100 as the newest of them', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await grantHumanResume(harness, globalScope);
+      const persistence = makeAuditPersistence(harness);
+      const resumeAudited = async (idempotencyKey: string) => {
+        const result = await resumeAnswer(
+          harness,
+          connectorA,
+          idempotencyKey,
+          (context, record) => {
+            appendAuditRecord(context, { persistence, record });
+          },
+        );
+        if (result.kind !== 'resumed') throw new Error(`expected a resume ${result.kind}`);
+        return result;
+      };
+      const stopTimes = async (count: number, round: string) => {
+        for (let index = 0; index < count; index += 1) {
+          const key = `${round}-${String(index)}`;
+          await stop(harness, stopInput(human, connectorA, key));
+          expect(await stop(harness, stopInput(human, connectorA, key))).toMatchObject({
+            replayed: true,
+          });
+          await stop(harness, stopInput(human, connectorB, `${key}-other`));
+        }
+      };
+      await stopTimes(3, 'first');
+      const previous = await resumeAudited('resume-first');
+      await stopTimes(130, 'second');
+
+      const latest = await resumeAudited('resume-second');
+
+      const audits = (
+        await harness.query(
+          'SELECT id, event_type, evidence_json FROM stendar_audit_records ORDER BY ordinal',
+        )
+      ).map((row) => ({
+        id: row.id,
+        eventType: row.event_type,
+        evidence: auditEvidence(row) as { scopeKey?: string; restrictionId?: string },
+      }));
+      const positionOf = (resumed: { readonly resume: { readonly id: string } }) =>
+        audits.findIndex(({ id }) => id === `authority-emergency-resume-${resumed.resume.id}`);
+      const recovered = audits
+        .slice(positionOf(previous) + 1, positionOf(latest))
+        .filter(
+          ({ eventType, evidence }) =>
+            eventType === 'authority.emergency.stopped' &&
+            evidence.scopeKey === latest.resume.scopeKey,
+        )
+        .map(({ evidence }) => evidence.restrictionId);
+      expect(positionOf(previous)).toBeGreaterThan(-1);
+      expect(new Set(recovered).size).toBe(130);
+      expect(recovered).toHaveLength(latest.lifted.count);
+      expect(latest.lifted.newestIds).toStrictEqual(recovered.slice(-100).reverse());
+    });
+  }, 60_000);
 });
 
 type ReplayChange = 'stop' | 'resume';
