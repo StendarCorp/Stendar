@@ -1,9 +1,14 @@
 import { addAbortListener } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { Effect } from 'effect';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createClientProtocolAuthorizationHeader,
   createClientProtocolClient,
 } from '@stendar/client-protocol';
+import {
+  makeOperationDispatcher,
+  makeOperationRegistry,
+} from '@stendar/control/contracts/assembly';
 import {
   DisclosureFailureSchema,
   DurableRecordReferenceSchema,
@@ -14,6 +19,7 @@ import type {
   ClientProtocolListenerOptions,
   ListenerCall,
 } from '../../src/adapters/client-protocol-listener.js';
+import { durableRecordFacilities } from '../../src/composition/daemon.js';
 import {
   createFixtureProtocolDispatcher,
   FixtureDurableAcceptanceSchema,
@@ -442,6 +448,72 @@ describe('the client protocol listener call record', () => {
         clientReceived: null,
       },
     ]);
+  });
+
+  it('stops polling the record of a production wait on any record type once its client goes away', async () => {
+    const recordTypes = ['action', 'connection', 'authority.control-change-request'];
+    const polled = new Set<string>();
+    const stopped = new Set<string>();
+    const registry = makeOperationRegistry([]);
+    const dispatcher = makeOperationDispatcher({ registry, disclosureProfiles: {} });
+    const unchangedRecord = {
+      recover: () => Effect.succeed({ kind: 'unknown' as const }),
+      wait: (
+        _principal: unknown,
+        { recordType }: { readonly recordType: string },
+        _lastObservedVersion: unknown,
+        durationMs: number,
+      ) =>
+        dispatcher
+          .waitForRecordVersion({
+            record: DurableRecordReferenceSchema.parse({ ...fixtureRecord, recordType }),
+            lastObservedVersion: firstVersion,
+            durationMs,
+            observe: Effect.sync(() => {
+              polled.add(recordType);
+              return firstVersion;
+            }),
+          })
+          .pipe(Effect.ensuring(Effect.sync(() => stopped.add(recordType)))),
+    };
+    const { wait } = durableRecordFacilities({
+      registry,
+      dispatcher,
+      actions: unchangedRecord,
+      connections: unchangedRecord,
+      authority: unchangedRecord,
+    });
+
+    const { calls } = await recordingListener({ wait }, async (server, recorded) => {
+      const controller = new AbortController();
+      const waiting = Promise.allSettled(
+        recordTypes.map((recordType) =>
+          post(
+            server,
+            '/stendar/v1/waits',
+            JSON.stringify({
+              record: { ...fixtureRecord, recordType },
+              lastObservedVersion: firstVersion,
+              durationMs: 5000,
+              requestId: `request-${recordType}`,
+            }),
+            { signal: controller.signal },
+          ),
+        ),
+      );
+      await expect.poll(() => polled).toEqual(new Set(recordTypes));
+      expect(stopped).toEqual(new Set());
+      controller.abort();
+      await waiting;
+      await vi.waitFor(() => {
+        expect(stopped).toEqual(new Set(recordTypes));
+      });
+      await expect.poll(() => recorded.length).toBe(recordTypes.length);
+    });
+
+    expect(calls.map(({ outcome }) => outcome)).toEqual(
+      recordTypes.map(() => ({ kind: 'client-closed' })),
+    );
   });
 
   it('records an authenticated request with a malformed frame as MALFORMED_FRAME and keeps none of its unparsed text', async () => {
