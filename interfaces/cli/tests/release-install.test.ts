@@ -1078,7 +1078,8 @@ interface SecretFileCase {
   readonly setting?: string;
   readonly oldFile: string;
   readonly fileAfter?: string;
-  readonly inTheWay?: { readonly newFile: string; readonly entry: string };
+  readonly newFile: string;
+  readonly setupCanUseIt: boolean;
 }
 
 const plantedSecretFile = (file: string, content = 'sealed\n'): string => {
@@ -1101,13 +1102,8 @@ const secretFileStayed = (file: string): string =>
 const secretFileMoved =
   'The file that the settings name as the encrypted secret file moved with them. ';
 
-const setAsideNote = (oldFile: string, newFileInTheWay?: string): string => {
-  const step =
-    newFileInTheWay === undefined
-      ? ''
-      : `Setup will use ${newFileInTheWay} for the new encrypted secret file, and something is in the way there. Move it aside before you run setup, or set STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE to another path. `;
-  return `The old directories hold the agent credential files. ${oldFile}${step}When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
-};
+const setAsideNote = (oldFile: string, newFile: string): string =>
+  `The old directories hold the agent credential files. ${oldFile}With these settings, setup will use ${newFile} for the encrypted secret file. A file that is already there can stop setup. If there is one, or if setup cannot use that path, set STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE to another path before you run setup. When you no longer need the old directories, revoke the old Coinbase API key at Coinbase and delete them.`;
 
 const setAsideNotes = (stderr: string): readonly string[] =>
   stderr.split('\n').filter((line) => line.includes('The old directories hold'));
@@ -1571,85 +1567,161 @@ describe('stendar install --set-aside-old-data', () => {
 
   it.each([
     [
-      'names the secret file that a relative setting reached from a linked state directory, and the other file that setup would open instead',
+      'names the secret file that a relative setting reached from a linked state directory, and the other file in the place that setup uses',
       ({ root, state }) => {
         const setting = path.join('..', 'secrets', 'custody.enc');
-        const file = plantedSecretFile(
-          path.resolve(linkedElsewhere(root, 'state', state), setting),
-        );
+        const real = linkedElsewhere(root, 'state', state);
+        const file = plantedSecretFile(path.resolve(real, setting));
         const other = plantedSecretFile(path.resolve(state, setting), 'another\n');
         return {
-          setting,
+          setting: setting,
           oldFile: secretFileStayed(file),
           fileAfter: file,
-          inTheWay: { newFile: other, entry: other },
+          newFile: other,
+          setupCanUseIt: false,
         };
       },
     ],
     [
-      'asks for nothing when a relative setting reached the old file from a linked state directory and leads setup elsewhere',
+      'tells apart the secret file that a relative setting reached from a linked state directory and the free path that setup uses',
       ({ root, state }) => {
         const setting = path.join('..', 'secrets', 'custody.enc');
-        const file = plantedSecretFile(
-          path.resolve(linkedElsewhere(root, 'state', state), setting),
-        );
-        return { setting, oldFile: secretFileStayed(file), fileAfter: file };
+        const real = linkedElsewhere(root, 'state', state);
+        const file = plantedSecretFile(path.resolve(real, setting));
+        return {
+          setting: setting,
+          oldFile: secretFileStayed(file),
+          fileAfter: file,
+          newFile: path.resolve(state, setting),
+          setupCanUseIt: true,
+        };
       },
     ],
     [
-      'names the file that setup would open when the linked state directory had no secret file',
+      'names the file in the place that setup uses when the linked state directory had no secret file',
       ({ root, state }) => {
         const setting = path.join('..', 'secrets', 'custody.enc');
         linkedElsewhere(root, 'state', state);
         const other = plantedSecretFile(path.resolve(state, setting), 'another\n');
         return {
-          setting,
+          setting: setting,
           oldFile: '',
-          inTheWay: { newFile: other, entry: other },
+          newFile: other,
+          setupCanUseIt: false,
+        };
+      },
+    ],
+    [
+      'follows a link above the state directory for the old file and for setup',
+      ({ root, state }) => {
+        const setting = path.join('..', '..', 'secrets', 'custody.enc');
+        const real = linkedElsewhere(root, 'state', path.dirname(state));
+        const file = plantedSecretFile(path.resolve(real, path.basename(state), setting));
+        return {
+          setting: setting,
+          oldFile: secretFileStayed(file),
+          fileAfter: file,
+          newFile: file,
+          setupCanUseIt: false,
         };
       },
     ],
     [
       'says that a secret file in a linked state directory did not move, because only the link did',
       ({ root, state }) => {
-        const file = plantedSecretFile(
-          path.join(linkedElsewhere(root, 'state', state), 'custody.enc'),
-        );
-        return { setting: 'custody.enc', oldFile: secretFileStayed(file), fileAfter: file };
+        const real = linkedElsewhere(root, 'state', state);
+        const file = plantedSecretFile(path.join(real, 'custody.enc'));
+        return {
+          setting: 'custody.enc',
+          oldFile: secretFileStayed(file),
+          fileAfter: file,
+          newFile: path.join(state, 'custody.enc'),
+          setupCanUseIt: true,
+        };
       },
     ],
     [
       'says where a secret file named through a state link still is',
       ({ root, state }) => {
-        const file = plantedSecretFile(
-          path.join(linkedElsewhere(root, 'state', state), 'custody.enc'),
-        );
+        const real = linkedElsewhere(root, 'state', state);
+        const file = plantedSecretFile(path.join(real, 'custody.enc'));
+        const setting = path.join(state, 'custody.enc');
         return {
-          setting: path.join(state, 'custody.enc'),
+          setting: setting,
           oldFile: secretFileStayed(file),
           fileAfter: file,
+          newFile: setting,
+          setupCanUseIt: true,
         };
       },
     ],
     [
       'says where the default secret file in a linked config directory still is',
       ({ root, config }) => {
-        const file = plantedSecretFile(
-          path.join(linkedElsewhere(root, 'config', config), 'secrets.enc.json'),
-        );
-        return { oldFile: secretFileStayed(file), fileAfter: file };
+        const real = linkedElsewhere(root, 'config', config);
+        const file = plantedSecretFile(path.join(real, 'secrets.enc.json'));
+        return {
+          oldFile: secretFileStayed(file),
+          fileAfter: file,
+          newFile: path.join(config, 'secrets.enc.json'),
+          setupCanUseIt: true,
+        };
       },
     ],
     [
       'says where the file behind a link at the default path still is',
       ({ home, config }) => {
         const file = plantedSecretFile(path.join(home, 'secrets', 'custody.enc'));
-        symlinkSync(file, path.join(config, 'secrets.enc.json'));
-        return { oldFile: secretFileStayed(file), fileAfter: file };
+        const link = path.join(config, 'secrets.enc.json');
+        symlinkSync(file, link);
+        return {
+          oldFile: secretFileStayed(file),
+          fileAfter: file,
+          newFile: link,
+          setupCanUseIt: true,
+        };
       },
     ],
     [
-      'names the link in the way of setup, not the file it leads to',
+      'says that the default secret file moved with the config directory',
+      ({ config }) => {
+        const file = plantedSecretFile(path.join(config, 'secrets.enc.json'));
+        return {
+          oldFile: secretFileMoved,
+          fileAfter: path.join(`${config}-old`, 'secrets.enc.json'),
+          newFile: file,
+          setupCanUseIt: true,
+        };
+      },
+    ],
+    [
+      'says that a secret file kept in the state directory moved',
+      ({ state }) => {
+        const file = plantedSecretFile(path.join(state, 'custody.enc'));
+        return {
+          setting: 'custody.enc',
+          oldFile: secretFileMoved,
+          fileAfter: path.join(`${state}-old`, 'custody.enc'),
+          newFile: file,
+          setupCanUseIt: true,
+        };
+      },
+    ],
+    [
+      'names a secret file kept outside both directories, which did not move and which stops setup',
+      ({ home }) => {
+        const file = plantedSecretFile(path.join(home, 'secrets', 'custody.enc'));
+        return {
+          setting: file,
+          oldFile: secretFileStayed(file),
+          fileAfter: file,
+          newFile: file,
+          setupCanUseIt: false,
+        };
+      },
+    ],
+    [
+      'names the file behind a link outside both directories, and the link that setup would use',
       ({ home }) => {
         const file = plantedSecretFile(path.join(home, 'secrets', 'custody.enc'));
         const link = path.join(home, 'custody-link');
@@ -1658,12 +1730,13 @@ describe('stendar install --set-aside-old-data', () => {
           setting: link,
           oldFile: secretFileStayed(file),
           fileAfter: file,
-          inTheWay: { newFile: link, entry: link },
+          newFile: link,
+          setupCanUseIt: false,
         };
       },
     ],
     [
-      'names the link that led to a secret file in the state directory',
+      'says that the file behind a link outside both directories moved with the state directory',
       ({ home, state }) => {
         const link = path.join(home, 'custody-link');
         symlinkSync(plantedSecretFile(path.join(state, 'custody.enc')), link);
@@ -1671,20 +1744,54 @@ describe('stendar install --set-aside-old-data', () => {
           setting: link,
           oldFile: secretFileMoved,
           fileAfter: path.join(`${state}-old`, 'custody.enc'),
-          inTheWay: { newFile: link, entry: link },
+          newFile: link,
+          setupCanUseIt: false,
         };
       },
     ],
     [
-      'asks for nothing when the setting passes through a link to the state directory, which setup makes again',
+      'names the path through a link to the state directory, which setup makes again',
       ({ home, state }) => {
+        const link = path.join(home, 'custody-link');
         plantedSecretFile(path.join(state, 'custody.enc'));
-        const link = path.join(home, 'custody-directory');
         symlinkSync(state, link);
+        const setting = path.join(link, 'custody.enc');
         return {
-          setting: path.join(link, 'custody.enc'),
+          setting: setting,
           oldFile: secretFileMoved,
           fileAfter: path.join(`${state}-old`, 'custody.enc'),
+          newFile: setting,
+          setupCanUseIt: true,
+        };
+      },
+    ],
+    [
+      'names the path through a link to a folder that moved with the state directory',
+      ({ home, state }) => {
+        const link = path.join(home, 'custody-link');
+        const file = plantedSecretFile(path.join(state, 'secrets', 'custody.enc'));
+        symlinkSync(path.dirname(file), link);
+        const setting = path.join(link, 'custody.enc');
+        return {
+          setting: setting,
+          oldFile: secretFileMoved,
+          fileAfter: path.join(`${state}-old`, 'secrets', 'custody.enc'),
+          newFile: setting,
+          setupCanUseIt: false,
+        };
+      },
+    ],
+    [
+      'names the path through a link whose target was already missing',
+      ({ home }) => {
+        const link = path.join(home, 'custody-link');
+        symlinkSync(path.join(home, 'gone'), link);
+        const setting = path.join(link, 'custody.enc');
+        return {
+          setting: setting,
+          oldFile: '',
+          newFile: setting,
+          setupCanUseIt: false,
         };
       },
     ],
@@ -1696,68 +1803,66 @@ describe('stendar install --set-aside-old-data', () => {
         return {
           setting: link,
           oldFile: '',
-          inTheWay: { newFile: link, entry: link },
+          newFile: link,
+          setupCanUseIt: false,
         };
       },
     ],
     [
-      'names a directory at the configured path, and calls it no secret file',
+      'calls a directory at the configured path no secret file',
       ({ home }) => {
         const directory = path.join(home, 'photos');
-        mkdirSync(directory);
+        plantedSecretFile(path.join(directory, 'unrelated'));
         return {
           setting: directory,
           oldFile: '',
-          inTheWay: { newFile: directory, entry: directory },
+          newFile: directory,
+          setupCanUseIt: false,
         };
       },
     ],
     [
-      'names a path that runs through a regular file, where setup can create nothing',
+      'names a path that runs through a regular file',
       ({ home }) => {
         const file = plantedSecretFile(path.join(home, 'plain'));
         const setting = path.join(file, 'custody.enc');
         return {
-          setting,
+          setting: setting,
           oldFile: '',
-          inTheWay: { newFile: setting, entry: file },
+          newFile: setting,
+          setupCanUseIt: false,
         };
       },
     ],
     [
-      'names a secret file kept outside both directories, which did not move',
+      'names no old secret file when there is none where the setting puts it',
       ({ home }) => {
-        const file = plantedSecretFile(path.join(home, 'secrets', 'custody.enc'));
+        const setting = path.join(home, 'secrets', 'custody.enc');
         return {
-          setting: file,
-          oldFile: secretFileStayed(file),
-          fileAfter: `${file}-aside`,
-          inTheWay: { newFile: file, entry: file },
+          setting: setting,
+          oldFile: '',
+          newFile: setting,
+          setupCanUseIt: true,
         };
       },
     ],
     [
-      'says that a secret file kept in the state directory moved',
-      ({ state }) => {
-        plantedSecretFile(path.join(state, 'custody.enc'));
+      'names no old secret file when there is none at the default path',
+      ({ config }) => {
         return {
-          setting: 'custody.enc',
-          oldFile: secretFileMoved,
-          fileAfter: path.join(`${state}-old`, 'custody.enc'),
+          oldFile: '',
+          newFile: path.join(config, 'secrets.enc.json'),
+          setupCanUseIt: true,
         };
       },
     ],
-    [
-      'names no secret file when there is none where the setting puts it',
-      ({ home }) => ({ setting: path.join(home, 'secrets', 'custody.enc'), oldFile: '' }),
-    ],
-    ['names no secret file when there is none at the default path', () => ({ oldFile: '' })],
   ] satisfies readonly (readonly [string, (installed: OldHome) => SecretFileCase])[])(
-    '%s, and new custody opens where setup puts it once nothing named is in the way',
+    '%s, and another path gives setup a new file and leaves the old one alone',
     async (_case, arrange) => {
       const installed = await anotherBuildsHome();
       removeProgramFiles(installed.paths);
-      const { setting, oldFile, fileAfter, inTheWay }: SecretFileCase = arrange(installed);
+      const { setting, oldFile, fileAfter, newFile, setupCanUseIt }: SecretFileCase =
+        arrange(installed);
 
       const { code, stderr } = await setAsideRun(
         installed.home,
@@ -1766,16 +1871,12 @@ describe('stendar install --set-aside-old-data', () => {
       );
 
       expect(code).toBe(0);
-      expect(setAsideNotes(stderr)).toEqual([setAsideNote(oldFile, inTheWay?.newFile)]);
+      expect(setAsideNotes(stderr)).toEqual([setAsideNote(oldFile, newFile)]);
 
-      const newFile = secretFileThatSetupUses(installed, setting);
-      if (inTheWay !== undefined) {
-        expect(newFile).toBe(inTheWay.newFile);
-        expect(await newCustodyOpensAt(newFile)).toBe(false);
-        renameSync(inTheWay.entry, `${inTheWay.entry}-aside`);
-      }
-      expect(await newCustodyOpensAt(newFile)).toBe(true);
-      expect(lstatSync(newFile).isFile()).toBe(true);
+      expect(secretFileThatSetupUses(installed, setting)).toBe(newFile);
+      expect(await newCustodyOpensAt(newFile)).toBe(setupCanUseIt);
+      const another = path.join(installed.home, 'another', 'custody.enc');
+      expect(await newCustodyOpensAt(secretFileThatSetupUses(installed, another))).toBe(true);
       if (fileAfter !== undefined) expect(readFileSync(fileAfter, 'utf8')).toBe('sealed\n');
     },
   );
@@ -1797,7 +1898,9 @@ describe('stendar install --set-aside-old-data', () => {
     });
 
     expect(refused.result).toMatchObject({ kind: 'install-refused', reason: 'daemon-starting' });
-    expect(setAsideNotes(refused.stderr)).toEqual([setAsideNote(secretFileStayed(file))]);
+    expect(setAsideNotes(refused.stderr)).toEqual([
+      setAsideNote(secretFileStayed(file), path.resolve(state, setting)),
+    ]);
     expect(readFileSync(file, 'utf8')).toBe('sealed\n');
   });
 
