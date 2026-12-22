@@ -155,7 +155,11 @@ export const PRODUCED_ERROR_NAMES = [
   'VerificationTransportNotAllowed',
 ] as const;
 
-export const PRODUCED_ERROR_CODES = ['DIAGNOSTICS_LOCK_HELD', 'ESHORTWRITE'] as const;
+export const PRODUCED_ERROR_CODES = [
+  'DIAGNOSTICS_LOCK_HELD',
+  'DIAGNOSTICS_LOCK_UNSETTLED',
+  'ESHORTWRITE',
+] as const;
 
 export const SQLITE_RESULT_CODES = [
   'SQLITE_ABORT',
