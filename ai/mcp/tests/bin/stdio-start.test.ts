@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { isolatedChildEnvironment } from '../../../../tests/isolated-home.js';
 
 const builtStdioEntry = fileURLToPath(new URL('../../dist/bin/stdio.js', import.meta.url));
+const builtToolListing = fileURLToPath(new URL('../../dist/tool-listing.json', import.meta.url));
 const reporter = fileURLToPath(new URL('../fixtures/report-loaded-code.ts', import.meta.url));
 
 const OWN_CODE_LIMIT_KILOBYTES = 100;
@@ -59,12 +60,15 @@ const packageOf = (file: string): string | undefined =>
 it('answers with its tools after loading less than 100 kB of its own code, because Codex starts a conversation without a server that takes over a second', async () => {
   const loaded = await codeLoadedBeforeTheToolList();
 
-  const own = loaded.filter(({ file }) => packageOf(file) === undefined && file.endsWith('.js'));
+  const own = loaded.filter(
+    ({ file }) => packageOf(file) === undefined && file !== builtToolListing,
+  );
   const packages = new Set(loaded.flatMap(({ file }) => packageOf(file) ?? []));
   expect(own.map(({ file }) => file)).toContain(builtStdioEntry);
   expect(own.reduce((sum, { bytes }) => sum + bytes, 0) / 1024).toBeLessThan(
     OWN_CODE_LIMIT_KILOBYTES,
   );
+  expect(loaded.map(({ file }) => file)).toContain(builtToolListing);
   expect([...packages].toSorted()).toEqual([
     '@modelcontextprotocol/core',
     '@modelcontextprotocol/server',

@@ -1,4 +1,6 @@
 export const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
+export const EMERGENCY_STOP_EFFECT = 'cancels unstarted work and denies new proposals';
+export const SENT_WORK_MAY_FINISH = 'work already sent to a venue may still finish';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
 

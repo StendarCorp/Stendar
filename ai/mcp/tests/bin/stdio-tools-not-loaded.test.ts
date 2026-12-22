@@ -15,7 +15,7 @@ const CREDENTIAL = 'kestrel-desk';
 const SECRET = `${STENDAR_SECRET_PREFIXES.mcp}${'A1b2'.repeat(12)}`;
 const SENT_NOTHING =
   "Stendar's tools could not load, so this call sent nothing to Stendar. Restart this app to try again.";
-const STOP_ANYWAY = `${SENT_NOTHING} To stop everything now, run stendar emergency stop --scope global in a terminal.`;
+const STOP_ANYWAY = `${SENT_NOTHING} To stop from a terminal, a user with emergency stop authority at global scope runs stendar emergency stop --scope global. It cancels unstarted work and denies new proposals, but work already sent to a venue may still finish: check stendar actions list.`;
 
 const AnswerSchema = z.object({
   id: z.number(),
@@ -42,7 +42,15 @@ const readCard: Request = {
 
 const line = (message: object) => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`;
 
-const answersInTurn = (requests: readonly Request[]) =>
+interface Trouble {
+  readonly environment?: NodeJS.ProcessEnv;
+  readonly closedStderr?: boolean;
+}
+
+const answersInTurn = (
+  requests: readonly Request[],
+  { environment = {}, closedStderr = false }: Trouble = {},
+) =>
   new Promise<{
     answers: readonly Answer[];
     stdout: string;
@@ -60,6 +68,7 @@ const answersInTurn = (requests: readonly Request[]) =>
           PATH: process.env.PATH,
           HOME: home,
           TOOL_LOAD_FAILURE: `Cannot read ${home}/stendar/server.js with ${SECRET}`,
+          ...environment,
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       },
@@ -87,6 +96,7 @@ const answersInTurn = (requests: readonly Request[]) =>
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       stderr += chunk;
     });
+    if (closedStderr) child.stderr.destroy();
     child.on('close', (status) => {
       resolve({ answers: answers.slice(1), stdout, stderr, status, home });
     });
@@ -131,6 +141,33 @@ describe('the built stdio server when the code that runs its tools cannot load',
     },
     60_000,
   );
+
+  describe.each<[string, Trouble]>([
+    ['the logger throws', { environment: { LOGGER_THROWS: 'yes' } }],
+    ['the cause has no text', { environment: { TOOL_LOAD_THROWS: 'no-text' } }],
+    ['stderr is closed', { closedStderr: true }],
+  ])('and %s', (_label, trouble) => {
+    it.each([
+      ['listing first', [list, stop, call('stendar_capabilities'), stop, readCard]],
+      ['calling first', [stop, list, call('stendar_capabilities'), stop, readCard]],
+      ['reading the approval card first', [readCard, stop, call('stendar_capabilities'), stop]],
+    ])(
+      'gives the same answers, %s',
+      async (_order, requests) => {
+        const { answers, status } = await answersInTurn(requests, trouble);
+
+        expect(answers).toHaveLength(requests.length);
+        expect(
+          answers.flatMap(({ result }) =>
+            result === undefined || result.tools !== undefined ? [] : [result],
+          ),
+        ).toEqual([STOP_ANYWAY, SENT_NOTHING, STOP_ANYWAY].map(refusal));
+        expect(answers.flatMap(({ error }) => error ?? [])).toEqual([{ message: SENT_NOTHING }]);
+        expect(status).toBe(0);
+      },
+      60_000,
+    );
+  });
 
   it('answers a read of the approval card with the same sentence', async () => {
     const { answers } = await answersInTurn([readCard]);

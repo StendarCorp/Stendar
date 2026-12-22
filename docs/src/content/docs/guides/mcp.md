@@ -385,7 +385,7 @@ Each of these steps tells you to run it yourself in a terminal and never to give
 
 An expired or revoked credential returns `AUTHENTICATION_REJECTED` with `stendar mcp setup <client>` as its next step.
 
-If the stdio server cannot load the code that runs its tools, every call returns `isError: true` and one sentence, with no code. The sentence says that the call sent nothing to Stendar and to restart your AI app. The server writes the cause to stderr.
+If the stdio server cannot load the code that runs its tools, every call returns `isError: true` and plain text, with no code. The text says that the call sent nothing to Stendar and to restart your AI app. For `stendar_emergency_stop` it also names `stendar emergency stop --scope global`, who can run it, and what that stop does not reach. The server writes the cause to stderr.
 
 ## Reach Stendar from an agent that runs elsewhere
 

@@ -104,7 +104,13 @@ import {
   type CredentialName,
 } from './credential.js';
 import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js';
-import { EMERGENCY_STOP_TOOL, serverIdentity, serverOptions } from './server-options.js';
+import {
+  EMERGENCY_STOP_EFFECT,
+  EMERGENCY_STOP_TOOL,
+  SENT_WORK_MAY_FINISH,
+  serverIdentity,
+  serverOptions,
+} from './server-options.js';
 import { defineTool, type ToolDefinition } from './tool-definition.js';
 import type { MaxToolInputElements } from './tool-input-limit.js';
 import type { ToolListing } from './tool-listing.js';
@@ -771,14 +777,14 @@ const CONNECTION_REQUEST_DESCRIPTION = [
 
 const ACTION_CANCEL_DESCRIPTION = [
   'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
-  'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
+  `Creates a cancellation request. The runtime cancels an action that has not started, and ${SENT_WORK_MAY_FINISH}.`,
   ...keyedCallAdvice(KEYED_CALLS[ACTION_CANCEL_TOOL]),
   'Follow the action with stendar_query.',
 ].join(' ');
 
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
-  'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
+  `Creates an emergency stop that ${EMERGENCY_STOP_EFFECT} at that scope.`,
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
