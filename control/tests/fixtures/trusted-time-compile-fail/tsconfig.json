@@ -11,6 +11,7 @@
     "trusted-time-with-uncertain-checkpoint.ts",
     "uncertain-time-with-trusted-checkpoint.ts",
     "write-failed-read-fallback.ts",
+    "seal-outside-owner.ts",
     "valid-trusted-time.ts"
   ]
 }
