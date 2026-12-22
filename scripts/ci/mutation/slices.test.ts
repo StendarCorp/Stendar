@@ -1,7 +1,14 @@
 import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
-import { mutatePattern, mutationSlices, nodesAcrossBoundary, reloadsModules } from './slices.ts';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { matching } from '../../../tests/matchers.js';
+import {
+  mutatePattern,
+  mutationSlices,
+  nodesAcrossBoundary,
+  reloadsModules,
+  sliceSetting,
+} from './slices.ts';
 
 describe('the test files a mutation slice leaves out because they reload modules', () => {
   it('counts a test file that calls vi.resetModules', () => {
@@ -15,6 +22,25 @@ describe('the test files a mutation slice leaves out because they reload modules
   it('does not count a test file that imports its subject once, or names vi.resetModules without calling it', () => {
     expect(reloadsModules("import { run } from '../src/run.js';")).toBe(false);
     expect(reloadsModules("const advice = 'avoid vi.resetModules in a slice';")).toBe(false);
+  });
+});
+
+describe('the test files a mutation slice leaves out because they run the TypeScript compiler', () => {
+  it('are every CLI test that compiles a fixture, because Stryker turns type checks off in the files it copies', async () => {
+    vi.stubEnv(sliceSetting, 'cli-request-terms');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+
+    const { default: config } = await import('./vitest.config.ts');
+
+    expect(config.test?.exclude).toEqual(
+      matching.arrayContaining([
+        'interfaces/cli/tests/exchange-plan-type-contract.test.ts',
+        'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
+        'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
+      ]),
+    );
   });
 });
 
