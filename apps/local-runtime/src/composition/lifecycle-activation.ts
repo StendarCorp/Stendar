@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
@@ -48,7 +47,11 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
-import { openSqliteConnection, type SqliteConnection } from '../adapters/sqlite-connection.js';
+import {
+  discardInspectionSnapshot,
+  readInspectionSnapshot,
+} from '../adapters/inspection-snapshot.js';
+import type { SqliteConnection } from '../adapters/sqlite-connection.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
 
@@ -89,7 +92,13 @@ export interface LifecycleActivationStorage {
 }
 
 const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
-  acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
+  acquireOccupancy: (input) =>
+    Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
+      Effect.try({
+        try: () => discardInspectionSnapshot(input.stateDirectory),
+        catch: (cause) => new OccupancyUnavailable({ stateDirectory: input.stateDirectory, cause }),
+      }),
+    ),
   productDatabaseExists: fs.existsSync,
   inspectLegacyLayout: (input) =>
     Effect.try({
@@ -130,33 +139,6 @@ const schemaTableNames = (database: SqliteConnection): readonly string[] => {
   });
 };
 
-const withReadOnlyDatabase = <A>(
-  databasePath: string,
-  read: (database: SqliteConnection) => A,
-): A => {
-  const snapshotDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-lineage-inspect-'));
-  try {
-    const snapshotPath = path.join(snapshotDirectory, path.basename(databasePath));
-    fs.copyFileSync(databasePath, snapshotPath);
-    fs.chmodSync(snapshotPath, 0o600);
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      const companion = `${databasePath}${suffix}`;
-      if (!fs.existsSync(companion)) continue;
-      const destination = `${snapshotPath}${suffix}`;
-      fs.copyFileSync(companion, destination);
-      fs.chmodSync(destination, 0o600);
-    }
-    const database = openSqliteConnection(snapshotPath, { readonly: true, fileMustExist: true });
-    try {
-      return read(database);
-    } finally {
-      database.close();
-    }
-  } finally {
-    fs.rmSync(snapshotDirectory, { recursive: true, force: true });
-  }
-};
-
 const legacyLayoutDetected = (
   input: { readonly stateDirectory: string; readonly productDatabasePath: string },
   databaseIsLegacy: (databasePath: string) => boolean,
@@ -171,7 +153,7 @@ const databaseHasLegacyTables = (database: SqliteConnection): boolean => {
 };
 
 const databaseHasLegacyLayout = (databasePath: string): boolean =>
-  withReadOnlyDatabase(databasePath, databaseHasLegacyTables);
+  readInspectionSnapshot(databasePath, databaseHasLegacyTables);
 
 const payloadDefinesLineagePosture = (payload: unknown): boolean =>
   typeof payload === 'object' &&
@@ -211,7 +193,7 @@ const lineagePostureTablePresent = (
 
 const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture => {
   if (!fs.existsSync(productDatabasePath)) return 'fresh';
-  return withReadOnlyDatabase(productDatabasePath, (database) => {
+  return readInspectionSnapshot(productDatabasePath, (database) => {
     const tableNames = schemaTableNames(database);
     if (tableNames.length === 0) return 'fresh';
     if (tableNames.includes(lineagePostureTableName)) {
