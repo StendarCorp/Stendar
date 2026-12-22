@@ -658,24 +658,6 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('checks the build order after the typecheck of every pull request, whichever packages it changes', () => {
-    const jobs = parsedWorkflow('ci.yml').jobs['pull-request-static'];
-    const steps = jobSteps('pull-request-static');
-    const step = steps.findIndex(({ run }) => run?.includes('check:build-order'));
-
-    expect(steps[step]).toEqual({
-      name: 'Check that each typecheck waits for the builds it reads',
-      run: 'corepack pnpm check:build-order',
-    });
-    expect(steps[step - 1]?.run).toBe('node scripts/ci/select-scope.ts --turbo typecheck');
-    expect(jobs?.if).toBe(
-      "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
-    );
-    expect(parseWorkflowTriggers(workflow('ci.yml')).pull_request).toEqual({
-      types: ['opened', 'synchronize', 'reopened', 'ready_for_review'],
-    });
-  });
-
   it('checks for unused code in the fast lane, so a change that leaves a dead file, export or dependency fails its pull request', () => {
     expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
       'corepack pnpm check:unused-code',

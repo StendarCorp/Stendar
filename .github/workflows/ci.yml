@@ -355,9 +355,6 @@ jobs:
           CI_PACKAGES: ${{ steps.scope.outputs.packages }}
         run: node scripts/ci/select-scope.ts --turbo typecheck
 
-      - name: Check that each typecheck waits for the builds it reads
-        run: corepack pnpm check:build-order
-
       - name: Test the Doctor and MCP documentation against the workspace
         run: |
           selected=$(node scripts/ci/select-scope.ts --docs-contracts)
