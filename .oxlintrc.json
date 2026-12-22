@@ -202,6 +202,7 @@
     {
       "files": ["apps/local-runtime/src/adapters/**/product-database-identity.ts"],
       "rules": {
+        "dependency-policy/static-imports-only": "error",
         "no-restricted-imports": [
           "error",
           {

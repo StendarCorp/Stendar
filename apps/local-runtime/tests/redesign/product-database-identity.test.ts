@@ -3,11 +3,13 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  LegacyStateLayout,
   LineagePostureMismatch,
   type LineagePosture,
   type MigrationDefinition,
@@ -281,6 +283,31 @@ const unknownCreations: Readonly<Record<string, (creatingPath: string) => void>>
   },
 };
 
+const failedDaemonStart = async (stateDirectory: string, linksBeforeRefusal: number) => {
+  const { stateDirectory: configDirectory } = temporaryState();
+  const child = spawn(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      fileURLToPath(new URL('daemon-without-hard-links-child.ts', import.meta.url)),
+      String(linksBeforeRefusal),
+    ],
+    {
+      env: {
+        ...isolatedChildEnvironment(),
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: configDirectory,
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: stateDirectory,
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
+  const exited = once(child, 'exit');
+  const log = await text(child.stderr);
+  const status: readonly unknown[] = await exited;
+  return { log, code: status[0] };
+};
+
 const creationStoppedBefore = async (databasePath: string, stopAt: number | 'environment') => {
   const child = spawn(
     process.execPath,
@@ -335,6 +362,18 @@ describe('product database identity', () => {
     const result = await start(state, posture);
 
     expect(failureOf(result)).toBeInstanceOf(Error);
+    expect(everythingAbout(state.stateDirectory)).toEqual(before);
+  });
+
+  it('reports a legacy file before another lineage, and changes no file', async () => {
+    const state = temporaryState();
+    place(state.productDatabasePath, closed());
+    fs.writeFileSync(path.join(state.stateDirectory, 'audit.v1.jsonl'), '{"legacy":true}\n');
+    const before = everythingAbout(state.stateDirectory);
+
+    const result = await start(state, 'verification_fixture');
+
+    expect(failureOf(result)).toBeInstanceOf(LegacyStateLayout);
     expect(everythingAbout(state.stateDirectory)).toEqual(before);
   });
 
@@ -543,6 +582,42 @@ describe('product database identity', () => {
     expect(creation.step).toBe('link');
     expect(databaseFile(state)).toEqual(before);
     expect(fs.readdirSync(state.stateDirectory)).toEqual(['product.sqlite']);
+  }, 60_000);
+
+  it.each([
+    { stage: 'the lock', linksBeforeRefusal: 0, left: [] },
+    { stage: 'the database', linksBeforeRefusal: 1, left: ['occupancy.sqlite'] },
+  ])(
+    'stops and says why when the file system refuses the hard link of $stage, and leaves nothing unfinished',
+    async ({ linksBeforeRefusal, left }) => {
+      const { stateDirectory } = temporaryState();
+
+      const { log, code } = await failedDaemonStart(stateDirectory, linksBeforeRefusal);
+
+      expect(code).toBe(1);
+      expect(log).toContain(
+        'keep the state and config directories on a file system that supports hard links',
+      );
+      expect(fs.readdirSync(stateDirectory)).toEqual(left);
+    },
+    60_000,
+  );
+
+  it('says in the daemon log to use a fresh state directory instead of a retired database', async () => {
+    const state = temporaryState();
+    expect((await start(state, 'ordinary'))._tag).toBe('Success');
+    changeDatabase(state.productDatabasePath, (database) => {
+      database.exec(
+        "UPDATE stendar_lifecycle_lineage_posture SET posture = 'verification_fixture'",
+      );
+    });
+
+    const { log, code } = await failedDaemonStart(state.stateDirectory, Number.MAX_SAFE_INTEGER);
+
+    expect(code).toBe(1);
+    expect(log).toContain(
+      'LineagePostureMismatch start Stendar with a fresh isolated state directory',
+    );
   }, 60_000);
 
   it('takes up a creation that another SQLite version or lineage left unfinished', async () => {

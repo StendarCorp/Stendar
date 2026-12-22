@@ -151,9 +151,42 @@ function repositoryPath(path: string): string {
   return relative(repositoryRoot, path).split(sep).join('/');
 }
 
+const loaderGlobals = ['require', 'module', 'process', 'globalThis', 'global'] as const;
+
 const plugin: Plugin = {
   meta: { name: 'dependency-policy' },
   rules: {
+    'static-imports-only': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          loader:
+            'Found {{what}}, which can load a module that the import list of this file does not show. The lint configuration limits what this file may import, so load every module with a static import at the top.',
+        },
+      },
+      create(context) {
+        const report = (node: Node, what: string): void => {
+          context.report({ node, messageId: 'loader', data: { what } });
+        };
+        return {
+          ImportExpression(node) {
+            report(node, 'a dynamic import');
+          },
+          TSImportEqualsDeclaration(node) {
+            if (node.moduleReference.type === 'TSExternalModuleReference')
+              report(node, 'an import that requires a module');
+          },
+          Identifier(node) {
+            if (
+              node.name === 'createRequire' ||
+              globalIdentifier(node, loaderGlobals, context.sourceCode)
+            )
+              report(node, `a use of ${node.name}`);
+          },
+        };
+      },
+    },
     'declared-import': {
       meta: {
         type: 'problem',

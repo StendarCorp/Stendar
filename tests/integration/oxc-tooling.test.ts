@@ -1032,6 +1032,10 @@ describe('integration: product database decision through root lint', () => {
       "import { createStateFileSync } from '@stendar/control/resources/state-file';\nexport const decide = createStateFileSync;",
     ],
     [
+      'the SQLite connection to pass it on',
+      "export { openSqliteConnection } from '../sqlite-connection.js';",
+    ],
+    [
       'a process that could do either',
       "import { execFileSync } from 'node:child_process';\nexport const decide = execFileSync;",
     ],
@@ -1041,19 +1045,42 @@ describe('integration: product database decision through root lint', () => {
     expect(result.output).toContain('no-restricted-imports');
   });
 
-  it.each([
-    [
-      'opens a file for writing',
+  it('rejects a decision module that opens a file for writing', () => {
+    const result = lintDecision(
       "import { constants, openSync } from 'node:fs';\nexport const decide = (path: string) => openSync(path, constants.O_RDWR);",
-    ],
-    [
-      'loads the file module while it runs',
-      "export const decide = async () => (await import('node:fs')).writeFileSync;",
-    ],
-  ])('rejects a decision module that %s', (_label, source) => {
-    const result = lintDecision(source);
+    );
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain('file-write-policy');
+  });
+
+  it.each([
+    ['a dynamic import', "export const decide = async () => import('../sqlite-connection.js');"],
+    [
+      'a dynamic import of a computed name',
+      'export const decide = async (name: string) => import(name);',
+    ],
+    ['require', "export const decide = require('../sqlite-connection.js');"],
+    ['require under another name', 'const load = require;\nexport const decide = load;'],
+    [
+      'an import that requires',
+      "import connection = require('../sqlite-connection.js');\nexport const decide = connection;",
+    ],
+    [
+      'createRequire',
+      "import { createRequire } from 'node:module';\nexport const decide = createRequire('/')('../sqlite-connection.js');",
+    ],
+    [
+      'the built-in modules of the process',
+      "export const decide = process.getBuiltinModule('node:sqlite');",
+    ],
+    [
+      'the built-in modules of the global process',
+      "export const decide = globalThis.process.getBuiltinModule('node:sqlite');",
+    ],
+  ])('rejects a decision module that loads another module through %s', (_label, source) => {
+    const result = lintDecision(source);
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('dependency-policy(static-imports-only)');
   });
 
   it.each([

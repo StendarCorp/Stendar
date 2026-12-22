@@ -248,6 +248,13 @@ describe('lifecycle activation', () => {
         Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
           Effect.sync(() => events.push('occupancy')),
         ),
+      inspectStoredState: (input: {
+        readonly stateDirectory: string;
+        readonly productDatabasePath: string;
+      }) =>
+        Effect.tap(sqliteLifecycleActivationStorage.inspectStoredState(input), ({ database }) =>
+          Effect.sync(() => events.push(`inspection: ${database.identity}`)),
+        ),
       openProductDatabase: (input: {
         readonly databasePath: string;
         readonly busyTimeoutMs: number;
@@ -271,8 +278,12 @@ describe('lifecycle activation', () => {
       }),
     );
 
-    expect(events[0]).toBe('occupancy');
-    expect(events[1]).toBe('product-open');
+    expect(events.slice(0, 4)).toEqual([
+      'occupancy',
+      'inspection: absent',
+      'inspection: ordinary',
+      'product-open',
+    ]);
   });
 
   it('commits a distinct admission epoch while retaining previous epochs as history', async () => {
@@ -1284,6 +1295,13 @@ describe('lifecycle activation', () => {
 
   it('does not inspect or create the lineage posture table when exchangeLifecycle is omitted', async () => {
     const state = temporaryState();
+    await Effect.runPromise(
+      initializeFreshSqliteProductDatabase({
+        databasePath: state.productDatabasePath,
+        busyTimeoutMs: 100,
+        lineagePosture: 'verification_fixture',
+      }),
+    );
     await runScoped(
       activateLifecycle({
         ...state,

@@ -66,16 +66,47 @@ const failureTag = (cause: unknown): LogErrorTag => {
   return tag === UNCLASSIFIED_LOG_ERROR ? 'DaemonStartupFailed' : tag;
 };
 
+const maximumReportedCauses = 8;
+
+const causesOf = (cause: unknown): readonly Error[] => {
+  const causes: Error[] = [];
+  let current = cause;
+  while (causes.length < maximumReportedCauses && current instanceof Error) {
+    causes.push(current);
+    current = current.cause;
+  }
+  return causes;
+};
+
+const HARD_LINK_PROCEDURE =
+  'the file system refused a hard link, which Stendar needs to create a file without replacing another; keep the state and config directories on a file system that supports hard links';
+const hardLinksUnsupportedCodes: ReadonlySet<unknown> = new Set([
+  'EISDIR',
+  'ENOSYS',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EPERM',
+]);
+
+const hardLinkRefused = (cause: unknown): boolean =>
+  causesOf(cause).some(
+    (error) =>
+      'syscall' in error &&
+      error.syscall === 'link' &&
+      'code' in error &&
+      hardLinksUnsupportedCodes.has(error.code),
+  );
+
 const failureText = (cause: unknown): string => {
   if (cause instanceof LegacyStateLayout) return `${cause._tag} ${cause.freshStateProcedure}`;
   if (cause instanceof LineagePostureMismatch) {
     return `${cause._tag} ${FRESH_ISOLATED_STATE_PROCEDURE}`;
   }
+  if (hardLinkRefused(cause)) return `${failureTag(cause)} ${HARD_LINK_PROCEDURE}`;
   const detail = failureDetail(cause);
   return [failureTag(cause), ...(detail === undefined ? [] : [detail])].join(' ');
 };
 
-const maximumReportedCauses = 8;
 const systemErrorCodes = (): readonly string[] =>
   [...getSystemErrorMap().values()].map(([name]) => name);
 const resolverErrorCodes = (): readonly string[] =>
@@ -110,16 +141,11 @@ const reportedErrorCode = (error: Error): string | undefined => {
 
 const classifiedErrors = (
   cause: unknown,
-): readonly { readonly error: LogErrorTag; readonly code?: string }[] => {
-  const errors: { readonly error: LogErrorTag; readonly code?: string }[] = [];
-  let current: unknown = cause;
-  while (errors.length < maximumReportedCauses && current instanceof Error) {
-    const code = reportedErrorCode(current);
-    errors.push({ error: logErrorTag(current), ...(code === undefined ? {} : { code }) });
-    current = current.cause;
-  }
-  return errors;
-};
+): readonly { readonly error: LogErrorTag; readonly code?: string }[] =>
+  causesOf(cause).map((error) => {
+    const code = reportedErrorCode(error);
+    return { error: logErrorTag(error), ...(code === undefined ? {} : { code }) };
+  });
 
 const stackFrames = (cause: unknown): string => {
   if (!(cause instanceof Error) || typeof cause.stack !== 'string') return '';
