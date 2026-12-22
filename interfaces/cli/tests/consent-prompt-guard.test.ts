@@ -528,7 +528,7 @@ const marksNothingLeftUnread: readonly DrainedMark[] = [
   },
   {
     scope: 'refusalAfterAnyProtectedRead',
-    says: 'the stream never entered raw mode in this process, so no protected read ran on it',
+    says: 'the stream entered raw mode no more often than when the command began, so none of its reads ran on it',
   },
   {
     scope: 'refusedWithNothingUnread',

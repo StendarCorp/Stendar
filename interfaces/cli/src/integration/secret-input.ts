@@ -98,7 +98,19 @@ export type SettledSecretRead = Secret | SettledRefusal;
 
 const nothingUnreadByTheRead = new NothingRead('drained-by-the-read');
 
-const terminalsHeld = new WeakSet<Readable>();
+const protectedReadCounts = new WeakMap<Readable, number>();
+
+const protectedReadsOn = (stream: Readable): number => protectedReadCounts.get(stream) ?? 0;
+
+export interface EarlierTerminalReads {
+  readonly stream: SecretInputStream;
+  readonly count: number;
+}
+
+export const earlierTerminalReads = (stream: SecretInputStream): EarlierTerminalReads => ({
+  stream,
+  count: protectedReadsOn(stream),
+});
 
 const nothingUnreadWithoutRawMode = new NothingRead('no-raw-mode');
 
@@ -1669,7 +1681,7 @@ const inRawModeUntilTermination = <A>(input: {
       Effect.acquireUseRelease(
         Effect.sync(() => {
           if (!terminalModeSwitched(stream, true)) return undefined;
-          terminalsHeld.add(stream);
+          protectedReadCounts.set(stream, protectedReadsOn(stream) + 1);
           return new ProtectedTerminalMode(stream);
         }),
         input.use,
@@ -1989,16 +2001,17 @@ const refusedAnswerText = (drained: DrainedTerminal, text: RefusedAnswerText): s
 };
 
 export const refusalAfterAnyProtectedRead = (input: {
-  readonly stream: SecretInputStream;
+  readonly since: EarlierTerminalReads;
   readonly text: RefusedAnswerText;
 }): Effect.Effect<SettledRefusal> =>
-  Effect.suspend(() =>
-    terminalsHeld.has(input.stream)
-      ? refusalAfterProtectedRead(input)
+  Effect.suspend(() => {
+    const { stream, count } = input.since;
+    return protectedReadsOn(stream) > count
+      ? refusalAfterProtectedRead({ stream, text: input.text })
       : Effect.succeed(
           new SettledRefusal(new NothingRead('no-protected-read'), input.text.refused),
-        ),
-  );
+        );
+  });
 
 export const refusalAfterProtectedRead = (input: {
   readonly stream: SecretInputStream;

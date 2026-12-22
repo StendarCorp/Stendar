@@ -16,6 +16,7 @@ import {
   readOwnedProtectedLine,
   readProtectedLine,
   readRawTerminalLine,
+  earlierTerminalReads,
   refusalAfterAnyProtectedRead,
   refusalAfterProtectedRead,
   withProtectedTerminalPrompt,
@@ -101,11 +102,12 @@ const refusedAfterRead = async (): Promise<unknown> => {
 };
 
 const refusedAfterAnyRead = async (): Promise<unknown> => {
+  const since = earlierTerminalReads(stream);
   const answered = await Effect.runPromise(protectedPromptAnswer);
   if (answered.kind === 'line') answered.bytes.fill(0);
   process.stderr.write(readEndedMarker);
   const refusal = await Effect.runPromise(
-    refusalAfterAnyProtectedRead({ stream, text: { refused: 'refused', cancelled: 'cancelled' } }),
+    refusalAfterAnyProtectedRead({ since, text: { refused: 'refused', cancelled: 'cancelled' } }),
   );
   return refusal.message;
 };

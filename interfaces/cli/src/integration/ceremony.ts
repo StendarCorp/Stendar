@@ -138,11 +138,13 @@ import { joined, joinedWith, literal } from './terminal-terms.js';
 import {
   cancelledAnswerMessage,
   nothingReadBeforeThePrompt,
+  earlierTerminalReads,
   refusalAfterAnyProtectedRead,
   refusalAfterProtectedRead,
   refusedWithNothingUnread,
   secretReadLimit,
   untilAnswered,
+  type EarlierTerminalReads,
   type NothingRead,
   type SettledRefusal,
   type SettledSecretRead,
@@ -1007,12 +1009,12 @@ const typedAtTheTerminal = (runtime: IntegrationRuntime, descriptor: number | un
   runtime.stdinIsTTY && descriptor === undefined;
 
 const unusablePassphrase = (input: {
-  readonly runtime: IntegrationRuntime;
+  readonly earlierReads: EarlierTerminalReads;
   readonly typed: boolean;
   readonly message: string;
 }): Effect.Effect<SettledRefusal> =>
   refusalAfterAnyProtectedRead({
-    stream: input.runtime.stdin,
+    since: input.earlierReads,
     text: {
       refused: input.message,
       cancelled: cancelledAnswerMessage,
@@ -1032,8 +1034,9 @@ const readSetupPassphrase = (input: {
   readonly markerGate: MarkerGate;
   readonly again: SetupAgain;
   readonly unlockDigest: Buffer | undefined;
+  readonly earlierReads: EarlierTerminalReads;
 }): Effect.Effect<SettledSecretRead> => {
-  const { runtime, unlockDigest } = input;
+  const { runtime, unlockDigest, earlierReads } = input;
   const typed = typedAtTheTerminal(runtime, input.secretFd);
   runtime.stderr.write(`${authorityExplanation}\n`);
   return untilAnswered(
@@ -1055,14 +1058,14 @@ const readSetupPassphrase = (input: {
             ? 'Type a different login passphrase.'
             : `Run \`${input.again.setup}\` again with a different login passphrase.`;
           return unusablePassphrase({
-            runtime,
+            earlierReads,
             typed,
             message: `invalid-secret: ${encoded.reason}. ${step}`,
           });
         }
         encoded.bytes.fill(0);
         return unlockDigest !== undefined && wipedWhenEqualToUnlock(unlockDigest, secret)
-          ? unusablePassphrase({ runtime, typed, message: unlockPassphraseMustDiffer })
+          ? unusablePassphrase({ earlierReads, typed, message: unlockPassphraseMustDiffer })
           : Effect.succeed(secret);
       },
     ),
@@ -1077,6 +1080,7 @@ interface SetupPassphraseReads {
 const setupPassphraseReads = (
   runtime: IntegrationRuntime,
   prepared: PreparedCommand,
+  earlierReads: EarlierTerminalReads,
 ): SetupPassphraseReads => {
   const gate = markerGate();
   const preset = runtime.setupUnlockPassphrase;
@@ -1103,6 +1107,7 @@ const setupPassphraseReads = (
         markerGate: gate,
         again,
         unlockDigest,
+        earlierReads,
       }),
   };
 };
@@ -1152,13 +1157,14 @@ const executeSetup = (
   runtime: IntegrationRuntime,
   prepared: PreparedCommand,
   key: ProcessSessionKey | undefined,
+  earlierReads: EarlierTerminalReads,
 ): Effect.Effect<SetupRun, unknown> => {
   let unlockDigest: Buffer | undefined;
   let passphraseReadBeforeStart: SetupSecret | undefined;
   let spawnedDaemon = false;
   let retainedStartLock: RetainedStartLock | undefined;
   let admittedAttempt: Parameters<typeof cancelAttempt>[0] | undefined;
-  const reads = setupPassphraseReads(runtime, prepared);
+  const reads = setupPassphraseReads(runtime, prepared, earlierReads);
   return Effect.gen(function* () {
     const requestId = requestIdFor(prepared);
     if (prepared.command.kind !== 'setup' || key === undefined) {
@@ -1284,7 +1290,7 @@ const executeSetup = (
         (answered): Effect.Effect<PreparedDaemon | SettledRefusal> =>
           typedUnlock && answered.spawned && answered.admission.kind === 'unlock-refused'
             ? unusablePassphrase({
-                runtime,
+                earlierReads,
                 typed: true,
                 message: unlockPassphraseNotThisInstallations,
               })
@@ -1836,6 +1842,7 @@ const executeSameAccountSetup = (
   runtime: IntegrationRuntime,
   prepared: PreparedCommand,
   key: ProcessSessionKey | undefined,
+  earlierReads: EarlierTerminalReads,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
     const step = yield* chooseInstallProfile(runtime, prepared);
@@ -1855,7 +1862,7 @@ const executeSameAccountSetup = (
         `Install profile: ${profileLabels[step.profile]}.`,
       );
     }
-    const run = yield* executeSetup(runtime, prepared, key);
+    const run = yield* executeSetup(runtime, prepared, key, earlierReads);
     if (run.kind === 'stopped') return run.exitCode;
     const receipt = prepared.command.kind === 'setup' && prepared.command.receipt;
     if (step.profile === 'agent-computer' && step.fresh && !receipt) {
@@ -1869,6 +1876,7 @@ const executeSetupForProfile = (
   prepared: PreparedCommand,
   key: ProcessSessionKey | undefined,
 ): Effect.Effect<number, unknown> => {
+  const earlierReads = earlierTerminalReads(runtime.stdin);
   const system = installationProfileOf(runtime) === 'system';
   if (prepared.command.kind === 'setup' && prepared.command.system && !system) {
     return Effect.succeed(
@@ -1901,11 +1909,15 @@ const executeSetupForProfile = (
     );
   }
   return system
-    ? executeSystemSetup(runtime, (setupRuntime) => executeSetup(setupRuntime, prepared, key), {
-        requested: prepared.command.kind === 'setup' ? prepared.command.unlockSource : undefined,
-        choose: chooseUnlockSource(runtime, prepared),
-      })
-    : executeSameAccountSetup(runtime, prepared, key);
+    ? executeSystemSetup(
+        runtime,
+        (setupRuntime) => executeSetup(setupRuntime, prepared, key, earlierReads),
+        {
+          requested: prepared.command.kind === 'setup' ? prepared.command.unlockSource : undefined,
+          choose: chooseUnlockSource(runtime, prepared),
+        },
+      )
+    : executeSameAccountSetup(runtime, prepared, key, earlierReads);
 };
 
 const chooseUnlockSource = (
