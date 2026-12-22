@@ -47,7 +47,7 @@ import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js'
 import { humanId, type HumanId } from '../identity/index.js';
 import type { ClockUncertaintyReport, TrustedTimeObservation } from '../lifecycle/index.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
-import { emergencyPrincipal, listWaitingUnderStop } from './emergency-stop.js';
+import { emergencyPrincipal, listHeldUnderStop } from './emergency-stop.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   financialAuditAppender,
@@ -458,7 +458,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
             },
             recordedAt,
             appendAudit,
-            listWaiting: () => listWaitingUnderStop(context, access, input.scope),
+            listHeld: () => listHeldUnderStop(context, access, input.scope),
           }),
       }),
   };

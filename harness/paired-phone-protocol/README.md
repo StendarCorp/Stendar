@@ -58,7 +58,7 @@ Every message is one JSON text with `version` 1 and a `type`, sealed as one tran
 | Daemon | `decided`                        | The daemon recorded the decision, with the proposal, the outcome and its title.                        |
 | Phone  | `emergency-stop`                 | Stop everything, with a stop ID that the phone sends again when the person retries an unanswered stop. |
 | Daemon | `stopped`                        | Stendar stopped, with how many actions that stop cancelled.                                            |
-| Daemon | `already-stopped`                | Stendar had already taken a stop with this ID, so it stopped nothing more.                             |
+| Daemon | `already-stopped`                | Stendar is stopped. It took a stop with this ID before, or how many actions it cancelled is unknown.   |
 | Phone  | `read-notifications`             | Ask whether this phone gets a push when a proposal starts waiting, and for Stendar's push key.         |
 | Phone  | `turn-on-notifications`          | Store the browser's push subscription, whose endpoint is on a push service Stendar sends to.           |
 | Phone  | `turn-off-notifications`         | Delete the phone's push subscription.                                                                  |

@@ -639,7 +639,12 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          'Stendar is stopped. No action that was waiting can start. The audit log names each action that Stendar cancels.',
+          'Stendar is stopped. No action that was waiting can start, but some may still wait. To cancel them, stop again. The audit log names each action that Stendar cancels.',
+        ),
+        button(
+          actions.askStop,
+          { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
+          'Stop again',
         ),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];

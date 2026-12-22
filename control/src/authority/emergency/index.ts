@@ -18,6 +18,7 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
 export const MAXIMUM_LISTED_ACTIONS = 1_000;
+export const MAXIMUM_LISTED_UNREADABLE_ACTIONS = 100;
 
 const selfScopeSchema = z
   .object({
@@ -68,6 +69,7 @@ export type EmergencyAuthorityProposal = z.infer<typeof EmergencyAuthorityPropos
 export const EmergencyRestrictionIdSchema = z.string().regex(emergencyRestrictionIdPattern);
 export const EmergencyScopeKeySchema = z.string().min(1).max(256);
 const listedActionIdSchema = z.string().regex(/^act_[0-9a-f]{32}$/u);
+const heldActionCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const revokedCountSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const selfStopVersionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
@@ -113,8 +115,10 @@ export const EmergencyResumeOutputSchema = z.union([
     .object({
       kind: z.literal('work_waiting'),
       scopeKey: EmergencyScopeKeySchema,
-      waitingActionIds: z.array(listedActionIdSchema).min(1).max(MAXIMUM_LISTED_ACTIONS),
-      waitingActionCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      waitingActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_ACTIONS),
+      waitingActionCount: heldActionCountSchema,
+      unreadableActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_UNREADABLE_ACTIONS),
+      unreadableActionCount: heldActionCountSchema,
     })
     .strict(),
   bareResult(['not_stopped', 'forbidden', 'unknown']),
@@ -203,17 +207,30 @@ const isSelfScopeOf = (scope: EmergencyScope, principal: EmergencyPrincipal): bo
   scope.principalKind === principal.principalKind &&
   scope.principalId === principal.principalId;
 
+type EmergencyConnectorScope = Extract<EmergencyScope, { readonly kind: 'connector' }>;
+
 export const restrictionAppliesTo = (
   scope: EmergencyScope,
   action: EmergencyActionSubject,
+): boolean =>
+  scope.kind === 'connector'
+    ? connectorRestrictionAppliesTo(scope, action)
+    : recordRestrictionAppliesTo(scope, action);
+
+export const connectorRestrictionAppliesTo = (
+  scope: EmergencyConnectorScope,
+  { bindingId }: Pick<EmergencyActionSubject, 'bindingId'>,
+): boolean => scope.bindingId === bindingId;
+
+export const recordRestrictionAppliesTo = (
+  scope: Exclude<EmergencyScope, EmergencyConnectorScope>,
+  action: Omit<EmergencyActionSubject, 'bindingId'>,
 ): boolean => {
   switch (scope.kind) {
     case 'global':
       return true;
     case 'workspace':
       return scope.workspaceId === action.workspaceId;
-    case 'connector':
-      return scope.bindingId === action.bindingId;
     case 'self':
       return isSelfScopeOf(scope, action);
     default: {

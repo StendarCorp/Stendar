@@ -581,7 +581,7 @@ const resumeEverything = async (harness: Harness): Promise<void> => {
       },
       recordedAt: iso(financialStart),
       appendAudit: () => undefined,
-      listWaiting: () => [],
+      listHeld: () => ({ waitingActionIds: [], unreadableActionIds: [] }),
     });
     if (resumed.kind !== 'resumed') throw new Error(`expected a resume ${resumed.kind}`);
   });

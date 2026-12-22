@@ -5237,7 +5237,7 @@ describe('stendar_emergency_stop resume guidance', () => {
     ).toEqual(['authority.emergency.stop']);
   });
 
-  it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
+  it('names the commands for the scope key the runtime recorded, and says to stop again first when the stop could not count what it cancelled', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
       normalized(recordedStop({ scopeKey: 'workspace:default', cancelledActionIds: null })),
     );
@@ -5247,7 +5247,10 @@ describe('stendar_emergency_stop resume guidance', () => {
 
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      next: resumeSteps('workspace:default'),
+      next: {
+        ...resumeSteps('workspace:default'),
+        guidance: `A resume is refused while work still waits, and some may. Stop the same scope again with a new idempotencyKey to cancel it first. ${resumeSteps('workspace:default').guidance}`,
+      },
     });
   });
 

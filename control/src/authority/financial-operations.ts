@@ -66,6 +66,7 @@ import {
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
   MAXIMUM_LISTED_ACTIONS,
+  MAXIMUM_LISTED_UNREADABLE_ACTIONS,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -1451,6 +1452,7 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'work_waiting';
         readonly scopeKey: string;
         readonly waitingActionIds: readonly string[];
+        readonly unreadableActionIds: readonly string[];
       }
     | { readonly kind: 'not_stopped' }
     | { readonly kind: 'idempotency_conflict' }
@@ -1797,6 +1799,11 @@ export const createFinancialAuthorityOperations = (
             scopeKey: result.scopeKey,
             waitingActionIds: result.waitingActionIds.slice(0, MAXIMUM_LISTED_ACTIONS),
             waitingActionCount: result.waitingActionIds.length,
+            unreadableActionIds: result.unreadableActionIds.slice(
+              0,
+              MAXIMUM_LISTED_UNREADABLE_ACTIONS,
+            ),
+            unreadableActionCount: result.unreadableActionIds.length,
           };
         case 'idempotency_conflict':
           return { kind: 'rejected' as const, reason: 'idempotency-mismatch' as const };

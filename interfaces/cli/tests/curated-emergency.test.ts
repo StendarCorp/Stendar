@@ -506,20 +506,32 @@ describe('stendar emergency stop and resume durability', () => {
     );
   });
 
+  const heldIds = (count: number) =>
+    Array.from({ length: count }, (_, index) => `act_${String(index).repeat(32)}`);
+  const onceMoreAndByAction =
+    " and could start after a resume. Sending the stop again cancels what it can read:\n  stendar emergency stop --scope 'workspace:team a'\nThis cancels one action in waitingActionIds, also when the stop could not, and needs no stop authority:\n  stendar actions cancel <action-id>\n";
+  const untilRepaired =
+    ' cannot be read, so Stendar cannot tell what the stop covers there. Neither command cancels an action in unreadableActionIds. It cannot start, and the stop stays in force until the stored record is repaired.\n';
+
   it.each([
-    [1, '1 action it covers still waits'],
-    [2, '2 actions it covers still wait'],
+    { waiting: 1, unreadable: 0, held: `1 action still waits${onceMoreAndByAction}` },
+    { waiting: 2, unreadable: 0, held: `2 actions still wait${onceMoreAndByAction}` },
+    { waiting: 0, unreadable: 1, held: `The record of 1 action${untilRepaired}` },
+    {
+      waiting: 1,
+      unreadable: 2,
+      held: `1 action still waits${onceMoreAndByAction}The records of 2 actions${untilRepaired}`,
+    },
   ])(
-    'resume that %i waiting action keeps back names the next steps with and without stop authority, and exits 2',
-    async (count, waiting) => {
+    'resume that $waiting waiting and $unreadable unreadable actions keep back says what helps for each, and exits 2',
+    async ({ waiting, unreadable, held }) => {
       const refusal = {
         kind: 'work_waiting',
         scopeKey: 'workspace:team a',
-        waitingActionIds: Array.from(
-          { length: count },
-          (_, index) => `act_${String(index).repeat(32)}`,
-        ),
-        waitingActionCount: count,
+        waitingActionIds: heldIds(waiting),
+        waitingActionCount: waiting,
+        unreadableActionIds: heldIds(unreadable),
+        unreadableActionCount: unreadable,
       };
 
       const result = await run(
@@ -530,7 +542,7 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
       expect(result.stderr).toBe(
-        `The stop at scope workspace:team a is still in force, because ${waiting} and could start after a resume. Sending the stop again cancels what waits:\n  stendar emergency stop --scope 'workspace:team a'\nThis cancels one action that the result names, and needs no stop authority:\n  stendar actions cancel <action-id>\nOnce nothing waits, the resume lifts the stop.\n`,
+        `The stop at scope workspace:team a is still in force.\n${held}Once nothing holds it back, the resume lifts the stop.\n`,
       );
     },
   );

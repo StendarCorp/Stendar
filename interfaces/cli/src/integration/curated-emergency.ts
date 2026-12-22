@@ -254,13 +254,27 @@ const emergencyCommand = (...words: readonly string[]): string =>
 const uncountedStop = (scope: EmergencyScope): string =>
   `The stop at scope ${emergencyScopeKey(scope)} is in force, and no action it covers can start. How many it cancelled is unknown, so some may still wait. The audit log holds a record of each one it cancelled. To cancel what still waits, run the stop again:\n  ${emergencyCommand('stop', '--scope', emergencyScopeKey(scope))}\n`;
 
-const workWaiting = (count: number, scope: EmergencyScope): string => {
+type WorkWaiting = Extract<EmergencyResumeOutput, { readonly kind: 'work_waiting' }>;
+
+const waitingWork = (count: number, scopeKey: string): string => {
+  const waiting = count === 1 ? '1 action still waits' : `${String(count)} actions still wait`;
+  return `${waiting} and could start after a resume. Sending the stop again cancels what it can read:\n  ${emergencyCommand('stop', '--scope', scopeKey)}\nThis cancels one action in waitingActionIds, also when the stop could not, and needs no stop authority:\n  stendar actions cancel <action-id>\n`;
+};
+
+const unreadableWork = (count: number): string => {
+  const records =
+    count === 1 ? 'The record of 1 action' : `The records of ${String(count)} actions`;
+  return `${records} cannot be read, so Stendar cannot tell what the stop covers there. Neither command cancels an action in unreadableActionIds. It cannot start, and the stop stays in force until the stored record is repaired.\n`;
+};
+
+const workWaiting = (result: WorkWaiting, scope: EmergencyScope): string => {
   const scopeKey = emergencyScopeKey(scope);
-  const waiting =
-    count === 1
-      ? '1 action it covers still waits'
-      : `${String(count)} actions it covers still wait`;
-  return `The stop at scope ${scopeKey} is still in force, because ${waiting} and could start after a resume. Sending the stop again cancels what waits:\n  ${emergencyCommand('stop', '--scope', scopeKey)}\nThis cancels one action that the result names, and needs no stop authority:\n  stendar actions cancel <action-id>\nOnce nothing waits, the resume lifts the stop.\n`;
+  return [
+    `The stop at scope ${scopeKey} is still in force.\n`,
+    ...(result.waitingActionCount === 0 ? [] : [waitingWork(result.waitingActionCount, scopeKey)]),
+    ...(result.unreadableActionCount === 0 ? [] : [unreadableWork(result.unreadableActionCount)]),
+    'Once nothing holds it back, the resume lifts the stop.\n',
+  ].join('');
 };
 
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
@@ -281,7 +295,7 @@ const resumeRefusal = (result: EmergencyResumeOutput, scope: EmergencyScope): st
     case 'resumed':
       return null;
     case 'work_waiting':
-      return workWaiting(result.waitingActionCount, scope);
+      return workWaiting(result, scope);
     case 'forbidden':
       return missingAuthority('resume', scope);
     case 'not_stopped':

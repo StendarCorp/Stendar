@@ -1036,6 +1036,13 @@ export const makeAuditPersistence = ({
   };
 };
 
+const evidenceFieldPath = (evidenceField: string): string => {
+  if (!/^[a-zA-Z]+$/u.test(evidenceField)) {
+    throw new TypeError('evidence field must be a plain field name');
+  }
+  return `'$.${evidenceField}'`;
+};
+
 export const auditRecordNames = (
   context: TransactionContext,
   input: {
@@ -1044,17 +1051,32 @@ export const auditRecordNames = (
     readonly evidenceField: string;
     readonly value: string;
   },
-): boolean => {
-  if (!/^[a-zA-Z]+$/u.test(input.evidenceField)) {
-    throw new TypeError('evidence field must be a plain field name');
-  }
-  return (
-    input.access.queryRows(
+): boolean =>
+  input.access.queryRows(
+    context,
+    `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, ${evidenceFieldPath(input.evidenceField)}) = ? LIMIT 1`,
+    [input.eventType, input.value],
+  ).length > 0;
+
+export const listAuditedEvidence = (
+  context: TransactionContext,
+  input: {
+    readonly access: AuditPersistenceAccess;
+    readonly afterRecordId: string;
+    readonly eventType: string;
+    readonly named: { readonly evidenceField: string; readonly value: string };
+    readonly evidenceField: string;
+  },
+): readonly unknown[] => {
+  const field = evidenceFieldPath(input.evidenceField);
+  const named = evidenceFieldPath(input.named.evidenceField);
+  return input.access
+    .queryRows(
       context,
-      `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, '$.${input.evidenceField}') = ? LIMIT 1`,
-      [input.eventType, input.value],
-    ).length > 0
-  );
+      `SELECT json_extract(evidence_json, ${field}) AS evidence FROM stendar_audit_records WHERE ordinal > (SELECT ordinal FROM stendar_audit_records WHERE id = ?) AND event_type = ? AND json_extract(evidence_json, ${named}) = ? ORDER BY ordinal`,
+      [input.afterRecordId, input.eventType, input.named.value],
+    )
+    .map((row) => row.evidence);
 };
 
 export const appendAuditRecord = (

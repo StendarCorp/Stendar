@@ -6,10 +6,15 @@ import {
   readStoredPlan,
   type ActionRow,
 } from '../actions/assembly.js';
-import { ActionsStoredFactError, type ActionId, type StoredPlan } from '../actions/index.js';
+import {
+  ActionsStoredFactError,
+  actionId,
+  type ActionId,
+  type StoredPlan,
+} from '../actions/index.js';
 import {
   emergencyScopeWorkspace,
-  latestEventForScope,
+  isResumedSince,
   lookupStopEvent,
   recordStopEvent,
   resolveStopAuthority,
@@ -20,12 +25,13 @@ import {
 import type { MessagingChannelId } from '../authority/messaging/index.js';
 import {
   EmergencyScopeSchema,
+  connectorRestrictionAppliesTo,
   emergencyScopeKey,
-  restrictionAppliesTo,
-  type EmergencyActionSubject,
+  recordRestrictionAppliesTo,
   type EmergencyPrincipal,
   type EmergencyScope,
 } from '../authority/emergency/index.js';
+import { listAuditedEvidence } from '../audit/assembly.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
@@ -112,6 +118,8 @@ export const PAIRED_PHONE_STOP_CONTRACT_DIGEST = canonicalJsonSha256({
 
 const HELD_WORK = 'stopped work was not cancelled; it cannot start while the stop is in force';
 
+const UNCOUNTED_WORK = 'what a stop cancelled could not be read from the audit log';
+
 const unknownStop = { kind: 'unknown' } as const;
 const forbiddenStop = { kind: 'forbidden' } as const;
 const idempotencyMismatch = { kind: 'rejected', reason: 'idempotency-mismatch' } as const;
@@ -121,68 +129,94 @@ export const emergencyPrincipal = (principal: VerifiedPrincipalContext): Emergen
     ? { principalKind: 'human', principalId: principal.humanId }
     : { principalKind: principal.principalKind, principalId: principal.principalId };
 
-const readSubject = (
+const readAction = (
   context: TransactionContext,
   access: FinancialCoordinationAccess,
   id: ActionId,
-): {
-  readonly action: ActionRow;
-  readonly plan: StoredPlan;
-  readonly subject: EmergencyActionSubject;
-} => {
+): ActionRow => {
   const action = readActionRow(context, access, id);
   if (action === null) throw new ActionsStoredFactError({ fact: 'action', id });
-  const plan = readStoredPlan(context, access, action.record.planId);
-  if (plan === null) throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
-  return {
-    action,
-    plan,
-    subject: {
-      workspaceId: plan.workspaceId,
-      bindingId: plan.effectFacts.bindingId,
-      principalKind: action.principalKind,
-      principalId: action.principalId,
-    },
-  };
+  return action;
 };
+
+const readPlan = (
+  context: TransactionContext,
+  access: FinancialCoordinationAccess,
+  { planId }: ActionRow['record'],
+): StoredPlan => {
+  const plan = readStoredPlan(context, access, planId);
+  if (plan === null) throw new ActionsStoredFactError({ fact: 'plan', id: planId });
+  return plan;
+};
+
+const isInScope = (
+  context: TransactionContext,
+  access: FinancialCoordinationAccess,
+  { action, scope }: { readonly action: ActionRow; readonly scope: EmergencyScope },
+): boolean =>
+  scope.kind === 'connector'
+    ? connectorRestrictionAppliesTo(scope, readPlan(context, access, action.record).effectFacts)
+    : recordRestrictionAppliesTo(scope, action);
+
+type HeldPlace = 'inside' | 'outside' | 'unplaceable' | 'unreadable';
 
 const placeUnderStop = (
   context: TransactionContext,
   access: FinancialCoordinationAccess,
   { id, scope }: { readonly id: ActionId; readonly scope: EmergencyScope },
-): { readonly kind: 'inside' | 'outside' | 'unreadable' } => {
+): { readonly kind: HeldPlace } => {
+  let action: ActionRow | undefined;
   try {
-    const { subject } = readSubject(context, access, id);
-    return { kind: restrictionAppliesTo(scope, subject) ? 'inside' : 'outside' };
+    action = readAction(context, access, id);
+    return { kind: isInScope(context, access, { action, scope }) ? 'inside' : 'outside' };
   } catch {
-    return { kind: 'unreadable' };
+    return { kind: action === undefined ? 'unreadable' : 'unplaceable' };
   }
 };
 
-export const listWaitingUnderStop = (
+export const listHeldUnderStop = (
   context: TransactionContext,
   access: FinancialCoordinationAccess,
   scope: EmergencyScope,
-): readonly ActionId[] =>
-  listUnstartedActionIds(context, { access }).filter(
-    (id) => placeUnderStop(context, access, { id, scope }).kind !== 'outside',
-  );
+): {
+  readonly waitingActionIds: readonly ActionId[];
+  readonly unreadableActionIds: readonly ActionId[];
+} => {
+  const placed = listUnstartedActionIds(context, { access }).map((id) => ({
+    id,
+    place: placeUnderStop(context, access, { id, scope }).kind,
+  }));
+  const idsAt = (...places: readonly HeldPlace[]) =>
+    placed.filter(({ place }) => places.includes(place)).map(({ id }) => id);
+  return {
+    waitingActionIds: idsAt('inside', 'unplaceable'),
+    unreadableActionIds: idsAt('unreadable'),
+  };
+};
 
 const cancelIfStopped = (
   context: TransactionContext,
   step: Pick<StopStep, 'dependencies' | 'appendAudit' | 'recordedAt'>,
-  { id, scopeKey }: { readonly id: ActionId; readonly scopeKey: string },
-): readonly ActionId[] => {
+  { id, restriction }: { readonly id: ActionId; readonly restriction: EmergencyRestriction },
+): void => {
   const { access } = step.dependencies;
-  const { action, plan, subject } = readSubject(context, access, id);
-  if (!isExpiringState(action.record.state)) return [];
-  const latest = latestEventForScope(context, access, scopeKey);
-  if (latest?.event !== 'stop' || !restrictionAppliesTo(latest.scope, subject)) return [];
-  endAction(context, { ...step, action, plan }, endedByStop(latest.id));
-  return [id];
+  const action = readAction(context, access, id);
+  if (!isExpiringState(action.record.state)) return;
+  if (isResumedSince(context, access, restriction)) return;
+  if (!isInScope(context, access, { action, scope: restriction.scope })) return;
+  const plan = readPlan(context, access, action.record);
+  endAction(context, { ...step, action, plan }, endedByStop(restriction.id));
 };
 
-const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopResult | null => {
+type StopDecision =
+  | {
+      readonly kind: 'stopped';
+      readonly restriction: EmergencyRestriction;
+      readonly stopRecordId: string | null;
+    }
+  | Exclude<EmergencyStopResult, { readonly kind: 'stopped' }>;
+
+const lookupStop = (context: TransactionContext, step: StopStep): StopDecision | null => {
   const use = lookupStopEvent(context, {
     access: step.dependencies.access,
     principal: step.actor,
@@ -199,12 +233,7 @@ const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopR
       return use.restriction.idempotency.intentDigest ===
         canonicalJsonSha256({ scopeKey: emergencyScopeKey(step.scope) }) &&
         use.restriction.idempotency.operationContractDigest === step.request.operationContractDigest
-        ? {
-            kind: 'stopped',
-            restriction: use.restriction,
-            cancelledActionIds: null,
-            replayed: true,
-          }
+        ? { kind: 'stopped', restriction: use.restriction, stopRecordId: null }
         : idempotencyMismatch;
     default: {
       const unreachable: never = use;
@@ -217,7 +246,7 @@ const stopOnContext = (
   context: TransactionContext,
   step: RecognizedStopStep,
   authority: EmergencyEventAuthority,
-): EmergencyStopResult => {
+): StopDecision => {
   const { access } = step.dependencies;
   const restriction = recordStopEvent(context, {
     access,
@@ -232,32 +261,25 @@ const stopOnContext = (
     },
     recordedAt: step.recordedAt,
   });
-  step.appendAudit(
-    context,
-    financialAuditRecord({
-      scope: step.auditWorkspace,
-      eventType: FINANCIAL_AUDIT_EVENTS.emergencyStopped,
-      actorId: step.actorId,
-      evidence: {
-        restrictionId: restriction.id,
-        scopeKey: restriction.scopeKey,
-        authoritySource: authority.kind,
-        ...(step.phone === null
-          ? {}
-          : { messagingChannelId: step.phone.messagingChannelId, phoneName: step.phone.name }),
-      },
-      recordedAt: step.recordedAt,
-    }),
-  );
-  return {
-    kind: 'stopped',
-    restriction,
-    cancelledActionIds: null,
-    replayed: false,
-  };
+  const stopRecord = financialAuditRecord({
+    scope: step.auditWorkspace,
+    eventType: FINANCIAL_AUDIT_EVENTS.emergencyStopped,
+    actorId: step.actorId,
+    evidence: {
+      restrictionId: restriction.id,
+      scopeKey: restriction.scopeKey,
+      authoritySource: authority.kind,
+      ...(step.phone === null
+        ? {}
+        : { messagingChannelId: step.phone.messagingChannelId, phoneName: step.phone.name }),
+    },
+    recordedAt: step.recordedAt,
+  });
+  step.appendAudit(context, stopRecord);
+  return { kind: 'stopped', restriction, stopRecordId: stopRecord.id };
 };
 
-const decideOnContext = (context: TransactionContext, step: StopStep): EmergencyStopResult => {
+const decideOnContext = (context: TransactionContext, step: StopStep): StopDecision => {
   const auditWorkspace = emergencyScopeWorkspace(context, {
     access: step.dependencies.access,
     scope: step.scope,
@@ -298,26 +320,51 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
         });
       }),
     );
+  const readOnce = <A>(read: (context: TransactionContext) => A) =>
+    resource.read((context) => Effect.try({ try: () => read(context), catch: asStorageError }));
   const cancelWaiting = (
-    scopeKey: string,
+    restriction: EmergencyRestriction,
+  ): Effect.Effect<'finished' | 'unfinished', StorageTransactionError> =>
+    Effect.gen(function* () {
+      const waiting = yield* readOnce((context) => listUnstartedActionIds(context, { access }));
+      const passed = yield* Effect.forEach(waiting, (id) =>
+        holdingFailures<'finished' | 'unfinished', StorageTransactionError, never>(
+          writeAt((context, recordedAt) => {
+            cancelIfStopped(
+              context,
+              { dependencies, appendAudit, recordedAt },
+              { id, restriction },
+            );
+            return 'finished' as const;
+          }),
+          { whenHeld: 'unfinished', message: HELD_WORK, annotations: { actionId: id } },
+        ),
+      );
+      return passed.includes('unfinished') ? 'unfinished' : 'finished';
+    });
+  const readCancelled = (restriction: EmergencyRestriction, stopRecordId: string) =>
+    readOnce((context) =>
+      listAuditedEvidence(context, {
+        access,
+        afterRecordId: stopRecordId,
+        eventType: FINANCIAL_AUDIT_EVENTS.executionEnded,
+        named: { evidenceField: 'restrictionId', value: restriction.id },
+        evidenceField: 'actionId',
+      }).map((id) => {
+        if (typeof id !== 'string') throw new TypeError('an audited action ID must be text');
+        return actionId(id);
+      }),
+    ).pipe((read) => holdingFailures(read, { whenHeld: null, message: UNCOUNTED_WORK }));
+  const cancelledUnder = (
+    restriction: EmergencyRestriction,
+    stopRecordId: string | null,
   ): Effect.Effect<readonly ActionId[] | null, StorageTransactionError> =>
     holdingFailures(
       Effect.gen(function* () {
-        const waiting = yield* resource.read((context) =>
-          Effect.try({
-            try: () => listUnstartedActionIds(context, { access }),
-            catch: asStorageError,
-          }),
-        );
-        const ended = yield* Effect.forEach(waiting, (id) =>
-          holdingFailures<readonly ActionId[] | null, StorageTransactionError, never>(
-            writeAt((context, recordedAt) =>
-              cancelIfStopped(context, { dependencies, appendAudit, recordedAt }, { id, scopeKey }),
-            ),
-            { whenHeld: null, message: HELD_WORK, annotations: { actionId: id } },
-          ),
-        );
-        return ended.includes(null) ? null : ended.flatMap((ids) => ids ?? []);
+        const pass = yield* cancelWaiting(restriction);
+        return stopRecordId === null || pass === 'unfinished'
+          ? null
+          : yield* readCancelled(restriction, stopRecordId);
       }),
       { whenHeld: null, message: HELD_WORK },
     );
@@ -329,8 +376,9 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
         decideOnContext(context, step(recordedAt)),
       );
       if (decision.kind !== 'stopped') return decision;
-      const cancelledActionIds = yield* cancelWaiting(decision.restriction.scopeKey);
-      return decision.replayed ? decision : { ...decision, cancelledActionIds };
+      const { kind, restriction, stopRecordId } = decision;
+      const cancelledActionIds = yield* cancelledUnder(restriction, stopRecordId);
+      return { kind, restriction, cancelledActionIds, replayed: stopRecordId === null };
     });
   const emergencyStop: EmergencyStop['emergencyStop'] = (request) => {
     const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);

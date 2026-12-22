@@ -779,6 +779,7 @@ const ACTION_CANCEL_DESCRIPTION = [
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
   'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
+  'When cancelledActionIds is null, some work may still wait. It cannot start, and another stop with a new idempotencyKey cancels it.',
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
@@ -1488,10 +1489,14 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
     stop.scopeKey,
   ]);
   const resumeCommand = posixCommand(['stendar', 'emergency', 'resume', '--scope', stop.scopeKey]);
+  const waiting =
+    stop.cancelledActionIds === null
+      ? 'A resume is refused while work still waits, and some may. Stop the same scope again with a new idempotencyKey to cancel it first. '
+      : '';
   return {
     kind: 'human-steps',
     commands: [authorityCommand, resumeCommand],
-    guidance: `A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
+    guidance: `${waiting}A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
   };
 };
 

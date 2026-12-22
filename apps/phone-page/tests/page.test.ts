@@ -1004,7 +1004,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      'Stendar is stopped. No action that was waiting can start. The audit log names each action',
+      'Stendar is stopped. No action that was waiting can start, but some may still wait. To cancel them, stop again.',
     );
 
     const stopIds = harness.stendar
@@ -1013,6 +1013,12 @@ describe('the phone page in headless Chrome', () => {
     expect(stopIds).toHaveLength(2);
     expect(new Set(stopIds).size).toBe(1);
     expect(harness.stendar.stops()).toBe(1);
+
+    expect(await buttonLabels(harness.page)).toContain('Stop again');
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText('Stendar is stopped. It had nothing to cancel.');
+    expect(harness.stendar.stops()).toBe(2);
   }, 60_000);
 
   it('says that Stendar could not list the waiting proposals when Stendar refuses the list', async (context) => {

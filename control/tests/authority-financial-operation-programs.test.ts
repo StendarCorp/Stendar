@@ -459,6 +459,8 @@ describe('financial authority operations over the coordination programs and SQLi
           scopeKey: 'global',
           waitingActionIds: waiting.slice(0, 1_000),
           waitingActionCount: 1_001,
+          unreadableActionIds: [],
+          unreadableActionCount: 0,
         });
         await financial.execute('DROP TRIGGER refuse_ending');
 
