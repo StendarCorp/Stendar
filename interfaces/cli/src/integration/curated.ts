@@ -167,7 +167,9 @@ import {
 } from './agent-read.js';
 import {
   cancelledAnswerMessage,
-  refusalAfterAnyProtectedRead,
+  nothingReadOffTheTerminal,
+  refusalAfterProtectedRead,
+  refusedWithNothingUnread,
   unreadableSecretDescriptorMessage,
   type InputRefusals,
   type SettledRefusal,
@@ -470,6 +472,22 @@ const readRecoveryCode = (
   input: { readonly codeFd: number | undefined; readonly gate: MarkerGate },
 ): Effect.Effect<{ readonly kind: 'code'; readonly code: string } | SettledRefusal> =>
   Effect.gen(function* () {
+    const offTheTerminal = nothingReadOffTheTerminal({
+      stdinIsTTY: runtime.stdinIsTTY,
+      descriptor: input.codeFd,
+    });
+    const refusedAsMalformed =
+      offTheTerminal === 'at-the-terminal'
+        ? refusalAfterProtectedRead({
+            stream: runtime.stdin,
+            text: { refused: malformedRecoveryCodeMessage, cancelled: cancelledAnswerMessage },
+          })
+        : Effect.succeed(
+            refusedWithNothingUnread({
+              nothingUnread: offTheTerminal,
+              message: malformedRecoveryCodeMessage,
+            }),
+          );
     const read = yield* readRuledCommandSecret({
       stdin: runtime.stdin,
       env: runtime.env,
@@ -494,11 +512,7 @@ const readRecoveryCode = (
     if (read.kind === 'rejected') return read;
     const code = read.reveal((typed) => canonicalRecoveryCode(typed.trim()));
     read.wipe();
-    if (code !== undefined) return { kind: 'code', code };
-    return yield* refusalAfterAnyProtectedRead({
-      stream: runtime.stdin,
-      text: { refused: malformedRecoveryCodeMessage, cancelled: cancelledAnswerMessage },
-    });
+    return code === undefined ? yield* refusedAsMalformed : { kind: 'code', code };
   });
 
 class CuratedLoginRejected extends Error {
