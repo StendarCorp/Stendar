@@ -135,7 +135,7 @@
         "skills/show-me-your-work",
         "skills/swarm"
       ],
-      "phrases": ["reasoning level"]
+      "phrases": ["reasoning level", "runs of the same brief failed its check"]
     },
     {
       "paths": ["agents", "skills/poteto-mode/playbooks", "skills/swarm"],

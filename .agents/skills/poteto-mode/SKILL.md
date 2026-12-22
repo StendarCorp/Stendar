@@ -91,9 +91,9 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 - Diverse review and design panels: one runner each on `claude-fable-5-2-high`, `claude-opus-5-5-high-fast`, and `gemini-4-neon-xhigh`.
 
-**Fable is an exception.** It runs outside a panel only when the user named it for this task or two runs of the same brief failed its check. Say which. Difficulty alone never qualifies.
+**Fable is an exception.** It runs outside a panel only when the user named it for this task or two runs of the same brief on the strongest other Claude model at its highest effort failed its check. Say which. Difficulty alone never qualifies.
 
-**Panel seats keep their listed level.** If the Task tool rejects a slug, never pass it again. Fall back to the calling skill's fallback, then the closest valid slug of the same family, then omit `model`. Say so.
+**Panel seats keep their listed level.** An Opus seat always runs its `-fast` slug. A Gemini seat runs at `gemini-4-neon-xhigh`. If the Task tool rejects a slug, never pass it again. Fall back to the role's default, then the calling skill's fallback, then the closest valid slug of the same family, then omit `model`. Say so.
 
 You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt on another vendor's model.
 
