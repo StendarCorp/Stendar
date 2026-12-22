@@ -18,6 +18,7 @@ import type { EmergencyAuthorization } from './emergency-review.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import type { ReviewDecision } from './review-decision.ts';
+import { confirmMembers } from './review-group.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
@@ -239,7 +240,10 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
+  const { group } = decision;
   const last = readEvidence(() => {
+    if (group && candidate && candidate.base !== decision.base)
+      confirmed(() => confirmMembers(repo, group));
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization

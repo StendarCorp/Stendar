@@ -65,7 +65,7 @@ The command checks the base, head and fix commits against Git. For `matched-exem
 node scripts/ci/compare-review-plans.ts pr "$repo" "$base" "$head" reviewed.json pr.json --reviewed "$reviewed_base" "$reviewed_head"
 ```
 
-For the queue, identify the single-PR candidate and verify the live base, signed commit, parent and expected tree under [maintainer delivery](../../../../CONTRIBUTING.md#verify-the-merge). Download `queue.json` from the successful plan job on that exact `merge_group` candidate. Check the candidate against the reviewed comparison before accepting its checks. For a PR reviewed on top of the ones queued ahead of it, add `--group-tree` with the recorded tree.
+For the queue, identify the single-PR candidate and verify the live base, signed commit, parent and expected tree under [maintainer delivery](../../../../CONTRIBUTING.md#verify-the-merge). Download `queue.json` from the successful plan job on that exact `merge_group` candidate. Check the candidate against the reviewed comparison before accepting its checks. For a PR behind others, append `--group-tree` with the recorded tree and `--planned-from` with the `TURBO_SCM_BASE` that CI planned from.
 
 ```sh
 node scripts/ci/compare-review-plans.ts queue "$repo" "$base" "$head" reviewed.json pr.json "$candidate" queue.json --reviewed "$reviewed_base" "$reviewed_head" --queue-base "$queue_base"

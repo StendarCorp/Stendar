@@ -204,8 +204,8 @@ fi
   }
   api('commits/main', { sha: base });
   api('collaborators/operator/permission', { permission: 'write' });
-  function pullRequestAt(sha: string, extra: Record<string, unknown> = {}) {
-    api('pulls/7', {
+  function pullRequestAt(sha: string, extra: Record<string, unknown> = {}, number = 7) {
+    api(`pulls/${number}`, {
       node_id: 'PR_7',
       state: 'open',
       merged: false,
@@ -238,40 +238,86 @@ fi
   api(pilotHistory, { total_count: 0, workflow_runs: [] });
   api(emergencyHistory, { total_count: 0, workflow_runs: [] });
 
-  function decide(
-    verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency',
-    decided = head,
-    id = 3,
-    groupTree?: string,
+  type Verdict = 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
+  const decisions = new Map<number, Record<string, unknown>>();
+  function publishDecision(pullRequest: number, id: number, recordedAt = base) {
+    decisions.set(pullRequest, {
+      ...run,
+      id,
+      run_number: id,
+      display_title: `Review coverage for PR ${pullRequest}`,
+      event: 'workflow_dispatch',
+      path: '.github/workflows/review-coverage.yml',
+      head_branch: 'main',
+      head_sha: recordedAt,
+    });
+    api(pilotHistory, {
+      total_count: decisions.size,
+      workflow_runs: [...decisions.values()].toSorted(
+        (a, b) => Number(b.run_number) - Number(a.run_number),
+      ),
+    });
+    upload(id, 'review-decision');
+  }
+  function decidePullRequest(
+    pullRequest: number,
+    id: number,
+    decision: { head: string; prRun: number; verdict: Verdict; base?: string },
   ) {
     write(
       join(root, 'review-decision.json'),
       JSON.stringify({
-        pullRequest: 7,
+        pullRequest,
         base,
-        head: decided,
-        prRun: 2,
-        round: verdict === 'emergency' ? 0 : 1,
-        verdict,
-        groupTree,
+        round: decision.verdict === 'emergency' ? 0 : 1,
+        ...decision,
       }),
     );
-    api(pilotHistory, {
-      total_count: 1,
-      workflow_runs: [
-        {
-          ...run,
-          id,
-          run_number: id,
-          display_title: 'Review coverage for PR 7',
-          event: 'workflow_dispatch',
-          path: '.github/workflows/review-coverage.yml',
-          head_branch: 'main',
-          head_sha: base,
-        },
-      ],
+    publishDecision(pullRequest, id, decision.base);
+  }
+  function decide(verdict: Verdict, decided = head, id = 3) {
+    decidePullRequest(7, id, { head: decided, prRun: 2, verdict });
+  }
+  function member(
+    pullRequest: number,
+    path: string,
+    text: string,
+    { verdict = 'primary-ready', from = base }: { verdict?: Verdict; from?: string } = {},
+  ) {
+    git('switch', '--detach', from);
+    const memberHead = commit(path, text, `change ${path}`);
+    git('switch', '--detach', base);
+    pullRequestAt(memberHead, { number: pullRequest }, pullRequest);
+    ci(pullRequest * 10, base, memberHead);
+    decidePullRequest(pullRequest, pullRequest * 10 + 1, {
+      head: memberHead,
+      prRun: pullRequest * 10,
+      verdict,
     });
-    upload(id, 'review-decision');
+    return memberHead;
+  }
+  function merged(heads: readonly string[]) {
+    return heads.reduce((tip, next) => {
+      const tree = git('merge-tree', '--write-tree', tip, next);
+      return git('commit-tree', tree, '-p', tip, '-m', 'squash');
+    }, base);
+  }
+  function recordGroup(ahead: readonly number[], tree: string, env: Record<string, string> = {}) {
+    const outcome = spawn('scripts/ci/review-coverage.ts', {
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_RUN_ID: '90',
+      REVIEW_PHASE: 'record',
+      REVIEW_PR: '7',
+      REVIEW_BASE: base,
+      REVIEW_HEAD: head,
+      REVIEW_PR_RUN: '2',
+      REVIEW_ROUND: '1',
+      REVIEW_VERDICT: 'primary-ready',
+      REVIEW_GROUP: JSON.stringify({ ahead, tree }),
+      ...env,
+    });
+    if (outcome.status === 0) publishDecision(7, 90);
+    return outcome;
   }
 
   const summary = join(root, 'summary');
@@ -286,7 +332,6 @@ fi
     const result = spawnSync(process.execPath, [resolve(script), ...args], {
       cwd: repo,
       encoding: 'utf8',
-      timeout: 60_000,
       env: {
         ...isolatedChildEnvironment(),
         PATH: `${root}:${process.env.PATH}`,
@@ -378,10 +423,10 @@ fi
     publishEmergency();
   }
 
-  function queue({ advance = false, path = 'notes/other.md', text = 'other', ahead = false } = {}) {
+  function queue({ advance = false, ahead = [] as readonly string[], landed = false } = {}) {
     git('switch', '--detach', base);
-    const next = advance || ahead ? commit(path, text) : base;
-    const main = ahead ? base : next;
+    const next = advance ? commit('notes/other.md', 'other') : merged(ahead);
+    git('switch', '--detach', next);
     git('merge', '--no-ff', '-q', '-m', 'queue', head);
     const candidate = git(
       'commit-tree',
@@ -401,41 +446,9 @@ fi
         tree: { sha: git('rev-parse', `${candidate}^{tree}`) },
       },
     });
-    api(`actions/workflows/ci.yml/runs?event=merge_group&head_sha=${candidate}&per_page=100`, {
-      workflow_runs: [
-        {
-          ...run,
-          id: 5,
-          head_sha: candidate,
-          event: 'merge_group',
-          path: '.github/workflows/ci.yml',
-          status: 'in_progress',
-          conclusion: null,
-        },
-      ],
-    });
-    api('actions/runs/5/jobs?per_page=100', {
-      jobs: [
-        {
-          name: 'Plan change verification and review',
-          status: 'in_progress',
-          conclusion: null,
-          steps: [
-            { name: 'Save the plan', status: 'completed', conclusion: 'success' },
-            {
-              name: 'Verify the models in the protected plan',
-              status: 'in_progress',
-              conclusion: null,
-            },
-          ],
-        },
-      ],
-    });
-    plan(5, main, candidate);
     return {
       next,
       candidate,
-      tree: git('rev-parse', `${next}^{tree}`),
       env: {
         GITHUB_EVENT_NAME: 'merge_group',
         GROUP_REF: 'gh-readonly-queue/main/pr-7-' + next,
@@ -444,7 +457,7 @@ fi
         GITHUB_SHA: candidate,
         GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/heads/gh-readonly-queue/main/pr-7-${next}`,
         GITHUB_WORKFLOW_SHA: candidate,
-        REVIEW_POLICY_SHA: main,
+        REVIEW_POLICY_SHA: ahead.length && !landed ? base : next,
       },
     };
   }
@@ -503,6 +516,10 @@ fi
     pullRequestAt,
     requiredCheck,
     decide,
+    decidePullRequest,
+    member,
+    merged,
+    recordGroup,
     spawn,
     record,
     authorization,

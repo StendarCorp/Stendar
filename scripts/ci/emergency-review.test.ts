@@ -462,13 +462,6 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
     fixture.ci(2, fixture.base, fixture.head, 'failure');
     expect(refused(fixture.admission())).toContain('Missing successful PR planning job');
     fixture.ci(2, fixture.base, fixture.head);
-    const group = fixture.queue();
-    fixture.api('actions/runs/5/jobs?per_page=100', {
-      jobs: [
-        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
-      ],
-    });
-    expect(refused(fixture.candidate(group))).toContain('did not plan the candidate');
     const signed = fixture.queue();
     fixture.api('commits/' + signed.candidate, {
       sha: signed.candidate,

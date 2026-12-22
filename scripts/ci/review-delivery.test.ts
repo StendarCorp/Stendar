@@ -293,14 +293,19 @@ describe('review delivery through GitHub', () => {
   it('carries original CI, refresh and group evidence on separate decisions without increasing the round', () => {
     const { decision, publish, requests, run, receipt } = fixture();
     const refreshOf = 'c'.repeat(40);
-    const groupTree = 'd'.repeat(40);
+    const group = { tree: 'd'.repeat(40), ahead: [4, 5] };
+    const ahead = group.ahead.map((number) => ({
+      pullRequest: number,
+      head: 'e'.repeat(40),
+      decisionRun: number,
+    }));
     const goAhead = 'Maintainer approved this extra round';
-    const extra = { ...decision, round: 4, goAhead };
+    const extra = { ...decision, verdict: 'primary-ready', round: 4, goAhead };
     for (const input of [
       { ...extra, reviewedRun: 9 },
-      { ...extra, refreshOf, groupTree },
+      { ...extra, refreshOf, group },
     ]) {
-      publish(input);
+      publish('group' in input ? { ...input, group: { ...group, ahead } } : input);
       expect(success(run('record', JSON.stringify(input)))).toEqual(receipt);
     }
     const common = {
@@ -308,7 +313,7 @@ describe('review delivery through GitHub', () => {
       base: decision.base,
       'pr-run': '14',
       round: '4',
-      verdict: 'both-ready',
+      verdict: 'primary-ready',
       'go-ahead': goAhead,
     };
     expect(requests()).toEqual([
@@ -317,10 +322,23 @@ describe('review delivery through GitHub', () => {
       dispatch('review-coverage.yml', {
         ...common,
         'refresh-of': refreshOf,
-        'group-tree': groupTree,
+        group: JSON.stringify(group),
       }),
       handoff('handoff'),
     ]);
+  });
+
+  it('refuses a published group other than the one submitted', () => {
+    const { decision, publish, run } = fixture();
+    const input = { ...decision, verdict: 'primary-ready' };
+    const group = { tree: 'd'.repeat(40), ahead: [4] };
+    const member = { pullRequest: 5, head: 'e'.repeat(40), decisionRun: 51 };
+    for (const published of [input, { ...input, group: { ...group, ahead: [member] } }]) {
+      publish(published);
+      expect(run('record', JSON.stringify({ ...input, group })).stderr).toContain(
+        'differs from the submitted decision',
+      );
+    }
   });
 
   it('never retries a queue write whose response was lost, even if another owner finds the PR already queued', () => {

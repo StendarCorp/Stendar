@@ -485,28 +485,35 @@ describe('review carry-over', { timeout: 30_000 }, () => {
   });
 
   it('refuses a queue candidate with changed contents even if its plan has identical obligations', () => {
-    const { repo, git, base, head, guide, write, commit } = fixture();
+    const { repo, git, base, guide, write, commit, artifact, subject } = fixture();
     git('switch', '--detach', base);
     write(guide, 'different contents\n');
     const altered = commit('queue');
-    expect(compareReviewPlans(['candidate', repo, base, head, altered])).toMatchObject({
-      eligible: false,
-    });
+    const queue = artifact('queue.json', planChange({ repo, base, head: altered }));
+    expect(() => compareReviewPlans(['queue', ...subject, altered, queue])).toThrow(
+      'paths, modes or contents changed',
+    );
   });
 });
 
 describe('queue rebuild', { timeout: 30_000 }, () => {
-  it('accepts the new candidate only with its own CI artifact and trusted queue base', () => {
-    const { repo, git, base, head, write, commit, guide, subject, queue, artifact } = fixture();
+  it('accepts a candidate behind others only on its recorded tree and with the plan CI made for it', () => {
+    const { repo, git, base, head, write, commit, guide, subject, artifact } = fixture();
     git('switch', '--detach', base);
     write('notes/update.md', 'update\n');
     const advanced = commit('docs: add page');
     git('checkout', head, '--', guide);
     const rebuilt = commit('queue reviewed change');
-    const args = ['queue', ...subject, rebuilt, queue, '--queue-base', advanced];
-    expect(() => compareReviewPlans(args)).toThrow('Merge queue CI plan differs');
-    artifact('queue.json', planChange({ repo, base: advanced, head: rebuilt }));
-    expect(compareReviewPlans(args)).toEqual({ status: 'plans-match' });
+    const planned = artifact('queue.json', planChange({ repo, base, head: rebuilt }));
+    const args = ['queue', ...subject, rebuilt, planned, '--queue-base', advanced];
+    expect(() => compareReviewPlans([...args, '--planned-from', base])).toThrow(
+      'neither the main commit nor the group',
+    );
+    const grouped = [...args, '--group-tree', git('rev-parse', `${advanced}^{tree}`)];
+    expect(() => compareReviewPlans(grouped)).toThrow('Merge queue CI plan differs');
+    expect(compareReviewPlans([...grouped, '--planned-from', base])).toEqual({
+      status: 'plans-match',
+    });
   });
 });
 
@@ -573,17 +580,18 @@ describe('protected policy changes', { timeout: 30_000 }, () => {
   });
 
   it('requires review when an identical source delta acquires an additional proof obligation', () => {
-    const { repo, git, base, write, commit } = fixture();
+    const { repo, git, base, write, commit, artifact } = fixture();
     git('switch', '--detach', base);
     write('src/orders/label.ts', 'export const label = 42;\n');
     const head = commit('feat: add label');
     git('switch', '--detach', base);
     git('checkout', head, '--', 'src/orders/label.ts');
     const queued = commit('fix(cli): add label');
-    expect(compareReviewPlans(['candidate', repo, base, head, queued])).toEqual({
-      eligible: false,
-      reason: 'The change requires additional verification or review',
-    });
+    const reviewed = artifact('reviewed.json', planChange({ repo, base, head }));
+    const queue = artifact('queue.json', planChange({ repo, base, head: queued }));
+    expect(() =>
+      compareReviewPlans(['queue', repo, base, head, reviewed, reviewed, queued, queue]),
+    ).toThrow('The queue candidate requires additional verification or review');
   });
 });
 

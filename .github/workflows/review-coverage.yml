@@ -36,8 +36,8 @@ on:
         description: For a refresh-only round only, the full SHA of the last head every reviewer reported ready, which this head merges with main and nothing else. For a carried pass, the head of the original review
         required: false
         type: string
-      group-tree:
-        description: For a pull request reviewed together with others queued ahead of it only, the full SHA of the Git tree of main with those others merged
+      group:
+        description: 'For a pull request reviewed together with others queued ahead of it only, {"ahead":[numbers in queue order],"tree":"full SHA of the reviewed Git tree of main with those others merged"}'
         required: false
         type: string
       verdict:
@@ -121,7 +121,7 @@ jobs:
           REVIEW_ROUND: ${{ inputs.round }}
           REVIEW_GO_AHEAD: ${{ inputs.go-ahead }}
           REVIEW_REFRESH_OF: ${{ inputs.refresh-of }}
-          REVIEW_GROUP_TREE: ${{ inputs.group-tree }}
+          REVIEW_GROUP: ${{ inputs.group }}
           REVIEW_VERDICT: ${{ inputs.verdict }}
           REVIEW_EXCEPTION: ${{ vars.STENDAR_EMERGENCY_REVIEW }}
         run: node scripts/ci/review-coverage.ts

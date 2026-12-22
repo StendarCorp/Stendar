@@ -533,6 +533,16 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       expect(admission.summary).toContain(round);
     });
 
+    it('records a refresh-only round again, as when its group is reviewed later', () => {
+      const { observe, publishEarlier, original, reviewed, base, head } = fixture();
+      const recorded = { ...last, prRun: 2, base, head, refreshOf: reviewed };
+      publishEarlier(recorded, [], base);
+      const again = observe('record', refresh(reviewed));
+      expect(again.status, again.stderr).toBe(0);
+      publishEarlier({ ...recorded, base: original }, [], original);
+      expect(observe('record', refresh(reviewed)).status).toBe(1);
+    });
+
     it('keeps an approved extra round and its note without asking for another', () => {
       const { observe, refuse, publishEarlier, reviewed, original } = fixture();
       const goAhead = 'A maintainer gave the go-ahead for this extra round';

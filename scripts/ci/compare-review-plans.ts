@@ -2,15 +2,14 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { mainMergeProblem, refreshCoupling, repositoryWideInput } from './main-refresh.ts';
-import { markedModules, repositoryImports, reviewedModuleTouches } from './money-path.ts';
-import { modulesPath, parseModules } from './modules.ts';
+import { repositoryImports } from './money-path.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewDiff, reviewGit as git, reviewGitText } from './review-git.ts';
 import { planChange, type ReviewPlan } from './review-plan.ts';
-import { fieldOf } from './unknown-fields.ts';
 
 type Pair = Pick<ReviewPlan, 'base' | 'head'>;
 type PlanRequest = Parameters<typeof planChange>[0];
+type Planner = (comparison: Omit<PlanRequest, 'repo'>) => ReviewPlan;
 
 function pins(base: string, head: string): Pair {
   if (![base, head].every((sha) => /^[a-f0-9]{40}$/.test(sha)))
@@ -38,7 +37,6 @@ function withinPlan(current: ReviewPlan, reviewed: ReviewPlan) {
 }
 
 class ReviewRequired extends Error {}
-class CandidateMismatch extends Error {}
 
 function changedPlannerInput(paths: ReadonlySet<string>) {
   if (paths.has('scripts/security/policy-root.json')) return true;
@@ -54,36 +52,12 @@ function changedPlannerInput(paths: ReadonlySet<string>) {
   return false;
 }
 
-function moneyTouch(repo: string, revisions: readonly string[], changedFiles: readonly string[]) {
-  return revisions
-    .flatMap((revision) =>
-      reviewedModuleTouches({
-        changedFiles,
-        modules: markedModules(
-          parseModules(reviewGitText(repo, 'show', `${revision}:${modulesPath}`)),
-        ),
-        trackedFiles: [],
-        importsOf: () => [],
-      }),
-    )
-    .find(({ kinds }) => kinds.includes('money path'));
-}
-
-function checkComparison(
-  repo: string,
-  prior: Pair,
-  current: Pair,
-  comparison: 'refresh' | 'candidate' | 'group',
-  plan: (comparison: Omit<PlanRequest, 'repo'>) => ReviewPlan,
-) {
-  const candidate = comparison !== 'refresh';
-  const reviewedTogether = comparison === 'group';
+function checkComparison(repo: string, prior: Pair, current: Pair, plan: Planner) {
   planner(repo, current.base);
   if (!containedIn(repo, prior.base, current.base))
     throw new ReviewRequired('The protected base did not advance from the reviewed base');
   if (prior.base !== current.base) planner(repo, prior.base);
   if (
-    !candidate &&
     prior.head !== current.head &&
     (prior.base === current.base || !containedIn(repo, prior.head, current.head))
   )
@@ -93,18 +67,11 @@ function checkComparison(
   const landed = new Set(
     reviewDiff(repo, interval, '--name-only').toString('utf8').split('\0').filter(Boolean),
   );
-  if (landed.size && !reviewedTogether && changedPlannerInput(landed))
+  if (landed.size && changedPlannerInput(landed))
     throw new ReviewRequired('The protected change planner or an imported policy input changed');
   const reviewed = plan(prior);
   const mergeBase = git(repo, 'merge-base', '--all', current.base, current.head).toString().trim();
   if (!/^[a-f0-9]{40}$/.test(mergeBase)) throw new Error('A unique merge base is required');
-  if (
-    candidate &&
-    git(repo, 'show', '-s', '--format=%P', current.head).toString().trim() !== current.base
-  )
-    throw new CandidateMismatch(
-      'The queue candidate must have the current queue base as its only parent',
-    );
 
   const reviewedDelta = { base: reviewed.mergeBase, head: prior.head };
   const paths = landed.size
@@ -112,22 +79,13 @@ function checkComparison(
     : [];
   if (paths.some((path) => landed.has(path)))
     throw new ReviewRequired('The net target change overlaps the reviewed paths');
-  if (reviewedTogether) {
-    const money = moneyTouch(repo, [prior.base, current.head], [...landed, ...paths]);
-    if (money)
-      throw new ReviewRequired(
-        `${money.file} touches money, so the change that holds it lands alone`,
-      );
-    if (reviewed.reviewerCount === 2 || plan(interval).reviewerCount === 2)
-      throw new ReviewRequired('A change in this group needs two reviewers, so it lands alone');
-  }
-  const input = !reviewedTogether && repositoryWideInput(landed);
+  const input = repositoryWideInput(landed);
   if (input) throw new ReviewRequired(`The net target change updates the repository-wide ${input}`);
-  if (!candidate && (prior.head !== current.head || landed.size)) {
+  if (prior.head !== current.head || landed.size) {
     const problem = mainMergeProblem(repo, current.base, current.head, prior.head);
     if (problem) throw new ReviewRequired(`The proposed head is not a clean refresh: ${problem}`);
   }
-  if (landed.size && !reviewedTogether) {
+  if (landed.size) {
     const targetContext = { reviewed: prior, prospective: current };
     const unavailable = 'The net target change could not be classified in both contexts';
     let classification: ReviewPlan;
@@ -159,19 +117,14 @@ function checkComparison(
       );
   }
   const delta = reviewDiff(repo, { base: mergeBase, head: current.head }, '--raw');
-  if (!delta.length || !delta.equals(reviewDiff(repo, reviewedDelta, '--raw'))) {
-    const reason = 'The reviewed paths, modes or contents changed';
-    if (candidate) throw new CandidateMismatch(reason);
-    throw new ReviewRequired(reason);
-  }
+  if (!delta.length || !delta.equals(reviewDiff(repo, reviewedDelta, '--raw')))
+    throw new ReviewRequired('The reviewed paths, modes or contents changed');
   if (!withinPlan(plan(current), reviewed))
     throw new ReviewRequired('The change requires additional verification or review');
 }
 
-const readPlan = (path: string): unknown => JSON.parse(readFileSync(path, 'utf8'));
-
 function matchArtifact(path: string, expected: ReviewPlan, source: string) {
-  const actual = readPlan(path);
+  const actual: unknown = JSON.parse(readFileSync(path, 'utf8'));
   if (!isDeepStrictEqual(actual, expected)) {
     throw new Error(
       `${source} plan differs from the protected replay for ${expected.base}..${expected.head}`,
@@ -179,19 +132,12 @@ function matchArtifact(path: string, expected: ReviewPlan, source: string) {
   }
 }
 
-export function compareReviewPlans(
-  args: readonly string[],
-  {
-    plan: buildPlan = planChange,
-  }: { readonly plan?: (request: PlanRequest) => ReviewPlan | undefined } = {},
-) {
-  const [mode, repo, base, head, reviewedFile, prFile, ...rest] = args;
-  const usage =
-    'Usage: compare-review-plans.ts carry|candidate <repo> <oldBase> <oldHead> <newBase> <newHead>, or pr|queue <repo> <prBase> <prHead> <reviewed.json> <pr.json> [<candidate> <queue.json>] [--reviewed <oldBase> <oldHead>] [--queue-base <queueBase>] [--group-tree <reviewedTree>]';
-  if (!repo || !base || !head || !reviewedFile) throw new Error(usage);
-  const pr = pins(base, head);
+function cachedPlanner(
+  repo: string,
+  buildPlan: (request: PlanRequest) => ReviewPlan | undefined = planChange,
+): Planner {
   const plans = new Map<string, ReviewPlan>();
-  const plan = (comparison: Omit<PlanRequest, 'repo'>) => {
+  return (comparison) => {
     const key = JSON.stringify(comparison);
     const existing = plans.get(key);
     if (existing) return existing;
@@ -200,15 +146,49 @@ export function compareReviewPlans(
     plans.set(key, value);
     return value;
   };
-  if (mode === 'carry' || mode === 'candidate') {
-    if (rest.length || (!prFile && mode === 'carry')) throw new Error(usage);
-    const next = prFile ? pins(reviewedFile, prFile) : pins(base, reviewedFile);
+}
+
+export function checkQueued(
+  repo: string,
+  pr: Pair,
+  queue: Pair,
+  groupTree: string | undefined,
+  plan: Planner = cachedPlanner(repo),
+) {
+  if (
+    queue.base !== pr.base &&
+    reviewGitText(repo, 'rev-parse', `${queue.base}^{tree}`).trim() !== groupTree
+  )
+    throw new ReviewRequired(
+      `The change is queued on ${queue.base}, which is neither the main commit nor the group its review was recorded with. Record the group it is queued in, or refresh it and record it again`,
+    );
+  if (reviewGitText(repo, 'show', '-s', '--format=%P', queue.head).trim() !== queue.base)
+    throw new Error('The queue candidate must have the current queue base as its only parent');
+  const reviewed = plan(pr);
+  const change = reviewDiff(repo, { base: reviewed.mergeBase, head: pr.head }, '--raw');
+  if (!change.length || !change.equals(reviewDiff(repo, queue, '--raw')))
+    throw new Error('The reviewed paths, modes or contents changed');
+  if (!withinPlan(plan({ base: queue.base, head: queue.head }), reviewed))
+    throw new ReviewRequired('The queue candidate requires additional verification or review');
+}
+
+export function compareReviewPlans(
+  args: readonly string[],
+  options: { readonly plan?: (request: PlanRequest) => ReviewPlan | undefined } = {},
+) {
+  const [mode, repo, base, head, reviewedFile, prFile, ...rest] = args;
+  const usage =
+    'Usage: compare-review-plans.ts carry <repo> <oldBase> <oldHead> <newBase> <newHead>, or pr|queue <repo> <prBase> <prHead> <reviewed.json> <pr.json> [<candidate> <queue.json>] [--reviewed <oldBase> <oldHead>] [--queue-base <queueBase>] [--group-tree <recordedTree>] [--planned-from <queuePlanBase>]';
+  if (!repo || !base || !head || !reviewedFile) throw new Error(usage);
+  const pr = pins(base, head);
+  const plan = cachedPlanner(repo, options.plan);
+  if (mode === 'carry') {
+    if (rest.length || !prFile) throw new Error(usage);
     try {
-      checkComparison(repo, pr, next, mode === 'candidate' ? 'candidate' : 'refresh', plan);
+      checkComparison(repo, pr, pins(reviewedFile, prFile), plan);
       return { eligible: true, reason: 'The reviewed change and obligations are covered' };
     } catch (error) {
-      if (error instanceof ReviewRequired || error instanceof CandidateMismatch)
-        return { eligible: false, reason: error.message };
+      if (error instanceof ReviewRequired) return { eligible: false, reason: error.message };
       throw error;
     }
   }
@@ -222,39 +202,22 @@ export function compareReviewPlans(
     if (!oldBase || !oldHead) throw new Error(usage);
     reviewed = pins(oldBase, oldHead);
   }
-  let queueBase = base;
-  if (mode === 'queue' && rest[0] === '--queue-base') {
+  const option = (name: string) => {
+    if (mode !== 'queue' || rest[0] !== name) return undefined;
     const [, supplied] = rest.splice(0, 2);
     if (!supplied) throw new Error(usage);
-    queueBase = supplied;
-  }
-  let groupTree: string | undefined;
-  if (mode === 'queue' && rest[0] === '--group-tree') {
-    [, groupTree] = rest.splice(0, 2);
-    if (!groupTree) throw new Error(usage);
-  }
+    return supplied;
+  };
+  const queueBase = option('--queue-base') ?? base;
+  const groupTree = option('--group-tree');
+  const plannedFrom = option('--planned-from') ?? queueBase;
   if (rest.length) throw new Error(usage);
-  checkComparison(repo, reviewed, pr, 'refresh', plan);
+  checkComparison(repo, reviewed, pr, plan);
   matchArtifact(reviewedFile, plan(reviewed), 'Reviewed');
   matchArtifact(prFile, plan(pr), 'Pull request CI');
   if (candidate && queueFile) {
-    const queue = pins(queueBase, candidate);
-    if (!containedIn(repo, pr.base, queue.base))
-      throw new Error('The candidate base is behind the pull request CI base');
-    const planned = pins(String(fieldOf(readPlan(queueFile), 'base')), candidate);
-    if (!containedIn(repo, pr.base, planned.base) || !containedIn(repo, planned.base, queue.base))
-      throw new Error('Merge queue CI planned the candidate from outside its queue');
-    matchArtifact(queueFile, plan(planned), 'Merge queue CI');
-    const queueTree = reviewGitText(repo, 'rev-parse', `${queue.base}^{tree}`).trim();
-    if (queue.base !== pr.base && queueTree === groupTree)
-      checkComparison(repo, pr, queue, 'group', plan);
-    else if (planned.base === queue.base) checkComparison(repo, reviewed, queue, 'candidate', plan);
-    else
-      throw new ReviewRequired(
-        `The change was not reviewed on top of the changes ahead of it at ${queue.base}`,
-      );
-    if (!withinPlan(plan(queue), plan(pr)))
-      throw new ReviewRequired('The queue candidate requires additional verification or review');
+    checkQueued(repo, pr, pins(queueBase, candidate), groupTree, plan);
+    matchArtifact(queueFile, plan(pins(plannedFrom, candidate)), 'Merge queue CI');
   }
   if (plan(pr).checks.includes('fix-proof'))
     return {

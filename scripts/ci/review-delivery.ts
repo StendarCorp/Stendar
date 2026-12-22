@@ -1,7 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
-import { fullSha, parseDecision, positiveId, type ReviewDecision } from './review-decision.ts';
+import {
+  fullSha,
+  parseDecision,
+  parseGroupRequest,
+  positiveId,
+  type GroupRequest,
+  type ReviewDecision,
+} from './review-decision.ts';
 import { awaitSuccessfulRun, dispatch, liveComparison, repository } from './review-dispatch.ts';
 import { reviewGitText } from './review-git.ts';
 import { currentRecord, readDecision } from './review-record.ts';
@@ -16,8 +23,8 @@ function targetInputs({ pullRequest, head }: Target) {
   return { 'pull-request': String(pullRequest), head };
 }
 
-function recordInputs(decision: ReviewDecision) {
-  const { base, prRun, round, verdict, reviewedRun, refreshOf, goAhead, groupTree } = decision;
+function recordInputs(decision: ReviewDecision, group: GroupRequest | undefined) {
+  const { base, prRun, round, verdict, reviewedRun, refreshOf, goAhead } = decision;
   return {
     ...targetInputs(decision),
     base,
@@ -27,7 +34,7 @@ function recordInputs(decision: ReviewDecision) {
     ...(reviewedRun === undefined ? {} : { 'reviewed-run': String(reviewedRun) }),
     ...(refreshOf === undefined ? {} : { 'refresh-of': refreshOf }),
     ...(goAhead === undefined ? {} : { 'go-ahead': goAhead }),
-    ...(groupTree === undefined ? {} : { 'group-tree': groupTree }),
+    ...(group === undefined ? {} : { group: JSON.stringify(group) }),
   };
 }
 
@@ -96,11 +103,11 @@ async function prepare(result: Published) {
   return receipt(result, handoffRun);
 }
 
-async function record(decision: ReviewDecision) {
+async function record(decision: ReviewDecision, group: GroupRequest | undefined) {
   const { pullRequest, base, head, verdict } = decision;
   if (checkout() !== base) throw new Error('Check out the reviewed main commit before recording');
   liveComparison(pullRequest, base, head);
-  const decisionRun = dispatch('review-coverage.yml', recordInputs(decision));
+  const decisionRun = dispatch('review-coverage.yml', recordInputs(decision, group));
   await awaitSuccessfulRun(
     'review-coverage.yml',
     decisionRun,
@@ -108,7 +115,12 @@ async function record(decision: ReviewDecision) {
     `Review coverage for PR ${pullRequest}`,
   );
   const result = published(decision, decisionRun);
-  if (!isDeepStrictEqual(result.decision, decision))
+  const { group: recorded, ...rest } = result.decision;
+  const behind = recorded && {
+    tree: recorded.tree,
+    ahead: recorded.ahead.map((member) => member.pullRequest),
+  };
+  if (!isDeepStrictEqual(rest, decision) || !isDeepStrictEqual(behind, group))
     throw new Error(`Published decision ${decisionRun} differs from the submitted decision`);
   if (verdict === 'hold' || verdict === 'emergency') return { decisionRun, verdict };
   return prepare(result);
@@ -161,7 +173,13 @@ async function main([operation, input, head, id, ...extra]: string[]) {
   )
     return prepare(published({ pullRequest: Number(input), base: checkout(), head }, Number(id)));
   if (input && head === undefined) {
-    if (operation === 'record') return record(parseDecision(JSON.parse(input)));
+    if (operation === 'record') {
+      const { group, ...decision } = JSON.parse(input) as Record<string, unknown>;
+      return record(
+        parseDecision(decision),
+        group === undefined ? group : parseGroupRequest(group),
+      );
+    }
     if (operation === 'queue' || operation === 'check-only')
       return prequeue(operation, JSON.parse(input));
   }

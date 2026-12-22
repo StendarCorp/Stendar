@@ -1,17 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compareReviewPlans } from './compare-review-plans.ts';
+import { checkQueued, compareReviewPlans } from './compare-review-plans.ts';
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha, type ReviewDecision } from './review-decision.ts';
 import { requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const text = (value: unknown) => typeof value === 'string' && value.trim() !== '';
-
-function planArtifact(repo: string, id: number) {
-  return readArtifact(repo, id, 'stendar-review-plan', 'stendar-review-plan.json');
-}
 
 function prPlan(repo: string, id: number, directory: string) {
   const path = `repos/${repo}/actions/runs/${id}`;
@@ -34,7 +30,7 @@ function prPlan(repo: string, id: number, directory: string) {
       );
     throw new Error('Missing successful PR planning job');
   }
-  const artifact = planArtifact(repo, id);
+  const artifact = readArtifact(repo, id, 'stendar-review-plan', 'stendar-review-plan.json');
   const plan: unknown = JSON.parse(artifact.toString('utf8'));
   const base = fieldOf(plan, 'base');
   const head = fieldOf(plan, 'head');
@@ -59,30 +55,25 @@ export function reviewedHead(repo: string, run: number) {
 }
 
 export function checkPlans(repo: string, decision: ReviewDecision, candidate?: Candidate) {
-  const { prRun, reviewedRun = prRun, base, head, groupTree } = decision;
+  const { prRun, reviewedRun = prRun, base, head, group } = decision;
   const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
   try {
     const current = prPlan(repo, prRun, directory);
     if (current.base !== base || current.head !== head)
       throw new Error('The current PR plan does not cover the requested base and head');
     const original = reviewedRun === prRun ? current : prPlan(repo, reviewedRun, directory);
-    const args = [
-      candidate ? 'queue' : 'pr',
+    const { requiredPrProof } = compareReviewPlans([
+      'pr',
       process.cwd(),
       base,
       head,
       original.file,
       current.file,
-    ];
-    if (candidate) {
-      const queuePath = join(directory, 'queue.json');
-      writeFileSync(queuePath, planArtifact(repo, candidate.run));
-      args.push(candidate.head, queuePath);
-    }
-    args.push('--reviewed', original.base, original.head);
-    if (candidate) args.push('--queue-base', candidate.base);
-    if (candidate && groupTree) args.push('--group-tree', groupTree);
-    const { requiredPrProof } = compareReviewPlans(args);
+      '--reviewed',
+      original.base,
+      original.head,
+    ]);
+    if (candidate) checkQueued(process.cwd(), { base, head }, candidate, group?.tree);
     return {
       count: original.count,
       reviewed: { base: original.base, head: original.head },

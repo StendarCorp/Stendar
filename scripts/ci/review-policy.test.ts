@@ -507,70 +507,27 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(outcome).not.toContain('Emergency exception for PR 7');
   });
 
-  it('carries a review to a later queue base but never an emergency', () => {
+  it('credits a review only on the main commit it was recorded with, and never an emergency elsewhere', () => {
     const reviewed = reviewPolicyFixture();
     reviewed.decide('primary-ready');
-    const carried = reviewed.queue({ advance: true });
-    expect(passed(reviewed.candidate(carried))).toContain(
-      `Primary review reported ready. PR 7, current ${carried.next}..${reviewed.head}`,
+    const exact = reviewed.queue();
+    expect(passed(reviewed.candidate(exact))).toContain(
+      `Primary review reported ready. PR 7, current ${reviewed.base}..${reviewed.head}`,
     );
-    const financial = reviewed.queue({ advance: true, path: 'control/src/other.ts' });
-    expect(refused(reviewed.candidate(financial))).toContain(
-      'control/src/other.ts changes the money-path or custody module control',
+    expect(refused(reviewed.candidate(reviewed.queue({ advance: true })))).toContain(
+      'neither the main commit nor the group its review was recorded with. Record the group it is queued in, or refresh it',
     );
     reviewed.pullRequestAt(reviewed.reviewed);
-    expect(refused(reviewed.candidate(carried))).toContain(
+    expect(refused(reviewed.candidate(exact))).toContain(
       `covers head ${reviewed.head}, but the PR is at ${reviewed.reviewed}`,
     );
-    const exact = reviewPolicyFixture();
-    exact.emergency();
-    expect(refused(exact.candidate(exact.queue({ advance: true })))).toContain(
+    const emergency = reviewPolicyFixture();
+    emergency.emergency();
+    expect(refused(emergency.candidate(emergency.queue({ advance: true })))).toContain(
       'A changed base ends the exception',
     );
-    expect(passed(exact.candidate(exact.queue()))).toContain('Emergency exception for PR 7');
-  });
-
-  it.each([
-    ['shares a module', { ahead: true, path: 'docs/src/other.md' }],
-    ['changes a repository-wide input', { ahead: true, path: '.github/workflows/other.yml' }],
-    ['has just landed', { advance: true, path: 'docs/src/other.md' }],
-  ])('accepts a pull request reviewed on top of one ahead that %s', (_case, queued) => {
-    const fixture = reviewPolicyFixture();
-    const group = fixture.queue(queued);
-    fixture.decide('primary-ready', fixture.head, 3, group.tree);
-    const outcome = fixture.candidate(group);
-    expect(outcome.summary + outcome.stderr).toContain(
-      `Primary review reported ready. PR 7, current ${group.next}..${fixture.head}`,
+    expect(passed(emergency.candidate(emergency.queue()))).toContain(
+      'Emergency exception for PR 7',
     );
-    expect(outcome.status).toBe(0);
-  });
-
-  it('refuses a pull request behind others that nobody reviewed together', () => {
-    const fixture = reviewPolicyFixture();
-    const reviewed = fixture.queue({ ahead: true, text: 'reviewed' });
-    const group = fixture.queue({ ahead: true });
-    for (const tree of [undefined, reviewed.tree]) {
-      fixture.decide('primary-ready', fixture.head, 3, tree);
-      expect(refused(fixture.candidate(group))).toContain('was not reviewed on top of');
-    }
-    fixture.decide('hold', fixture.head, 3);
-    expect(refused(fixture.candidate(group))).toContain('is on hold');
-  });
-
-  it.each([
-    [
-      'a file both change',
-      false,
-      'docs/src/content/docs/reference/demo.md',
-      'change',
-      'overlaps the reviewed paths',
-    ],
-    ['money code ahead', false, 'control/src/other.ts', 'other', 'touches money'],
-    ['money code of its own', true, 'docs/src/other.md', 'other', 'touches money'],
-  ])('refuses a group reviewed together over %s', (_case, dual, path, text, reason) => {
-    const fixture = reviewPolicyFixture({ dual });
-    const group = fixture.queue({ ahead: true, path, text });
-    fixture.decide(dual ? 'both-ready' : 'primary-ready', fixture.head, 3, group.tree);
-    expect(refused(fixture.candidate(group))).toContain(reason);
   });
 });
