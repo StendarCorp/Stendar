@@ -219,24 +219,13 @@ jobs:
         timeout-minutes: 2
         run: node scripts/security/check-agent-context.ts
 
-      - name: Resolve pinned gitleaks
-        shell: bash
-        run: node scripts/security/gitleaks-artifact.ts linux_x64 --env >> "$GITHUB_ENV"
-
       - name: Install pinned gitleaks
         shell: bash
         run: |
-          set -euo pipefail
-          install_dir="${RUNNER_TEMP}/gitleaks-${GITLEAKS_VERSION}"
-          mkdir -p "${install_dir}"
-          cd "${install_dir}"
-          curl --retry 3 --retry-max-time 60 --connect-timeout 10 --max-time 30 \
-            -fsSLo gitleaks.tar.gz "${GITLEAKS_URL}"
-          printf '%s  %s\n' "${GITLEAKS_SHA256}" gitleaks.tar.gz | sha256sum -c -
-          tar -xzf gitleaks.tar.gz gitleaks
-          chmod 0755 gitleaks
-          ./gitleaks version
-          echo "${install_dir}" >> "${GITHUB_PATH}"
+          source .githooks/pre-commit
+          install_gitleaks
+          "${GITLEAKS_BIN}" version
+          dirname "${GITLEAKS_BIN}" >> "${GITHUB_PATH}"
 
       - name: Scan the working tree and check that gitleaks read every tracked file
         run: node scripts/security/check-gitleaks-coverage.ts

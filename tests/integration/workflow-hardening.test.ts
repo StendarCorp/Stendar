@@ -545,7 +545,7 @@ describe('workflow security and required CI contracts', () => {
     const readiness = steps.findIndex(
       (step) => step.run === 'node scripts/open-source/check-readiness-classifications.ts',
     );
-    const gitleaks = steps.findIndex((step) => step.name === 'Resolve pinned gitleaks');
+    const gitleaks = steps.findIndex((step) => step.name === 'Install pinned gitleaks');
     const firstInstall = steps.findIndex((step) =>
       /\b(?:install|curl|wget)\b|pnpm\/action-setup/i.test(
         `${step.name ?? ''}\n${step.run ?? ''}\n${step.uses ?? ''}`,
@@ -563,7 +563,7 @@ describe('workflow security and required CI contracts', () => {
     const patchScan = steps.findIndex(
       (step) => step.run === 'node scripts/security/scan-supply-chain-ioc.ts --patches',
     );
-    const gitleaks = steps.findIndex((step) => step.name === 'Resolve pinned gitleaks');
+    const gitleaks = steps.findIndex((step) => step.name === 'Install pinned gitleaks');
     const firstInstall = steps.findIndex((step) =>
       /\b(?:install|curl|wget)\b|pnpm\/action-setup/i.test(
         `${step.name ?? ''}\n${step.run ?? ''}\n${step.uses ?? ''}`,
