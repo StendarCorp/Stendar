@@ -420,18 +420,7 @@ export const decideAsOwner = (
 
 export const decideOrAskOwner = (
   context: TransactionContext,
-  input: {
-    readonly access: IdentityPersistenceAccess;
-    readonly principal: VerifiedPrincipalContext;
-    readonly operationId: string;
-    readonly inputDigest: string;
-    readonly throughAssociation?: {
-      readonly requiredScopes: readonly string[];
-      readonly ownerConfirms: boolean;
-      readonly listedAs: 'never' | 'always' | 'when-it-raises-the-caller';
-    };
-    readonly nowMilliseconds?: number | null;
-  },
+  input: OwnerDecisionRequest,
 ): OwnerDecisionOrConfirmation => {
   const refused = (reason: OwnerDecisionRefusal) => ({ kind: 'refused' as const, reason });
   const principal = input.principal;
