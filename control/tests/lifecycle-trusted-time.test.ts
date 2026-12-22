@@ -5,13 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { Cause, Effect, Exit } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  isObservedTrustedClockCheckpoint,
   observeTrustedTime,
   readTrustedTime,
   trustedWallClockMilliseconds,
 } from '../src/lifecycle/index.js';
 import {
   ResourceUnavailable,
-  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
   type TrustedClockResource,
 } from '../src/resources/index.js';
@@ -502,11 +502,9 @@ describe('lifecycle trusted time', () => {
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect);
   });
 
-  it('seals an observed checkpoint only inside the clock resource', () => {
+  it('asserts or guards an observed checkpoint only inside the lifecycle owner', () => {
     const assertion = ['as', 'ObservedTrustedClockCheckpoint'].join(' ');
     const guard = ['is', 'ObservedTrustedClockCheckpoint'].join(' ');
-    const call = ['observedTrustedClockCheckpoint', '('].join('');
-    const definition = ['observedTrustedClockCheckpoint', ' ='].join('');
     const roots = [
       path.resolve('src'),
       path.resolve('tests'),
@@ -519,22 +517,12 @@ describe('lifecycle trusted time', () => {
         return [
           ...(source.includes(assertion) ? [[file, assertion] as const] : []),
           ...(source.includes(guard) ? [[file, guard] as const] : []),
-          ...(source.includes(call) ? [[file, call] as const] : []),
-          ...(source.includes(definition) ? [[file, definition] as const] : []),
         ];
       }),
     );
     expect(matches.filter(([, needle]) => needle === assertion).map(([file]) => file)).toEqual([]);
     expect(matches.filter(([, needle]) => needle === guard).map(([file]) => file)).toEqual([
-      path.resolve('src/resources/index.ts'),
-    ]);
-    expect(
-      matches
-        .filter(([, needle]) => needle === call)
-        .map(([file]) => path.relative(path.resolve('..'), file)),
-    ).toEqual(['control/src/lifecycle/index.ts']);
-    expect(matches.filter(([, needle]) => needle === definition).map(([file]) => file)).toEqual([
-      path.resolve('src/resources/index.ts'),
+      path.resolve('src/lifecycle/index.ts'),
     ]);
   });
 
@@ -606,6 +594,14 @@ describe('trusted time states the compiler refuses', () => {
     {
       fixture: 'write-failed-read-fallback.ts',
       diagnostic: "Property '[observedTrustedClockCheckpointBrand]' is missing",
+    },
+    {
+      fixture: 'seal-outside-owner.ts',
+      diagnostic: `lifecycle/index.js"' has no exported member named 'observedTrustedClockCheckpoint'.`,
+    },
+    {
+      fixture: 'seal-outside-owner.ts',
+      diagnostic: `resources/index.js"' has no exported member named 'observedTrustedClockCheckpoint'.`,
     },
   ])('refuses $fixture', ({ fixture, diagnostic }) => {
     expect(compilerStatus).not.toBe(0);
