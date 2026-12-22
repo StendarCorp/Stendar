@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   closePrivateDirectories,
   inspectPrivateDirectories,
+  installationAccounts,
   type InstallationAccounts,
 } from '../src/installation.js';
 
@@ -128,5 +129,90 @@ describe('the directories Stendar keeps private', () => {
       { kind: 'closed', name: 'state' },
       { kind: 'closed', name: 'agent-credentials' },
     ]);
+  });
+
+  it('names a directory once when two paths lead to it', () => {
+    const layout = layoutUnder('same-user');
+    madeWithMode(layout.stateDirectory, 0o755);
+    const alias = `${path.dirname(layout.stateDirectory)}-alias`;
+    symlinkSync(path.dirname(layout.stateDirectory), alias);
+    roots.push(alias);
+
+    const inspected = inspectPrivateDirectories(
+      { ...layout, configDirectory: path.join(alias, 'state') },
+      thisAccount,
+    );
+
+    expect(
+      inspected.filter(({ inspection }) => inspection.kind === 'open').map(({ name }) => name),
+    ).toEqual(['state']);
+  });
+
+  it.each(['by the same path', 'by another path'])(
+    'leaves a config directory as it is when it is reached %s inside a state directory Stendar cannot close',
+    (reached) => {
+      const layout = layoutUnder('same-user');
+      const root = path.dirname(layout.stateDirectory);
+      const target = madeWithMode(path.join(root, 'target'), 0o755);
+      const config = madeWithMode(path.join(target, 'config'), 0o755);
+      symlinkSync(target, layout.stateDirectory);
+      const alias = `${root}-alias`;
+      symlinkSync(root, alias);
+      roots.push(alias);
+      const configDirectory = path.join(
+        reached === 'by the same path' ? root : alias,
+        'state',
+        'config',
+      );
+
+      expect(closePrivateDirectories({ ...layout, configDirectory }, thisAccount)).toEqual([
+        { kind: 'left', name: 'state', reason: 'link' },
+        { kind: 'left', name: 'config', reason: 'unsupported-enclosing-directory' },
+      ]);
+      expect(modeOf(config)).toBe(0o755);
+    },
+  );
+
+  it.each(['/', '//', '/.', '/./'])(
+    'finds the link itself when the configured path ends in "%s"',
+    (ending) => {
+      const layout = layoutUnder('same-user');
+      const elsewhere = madeWithMode(`${layout.configDirectory}-elsewhere`, 0o755);
+      symlinkSync(elsewhere, layout.configDirectory);
+      const spelled = { ...layout, configDirectory: `${layout.configDirectory}${ending}` };
+
+      expect(inspectionsOf(spelled).config).toEqual({ kind: 'unsupported', reason: 'link' });
+      closePrivateDirectories(spelled, thisAccount);
+      expect(modeOf(elsewhere)).toBe(0o755);
+    },
+  );
+
+  it('leaves an agent credentials directory as it is when the config path leads somewhere else', () => {
+    const layout = layoutUnder('same-user');
+    const root = path.dirname(layout.stateDirectory);
+    const far = madeWithMode(path.join(root, 'far'), 0o755);
+    madeWithMode(path.join(far, 'inner'), 0o755);
+    const config = madeWithMode(path.join(far, 'config'), 0o755);
+    const named = madeWithMode(path.join(root, 'config'), 0o755);
+    const credentials = madeWithMode(path.join(named, 'agent-credentials'), 0o755);
+    symlinkSync(path.join(far, 'inner'), path.join(root, 'link'));
+    const configDirectory = `${root}/link/../config`;
+
+    expect(closePrivateDirectories({ ...layout, configDirectory }, thisAccount)).toEqual([
+      { kind: 'closed', name: 'config' },
+      { kind: 'left', name: 'agent-credentials', reason: 'outside-its-directory' },
+    ]);
+    expect([config, named, credentials].map(modeOf)).toEqual([0o700, 0o755, 0o755]);
+  });
+
+  it('takes no account for the system service when it is the superuser', () => {
+    const superuser = { uid: 0, gid: 990 };
+
+    expect(installationAccounts('system', superuser).ownerUid).toBeUndefined();
+    expect(installationAccounts('same-user', superuser).ownerUid).toBe(0);
+    expect(installationAccounts('system', { uid: 991, gid: 990 })).toEqual({
+      ownerUid: 991,
+      clientGid: 990,
+    });
   });
 });

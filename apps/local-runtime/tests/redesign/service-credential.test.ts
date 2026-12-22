@@ -20,6 +20,7 @@ import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import {
   holdLockedRuntime,
   productionDaemon,
+  resolveDaemonLayout,
   startsLocked,
   unlockPassphraseDescriptor,
   type DaemonLayout,
@@ -369,6 +370,38 @@ describe('locked user runtime', () => {
 
     await Effect.runPromise(Fiber.interrupt(fiber));
   });
+
+  it.each(['/', '/.'])(
+    'starts with a linked config directory configured with a trailing %s and leaves its target as it is',
+    async (suffix) => {
+      const root = temporaryDirectory();
+      const elsewhere = path.join(root, 'elsewhere');
+      const config = path.join(root, 'config');
+      mkdirSync(elsewhere);
+      chmodSync(elsewhere, 0o755);
+      symlinkSync(elsewhere, config);
+      const layout = resolveDaemonLayout({
+        platform: process.platform,
+        env: {
+          HOME: root,
+          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${config}${suffix}`,
+          STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(root, 'state'),
+        },
+      });
+      if (layout.kind !== 'located') throw new Error(`no installation layout: ${layout.kind}`);
+
+      const fiber = Effect.runFork(
+        Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
+      );
+      await vi.waitFor(() => {
+        expect(existsSync(layout.lockMarkerPath)).toBe(true);
+      });
+
+      expect(statSync(elsewhere).mode & 0o777).toBe(0o755);
+
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    },
+  );
 
   it('refuses to write the lock marker in a socket directory that is a link', async () => {
     const layout = userLayout('same-user');
