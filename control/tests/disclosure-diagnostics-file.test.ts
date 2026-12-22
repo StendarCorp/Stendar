@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DisclosureDiagnosticSchema,
   type DisclosureDiagnostic,
@@ -29,6 +29,19 @@ import { matching } from '../../tests/matchers.js';
 import { exitedProcess, neverAssignedPid, runningProcess } from '../../tests/processes.js';
 import type { RecordedProcess } from '@stendar/control/resources/process-signal';
 
+const disk = vi.hoisted(() => ({ afterSync: (): void => undefined }));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    fsyncSync: (descriptor: number): void => {
+      actual.fsyncSync(descriptor);
+      disk.afterSync();
+    },
+  };
+});
+
 const directories: string[] = [];
 const holders: ChildProcess[] = [];
 
@@ -38,7 +51,17 @@ const stateDirectory = (): string => {
   return directory;
 };
 
+const makeEachSyncTakeAMinute = (afterSync: () => void = () => undefined): void => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  disk.afterSync = () => {
+    vi.advanceTimersByTime(60_000);
+    afterSync();
+  };
+};
+
 afterEach(() => {
+  disk.afterSync = () => undefined;
+  vi.useRealTimers();
   for (const holder of holders.splice(0)) holder.kill('SIGKILL');
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
@@ -299,6 +322,36 @@ describe('local disclosure diagnostics file', () => {
 
     expect(recordedEntries(directory)).toEqual([recorded(1)]);
     expect(readdirSync(directory)).toEqual([path.basename(disclosureDiagnosticsPath(directory))]);
+  });
+
+  it.each(['append', 'clear'] as const)(
+    'lets %s proceed past an abandoned lock and an abandoned reclaim however long the disk takes to sync',
+    async (operation) => {
+      const directory = stateDirectory();
+      plantLock(directory, await exitedProcess());
+      plantLock(directory, await exitedProcess(), '.reclaim');
+      makeEachSyncTakeAMinute();
+
+      expect(() => operations[operation](directory)).not.toThrow();
+      expect(readdirSync(directory)).toEqual(
+        operation === 'append' ? [path.basename(disclosureDiagnosticsPath(directory))] : [],
+      );
+    },
+  );
+
+  it('lets an append proceed when a running holder releases the lock after a sync slower than the wait', async () => {
+    const directory = stateDirectory();
+    plantLock(directory, await runningHolder());
+    let syncs = 0;
+    makeEachSyncTakeAMinute(() => {
+      syncs += 1;
+      if (syncs === 2) rmSync(disclosureDiagnosticsLockPath(directory));
+    });
+
+    expect(() =>
+      appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) }),
+    ).not.toThrow();
+    expect(recordedEntries(directory)).toEqual([recorded(1)]);
   });
 
   it('fails an append with DIAGNOSTICS_LOCK_HELD and leaves an abandoned lock alone while a running process is reclaiming it', async () => {
