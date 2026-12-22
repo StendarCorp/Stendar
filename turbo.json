@@ -35,6 +35,7 @@
         "$TURBO_ROOT$/tests/integration/doctor-cause-rows.test.ts",
         "$TURBO_ROOT$/tests/integration/docs-mcp-tools.test.ts",
         "$TURBO_ROOT$/tests/integration/docs-order-record.test.ts",
+        "$TURBO_ROOT$/tests/integration/docs-start-over.test.ts",
         "$TURBO_ROOT$/tests/integration/docs-pages.ts",
         "$TURBO_ROOT$/tests/integration/shard-sequencer.ts",
         "$TURBO_ROOT$/tests/integration/vitest.config.ts",
