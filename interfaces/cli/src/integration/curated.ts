@@ -167,7 +167,7 @@ import {
 } from './agent-read.js';
 import {
   cancelledAnswerMessage,
-  refusalAfterProtectedRead,
+  refusalAfterAnyProtectedRead,
   unreadableSecretDescriptorMessage,
   type InputRefusals,
   type SettledRefusal,
@@ -208,6 +208,7 @@ import {
   decide,
   declinedForActiveSameTerms,
   descriptor,
+  givenDescriptor,
   durableIdentity,
   durationMilliseconds,
   integer,
@@ -494,7 +495,7 @@ const readRecoveryCode = (
     const code = read.reveal((typed) => canonicalRecoveryCode(typed.trim()));
     read.wipe();
     if (code !== undefined) return { kind: 'code', code };
-    return yield* refusalAfterProtectedRead({
+    return yield* refusalAfterAnyProtectedRead({
       stream: runtime.stdin,
       text: { refused: malformedRecoveryCodeMessage, cancelled: cancelledAnswerMessage },
     });
@@ -1330,28 +1331,34 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     .action(async (options) => {
       const source = record(options) ?? {};
       const receiptOnly = source.receipt === true;
-      const codeText = text(source.codeFd);
-      const codeFd = descriptor(codeText);
-      const replacementText = text(source.replacementFd);
-      const replacementFd = descriptor(replacementText);
-      if (!receiptOnly) {
-        const refuse = (message: string): void => {
-          reportCommandFailure(runtime, integrationExitCodes.rejection, message);
-        };
-        if (codeText !== undefined && codeFd === undefined) {
-          refuse('--code-fd must be a file descriptor number.');
-          return;
-        }
-        if (replacementText !== undefined && replacementFd === undefined) {
-          refuse('--replacement-fd must be a file descriptor number.');
-          return;
-        }
-        if (codeFd === undefined && !runtime.stdinIsTTY) {
-          refuse(
-            'stendar recover asks for a recovery code at a terminal. Run it at a terminal, or pass the code with --code-fd <fd>.',
-          );
-          return;
-        }
+      const refuse = (message: string): void => {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, message);
+      };
+      const codeFd = givenDescriptor(source.codeFd);
+      const replacementFd = givenDescriptor(source.replacementFd);
+      const clientKeyFd = givenDescriptor(source.clientKeyFd);
+      const writeClientKeyFd = givenDescriptor(source.writeClientKeyFd);
+      if (codeFd === 'malformed') {
+        refuse('--code-fd must be a file descriptor number.');
+        return;
+      }
+      if (replacementFd === 'malformed') {
+        refuse('--replacement-fd must be a file descriptor number.');
+        return;
+      }
+      if (clientKeyFd === 'malformed') {
+        refuse('--client-key-fd must be a file descriptor number.');
+        return;
+      }
+      if (writeClientKeyFd === 'malformed') {
+        refuse('--write-client-key-fd must be a file descriptor number.');
+        return;
+      }
+      if (!receiptOnly && codeFd === undefined && !runtime.stdinIsTTY) {
+        refuse(
+          'stendar recover asks for a recovery code at a terminal. Run it at a terminal, or pass the code with --code-fd <fd>.',
+        );
+        return;
       }
       const endpoint = locateInstallationEndpoint({
         platform: runtime.platform,
@@ -1416,8 +1423,6 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         ? source.revoke.filter((entry): entry is string => typeof entry === 'string')
         : [namedAuthenticatorId];
       const attemptId = text(source.attempt) ?? `recovery-${randomBytes(16).toString('hex')}`;
-      const clientKeyFd = descriptor(text(source.clientKeyFd));
-      const writeClientKeyFd = descriptor(text(source.writeClientKeyFd));
       const keyMaterial =
         clientKeyFd === undefined
           ? generateProcessSessionKeyPkcs8()
