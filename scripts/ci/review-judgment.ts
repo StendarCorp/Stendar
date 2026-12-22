@@ -39,7 +39,7 @@ export type Context = {
 };
 
 export class JudgmentStop extends Error {
-  readonly kind: 'unconfirmed' | 'changed' | 'mismatch' | 'missing' | 'stale';
+  readonly kind: 'unconfirmed' | 'changed' | 'mismatch';
   constructor(kind: JudgmentStop['kind'], message: string, options?: ErrorOptions) {
     super(message, options);
     this.kind = kind;
@@ -57,15 +57,6 @@ function classified<Evidence>(read: () => Evidence): Evidence {
   } catch (error) {
     if (!unavailable(error) || !(error instanceof Error)) throw error;
     throw new JudgmentStop('unconfirmed', error.message, { cause: error });
-  }
-}
-
-export function coveredBy<Plans>(read: () => Plans): Plans {
-  try {
-    return classified(read);
-  } catch (error) {
-    if (error instanceof JudgmentStop || unread(error) || !(error instanceof Error)) throw error;
-    throw new JudgmentStop('stale', error.message, { cause: error });
   }
 }
 
@@ -210,9 +201,7 @@ function evaluate(
     const message = `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`;
     if (unavailable(error) || unread(error))
       throw new JudgmentStop('unconfirmed', message, { cause: error });
-    throw new JudgmentStop(review.seen === undefined ? 'missing' : 'stale', message, {
-      cause: error,
-    });
+    throw new Error(message, { cause: error });
   }
   return {
     record: review.seen,
@@ -263,8 +252,8 @@ export async function judgeCoverage(
   );
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
-  if (authorization) coveredBy(() => requireUnexpired(authorization, first.at));
-  const { count, needsFixProof } = coveredBy(() => checkPlans(repo, decision, candidate));
+  if (authorization) requireUnexpired(authorization, first.at);
+  const { count, needsFixProof } = classified(() => checkPlans(repo, decision, candidate));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
   const request = { pullRequest, head, actor };
@@ -313,9 +302,7 @@ export async function judgeCoverage(
   );
   if ('failure' in last.evidence) {
     const { failure } = last.evidence;
-    const confirmedStop =
-      failure instanceof JudgmentStop &&
-      (failure.kind === 'changed' || failure.kind === 'mismatch');
+    const confirmedStop = failure instanceof JudgmentStop && failure.kind !== 'unconfirmed';
     if (confirmedStop || unread(failure) || !(failure instanceof Error)) throw failure;
     throw new JudgmentStop('unconfirmed', `Review evidence ${again}: ${failure.message}`, {
       cause: failure,

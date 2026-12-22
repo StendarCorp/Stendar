@@ -16,7 +16,6 @@ import {
 import { readEnforcement } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
 import {
-  coveredBy,
   judgeCoverage,
   JudgmentStop,
   notAdmitted,
@@ -53,25 +52,6 @@ class CoverageStop extends Error {
     super(message);
     this.stop = typeof stop === 'string' ? { kind: stop } : stop;
   }
-}
-
-function judged<Result>(read: () => Result): Result {
-  try {
-    return read();
-  } catch (error) {
-    if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
-    throw error;
-  }
-}
-
-function simulationOnly(assess: () => string): never {
-  try {
-    assess();
-  } catch (error) {
-    if (error instanceof Error) throw new CoverageStop('stale', error.message);
-    throw error;
-  }
-  throw new CoverageStop('stale', 'An emergency simulation never authorizes a merge');
 }
 
 const admissionStop = (reasons: readonly [Refusal, ...Refusal[]]) =>
@@ -420,9 +400,7 @@ async function observe(facts: HandoffFacts) {
       decision.refreshOf,
       Number(required('GITHUB_RUN_ID')),
     );
-  const { count, reviewed, needsFixProof } = handoff
-    ? judged(() => coveredBy(() => checkPlans(repo, decision, candidate)))
-    : checkPlans(repo, decision, candidate);
+  const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
@@ -455,15 +433,12 @@ async function observe(facts: HandoffFacts) {
     if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== (candidate?.base ?? base))
       throw new Error('Main moved during review coverage checks');
   }
-  const assess = () => assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   const message =
     phase === 'record' && verdict === 'hold'
       ? 'Hold recorded'
       : phase === 'record' && verdict === 'emergency'
         ? simulateEmergency(decision, process.env.REVIEW_EXCEPTION, Date.now())
-        : handoff && verdict === 'emergency'
-          ? simulationOnly(assess)
-          : assess();
+        : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   if (result.kind !== 'admitted') throw admissionStop(result.reasons);
   if (phase === 'record')
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
@@ -525,10 +500,9 @@ function nextStep(facts: HandoffFacts, stop: Stop) {
         : `do not hand off or queue ${pr}. Resolve the admission reasons above, then run this check again. They do not show that ${pr} needs a new review decision`;
     case 'hold':
       return `do not hand off or queue ${pr}. Its latest review decision is a hold, which stays in force until the hold is resolved and a new decision replaces it. Resolve the hold, then run this check again`;
-    case 'other':
-      return `do not hand off or queue ${pr}. Resolve the reason above, then run this check again. It does not show that ${pr} needs a new review decision`;
     case 'missing':
     case 'stale':
+    case 'other':
     case 'second-review':
       return `do not hand off or queue ${pr}. Resolve the reason, verify the review of ${current}, record its actual decision with Observe review coverage, then run this check again`;
   }

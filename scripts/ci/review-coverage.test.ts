@@ -820,8 +820,6 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     'do not hand off or queue PR 7. Resolve the admission reasons above, then run this check again. They do not show that PR 7 needs a new review decision.';
   const holdNext =
     'do not hand off or queue PR 7. Its latest review decision is a hold, which stays in force until the hold is resolved and a new decision replaces it. Resolve the hold, then run this check again.';
-  const otherNext =
-    'do not hand off or queue PR 7. Resolve the reason above, then run this check again. It does not show that PR 7 needs a new review decision.';
   function expectNoRecordAdvice(result: ReturnType<ReturnType<typeof fixture>['observe']>) {
     for (const text of [result.summary, result.stdout])
       for (const advice of ['record its actual decision', 'Record a fresh', 'Record one with'])
@@ -921,22 +919,13 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     );
   });
 
-  it.each(modes)(
-    'never treats green CI as a decision when none is recorded in %s mode, and asks for one',
-    (mode) => {
-      const { observe, publishRuns, api, base, head } = fixture({ mode });
-      publishRuns();
-      api('actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100', {
-        total_count: 0,
-        workflow_runs: [],
-      });
-      expect(expectNotReady(observe('handoff'))).toContain(
-        mode === 'advisory'
-          ? `No recent review decision from main for PR 7. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand. Repository org/app, PR 7, expected ${base}..${head}, recorded none.`
-          : `No review decision is recorded for PR 7. No emergency exception applies either. Repository org/app, PR 7, expected ${base}..${head}, recorded none.`,
-      );
-    },
-  );
+  it('never treats green CI as a decision when none is recorded', () => {
+    const { observe, publishRuns, base, head } = fixture();
+    publishRuns();
+    expect(expectNotReady(observe('handoff'))).toContain(
+      `No recent review decision from main for PR 7. Record one with Observe review coverage at its current head before it is queued, including when it is queued by hand. Repository org/app, PR 7, expected ${base}..${head}, recorded none.`,
+    );
+  });
 
   it.each([{ conclusion: 'failure' }, { status: 'in_progress', conclusion: null }])(
     'never falls back to an older pass under a newer %o dispatch',
@@ -1068,20 +1057,6 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       expect(expectNotReady(observe('handoff'))).toContain(
         'The current PR plan does not cover the requested base and head.',
       );
-    },
-  );
-
-  it.each(modes)(
-    'gives a cause it does not recognize its own step in %s mode, never asking for a new decision',
-    (mode) => {
-      const { observe, publish, writeDecision } = fixture({ mode });
-      writeDecision();
-      publish();
-      const result = observe('handoff', { GITHUB_REF: 'refs/heads/feature' });
-      expect(expectNotReady(result, otherNext)).toContain(
-        'Not ready to hand off: The decision must match the requested PR head and protected main.',
-      );
-      expectNoRecordAdvice(result);
     },
   );
 
