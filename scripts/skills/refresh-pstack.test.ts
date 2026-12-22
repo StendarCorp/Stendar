@@ -141,6 +141,15 @@ describe('pstack vendoring', () => {
     expect(existsSync(join(root, '.agents/skills/beta'))).toBe(false);
   });
 
+  it('removes a file from a listed skill once upstream no longer has it', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    write(root, '.agents/skills/alpha/references/dropped.md', '# Dropped upstream\n');
+
+    refreshPstack(root, {});
+
+    expect(existsSync(join(root, '.agents/skills/alpha/references'))).toBe(false);
+  });
+
   it('keeps Stendar skills that the manifest does not list', () => {
     const root = repository(upstream('1.2.3', '# Alpha\n'));
 
