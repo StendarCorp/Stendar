@@ -1997,10 +1997,9 @@ const lookupAnswer = (input: {
 }): CancellationAnswer => {
   const { entry, before, conflicted } = input;
   const closes = entry.state !== 'executing' && entry.state !== 'reconciliation_required';
-  if (before?.cancellation === 'final' && entry.cancellation === 'ambiguous') return 'conflicting';
-  if (before?.cancellation !== 'ambiguous') return 'none';
-  if (entry.cancellation === 'ambiguous') return closes ? 'conflicting' : 'none';
-  return conflicted || !closes ? 'agreed' : 'none';
+  if (!closes || before?.cancellation !== 'ambiguous') return 'none';
+  if (entry.cancellation === 'ambiguous') return 'conflicting';
+  return conflicted ? 'agreed' : 'none';
 };
 
 const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
@@ -2018,8 +2017,6 @@ const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
     const expected: string[] = [];
     for (const [index, entry] of walk.entries()) {
       const [label, outcome] = entry.step;
-      harness.readings.wallClockMilliseconds += 1;
-      harness.readings.monotonicMilliseconds += 1;
       if (label === 'Propose') {
         const { action } = await scheduleExchange(harness, {
           grant: world.grant,
@@ -2069,7 +2066,6 @@ const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
       } else if (label === 'Lookup') {
         const [kind, detail] = outcome as readonly string[];
         const answer = lookupAnswer({ entry, before: walk[index - 1], conflicted });
-        if (answer !== 'none') conflicted = answer === 'conflicting';
         venue.queueLookup(
           kind === 'found'
             ? { kind: 'found', evidence: reportEvidence(actionId, String(detail), next, answer) }

@@ -585,12 +585,10 @@ Submit(a) ==
 Answers == {"final", "ambiguous"}
 
 RequestAfter(a, r) ==
-  CASE creq[a] \in {"none", "stopped"} -> {creq[a]}
-    [] creq[a] = "awaiting" -> {IF Resolved(r) THEN "final" ELSE "awaiting"}
-    [] r = "failed" -> {"final"}
-    [] creq[a] = "final" \/ Resolved(r) -> Answers
-    [] r = "working" -> {creq[a]} \cup Answers
-    [] OTHER -> {creq[a], "ambiguous"}
+  CASE st[a] \in Terminal /\ creq[a] = "final" -> Answers
+    [] Resolved(r) /\ creq[a] \in Unresolved /\ (creq[a] = "awaiting" \/ r = "failed") -> {"final"}
+    [] Resolved(r) /\ creq[a] \in Unresolved -> Answers
+    [] OTHER -> {creq[a]}
 
 RequestAudit(a) ==
   IF creq'[a] # creq[a] THEN {<<"action.cancellation.resolved", a>>} ELSE {}
@@ -896,8 +894,7 @@ CancellationsResolve ==
 
 AnswersFollowAttempt ==
   [][\A a \in Actions :
-       (creq[a] = "awaiting" /\ creq'[a] \in Answers) =>
-         creq'[a] = "final" /\ st'[a] \in Terminal]_vars
+       (creq[a] = "awaiting" /\ creq'[a] \in Answers) => st'[a] \in Terminal]_vars
 
 CapacityReturns ==
   \A a \in Actions : \A c \in Caps :

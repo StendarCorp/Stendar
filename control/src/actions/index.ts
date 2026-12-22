@@ -132,13 +132,6 @@ export const PROVIDER_EVIDENCE_KINDS = [
   'uncertain',
 ] as const;
 
-export const CANCELLATION_EVIDENCE_KINDS = [
-  'cancellation_rejected',
-  'cancellation_pending',
-  'cancellation_confirmed',
-  'cancellation_irreversible',
-] as const satisfies readonly (typeof PROVIDER_EVIDENCE_KINDS)[number][];
-
 export const CANCELLATION_REQUEST_STATES = [
   'stopped_before_attempt',
   'awaiting_attempt',
@@ -506,7 +499,6 @@ export const RecordedOutcomeEvidenceSchema = z
     attemptKind: z.enum(ACTION_ATTEMPT_KINDS),
     attemptOrdinal: nonnegativeInteger,
     sequence: positiveInteger,
-    recordingOrder: positiveInteger,
     evidence: ProviderEvidenceSchema,
     recordedAt: timestamp,
   })

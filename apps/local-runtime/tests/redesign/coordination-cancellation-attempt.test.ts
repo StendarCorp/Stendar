@@ -2,7 +2,6 @@ import { Deferred, Effect, Fiber } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ExecutionUncertain,
-  attemptId,
   type ActionAttempt,
   type ActionCoverage,
   type ActionScopedAccess,
@@ -617,8 +616,6 @@ const evidenceUnder = (ordering: Ordering, actionId: string) => {
     disputed: (position: number) => at('uncertain', position, { reason: 'adjusted_fill' }),
     answer: (kind: CancellationAnswerKind, position: number) =>
       at(kind, position, answerPayloads[kind]),
-    repeated: (kind: CancellationAnswerKind, first: number, later: number) =>
-      at(kind, ordering === 'source_sequence' ? first : later, answerPayloads[kind]),
   };
 };
 
@@ -772,7 +769,7 @@ const cancelStory = async (
   const executing = await executingAction(harness, fence, input.caller);
   const actionId = executing.action.record.id;
   const at = evidenceUnder(input.ordering, actionId);
-  const replies: Effect.Effect<readonly ProviderEvidence[], ExecutionUncertain>[] = [];
+  const replies: (readonly ProviderEvidence[])[] = [];
   const calls: string[] = [];
   const { port } = recordingPort(Effect.die(new Error('expected a queued reply')), input.ordering);
   const venue: EffectExecutionPort = {
@@ -780,19 +777,17 @@ const cancelStory = async (
     cancel: (_plan, access) =>
       Effect.suspend(() => {
         calls.push(access.correlationId);
-        return replies[calls.length - 1] ?? Effect.die(new Error('expected a queued reply'));
+        const reply = replies[calls.length - 1];
+        return reply === undefined
+          ? Effect.die(new Error('expected a queued reply'))
+          : Effect.succeed(reply);
       }),
   };
-  const lookup = async (evidence: readonly ProviderEvidence[], cancelOrdinal?: number) => {
-    const rows = await cancellationAttempts(harness, actionId);
-    const recordedUnder =
-      cancelOrdinal === undefined
-        ? executing.attempt.id
-        : attemptId(String(rows.find((row) => row.ordinal === cancelOrdinal)?.id));
+  const lookup = async (evidence: readonly ProviderEvidence[]) => {
     await Effect.runPromise(
       outcomeRecording(harness, venue).commitOutcome({
         actionId,
-        attemptId: recordedUnder,
+        attemptId: executing.attempt.id,
         evidence,
         uncertain: false,
         executionGeneration: fence.executionGeneration,
@@ -807,21 +802,13 @@ const cancelStory = async (
     calls,
     lookup,
     request,
-    cancel: async (reply: readonly ProviderEvidence[] | 'lost') => {
-      const { id } = await request();
-      replies.push(
-        reply === 'lost'
-          ? Effect.fail(new ExecutionUncertain({ reason: 'lost' }))
-          : Effect.succeed(reply),
-      );
+    cancel: async (reply: readonly ProviderEvidence[], waitingRequestId?: string) => {
+      const requestId = waitingRequestId ?? (await request()).id;
+      replies.push(reply);
       await runAttempt(harness, venue, {
-        requestId: id,
+        requestId,
         executionGeneration: fence.executionGeneration,
       });
-    },
-    secondsLater: (seconds: number) => {
-      harness.readings.wallClockMilliseconds += seconds * 1_000;
-      harness.readings.monotonicMilliseconds += seconds * 1_000;
     },
     ended: async () => ({
       action: await actionState(harness, actionId),
@@ -843,194 +830,6 @@ const cancelledOrder = {
   reservations: ['released'],
 } as const;
 const liveOrder = { action: 'executing', reservations: ['active'] } as const;
-
-const ownershipTable: readonly {
-  readonly name: string;
-  readonly run: (story: CancelStory) => Promise<void>;
-  readonly ends: {
-    readonly action: string;
-    readonly reservations: readonly string[];
-    readonly requests: readonly string[];
-  };
-}[] = [
-  {
-    name: 'a lookup answers a lost cancel while a second request waits to be sent',
-    run: async (story) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.request();
-      await story.lookup([
-        story.at.answer('cancellation_rejected', 3),
-        story.at.status(3, 'working'),
-      ]);
-    },
-    ends: { ...liveOrder, requests: ['rejected', 'awaiting_attempt'] },
-  },
-  ...(['cancellation_rejected', 'cancellation_irreversible'] as const).map((second) => ({
-    name: `a lookup confirms the cancel whose reply was lost after a second one was answered ${second}`,
-    run: async (story: CancelStory) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.cancel([story.at.answer(second, 3)]);
-      story.secondsLater(1);
-      await story.lookup(cancelledByVenue(story, 4));
-    },
-    ends: {
-      ...cancelledOrder,
-      requests: ['confirmed', second === 'cancellation_rejected' ? 'rejected' : 'too_late'],
-    },
-  })),
-  {
-    name: 'a lookup confirms one of two cancels whose replies were lost',
-    run: async (story) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.lookup(cancelledByVenue(story, 4));
-    },
-    ends: { ...cancelledOrder, requests: ['ambiguous', 'confirmed'] },
-  },
-  {
-    name: 'a lookup confirms a pending cancel that follows a lost one',
-    run: async (story) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.cancel([story.at.answer('cancellation_pending', 3)]);
-      story.secondsLater(1);
-      await story.lookup(cancelledByVenue(story, 4));
-    },
-    ends: { ...cancelledOrder, requests: ['ambiguous', 'confirmed'] },
-  },
-  {
-    name: 'a lookup repeats the first answer after a second cancel whose reply was lost',
-    run: async (story) => {
-      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
-      story.secondsLater(1);
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.lookup([
-        story.at.repeated('cancellation_rejected', 2, 5),
-        story.at.status(5, 'working'),
-      ]);
-    },
-    ends: { ...liveOrder, requests: ['rejected', 'ambiguous'] },
-  },
-  {
-    name: 'a second reply repeats the first answer and a third request is accepted',
-    run: async (story) => {
-      const rejected = story.at.answer('cancellation_rejected', 2);
-      await story.cancel([rejected]);
-      story.secondsLater(1);
-      await story.cancel([rejected]);
-      story.secondsLater(1);
-      await story.lookup([rejected, story.at.status(4, 'working')]);
-      await story.request();
-    },
-    ends: {
-      ...liveOrder,
-      requests: ['rejected', 'rejected', 'awaiting_attempt'],
-    },
-  },
-  {
-    name: 'a lookup under the first cancel repeats the answer of the second',
-    run: async (story) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      const rejected = story.at.answer('cancellation_rejected', 3);
-      await story.cancel([rejected]);
-      story.secondsLater(1);
-      await story.lookup([rejected, story.at.status(4, 'working')], 1);
-    },
-    ends: { ...liveOrder, requests: ['ambiguous', 'rejected'] },
-  },
-  {
-    name: 'a lookup contradicts the second answer at the same instant while the first cancel is still unanswered',
-    run: async (story) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.cancel([story.at.answer('cancellation_rejected', 3)]);
-      story.secondsLater(1);
-      await story.lookup(cancelledByVenue(story, 3));
-    },
-    ends: { ...cancelledOrder, requests: ['ambiguous', 'ambiguous'] },
-  },
-  {
-    name: 'a lookup saved in the millisecond of a second cancel answers the first',
-    run: async (story) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.lookup([
-        story.at.answer('cancellation_rejected', 3),
-        story.at.status(3, 'working'),
-      ]);
-      await story.cancel([]);
-      await story.lookup([
-        story.at.answer('cancellation_rejected', 3),
-        story.at.status(4, 'working'),
-      ]);
-    },
-    ends: { ...liveOrder, requests: ['rejected', 'attempt_recorded'] },
-  },
-  {
-    name: 'a lookup saved in the millisecond of a second cancel whose reply was lost answers it when the first was already refused',
-    run: async (story) => {
-      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
-      await story.cancel('lost');
-      await story.lookup(cancelledByVenue(story, 4));
-    },
-    ends: { ...cancelledOrder, requests: ['rejected', 'confirmed'] },
-  },
-  {
-    name: 'a lookup confirms the lost first cancel after a third reply repeats the refusal of the second',
-    run: async (story) => {
-      const rejected = story.at.answer('cancellation_rejected', 3);
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.cancel([rejected]);
-      story.secondsLater(1);
-      await story.cancel([rejected]);
-      story.secondsLater(1);
-      await story.lookup(cancelledByVenue(story, 4));
-    },
-    ends: { ...cancelledOrder, requests: ['confirmed', 'rejected', 'rejected'] },
-  },
-  {
-    name: 'a lookup under a lost second cancel brings the same refusal the first got, at a later position',
-    run: async (story) => {
-      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
-      story.secondsLater(1);
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.lookup(
-        [story.at.answer('cancellation_rejected', 5), story.at.status(5, 'working')],
-        2,
-      );
-    },
-    ends: { ...liveOrder, requests: ['rejected', 'rejected'] },
-  },
-  {
-    name: 'a lookup saved in the millisecond of a second cancel that already has its reply answers the second',
-    run: async (story) => {
-      await story.cancel('lost');
-      story.secondsLater(1);
-      await story.cancel([story.at.answer('cancellation_pending', 3)]);
-      await story.lookup(cancelledByVenue(story, 4));
-    },
-    ends: { ...cancelledOrder, requests: ['ambiguous', 'confirmed'] },
-  },
-  {
-    name: 'a lookup confirms a cancel after both requests were refused',
-    run: async (story) => {
-      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
-      story.secondsLater(1);
-      await story.cancel([story.at.answer('cancellation_rejected', 3)]);
-      story.secondsLater(1);
-      await story.lookup(cancelledByVenue(story, 4));
-    },
-    ends: { ...cancelledOrder, requests: ['rejected', 'rejected'] },
-  },
-];
 
 describe('feature cancellation attempt', () => {
   it('a request awaiting its attempt gets one attempt with ordinal 1 and correlation <actionId>:1, and a second run is not eligible and makes no second cancel call', async () => {
@@ -1156,129 +955,58 @@ describe('feature cancellation attempt', () => {
   });
 
   it.each(
-    (['source_sequence', 'provider_timestamp'] as const).flatMap((ordering) =>
-      [true, false].flatMap((clockMoves) => [
+    orderings.flatMap((ordering) =>
+      [
+        { answers: ['cancellation_rejected'] as const, first: 'rejected' },
         {
-          ordering,
-          clockMoves,
-          answers: ['cancellation_rejected'] as const,
-          first: 'rejected',
-        },
-        {
-          ordering,
-          clockMoves,
           answers: ['cancellation_rejected', 'cancellation_irreversible'] as const,
           first: 'ambiguous',
         },
-      ]),
+      ].map((answered) => ({ ordering, ...answered })),
     ),
   )(
-    'a second request waits for its own attempt and answer when the first got $answers and later lookups repeat them, under $ordering ordering with a clock that moves $clockMoves',
-    async ({ ordering, clockMoves, answers, first }) => {
+    'a second request waits for its own cancel when the first got $answers, under $ordering ordering',
+    async ({ ordering, answers, first }) => {
       await withFinancialDatabase(async (harness) => {
-        const fence = await prepareWorld(harness);
-        const executing = await executingAction(harness, fence, 'caller-second-request');
-        const actionId = executing.action.record.id;
-        const at = ordering === 'source_sequence' ? item : unsequenced;
-        const payloads = {
-          cancellation_rejected: { reason: 'order_locked' },
-          cancellation_irreversible: {},
-        } as const;
-        const working = {
-          orderRef: 'v-1',
-          status: 'working',
-          filledQuantity: '0',
-          remainingQuantity: '10',
-        } as const;
-        const acceptance = at('submission_accepted', 1, {
-          orderRef: 'v-1',
-          correlationId: actionId,
+        const story = await cancelStory(harness, { caller: 'caller-waiting', ordering });
+        const firstAnswers = answers.map((kind) => story.at.answer(kind, 2));
+        await story.cancel(firstAnswers);
+        const second = await story.request();
+        await story.lookup([...firstAnswers, story.at.status(3, 'working')]);
+        expect(await story.ended()).toEqual({
+          ...liveOrder,
+          requests: [first, 'awaiting_attempt'],
         });
-        const firstAnswers = answers.map((kind) => at(kind, 2, payloads[kind]));
-        const venueAnswers = [firstAnswers, [at('order_status', 4, working)]];
-        const cancelled: string[] = [];
-        const { port } = recordingPort(Effect.die(new Error('expected a queued answer')), ordering);
-        const venue: EffectExecutionPort = {
-          ...port,
-          cancel: (_plan, access) =>
-            Effect.sync(() => {
-              cancelled.push(access.correlationId);
-              return venueAnswers[cancelled.length - 1] ?? [];
-            }),
-        };
-        const secondsLater = (seconds: number) => {
-          if (!clockMoves) return;
-          harness.readings.wallClockMilliseconds = financialStart + seconds * 1_000;
-          harness.readings.monotonicMilliseconds = financialStart + seconds * 1_000;
-        };
-        const attemptNext = async (requestId: string) => {
-          const result = await runAttempt(harness, venue, {
-            requestId,
-            executionGeneration: fence.executionGeneration,
-          });
-          expect(result.kind).toBe('completed');
-        };
 
-        await commitWorking(harness, executing, fence, venue, [acceptance]);
-        secondsLater(2);
-        await attemptNext((await requestCancellation(harness, executing.action)).id);
-        const second = await requestCancellation(harness, executing.action);
-        secondsLater(3);
-        await commitWorking(harness, executing, fence, venue, [at('order_status', 3, working)]);
-        expect(await requestStates(harness, actionId)).toEqual([first, 'awaiting_attempt']);
-
-        secondsLater(4);
-        await attemptNext(second.id);
-        expect(cancelled).toEqual([`${actionId}:1`, `${actionId}:2`]);
-        expect(await requestStates(harness, actionId)).toEqual([first, 'attempt_recorded']);
-
-        secondsLater(5);
-        await commitWorking(harness, executing, fence, venue, [
-          acceptance,
-          ...firstAnswers,
-          at('order_status', 5, working),
-        ]);
-        expect(await requestStates(harness, actionId)).toEqual([first, 'attempt_recorded']);
-
-        secondsLater(6);
-        await commitWorking(harness, executing, fence, venue, [
-          at('cancellation_confirmed', 6, { cancelledQuantity: '10' }),
-          at('order_status', 6, { ...working, status: 'cancelled' }),
-        ]);
-        expect(await requestStates(harness, actionId)).toEqual([first, 'confirmed']);
-        expect(await actionState(harness, actionId)).toBe('cancelled');
+        await story.cancel(cancelledByVenue(story, 4), second.id);
+        expect(story.calls).toEqual([`${story.actionId}:1`, `${story.actionId}:2`]);
+        expect(await story.ended()).toEqual({ ...cancelledOrder, requests: [first, 'confirmed'] });
       });
     },
   );
 
-  it('a late answer reaches the request whose lost attempt it follows while a newer request still waits, and closing the order ends the newer one too_late', async () => {
-    await withFinancialDatabase(async (harness) => {
-      const fence = await prepareWorld(harness);
-      const executing = await executingAction(harness, fence, 'caller-late-answer');
-      const actionId = executing.action.record.id;
-      const { port } = recordingPort(Effect.fail(new ExecutionUncertain({ reason: 'lost' })));
-      await commitWorking(harness, executing, fence, port, [accepted(executing.action)]);
-      const lost = await requestCancellation(harness, executing.action);
-      await runAttempt(harness, port, {
-        requestId: lost.id,
-        executionGeneration: fence.executionGeneration,
+  it.each(orderings)(
+    'an order that fills while a second request waits ends that request too_late and leaves the conflicting first one undecided, under %s ordering',
+    async (ordering) => {
+      await withFinancialDatabase(async (harness) => {
+        const story = await cancelStory(harness, { caller: 'caller-waiting-filled', ordering });
+        const conflicting = cancellationAnswers.conflicting.map((kind) => story.at.answer(kind, 2));
+        await story.cancel(conflicting);
+        await story.request();
+        await story.lookup([
+          ...conflicting,
+          story.at.filled(3, '10'),
+          story.at.status(3, 'filled', '10', '0'),
+        ]);
+
+        expect(await story.ended()).toEqual({
+          action: 'succeeded',
+          reservations: ['consumed'],
+          requests: ['ambiguous', 'too_late'],
+        });
       });
-      await requestCancellation(harness, executing.action);
-
-      await commitWorking(harness, executing, fence, port, [
-        item('cancellation_pending', 2, {}),
-        orderStatus(3, 'working', '0', '10'),
-      ]);
-      expect(await requestStates(harness, actionId)).toEqual(['ambiguous', 'awaiting_attempt']);
-
-      await commitWorking(harness, executing, fence, port, [
-        item('cancellation_confirmed', 4, { cancelledQuantity: '10' }),
-        orderStatus(5, 'cancelled', '0', '0'),
-      ]);
-      expect(await requestStates(harness, actionId)).toEqual(['confirmed', 'too_late']);
-      expect(await reservationStatuses(harness, actionId)).toEqual(['released']);
-    });
-  });
+    },
+  );
 
   it.each(outcomeCases)(
     'an order $order with $answer cancellation answers in $arrival ends the action $action, the reservation $reservation and the request $expected, under $ordering ordering',
@@ -1313,21 +1041,6 @@ describe('feature cancellation attempt', () => {
       });
     },
   );
-
-  it.each(
-    orderings.flatMap((ordering) =>
-      ownershipTable.map(({ name, run, ends }) => [name, ordering, run, ends] as const),
-    ),
-  )('%s, under %s ordering', async (_name, ordering, run, ends) => {
-    await withFinancialDatabase(async (harness) => {
-      const story = await cancelStory(harness, {
-        caller: 'caller-ownership',
-        ordering,
-      });
-      await run(story);
-      expect(await story.ended()).toEqual(ends);
-    });
-  });
 
   it.each(
     orderings.flatMap((ordering) =>
