@@ -1,125 +1,86 @@
-import { renameSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+import { url as debuggerAddress } from 'node:inspector';
 import {
-  inject,
   TestRunner,
   type RunnerTestCase,
   type RunnerTestFile,
   type RunnerTestSuite,
   type SerializedConfig,
 } from 'vitest';
-import { recordProcess } from '../../control/src/resources/process-signal.ts';
-import { testProcessVariable } from '../test-clock-option.ts';
-import { monotonicMilliseconds, type TestLimitRecord } from './record.ts';
-import { RunningLimits } from './running-limits.ts';
+import { ownTestProcess } from '../test-clock.ts';
+import { isFromParentProcess, monotonicMilliseconds, writeProgress } from './progress.ts';
 
 const vitestLimitField = '_currentTaskTimeout';
 
-const files = { write: writeFileSync, rename: renameSync };
-
-interface LimitCounts {
-  readonly begun: number;
-  readonly ended: number;
-}
-
-export default class LimitRecordingRunner extends TestRunner {
-  readonly #settings = inject('testLimits');
-  readonly #limits = new RunningLimits(this.#settings.unlimitedWorkMilliseconds);
-  readonly #process: Pick<TestLimitRecord, 'pid' | 'startTime'>;
+export default class ProgressRunner extends TestRunner {
+  readonly #progressFile: string;
   readonly #runningTests = new Map<string, string>();
-  readonly #countsBeforeTry = new Map<string, LimitCounts>();
-  #counts: LimitCounts = { begun: 0, ended: 0 };
-  #file = '';
-  #changes = 0;
+  #limitsEnd = 0;
+  #sawLimit = false;
 
   constructor(config: SerializedConfig) {
     super(config);
-    const recorded = recordProcess(process.pid);
-    if (recorded === undefined) throw new Error('The test process could not record itself.');
-    this.#process = recorded;
-    process.env[testProcessVariable] = `${String(recorded.pid)}-${recorded.startTime}`;
+    const progressFile = ownTestProcess();
+    if (progressFile === undefined || !isFromParentProcess(progressFile)) {
+      throw new Error(
+        'This test process was not started by the pool in tests/test-limits/owned-forks.ts, so nothing would stop it if a test blocked it. Set test.pool to ownedForks().',
+      );
+    }
+    this.#progressFile = progressFile;
     let vitestLimit: number | undefined;
     Object.defineProperty(this, vitestLimitField, {
       get: () => vitestLimit,
       set: (limitMilliseconds: number | undefined) => {
         vitestLimit = limitMilliseconds;
-        const now = monotonicMilliseconds();
-        if (limitMilliseconds === undefined) {
-          this.#limits.end(now);
-          this.#counts = { ...this.#counts, ended: this.#counts.ended + 1 };
-        } else {
-          this.#limits.begin(limitMilliseconds, now);
-          this.#counts = { ...this.#counts, begun: this.#counts.begun + 1 };
-        }
-        this.#record();
+        if (limitMilliseconds === undefined) return;
+        this.#sawLimit = true;
+        this.#limitsEnd = Math.max(this.#limitsEnd, monotonicMilliseconds() + limitMilliseconds);
+        this.#progress();
       },
     });
-  }
-
-  onBeforeCollect(paths: string[]): void {
-    this.#file = paths[0] ?? '';
-    this.#record();
+    this.#progress();
   }
 
   override onCollectStart(file: RunnerTestFile): void {
     super.onCollectStart(file);
-    this.#file = file.filepath;
-    this.#record();
+    this.#progress();
+  }
+
+  override async onBeforeRunSuite(suite: RunnerTestSuite): Promise<void> {
+    this.#progress();
+    await super.onBeforeRunSuite(suite);
   }
 
   override onBeforeTryTask(test: RunnerTestCase): void {
     super.onBeforeTryTask(test);
-    this.#countsBeforeTry.set(test.id, this.#counts);
     this.#runningTests.set(test.id, test.fullTestName);
-    this.#record();
+    this.#progress();
   }
 
   override onAfterTryTask(test: RunnerTestCase): void {
-    const before = this.#countsBeforeTry.get(test.id);
-    if (
-      before !== undefined &&
-      test.timeout > 0 &&
-      Number.isFinite(test.timeout) &&
-      (this.#counts.begun === before.begun || this.#counts.ended === before.ended)
-    ) {
+    if (!this.#sawLimit && test.timeout > 0 && Number.isFinite(test.timeout)) {
       throw new Error(
-        `This version of Vitest no longer tells its runner about each time limit through ${vitestLimitField}, so a test that blocks its process would run until the job's limit. Read the limits in tests/test-limits/runner.ts from where this version keeps them.`,
+        `This version of Vitest no longer tells its runner about each time limit through ${vitestLimitField}, so a healthy test with a long limit would be stopped early. Read the limits in tests/test-limits/runner.ts from where this version keeps them.`,
       );
     }
     super.onAfterTryTask(test);
   }
 
-  onTaskFinished(): void {
-    this.#record();
-  }
-
   onAfterRetryTask(test: RunnerTestCase): void {
-    this.#countsBeforeTry.delete(test.id);
     this.#runningTests.delete(test.id);
-    this.#record();
+    this.#progress();
   }
 
   override async onAfterRunSuite(suite: RunnerTestSuite): Promise<void> {
-    this.#record();
+    this.#progress();
     await super.onAfterRunSuite(suite);
   }
 
-  override onAfterRunFiles(): void {
-    super.onAfterRunFiles();
-    this.#record();
-  }
-
-  #record(): void {
-    this.#changes += 1;
-    const record: TestLimitRecord = {
-      ...this.#process,
-      change: this.#changes,
-      file: this.#file,
+  #progress(): void {
+    writeProgress(this.#progressFile, {
+      at: monotonicMilliseconds(),
+      limitsEnd: this.#limitsEnd,
       tests: [...this.#runningTests.values()],
-      ...this.#limits.current(monotonicMilliseconds()),
-    };
-    const target = path.join(this.#settings.directory, String(this.#process.pid));
-    files.write(`${target}.next`, JSON.stringify(record));
-    files.rename(`${target}.next`, target);
+      debugged: debuggerAddress() !== undefined,
+    });
   }
 }

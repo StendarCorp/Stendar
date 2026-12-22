@@ -7,6 +7,7 @@ import {
   testsReloadingModules,
   testsRunningTypeScriptCompiler,
 } from './slices.ts';
+import { ownedForks } from '../../../tests/test-limits/owned-forks.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const manifestSchema = Schema.Struct({
@@ -30,6 +31,7 @@ export default defineConfig({
   root,
   resolve: { alias: slice.sourcePackages.flatMap(sourceAliases) },
   test: {
+    pool: ownedForks(),
     globalSetup: [fileURLToPath(new URL('../../../tests/isolated-home.ts', import.meta.url))],
     globals: false,
     environment: 'node',

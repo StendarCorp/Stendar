@@ -387,22 +387,16 @@ describe('the test clock every test process runs on', () => {
 });
 
 describe('the Vitest projects that run on the test clock', () => {
-  it('refuses a project whose pool starts no process of its own for its tests', () => {
-    expect(testClockProjectProblem({ pool: 'threads', env: {} })).toContain('forks pool');
-    expect(testClockProjectProblem({ pool: 'vmForks', env: {} })).toContain('forks pool');
-  });
-
   it('refuses a project that replaces NODE_OPTIONS through its test environment', () => {
     expect(
       testClockProjectProblem({
-        pool: 'forks',
         env: { NODE_OPTIONS: '--max-old-space-size=4096' },
       }),
     ).toContain('test.execArgv');
   });
 
-  it('accepts a project in the forks pool whose test environment, if it has one, leaves NODE_OPTIONS alone', () => {
-    expect(testClockProjectProblem({ pool: 'forks', env: { TZ: 'UTC' } })).toBeUndefined();
-    expect(testClockProjectProblem({ pool: 'forks' })).toBeUndefined();
+  it('accepts a project whose test environment, if it has one, leaves NODE_OPTIONS alone', () => {
+    expect(testClockProjectProblem({ env: { TZ: 'UTC' } })).toBeUndefined();
+    expect(testClockProjectProblem({})).toBeUndefined();
   });
 });

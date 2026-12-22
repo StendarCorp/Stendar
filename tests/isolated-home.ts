@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
 import { anchorTestClock } from './test-clock-option.ts';
-import { keepTestLimits } from './test-limits/keeper.ts';
+import { prepareOwnedForks } from './test-limits/owned-forks.ts';
 
 export const isolatedHomeSetup = fileURLToPath(import.meta.url);
 
@@ -144,51 +144,47 @@ export const isolateHome = (
 };
 
 export const testClockProjectProblem = (config: {
-  readonly pool: string;
   readonly env?: Readonly<Record<string, unknown>> | undefined;
-}): string | undefined => {
-  if (config.pool !== 'forks') {
-    return `This Vitest project runs its tests in the ${config.pool} pool, which starts no process of its own for them, so they would read the real clock instead of the test clock. Use the forks pool.`;
+}): string | undefined =>
+  config.env !== undefined && Object.hasOwn(config.env, 'NODE_OPTIONS')
+    ? 'This Vitest project sets NODE_OPTIONS in test.env, which replaces the Node options that start each test process on the test clock. Pass Node flags through test.execArgv instead.'
+    : undefined;
+
+const strykerPool = 'forks';
+
+const strykerStopsTests = (env: NodeJS.ProcessEnv, pool: string): boolean =>
+  env.STRYKER_MUTATOR_WORKER !== undefined && pool === strykerPool;
+
+const systemInstallation = (unitPath: string) => (): boolean => {
+  try {
+    lstatSync(unitPath);
+    return true;
+  } catch (cause) {
+    return !(cause instanceof Error && 'code' in cause && absentEntryCodes.has(cause.code));
   }
-  if (config.env !== undefined && Object.hasOwn(config.env, 'NODE_OPTIONS')) {
-    return 'This Vitest project sets NODE_OPTIONS in test.env, which replaces the Node options that start each test process on the test clock. Pass Node flags through test.execArgv instead.';
-  }
-  return undefined;
 };
-
-const limitsCanBeKeptFromOutside = (platform: NodeJS.Platform): boolean => platform === 'linux';
-
-const strykerKeepsLimits = (env: NodeJS.ProcessEnv): boolean =>
-  env.STRYKER_MUTATOR_WORKER !== undefined;
 
 export default async function setup(
   project: Pick<TestProject, 'provide' | 'config' | 'vitest'>,
 ): Promise<() => void> {
   const problem = testClockProjectProblem(project.config);
-  if (problem !== undefined) {
-    throw new Error(problem);
-  }
+  if (problem !== undefined) throw new Error(problem);
+  if (!strykerStopsTests(process.env, project.config.pool)) prepareOwnedForks(project);
   const { SYSTEM_INSTALLATION } = await import('../control/src/lifecycle/system-installation.ts');
   const { home, restore } = isolateHome(process.env, {
     platform: process.platform,
-    systemInstallation: () => {
-      try {
-        lstatSync(SYSTEM_INSTALLATION.unitPath);
-        return true;
-      } catch (cause) {
-        return !(cause instanceof Error && 'code' in cause && absentEntryCodes.has(cause.code));
-      }
-    },
+    systemInstallation: systemInstallation(SYSTEM_INSTALLATION.unitPath),
   });
   const restoreClock = anchorTestClock(process.env);
-  const releaseTestLimits =
-    limitsCanBeKeptFromOutside(process.platform) && !strykerKeepsLimits(process.env)
-      ? keepTestLimits(project)
-      : undefined;
-  project.provide('isolatedHome', home);
-  return () => {
-    releaseTestLimits?.();
+  const release = (): void => {
     restoreClock();
     restore();
   };
+  try {
+    project.provide('isolatedHome', home);
+  } catch (cause) {
+    release();
+    throw cause;
+  }
+  return release;
 }
