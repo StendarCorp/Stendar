@@ -48,9 +48,11 @@ import {
   writeDaemonRunRecord,
   writeInstallationProfileRecord,
   writeSetupReleaseRecord,
+  type DaemonEndpointObservation,
   type DaemonRunEnd,
   type DaemonRunHost,
   type DaemonRunRecord,
+  type HostBootIdentity,
   type RecordedStartFailureReason,
   type UnlaunchedDaemonRunRecord,
   type ReadDaemonRunRecord,
@@ -733,6 +735,62 @@ describe('daemon run state', () => {
     expect(stateOf(recordedProcessRuns, true)).toBe('locked');
     expect(stateOf(recordedProcessRuns, false)).toBe('not_responding');
     expect(stateOf(recordedProcessGone, true)).toBe('exited_unexpectedly');
+  });
+
+  it('says that no daemon runs only when nothing listens and the recorded process is confirmed gone, whatever the run record says', () => {
+    const ends: readonly DaemonRunEnd[] = [
+      { kind: 'started' },
+      { kind: 'stopped' },
+      { kind: 'failed_to_start', reason: 'untyped' },
+    ];
+    const lookups = [
+      { process: 'gone', pid: recordedPid, startTime: () => undefined },
+      { process: 'gone', pid: process.pid, startTime: () => '101' },
+      { process: 'there', pid: process.pid, startTime: () => '100' },
+      { process: 'unsettled', pid: process.pid, startTime: () => undefined },
+      {
+        process: 'unsettled',
+        pid: process.pid,
+        startTime: () => {
+          throw new Error('the process entry could not be read');
+        },
+      },
+    ];
+    const endpoints: readonly DaemonEndpointObservation[] = [
+      { kind: 'absent' },
+      { kind: 'unknown', detail: 'no answer' },
+    ];
+    const boots: readonly HostBootIdentity[] = [
+      { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' },
+      { kind: 'unknown' },
+    ];
+
+    const cases = ends.flatMap((end) =>
+      lookups.flatMap((lookup) =>
+        endpoints.flatMap((endpoint) =>
+          boots.map((boot) => ({
+            end: end.kind,
+            process: lookup.process,
+            endpoint: endpoint.kind,
+            boot: boot.kind,
+            saysNoDaemonRuns:
+              reportDaemonRun({
+                record: { kind: 'present', record: { ...recordedRun(end), pid: lookup.pid } },
+                endpoint,
+                host: { bootIdentity: () => boot, processStartTime: lookup.startTime },
+                runtimeLocked: () => false,
+              }).kind === 'does-not-run',
+          })),
+        ),
+      ),
+    );
+
+    expect(cases).toEqual(
+      cases.map((one) => ({
+        ...one,
+        saysNoDaemonRuns: one.process === 'gone' && one.endpoint === 'absent',
+      })),
+    );
   });
 });
 

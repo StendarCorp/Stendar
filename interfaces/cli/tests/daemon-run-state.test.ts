@@ -551,34 +551,62 @@ describe('the run state when looking up the recorded process fails', () => {
   });
 });
 
-describe('the run state after a failed start whose process may still exist', () => {
+describe('the run state when the run record says that the daemon ended and its process may still exist', () => {
   it.each([
     {
+      ended: 'stopped',
+      end: { kind: 'stopped' },
       process: 'cannot be told apart from an exit',
       lookup: () => undefined,
       detail: `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
     },
     {
+      ended: 'stopped',
+      end: { kind: 'stopped' },
+      process: 'still runs',
+      lookup: () => recordedTicks,
+      detail: `daemon process ${String(process.pid)} still runs, though the run record says that it stopped`,
+    },
+    {
+      ended: 'stopped',
+      end: { kind: 'stopped' },
+      process: 'cannot be looked up',
+      lookup: failingLookup.processStartTime,
+      detail: 'the process entry could not be read (EACCES)',
+    },
+    {
+      ended: 'failed to start',
+      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
+      process: 'cannot be told apart from an exit',
+      lookup: () => undefined,
+      detail: `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
+    },
+    {
+      ended: 'failed to start',
+      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
       process: 'still runs',
       lookup: () => recordedTicks,
       detail: `daemon process ${String(process.pid)} from the last failed start has not exited`,
     },
-  ])('is unknown, with no advice to start, when that process $process', async (expected) => {
-    const installed = installation();
-    writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
-      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
-      pid: process.pid,
-    });
+  ] as const)(
+    'is unknown, with no advice to start, when it $ended and that process $process',
+    async (expected) => {
+      const installed = installation();
+      writeRecord(installed.recordPath, {
+        boot: { kind: 'known', id: recordedBoot },
+        end: expected.end,
+        pid: process.pid,
+      });
 
-    const told = await everyRunStateCommand({
-      env: installed.env,
-      host: host({ processStartTime: expected.lookup }),
-    });
+      const told = await everyRunStateCommand({
+        env: installed.env,
+        host: host({ processStartTime: expected.lookup }),
+      });
 
-    expectUnknownEverywhere(told, expected.detail);
-    expect(told.passphraseReads).toEqual([]);
-  });
+      expectUnknownEverywhere(told, expected.detail);
+      expect(told.passphraseReads).toEqual([]);
+    },
+  );
 });
 
 describe('a failed start in the run record while the run state is unknown', () => {
