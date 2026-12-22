@@ -57,14 +57,26 @@ class NothingRead {
 
 export type { NothingRead, NothingReadReason };
 
+type AfterRefusal = 'stop' | 'ask-again';
+
 class SettledRefusal {
   readonly kind = 'rejected' as const;
   readonly message: string;
   readonly #settledBy: NothingReadReason | 'drained';
+  readonly #afterwards: AfterRefusal;
 
-  constructor(settledBy: NothingRead | 'drained', message: string) {
+  constructor(
+    settledBy: NothingRead | 'drained',
+    message: string,
+    afterwards: AfterRefusal = 'stop',
+  ) {
     this.#settledBy = settledBy === 'drained' ? 'drained' : settledBy.reason;
     this.message = message;
+    this.#afterwards = afterwards;
+  }
+
+  get afterwards(): AfterRefusal {
+    return this.#afterwards;
   }
 
   get settledBy(): NothingReadReason | 'drained' {
@@ -75,6 +87,7 @@ class SettledRefusal {
     return new SettledRefusal(
       this.#settledBy === 'drained' ? 'drained' : new NothingRead(this.#settledBy),
       message,
+      this.#afterwards,
     );
   }
 }
@@ -116,7 +129,20 @@ export const nothingReadBeforeThePrompt = (): NothingRead => new NothingRead('be
 export const refusedWithNothingUnread = (input: {
   readonly nothingUnread: NothingRead;
   readonly message: string;
-}): SettledRefusal => new SettledRefusal(input.nothingUnread, input.message);
+  readonly afterwards?: AfterRefusal;
+}): SettledRefusal => new SettledRefusal(input.nothingUnread, input.message, input.afterwards);
+
+export const untilAnswered = <A>(
+  output: Writable,
+  ask: Effect.Effect<A | SettledRefusal>,
+): Effect.Effect<A | SettledRefusal> =>
+  Effect.gen(function* () {
+    for (;;) {
+      const answer = yield* ask;
+      if (!(answer instanceof SettledRefusal) || answer.afterwards === 'stop') return answer;
+      output.write(`${answer.message}\n`);
+    }
+  });
 
 export const integrationCommands = {
   capabilities: 'capabilities',
@@ -1427,19 +1453,19 @@ const settledTerminalLine = (
     readonly unreadableMessage: string;
   },
 ): Effect.Effect<TerminalLine> => {
-  const refused = (message: string): Effect.Effect<SettledRefusal> =>
-    input.held.refused({ refused: message, cancelled: input.echo.cancelledMessage });
+  const refused = (message: string, afterwards: AfterRefusal): Effect.Effect<SettledRefusal> =>
+    input.held.refused({ refused: message, cancelled: input.echo.cancelledMessage, afterwards });
   switch (line.kind) {
     case 'cancelled':
       return input.held.cancelled(input.echo.cancelledMessage);
     case 'timed-out':
-      return refused(line.message);
+      return refused(line.message, 'stop');
     case 'unreadable':
-      return refused(input.unreadableMessage);
+      return refused(input.unreadableMessage, 'stop');
     case 'line':
       if (input.echo.showedAll(line.bytes.byteLength)) return Effect.succeed(line);
       line.bytes.fill(0);
-      return refused(unshownAnswerMessage);
+      return refused(unshownAnswerMessage, 'ask-again');
     case 'ended':
     case 'limit':
     case 'still-arriving':
@@ -1611,7 +1637,11 @@ class ProtectedTerminalMode {
   refusedAfterTheRead(text: RefusedAnswerText): Effect.Effect<SettledAfterTheRead> {
     return Effect.map(this.drained(), (drained) => ({
       drained: drained.kind,
-      refusal: new SettledRefusal('drained', refusedAnswerText(drained, text)),
+      refusal: new SettledRefusal(
+        'drained',
+        refusedAnswerText(drained, text),
+        drained.kind === 'settled' ? text.afterwards : 'stop',
+      ),
     }));
   }
 
@@ -1944,6 +1974,7 @@ export const inRawTerminalMode = <A>(
 export interface RefusedAnswerText {
   readonly refused: string;
   readonly cancelled: string;
+  readonly afterwards?: AfterRefusal;
 }
 
 const refusedAnswerText = (drained: DrainedTerminal, text: RefusedAnswerText): string => {
@@ -2228,13 +2259,18 @@ export const readCommandSecret = (input: {
         if (read !== 'invalid-unicode') return read;
         return yield* refusalAfterProtectedRead({
           stream: input.stdin,
-          text: { refused: invalidUnicodeSecretMessage, cancelled: cancelledSecretMessage },
+          text: {
+            refused: invalidUnicodeSecretMessage,
+            cancelled: cancelledSecretMessage,
+            afterwards: 'ask-again',
+          },
         });
       }
       case 'limit':
         return refusedWithNothingUnread({
           nothingUnread: typed.nothingUnread,
           message: tooLongMessage,
+          afterwards: 'ask-again',
         });
       case 'still-arriving':
         return refusedWithNothingUnread({

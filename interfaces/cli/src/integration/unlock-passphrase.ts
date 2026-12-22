@@ -97,7 +97,11 @@ const fromTerminal = (input: {
   Effect.gen(function* () {
     const emptyAtTheTerminal = refusalAfterProtectedRead({
       stream: input.source.stdin,
-      text: { refused: emptyUnlockPassphraseMessage, cancelled: cancelledAnswerMessage },
+      text: {
+        refused: emptyUnlockPassphraseMessage,
+        cancelled: cancelledAnswerMessage,
+        afterwards: 'ask-again',
+      },
     });
     const first = yield* prompted({
       source: input.source,
@@ -126,7 +130,11 @@ const fromTerminal = (input: {
     if (bytes === undefined) return yield* emptyAtTheTerminal;
     return yield* refusalAfterProtectedRead({
       stream: input.source.stdin,
-      text: { refused: mismatchedUnlockPassphraseMessage, cancelled: cancelledAnswerMessage },
+      text: {
+        refused: mismatchedUnlockPassphraseMessage,
+        cancelled: cancelledAnswerMessage,
+        afterwards: 'ask-again',
+      },
     });
   });
 

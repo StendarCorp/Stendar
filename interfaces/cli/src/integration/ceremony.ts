@@ -142,6 +142,7 @@ import {
   refusalAfterProtectedRead,
   refusedWithNothingUnread,
   secretReadLimit,
+  untilAnswered,
   type NothingRead,
   type SettledRefusal,
   type SettledSecretRead,
@@ -262,28 +263,32 @@ export const readChoice = <T extends string>(
   allowed: readonly T[],
   preselected?: T,
 ): Effect.Effect<T | SettledRefusal> =>
-  Effect.gen(function* () {
-    const answer = yield* askProtectedChoice({
-      stream: runtime.stdin,
-      output: runtime.stderr,
-      prompt,
-      choices: allowed,
-      limit: choiceByteLimit,
-      wait: terminalWait,
-      refusals: choiceRefusals,
-    });
-    if (typeof answer !== 'string') return answer;
-    if (answer.length === 0 && preselected !== undefined) return preselected;
-    const chosen = choice(answer, allowed);
-    if (chosen !== undefined) return chosen;
-    return yield* refusalAfterProtectedRead({
-      stream: runtime.stdin,
-      text: {
-        refused: `Choose one of ${allowed.join(' or ')}.`,
-        cancelled: cancelledAnswerMessage,
-      },
-    });
-  });
+  untilAnswered(
+    runtime.stderr,
+    Effect.gen(function* () {
+      const answer = yield* askProtectedChoice({
+        stream: runtime.stdin,
+        output: runtime.stderr,
+        prompt,
+        choices: allowed,
+        limit: choiceByteLimit,
+        wait: terminalWait,
+        refusals: choiceRefusals,
+      });
+      if (typeof answer !== 'string') return answer;
+      if (answer.length === 0 && preselected !== undefined) return preselected;
+      const chosen = choice(answer, allowed);
+      if (chosen !== undefined) return chosen;
+      return yield* refusalAfterProtectedRead({
+        stream: runtime.stdin,
+        text: {
+          refused: `Choose one of ${allowed.join(' or ')}.`,
+          cancelled: cancelledAnswerMessage,
+          afterwards: 'ask-again',
+        },
+      });
+    }),
+  );
 
 const signatureText = (key: ProcessSessionKey, bytes: Uint8Array): string =>
   Buffer.from(key.sign(bytes)).toString('base64url');
@@ -948,6 +953,9 @@ const flaggedChoices = (
   return { kind: 'prompt', route: routed, recoveryCodes: recovery };
 };
 
+const routeExplanation =
+  "An approval route names who decides a request, such as an agent's proposal. Answer global to get every request that no other route covers. With decline, those requests wait until you run `stendar routes set global --primary self`.";
+
 const promptChoices = (
   runtime: IntegrationRuntime,
   partial: {
@@ -956,6 +964,7 @@ const promptChoices = (
   },
 ): Effect.Effect<SetupChoices | { readonly message: string }> =>
   Effect.gen(function* () {
+    if (partial.route === undefined) runtime.stderr.write(`${routeExplanation}\n`);
     const route =
       partial.route ??
       (yield* readChoice(
@@ -991,13 +1000,24 @@ const wipedWhenEqualToUnlock = (unlockDigest: Buffer, secret: SetupSecret): bool
 
 const unlockPassphraseMustDiffer = 'The unlock passphrase must differ from the login passphrase.';
 
-const refusedAfterTheLoginRead = (input: {
+const unlockPassphraseNotThisInstallations =
+  'The unlock passphrase was rejected. Type the one this installation was set up with.';
+
+const typedAtTheTerminal = (runtime: IntegrationRuntime, descriptor: number | undefined): boolean =>
+  runtime.stdinIsTTY && descriptor === undefined;
+
+const unusablePassphrase = (input: {
   readonly runtime: IntegrationRuntime;
+  readonly typed: boolean;
   readonly message: string;
 }): Effect.Effect<SettledRefusal> =>
   refusalAfterAnyProtectedRead({
     stream: input.runtime.stdin,
-    text: { refused: input.message, cancelled: cancelledAnswerMessage },
+    text: {
+      refused: input.message,
+      cancelled: cancelledAnswerMessage,
+      afterwards: input.typed ? 'ask-again' : 'stop',
+    },
   });
 
 type SetupSecret = Extract<
@@ -1011,42 +1031,47 @@ const readSetupPassphrase = (input: {
   readonly automation: boolean;
   readonly markerGate: MarkerGate;
   readonly again: SetupAgain;
-}) => {
-  input.runtime.stderr.write(`${authorityExplanation}\n`);
-  return Effect.flatMap(
-    readPassphrase({
-      runtime: input.runtime,
-      secretFd: input.secretFd,
-      automation: input.automation,
-      confirm: input.runtime.stdinIsTTY && input.secretFd === undefined,
-      markerGate: input.markerGate,
-    }),
-    encodableSetupPassphrase({
-      again: input.again,
-      runtime: input.runtime,
-    }),
+  readonly unlockDigest: Buffer | undefined;
+}): Effect.Effect<SettledSecretRead> => {
+  const { runtime, unlockDigest } = input;
+  const typed = typedAtTheTerminal(runtime, input.secretFd);
+  runtime.stderr.write(`${authorityExplanation}\n`);
+  return untilAnswered(
+    runtime.stderr,
+    Effect.flatMap(
+      readPassphrase({
+        runtime,
+        secretFd: input.secretFd,
+        automation: input.automation,
+        confirm: typed,
+        markerGate: input.markerGate,
+      }),
+      (secret): Effect.Effect<SettledSecretRead> => {
+        if (secret.kind === 'rejected') return Effect.succeed(secret);
+        const encoded = secret.reveal(encodePassphrase);
+        if (encoded.kind !== 'encoded') {
+          secret.wipe();
+          const step = typed
+            ? 'Type a different login passphrase.'
+            : `Run \`${input.again.setup}\` again with a different login passphrase.`;
+          return unusablePassphrase({
+            runtime,
+            typed,
+            message: `invalid-secret: ${encoded.reason}. ${step}`,
+          });
+        }
+        encoded.bytes.fill(0);
+        return unlockDigest !== undefined && wipedWhenEqualToUnlock(unlockDigest, secret)
+          ? unusablePassphrase({ runtime, typed, message: unlockPassphraseMustDiffer })
+          : Effect.succeed(secret);
+      },
+    ),
   );
 };
 
-const encodableSetupPassphrase =
-  (input: { readonly again: SetupAgain; readonly runtime: IntegrationRuntime }) =>
-  (secret: SettledSecretRead): Effect.Effect<SettledSecretRead> => {
-    if (secret.kind === 'rejected') return Effect.succeed(secret);
-    const encoded = secret.reveal(encodePassphrase);
-    if (encoded.kind === 'encoded') {
-      encoded.bytes.fill(0);
-      return Effect.succeed(secret);
-    }
-    secret.wipe();
-    return refusedAfterTheLoginRead({
-      runtime: input.runtime,
-      message: `invalid-secret: ${encoded.reason}. Run \`${input.again.setup}\` again with a different login passphrase.`,
-    });
-  };
-
 interface SetupPassphraseReads {
   readonly unlock: (unlockSecretFd: number | undefined) => Effect.Effect<UnlockPassphraseRead>;
-  readonly login: () => Effect.Effect<SettledSecretRead>;
+  readonly login: (unlockDigest: Buffer | undefined) => Effect.Effect<SettledSecretRead>;
 }
 
 const setupPassphraseReads = (
@@ -1060,26 +1085,29 @@ const setupPassphraseReads = (
     unlock: (unlockSecretFd) =>
       preset !== undefined
         ? Effect.succeed({ kind: 'unlock', bytes: preset() })
-        : readUnlockPassphrase({
-            source: runtime,
-            unlockSecretFd,
-            confirm: true,
-            automation: prepared.automation,
-            markerGate: gate,
-          }),
-    login: () =>
+        : untilAnswered(
+            runtime.stderr,
+            readUnlockPassphrase({
+              source: runtime,
+              unlockSecretFd,
+              confirm: true,
+              automation: prepared.automation,
+              markerGate: gate,
+            }),
+          ),
+    login: (unlockDigest) =>
       readSetupPassphrase({
         runtime,
         secretFd: prepared.secretFd,
         automation: prepared.automation,
         markerGate: gate,
         again,
+        unlockDigest,
       }),
   };
 };
 
 interface SecretsBeforeDaemonStart {
-  readonly runtime: IntegrationRuntime;
   readonly unlockSecretFd: number | undefined;
   readonly firstStart: () => boolean;
   readonly reads: SetupPassphraseReads;
@@ -1108,21 +1136,17 @@ const checkUnlockThenReadLogin = (
   unlock: Extract<UnlockPassphraseRead, { readonly kind: 'unlock' }>,
 ): Effect.Effect<UnlockPassphraseRead> =>
   Effect.gen(function* () {
-    const { runtime } = input;
     const unlockDigest = normalizedDigest(unlock.bytes.toString('utf8'));
     input.keepUnlockDigest(unlockDigest);
     if (!input.firstStart()) return unlock;
-    const secret = yield* input.reads.login();
+    const secret = yield* input.reads.login(unlockDigest);
     if (secret.kind === 'rejected') return secret;
-    if (wipedWhenEqualToUnlock(unlockDigest, secret)) {
-      return yield* refusedAfterTheLoginRead({
-        runtime,
-        message: unlockPassphraseMustDiffer,
-      });
-    }
     input.keepPassphrase(secret);
     return unlock;
   });
+
+const continuingInstallation =
+  'An earlier setup already created this installation. This run continues with it and needs the same unlock passphrase.';
 
 const executeSetup = (
   runtime: IntegrationRuntime,
@@ -1213,6 +1237,7 @@ const executeSetup = (
     if (unowned !== undefined) {
       return fail(runtime, unowned.code, requestId, unowned.message);
     }
+    if (existsSync(layout.trustRecordPath)) runtime.stderr.write(`${continuingInstallation}\n`);
     const choices = 'kind' in flagged ? yield* promptChoices(runtime, flagged) : flagged;
     if ('message' in choices) {
       return fail(runtime, integrationExitCodes.rejection, requestId, choices.message);
@@ -1221,18 +1246,22 @@ const executeSetup = (
     if (releaseRecorded !== undefined) {
       return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
     }
-    const admitted = yield* prepareDaemonAdmission({
+    const typedUnlock =
+      runtime.setupUnlockPassphrase === undefined &&
+      typedAtTheTerminal(runtime, prepared.command.unlockSecretFd);
+    const admission = prepareDaemonAdmission({
       platform: runtime.platform,
       env: runtime.env,
       readUnlockPassphrase: readSecretsBeforeDaemonStart({
-        runtime,
         unlockSecretFd: prepared.command.unlockSecretFd,
         firstStart: () => !existsSync(layout.trustRecordPath),
         reads,
         keepUnlockDigest: (digest) => {
+          unlockDigest?.fill(0);
           unlockDigest = digest;
         },
         keepPassphrase: (secret) => {
+          passphraseReadBeforeStart?.wipe();
           passphraseReadBeforeStart = secret;
         },
       }),
@@ -1248,6 +1277,23 @@ const executeSetup = (
         }
       },
     });
+    const admitted = yield* untilAnswered(
+      runtime.stderr,
+      Effect.flatMap(
+        admission,
+        (answered): Effect.Effect<PreparedDaemon | SettledRefusal> =>
+          typedUnlock && answered.spawned && answered.admission.kind === 'unlock-refused'
+            ? unusablePassphrase({
+                runtime,
+                typed: true,
+                message: unlockPassphraseNotThisInstallations,
+              })
+            : Effect.succeed(answered),
+      ),
+    );
+    if ('message' in admitted) {
+      return fail(runtime, integrationExitCodes.rejection, requestId, admitted.message);
+    }
     spawnedDaemon = admitted.spawned;
     if (admitted.admission.kind === 'unlock-refused') {
       return fail(runtime, integrationExitCodes.rejection, requestId, admitted.admission.message);
@@ -1333,9 +1379,8 @@ const executeSetup = (
       configDirectory: layout.configDirectory,
       attemptId,
       choices,
-      unlockDigest,
       passphraseReadBeforeStart,
-      readLogin: reads.login,
+      readLogin: () => reads.login(unlockDigest),
       again,
     });
   }).pipe(
@@ -1375,35 +1420,15 @@ const completeAdmittedAttempt = (input: {
   readonly configDirectory: string;
   readonly attemptId: string;
   readonly choices: SetupChoices;
-  readonly unlockDigest: Buffer | undefined;
   readonly passphraseReadBeforeStart: SetupSecret | undefined;
   readonly readLogin: () => Effect.Effect<SettledSecretRead>;
   readonly again: SetupAgain;
 }): Effect.Effect<SetupEnd, unknown> =>
   Effect.gen(function* () {
-    const {
-      runtime,
-      key,
-      endpoint,
-      requestId,
-      configDirectory,
-      attemptId,
-      choices,
-      unlockDigest,
-      again,
-    } = input;
+    const { runtime, key, endpoint, requestId, configDirectory, attemptId, choices, again } = input;
     const secret = input.passphraseReadBeforeStart ?? (yield* input.readLogin());
     if (secret.kind === 'rejected') {
       return fail(runtime, integrationExitCodes.rejection, requestId, secret.message);
-    }
-    const refuseAsUnlockPassphrase = () =>
-      fail(runtime, integrationExitCodes.rejection, requestId, unlockPassphraseMustDiffer);
-    if (
-      input.passphraseReadBeforeStart === undefined &&
-      unlockDigest !== undefined &&
-      wipedWhenEqualToUnlock(unlockDigest, secret)
-    ) {
-      return refuseAsUnlockPassphrase();
     }
     return yield* Effect.ensuring(
       Effect.gen(function* () {
@@ -1485,7 +1510,14 @@ const completeAdmittedAttempt = (input: {
         const completed = yield* completeOrReceipt();
         if (completed.kind === 'unknown') return lostCompletion(completed.unknown);
         const payload = isRecord(completed.answer.payload) ? completed.answer.payload : undefined;
-        if (matchesUnlock(payload)) return refuseAsUnlockPassphrase();
+        if (matchesUnlock(payload)) {
+          return fail(
+            runtime,
+            integrationExitCodes.rejection,
+            requestId,
+            unlockPassphraseMustDiffer,
+          );
+        }
         if (
           payload?.kind === 'receipt' ||
           payload?.kind === 'enrolled' ||
@@ -1730,6 +1762,11 @@ const chooseInstallProfile = (
     if (layout.kind !== 'located') return { kind: 'enroll', profile: 'same-user', fresh: false };
     const current = record.kind === 'recorded' ? record.profile : 'same-user';
     const installed = existsSync(layout.trustRecordPath);
+    if (record.kind === 'recorded' && flagged === undefined && !installed) {
+      runtime.stderr.write(
+        `This run continues with the ${profileLabels[record.profile]} profile that an earlier setup recorded.\n`,
+      );
+    }
     const asked = yield* profileToEnroll({
       runtime,
       flagged,

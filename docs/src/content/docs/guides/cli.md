@@ -44,6 +44,8 @@ Each time setup starts the daemon, it asks for an unlock passphrase twice. With 
 
 Setup refuses a login passphrase equal to the unlock passphrase before it sends the login passphrase. On a first setup it asks for the login passphrase before it starts the daemon, so that refusal leaves nothing behind.
 
+When an earlier setup stopped partway, the next run says what it continues. It keeps the install profile that run recorded. Once that run created the installation, the next one needs the same unlock passphrase.
+
 Every setup choice follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal).
 
 Non-interactive setup needs `--unlock-secret-fd` and `--automation`. It verifies the installation trust record before sending the login passphrase. The ceremony can create eight single-use recovery codes and a global approval route. Recovery codes appear once.
@@ -396,6 +398,17 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - After your answer or a decline, the next output starts on its own line.
 - At every one of these prompts, Ctrl-C or Ctrl-D declines, the command discards the typing that follows in the same way as a refused answer, and it exits `2`. Ctrl-C declines even when it reaches the terminal as the prompt appears, and the command then exits by itself.
 - A paged prompt shows the next page when you press Enter and stops when you type `no`.
+
+### When setup asks again
+
+`stendar setup` does not stop at an answer it cannot use. It says why, discards the typing that follows, and asks the same question again. It keeps the answers you already gave. It does this for:
+
+- a choice the question does not offer, or an answer it did not show in full
+- two passphrase entries that do not match, an empty passphrase, one that is too long, or one that is not valid UTF-8
+- a login passphrase that matches the unlock passphrase
+- an unlock passphrase that does not open the installation an earlier setup created
+
+Ctrl-C, Ctrl-D, a terminal that is too small, input that keeps arriving, and the time limit still stop setup. So does anything other than `yes` when setup asks you to accept the terms of an install profile. Answers from flags and descriptors are never asked for again. `stendar mcp setup` also asks again when it does not offer your answer to whether a person watches the client.
 
 ### After a decline
 
