@@ -10,6 +10,12 @@
     },
     "build": {
       "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/control/src/resources/process-signal.ts",
+        "$TURBO_ROOT$/tests/test-clock-option.ts",
+        "$TURBO_ROOT$/tests/test-limits/*.ts"
+      ],
       "outputs": ["dist/**", ".next/**", ".astro/**"]
     },
     "@stendar/docs#build": {
@@ -39,32 +45,48 @@
         "$TURBO_ROOT$/tests/integration/docs-pages.ts",
         "$TURBO_ROOT$/tests/integration/shard-sequencer.ts",
         "$TURBO_ROOT$/tests/integration/vitest.config.ts",
-        "$TURBO_ROOT$/tests/isolated-home.ts"
+        "$TURBO_ROOT$/tests/isolated-home.ts",
+        "$TURBO_ROOT$/tests/test-limits/*.ts"
       ],
       "passThroughEnv": ["VITEST_MAX_WORKERS"],
       "cache": false
     },
     "@stendar/phone-page#build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tests/browser-test-group.ts"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/control/src/resources/process-signal.ts",
+        "$TURBO_ROOT$/tests/browser-test-group.ts",
+        "$TURBO_ROOT$/tests/test-clock-option.ts",
+        "$TURBO_ROOT$/tests/test-limits/*.ts"
+      ],
       "outputs": ["dist/**"]
     },
     "@stendar/relay-channel#build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tests/browser-test-group.ts"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/control/src/resources/process-signal.ts",
+        "$TURBO_ROOT$/tests/browser-test-group.ts",
+        "$TURBO_ROOT$/tests/test-clock-option.ts",
+        "$TURBO_ROOT$/tests/test-limits/*.ts"
+      ],
       "outputs": ["dist/**"]
     },
     "local-runtime#build": {
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/control/src/resources/process-signal.ts",
         "$TURBO_ROOT$/pnpm-workspace.yaml",
         "$TURBO_ROOT$/scripts/ci/modules.json",
         "$TURBO_ROOT$/scripts/ci/modules.ts",
         "$TURBO_ROOT$/scripts/ci/registration-inventory.ts",
         "$TURBO_ROOT$/scripts/ci/repository-facts.ts",
         "$TURBO_ROOT$/scripts/open-source/check-readiness-classifications.ts",
-        "$TURBO_ROOT$/scripts/security/ioc-rules.ts"
+        "$TURBO_ROOT$/scripts/security/ioc-rules.ts",
+        "$TURBO_ROOT$/tests/test-clock-option.ts",
+        "$TURBO_ROOT$/tests/test-limits/*.ts"
       ],
       "outputs": ["dist/**", ".generated/**"]
     },
