@@ -14,7 +14,7 @@ import {
 } from '../src/integration/consent-prompt.js';
 import { matching } from '../../../tests/matchers.js';
 import { readChoice } from '../src/integration/ceremony.js';
-import { readProtectedLine } from '../src/integration/secret-input.js';
+import { readProtectedLine, refusalAfterProtectedRead } from '../src/integration/secret-input.js';
 import {
   escaped,
   joined,
@@ -989,6 +989,183 @@ describe('askConsent and askProtectedLine show the terms again whenever the term
       holding: 0,
     });
   });
+});
+
+describe('a question that ended gives the terminal back within one second, while keys keep arriving', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  interface Typing {
+    readonly atFirst: (stdin: TypingTerminal) => void;
+    readonly at?: Readonly<Record<number, (stdin: TypingTerminal, output: TerminalOutput) => void>>;
+    readonly pauses?: { readonly from: number; readonly to: number };
+  }
+
+  const readers = [
+    {
+      reader: 'terms',
+      cancelled: 'declined',
+      tooSmall: 'terminal-too-small',
+      stillArriving: 'input-still-arriving',
+    },
+    {
+      reader: 'choice',
+      cancelled: cancelledAnswerText,
+      tooSmall: choiceRefusals.tooSmall,
+      stillArriving: stillArrivingText,
+    },
+  ] as const;
+  const cancelKeys = [
+    { key: 'Ctrl-C', typed: '\u0003' },
+    { key: 'Ctrl-D', typed: '\u0004' },
+  ] as const;
+  const cancelled = readers.flatMap((asked) =>
+    cancelKeys.map((cancel) => ({ ...asked, ...cancel })),
+  );
+
+  const released = async (reader: (typeof readers)[number]['reader'], typing: Typing) => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    let elapsed = Number.NaN;
+    const stderr = typingAtEachShowing(stdin, reader === 'terms' ? 'Type yes: ' : choicePrompt, [
+      () => {
+        elapsed = 0;
+        typing.atFirst(stdin);
+      },
+    ]);
+    const ended: { readonly said: string; readonly after: number }[] = [];
+    const pending = (
+      reader === 'terms' ? askedOnce(stdin, stderr) : protectedChoice(stdin, stderr).then(typedText)
+    ).then((said) => {
+      ended.push({ said, after: elapsed });
+    });
+    while (ended.length === 0 && !(elapsed > drainLimitMilliseconds * 3)) {
+      elapsed += 1;
+      typing.at?.[elapsed]?.(stdin, stderr);
+      const paused =
+        typing.pauses !== undefined && elapsed > typing.pauses.from && elapsed < typing.pauses.to;
+      if (!paused && elapsed % streamIntervalMilliseconds === 0) stdin.typeNow('y');
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await pending;
+    return {
+      said: ended[0]?.said,
+      after: ended[0]?.after ?? Number.NaN,
+      raw: stdin.isRaw,
+      askedAgain: stderr.text.includes(shownAgain),
+      leftForTheShell: stdin.readableLength,
+      timers: vi.getTimerCount(),
+    };
+  };
+
+  const givenBack = { raw: false, askedAgain: false, leftForTheShell: 0, timers: 0 };
+
+  it.each(cancelled.flatMap((asked) => [150, 900].map((pressed) => ({ ...asked, pressed }))))(
+    'counts the second from $key pressed $pressed ms after a resize, at a $reader prompt',
+    async ({ reader, typed, cancelled: said, pressed }) => {
+      const { after, ...ending } = await released(reader, {
+        atFirst: windowSignal,
+        at: { [pressed]: (stdin) => stdin.typeNow(typed) },
+      });
+
+      expect(ending).toEqual({ said, ...givenBack });
+      expect(after - pressed).toBeGreaterThanOrEqual(drainLimitMilliseconds - 1);
+      expect(after - pressed).toBeLessThanOrEqual(drainLimitMilliseconds + 2);
+    },
+  );
+
+  it.each(cancelled)(
+    'counts the second from the Enter of an answer that is too long, not again from $key after it, at a $reader prompt',
+    async ({ reader, key, typed, cancelled: said, stillArriving }) => {
+      const { after, ...ending } = await released(reader, {
+        atFirst: (stdin) => stdin.typeNow(`${'x'.repeat(70)}\r`),
+        at: { 900: (stdin) => stdin.typeNow(typed) },
+      });
+
+      expect(ending).toEqual({ said: key === 'Ctrl-C' ? said : stillArriving, ...givenBack });
+      expect(after).toBeLessThanOrEqual(drainLimitMilliseconds + 2);
+    },
+  );
+
+  it.each([
+    { when: 'later', withEnter: '', later: '\u0003' },
+    { when: 'in the same burst as the Enter', withEnter: '\u0003', later: 'y' },
+  ])(
+    'keeps the same second, and says cancelled, when a hidden answer is refused in a second step after Ctrl-C $when',
+    async ({ withEnter, later }) => {
+      fakeStreamingTimers();
+      const stdin = new TypingTerminal([]);
+      const keys = streamedInto(stdin, 'y');
+      let said: string | undefined;
+      stdin.typeNow(`too long\r${withEnter}`);
+      keys.start();
+      typedAfter(stdin, later, drainLimitMilliseconds * 0.9);
+      const pending = readProtectedLine(stdin, 3, new AbortController().signal)
+        .then((read) =>
+          Effect.runPromise(
+            refusalAfterProtectedRead({
+              stream: stdin,
+              text: { refused: read.kind, cancelled: cancelledAnswerText },
+            }),
+          ),
+        )
+        .then((refusal) => {
+          said = refusal.message;
+        });
+      try {
+        await vi.advanceTimersByTimeAsync(drainLimitMilliseconds + streamIntervalMilliseconds);
+
+        expect({ said, raw: stdin.isRaw }).toEqual({ said: cancelledAnswerText, raw: false });
+      } finally {
+        keys.stop();
+        await advancedPastDrainLimit(pending);
+      }
+    },
+  );
+
+  it.each(readers)(
+    'still refuses held keys at a $reader prompt that a second resize left unable to fit, when no answer was typed',
+    async ({ reader, stillArriving }) => {
+      const pauses = { from: 800, to: 870 };
+      const { after, ...ending } = await released(reader, {
+        atFirst: windowSignal,
+        at: {
+          [pauses.from + 10]: (_stdin, output) => output.resize({ rows: 1, columns: 8 }),
+        },
+        pauses,
+      });
+
+      expect(ending).toEqual({ said: stillArriving, ...givenBack });
+      expect(after).toBeLessThan(pauses.to + drainLimitMilliseconds);
+    },
+  );
+
+  it.each([
+    ...readers.map((asked) => ({
+      ...asked,
+      key: 'an Enter',
+      typed: 'yes\r',
+      said: asked.tooSmall,
+    })),
+    ...cancelled.map((asked) => ({ ...asked, said: asked.cancelled })),
+  ])(
+    'does not wait for quiet twice when $key was typed during a resize and the next one leaves the $reader prompt unable to fit',
+    async ({ reader, typed, said }) => {
+      const pauses = { from: 800, to: 870 };
+      const { after, ...ending } = await released(reader, {
+        atFirst: windowSignal,
+        at: {
+          [pauses.from - 100]: (stdin) => stdin.typeNow(typed),
+          [pauses.from + 10]: (_stdin, output) => output.resize({ rows: 1, columns: 8 }),
+        },
+        pauses,
+      });
+
+      expect(ending).toEqual({ said, ...givenBack });
+      expect(after).toBeLessThan(pauses.to);
+    },
+  );
 });
 
 describe('askConsent and askProtectedLine bound the wait for a quiet keyboard after the terminal window changed', () => {

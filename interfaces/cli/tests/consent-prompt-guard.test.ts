@@ -101,7 +101,7 @@ const sourceFiles = (directory: string): readonly string[] =>
 
 const functionName = (fn: ts.Node): string | undefined => {
   if (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) {
-    return fn.name !== undefined && ts.isIdentifier(fn.name) ? fn.name.text : undefined;
+    return fn.name !== undefined && ts.isMemberName(fn.name) ? fn.name.text : undefined;
   }
   const holder = fn.parent;
   if (
@@ -350,6 +350,20 @@ describe('every typed line reads its keys through one input that watches the win
       { file: 'integration/secret-input.ts', scope: 'typedUntil' },
       { file: 'integration/secret-input.ts', scope: 'discardedPastLimit' },
     ]);
+  });
+});
+
+describe('every wait that discards typing runs inside the one deadline of its question', () => {
+  it('starts a wait, or a deadline for one, only in the discard kept for each terminal', () => {
+    const starting = (called: string) =>
+      sites
+        .filter((site) => site.called === called && site.file === 'integration/secret-input.ts')
+        .map((site) => site.scope);
+
+    expect({ waits: starting('untilQuiet'), deadlines: starting('begin') }).toEqual({
+      waits: ['#waited', 'afterTheEnd'],
+      deadlines: ['declined', '#waited', 'afterTheEnd'],
+    });
   });
 });
 
