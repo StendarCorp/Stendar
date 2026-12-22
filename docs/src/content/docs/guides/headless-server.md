@@ -38,6 +38,8 @@ sudo "./stendar-${version:?}/bin/stendar" install --system &&
   sudo stendar setup --system
 ```
 
+You can run the block again after a step stops. Fix what the step names first. Install repairs the same build and keeps its data, and setup keeps an enrollment that finished. While the service runs, install refuses and changes nothing, so run `sudo stendar doctor` to see whether anything is left to do.
+
 Install creates the `stendar` account and the `stendar-clients` group. Setup enrolls you at the terminal, then enables and starts `stendar.service`. The service starts at every boot.
 
 Setup holds the system service lock from before it checks the unlock key until the service starts. While setup runs, `sudo stendar install --system`, `sudo stendar uninstall --system`, `sudo stendar daemon start` and `sudo stendar daemon unlock` refuse with `in-progress`, and setup refuses the same way while one of them runs. Each of them refuses with `lock-unavailable` when it cannot read the lock file `/opt/stendar/.install.lock`, for example because the file is damaged, and names that file. When a command cannot release that lock when it ends, it still finishes and warns, naming the file and the commands that refuse while it is there.
@@ -51,7 +53,7 @@ Setup asks how the service opens its encrypted secrets after a restart. It prese
 
 Against an agent, the two sources are equal, because an agent's account can read neither the sealed key nor the secret file. The passphrase source keeps the unlock secret off the disk, so it protects against a copy of the disk. It does not protect against root, which can read the running service's memory or replace the `stendar` launcher before your next `sudo stendar daemon unlock`.
 
-Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key` exists and no `/etc/stendar/custody.json` claims it, because that key may be the only one that opens an encrypted secret store whose record moved or was lost. It names the key and leaves it in place. Restore the custody record, or move the key aside as [Move to a new build](#move-to-a-new-build) does, then run setup again. Setup writes a new key only where no key is. When a key appears there while setup seals its own, setup refuses the same way. When setup sealed a new key and ends before the secret store uses it, setup removes that key again, unless the file there is no longer the one it sealed.
+Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key` exists and no `/etc/stendar/custody.json` claims it, because that key may be the only one that opens an encrypted secret store whose record moved or was lost. It names the key and leaves it in place. Restore the custody record and run setup again, or start fresh with steps 2 to 4 of [Move to a new build](#move-to-a-new-build), which keep the key. Setup writes a new key only where no key is. When a key appears there while setup seals its own, setup refuses the same way. When setup sealed a new key and ends before the secret store uses it, setup removes that key again, unless the file there is no longer the one it sealed.
 
 Run human commands, such as `stendar proposals decide` and `stendar messaging telegram connect`, from your own account. Put its name after `your_account=` and run the block once to add it to the group, then log in again. Doctor treats every member of the group as an agent account, so when your account is in `sudo`, `sudo stendar doctor` reports it as `agent_account_privileged`. That warning is about an agent that would run as your account.
 
@@ -72,14 +74,17 @@ sudo useradd --create-home --shell /bin/bash "${agent_account:?}" &&
   sudo stendar mcp setup claude-code --for-user "${agent_account:?}"
 ```
 
-Setup runs only when `useradd` created the account.
+Setup runs only when `useradd` created the account. When `useradd` says that the account already exists, check that it is the one you made for this agent before you go on.
 
-To set up a client for an agent account you already created, put that account's name after `agent_account=`. This example sets up Codex. For another client, name `claude-code`, `claude-desktop`, or `cursor` in place of `codex`:
+For an account that already exists, put its name after `agent_account=` and `claude-code`, `codex`, `claude-desktop`, or `cursor` after `client=`. Use this block too when the one above created the account and setup then stopped:
 
 ```sh
 agent_account=
-sudo stendar mcp setup codex --for-user "${agent_account:?}"
+client=
+sudo stendar mcp setup "${client:?}" --for-user "${agent_account:?}"
 ```
+
+When setup stops, do what its message says before you run it again, because it may have issued a credential. A setup that finishes replaces the credential that this client had in that account.
 
 Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
 
@@ -126,7 +131,7 @@ An unattended agent gets no approval card. When a proposal needs your decision, 
 stendar messaging telegram connect
 ```
 
-Once it is connected, put the largest action that a tap may approve, in USD, after `cap=` to turn approvals on:
+If it stops part way, look at `stendar messaging status` before you connect again. Once it is connected, put the largest action that a tap may approve, in USD, after `cap=` to turn approvals on:
 
 ```sh
 cap=
@@ -152,24 +157,35 @@ Stopping never waits for an approval. Obtain the authority to stop once, right a
 `sudo stendar install --system` refuses to install a newer or an older build over the installed one. It also refuses to install over the kept data in `/var/lib/stendar` and `/etc/stendar` that another build set up, with the refusals that [A headless Linux server](/getting-started/installation/#a-headless-linux-server) lists. A new build is a fresh install with fresh data, as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) explains.
 
 1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish. If setup refused because systemd-creds cannot open the sealed unlock key, Stendar cannot reach that custody, so cancel open orders and check balances on Coinbase itself.
-2. Uninstall the old build. This stops and disables the service:
+2. Download, check and unpack the new release as in [Install and set up](#install-and-set-up). Go to the directory that contains it, put its version after `version=`, and uninstall the old build. This stops and disables the service. You can run it again, also after a run that stopped part way:
 
    ```sh
-   sudo stendar uninstall --system
+   version=
+   sudo "./stendar-${version:?}/bin/stendar" uninstall --system
    ```
 
-3. Once step 2 finishes without an error, move the old data aside, with the sealed unlock key, so the new build starts fresh and you keep the old files until you no longer need them. Each run gives all three the same suffix with the current time, so a later run never lands on an earlier one:
+3. Move the old data aside, with the sealed unlock key, so the new build starts fresh and you keep the old files until you no longer need them:
 
    ```sh
-   old=old-$(date -u +%Y%m%dT%H%M%SZ) &&
-     sudo mv -T /etc/stendar "/etc/stendar-${old:?}" &&
-     sudo mv -T /var/lib/stendar "/var/lib/stendar-${old:?}" &&
-     sudo mv -T /etc/credstore.encrypted/stendar.unlock-key "/etc/credstore.encrypted/stendar.unlock-key-${old:?}"
+   sudo sh -euc '
+     if [ -e /etc/systemd/system/stendar.service ]; then
+       echo "Stendar is still installed, so nothing was moved. Uninstall it first." >&2
+       exit 1
+     fi
+     old=old-$(date -u +%Y%m%dT%H%M%SZ)
+     for kept in /etc/stendar /var/lib/stendar /etc/credstore.encrypted/stendar.unlock-key; do
+       if [ -e "$kept" ] || [ -L "$kept" ]; then
+         mv -Tv "$kept" "$kept-$old"
+       fi
+     done
+   '
    ```
 
-   Run the block as one paste. A move that fails stops the ones after it, so the sealed key never moves without its data. When the service waited for a passphrase there is no sealed key, so the last move says the file does not exist after the other two have moved, and that is expected. If the first move fails, fix its cause and run the block again. If the second fails, fix its cause, set `old=` to the suffix that `/etc/stendar` got, then run only the moves that did not run. Go on to step 4 only when `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key` are all gone. The old Coinbase API key stays live while you keep the old files. Revoke it at Coinbase when you no longer need them.
+   It prints each move, and the new names end in `-old-` and the time. It stops at the first move that fails, so the sealed key never moves before its data. Fix the cause that it prints and run the same block again. It moves what is still in place and leaves what it already moved. Files from one build can then have two times in their names, so keep them together. When the service waited for a passphrase, there is no sealed key to move.
 
-4. Install and set up the new build as in [Install and set up](#install-and-set-up), then set up each client again with the block for an account you already created in [Give each agent its own account](#give-each-agent-its-own-account), because the new install issues new credentials.
+   Go on to step 4 when the block ends without an error. The old Coinbase API key stays live while you keep the old files. Revoke it at Coinbase when you no longer need them.
+
+4. Install and set up the new build as in [Install and set up](#install-and-set-up), then set up each client again with the block for an account that already exists in [Give each agent its own account](#give-each-agent-its-own-account), because the new install issues new credentials.
 
 ## Uninstall
 
@@ -177,6 +193,6 @@ Stopping never waits for an approval. Obtain the authority to stop once, right a
 sudo stendar uninstall --system
 ```
 
-It stops and disables the service, and removes the unit, the release and the launcher links. It keeps `/etc/stendar`, `/var/lib/stendar`, the sealed unlock key, the `stendar` account and the `stendar-clients` group, so the kept data still opens. Remove the `stendar` entry from each app and the line from each agent's `authorized_keys`.
+It stops and disables the service, and removes the unit, the release and the launcher links. It keeps `/etc/stendar`, `/var/lib/stendar`, the sealed unlock key, the `stendar` account and the `stendar-clients` group, so the kept data still opens. If it stops part way and `sudo` can no longer find `stendar`, finish with the uninstall block in [Move to a new build](#move-to-a-new-build), from an unpacked release. Remove the `stendar` entry from each app and the line from each agent's `authorized_keys`.
 
 To remove your data as well, first settle or cancel open Coinbase orders, revoke the Coinbase key at Coinbase, and revoke the bot token with `@BotFather` if you connected Telegram. Then delete `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key`, and the `agent-credentials` directory under `~/.config/stendar` in each agent's home. Deleting them destroys the audit log, the books and the stored secrets for good.
