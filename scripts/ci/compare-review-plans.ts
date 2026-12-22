@@ -5,7 +5,6 @@ import { mainMergeProblem, refreshCoupling, repositoryWideInput } from './main-r
 import { repositoryImports } from './money-path.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewDiff, reviewGit as git } from './review-git.ts';
-import { RefusedEvidence, UnavailableEvidence } from './review-run.ts';
 import { planChange, type ReviewPlan } from './review-plan.ts';
 
 type Pair = Pick<ReviewPlan, 'base' | 'head'>;
@@ -36,8 +35,7 @@ function withinPlan(current: ReviewPlan, reviewed: ReviewPlan) {
   );
 }
 
-class ReviewRequired extends RefusedEvidence {}
-class ReviewUndetermined extends UnavailableEvidence {}
+class ReviewRequired extends Error {}
 class CandidateMismatch extends Error {}
 
 function changedPlannerInput(paths: ReadonlySet<string>) {
@@ -48,9 +46,7 @@ function changedPlannerInput(paths: ReadonlySet<string>) {
     if (paths.has(file)) return true;
     const imports = importsOf(file, true);
     if (imports.uncertain)
-      throw new ReviewUndetermined(
-        'The protected change planner dependencies could not be classified',
-      );
+      throw new ReviewRequired('The protected change planner dependencies could not be classified');
     for (const dependency of imports.files) inputs.add(dependency);
   }
   return false;
@@ -110,7 +106,7 @@ function checkComparison(
     try {
       classification = plan({ ...interval, targetContext });
     } catch (error) {
-      throw new ReviewUndetermined(unavailable, { cause: error });
+      throw new ReviewRequired(unavailable, { cause: error });
     }
     if (
       classification.base !== interval.base ||
@@ -119,12 +115,12 @@ function checkComparison(
       !isDeepStrictEqual(classification.targetContext, targetContext) ||
       typeof classification.requiresFreshReview !== 'boolean'
     )
-      throw new ReviewUndetermined(unavailable);
+      throw new ReviewRequired(unavailable);
     let coupling: string | undefined;
     try {
       coupling = refreshCoupling(repo, targetContext, [...landed], paths);
     } catch (error) {
-      throw new ReviewUndetermined(
+      throw new ReviewRequired(
         'The net target change could not be checked against the reviewed paths',
         { cause: error },
       );
@@ -181,11 +177,7 @@ export function compareReviewPlans(
       checkComparison(repo, pr, next, mode === 'candidate', plan);
       return { eligible: true, reason: 'The reviewed change and obligations are covered' };
     } catch (error) {
-      if (
-        error instanceof ReviewRequired ||
-        error instanceof ReviewUndetermined ||
-        error instanceof CandidateMismatch
-      )
+      if (error instanceof ReviewRequired || error instanceof CandidateMismatch)
         return { eligible: false, reason: error.message };
       throw error;
     }
@@ -248,10 +240,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch (error) {
     console.log(
       JSON.stringify({
-        status:
-          error instanceof ReviewRequired || error instanceof ReviewUndetermined
-            ? 'review-required'
-            : 'verification-required',
+        status: error instanceof ReviewRequired ? 'review-required' : 'verification-required',
         reason: error instanceof Error ? error.message : String(error),
       }),
     );

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { compareReviewPlans } from './compare-review-plans.ts';
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha, type ReviewDecision } from './review-decision.ts';
-import { RefusedEvidence, requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
+import { requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const text = (value: unknown) => typeof value === 'string' && value.trim() !== '';
@@ -32,7 +32,7 @@ function prPlan(repo: string, id: number, directory: string) {
       throw new UnavailableEvidence(
         'Missing successful PR planning job: it is not listed or has not finished',
       );
-    throw new RefusedEvidence('Missing successful PR planning job');
+    throw new Error('Missing successful PR planning job');
   }
   const artifact = planArtifact(repo, id);
   const plan: unknown = JSON.parse(artifact.toString('utf8'));
@@ -42,7 +42,7 @@ function prPlan(repo: string, id: number, directory: string) {
   if (!fullSha(base) || !fullSha(head))
     throw new UnavailableEvidence('Expected full plan base and head SHAs');
   if (fieldOf(run, 'head_sha') !== head)
-    throw new RefusedEvidence('The CI run does not cover the reviewed head');
+    throw new Error('The CI run does not cover the reviewed head');
   if (count !== 1 && count !== 2) throw new UnavailableEvidence('Unknown reviewer count');
   const file = join(directory, `${id}.json`);
   writeFileSync(file, artifact);
@@ -64,7 +64,7 @@ export function checkPlans(repo: string, decision: ReviewDecision, candidate?: C
   try {
     const current = prPlan(repo, prRun, directory);
     if (current.base !== base || current.head !== head)
-      throw new RefusedEvidence('The current PR plan does not cover the requested base and head');
+      throw new Error('The current PR plan does not cover the requested base and head');
     const original = reviewedRun === prRun ? current : prPlan(repo, reviewedRun, directory);
     const args = [
       candidate ? 'queue' : 'pr',

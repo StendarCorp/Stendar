@@ -16,7 +16,6 @@ import {
   incompleteRunFields,
   knownConclusion,
   newestRunSinceOpened,
-  RefusedEvidence,
   UnavailableEvidence,
 } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
@@ -138,13 +137,13 @@ export function verifyEmergency(input: {
     fieldOf(fieldOf(run, 'repository'), 'full_name') !== repo ||
     fieldOf(fieldOf(run, 'head_repository'), 'full_name') !== repo
   )
-    throw new RefusedEvidence(`Emergency run ${String(id)} did not run in ${repo}`);
+    throw new Error(`Emergency run ${String(id)} did not run in ${repo}`);
   if (fieldOf(run, 'path') !== emergencyWorkflow || fieldOf(run, 'event') !== 'workflow_dispatch')
-    throw new RefusedEvidence(
+    throw new Error(
       `Emergency run ${String(id)} is not a dispatch of the trusted workflow ${emergencyWorkflow}`,
     );
   if (branch !== 'main')
-    throw new RefusedEvidence(
+    throw new Error(
       `Emergency run ${String(id)} ran from ${String(branch)}, not refs/heads/main. Only a run on main can record an exception, even with an identical workflow`,
     );
   const conclusion = knownConclusion(run, 'Emergency exception history', id);
@@ -153,13 +152,13 @@ export function verifyEmergency(input: {
       `Emergency run ${String(id)} did not complete successfully: it has not finished`,
     );
   if (conclusion !== 'success')
-    throw new RefusedEvidence(`Emergency run ${String(id)} did not complete successfully`);
+    throw new Error(`Emergency run ${String(id)} did not complete successfully`);
   if (fieldOf(run, 'run_attempt') !== 1)
-    throw new RefusedEvidence(
+    throw new Error(
       `Emergency run ${String(id)} was rerun. A rerun cannot renew or extend an exception; record a new one`,
     );
   if (!gitSucceeds(cwd, 'cat-file', '-e', `${commit}^{commit}`) || !isMerged(cwd, commit, policy))
-    throw new RefusedEvidence(
+    throw new Error(
       `Unverifiable provenance: emergency run ${id} names commit ${String(commit)}, which is not in the protected history of ${policy}`,
     );
   const changed = emergencyPolicyFiles.filter((path) => {
@@ -167,7 +166,7 @@ export function verifyEmergency(input: {
     return recorded === undefined || recorded !== fileBlob(cwd, policy, path);
   });
   if (changed.length)
-    throw new RefusedEvidence(
+    throw new Error(
       `The recording workflow or policy code used by emergency run ${id} differs from the protected version at ${policy}: ${changed.join(', ')}. Record a new exception`,
     );
   const recorded: unknown = JSON.parse(
@@ -190,9 +189,7 @@ export function verifyEmergency(input: {
     authorization.githubActor !== actor ||
     utcInstant(authorization.issuedAt) !== created
   )
-    throw new RefusedEvidence(
-      `The authorization from emergency run ${id} does not match its GitHub run`,
-    );
+    throw new Error(`The authorization from emergency run ${id} does not match its GitHub run`);
   return authorization;
 }
 
@@ -208,16 +205,10 @@ export function readEvidence<Evidence>(read: () => Evidence): {
   return { evidence, at: Date.now() as EvidenceTime };
 }
 
-export class ExceptionExpired extends Error {}
-
 export function requireUnexpired(authorization: EmergencyAuthorization, now: EvidenceTime) {
   const issued = utcInstant(authorization.issuedAt);
-  if (!(issued <= now))
-    throw new UnavailableEvidence(
-      `The emergency exception from run ${authorization.run} was issued at ${authorization.issuedAt}, after this check read the clock at ${new Date(now).toISOString()}, so its time cannot be confirmed`,
-    );
-  if (!(now < issued + emergencyLifetime))
-    throw new ExceptionExpired(
+  if (!(issued <= now && now < issued + emergencyLifetime))
+    throw new Error(
       `The emergency exception from run ${authorization.run} expired at ${authorization.expiresAt}, four hours after it was issued`,
     );
 }
@@ -254,15 +245,15 @@ export function requireExactComparison(input: {
 }) {
   const { authorization, live, base, queued, cwd, policy } = input;
   if (live.merged || isMerged(cwd, authorization.head, policy))
-    throw new RefusedEvidence(
+    throw new Error(
       `PR ${authorization.pullRequest} at ${authorization.head} is already merged. An emergency exception ends at merge and cannot be reused`,
     );
   if (authorization.head !== live.head)
-    throw new RefusedEvidence(
+    throw new Error(
       `The emergency exception covers head ${authorization.head}, but PR ${authorization.pullRequest} is at ${live.head}. A changed head ends the exception`,
     );
   if (authorization.base !== base)
-    throw new RefusedEvidence(
+    throw new Error(
       `The emergency exception covers base ${authorization.base}, but the ${queued ? 'merge group' : 'main'} base is ${base}. A changed base ends the exception`,
     );
 }

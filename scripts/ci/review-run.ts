@@ -72,14 +72,11 @@ export function requireRun(run: unknown, repo: string, event: string, path: stri
       `GitHub run ${String(fieldOf(run, 'id'))} has not finished, so its result is not known yet`,
     );
   const identity = runIdentity(run, repo, event, path);
-  if (!identity || fieldOf(run, 'conclusion') !== 'success')
-    throw new RefusedEvidence(notSuccessful);
+  if (!identity || fieldOf(run, 'conclusion') !== 'success') throw new Error(notSuccessful);
   return identity;
 }
 
 export class UnavailableEvidence extends Error {}
-
-export class RefusedEvidence extends Error {}
 
 export class UnconfirmedHistory extends UnavailableEvidence {}
 

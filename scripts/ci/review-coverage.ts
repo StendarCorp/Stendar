@@ -1,7 +1,7 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ExceptionExpired, readLiveComparison } from './emergency-evidence.ts';
+import { readLiveComparison } from './emergency-evidence.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
 import { githubJson } from './review-artifacts.ts';
@@ -44,7 +44,7 @@ type CoverageStopKind =
   | 'changed';
 
 type Stop =
-  | { readonly kind: CoverageStopKind | DecisionRefusal['kind'] | 'expired' | 'other' }
+  | { readonly kind: CoverageStopKind | DecisionRefusal['kind'] | 'other' }
   | { readonly kind: 'admission'; readonly reasons: readonly [Refusal, ...Refusal[]] };
 
 class CoverageStop extends Error {
@@ -525,8 +525,6 @@ function nextStep(facts: HandoffFacts, stop: Stop) {
         : `do not hand off or queue ${pr}. Resolve the admission reasons above, then run this check again. They do not show that ${pr} needs a new review decision`;
     case 'hold':
       return `do not hand off or queue ${pr}. Its latest review decision is a hold, which stays in force until the hold is resolved and a new decision replaces it. Resolve the hold, then run this check again`;
-    case 'expired':
-      return `do not hand off or queue ${pr}. The emergency exception that covered it expired, so it no longer has current authorized coverage. Verify the review of ${current} and record its actual decision with Observe review coverage, or record a new exception if one still qualifies, then run this check again`;
     case 'other':
       return `do not hand off or queue ${pr}. Resolve the reason above, then run this check again. It does not show that ${pr} needs a new review decision`;
     case 'missing':
@@ -539,7 +537,6 @@ function nextStep(facts: HandoffFacts, stop: Stop) {
 function stopOf(error: Error, evidence: boolean): Stop {
   if (error instanceof CoverageStop) return error.stop;
   if (error instanceof DecisionRefusal) return { kind: error.kind };
-  if (error instanceof ExceptionExpired) return { kind: 'expired' };
   return { kind: evidence || unavailable(error) ? 'unconfirmed' : 'other' };
 }
 

@@ -1173,22 +1173,6 @@ describe('review handoff check', { timeout: 60_000 }, () => {
   );
 
   it.each(modes)(
-    'asks for a recheck, not a new decision, when a CI plan artifact conflicts with the protected replay in %s mode',
-    (mode) => {
-      const { observe, publish, plan, base, head } = fixture({ mode });
-      expect(observe('record', fresh).status).toBe(0);
-      publish();
-      plan(2, base, head, { conflicting: true });
-      const result = observe('handoff');
-      const run = mode === 'advisory' ? 'decision run 3' : 'the decision run';
-      expect(expectNotReady(result, unreadableNext(run))).toContain(
-        `plan differs from the protected replay for ${base}..${head}`,
-      );
-      expectNoRecordAdvice(result);
-    },
-  );
-
-  it.each(modes)(
     'names admission as the reason when a required check failed in %s mode',
     (mode) => {
       const { observe, publish, api, base, head } = fixture({ mode });

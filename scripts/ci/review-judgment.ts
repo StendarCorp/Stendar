@@ -23,7 +23,6 @@ import { observedRecord, readDecision } from './review-record.ts';
 import {
   compareRecords,
   knownConclusion,
-  RefusedEvidence,
   UnavailableEvidence,
   type Candidate,
   type ReviewRecord,
@@ -66,11 +65,7 @@ export function coveredBy<Plans>(read: () => Plans): Plans {
     return classified(read);
   } catch (error) {
     if (error instanceof JudgmentStop || unread(error) || !(error instanceof Error)) throw error;
-    throw new JudgmentStop(
-      error instanceof RefusedEvidence ? 'stale' : 'unconfirmed',
-      error.message,
-      { cause: error },
-    );
+    throw new JudgmentStop('stale', error.message, { cause: error });
   }
 }
 
@@ -213,10 +208,8 @@ function evaluate(
     requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
   } catch (error) {
     const message = `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`;
-    if (!(error instanceof NoEmergency || error instanceof RefusedEvidence)) {
-      if (unread(error)) throw error;
+    if (unavailable(error) || unread(error))
       throw new JudgmentStop('unconfirmed', message, { cause: error });
-    }
     throw new JudgmentStop(review.seen === undefined ? 'missing' : 'stale', message, {
       cause: error,
     });
@@ -270,7 +263,7 @@ export async function judgeCoverage(
   );
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
-  if (authorization) requireUnexpired(authorization, first.at);
+  if (authorization) coveredBy(() => requireUnexpired(authorization, first.at));
   const { count, needsFixProof } = coveredBy(() => checkPlans(repo, decision, candidate));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');

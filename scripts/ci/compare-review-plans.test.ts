@@ -2,11 +2,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import { compareReviewPlans } from './compare-review-plans.ts';
-import { coveredBy, JudgmentStop } from './review-judgment.ts';
 import { planChange } from './review-plan.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 
@@ -352,112 +351,6 @@ describe('review carry-over', { timeout: 30_000 }, () => {
     expect(result).toEqual({
       eligible: false,
       reason: 'The net target change could not be classified in both contexts',
-    });
-  });
-
-  it.each([
-    'missing context',
-    'different context',
-    'different interval',
-    'no plan',
-    'unavailable context',
-  ])(
-    'tells handoff whether an intervening change with %s needs a recheck or a new decision',
-    (problem) => {
-      const { repo, ancestor, base, head, record, pr, refresh } = fixture();
-      const refreshed = refresh(base);
-      const compare = () =>
-        compareReviewPlans(
-          ['pr', repo, base, refreshed, record, pr, '--reviewed', ancestor, head],
-          {
-            plan: (request) => {
-              if (!request.targetContext) return planChange(request);
-              if (problem === 'unavailable context')
-                throw new Error('Fixture has no prospective tree');
-              if (problem === 'no plan') return undefined;
-              const plan = planChange(request);
-              if (problem === 'missing context') {
-                const { targetContext: _, ...incomplete } = plan;
-                return incomplete;
-              }
-              if (problem === 'different interval') return { ...plan, head: ancestor };
-              return {
-                ...plan,
-                targetContext: {
-                  ...request.targetContext,
-                  prospective: request.targetContext.reviewed,
-                },
-              };
-            },
-          },
-        );
-      let stop: unknown;
-      try {
-        coveredBy(compare);
-      } catch (error) {
-        stop = error;
-      }
-      expect(stop).toBeInstanceOf(JudgmentStop);
-      expect(stop).toMatchObject({
-        kind: 'unconfirmed',
-        message: 'The net target change could not be classified in both contexts',
-      });
-    },
-  );
-
-  it('tells handoff that a coupling check that cannot run needs a recheck', () => {
-    const { repo, dir, ancestor, base, head, record, pr, refresh } = fixture();
-    const refreshed = refresh(base);
-    const plan = (request: Parameters<typeof planChange>[0]) => {
-      const result = planChange(request);
-      if (request.targetContext) vi.stubEnv('TMPDIR', join(dir, 'no-scratch-space'));
-      return result;
-    };
-    const reason = 'The net target change could not be checked against the reviewed paths';
-    try {
-      expect(
-        compareReviewPlans(['carry', repo, ancestor, head, base, refreshed], { plan }),
-      ).toEqual({ eligible: false, reason });
-      vi.unstubAllEnvs();
-      let stop: unknown;
-      try {
-        coveredBy(() =>
-          compareReviewPlans(
-            ['pr', repo, base, refreshed, record, pr, '--reviewed', ancestor, head],
-            { plan },
-          ),
-        );
-      } catch (error) {
-        stop = error;
-      }
-      expect(stop).toBeInstanceOf(JudgmentStop);
-      expect(stop).toMatchObject({ kind: 'unconfirmed', message: reason });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it('tells handoff that an intervening change coupled to the reviewed change needs a new decision', () => {
-    const { repo, git, base, head, write, commit, record, pr } = fixture();
-    git('switch', '--detach', base);
-    write('docs/src/content/docs/reference/other.md', 'other guide\n');
-    const advanced = commit('docs: add another guide');
-    git('switch', '--detach', head);
-    git('merge', '--no-ff', '-m', 'merge target', advanced);
-    const refreshed = git('rev-parse', 'HEAD');
-    let stop: unknown;
-    try {
-      coveredBy(() =>
-        compareReviewPlans(['pr', repo, advanced, refreshed, record, pr, '--reviewed', base, head]),
-      );
-    } catch (error) {
-      stop = error;
-    }
-    expect(stop).toBeInstanceOf(JudgmentStop);
-    expect(stop).toMatchObject({
-      kind: 'stale',
-      message:
-        'The net target change is coupled to the reviewed change: docs/src/content/docs/reference/other.md and docs/src/content/docs/reference/demo.md share the module docs in the reviewed tree',
     });
   });
 
