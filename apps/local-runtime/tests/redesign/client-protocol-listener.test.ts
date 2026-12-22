@@ -115,6 +115,13 @@ const withListener = async <T>(
   return await operation(listener);
 };
 
+const closeOnceStarted = async (
+  starting: Promise<Pick<TlsLocalIpcClientProtocolListener, 'close'>>,
+): Promise<void> => {
+  const listener = await starting;
+  await listener.close();
+};
+
 const clientFor = (
   server: TlsLocalIpcTestListener,
   protocolMajor = 1,
@@ -2075,10 +2082,12 @@ describe('client protocol listener', () => {
 
   it('refuses a response limit too small for the mandatory protocol error envelope', async () => {
     await expect(
-      startTlsLocalIpcTestListener(
-        listenerTestOptions({
-          responseBytes: 1,
-        }),
+      closeOnceStarted(
+        startTlsLocalIpcTestListener(
+          listenerTestOptions({
+            responseBytes: 1,
+          }),
+        ),
       ),
     ).rejects.toThrow(
       'client protocol listener limits must be positive integers and request timeout must exceed maximum wait',
@@ -2207,10 +2216,12 @@ describe('client protocol listener', () => {
 
   it('refuses invalid protocol and limit configuration before binding', async () => {
     await expect(
-      startTlsLocalIpcTestListener(
-        listenerTestOptions({
-          requestBytes: 0,
-        }),
+      closeOnceStarted(
+        startTlsLocalIpcTestListener(
+          listenerTestOptions({
+            requestBytes: 0,
+          }),
+        ),
       ),
     ).rejects.toThrow(
       'client protocol listener limits must be positive integers and request timeout must exceed maximum wait',
@@ -2223,7 +2234,7 @@ describe('client protocol listener', () => {
     ['not an integer', 6000.5],
   ])('refuses a handler deadline %s before binding', async (_case, handlerDeadlineMs) => {
     await expect(
-      startTlsLocalIpcTestListener(listenerTestOptions({ handlerDeadlineMs })),
+      closeOnceStarted(startTlsLocalIpcTestListener(listenerTestOptions({ handlerDeadlineMs }))),
     ).rejects.toThrow(
       'client protocol handler deadline must be an integer above the request timeout',
     );
@@ -2461,11 +2472,13 @@ describe('client protocol listener', () => {
 
   it('refuses a request timeout that cannot cover the negotiated maximum wait', async () => {
     await expect(
-      startTlsLocalIpcTestListener(
-        listenerTestOptions({
-          maximumWaitMs: 1000,
-          requestTimeoutMs: 1000,
-        }),
+      closeOnceStarted(
+        startTlsLocalIpcTestListener(
+          listenerTestOptions({
+            maximumWaitMs: 1000,
+            requestTimeoutMs: 1000,
+          }),
+        ),
       ),
     ).rejects.toThrow(
       'client protocol listener limits must be positive integers and request timeout must exceed maximum wait',
@@ -3335,12 +3348,14 @@ describe('installation-authenticated TLS local IPC listener', () => {
       await chmod(socketDirectory, 0o755);
       const identity = await createTlsListenerIdentity();
       await expect(
-        createTlsLocalIpcClientProtocolListener({
-          ...listenerTestOptions(),
-          socketPath: join(socketDirectory, 'runtime.sock'),
-          socketAccess: 'owner-and-group',
-          secureContext: identity.secureContext,
-        }),
+        closeOnceStarted(
+          createTlsLocalIpcClientProtocolListener({
+            ...listenerTestOptions(),
+            socketPath: join(socketDirectory, 'runtime.sock'),
+            socketAccess: 'owner-and-group',
+            secureContext: identity.secureContext,
+          }),
+        ),
       ).rejects.toEqual(new InsecureLocalIpcDirectory({ path: socketDirectory, mode: '0755' }));
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -3356,11 +3371,13 @@ describe('installation-authenticated TLS local IPC listener', () => {
       expect((await stat(socketDirectory)).mode & 0o777).toBe(0o750);
       const identity = await createTlsListenerIdentity();
       await expect(
-        createTlsLocalIpcClientProtocolListener({
-          ...listenerTestOptions(),
-          socketPath: join(socketDirectory, 'runtime.sock'),
-          secureContext: identity.secureContext,
-        }),
+        closeOnceStarted(
+          createTlsLocalIpcClientProtocolListener({
+            ...listenerTestOptions(),
+            socketPath: join(socketDirectory, 'runtime.sock'),
+            secureContext: identity.secureContext,
+          }),
+        ),
       ).rejects.toEqual(
         new InsecureLocalIpcDirectory({
           path: socketDirectory,
@@ -3730,8 +3747,9 @@ describe('installation-authenticated TLS local IPC listener', () => {
         }
       }
     })();
-    const [, second] = await Promise.all([closing, replacement]);
+    const second = await replacement;
     try {
+      await closing;
       const client = createClientProtocolClient({
         protocolMajor: 1,
         transport: createPinnedLocalIpcClientProtocolTransport({
@@ -4285,12 +4303,14 @@ describe('the connecting account on a system install', () => {
 
   it('refuses to start when it cannot read the account of its own test connection', async () => {
     await expect(
-      startTlsLocalIpcTestListener({
-        ...listenerTestOptions(),
-        peerUidReader: () => {
-          throw new PeerUidUnavailable({ reason: 'fixture' });
-        },
-      }),
+      closeOnceStarted(
+        startTlsLocalIpcTestListener({
+          ...listenerTestOptions(),
+          peerUidReader: () => {
+            throw new PeerUidUnavailable({ reason: 'fixture' });
+          },
+        }),
+      ),
     ).rejects.toEqual(
       new PeerAccountSelfTestFailed({
         reason: 'the listener could not read the connecting account',
@@ -4300,10 +4320,12 @@ describe('the connecting account on a system install', () => {
 
   it('refuses to start when the account check reads a different account for its own connection', async () => {
     await expect(
-      startTlsLocalIpcTestListener({
-        ...listenerTestOptions({ requestTimeoutMs: 200, maximumWaitMs: 50 }),
-        peerUidReader: () => (process.getuid?.() ?? 0) + 1,
-      }),
+      closeOnceStarted(
+        startTlsLocalIpcTestListener({
+          ...listenerTestOptions({ requestTimeoutMs: 200, maximumWaitMs: 50 }),
+          peerUidReader: () => (process.getuid?.() ?? 0) + 1,
+        }),
+      ),
     ).rejects.toEqual(
       new PeerAccountSelfTestFailed({
         reason: 'the listener did not see its own test connection in time',
@@ -4397,6 +4419,14 @@ describe('client protocol listener disconnect and close', () => {
       ),
     ).rejects.toBe(failedCheck);
     await expect(lstat(socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect.poll(openPipes).toBe(pipesBefore);
+  });
+
+  it('leaves nothing open when a listener that a check expects to refuse starts instead', async () => {
+    const pipesBefore = await settledOpenPipes();
+    const listener = await startTlsLocalIpcTestListener(listenerTestOptions());
+    await expect(closeOnceStarted(Promise.resolve(listener))).resolves.toBeUndefined();
+    await expect(lstat(listener.socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect.poll(openPipes).toBe(pipesBefore);
   });
 
