@@ -998,43 +998,88 @@ describe('integration: whether a daemon runs, through root lint', () => {
 
   it.each([
     [
-      'the socket',
+      'looks at the socket itself',
       "import { observeListenerAt } from '@stendar/client-protocol';\nexport const look = observeListenerAt;",
     ],
     [
-      'one run record',
-      "import { leftoverRun } from '@stendar/client-protocol/installation';\nexport const look = leftoverRun;",
+      'takes the daemon lock without the presence check around it',
+      "import { HeldDaemonLock } from '@stendar/client-protocol/installation';\nexport const take = HeldDaemonLock.take;",
     ],
     [
-      'the process table',
-      "import { readProcessStartTime } from '@stendar/client-protocol/installation';\nexport const look = readProcessStartTime;",
+      'reaches the daemon lock through the installation module as a whole',
+      "import * as installation from '@stendar/client-protocol/installation';\nexport const take = installation.HeldDaemonLock.take;",
     ],
     [
-      'the installation module as a whole',
-      "import * as installation from '@stendar/client-protocol/installation';\nexport const look = installation.leftoverRun;",
+      'signals a process ID',
+      "import { signalProcess } from '@stendar/control/resources/process-signal';\nexport const signal = signalProcess;",
     ],
-  ])('rejects a CLI command that decides it from %s alone', (_label, source) => {
+    [
+      'stops a process by its ID',
+      "import { stopProcess } from '@stendar/control/resources/process-signal';\nexport const stop = stopProcess;",
+    ],
+  ])('rejects a CLI command that %s', (_label, source) => {
     const result = lintCliSource('new-command.ts', source);
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain('no-restricted-imports');
   });
 
-  it('rejects a CLI command that replaces the run record without the ledger', () => {
-    const result = lintCliSource(
-      'new-command.ts',
-      "import { writeDaemonRunRecord } from '@stendar/client-protocol/installation';\nexport const write = writeDaemonRunRecord;",
-    );
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain('no-restricted-imports');
+  it.each([
+    [
+      'asks for proof that no daemon runs',
+      "import { NoDaemon } from './daemon-presence.js';\nexport const settle = NoDaemon.onInstallation;",
+    ],
+    [
+      'stops the child that it started',
+      "import { stopChild } from '@stendar/control/resources/process-signal';\nexport const stop = stopChild;",
+    ],
+    [
+      'reads who holds the daemon lock',
+      "import { observeDaemonLock } from '@stendar/client-protocol/installation';\nexport const look = observeDaemonLock;",
+    ],
+  ])('accepts a CLI command that %s', (_label, source) => {
+    const result = lintCliSource('new-command.ts', source);
+    expect(result.output).not.toContain('no-restricted-imports');
   });
 
-  it('accepts a CLI command that settles it from every source', () => {
-    const result = lintCliSource(
-      'new-command.ts',
-      "import { settleDaemon } from './daemon-presence.js';\nexport const settle = settleDaemon;",
+  it('frees the one module that proves it only from the daemon restrictions', () => {
+    const { overrides } = readJsonFile(
+      '.oxlintrc.json',
+      Schema.Struct({
+        overrides: Schema.Array(
+          Schema.Struct({ files: strings, rules: Schema.optional(unknownRecord) }),
+        ),
+      }),
     );
-    expect(result.status, result.output).toBe(0);
-    expect(result.output).not.toContain('no-restricted-imports');
+    const readImportRule = Schema.decodeUnknownSync(
+      Schema.Tuple([
+        Schema.Literal('error'),
+        Schema.Struct({
+          patterns: Schema.Array(Schema.Struct({ importNames: Schema.optional(strings) })),
+        }),
+      ]),
+    );
+    const namesFor = (matches: (files: readonly string[]) => boolean): string[] => {
+      const rule = overrides.findLast(
+        ({ files, rules }) => rules?.['no-restricted-imports'] !== undefined && matches(files),
+      )?.rules?.['no-restricted-imports'];
+      return readImportRule(rule)[1].patterns.flatMap(({ importNames }) => importNames ?? []);
+    };
+    const presence = 'interfaces/cli/src/integration/daemon-presence.ts';
+
+    const everywhere = namesFor((files) =>
+      files.some((file) => file.startsWith('interfaces/cli/src/**')),
+    );
+    const there = namesFor((files) => files.includes(presence));
+
+    expect(everywhere.filter((name) => !there.includes(name)).toSorted()).toEqual([
+      'HeldDaemonLock',
+      'nothingAcceptsAt',
+      'observeListenerAt',
+      'signalProcess',
+      'signalProcessGroup',
+      'stopProcess',
+    ]);
+    expect(there.length).toBeGreaterThan(0);
   });
 });
 

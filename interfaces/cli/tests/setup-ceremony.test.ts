@@ -2528,6 +2528,7 @@ describe('setup and login ceremonies', () => {
     mkdirSync(join(root, 'opt', 'stendar'), { recursive: true });
     const sealed: { readonly args: readonly string[]; readonly key: string }[] = [];
     const systemHost: NonNullable<IntegrationRuntime['systemHost']> = {
+      processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
       superuser: 0,
@@ -4339,6 +4340,7 @@ describe("the agent's own computer profile", () => {
         env: paths.env,
         stdin: secretStdin(''),
         systemHost: {
+          processesOf: () => ({ kind: 'listed', pids: [] }),
           installed: () => true,
           uid: () => 0,
           superuser: 0,

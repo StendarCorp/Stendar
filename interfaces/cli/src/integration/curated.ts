@@ -4,13 +4,6 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
-import type { SomeUnsettled } from './daemon-presence.js';
-import {
-  despiteOption,
-  despiteRequested,
-  startUnsettledWarning,
-  stopUnsettledMessage,
-} from './unsettled-message.js';
 import { daemonLogPath, publicRunState } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
@@ -124,14 +117,13 @@ import {
   startRecordedDaemon,
   stopRecordedDaemon,
   unlockRecordedDaemon,
+  type OccupiedDaemon,
   type StartLockReleaseFailed,
   type StartLockUnavailable,
 } from './daemon-launch.js';
-import {
-  unlockFailedStopped,
-  unlockRecordUnreadable,
-  unlockRunStateUnknown,
-} from './unlock-failure.js';
+import { unlockFailedStopped } from './unlock-failure.js';
+import { occupiedCommandMessage } from './daemon-occupied.js';
+import { UserInstallation } from './daemon-presence.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
 import { describeMountRefusal, hostFactsOf, windowsMountedLocations } from './host-platform.js';
@@ -983,6 +975,21 @@ const unlockFailedRelocked =
 const unlockNotResponding =
   'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
 
+const reportOccupied = (input: {
+  readonly runtime: IntegrationRuntime;
+  readonly occupied: OccupiedDaemon;
+  readonly outcome: string;
+  readonly again: string;
+}): void => {
+  const { runtime } = input;
+  reportCommandFailure(
+    runtime,
+    integrationExitCodes.protocolError,
+    occupiedCommandMessage({ ...input, platform: runtime.platform }),
+    { failureCode: 'daemon_unconfirmed' },
+  );
+};
+
 const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
   const layout = installationLayoutOf(runtime);
   return layout.kind === 'located'
@@ -1730,14 +1737,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         await startSystemDaemon(runtime, unlockSecretFd);
         return;
       }
-      const base = {
-        platform: runtime.platform,
-        env: runtime.env,
-        host: hostFactsOf(runtime),
-        warnUnsettled: (unsettled: SomeUnsettled) => {
-          runtime.stderr.write(`${startUnsettledWarning(unsettled)}\n`);
-        },
-      };
+      const base = { platform: runtime.platform, env: runtime.env, host: hostFactsOf(runtime) };
       const result = await Effect.runPromise(
         startRecordedDaemon(
           locked
@@ -1789,6 +1789,15 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         runtime.stderr.write(`${describeMountRefusal(result.refusal).message}\n`);
         return;
       }
+      if (result.kind === 'occupied') {
+        reportOccupied({
+          runtime,
+          occupied: result.occupied,
+          outcome: 'Stendar started nothing.',
+          again: 'stendar daemon start',
+        });
+        return;
+      }
       if (result.kind === 'running-unlocked') {
         reportCommandFailure(runtime, integrationExitCodes.rejection, runningUnlocked, {
           failureCode: 'running_unlocked',
@@ -1820,19 +1829,13 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   daemon
     .command('unlock')
     .description('Type the unlock passphrase at the terminal to unlock a daemon that runs locked')
-    .addOption(despiteOption())
-    .action(async (options) => {
-      const despite = despiteRequested(options);
+    .action(async () => {
       if (installationProfileOf(runtime) === 'system') {
-        await unlockSystemDaemon(runtime, despite);
+        await unlockSystemDaemon(runtime);
         return;
       }
       const result = await Effect.runPromise(
         unlockRecordedDaemon({
-          despite,
-          warnUnsettled: (unsettled) => {
-            runtime.stderr.write(`${startUnsettledWarning(unsettled)}\n`);
-          },
           platform: runtime.platform,
           env: runtime.env,
           host: hostFactsOf(runtime),
@@ -1869,21 +1872,13 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             failureCode: 'not_responding',
           });
           return;
-        case 'record-unreadable':
-          reportCommandFailure(
+        case 'occupied':
+          reportOccupied({
             runtime,
-            integrationExitCodes.protocolError,
-            unlockRecordUnreadable(result.unsettled),
-            { failureCode: 'record_unreadable' },
-          );
-          return;
-        case 'run-state-unknown':
-          reportCommandFailure(
-            runtime,
-            integrationExitCodes.protocolError,
-            unlockRunStateUnknown(result.detail, result.unsettled),
-            { failureCode: 'run_state_unknown' },
-          );
+            occupied: result.occupied,
+            outcome: 'Nothing was unlocked.',
+            again: 'stendar daemon unlock',
+          });
           return;
         case 'unlock-failed':
           reportResult(runtime, integrationExitCodes.rejection, result);
@@ -1902,54 +1897,46 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           return result satisfies never;
       }
     });
-  daemon
-    .command('stop')
-    .addOption(despiteOption())
-    .action(async (options) => {
-      const layout = installationLayoutOf(runtime);
-      if (layout.kind === 'located' && layout.profile === 'system') {
-        const refused = await refusedSystemCommand(runtime, 'daemon stop');
-        if (!refused) await runSystemDaemonStop(runtime, despiteRequested(options));
-        return;
-      }
-      if (layout.kind !== 'located') {
-        reportInvalidInstallationPaths(runtime, layout);
-        return;
-      }
-      const host = hostFactsOf(runtime);
-      const result = await Effect.runPromise(
-        stopRecordedDaemon({
-          place: layout,
-          despite: despiteRequested(options),
-          dependencies: {
-            bootIdentity: host.bootIdentity,
-            readStartTimeTicks: host.processStartTime,
-          },
-        }),
-      );
-      if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
-        reportStartLockFailure(runtime, result);
-        return;
-      }
-      if (result.kind === 'unsettled') {
-        reportCommandFailure(
-          runtime,
-          integrationExitCodes.protocolError,
-          stopUnsettledMessage(result),
-          { failureCode: 'run_state_unknown' },
-        );
-        return;
-      }
-      reportResult(
+  daemon.command('stop').action(async () => {
+    const layout = installationLayoutOf(runtime);
+    if (layout.kind !== 'located') {
+      reportInvalidInstallationPaths(runtime, layout);
+      return;
+    }
+    const installation = UserInstallation.of(layout);
+    if (installation === undefined) {
+      const refused = await refusedSystemCommand(runtime, 'daemon stop');
+      if (!refused) await runSystemDaemonStop(runtime);
+      return;
+    }
+    const result = await Effect.runPromise(
+      stopRecordedDaemon({ installation, host: hostFactsOf(runtime) }),
+    );
+    if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
+      reportStartLockFailure(runtime, result);
+      return;
+    }
+    if (result.kind === 'occupied') {
+      reportOccupied({
         runtime,
-        result.kind === 'stopped' || result.kind === 'not-running'
-          ? integrationExitCodes.success
-          : result.kind === 'unavailable'
-            ? integrationExitCodes.protocolError
-            : integrationExitCodes.rejection,
-        result,
-      );
-    });
+        occupied: result.occupied,
+        outcome: result.signalled
+          ? 'Stendar sent the stop signal to the daemon it started, and that daemon has exited.'
+          : 'Stendar sent no signal.',
+        again: 'stendar daemon stop',
+      });
+      return;
+    }
+    reportResult(
+      runtime,
+      result.kind === 'stopped' || result.kind === 'not-running'
+        ? integrationExitCodes.success
+        : result.kind === 'unavailable'
+          ? integrationExitCodes.protocolError
+          : integrationExitCodes.rejection,
+      result,
+    );
+  });
   daemon.command('status').action(async () => {
     if (installationProfileOf(runtime) === 'system') {
       await reportSystemDaemonStatus(runtime);
@@ -1963,7 +1950,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     });
     reportResult(
       runtime,
-      report.kind === 'unknown' ? integrationExitCodes.protocolError : integrationExitCodes.success,
+      report.kind === 'unknown' || report.runState === 'record_unreadable'
+        ? integrationExitCodes.protocolError
+        : integrationExitCodes.success,
       { kind: 'daemon-status', ...publicRunState(report), bootIdentity: report.bootIdentity },
     );
     if (report.kind === 'runs' && report.runState === 'locked') {

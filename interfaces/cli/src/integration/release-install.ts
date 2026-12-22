@@ -17,8 +17,8 @@ import path from 'node:path';
 import {
   installationHoldsState,
   readSetupReleaseRecord,
+  type DaemonLockHolders,
   resolveRunningInstallationLayout,
-  type DaemonRunHost,
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
@@ -38,20 +38,14 @@ import {
 } from './child-env.js';
 import { reportResult } from './curated-support.js';
 import {
-  acceptUnsettled,
-  despiteOptions,
-  detailsOf,
-  findingsOf,
-  settleDaemon,
-  spendGround,
-  type AcceptedUnsettled,
-  type DaemonPlace,
-  type NoDaemon,
-  type ObserveListener,
-  type SomeUnsettled,
-  type Unsettled,
+  NoDaemon,
+  UserInstallation,
+  type InstallationPresence,
+  type OccupiedInstallation,
+  type OccupiedService,
+  type ServicePresence,
 } from './daemon-presence.js';
-import { despiteOption, despiteRequested } from './unsettled-message.js';
+import { explainOccupied } from './daemon-occupied.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import { errnoCodeOf } from './errno.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
@@ -216,42 +210,51 @@ interface UnavailableStartLock {
 
 export type ReportedOccupant =
   | { readonly reason: 'daemon-running'; readonly pid: number }
-  | { readonly reason: 'daemon-starting' }
-  | { readonly reason: 'daemon-record-unreadable' | 'socket-in-use'; readonly path: string }
-  | { readonly reason: 'daemon-unsettled'; readonly findings: readonly string[] }
+  | { readonly reason: 'daemon-starting' | 'processes-hidden' }
+  | { readonly reason: 'daemon-lock-unreadable' | 'socket-in-use'; readonly path: string }
+  | {
+      readonly reason: 'daemon-lock-held';
+      readonly path: string;
+      readonly holders: DaemonLockHolders;
+    }
+  | { readonly reason: 'service-unsettled'; readonly state: string }
+  | { readonly reason: 'account-processes'; readonly processes: readonly number[] }
   | UnavailableStartLock;
 
-type UnsettledOccupant = Extract<
-  ReportedOccupant,
-  { readonly reason: 'daemon-record-unreadable' | 'socket-in-use' | 'daemon-unsettled' }
->;
-
 export type DaemonOccupant =
-  | Exclude<ReportedOccupant, UnavailableStartLock | UnsettledOccupant>
-  | (UnsettledOccupant & { readonly unsettled: SomeUnsettled })
-  | (UnavailableStartLock & { readonly entry: LockEntryPresence });
+  | OccupiedInstallation
+  | OccupiedService
+  | { readonly kind: 'daemon-starting' }
+  | (Omit<UnavailableStartLock, 'reason'> & {
+      readonly kind: 'start-lock-unavailable';
+      readonly entry: LockEntryPresence;
+    });
 
 export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => {
-  switch (occupant.reason) {
-    case 'start-lock-unavailable':
-      return { reason: occupant.reason, path: occupant.path, detail: occupant.detail };
-    case 'daemon-record-unreadable':
-    case 'socket-in-use':
-      return { reason: occupant.reason, path: occupant.path };
-    case 'daemon-unsettled':
-      return { reason: occupant.reason, findings: occupant.findings };
-    case 'daemon-running':
+  switch (occupant.kind) {
+    case 'runs':
+      return { reason: 'daemon-running', pid: occupant.run.pid };
+    case 'lock-held':
+      return { reason: 'daemon-lock-held', path: occupant.path, holders: occupant.holders };
+    case 'lock-unreadable':
+      return { reason: 'daemon-lock-unreadable', path: occupant.path };
+    case 'socket-answers':
+      return { reason: 'socket-in-use', path: occupant.path };
+    case 'service-unsettled':
+      return { reason: occupant.kind, state: occupant.state };
+    case 'account-processes':
+      return { reason: occupant.kind, processes: occupant.processes };
     case 'daemon-starting':
-      return occupant;
+    case 'processes-hidden':
+      return { reason: occupant.kind };
+    case 'start-lock-unavailable':
+      return { reason: occupant.kind, path: occupant.path, detail: occupant.detail };
   }
 };
 
-export interface DaemonScope extends DaemonPlace {
-  readonly host: DaemonRunHost;
-  readonly command: 'install' | 'uninstall';
-  readonly despite: readonly string[];
-  readonly observeListener?: ObserveListener;
-  readonly alsoUnsettled?: readonly Unsettled[];
+export interface DaemonScope {
+  readonly stateDirectory: string;
+  readonly settle: () => Promise<InstallationPresence | ServicePresence>;
 }
 
 export type ReleaseChangeOutcome<T> =
@@ -264,46 +267,6 @@ export type UnusableLock = {
   readonly detail: string;
 };
 
-const occupantOf = (unsettled: SomeUnsettled): DaemonOccupant => {
-  for (const item of unsettled) {
-    if (item.what === 'process' && item.evidence === 'there') {
-      return { reason: 'daemon-running', pid: item.run.pid };
-    }
-  }
-  const [first, ...others] = unsettled;
-  if (others.length === 0 && first.what === 'record') {
-    return { reason: 'daemon-record-unreadable', path: first.path, unsettled };
-  }
-  if (others.length === 0 && first.what === 'socket' && first.evidence === 'answers') {
-    return { reason: 'socket-in-use', path: first.path, unsettled };
-  }
-  return { reason: 'daemon-unsettled', findings: findingsOf(unsettled), unsettled };
-};
-
-type QuietDaemon =
-  | { readonly kind: 'quiet'; readonly ground: NoDaemon | AcceptedUnsettled }
-  | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
-
-const quietDaemon = async (lock: HeldProcessLock, daemon: DaemonScope): Promise<QuietDaemon> => {
-  const { despite, command } = daemon;
-  const presence = await settleDaemon({
-    lock,
-    place: daemon,
-    host: daemon.host,
-    observeListener: daemon.observeListener,
-    ...(daemon.alsoUnsettled === undefined ? {} : { alsoUnsettled: daemon.alsoUnsettled }),
-  });
-  if (presence.kind === 'absent') return { kind: 'quiet', ground: presence.proof };
-  if (presence.kind === 'runs') {
-    return { kind: 'occupied', occupant: { reason: 'daemon-running', pid: presence.run.pid } };
-  }
-  const { unsettled } = presence;
-  const occupant = occupantOf(unsettled);
-  if (occupant.reason === 'daemon-running') return { kind: 'occupied', occupant };
-  const ground = acceptUnsettled({ lock, place: daemon, unsettled, despite, command });
-  return ground === undefined ? { kind: 'occupied', occupant } : { kind: 'quiet', ground };
-};
-
 type StateSetAside =
   | { readonly kind: 'moved' }
   | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
@@ -313,9 +276,9 @@ const untakenStartLock = (
   startLockPath: string,
 ): DaemonOccupant =>
   attempt.kind === 'busy'
-    ? { reason: 'daemon-starting' }
+    ? { kind: 'daemon-starting' }
     : {
-        reason: 'start-lock-unavailable',
+        kind: 'start-lock-unavailable',
         path: startLockPath,
         detail: attempt.detail,
         entry: attempt.entry,
@@ -326,6 +289,8 @@ export class ReleaseChange {
   readonly #layout: ReleaseLayout;
   readonly #made: ReadonlySet<string>;
   readonly #daemon: DaemonScope;
+  readonly #proof: NoDaemon;
+  #proofAfterMove: NoDaemon | undefined;
   readonly #retaken: HeldProcessLock[] = [];
   #stateMoved = false;
   #open = true;
@@ -335,10 +300,10 @@ export class ReleaseChange {
     readonly layout: ReleaseLayout;
     readonly made: ReadonlySet<string>;
     readonly daemon: DaemonScope;
-    readonly daemonLock: HeldProcessLock;
-    readonly ground: NoDaemon | AcceptedUnsettled;
+    readonly proof: NoDaemon;
   }) {
-    spendGround(input.daemonLock, input.ground, input.daemon);
+    input.proof.requireHeld();
+    this.#proof = input.proof;
     this.#lock = input.lock;
     this.#layout = input.layout;
     this.#made = input.made;
@@ -380,23 +345,23 @@ export class ReleaseChange {
       removeMadeDirectories();
       return { kind: 'occupied', occupant: untakenStartLock(startLock, startLockPath) };
     }
-    const daemonLock = startLock.kind === 'held' ? startLock.lock : input.lock;
     let change: ReleaseChange | undefined;
     try {
-      const found = await quietDaemon(daemonLock, daemon);
-      if (found.kind === 'occupied') return found;
+      const found = await daemon.settle();
+      if (found.kind !== 'absent') return { kind: 'occupied', occupant: found };
       change = new ReleaseChange({
         lock: input.lock,
         layout: input.layout,
         made: new Set(madeDirectories),
         daemon,
-        daemonLock,
-        ground: found.ground,
+        proof: found.proof,
       });
       return { kind: 'changed', value: await work(change) };
     } finally {
       if (change !== undefined) {
         change.#open = false;
+        change.#proofAfterMove?.release();
+        change.#proof.release();
         for (const retaken of change.#retaken) {
           const released = await retaken.release();
           if (released.kind === 'failed') warnUnreleased(released.detail);
@@ -420,7 +385,7 @@ export class ReleaseChange {
     if (path.resolve(move.from) !== path.resolve(stateDirectory)) {
       throw new TypeError(`${move.from} is not the state directory ${stateDirectory}`);
     }
-    renameSync(move.from, move.to);
+    this.#proof.moveInstallation(move);
     this.#stateMoved = true;
     onMoved();
     rmSync(composedDaemonStartLockPath(move.to), { force: true });
@@ -432,9 +397,9 @@ export class ReleaseChange {
       };
     }
     this.#retaken.push(attempt.lock);
-    const found = await quietDaemon(attempt.lock, this.#daemon);
-    if (found.kind === 'occupied') return found;
-    spendGround(attempt.lock, found.ground, this.#daemon);
+    const found = await this.#daemon.settle();
+    if (found.kind !== 'absent') return { kind: 'occupied', occupant: found };
+    this.#proofAfterMove = found.proof;
     return { kind: 'moved' };
   }
 
@@ -446,6 +411,8 @@ export class ReleaseChange {
   requireOpen(): void {
     if (!this.#open) throw new TypeError(`the release change in ${this.#layout.data} ended`);
     this.#lock.requireFor(this.#layout.lock);
+    this.#proof.requireHeld();
+    this.#proofAfterMove?.requireHeld();
   }
 }
 
@@ -728,7 +695,8 @@ type UninstallRefusal =
   | { readonly reason: 'in-progress'; readonly path: string }
   | UnusableLock
   | ReportedOccupant
-  | { readonly reason: 'data-inside-program'; readonly path: string };
+  | { readonly reason: 'data-inside-program'; readonly path: string }
+  | { readonly reason: 'system-installation' };
 
 type CommandRefusal =
   | ({
@@ -813,9 +781,25 @@ const underInstallLock = async (
   }
 };
 
+const systemInstallationSteps = {
+  install: 'Run sudo stendar install --system from the unpacked release to replace its release.',
+  uninstall: 'Run sudo stendar uninstall --system to remove it.',
+};
+
+const refuseOnSystemInstallation = (
+  runtime: IntegrationRuntime,
+  command: 'install' | 'uninstall',
+): void => {
+  refuse(
+    runtime,
+    { kind: `${command}-refused`, reason: 'system-installation' },
+    `This computer runs Stendar as a system service, and every stendar command here uses it. ${systemInstallationSteps[command]}`,
+  );
+};
+
 const install = async (
   runtime: IntegrationRuntime,
-  options: { readonly setAsideOldData: boolean; readonly despite: readonly string[] },
+  options: { readonly setAsideOldData: boolean },
 ): Promise<void> => {
   const release = unpackedRelease(releaseSourceOf(runtime));
   if (release.kind !== 'release') {
@@ -849,23 +833,20 @@ const install = async (
     invalidInstallationPaths(runtime, 'install');
     return;
   }
-  if (installation.profile === 'system') {
-    refuse(
-      runtime,
-      { kind: 'install-refused', reason: 'system-installation' },
-      'This computer runs Stendar as a system service, and every stendar command here uses it. Run sudo stendar install --system from the unpacked release to replace its release.',
-    );
+  const daemon = daemonScopeOf(runtime, installation);
+  if (daemon === undefined) {
+    refuseOnSystemInstallation(runtime, 'install');
     return;
   }
   await underInstallLock(runtime, 'install', layout, (lock) =>
     installUnderLock(runtime, lock, {
+      daemon,
       releaseRoot,
       version,
       beta,
       layout,
       installation,
       setAsideOldData: options.setAsideOldData,
-      despite: options.despite,
     }),
   );
 };
@@ -1077,6 +1058,7 @@ const moveAside = async (
             again: 'stendar install --set-aside-old-data',
             nothing: 'moved the old data aside but changed no program file',
             advice: ownAccountAdvice,
+            platform: runtime.platform,
           }),
           setAside: [...done],
         };
@@ -1135,14 +1117,16 @@ const secretFileNote = (
 
 const daemonScopeOf = (
   runtime: IntegrationRuntime,
-  installation: LocatedInstallation,
-  going: Pick<DaemonScope, 'command' | 'despite'>,
-): DaemonScope => ({
-  ...going,
-  stateDirectory: installation.stateDirectory,
-  socketPath: installation.socketPath,
-  host: hostFactsOf(runtime),
-});
+  layout: LocatedInstallation,
+): DaemonScope | undefined => {
+  const installation = UserInstallation.of(layout);
+  return installation === undefined
+    ? undefined
+    : {
+        stateDirectory: layout.stateDirectory,
+        settle: () => NoDaemon.onInstallation({ installation, host: hostFactsOf(runtime) }),
+      };
+};
 
 export const warnOn =
   (runtime: IntegrationRuntime) =>
@@ -1151,12 +1135,9 @@ export const warnOn =
   };
 
 export interface OccupantAdvice {
-  readonly daemon: string;
-  readonly stopDaemon: (pid: number) => string;
   readonly starter: string;
   readonly afterStart: string;
   readonly stopAny: string;
-  readonly stopSocket: string;
   readonly startLockRefuses: string;
 }
 
@@ -1171,23 +1152,25 @@ export const occupiedMessage = (
       | 'removed nothing'
       | 'moved the old data aside but changed no program file';
     readonly advice: OccupantAdvice;
+    readonly platform: NodeJS.Platform;
   },
 ): string => {
   const { state, nothing, advice } = input;
   const again = `run ${input.again} again`;
-  const goOn = (unsettled: SomeUnsettled): string =>
-    ` To go on anyway, run ${input.again} ${despiteOptions(unsettled)}.`;
-  switch (occupant.reason) {
-    case 'daemon-running':
-      return `${advice.daemon}, process ${String(occupant.pid)}, runs on the state in ${state}, so Stendar ${nothing}. ${advice.stopDaemon(occupant.pid)}, then ${again}.`;
+  switch (occupant.kind) {
+    case 'runs':
+      return `The daemon, process ${String(occupant.run.pid)}, runs on the state in ${state}, so Stendar ${nothing}. Stop it with stendar daemon stop, then ${again}.`;
     case 'daemon-starting':
       return `${advice.starter} is starting a daemon on the state in ${state}, so Stendar ${nothing}. ${advice.afterStart}, then ${again}.`;
-    case 'daemon-record-unreadable':
-      return `${occupant.path} could not be read, so Stendar cannot tell whether a daemon still runs on the state in ${state}, and it ${nothing}. ${advice.stopAny}, remove that file, then ${again}.${goOn(occupant.unsettled)}`;
-    case 'socket-in-use':
-      return `A process answers on the Stendar socket ${occupant.path}, so a daemon may still use the state in ${state}, and Stendar ${nothing}. ${advice.stopSocket}, then ${again}.${goOn(occupant.unsettled)}`;
-    case 'daemon-unsettled':
-      return `Stendar cannot tell whether a daemon still runs on the state in ${state} (${detailsOf(occupant.unsettled)}), so it ${nothing}. ${advice.stopAny}, then ${again}.${goOn(occupant.unsettled)}`;
+    case 'lock-held':
+    case 'lock-unreadable':
+    case 'socket-answers':
+    case 'service-unsettled':
+    case 'account-processes':
+    case 'processes-hidden': {
+      const { found, step } = explainOccupied(occupant, input.platform);
+      return `A daemon may still use the state in ${state}, so Stendar ${nothing}: ${found}. ${step}, then ${again}.`;
+    }
     case 'start-lock-unavailable':
       return `Stendar could not take the daemon start lock ${occupant.path} (${occupant.detail}), so it cannot tell whether a daemon starts on the state in ${state}, and it ${nothing}. ${advice.stopAny}, ${damagedLockRepair(
         { lock: occupant.path, entry: occupant.entry, holder: daemonStartLockHolder },
@@ -1196,12 +1179,9 @@ export const occupiedMessage = (
 };
 
 const ownAccountAdvice: OccupantAdvice = {
-  daemon: 'The daemon',
-  stopDaemon: () => 'Stop it with stendar daemon stop',
   starter: 'A stendar daemon start',
   afterStart: 'When it finishes, stop the daemon with stendar daemon stop',
   stopAny: 'Stop any running daemon with stendar daemon stop',
-  stopSocket: 'Stop it with stendar daemon stop',
   startLockRefuses: daemonStartLockRefuses,
 };
 
@@ -1219,11 +1199,11 @@ const installUnderLock = async (
     readonly beta: number;
     readonly layout: ReleaseLayout;
     readonly installation: LocatedInstallation;
+    readonly daemon: DaemonScope;
     readonly setAsideOldData: boolean;
-    readonly despite: readonly string[];
   },
 ): Promise<void> => {
-  const { releaseRoot, version, beta, layout, installation } = input;
+  const { releaseRoot, version, beta, layout, installation, daemon } = input;
   const installed = installedVersion(layout);
   const unexpected =
     installed.kind === 'unexpected'
@@ -1291,7 +1271,7 @@ const installUnderLock = async (
     {
       lock,
       layout,
-      daemon: daemonScopeOf(runtime, installation, { command: 'install', despite: input.despite }),
+      daemon,
       advice: ownAccountAdvice,
       warn: warnOn(runtime),
     },
@@ -1321,6 +1301,7 @@ const installUnderLock = async (
         again: freshStart ? 'stendar install --set-aside-old-data' : 'stendar install',
         nothing: freshStart ? 'moved nothing' : 'changed nothing',
         advice: ownAccountAdvice,
+        platform: runtime.platform,
       }),
     );
     return;
@@ -1395,10 +1376,7 @@ export const removeInstalled = (change: ReleaseChange, entry: string): void => {
   rmSync(entry, { recursive: true, force: true });
 };
 
-const uninstall = async (
-  runtime: IntegrationRuntime,
-  despite: readonly string[],
-): Promise<void> => {
+const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
   const installation = resolveRunningInstallationLayout({
     build: 'release',
     platform: runtime.platform,
@@ -1412,8 +1390,13 @@ const uninstall = async (
     invalidInstallationPaths(runtime, 'uninstall');
     return;
   }
+  const daemon = daemonScopeOf(runtime, installation);
+  if (daemon === undefined) {
+    refuseOnSystemInstallation(runtime, 'uninstall');
+    return;
+  }
   await underInstallLock(runtime, 'uninstall', layout, (lock) =>
-    uninstallUnderLock(runtime, lock, layout, installation, despite),
+    uninstallUnderLock(runtime, lock, layout, installation, daemon),
   );
 };
 
@@ -1422,7 +1405,7 @@ const uninstallUnderLock = async (
   lock: HeldProcessLock,
   layout: ReleaseLayout,
   installation: LocatedInstallation,
-  despite: readonly string[],
+  daemon: DaemonScope,
 ): Promise<void> => {
   const retainedData = retainedDataRefusal(layout, installation, runtime.env, 'uninstall');
   if (retainedData !== undefined) {
@@ -1440,7 +1423,7 @@ const uninstallUnderLock = async (
     {
       lock,
       layout,
-      daemon: daemonScopeOf(runtime, installation, { command: 'uninstall', despite }),
+      daemon,
       advice: ownAccountAdvice,
       warn: warnOn(runtime),
     },
@@ -1473,6 +1456,7 @@ const uninstallUnderLock = async (
         again: 'stendar uninstall',
         nothing: 'removed nothing',
         advice: ownAccountAdvice,
+        platform: runtime.platform,
       }),
     );
     return;
@@ -1515,8 +1499,8 @@ const runReleaseCommand = async (
 };
 
 export interface SystemReleaseCommands {
-  readonly install: (runtime: IntegrationRuntime, despite: readonly string[]) => Promise<void>;
-  readonly uninstall: (runtime: IntegrationRuntime, despite: readonly string[]) => Promise<void>;
+  readonly install: (runtime: IntegrationRuntime) => Promise<void>;
+  readonly uninstall: (runtime: IntegrationRuntime) => Promise<void>;
 }
 
 const flagRequested = (options: unknown, name: 'system' | 'setAsideOldData'): boolean =>
@@ -1537,34 +1521,25 @@ export const registerReleaseCommands = (
         'Move the old state and config directories aside, then install fresh',
       ).conflicts('system'),
     )
-    .addOption(despiteOption())
     .action(async (options: unknown) => {
-      const despite = despiteRequested(options);
       await runReleaseCommand(
         runtime,
         'install',
         flagRequested(options, 'system')
-          ? (current) => system.install(current, despite)
+          ? system.install
           : (current) =>
-              install(current, {
-                setAsideOldData: flagRequested(options, 'setAsideOldData'),
-                despite,
-              }),
+              install(current, { setAsideOldData: flagRequested(options, 'setAsideOldData') }),
       );
     });
   program
     .command('uninstall')
     .description('Remove the installed program and keep state and config')
     .option('--system', 'Remove the system service install, as root')
-    .addOption(despiteOption())
     .action(async (options: unknown) => {
-      const despite = despiteRequested(options);
       await runReleaseCommand(
         runtime,
         'uninstall',
-        flagRequested(options, 'system')
-          ? (current) => system.uninstall(current, despite)
-          : (current) => uninstall(current, despite),
+        flagRequested(options, 'system') ? system.uninstall : uninstall,
       );
     });
 };

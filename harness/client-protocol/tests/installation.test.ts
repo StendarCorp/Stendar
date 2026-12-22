@@ -50,14 +50,8 @@ import {
   writeSetupReleaseRecord,
   type DaemonEndpointObservation,
   type DaemonRunEnd,
-  daemonLeftoversPath,
-  readDaemonRunHistory,
-  writeDaemonLeftovers,
-  type DaemonRunHistory,
-  type LaunchedDaemonRunRecord,
   type DaemonRunHost,
   type DaemonRunRecord,
-  type HostBootIdentity,
   type RecordedStartFailureReason,
   type UnlaunchedDaemonRunRecord,
   type ReadDaemonRunRecord,
@@ -644,10 +638,13 @@ describe('installation custody record', () => {
   });
 });
 
-const onlyLatest = (latest: ReadDaemonRunRecord): DaemonRunHistory => ({
-  latest,
-  leftovers: { kind: 'absent' },
-});
+const freeLock = { kind: 'free' } as const;
+const heldLock = { kind: 'held', path: '/state/occupancy.sqlite' } as const;
+const unreadableLock = {
+  kind: 'unreadable',
+  path: '/state/occupancy.sqlite',
+  detail: 'file is not a database',
+} as const;
 
 describe('daemon run state', () => {
   it('reports a live daemon as running whatever the run record says', () => {
@@ -667,7 +664,8 @@ describe('daemon run state', () => {
       (record) =>
         publicRunState(
           reportDaemonRun({
-            history: onlyLatest(record),
+            record,
+            lock: freeLock,
             endpoint: { kind: 'responding' },
             host: restartedHost,
             runtimeLocked: () => true,
@@ -703,7 +701,8 @@ describe('daemon run state', () => {
     expect(
       publicRunState(
         reportDaemonRun({
-          history: onlyLatest(record),
+          record,
+          lock: freeLock,
           endpoint: { kind: 'absent' },
           host: sameBoot,
           runtimeLocked: () => true,
@@ -713,7 +712,8 @@ describe('daemon run state', () => {
     expect(
       publicRunState(
         reportDaemonRun({
-          history: onlyLatest(record),
+          record,
+          lock: freeLock,
           endpoint: { kind: 'absent' },
           host: laterBoot,
           runtimeLocked: () => true,
@@ -735,7 +735,8 @@ describe('daemon run state', () => {
     const stateOf = (host: DaemonRunHost, locked: boolean) =>
       publicRunState(
         reportDaemonRun({
-          history: onlyLatest(record),
+          record,
+          lock: freeLock,
           endpoint: { kind: 'absent' },
           host,
           runtimeLocked: () => locked,
@@ -747,150 +748,87 @@ describe('daemon run state', () => {
     expect(stateOf(recordedProcessGone, true)).toBe('exited_unexpectedly');
   });
 
-  it('says that no daemon runs only when nothing listens and the recorded process is confirmed gone, whatever the run record says', () => {
-    const ends: readonly DaemonRunEnd[] = [
-      { kind: 'started' },
-      { kind: 'stopped' },
-      { kind: 'failed_to_start', reason: 'untyped' },
-    ];
-    const lookups = [
-      { process: 'gone', pid: recordedPid, startTime: () => undefined },
-      { process: 'gone', pid: process.pid, startTime: () => '101' },
-      { process: 'there', pid: process.pid, startTime: () => '100' },
-      { process: 'unsettled', pid: process.pid, startTime: () => undefined },
-      {
-        process: 'unsettled',
-        pid: process.pid,
-        startTime: () => {
-          throw new Error('the process entry could not be read');
-        },
-      },
+  it('takes a held lock with its marker as a locked daemon, also when the run record names no process', () => {
+    const stateOf = (record: ReadDaemonRunRecord, locked: boolean) =>
+      publicRunState(
+        reportDaemonRun({
+          record,
+          lock: heldLock,
+          endpoint: { kind: 'absent' },
+          host: { bootIdentity: () => ({ kind: 'unknown' }), processStartTime: () => undefined },
+          runtimeLocked: () => locked,
+        }),
+      );
+
+    for (const record of [{ kind: 'absent' }, { kind: 'unreadable' }] as const) {
+      expect(stateOf(record, true)).toEqual({ runState: 'locked' });
+      expect(stateOf(record, false)).toEqual({
+        runState: 'unknown',
+        runStateDetail: matching.stringContaining(heldLock.path),
+      });
+    }
+  });
+
+  it('says that no daemon runs only when nothing listens, nobody holds the lock and the recorded process is not there', () => {
+    const records: readonly {
+      readonly process: 'there' | 'not-there';
+      readonly record: ReadDaemonRunRecord;
+      readonly startTime: () => string | undefined;
+    }[] = [
+      { process: 'not-there', record: { kind: 'absent' }, startTime: () => '100' },
+      { process: 'not-there', record: { kind: 'unreadable' }, startTime: () => '100' },
+      ...(
+        [
+          { kind: 'started' },
+          { kind: 'stopped' },
+          { kind: 'failed_to_start', reason: 'untyped' },
+        ] as const
+      ).flatMap((end) => {
+        const record: ReadDaemonRunRecord = { kind: 'present', record: recordedRun(end) };
+        return [
+          { process: 'there' as const, record, startTime: (): string => '100' },
+          { process: 'not-there' as const, record, startTime: () => '101' },
+          { process: 'not-there' as const, record, startTime: (): undefined => undefined },
+          {
+            process: 'not-there' as const,
+            record,
+            startTime: (): undefined => {
+              throw new Error('the process entry could not be read');
+            },
+          },
+        ];
+      }),
     ];
     const endpoints: readonly DaemonEndpointObservation[] = [
       { kind: 'absent' },
       { kind: 'unknown', detail: 'no answer' },
     ];
-    const boots: readonly HostBootIdentity[] = [
-      { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' },
-      { kind: 'unknown' },
-    ];
 
-    const cases = ends.flatMap((end) =>
-      lookups.flatMap((lookup) =>
-        endpoints.flatMap((endpoint) =>
-          boots.map((boot) => ({
-            end: end.kind,
-            process: lookup.process,
-            endpoint: endpoint.kind,
-            boot: boot.kind,
-            saysNoDaemonRuns:
-              reportDaemonRun({
-                history: onlyLatest({
-                  kind: 'present',
-                  record: { ...recordedRun(end), pid: lookup.pid },
-                }),
-                endpoint,
-                host: { bootIdentity: () => boot, processStartTime: lookup.startTime },
-                runtimeLocked: () => false,
-              }).kind === 'does-not-run',
-          })),
-        ),
+    const cases = records.flatMap(({ process: found, record, startTime }) =>
+      endpoints.flatMap((endpoint) =>
+        [freeLock, heldLock, unreadableLock].map((lock) => ({
+          process: found,
+          endpoint: endpoint.kind,
+          lock: lock.kind,
+          kind: reportDaemonRun({
+            record,
+            lock,
+            endpoint,
+            host: {
+              bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }),
+              processStartTime: startTime,
+            },
+            runtimeLocked: () => false,
+          }).kind,
+        })),
       ),
     );
 
-    expect(cases).toEqual(
-      cases.map((one) => ({
-        ...one,
-        saysNoDaemonRuns: one.process === 'gone' && one.endpoint === 'absent',
-      })),
-    );
-  });
-});
-
-describe('the processes that an earlier start could not check', () => {
-  const launched = (pid: number): LaunchedDaemonRunRecord => {
-    const run = recordedRun({ kind: 'started' });
-    if (!('pid' in run)) throw new Error('the fixture run has no process');
-    return { ...run, pid };
-  };
-  const choice = {
-    at: '2026-10-26T12:00:00.000Z',
-    command: 'stop',
-    despite: 'process:4711',
-  } as const;
-  const stateGiven = (leftovers: DaemonRunHistory['leftovers']) =>
-    reportDaemonRun({
-      history: {
-        latest: { kind: 'present', record: recordedRun({ kind: 'stopped' }) },
-        leftovers,
-      },
-      endpoint: { kind: 'absent' },
-      host: {
-        bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }),
-        processStartTime: () => undefined,
-      },
-      runtimeLocked: () => false,
-    }).kind;
-
-  it('keep the run state unknown until they are gone, and while their list cannot be read', () => {
-    const listing = (pid: number): DaemonRunHistory['leftovers'] => ({
-      kind: 'present',
-      leftovers: { version: 'daemon-unsettled.v1', runs: [launched(pid)], choices: [] },
-    });
-
-    expect(stateGiven(listing(process.pid))).toBe('unknown');
-    expect(stateGiven({ kind: 'unreadable' })).toBe('unknown');
-    expect(stateGiven(listing(recordedPid))).toBe('does-not-run');
-    expect(stateGiven({ kind: 'absent' })).toBe('does-not-run');
-  });
-
-  it('read back as written, with the newest 50 choices, in a file only the owner can read', async () => {
-    const stateDirectory = await temporaryDirectory();
-    const choices = Array.from({ length: 60 }, (_, index) => ({
-      ...choice,
-      despite: `process:${String(index + 1)}`,
-    }));
-
-    writeDaemonLeftovers(stateDirectory, { runs: [launched(4711)], choices });
-
-    expect(readDaemonRunHistory(stateDirectory)).toEqual({
-      latest: { kind: 'absent' },
-      leftovers: {
-        kind: 'present',
-        leftovers: {
-          version: 'daemon-unsettled.v1',
-          runs: [launched(4711)],
-          choices: choices.slice(10),
-        },
-      },
-    });
-    expect((await stat(daemonLeftoversPath(stateDirectory))).mode & 0o777).toBe(0o600);
-  });
-
-  it.each([
-    ['text that is not JSON', '{'],
-    ['another version', { version: 'daemon-unsettled.v2', runs: [], choices: [] }],
-    ['an unknown field', { version: 'daemon-unsettled.v1', runs: [], choices: [], more: 1 }],
-    [
-      'a run without a process',
-      {
-        version: 'daemon-unsettled.v1',
-        runs: [unlaunchedRun('release_files_missing')],
-        choices: [],
-      },
-    ],
-    [
-      'a choice for a command that has none',
-      { version: 'daemon-unsettled.v1', runs: [], choices: [{ ...choice, command: 'start' }] },
-    ],
-  ])('count as unreadable when their list holds %s', async (_label, contents) => {
-    const stateDirectory = await temporaryDirectory();
-    await writeFile(
-      daemonLeftoversPath(stateDirectory),
-      typeof contents === 'string' ? contents : JSON.stringify(contents),
-    );
-
-    expect(readDaemonRunHistory(stateDirectory).leftovers).toEqual({ kind: 'unreadable' });
+    const settled = (one: (typeof cases)[number]): string => {
+      if (one.process === 'there') return 'runs';
+      return one.endpoint === 'absent' && one.lock === 'free' ? 'does-not-run' : 'unknown';
+    };
+    expect(cases).toEqual(cases.map((one) => ({ ...one, kind: settled(one) })));
   });
 });
 

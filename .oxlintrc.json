@@ -232,21 +232,14 @@
                 "message": "Show the notices that the runtime's decision prompt lists for a capability controls request, or build them with capabilityControlsDecisionNotes from the current controls. A notice list built any other way can differ from the notices the runtime records for the decision."
               },
               {
-                "group": [
-                  "@stendar/client-protocol",
-                  "@stendar/client-protocol/installation",
-                  "@stendar/control/resources/process-signal"
-                ],
-                "importNames": [
-                  "leftoverRun",
-                  "nothingAcceptsAt",
-                  "observeListenerAt",
-                  "processMayRun",
-                  "readProcessStartTime",
-                  "writeDaemonLeftovers",
-                  "writeDaemonRunRecord"
-                ],
-                "message": "Find out whether a daemon runs with settleDaemon from interfaces/cli/src/integration/daemon-presence.ts, and write the run record through its ledger. One raw read can miss a daemon that an earlier start left running."
+                "group": ["@stendar/client-protocol", "@stendar/client-protocol/installation"],
+                "importNames": ["HeldDaemonLock", "observeListenerAt", "nothingAcceptsAt"],
+                "message": "Find out whether a daemon runs with NoDaemon from interfaces/cli/src/integration/daemon-presence.ts. Its value is the held daemon lock, so no daemon can start while a command keeps it."
+              },
+              {
+                "group": ["@stendar/control/resources/process-signal"],
+                "importNames": ["signalProcess", "signalProcessGroup", "stopProcess"],
+                "message": "Stop a daemon with signalConfirmedDaemon from interfaces/cli/src/integration/daemon-presence.ts, which signals only the process that the run record names, or through the handle of a child that this command started."
               }
             ]
           }
@@ -254,12 +247,34 @@
       }
     },
     {
-      "files": [
-        "interfaces/cli/src/integration/daemon-presence.ts",
-        "interfaces/cli/src/integration/host-platform.ts"
-      ],
+      "files": ["interfaces/cli/src/integration/daemon-presence.ts"],
       "rules": {
-        "no-restricted-imports": "off"
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/planning-v2.js", "**/planning-v2"],
+                "importNames": ["planExchangeV2"],
+                "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
+              },
+              {
+                "group": ["**/web-push.js", "**/web-push"],
+                "importNames": ["sealWebPush"],
+                "message": "Encrypt a phone push with encryptWebPush, which uses a new sender key and salt for every message. sealWebPush takes both from its caller only so a test can check the RFC 8291 example, and reusing them reuses an AES-GCM nonce."
+              },
+              {
+                "group": [
+                  "@stendar/control/authority/capability-controls",
+                  "**/capability-controls/index.js",
+                  "**/capability-controls/index"
+                ],
+                "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
+                "message": "Show the notices that the runtime's decision prompt lists for a capability controls request, or build them with capabilityControlsDecisionNotes from the current controls. A notice list built any other way can differ from the notices the runtime records for the decision."
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -455,6 +470,10 @@
               {
                 "path": "apps/local-runtime/src/adapters/provider-http-transport.ts",
                 "reason": "bounds each provider DNS lookup and HTTP exchange with its deadline"
+              },
+              {
+                "path": "apps/local-runtime/src/adapters/sqlite-state-occupancy.ts",
+                "reason": "The daemon looks once a second whether the lock file at its path is still the one it locked, because no event reports on every platform that a file was removed or replaced."
               },
               {
                 "path": "apps/local-runtime/src/composition/daemon.ts",

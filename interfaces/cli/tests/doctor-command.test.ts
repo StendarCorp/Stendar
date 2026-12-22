@@ -493,6 +493,7 @@ describe('stendar doctor install profile', () => {
       writeFileSync(path.join(paths.encryptedCredentialDirectory, 'stendar.unlock-key'), 'sealed');
     }
     return {
+      processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
       superuser: 0,

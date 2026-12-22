@@ -110,7 +110,7 @@ Doctor exits `5` whenever the daemon is down, even when you stopped it on purpos
 
 ## Run states
 
-The run state comes from the record that `stendar setup`, `stendar daemon start`, and `stendar daemon stop` write, and from a liveness check. `stendar daemon status` reports the same run state. No command deletes the record. Processes that a start could not check stay in `daemon-unsettled.json` beside it until they are confirmed gone.
+The run state comes from the record that `stendar setup`, `stendar daemon start`, and `stendar daemon stop` write, and from a liveness check. `stendar daemon status` reports the same run state. No command deletes the record.
 
 - `running`: the daemon answers liveness, whatever the record says.
 - `never_started`: no run record exists.
@@ -118,10 +118,10 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 - `stopped`: `stendar daemon stop` stopped the daemon.
 - `exited_unexpectedly`: the recorded daemon process no longer exists, and nobody stopped it.
 - `failed_to_start`: the last start failed. Doctor adds a `start_failure` part that names the reason.
-- `locked`: `stendar daemon start --locked` started the recorded daemon process, and it waits for `stendar daemon unlock`.
+- `locked`: `stendar daemon start --locked` started the daemon, and it waits for `stendar daemon unlock`.
 - `not_responding`: the recorded daemon process exists but does not answer liveness. When the check itself was inconclusive, status gives the reason in `runStateDetail`, and doctor reports the cause as `liveness_inconclusive`.
 - `record_unreadable`: the run record cannot be read.
-- `unknown`: Stendar could not tell whether a daemon runs. Something may hold the daemon socket without answering the liveness check, the recorded process may still exist but cannot be checked, or a process still runs that the run record says stopped or failed to start. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`. Doctor also reports it when the installation changed during the check. [When Stendar cannot tell whether a daemon runs](/guides/cli/#when-stendar-cannot-tell-whether-a-daemon-runs) says what each command does then and how to go on.
+- `unknown`: Stendar could not tell whether a daemon runs. A process that the run record does not name holds the daemon lock, the lock file cannot be opened, or something may hold the daemon socket without answering the liveness check. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`, also when the installation changed during the check. [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) says what each command does then and how to go on.
 
 ## Causes and next steps
 
@@ -225,7 +225,7 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `failed_to_start`           | Yes          | None                                                                                                                                                  | No             |
 | `not_responding`            | Yes          | Run `stendar daemon stop`, then `stendar daemon start`.                                                                                               | Yes            |
 | `record_unreadable`         | Yes          | Send this report to support.                                                                                                                          | No             |
-| `run_state_unknown`         | Yes          | Run `stendar daemon status` to see why Stendar could not tell whether the daemon runs. If the run state stays `unknown`, send this report to support. | No             |
+| `run_state_unknown`         | Yes          | Run `stendar daemon stop`. When it cannot stop a daemon, it names the process or file in the way and what to do about it.                             | No             |
 | `liveness_inconclusive`     | Yes          | The recorded daemon process runs. Run `stendar daemon status` to see why its liveness check failed. If it keeps failing, send this report to support. | No             |
 | `last_start_failed`         | No           | None                                                                                                                                                  | No             |
 

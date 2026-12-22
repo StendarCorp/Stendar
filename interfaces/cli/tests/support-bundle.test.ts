@@ -41,6 +41,7 @@ import {
 } from '../src/integration/index.js';
 import { registerSupportBundleCommand } from '../src/integration/support-bundle.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
 import { matching } from '../../../tests/matchers.js';
 
 const roots: string[] = [];
@@ -201,6 +202,7 @@ const systemService = (state: string): SystemHost => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-support-bundle-system-'));
   roots.push(root);
   return {
+    processesOf: () => ({ kind: 'listed', pids: [] }),
     installed: () => true,
     uid: () => 0,
     superuser: 0,
@@ -604,20 +606,22 @@ describe('stendar support-bundle keeps secrets out', () => {
 describe('stendar support-bundle without the daemon parts', () => {
   it.each([
     {
-      process: 'may still run but cannot be read',
+      process: 'cannot be read while another process holds the daemon lock',
       processStartTime: () => undefined,
+      held: true,
       cause: 'run_state_unknown',
       reason: 'daemon_state_unknown',
     },
     {
       process: 'still runs',
       processStartTime: () => '100',
+      held: false,
       cause: 'not_responding',
       reason: 'daemon_not_answering',
     },
   ])(
     'explains the missing audit event types with the run state that its doctor report shows, when nothing listens and the recorded process $process',
-    async ({ processStartTime, cause, reason }) => {
+    async ({ processStartTime, held, cause, reason }) => {
       const installed = installation();
       writeDaemonRunRecord(installed.state, {
         version: 'daemon-process.v1',
@@ -628,6 +632,7 @@ describe('stendar support-bundle without the daemon parts', () => {
         end: { kind: 'started' },
       });
 
+      const holder = held ? await holdDaemonLock(installed.state) : undefined;
       const result = await bundleWith({
         env: installed.env,
         file: installed.bundle,
@@ -635,6 +640,7 @@ describe('stendar support-bundle without the daemon parts', () => {
         daemonAnswers: false,
         host: { ...host, processStartTime },
       });
+      await holder?.end();
 
       const bundle = bundleOf(installed.bundle);
       expect(bundle.audit).toEqual({ kind: 'not_read', reason });

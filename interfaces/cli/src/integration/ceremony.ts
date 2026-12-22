@@ -1,4 +1,4 @@
-import { startUnsettledWarning } from './unsettled-message.js';
+import type { ChildProcess } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
@@ -44,8 +44,8 @@ import {
   prepareDaemonAdmission,
   setupWhileDaemonRunsMessage,
   stopOutcomeOf,
-  stopRecordedDaemon,
-  stopRecordedDaemonUnderRetainedLock,
+  setupPresenceOf,
+  stopLaunchedDaemon,
   waitForInstallationFiles,
   type PreparedDaemon,
   type RetainedStartLock,
@@ -725,6 +725,7 @@ const setupRunOf = (runtime: IntegrationRuntime, end: SetupEnd): SetupRun => {
 
 const stopUnenrolledDaemon = (
   runtime: IntegrationRuntime,
+  child: ChildProcess,
   retainedStartLock: RetainedStartLock | undefined,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
@@ -733,10 +734,15 @@ const stopUnenrolledDaemon = (
     if (endpoint.kind !== 'located' || layout.kind !== 'located') return;
     const running = yield* readRunningEnrollment(runtime, endpoint);
     if (running.kind === 'read' && running.state !== 'uninitialized') return;
-    const stopInput = { place: layout };
-    const stopped = yield* retainedStartLock === undefined
-      ? stopRecordedDaemon(stopInput)
-      : stopRecordedDaemonUnderRetainedLock(stopInput, retainedStartLock);
+    const settle = runtime.settleSetupDaemon ?? setupPresenceOf(layout, hostFactsOf(runtime));
+    if (settle === undefined) return;
+    const { stateDirectory } = layout;
+    const stopped = yield* stopLaunchedDaemon({
+      stateDirectory,
+      child,
+      settle,
+      retainedStartLock,
+    });
     const found = stopOutcomeOf(stopped);
     if (found.kind !== 'stopped' && found.kind !== 'not-running') {
       runtime.stderr.write('The daemon that setup started could not be stopped.\n');
@@ -1132,7 +1138,7 @@ const executeSetup = (
 ): Effect.Effect<SetupRun, unknown> => {
   let unlockDigest: Buffer | undefined;
   let passphraseReadBeforeStart: SetupSecret | undefined;
-  let spawnedDaemon = false;
+  let spawnedDaemon: ChildProcess | undefined;
   let retainedStartLock: RetainedStartLock | undefined;
   let admittedAttempt: Parameters<typeof cancelAttempt>[0] | undefined;
   const reads = setupPassphraseReads(runtime, prepared);
@@ -1223,9 +1229,7 @@ const executeSetup = (
       return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
     }
     const admitted = yield* prepareDaemonAdmission({
-      warnUnsettled: (unsettled) => {
-        runtime.stderr.write(`${startUnsettledWarning(unsettled)}\n`);
-      },
+      settle: runtime.settleSetupDaemon,
       platform: runtime.platform,
       env: runtime.env,
       readUnlockPassphrase: readSecretsBeforeDaemonStart({
@@ -1246,13 +1250,13 @@ const executeSetup = (
         ? {}
         : { dependencies: { spawnDaemon: runtime.spawnSetupDaemon } }),
       onDaemonKept: (daemon) => {
-        spawnedDaemon = true;
+        spawnedDaemon = daemon.child;
         if (daemon.admission.kind === 'admitted') {
           admittedAttempt = { runtime, endpoint, key, attemptId: daemon.admission.attemptId };
         }
       },
     });
-    spawnedDaemon = admitted.spawned;
+    spawnedDaemon = admitted.child;
     if (admitted.admission.kind === 'unlock-refused') {
       return fail(runtime, integrationExitCodes.rejection, requestId, admitted.admission.message);
     }
@@ -1356,8 +1360,8 @@ const executeSetup = (
           );
     }),
     Effect.onExit((exit) =>
-      spawnedDaemon && !setupSucceeded(exit)
-        ? stopUnenrolledDaemon(runtime, retainedStartLock)
+      spawnedDaemon !== undefined && !setupSucceeded(exit)
+        ? stopUnenrolledDaemon(runtime, spawnedDaemon, retainedStartLock)
         : Effect.void,
     ),
     Effect.ensuring(

@@ -164,6 +164,8 @@ export const parseSetupReleaseRecord = (
 
 export const productDatabaseFile = 'product.sqlite';
 
+export const daemonLockFile = 'occupancy.sqlite';
+
 const unixSocketPathMaxBytes: Partial<Record<NodeJS.Platform, number>> = {
   darwin: 103,
   linux: 107,

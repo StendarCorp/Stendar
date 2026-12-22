@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { Effect, Exit, Fiber, Scope } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LIFECYCLE_CAPABILITY_ACTIVATION,
   LegacyStateLayout,
@@ -232,6 +232,43 @@ describe('lifecycle activation', () => {
     } finally {
       await Effect.runPromise(Scope.close(scope, Exit.void));
     }
+  });
+
+  it.each([
+    ['removed', (file: string) => fs.rmSync(file)],
+    [
+      'replaced',
+      (file: string) => {
+        fs.copyFileSync(file, `${file}.copy`);
+        fs.renameSync(`${file}.copy`, file);
+      },
+    ],
+  ])('holds the state directory again after its file was %s', async (_label, change) => {
+    const { stateDirectory } = temporaryState();
+    const occupied = { stateDirectory, busyTimeoutMs: 0 };
+    const scope = await Effect.runPromise(Scope.make());
+    await Effect.runPromise(
+      acquireSqliteStateDirectoryOccupancy(occupied).pipe(
+        Effect.provideService(Scope.Scope, scope),
+      ),
+    );
+    try {
+      const file = path.join(stateDirectory, 'occupancy.sqlite');
+      const first = fs.statSync(file).ino;
+      change(file);
+
+      await vi.waitFor(() => expect(fs.statSync(file).ino).toBeGreaterThan(0), 5_000);
+      await vi.waitFor(async () => {
+        const contender = await Effect.runPromiseExit(
+          Effect.scoped(acquireSqliteStateDirectoryOccupancy(occupied)),
+        );
+        expect(Exit.isFailure(contender)).toBe(true);
+      }, 5_000);
+      expect(fs.statSync(file).ino).not.toBe(first);
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+    await runScoped(acquireSqliteStateDirectoryOccupancy(occupied));
   });
 
   it('acquires occupancy before opening product state', async () => {

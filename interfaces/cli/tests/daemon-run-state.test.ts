@@ -9,6 +9,7 @@ import { checkRecordedDaemon } from '../src/integration/daemon-launch.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
 import { leaveStaleSocket, listenOnSocket } from './daemon-socket-listener.js';
 import { tlsIdentity, writeTrust } from './owned-human-harness.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
@@ -362,11 +363,9 @@ interface Told {
 
 const everyRunStateCommand = async (input: Told) => {
   const terminal = new TypedTerminal(['an-unlock-passphrase-nobody-should-read']);
-  const [status, doctor, unlock] = await Promise.all([
-    runWithStderr(['daemon', 'status'], input),
-    runWithStderr(['doctor'], input),
-    runWithStderr(['daemon', 'unlock'], { ...input, terminal }),
-  ]);
+  const status = await runWithStderr(['daemon', 'status'], input);
+  const doctor = await runWithStderr(['doctor'], input);
+  const unlock = await runWithStderr(['daemon', 'unlock'], { ...input, terminal });
   return { status, doctor, unlock, passphraseReads: terminal.rawModes };
 };
 
@@ -390,19 +389,19 @@ const expectUnknownEverywhere = (
         state: 'unknown',
         cause: 'run_state_unknown',
         needsAction: true,
-        step: 'Run `stendar daemon status` to see why Stendar could not tell whether the daemon runs. If the run state stays `unknown`, send this report to support.',
+        step: 'Run `stendar daemon stop`. When it cannot stop a daemon, it names the process or file in the way and what to do about it.',
       },
     ]),
   });
   expect(unlock.code).toBe(3);
-  expect(unlock.result).toMatchObject({ kind: 'command-failed', code: 'run_state_unknown' });
-  expect(unlock.err).toContain('stendar doctor');
+  expect(unlock.result).toMatchObject({ kind: 'command-failed', code: 'daemon_unconfirmed' });
+  expect(unlock.err).toContain('then run `stendar daemon unlock` again');
   expect(unlock.err).not.toContain('Unlock passphrase: ');
   for (const { result, err } of [status, doctor, unlock]) {
     const said = `${JSON.stringify(result)}${err}`;
     expect(said).not.toContain('never_started');
     expect(said).not.toContain('not running');
-    expect(said).not.toMatch(/stendar daemon (?:start|stop)|stendar setup/u);
+    expect(said).not.toMatch(/stendar daemon start|stendar setup/u);
   }
 };
 
@@ -447,7 +446,7 @@ describe('the run state when the liveness check cannot tell', () => {
 
         expectUnknownEverywhere(told, detail);
         expect(told.passphraseReads).toEqual([]);
-        expect(listener.contacts()).toBe(3);
+        expect(listener.contacts()).toBe(4);
       } finally {
         await listener.close();
       }
@@ -502,41 +501,50 @@ describe('the run state when the liveness check cannot tell', () => {
   );
 });
 
-describe('the run state when the start time of the recorded process cannot be read', () => {
-  it('is unknown to stendar daemon status, stendar doctor and stendar daemon unlock while the kernel still knows the process ID', async () => {
-    const installed = installation();
-    writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
-      end: { kind: 'started' },
-      pid: process.pid,
-    });
+const unsettledLookups = [
+  { lookup: 'has no start time', processStartTime: () => undefined },
+  { lookup: 'cannot be looked up', processStartTime: failingLookup.processStartTime },
+];
 
-    const told = await everyRunStateCommand({
-      env: installed.env,
-      host: host({ processStartTime: () => undefined }),
-    });
+const recordedEnds = [
+  { record: 'started', end: { kind: 'started' }, runState: 'exited_unexpectedly' },
+  { record: 'stopped', end: { kind: 'stopped' }, runState: 'stopped' },
+  {
+    record: 'failed to start',
+    end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
+    runState: 'failed_to_start',
+  },
+];
 
-    expectUnknownEverywhere(
-      told,
-      `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
-    );
-    expect(told.passphraseReads).toEqual([]);
-  });
-});
+describe('the run state when the run record cannot settle whether the daemon still runs', () => {
+  it.each(
+    unsettledLookups.flatMap((lookup) => recordedEnds.map((ended) => ({ ...lookup, ...ended }))),
+  )(
+    'comes from the daemon lock when the recorded process $lookup and the record says it $record',
+    async ({ processStartTime, end, runState }) => {
+      const installed = installation();
+      writeRecord(installed.recordPath, {
+        boot: { kind: 'known', id: recordedBoot },
+        end,
+        pid: process.pid,
+      });
+      const told = { env: installed.env, host: host({ processStartTime }) };
+      const holder = await holdDaemonLock(installed.stateDirectory);
 
-describe('the run state when looking up the recorded process fails', () => {
-  it('is unknown with the reason to stendar daemon status, stendar doctor and stendar daemon unlock, and unlock asks for no passphrase', async () => {
-    const installed = installation();
-    writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
-      end: { kind: 'started' },
-    });
+      const held = await everyRunStateCommand(told);
+      await holder.end();
+      const free = await everyRunStateCommand(told);
 
-    const told = await everyRunStateCommand({ env: installed.env, host: host(failingLookup) });
-
-    expectUnknownEverywhere(told, 'the process entry could not be read (EACCES)');
-    expect(told.passphraseReads).toEqual([]);
-  });
+      expectUnknownEverywhere(
+        held,
+        matching.stringContaining(path.join(installed.stateDirectory, 'occupancy.sqlite')),
+      );
+      expect(held.unlock.err).toContain(`kill ${String(holder.pid)}`);
+      expect(held.passphraseReads).toEqual([]);
+      expect(free.status).toMatchObject({ code: 0, result: { runState } });
+      expect(free.unlock).toMatchObject({ code: 2, result: { code: 'not_running' } });
+    },
+  );
 
   it('does not matter to a daemon that answers', async () => {
     const installed = installation();
@@ -555,59 +563,24 @@ describe('the run state when looking up the recorded process fails', () => {
   });
 });
 
-describe('the run state when the run record says that the daemon ended and its process may still exist', () => {
-  it.each([
-    {
-      ended: 'stopped',
-      end: { kind: 'stopped' },
-      process: 'cannot be told apart from an exit',
-      lookup: () => undefined,
-      detail: `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
-    },
-    {
-      ended: 'stopped',
-      end: { kind: 'stopped' },
-      process: 'still runs',
-      lookup: () => recordedTicks,
-      detail: `daemon process ${String(process.pid)} still runs, though the run record says that it stopped`,
-    },
-    {
-      ended: 'stopped',
-      end: { kind: 'stopped' },
-      process: 'cannot be looked up',
-      lookup: failingLookup.processStartTime,
-      detail: 'the process entry could not be read (EACCES)',
-    },
-    {
-      ended: 'failed to start',
-      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
-      process: 'cannot be told apart from an exit',
-      lookup: () => undefined,
-      detail: `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
-    },
-    {
-      ended: 'failed to start',
-      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
-      process: 'still runs',
-      lookup: () => recordedTicks,
-      detail: `daemon process ${String(process.pid)} from the last failed start has not exited`,
-    },
-  ] as const)(
-    'is unknown, with no advice to start, when it $ended and that process $process',
-    async (expected) => {
+describe('the run state when the run record says that the daemon ended and its process still runs', () => {
+  it.each(recordedEnds)(
+    'is not_responding, and unlock says so, when the record says it $record',
+    async ({ end }) => {
       const installed = installation();
       writeRecord(installed.recordPath, {
         boot: { kind: 'known', id: recordedBoot },
-        end: expected.end,
+        end,
         pid: process.pid,
       });
 
       const told = await everyRunStateCommand({
         env: installed.env,
-        host: host({ processStartTime: expected.lookup }),
+        host: host({ processStartTime: () => recordedTicks }),
       });
 
-      expectUnknownEverywhere(told, expected.detail);
+      expect(told.status).toMatchObject({ code: 0, result: { runState: 'not_responding' } });
+      expect(told.unlock).toMatchObject({ code: 3, result: { code: 'not_responding' } });
       expect(told.passphraseReads).toEqual([]);
     },
   );

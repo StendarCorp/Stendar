@@ -135,9 +135,6 @@ export const processRunning = (target: number | RecordedProcess): boolean => {
 export const signalProcess = (target: RecordedProcess, signal: NodeJS.Signals): SignalOutcome =>
   processRunning(target) ? send(target.pid, signal) : 'gone';
 
-export const signalUnconfirmedProcess = (pid: number, signal: NodeJS.Signals): SignalOutcome =>
-  validPid(pid) ? send(pid, signal) : 'gone';
-
 const groupMembers = (groupId: number): readonly ProcessStat[] => {
   if (!validPid(groupId)) return [];
   let entries: string[];

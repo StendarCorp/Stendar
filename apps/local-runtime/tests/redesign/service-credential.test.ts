@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import { OccupancyHeld, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import {
   holdLockedRuntime,
   productionDaemon,
@@ -26,6 +26,7 @@ import {
 } from '../../src/composition/daemon.js';
 import { matching } from '../../../../tests/matchers.js';
 
+const daemonLockFiles = ['occupancy.sqlite', 'occupancy.sqlite-journal'];
 const directories: string[] = [];
 const descriptors: number[] = [];
 
@@ -186,7 +187,7 @@ describe('locked system runtime', () => {
     };
   };
 
-  it('opens no database, custody, channel, or socket while locked', async () => {
+  it('holds the state directory while locked, and opens no product database, custody, channel, or socket', async () => {
     const layout = systemLayout();
     let custodyOpened = false;
     let channelOpened = false;
@@ -217,7 +218,7 @@ describe('locked system runtime', () => {
     expect(custodyOpened).toBe(false);
     expect(channelOpened).toBe(false);
     expect(readdirSync(path.dirname(layout.socketPath))).toEqual(['runtime-locked']);
-    expect(readdirSync(layout.stateDirectory)).toEqual([]);
+    expect(readdirSync(layout.stateDirectory).toSorted()).toEqual(daemonLockFiles);
     expect(readdirSync(layout.configDirectory)).toEqual([]);
 
     await Effect.runPromise(Fiber.interrupt(fiber));
@@ -312,12 +313,40 @@ describe('locked user runtime', () => {
       expect(statSync(layout.ipcDirectory).mode & 0o777).toBe(0o700);
       expect(statSync(layout.lockMarkerPath).mode & 0o777).toBe(0o600);
       expect(readdirSync(layout.ipcDirectory)).toEqual(['runtime-locked']);
-      expect(readdirSync(layout.stateDirectory)).toEqual(['ipc']);
+      expect(readdirSync(layout.stateDirectory).toSorted()).toEqual(['ipc', ...daemonLockFiles]);
+      expect(statSync(path.join(layout.stateDirectory, 'occupancy.sqlite')).mode & 0o777).toBe(
+        0o600,
+      );
       expect(readdirSync(layout.configDirectory)).toEqual([]);
 
       await Effect.runPromise(Fiber.interrupt(fiber));
 
       expect(readdirSync(layout.ipcDirectory)).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['locked', { STENDAR_START_LOCKED: '1' }],
+    ['unlocked', { STENDAR_UNLOCK_PASSPHRASE_FD: '4' }],
+  ])(
+    'refuses a second, %s daemon while it holds the state directory, and keeps its own lock marker',
+    async (_label, env) => {
+      const layout = userLayout('same-user');
+      const fiber = Effect.runFork(
+        Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
+      );
+      await vi.waitFor(() => {
+        expect(existsSync(layout.lockMarkerPath)).toBe(true);
+      });
+
+      const second = await Effect.runPromise(
+        Effect.flip(Effect.scoped(productionDaemon({ layout, env }))),
+      );
+
+      expect(second).toBeInstanceOf(OccupancyHeld);
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      expect(existsSync(layout.lockMarkerPath)).toBe(true);
+      await Effect.runPromise(Fiber.interrupt(fiber));
     },
   );
 

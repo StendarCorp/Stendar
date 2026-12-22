@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
@@ -2487,46 +2488,46 @@ describe('stendar_capabilities runtime_unreachable run state', () => {
   );
 });
 
-describe('stendar_capabilities when the recorded process cannot be looked up', () => {
-  it('still answers, with an unknown run state that names stendar doctor', async () => {
-    const ready = readyServer({
-      connect: refusingConnector(),
-      host: hostFacts({
-        processStartTime: () => {
-          throw socketError('EACCES');
-        },
-      }),
-    });
+describe('stendar_capabilities beside the daemon lock', () => {
+  const unreadableHost = hostFacts({
+    processStartTime: () => {
+      throw socketError('EACCES');
+    },
+  });
+
+  it.each([
+    ['the run record names a process that cannot be looked up', { kind: 'started' }],
+    ['the run record says that the daemon stopped', { kind: 'stopped' }],
+  ])(
+    'names stendar doctor and no start step while a process holds it and %s',
+    async (_label, end) => {
+      const ready = readyServer({ connect: refusingConnector(), host: unreadableHost });
+      writeRunRecord(ready.world.state, { end });
+      const holder = new DatabaseSync(join(ready.world.state, 'occupancy.sqlite'));
+      holder.exec('BEGIN EXCLUSIVE');
+      try {
+        const { client } = await connect(ready.config);
+
+        const result = await callCapabilities(client);
+
+        expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
+      } finally {
+        holder.close();
+      }
+    },
+  );
+
+  it('answers with the recorded end when nobody holds it, although the process cannot be looked up', async () => {
+    const ready = readyServer({ connect: refusingConnector(), host: unreadableHost });
     writeRunRecord(ready.world.state, { end: { kind: 'started' } });
     const { client } = await connect(ready.config);
 
     const result = await callCapabilities(client);
 
-    expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
-  });
-
-  it('names no start step while a daemon from before the last start may still run', async () => {
-    const ready = readyServer({
-      connect: refusingConnector(),
-      host: hostFacts({ processStartTime: () => undefined }),
+    expect(result.structuredContent).toMatchObject({
+      error: { code: 'runtime_unreachable', runState: 'exited_unexpectedly' },
     });
-    writeRunRecord(ready.world.state, { end: { kind: 'stopped' } });
-    const latest: unknown = JSON.parse(
-      readFileSync(join(ready.world.state, 'daemon-process.json'), 'utf8'),
-    );
-    writeFileSync(
-      join(ready.world.state, 'daemon-unsettled.json'),
-      JSON.stringify({
-        version: 'daemon-unsettled.v1',
-        runs: [Object.assign({}, latest, { pid: process.pid, end: { kind: 'started' } })],
-        choices: [],
-      }),
-    );
-    const { client } = await connect(ready.config);
-
-    const result = await callCapabilities(client);
-
-    expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
+    expect(existsSync(join(ready.world.state, 'occupancy.sqlite'))).toBe(false);
   });
 });
 

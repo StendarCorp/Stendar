@@ -22,7 +22,8 @@ import {
   daemonRunStates,
   isWsl,
   ownRuntimeLockMarker,
-  readDaemonRunHistory,
+  observeDaemonLock,
+  readDaemonRunRecord,
   readHostBootIdentity,
   readProcessStartTime,
   publicRunState,
@@ -932,7 +933,8 @@ const daemonRunGiven = (
   endpoint: DaemonEndpointObservation,
 ): DaemonRunReport =>
   reportDaemonRun({
-    history: readDaemonRunHistory(runtime.stateDirectory),
+    lock: observeDaemonLock(runtime.stateDirectory),
+    record: readDaemonRunRecord(runtime.stateDirectory),
     endpoint,
     host: runtime.host,
     runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(runtime.socketPath)),

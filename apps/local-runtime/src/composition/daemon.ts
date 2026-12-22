@@ -231,6 +231,7 @@ import { makeRelayLinks } from './relay-links.js';
 import { makeProviderHttpTransport } from '../adapters/provider-http-transport.js';
 import { makePhonePush } from './phone-push.js';
 import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-sqlite.js';
+import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import {
   packagedText,
   programFilesRoot,
@@ -1399,9 +1400,12 @@ export const productionDaemon = (
       return yield* Effect.fail(new DaemonPathsInvalid({ reason: layout.kind, cause: null }));
     }
     if (startsLocked(input.env ?? process.env, layout.profile)) {
+      yield* acquireSqliteStateDirectoryOccupancy({
+        stateDirectory: layout.stateDirectory,
+        busyTimeoutMs: sqliteBusyTimeoutMs,
+      });
       return yield* holdLockedRuntime(layout.lockMarkerPath, layout.profile);
     }
-    yield* Effect.try(() => rmSync(layout.lockMarkerPath, { force: true }));
     const inventory = yield* loadRegistrationInventory(input.registrationInventory);
     yield* Effect.try({
       try: () => {
@@ -1430,6 +1434,7 @@ export const productionDaemon = (
       stateDirectory: layout.stateDirectory,
       productDatabasePath: layout.productDatabasePath,
       busyTimeoutMs: sqliteBusyTimeoutMs,
+      whenOccupied: Effect.try(() => rmSync(layout.lockMarkerPath, { force: true })),
       migrationDefinitions: (resource) =>
         productionMigrationDefinitions(PRODUCTION_PERSISTENCE_DEFINITIONS, resource),
       authorizeMigrations,

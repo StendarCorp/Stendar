@@ -4,6 +4,7 @@ import { z } from 'zod';
 export {
   agentComputerStateDirectory,
   agentComputerStateLabel,
+  daemonLockFile,
   encryptedCustodyFilePath,
   encryptedCustodyFileVariable,
   installationLayoutEnvironmentKeys,

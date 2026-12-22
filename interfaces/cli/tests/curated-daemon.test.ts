@@ -38,12 +38,11 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
-import type { ObserveListener } from '../src/integration/daemon-presence.js';
+import { UserInstallation, type ObserveListener } from '../src/integration/daemon-presence.js';
 import { attemptComposedDaemonStartLock } from '../src/integration/child-env.js';
-import type { HostFacts } from '../src/integration/host-platform.js';
+import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import { whileStartLockHeld } from './start-lock.js';
 import { refusedWithoutAPrompt } from './settled-refusals.ts';
-import { unexpectedWarning } from './unexpected-warning.js';
 
 const roots: string[] = [];
 
@@ -141,10 +140,15 @@ const unlocked = Effect.sync(() => ({
 
 const custodyRecordPath = (root: string): string => join(root, 'config', 'custody.json');
 
-const placeOf = (root: string) => ({
-  stateDirectory: root,
-  socketPath: join(root, 'daemon.sock'),
-});
+const installationAt = (root: string): UserInstallation => {
+  const installation = UserInstallation.of({
+    profile: 'same-user',
+    stateDirectory: root,
+    socketPath: join(root, 'daemon.sock'),
+  });
+  if (installation === undefined) throw new Error('the test installation belongs to this user');
+  return installation;
+};
 
 const noListener: ObserveListener = async () => ({ kind: 'absent' });
 
@@ -202,7 +206,6 @@ const concurrentStart = async (root: string) => {
   const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
   const result = await Effect.runPromise(
     startRecordedDaemon({
-      warnUnsettled: unexpectedWarning,
       readUnlockPassphrase: unlocked,
       platform: 'linux',
       env: enrolledEnv(root),
@@ -497,10 +500,13 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          readStartTimeTicks: () => '101',
+          processStartTime: () => '101',
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
         },
@@ -519,10 +525,13 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: laterBoot }),
-          readStartTimeTicks: () => '100',
+          processStartTime: () => '100',
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
         },
@@ -540,10 +549,13 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'unknown' }),
-          readStartTimeTicks: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
         },
@@ -563,10 +575,13 @@ describe('curated daemon lifecycle', () => {
 
       const result = await Effect.runPromise(
         stopRecordedDaemon({
-          place: placeOf(root),
-          dependencies: {
+          installation: installationAt(root),
+          host: {
             bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-            readStartTimeTicks: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+            processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+          },
+
+          dependencies: {
             signal,
             sleep: () => Effect.void,
           },
@@ -585,10 +600,13 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          readStartTimeTicks: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
         },
@@ -617,10 +635,13 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          readStartTimeTicks: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
         },
@@ -661,7 +682,11 @@ describe('curated daemon lifecycle', () => {
       );
 
       const result = await Effect.runPromise(
-        stopRecordedDaemon({ place: placeOf(root), waitMilliseconds: 5_000 }),
+        stopRecordedDaemon({
+          installation: installationAt(root),
+          host: defaultHostFacts,
+          waitMilliseconds: 5_000,
+        }),
       );
 
       expect(processStat(pid)?.state).toBe('Z');
@@ -689,10 +714,13 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          readStartTimeTicks: () => (replaced ? '101' : '100'),
+          processStartTime: () => (replaced ? '101' : '100'),
+        },
+
+        dependencies: {
           signal: vi.fn<StopDaemonDependencies['signal']>(),
           sleep: () =>
             Effect.promise(async () => {
@@ -714,10 +742,13 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          readStartTimeTicks: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
           writeRunRecord: unwritableRunRecord,
@@ -741,10 +772,13 @@ describe('curated daemon lifecycle', () => {
     const result = await whileStartLockHeld(root, () =>
       Effect.runPromise(
         stopRecordedDaemon({
-          place: placeOf(root),
-          dependencies: {
+          installation: installationAt(root),
+          host: {
             bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-            readStartTimeTicks: () => '100',
+            processStartTime: () => '100',
+          },
+
+          dependencies: {
             signal,
             sleep: () => Effect.void,
           },
@@ -767,10 +801,13 @@ describe('curated daemon lifecycle', () => {
 
     const stopped = await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          readStartTimeTicks: () => '100',
+          processStartTime: () => '100',
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
         },
@@ -790,10 +827,13 @@ describe('curated daemon lifecycle', () => {
 
     await Effect.runPromise(
       stopRecordedDaemon({
-        place: placeOf(root),
-        dependencies: {
+        installation: installationAt(root),
+        host: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          readStartTimeTicks: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
+        },
+
+        dependencies: {
           signal,
           sleep: () => Effect.void,
           writeRunRecord: unwritableRunRecord,
@@ -815,7 +855,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.sync(readUnlockPassphrase),
         platform: 'linux',
         env: installationEnv(root),
@@ -841,7 +880,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -867,7 +905,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -911,7 +948,6 @@ describe('curated daemon lifecycle', () => {
 
       const pending = Effect.runPromise(
         startRecordedDaemon({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: enrolledEnv(root),
@@ -949,7 +985,6 @@ describe('curated daemon lifecycle', () => {
         launch: () =>
           Effect.runPromise(
             startRecordedDaemon({
-              warnUnsettled: unexpectedWarning,
               readUnlockPassphrase: unlocked,
               platform: 'linux',
               env: enrolledEnv(root),
@@ -967,7 +1002,10 @@ describe('curated daemon lifecycle', () => {
           result: { kind: 'start-failed', reason: 'start_in_progress' },
           spawned: 0,
         },
-        recordDuringStop: { kind: 'absent' },
+        recordDuringStop: {
+          kind: 'present',
+          record: matching.objectContaining({ pid: 4321, end: { kind: 'started' } }),
+        },
         reportedDuringStop: false,
         signals: ['SIGTERM', 'SIGKILL'],
         result: { kind: 'start-failed', reason: 'readiness_timeout' },
@@ -989,7 +1027,6 @@ describe('curated daemon lifecycle', () => {
 
     await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1030,7 +1067,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1061,7 +1097,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1089,7 +1124,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: read }),
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1117,7 +1151,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused unlock')),
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1137,7 +1170,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.sync(readUnlockPassphrase),
         platform: 'linux',
         env: { HOME: root, STENDAR_LOCAL_RUNTIME_STATE_DIR: root },
@@ -1162,7 +1194,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: { HOME: root, STENDAR_LOCAL_RUNTIME_STATE_DIR: root },
@@ -1195,7 +1226,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1237,7 +1267,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1258,7 +1287,6 @@ describe('curated daemon lifecycle', () => {
     const result = await whileStartLockHeld(join(root, 'state'), () =>
       Effect.runPromise(
         startRecordedDaemon({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: enrolledEnv(root),
@@ -1291,7 +1319,6 @@ describe('curated daemon lifecycle', () => {
 
     const started = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1316,7 +1343,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: {
@@ -1349,7 +1375,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: unlock }),
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1394,7 +1419,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1429,7 +1453,6 @@ describe('curated daemon lifecycle', () => {
 
       const result = await Effect.runPromise(
         startRecordedDaemon({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: enrolledEnv(root),
@@ -1462,7 +1485,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1502,7 +1524,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1541,7 +1562,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1568,7 +1588,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1596,7 +1615,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1625,7 +1643,6 @@ describe('curated daemon lifecycle', () => {
 
     const result = await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: {
@@ -1661,7 +1678,6 @@ describe('curated daemon lifecycle', () => {
 
     await Effect.runPromise(
       startRecordedDaemon({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: enrolledEnv(root),
@@ -1691,7 +1707,6 @@ describe('curated daemon lifecycle', () => {
     for (const platform of unsupported) {
       const result = await Effect.runPromise(
         startRecordedDaemon({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform,
           env: {},
@@ -1714,7 +1729,6 @@ describe('curated daemon lifecycle', () => {
     for (const platform of unsupported) {
       const admitted = await Effect.runPromise(
         prepareDaemonAdmission({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform,
           env: {},
@@ -1750,7 +1764,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -1790,7 +1803,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -1823,7 +1835,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: unlock }),
         platform: 'linux',
         env: installationEnv(root),
@@ -1877,7 +1888,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: read }),
         platform: 'linux',
         env: installationEnv(root),
@@ -1915,7 +1925,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused unlock')),
         platform: 'linux',
         env: installationEnv(root),
@@ -1943,7 +1952,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: read }),
         platform: 'linux',
         env: installationEnv(root),
@@ -1973,7 +1981,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2005,7 +2012,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2061,7 +2067,6 @@ describe("setup's daemon start", () => {
 
       const prepared = await Effect.runPromise(
         prepareDaemonAdmission({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: installationEnv(root),
@@ -2095,7 +2100,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2136,7 +2140,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.sync(readUnlock),
         platform: 'linux',
         env: installationEnv(root),
@@ -2182,7 +2185,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.sync(readUnlockPassphrase),
         platform: 'linux',
         env: installationEnv(root),
@@ -2215,7 +2217,6 @@ describe("setup's daemon start", () => {
 
     const pending = Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2291,7 +2292,6 @@ describe("setup's daemon start", () => {
 
       const prepared = await Effect.runPromise(
         prepareDaemonAdmission({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: installationEnv(root),
@@ -2326,7 +2326,6 @@ describe("setup's daemon start", () => {
 
     const pending = Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2367,7 +2366,6 @@ describe("setup's daemon start", () => {
         launch: () =>
           Effect.runPromise(
             prepareDaemonAdmission({
-              warnUnsettled: unexpectedWarning,
               readUnlockPassphrase: unlocked,
               platform: 'linux',
               env: installationEnv(root),
@@ -2415,7 +2413,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2453,7 +2450,6 @@ describe("setup's daemon start", () => {
     const prepared = await whileStartLockHeld(join(root, 'state'), () =>
       Effect.runPromise(
         prepareDaemonAdmission({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: installationEnv(root),
@@ -2483,7 +2479,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: {
@@ -2522,7 +2517,6 @@ describe("setup's daemon start", () => {
     try {
       await Effect.runPromise(
         prepareDaemonAdmission({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: installationEnv(root),
@@ -2550,7 +2544,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2575,7 +2568,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2599,7 +2591,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2629,7 +2620,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2657,7 +2647,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2690,7 +2679,6 @@ describe("setup's daemon start", () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2728,7 +2716,6 @@ describe("setup's daemon start", () => {
 
       const prepared = await Effect.runPromise(
         prepareDaemonAdmission({
-          warnUnsettled: unexpectedWarning,
           readUnlockPassphrase: unlocked,
           platform: 'linux',
           env: installationEnv(root),
@@ -2763,7 +2750,6 @@ const startExitingDaemon = async (handoff: Buffer | undefined) => {
   const startedAt = Date.now();
   const result = await Effect.runPromise(
     startRecordedDaemon({
-      warnUnsettled: unexpectedWarning,
       readUnlockPassphrase: unlocked,
       platform: 'linux',
       env: enrolledEnv(root),
@@ -2825,7 +2811,6 @@ describe('daemon start watches the daemon it spawned', () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),
@@ -2862,7 +2847,6 @@ describe('daemon start watches the daemon it spawned', () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
-        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installationEnv(root),

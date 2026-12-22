@@ -1,16 +1,4 @@
 import type { AfterFailedRelock } from './daemon-launch.js';
-import type { Unsettled } from './daemon-presence.js';
-import { goOnAdvice } from './unsettled-message.js';
-
-export const unlockRunStateUnknown = (
-  detail: string,
-  unsettled: readonly Unsettled[] = [],
-  command = 'stendar daemon unlock',
-): string =>
-  `Stendar could not tell whether a daemon runs: ${detail}. Nothing was unlocked. ${goOnAdvice(command, unsettled)}`;
-
-export const unlockRecordUnreadable = (unsettled: readonly Unsettled[]): string =>
-  `The daemon run record cannot be read, so nothing was unlocked. ${goOnAdvice('stendar daemon unlock', unsettled)}`;
 
 export const unlockFailedStopped = (
   failed: { readonly relockDetail: string } & AfterFailedRelock,

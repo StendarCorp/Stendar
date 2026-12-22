@@ -332,6 +332,7 @@ export const activateLifecycle = (input: {
   readonly mintInstanceId?: () => string;
   readonly storage?: LifecycleActivationStorage;
   readonly exchangeLifecycle?: ExchangeLifecycleActivation | undefined;
+  readonly whenOccupied?: Effect.Effect<void, unknown>;
 }): Effect.Effect<LifecycleActivationResult, unknown, Scope> =>
   Effect.suspend(() => {
     const storage = input.storage ?? sqliteLifecycleActivationStorage;
@@ -381,10 +382,12 @@ export const activateLifecycle = (input: {
         ),
     );
     return Effect.flatMap(
-      storage.acquireOccupancy({
-        stateDirectory: input.stateDirectory,
-        busyTimeoutMs: input.busyTimeoutMs,
-      }),
+      storage
+        .acquireOccupancy({
+          stateDirectory: input.stateDirectory,
+          busyTimeoutMs: input.busyTimeoutMs,
+        })
+        .pipe(Effect.tap(input.whenOccupied ?? Effect.void)),
       () =>
         Effect.flatMap(
           storage.inspectLegacyLayout({

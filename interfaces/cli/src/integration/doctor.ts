@@ -368,7 +368,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'run_state_unknown',
     needsAction: true,
     step: plainStep(
-      'Run `stendar daemon status` to see why Stendar could not tell whether the daemon runs. If the run state stays `unknown`, send this report to support.',
+      'Run `stendar daemon stop`. When it cannot stop a daemon, it names the process or file in the way and what to do about it.',
     ),
   }),
   hostRow({
@@ -658,7 +658,7 @@ const serviceObservation = (run: SystemServiceRun, locked: boolean): DoctorPartO
         ? { cause: 'service_failed', state: run.service }
         : { cause: 'service_inactive', state: run.service };
     case 'unknown':
-      return run.reported === 'unknown'
+      return run.reported === 'unknown' || run.outside !== undefined
         ? { cause: 'service_unknown', state: run.reported }
         : { cause: 'service_starting', state: run.reported };
   }
@@ -734,7 +734,6 @@ const recordedRunObservations = ({
       : undefined;
   switch (report.kind) {
     case 'unknown': {
-      if (report.why === 'record_unreadable') return [{ cause: report.why, state: report.why }];
       const unknownPart = { cause: 'run_state_unknown', state: 'unknown' };
       return failureReason === undefined
         ? [unknownPart]
