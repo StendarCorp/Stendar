@@ -194,3 +194,25 @@ export const markTrustedTimeBehind = async (financial: FinancialHarness): Promis
   financial.readings.wallClockMilliseconds = wallClockMilliseconds - 600_000;
   financial.readings.monotonicMilliseconds = monotonicMilliseconds + 1_000;
 };
+
+export const readableOnly = (
+  access: FinancialHarness['access'],
+  tables: readonly string[],
+): FinancialHarness['access'] => {
+  const refuseOthers = (sql: string) => {
+    for (const [, table = ''] of sql.matchAll(/(?:FROM|JOIN|INTO|UPDATE)\s+(stendar_\w+)/gu)) {
+      if (!tables.includes(table)) throw new Error(`${table} cannot be read`);
+    }
+  };
+  return {
+    ...access,
+    queryRows: (context, sql, parameters) => {
+      refuseOthers(sql);
+      return access.queryRows(context, sql, parameters);
+    },
+    execute: (context, sql, parameters) => {
+      refuseOthers(sql);
+      access.execute(context, sql, parameters);
+    },
+  };
+};

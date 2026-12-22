@@ -58,6 +58,7 @@ import {
   enrolledHuman,
   financialEpoch,
   financialStart,
+  readableOnly,
   removeFinancialDatabases,
   seedAgentInWorkspace,
   withFinancialDatabase,
@@ -1644,6 +1645,37 @@ describe('work held by a stop', () => {
       expect(new Set(await actionStates(harness))).toStrictEqual(new Set(['cancelled']));
     });
   });
+
+  it.each([
+    ['a human stops everything', human, globalScope, ['stendar_authority_emergency_grants']],
+    [
+      'an agent stops itself',
+      agent,
+      selfScope('agent-1'),
+      ['stendar_identity_non_human_principals', 'stendar_authority_self_stop_settings'],
+    ],
+  ])(
+    'records the stop when %s and nothing can be read but the stops, the audit log and who may stop',
+    async (_name, principal, scope, authority) => {
+      await withWaitingWork(1, async (harness) => {
+        const access = readableOnly(harness.access, [
+          'stendar_authority_emergency_restrictions',
+          'stendar_audit_records',
+          'stendar_audit_chain_state',
+          ...authority,
+        ]);
+
+        const stopped = await Effect.runPromise(
+          makeEmergencyStop({ ...dependencies(harness), access }).emergencyStop(
+            stopInput(principal, scope, 'stop-key-1'),
+          ),
+        );
+
+        expect(stopped).toMatchObject({ kind: 'stopped', cancelledActionIds: null });
+        expect(await activeScopes(harness)).toHaveLength(1);
+      });
+    },
+  );
 
   it.each([
     [

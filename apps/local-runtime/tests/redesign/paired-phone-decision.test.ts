@@ -96,6 +96,7 @@ import {
   enrolledHuman,
   financialStart,
   recordTrustedCheckpoint,
+  readableOnly,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -1562,6 +1563,39 @@ describe('stopping from a paired phone', () => {
     expect(result.again).toEqual({ kind: 'already_stopped' });
     expect(result.action.record.state).toBe('cancelled');
     expect(result.resumed).toMatchObject({ kind: 'resumed' });
+  });
+
+  it('records the stop of a phone when nothing can be read but the stops, the audit log and the phone', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.propose('unread');
+      const { resource, access, clock } = harness.financial;
+      return {
+        stopped: await run(
+          makeEmergencyStop({
+            resource,
+            access: readableOnly(access, [
+              'stendar_authority_emergency_restrictions',
+              'stendar_audit_records',
+              'stendar_audit_chain_state',
+              'stendar_authority_messaging_channels',
+            ]),
+            clock,
+          }).emergencyStopFromPairedPhone({
+            humanId: enrolledHuman,
+            messagingChannelId: harness.channelId,
+            phoneName,
+            idempotencyKey: 'stop-unread',
+            callerRequestId: 'stop-unread',
+          }),
+        ),
+        events: await harness.financial.query(
+          'SELECT event FROM stendar_authority_emergency_restrictions',
+        ),
+      };
+    });
+
+    expect(result.stopped).toMatchObject({ kind: 'stopped', cancelledActionIds: null });
+    expect(result.events).toEqual([{ event: 'stop' }]);
   });
 
   it('stops again on a stop id the person already resumed, rather than replaying it', async () => {
