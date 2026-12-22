@@ -19,6 +19,7 @@ import { ENROLLMENT_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/en
 import { acquireHumanSessions } from '@stendar/control/identity/sessions/assembly';
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
 import {
+  isObservedTrustedClockCheckpoint,
   LIFECYCLE_CAPABILITY_ACTIVATION,
   readTrustedTime,
   TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS,
@@ -30,7 +31,6 @@ import {
   refreshTrustedTimeOnContext,
 } from '@stendar/control/lifecycle/assembly';
 import {
-  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
   ResourceUnavailable,
   StorageTransactionError,

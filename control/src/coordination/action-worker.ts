@@ -11,7 +11,7 @@ import type {
   EffectExecutionPort,
   ExecutionPortCatalog,
 } from '../actions/index.js';
-import type { StorageTransactionError } from '../resources/index.js';
+import { annotateLog, type StorageTransactionError } from '../resources/index.js';
 import type { CancellationAttempt } from './cancellation.js';
 import type { Commitment } from './commitment.js';
 import {
@@ -28,6 +28,8 @@ import {
   refreshPortCatalog,
   type InFlightPortCalls,
   type OutcomeRecording,
+  type OutcomeRecordingInput,
+  type OutcomeRecordingResult,
 } from './outcome-recording.js';
 
 export const ACTION_WORKER_IDLE_POLL_MILLISECONDS = 250;
@@ -67,6 +69,40 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
   const { resource, access, ports, inFlight } = dependencies;
   const { executionStart, commitment, commitOutcome, cancellationAttempt } = dependencies;
   const { portCatalog } = dependencies;
+  const commitOutcomeOnceTrusted = (
+    outcome: OutcomeRecordingInput,
+  ): Effect.Effect<
+    Exclude<OutcomeRecordingResult, { readonly kind: 'clock_uncertain' }>,
+    StorageTransactionError
+  > =>
+    Effect.flatMap(commitOutcome(outcome), (committed) =>
+      committed.kind === 'clock_uncertain'
+        ? Effect.sleep(ACTION_WORKER_IDLE_POLL_MILLISECONDS).pipe(
+            Effect.andThen(Effect.suspend(() => commitOutcomeOnceTrusted(outcome))),
+          )
+        : Effect.succeed(committed),
+    );
+  const recordSubmission = (outcome: OutcomeRecordingInput) =>
+    Effect.gen(function* () {
+      const committed = yield* commitOutcomeOnceTrusted(outcome);
+      switch (committed.kind) {
+        case 'recorded':
+        case 'unchanged':
+          return;
+        case 'stale_generation':
+          return yield* Effect.logWarning(
+            'a later runtime took over before the submission outcome was recorded; reconciliation looks the order up',
+          ).pipe(annotateLog({ actionId: outcome.actionId }));
+        case 'unknown':
+          return yield* Effect.die(new TypeError('the outcome commit lost the submitted action'));
+        default: {
+          const unreachable: never = committed;
+          return yield* Effect.die(
+            new TypeError(`unknown outcome commit result ${String(unreachable)}`),
+          );
+        }
+      }
+    });
   const advance = (action: ActionRow, input: ActionWorkerInput) =>
     Effect.gen(function* () {
       const actionId = action.record.id;
@@ -121,7 +157,7 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
         const submitted = yield* boundedPortCall(
           Effect.suspend(() => port.submit(plan, committed.access)),
         );
-        yield* commitOutcome({
+        yield* recordSubmission({
           actionId,
           attemptId: committed.attempt.id,
           evidence: submitted.kind === 'evidence' ? submitted.evidence : [],
