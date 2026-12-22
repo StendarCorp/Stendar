@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { SECRET_FORMS } from '@stendar/core/secret-forms';
@@ -563,14 +564,19 @@ const containedExportName = (root: string, name: string): string => {
 const ownerOnlyPermissionBitsMatch = (mode: number, expected: number): boolean =>
   process.platform === 'win32' || (mode & 0o777) === expected;
 
-const assertOwnerDirectory = async (root: string): Promise<void> => {
+const requireOwnDirectory = async (root: string): Promise<Stats> => {
   const metadata = await lstat(root);
   if (
-    metadata.isSymbolicLink() ||
     !metadata.isDirectory() ||
-    !ownerOnlyPermissionBitsMatch(metadata.mode, 0o700) ||
     (typeof process.getuid === 'function' && metadata.uid !== process.getuid())
   ) {
+    throw new Error('audit export directory is not a directory that Stendar owns');
+  }
+  return metadata;
+};
+
+const assertOwnerDirectory = async (root: string): Promise<void> => {
+  if (!ownerOnlyPermissionBitsMatch((await requireOwnDirectory(root)).mode, 0o700)) {
     throw new Error('audit export directory is not owner-only');
   }
 };
@@ -609,6 +615,7 @@ export const createFilesystemAuditExportDirectory = (
     if (existing === null) {
       await mkdir(root, { mode: 0o700 });
     }
+    await requireOwnDirectory(root);
     await chmod(root, 0o700);
     await assertOwnerDirectory(root);
     await removePartialExportFiles(root);

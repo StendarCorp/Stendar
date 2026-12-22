@@ -165,7 +165,7 @@ A trust record that does not exist yet needs no action, because the run state gi
 
 Only the account that runs Stendar needs its directories, but restoring a backup can leave them open to every account on the computer. Doctor checks the state, config, agent credentials, audit export and socket directories, and reports a `directory` part for each one that needs a look. It reports none for a directory that is missing or already closed. On the system service profile, members of `stendar-clients` may open the socket directory, so that access alone is not reported.
 
-`directory_unsupported` and `service_directory_unsupported` mean that a link, a file or another account's directory is in the place of one of Stendar's own. The `state` says which: `link`, `not_a_directory` or `other_owner`. When it starts, the daemon does not change who can open such an entry or Stendar's directories inside it. An open directory never stops the daemon from starting.
+`directory_unsupported` and `service_directory_unsupported` mean that a link, a file or another account's directory is in the place of one of Stendar's own. The `state` says which: `link`, `not_a_directory` or `other_owner`. When it starts, the daemon does not change who can open such an entry. An open directory never stops the daemon from starting.
 
 `directory_unverified` can also mean that `STENDAR_LOCAL_RUNTIME_STATE_DIR` or `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` goes through a link and then `..`. Set the variable to the path that the link leads to.
 
